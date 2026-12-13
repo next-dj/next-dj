@@ -7,18 +7,20 @@ from __future__ import annotations
 
 import functools
 from dataclasses import replace
-from typing import TYPE_CHECKING, Final, override
+from typing import TYPE_CHECKING, Final, cast, override
 
 from django.conf import settings
+from django.template import TemplateDoesNotExist, TemplateSyntaxError
 from django.template.base import Node, NodeList, Template, render_value_in_context
 
 from next.boundaries.calls import Addressing, BoundarySite, DeferredCall, stable_key
 from next.boundaries.failures import shown_source
 from next.boundaries.options import BoundaryOptions, DeferMode
 from next.components.boundaries import deferral_sink
+from next.reads import NOTHING, Reading, Reads, opaque
 from next.utils import child_nodelists
 
-from .boundaries import CAUGHT_KEY, FAILURE_KEY, Caught
+from .boundaries import CAUGHT_KEY, FAILURE_KEY, Caught, boundary_template
 from .defer import page_defer
 from .gating import GATE_KEY, ShellGate
 from .jobs import PageJob, contain_page
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
 
 
 _STREAMED: Final = BoundaryOptions(mode=DeferMode.STREAM)
+_ERROR: Final = "error"
 
 
 class PageBoundaryNode(Node):
@@ -221,6 +224,32 @@ def failed_by(
     return contained_by(nodes, context, functools.partial(_raise, error))
 
 
+def _file_reads(node: Node, source: Path | None, reading: Reading) -> Reads:
+    """Return what the boundary file at `source` reads, any name for one unreadable.
+
+    The file renders as its own template, so a component in it resolves from `source`.
+    """
+    if source is None:
+        return NOTHING
+    try:
+        template = boundary_template(source)
+    except (TemplateDoesNotExist, TemplateSyntaxError):
+        return opaque(node)
+    found = reading.at(source.resolve()).template(template)
+    return Reads(found.names - {_ERROR}, found.opaque)
+
+
+def error_reads(node: Node, reading: Reading) -> Reads:
+    """Return what the `error.djx` of a page boundary reads of the shell it shows in."""
+    return _file_reads(node, cast("PageBoundaryNode", node).source, reading)
+
+
+def boundary_reads(node: Node, reading: Reading) -> Reads:
+    """Return what the error and loading UI of a page boundary read of its shell."""
+    loading = cast("PageBoundaryNode", node).loading
+    return error_reads(node, reading) | _file_reads(node, loading, reading)
+
+
 __all__ = [
     "BODY_KEY",
     "BodyNode",
@@ -228,7 +257,9 @@ __all__ = [
     "FailedNode",
     "LayoutSlotNode",
     "PageBoundaryNode",
+    "boundary_reads",
     "contained_by",
     "enclosing",
+    "error_reads",
     "failed_by",
 ]

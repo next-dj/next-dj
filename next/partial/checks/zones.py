@@ -10,13 +10,13 @@ from django.template.defaulttags import ForNode, IfNode
 from next.checks import NEXT, CheckCode, register
 from next.components.sources import get_components_manager
 from next.conf import next_framework_settings
+from next.deps.providers import ContextReads
 from next.pages import page
 from next.pages.checks.composed import iter_composed_pages
 from next.pages.loaders import PAGE_MODULE, layout_chain
 from next.pages.paths import page_template_path
 from next.pages.skeletons import PAGE_BODY, SKELETON_GLOB, declared_zones, skeleton_zone
 from next.partial.codes import (
-    E_CONTEXT_ZONE_UNKNOWN,
     E_DUPLICATE_ZONE,
     E_SKELETON_ZONE_UNKNOWN,
     E_ZONE_IN_COMPONENT,
@@ -25,9 +25,11 @@ from next.partial.codes import (
     E_ZONE_IN_IF,
     W_SKELETON_UNSHOWN,
     W_WITH_OVER_ZONE,
+    W_ZONE_READS_UNDECLARED,
 )
 from next.partial.guards import Components, guarded_zones, opaque_zones
 from next.partial.registry import zones_of
+from next.partial.render import batch_reads
 from next.partial.zone import LOADING, zones_under
 from next.permissions.nodes import HasPermNode
 from next.utils import LAYOUT_TEMPLATE
@@ -38,8 +40,6 @@ from .nodes import zone_nodes, zones_directly_in_with
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
-
-    from next.pages.registry import ZoneBinding
 
 
 _MIN_DUPLICATE_COUNT: Final = 2
@@ -205,63 +205,40 @@ def check_with_directly_over_zone(
 
 
 @register(Tags.templates, NEXT)
-def check_context_zone_names_exist(
-    *args: object, **kwargs: object
-) -> list[CheckMessage]:
-    """Error when a `@context(zone=)` names an undeclared zone (`next.partial.E009`).
+def check_zone_reads_declared(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Warn about a node in a zone declaring no reads (`next.partial.W008`).
 
-    A full render runs every callable, so a misspelt zone looks healthy there.
+    Once per node class, where a request for the zone would otherwise skip a callable.
     """
+    warned: set[str] = set()
     messages: list[CheckMessage] = []
-    # The composed-template walk imports each `page.py`, so read bindings after.
-    composed = list(iter_composed_pages())
-    bindings = page.zone_bindings()
-    for page_path, template in composed:
-        page_bindings = bindings.get(page_path, ())
-        if not any(binding.zones for binding in page_bindings):
-            continue
-        declared = {node.name for node in zone_nodes(template)}
-        sentence = _declared_zones_sentence(sorted(declared))
-        for label, zone_name in _zone_bound_contexts(page_bindings):
-            if zone_name in declared:
+    for page_path, template in iter_composed_pages():
+        zones = zones_of(template, page_path)
+        for name, info in sorted(zones.items()):
+            if not info.standalone:
                 continue
-            messages.append(
-                E_CONTEXT_ZONE_UNKNOWN.emit(
-                    f"The @context {label} in {page_path} binds to zone "
-                    f'"{zone_name}", which the composed page template does not '
-                    "declare. No zone request ever matches the callable, so its "
-                    f"value is missing from every zone render. {sentence}",
+            found, _stamps = batch_reads(template, page_path, (name,), zones)
+            fresh = found.opaque - warned
+            if not fresh or not _narrows(page_path, found.names):
+                continue
+            warned |= fresh
+            messages.extend(
+                W_ZONE_READS_UNDECLARED.emit(
+                    f'Zone "{name}" in {page_path} holds a node of {label}, which '
+                    "declares no context reads, so a request for the zone runs every "
+                    "context callable of the page.",
+                    hint="Declare the reads of the node class with "
+                    "register_node_reads, or move the tag out of the zone.",
                     obj=str(page_path),
                 )
+                for label in sorted(fresh)
             )
     return messages
 
 
-def _declared_zones_sentence(declared: list[str]) -> str:
-    """Return the sentence naming the zones a composed page template declares."""
-    if not declared:
-        return "The page declares no zones."
-    names = ", ".join(repr(name) for name in declared)
-    return f"Declared zones: {names}."
-
-
-def _zone_bound_contexts(
-    bindings: "tuple[ZoneBinding, ...]",
-) -> "Iterator[tuple[str, str]]":
-    """Yield the label and bound zone name of every zone-bound `@context` of a page.
-
-    The registry keys on the declaring file, so the page path looks bindings up.
-    """
-    for binding in bindings:
-        if binding.zones is None:
-            continue
-        label = (
-            binding.name
-            if binding.key is None
-            else f'{binding.name} (key "{binding.key}")'
-        )
-        for zone_name in sorted(binding.zones):
-            yield label, zone_name
+def _narrows(page_path: "Path", names: frozenset[str]) -> bool:
+    """Return whether a request reading `names` alone skips a callable of the page."""
+    return page.contexts.selected(page_path, ContextReads(keys=names)) is not None
 
 
 @register(Tags.templates, NEXT)
@@ -401,13 +378,13 @@ def check_zone_skeletons_shown(*args: object, **kwargs: object) -> list[CheckMes
 
 
 __all__ = [
-    "check_context_zone_names_exist",
     "check_duplicate_zone_names",
     "check_no_zone_in_component",
     "check_with_directly_over_zone",
     "check_zone_not_in_has_perm",
     "check_zone_not_in_if",
     "check_zone_not_in_loop",
+    "check_zone_reads_declared",
     "check_zone_skeletons_have_zones",
     "check_zone_skeletons_shown",
 ]

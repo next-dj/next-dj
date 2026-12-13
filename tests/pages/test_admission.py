@@ -100,16 +100,16 @@ from next.pages import context, page
 page.public()
 
 
-@context("gate", guard=True, zone="aside")
+@context("gate", guard=True)
 def gate() -> bool:
     raise PermissionDenied
 """
 
 
 class TestZoneGet:
-    """A zone GET runs every guard step of the page, one bound to another zone too."""
+    """A zone GET runs every guard step of the page, one the zone never reads too."""
 
-    def test_a_guard_of_another_zone_refuses(self, tmp_path: Path) -> None:
+    def test_a_guard_the_zone_never_reads_refuses(self, tmp_path: Path) -> None:
         root = tmp_path / "pages"
         load_page(write_page(root, "z", _ZONED_GUARD, body=BODY))
         with routed(root):

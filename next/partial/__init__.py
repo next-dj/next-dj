@@ -7,6 +7,7 @@ from .errors import (
     ForeignPageNotAuthorizedError,
     LayerHrefWithoutZoneError,
     OriginUnavailableError,
+    UndeclaredReadError,
     UnknownZoneError,
 )
 from .headers import is_partial_request, partial_intent
@@ -48,6 +49,7 @@ __all__ = [
     "PatchResponse",
     "Patches",
     "StreamMeta",
+    "UndeclaredReadError",
     "UnknownZoneError",
     "Window",
     "WindowPlan",

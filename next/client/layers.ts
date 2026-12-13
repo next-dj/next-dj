@@ -10,6 +10,7 @@ import type { Navigation } from "./navigation";
 import {
   ATTR_ACCEPTED,
   ATTR_BUSY,
+  ATTR_CLOSE,
   ATTR_DIALOG,
   ATTR_DISMISS,
   ATTR_ZONE,
@@ -18,6 +19,7 @@ import {
   absolute,
   currentUrl as pageUrl,
   fire,
+  matching,
   pageKey,
 } from "./protocol";
 import type { PageUrl, markBusy } from "./protocol";
@@ -80,6 +82,8 @@ interface Layer {
   pushedUrl?: string;
   // Set once the body envelope announced the URL, so a close announces its replace.
   committed: boolean;
+  // Set once the body has mounted, a close mark before that shows the finished result.
+  landed?: boolean;
   // The queue of the body fetch, aborted on remove so a late body is not applied.
   key: string;
   // Drops the held push, so a layer closed before its body reverts it unannounced.
@@ -102,6 +106,8 @@ export interface LayerDeps {
   take?: (href: PageUrl, zone: string) => SendAdapter | undefined;
   // Abort a queued fetch, so a closed layer drops its body in flight.
   abort?: (key: string) => void;
+  // Abort the requests filling a closed dialog, so a late tick morphs no other zone.
+  abortWithin?: (root: Element) => void;
   document?: Document;
   dialog?: DialogAdapter;
   // The navigation shared with the applier, which announces the push a layer holds.
@@ -124,8 +130,14 @@ export interface LayerStack {
   rewrite(el: Element, href: string): boolean;
   /** Open a layer, the href resolved against the page as the call reads it. */
   open(opener: HTMLElement | null, href?: string, zone?: string): Promise<void>;
-  /** Close the top layer, a result accepts and a dismiss rejects with a reason. */
-  close(detail: LayerCloseEvent): void;
+  /**
+   * Close a layer, a result accepts and a dismiss rejects with a reason.
+   *
+   * The layer is the one whose dialog the request came from, or the one showing a
+   * stream's page, null or an unmatched page closing nothing and absent the top layer.
+   * The layers above it are dismissed first with the reason "parent".
+   */
+  close(detail: LayerCloseEvent, layer?: Element | string | null): void;
   /** Sync a page's head tags, a page under a titled layer shows them once it closes. */
   head(patch: HeadPatch, page?: string): void;
   /** Append a toast as textContent to the page's tray or its own, return the item. */
@@ -142,6 +154,8 @@ export interface Layers extends Omit<LayerStack, "toast" | "open"> {
   popstate(): void;
   /** Settle the layers an envelope opened, once its ops have filled them. */
   applied(): void;
+  /** Accept the open layer of each element a mounted root newly marks done. */
+  scan(root: ParentNode): void;
   /** Harness seam, absent from the shipped bundles. */
   _reset(): void;
 }
@@ -161,6 +175,8 @@ export function createLayers(deps: LayerDeps): Layers {
   const dialogAdapter = deps.dialog ?? nativeDialog();
   const stack: Layer[] = [];
   const settling: (() => void)[] = [];
+  // The elements a scan met carrying a readable close mark, each closing once.
+  const marked = new Set<Element>();
   let serial = 0;
 
   function topLayer(): Layer | undefined {
@@ -315,6 +331,12 @@ export function createLayers(deps: LayerDeps): Layers {
       placed = doc.activeElement;
     };
     settle();
+    // The body lands once the envelope filling it has mounted, the one seeding a bare
+    // modal included, so a close mark the body brings itself closes nothing.
+    const land = (): void => {
+      layer.landed = true;
+      settle();
+    };
     // Both ends go busy before the request, and the opener's flag is what the
     // double-click guard above reads. Nothing awaits before this line.
     const release = deps.mark([opener, root]);
@@ -332,7 +354,7 @@ export function createLayers(deps: LayerDeps): Layers {
           );
       }
       emit("partial:layer-opened", { opener, root });
-      if (seed === undefined) settling.push(settle);
+      if (seed === undefined) settling.push(land);
       else {
         await deps.fetch({
           url: seed.url,
@@ -342,7 +364,7 @@ export function createLayers(deps: LayerDeps): Layers {
           send,
         });
         if (sharesOwner) layer.committed = true;
-        settle();
+        land();
       }
     } catch (e) {
       remove(layer);
@@ -352,9 +374,17 @@ export function createLayers(deps: LayerDeps): Layers {
     }
   }
 
-  function close(detail: LayerCloseEvent): void {
-    const layer = topLayer();
+  function close(detail: LayerCloseEvent, from?: Element | string | null): void {
+    const layer =
+      from === undefined
+        ? topLayer()
+        : topDown().find((entry) => entry.dialog === from || entry.pushedUrl === from);
     if (layer === undefined) return;
+    // The layers above go first, as Back dismisses every layer above its anchor.
+    for (const above of topDown()) {
+      if (above === layer) break;
+      dismissFrom(above.dialog, "parent");
+    }
     if (detail.dismiss === true) {
       dismissFrom(layer.dialog, detail.reason ?? "dismissed");
       return;
@@ -370,6 +400,29 @@ export function createLayers(deps: LayerDeps): Layers {
         zone: accepted,
         headers: { [HEADER_ZONE]: accepted, [HEADER_ORIGIN]: layer.host },
       });
+    }
+  }
+
+  // A zone whose render marks the work done accepts the landed layer holding it, once
+  // per mark that appears. Morph keeps an element, so a tick that keeps the mark closes
+  // nothing, and a mark the body brought shows the finished result instead. An element
+  // that lost the mark or left the document counts as unmarked again.
+  function scan(root: ParentNode): void {
+    for (const el of marked)
+      if (!el.isConnected || !el.hasAttribute(ATTR_CLOSE)) marked.delete(el);
+    for (const el of matching(root, `[${ATTR_CLOSE}]`)) {
+      let result: unknown;
+      // An unreadable value counts as no mark, the dev diagnostics report it.
+      try {
+        result = JSON.parse(String(el.getAttribute(ATTR_CLOSE)));
+      } catch {
+        continue;
+      }
+      if (marked.has(el)) continue;
+      marked.add(el);
+      const dialog = el.closest(`[${ATTR_DIALOG}]`);
+      if (stack.find((layer) => layer.dialog === dialog)?.landed === true)
+        close({ result }, dialog);
     }
   }
 
@@ -392,6 +445,7 @@ export function createLayers(deps: LayerDeps): Layers {
       stack.splice(index, 1);
       layer.drop?.();
       deps.abort?.(layer.key);
+      deps.abortWithin?.(layer.dialog);
       layer.close();
       // Fire next:removed on the detaching root so an island inside the modal
       // unmounts before the subtree leaves the document, the apply verbs' contract.
@@ -470,6 +524,7 @@ export function createLayers(deps: LayerDeps): Layers {
     head,
     size: () => stack.length,
     popstate,
+    scan,
     applied() {
       for (const settle of settling.splice(0)) settle();
     },

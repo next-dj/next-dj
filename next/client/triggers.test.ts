@@ -2014,6 +2014,18 @@ describe("dev attribute validation", () => {
     warn.mockRestore();
   });
 
+  it("warns on a data-next-close value that is not JSON in dev", () => {
+    document.body.innerHTML = '<div data-next-zone="z" data-next-close="{done"></div>';
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { triggers } = makeTriggers({ diagnostics: () => DEV });
+    detach = triggers.install(document);
+    triggers.scan(document.body);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toContain('data-next-close="{done"');
+    expect(warn.mock.calls[0]![0]).toContain("is not JSON");
+    warn.mockRestore();
+  });
+
   it("warns when the scan root itself carries the malformed attribute", () => {
     document.body.innerHTML = '<div data-next-zone="z" data-next-defer="loaded"></div>';
     const el = document.querySelector("div")!;
@@ -2033,7 +2045,8 @@ describe("dev attribute validation", () => {
       '<div data-next-zone="v" data-next-defer="visible"></div>' +
       '<div data-next-zone="m" data-next-defer="manual"></div>' +
       '<a href="/p2/" data-next-merge="append" data-next-target="list">more</a>' +
-      '<div data-next-zone="p" data-next-poll="5000"></div>';
+      '<div data-next-zone="p" data-next-poll="5000"></div>' +
+      `<div data-next-zone="c" data-next-close='{"id":1}'></div>`;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { triggers } = makeTriggers({ diagnostics: () => DEV });
     detach = triggers.install(document);

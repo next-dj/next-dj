@@ -197,6 +197,37 @@ class TestZoneGetMergeIntent:
         assert envelope.op_verbs() == ["append", "context"]
         assert envelope.zone_targets() == ["alpha"]
 
+    @pytest.mark.parametrize(
+        ("headers", "op", "html"),
+        [
+            pytest.param(
+                {},
+                "morph",
+                '<div data-next-zone="closer" data-next-close="&quot;1&quot;">'
+                "<p>closer hi</p></div>",
+                id="morph",
+            ),
+            pytest.param(
+                {"HTTP_X_NEXT_MERGE": "append"},
+                "append",
+                "<p>closer hi</p>",
+                id="append",
+            ),
+            pytest.param(
+                {"HTTP_X_NEXT_MERGE": "prepend"},
+                "prepend",
+                "<p>closer hi</p>",
+                id="prepend",
+            ),
+        ],
+    )
+    def test_a_close_rides_the_wrapper_only_a_morph_carries(
+        self, headers: dict[str, str], op: str, html: str
+    ) -> None:
+        response = NextClient().get_zones("/zoned/?done=1", "closer", **headers)
+        [patch] = [patch for patch in envelope_of(response).ops if patch["op"] == op]
+        assert patch["html"] == html
+
     def test_append_patch_carries_key_dedupe(self) -> None:
         response = NextClient().get_zones(
             "/zoned/", "alpha", HTTP_X_NEXT_MERGE="append"

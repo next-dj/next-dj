@@ -24,7 +24,7 @@ from next.components.context import component
 from next.components.registry import DeferredComponents
 from next.components.sources import reset_components_manager_cache
 from next.conf import NextFrameworkSettings, next_framework_settings
-from next.deps import DependencyResolver
+from next.deps import DependencyResolver, provider_registry
 from next.deps.objects import forget_object_rows
 from next.diagnostics import reset_failure_logs, watch_degraded
 from next.discovery import reset_route_manager_cache
@@ -53,6 +53,7 @@ from tests.support import (
     install_visibility_hooks,
     isolated_form_registries,
     restored_permissions,
+    restored_provider_registry,
     tags,
     tick_scenario,
 )
@@ -80,6 +81,19 @@ def root(tmp_path: Path) -> Path:
     directory = tmp_path / "pages"
     directory.mkdir()
     return directory
+
+
+@pytest.fixture()
+def framework_providers() -> Generator[None, None, None]:
+    """Keep only the providers the framework ships, dropping the ones tests declared.
+
+    A provider a test declares stays registered, and a context graph reads it as unknown.
+    """
+    with restored_provider_registry():
+        provider_registry.replace(
+            [cls for cls in provider_registry if cls.__module__.startswith("next.")]
+        )
+        yield
 
 
 @pytest.fixture()

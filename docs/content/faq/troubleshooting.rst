@@ -403,8 +403,6 @@ The common causes are listed below.
 
 - No registered provider covers the marker type, see `Custom marker not handled`_.
 
-- The parameter reads the key of a context callable bound to another zone, which a zone request for a different zone skips, see :checkcode:`next.pages.E052` and :doc:`/content/topics/context`.
-
 A ``DUrl`` parameter is the one marker that receives ``None`` rather than raising, when the route never captured its segment, see :doc:`/content/topics/dependency-injection`.
 A parameter annotated with a request class the running server does not produce, such as ``request: ASGIRequest`` under a WSGI server, takes its default, and raises without one.
 Annotate ``HttpRequest``, or name the parameter ``request`` with no annotation, unless the handler genuinely needs one concrete class.

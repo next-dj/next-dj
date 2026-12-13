@@ -108,7 +108,6 @@ class _Run:
         "taken",
         "timings",
         "watch",
-        "zones",
     )
 
     def __init__(
@@ -116,18 +115,17 @@ class _Run:
         order: Ordered,
         file_path: Path,
         base: ResolutionContext,
-        zones: frozenset[str] | None = None,
+        selected: frozenset[int] | None = None,
         groups: int | None = None,
     ) -> None:
-        """Hold what every step resolves against, a `groups` count cutting the run."""
+        """Hold what every step resolves against, `selected` and `groups` cutting it."""
         self.order = order
         self.steps = steps = order.steps
         self.file_path = file_path
         self.base = base
-        self.zones = zones
         self.groups = groups
-        self.filtered = zones is not None or groups is not None
-        self.selected: frozenset[int] | None = None
+        self.filtered = selected is not None or groups is not None
+        self.selected = selected
         self.prior: Mapping[int, object] = _NO_PRIOR
         self.timings: dict[int, float] | None = None
         self.taken: dict[int, object] | None = None
@@ -152,19 +150,12 @@ class _Run:
         return taken
 
     def skipped(self, index: int) -> bool:
-        """Return whether a zone GET, a phase or a group cut skips it."""
-        step = self.steps[index]
+        """Return whether a selection by reads, a phase or a group cut skips it."""
         groups = self.groups
-        if groups is not None and not 0 <= step.group < groups:
+        if groups is not None and not 0 <= self.steps[index].group < groups:
             return True
         selected = self.selected
-        if selected is not None and index not in selected:
-            return True
-        zones = step.zones
-        requested = self.zones
-        return (
-            requested is not None and zones is not None and zones.isdisjoint(requested)
-        )
+        return selected is not None and index not in selected
 
     def call(self, index: int, context: ResolutionContext) -> object:
         """Call one sync step, a guard step the admission asked against its visit."""
@@ -652,12 +643,12 @@ def collect(
     request: HttpRequest | None,
     url_kwargs: Mapping[str, object],
     dep_cache: dict[str, object],
-    requested_zones: frozenset[str] | None = None,
+    selected: frozenset[int] | None = None,
     groups: int | None = None,
 ) -> ContextResult:
     """Collect the context of `order` on this thread, every step of it sync.
 
-    A `groups` count runs only that many leading inherited groups, for a shell.
+    Only the `selected` steps run, and a `groups` count only that many leading groups.
     """
     merge = Merge(order, file_path)
     steps = order.steps
@@ -665,7 +656,7 @@ def collect(
         base = ResolutionContext.for_page(
             request, url_kwargs, dep_cache, merge.inherited
         )
-        run = _Run(order, file_path, base, requested_zones, groups)
+        run = _Run(order, file_path, base, selected, groups)
         run.run(merge, range(len(steps)), base)
     return merge.result()
 
@@ -677,15 +668,15 @@ async def acollect(
     request: HttpRequest | None,
     url_kwargs: Mapping[str, object],
     dep_cache: dict[str, object],
-    requested_zones: frozenset[str] | None = None,
+    selected: frozenset[int] | None = None,
     groups: int | None = None,
 ) -> ContextResult:
     """Collect the context of `graph`, serially unless a layer overlaps async steps.
 
-    A `groups` count runs only that many leading inherited groups, for a shell.
+    Only the `selected` steps run, and a `groups` count only that many leading groups.
     """
     base = ResolutionContext.for_page(request, url_kwargs, dep_cache)
-    run = _Run(graph, file_path, base, requested_zones, groups)
+    run = _Run(graph, file_path, base, selected, groups)
     if graph.parallel:
         return await run.parallel(graph)
     return await run.serial()

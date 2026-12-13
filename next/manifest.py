@@ -1,7 +1,7 @@
 """What one area wires at startup, declared in one place the app config walks.
 
 An area names its signal receivers, port bindings, page declarations, lifecycle
-participants and checks here, so adding a feature touches no central table.
+participants, node reads and checks here, so adding a feature touches no central table.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from next.lifecycle import Participant
     from next.pages.declarations import PageDeclaration
     from next.ports import PagePass, PageScripts, PortSlot
+    from next.reads import NodeReader, ReadsKey
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,7 @@ class Manifest:
     participants: tuple[Participant, ...] = ()
     providers: tuple[PageScripts, ...] = ()
     passes: tuple[PagePass, ...] = ()
+    reads: tuple[tuple[ReadsKey, NodeReader], ...] = ()
     checks: ModuleType | None = None
     codes: ModuleType | None = None
     signals: ModuleType | None = None

@@ -6,7 +6,7 @@ Processors come from `PAGE_BACKENDS`, then from the engine every page compiles o
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
@@ -19,7 +19,7 @@ from next.conf.imports import import_callable
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
 
 logger = logging.getLogger(__name__)
@@ -72,6 +72,39 @@ def _get_context_processors() -> list[Callable[[Any], dict[str, Any]]]:
 def context_processors() -> list[Callable[[Any], dict[str, Any]]]:
     """Return the context processors a page render runs, in the order it runs them."""
     return _get_context_processors()
+
+
+_WRITTEN: Final[Mapping[str, frozenset[str]]] = {
+    "django.contrib.auth.context_processors.auth": frozenset({"perms", "user"}),
+    "django.contrib.messages.context_processors.messages": frozenset(
+        {"DEFAULT_MESSAGE_LEVELS", "messages"}
+    ),
+    "django.template.context_processors.csrf": frozenset({"csrf_token"}),
+    "django.template.context_processors.i18n": frozenset(
+        {"LANGUAGES", "LANGUAGE_BIDI", "LANGUAGE_CODE"}
+    ),
+    "django.template.context_processors.media": frozenset({"MEDIA_URL"}),
+    "django.template.context_processors.request": frozenset({"request"}),
+    "django.template.context_processors.static": frozenset({"STATIC_URL"}),
+    "django.template.context_processors.tz": frozenset({"TIME_ZONE"}),
+}
+"""The names each Django context processor writes on every call, read off its source.
+
+A processor that writes a name only sometimes, such as `debug`, is left out.
+"""
+
+
+def processor_names() -> frozenset[str]:
+    """Return the names the configured processors write on every page render.
+
+    They run after the context callables, so no callable writes what they hold.
+    """
+    return frozenset[str]().union(
+        *(
+            _WRITTEN.get(f"{processor.__module__}.{processor.__qualname__}", ())
+            for processor in _get_context_processors()
+        )
+    )
 
 
 class PageContext(Context):

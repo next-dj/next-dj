@@ -19,7 +19,7 @@ def _modules() -> set[str]:
         for info in pkgutil.iter_modules(
             next.templatetags.__path__, "next.templatetags."
         )
-    }
+    } - {"next.templatetags.manifest"}
 
 
 class TestTagLibraries:

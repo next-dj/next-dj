@@ -31,6 +31,7 @@ from next.scripts.manifest import manifest as scripts
 from next.seo.manifest import manifest as seo
 from next.server.manifest import manifest as server
 from next.site.manifest import manifest as site
+from next.templatetags.manifest import manifest as templatetags
 from next.transactions.manifest import manifest as transactions
 from next.urls.manifest import manifest as urls
 from next.views.manifest import manifest as views
@@ -72,6 +73,7 @@ MANIFESTS: Final[tuple[Manifest, ...]] = (
     router,
     server,
     views,
+    templatetags,
     APPS,
 )
 

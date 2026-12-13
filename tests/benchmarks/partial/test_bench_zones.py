@@ -51,22 +51,27 @@ def _priced_provider() -> str:
 
 
 @contextmanager
-def _priced_page(directory: Path, *, scoped: bool) -> Generator[Path]:
-    """Build a ten-zone page whose providers are bound to a zone or not.
+def _priced_page(directory: Path, *, inherited: bool) -> Generator[Path]:
+    """Build a ten-zone page whose providers it declares or inherits from above.
 
     The registrations go into the module-level page singleton, so teardown undoes them.
     """
-    page_file = _write_zoned_page(directory, _PRICED_DJX)
+    leaf = directory / "leaf"
+    leaf.mkdir()
+    page_file = _write_zoned_page(leaf, _PRICED_DJX)
+    owner = directory / "page.py" if inherited else page_file
+    owner.touch()
     registry = page_singleton._context_manager
     for i in range(_PROVIDER_COUNT):
-        zone = f"z_{i}" if scoped else None
-        registry.register_context(page_file, f"k_{i}", _priced_provider, zone=zone)
+        registry.register_context(
+            owner, f"k_{i}", _priced_provider, inherit_context=inherited
+        )
     # Seed the composed-template cache so the timed loop measures the render.
     page_singleton.composed_template_for(page_file)
     try:
         yield page_file
     finally:
-        registry._context_registry.pop(page_file, None)
+        registry._context_registry.pop(owner, None)
 
 
 class TestBenchFiveZonePageAgainstBaseline:
@@ -103,21 +108,23 @@ class TestBenchSingleZoneRender:
 
 
 class TestBenchZoneGetProviderScope:
-    """One zone GET over ten priced providers, bound to a zone and unbound.
+    """One zone GET over ten priced providers, the zone reading one of them.
 
-    The pair is the delta of the `@context(zone=)` filter on a poll tick.
+    The pair weighs the selection by reads over the page's own and inherited callables.
     """
 
     @pytest.mark.benchmark(group="partial.zone_get")
-    def test_zone_get_with_zone_bound_providers(
+    def test_zone_get_with_unread_own_providers(
         self, tmp_path: Path, benchmark
     ) -> None:
         request = RequestFactory().get("/")
-        with _priced_page(tmp_path, scoped=True) as page_file:
+        with _priced_page(tmp_path, inherited=False) as page_file:
             benchmark(render_zone, page_file, ("z_0",), request)
 
     @pytest.mark.benchmark(group="partial.zone_get")
-    def test_zone_get_with_unbound_providers(self, tmp_path: Path, benchmark) -> None:
+    def test_zone_get_with_unread_inherited_providers(
+        self, tmp_path: Path, benchmark
+    ) -> None:
         request = RequestFactory().get("/")
-        with _priced_page(tmp_path, scoped=False) as page_file:
+        with _priced_page(tmp_path, inherited=True) as page_file:
             benchmark(render_zone, page_file, ("z_0",), request)

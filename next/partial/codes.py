@@ -48,12 +48,6 @@ Without the key the default backend takes over and the wire format never loads. 
 that is no non-empty string raises `ImproperlyConfigured`.
 """
 
-E_CONTEXT_ZONE_UNKNOWN: Final = CheckCode("next.partial.E009")
-"""A `@context(zone=)` names a zone the composed page template does not declare.
-
-No zone request matches the callable, so its value is missing from every zone render.
-"""
-
 E_OP_BAD_NAME: Final = CheckCode("next.partial.E010")
 """A custom patch op name is no valid verb token.
 
@@ -210,12 +204,20 @@ inside a component that decides what it shows is out of its reach. Moving the zo
 of that tag, adding `reload="loading"` to it, or deleting the file clears it.
 """
 
+W_ZONE_READS_UNDECLARED: Final = CheckCode("next.partial.W008")
+"""A standalone zone holds a node whose class declares no context reads.
+
+The node may read any name, so a request for the zone runs every context callable of
+the page. It fires once per node class, at the first zone whose request would otherwise
+skip a callable, and stays silent where zone requests run every callable anyway.
+Declaring the reads of the class with `register_node_reads` clears it.
+"""
+
 __all__ = [
     "E_BACKENDS_NOT_A_SEQUENCE",
     "E_BACKEND_STREAM_DATA_ABSTRACT",
     "E_BACKEND_WITHOUT_PATH",
     "E_COMPOSED_TEMPLATE_SYNTAX",
-    "E_CONTEXT_ZONE_UNKNOWN",
     "E_DUPLICATE_ZONE",
     "E_INTERCEPT_WITHOUT_ZONE",
     "E_INTERCEPT_ZONE_SHARED",
@@ -236,4 +238,5 @@ __all__ = [
     "W_SKELETON_UNSHOWN",
     "W_TOO_MANY_BACKENDS",
     "W_WITH_OVER_ZONE",
+    "W_ZONE_READS_UNDECLARED",
 ]

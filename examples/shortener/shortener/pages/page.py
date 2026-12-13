@@ -14,7 +14,6 @@ from next.urls import page_reverse_lazy
 
 
 LATEST_LINKS_ZONE = "latest-links"
-BADGE_ZONE = "links-badge"
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "template.djx"
 
 page.public()
@@ -57,16 +56,16 @@ def _render_row(link: Link, request: HttpRequest) -> str:
     return render_fragment("link_row", _TEMPLATE_PATH, request, link=link)
 
 
-@context("recent_links", zone=LATEST_LINKS_ZONE)
+@context("recent_links")
 def recent_links() -> list[Link]:
     return latest_links(5)
 
 
-@context("pending_total_label", zone=BADGE_ZONE)
+@context("pending_total_label")
 def pending_total_label() -> str:
     """Label the badge zone with the live total of unflushed clicks.
 
-    The `zone=` binding keeps the click-cache sum out of a `latest-links` render.
+    The badge zone alone reads it, so a `latest-links` render skips the cache sum.
     """
     total = sum(pending_clicks().values())
     return f"{total} pending clicks"

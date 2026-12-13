@@ -5,10 +5,10 @@ Wizard done choreographies
 
 A wizard inside a modal finishes on its last step.
 The request is created, the modal closes, and the list on the page beneath it has to refresh.
-This page compares two ways to drive that refresh.
+This page compares the ways to drive that refresh.
 
-The opening and the steps are identical for both, see :doc:`scenarios`.
-The two choreographies differ only in what ``done`` returns and how the list gets fresh data.
+The opening and the steps are identical for each of them, see :doc:`scenarios`.
+The choreographies differ only in what ``done`` returns, what closes the layer, and how the list gets fresh data.
 
 .. contents::
    :local:
@@ -99,48 +99,111 @@ A foreign page whose body resolves dynamically raises ``DynamicForeignPageError`
 An explicit ``.context(...)`` names providers that are validated against the origin page, so it fits when those providers belong to the origin.
 Otherwise the page re-GETs the zone, and the zone GET ships the context patch.
 
+Close on poll
+-------------
+
+The last step hands the work to a background job, and the modal shows its progress until the job ends.
+``done`` closes no layer.
+It answers with a morph of the wizard zone in its progress state, and the zone polls the job and closes the layer from its own render through ``close=``, see :ref:`topics-partial-rendering-layers-close-from-state`.
+
+.. code-block:: python
+   :caption: request/[step]/page.py
+
+   from typing import Any
+
+   from access.models import AccessRequest, Provisioning
+   from django.http import HttpRequest, HttpResponse
+
+   from next import context
+   from next.forms import FormWizard
+   from next.partial import Patches
+
+   @context("provisioning")
+   def provisioning(request: HttpRequest) -> Provisioning | None:
+       """Return the provisioning the visitor follows in this wizard, if any."""
+       return Provisioning.followed_by(request)
+
+
+   class AccessRequestWizard(FormWizard):
+       def done(
+           self, request: HttpRequest, cleaned_data: dict[str, Any]
+       ) -> HttpResponse:
+           """Create the access request and follow its provisioning in the layer."""
+           access_request = AccessRequest.objects.create(**cleaned_data)
+           Provisioning.start(request, access_request)
+           return Patches(request).morph_zone("access-wizard").response(
+               fallback=f"/request/{access_request.pk}/audit/"
+           )
+
+.. code-block:: jinja
+   :caption: request/[step]/template.djx
+
+   {% zone "access-wizard" poll=provisioning.poll_interval close=provisioning.outcome %}
+     {% if provisioning %}
+       <p>Provisioning request {{ provisioning.request_id }}, {{ provisioning.percent }}%</p>
+     {% else %}
+       {% form "access_request_wizard" validate="blur" %}…{% endform %}
+     {% endif %}
+   {% endzone %}
+
+``Provisioning`` stands for a model of the job.
+``followed_by`` returns the provisioning ``done`` started for the visitor until the visitor has seen it end.
+``poll_interval`` returns ``"2s"`` while the job runs, and ``outcome`` returns ``None`` until the job ends and the mapping of its result afterwards.
+The morph answers the last step with the zone in its progress state, so the layer stays open and the zone starts polling.
+The first tick after the job ends carries ``data-next-close``, the runtime accepts the layer with the outcome as its result, and the opening link re-GETs ``request-list`` as in `Accept and re-GET`_.
+The layer closes with no client script and no operation from the server.
+
 The comparison
 --------------
 
 .. list-table::
    :header-rows: 1
-   :widths: 26 37 37
+   :widths: 19 27 27 27
 
    * - Dimension
      - Accept and re-GET
      - Page-addressed morph through ``page=``
+     - Close on poll
    * - Round trips after the last step
      - Two, the close and then the list GET
      - One
+     - One poll GET per interval until the job ends, then the list GET
    * - Coupling
      - ``done`` does not know the list, the opening link binds them
      - ``done`` names the zone of a foreign page
+     - ``done`` does not know the list, and the zone decides the close from its own state
    * - List authorization
      - The list's own view, on a request with its cookies and middleware
      - The ``morph(page=)`` call re-runs the host page's body resolution before its zone renders
+     - The list's own view, as in accept and re-GET
    * - Protocol surface
      - No new headers or addressing
      - Adds ``X-Next-Origin`` and the ``page=`` addressing of the builder
+     - The ``close=`` option of the zone and its ``data-next-close`` attribute, no operation
    * - Wizard reuse
      - Drops onto any page, ``data-next-accepted`` moves with it
      - ``done`` hard-codes the zone or branches on the origin
+     - Drops onto any page, ``data-next-accepted`` moves with it
    * - UX atomicity
      - A one-GET gap between close and list
      - Close, list, and toast apply in one envelope
+     - The progress stays in the modal until the job ends, then a one-GET gap between close and list
    * - Without the runtime
      - A 303 to ``fallback``, and the list zone never renders because ``done`` builds no morph of it
      - A 303 to ``fallback``, because ``done`` builds the foreign morph only for a partial request
+     - A 303 to ``fallback``, and the page there shows the state of its own render with no polling
 
 The recommendation is accept and re-GET as the default.
 The deciding argument is not the round trip but the authorization and the decoupling.
 The re-GET keeps the list's rights where they live, in the list's view, and leaves the wizard portable.
 Reach for the page-addressed morph when the one extra GET is genuinely visible and the wizard is dedicated to one host page.
+Reach for close on poll when the last step starts work that ends after the response and the visitor waits for it in the modal.
 
 A wizard that also runs on its own page
 ---------------------------------------
 
-Both choreographies assume the wizard sits in a layer.
-A wizard whose steps also open as a standalone page has no layer to close there, and ``layer_close`` on an empty stack does nothing, so the toast would show over a finished form that never leaves.
+Every choreography here assumes the wizard sits in a layer.
+A wizard whose steps also open as a standalone page has no layer to close there, and ``layer_close`` answering a form outside every layer closes nothing, so the toast would show over a finished form that never leaves.
 ``partial_intent(request).layer`` holds the host page path when the last step was submitted inside a layer and ``None`` otherwise, see :ref:`partial-layer-submissions`.
 ``done`` closes the layer in the first case and redirects with a flash message in the second.
 
@@ -182,4 +245,4 @@ See also
 .. seealso::
 
    :doc:`scenarios` for the full modal wizard scenario.
-   :doc:`/content/ref/partial-protocol` for the ``layer.close`` and ``morph`` verbs and the ``X-Next-Origin`` header.
+   :doc:`/content/ref/partial-protocol` for the ``layer.close`` and ``morph`` verbs, the ``data-next-close`` attribute, and the ``X-Next-Origin`` header.

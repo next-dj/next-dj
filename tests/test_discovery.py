@@ -274,7 +274,7 @@ class TestPageRegistrationDiscovery:
         with _manager_over([_RootTreeRouter([tmp_path])]):
             loaded = discover_page_registrations()
         assert loaded == [("blog", page_file)]
-        bindings = page.zone_bindings()[page_file.resolve()]
+        bindings = page.context_bindings()[page_file.resolve()]
         assert [binding.key for binding in bindings] == ["greeting"]
 
     def test_a_page_that_cannot_be_imported_is_left_out(self, tmp_path: Path) -> None:

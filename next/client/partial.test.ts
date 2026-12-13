@@ -707,6 +707,38 @@ describe("createPartial surface", () => {
     window.history.replaceState(null, "", "/");
   });
 
+  it("a tick that marks a layer done closes it before it arms a poll or a stream", async () => {
+    window.history.replaceState(null, "", "/host/");
+    const clock = manualPollClock();
+    const source = mockSource();
+    let html = '<div data-next-zone="m"></div>';
+    partial._configure({
+      document,
+      clock,
+      source: source.adapter,
+      dialog: mockDialog(),
+      fetch: async () =>
+        patchesResponse(
+          JSON.stringify({
+            version: "v1",
+            ops: [{ op: "morph", target: { zone: "m" }, html }],
+            assets: [],
+            form: null,
+          }),
+        ),
+      navigate: () => {},
+    });
+    await partial.layers.open(null, "/modal/", "m");
+    html =
+      '<div data-next-zone="m" data-next-poll="5000" data-next-close="true">' +
+      '<div data-next-stream="/stream/"></div></div>';
+    await partial.fetch({ url: "/modal/", zone: "m" });
+    expect(partial.layers.size()).toBe(0);
+    expect(clock.intervals).not.toContain(5000);
+    expect(source.opened).toEqual([]);
+    window.history.replaceState(null, "", "/");
+  });
+
   it("keeps every zone GET of a double-slash page on its own origin", async () => {
     window.history.replaceState(null, "", `${location.origin}//attacker.example/x/`);
     document.body.innerHTML =

@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
 
     from next.caches import PageCache
+    from next.deps.providers import ContextReads
     from next.pages.graph import Blame
     from next.pages.metadata.registry import PageMetadataRegistry
 
@@ -129,7 +130,7 @@ class ContextRender(PageContainment):
         url_kwargs: Mapping[str, object] | None = None,
         *,
         dep_cache: dict[str, Any] | None = None,
-        requested_zones: frozenset[str] | None = None,
+        reads: ContextReads | None = None,
     ) -> dict[str, object]:
         """Build the full render context dict used by `render`.
 
@@ -146,10 +147,10 @@ class ContextRender(PageContainment):
                     request,
                     kwargs,
                     dep_cache=cache,
-                    requested_zones=requested_zones,
+                    reads=reads,
                 ),
             )
-        return self._render_context(file_path, request, kwargs, requested_zones, cache)
+        return self._render_context(file_path, request, kwargs, reads, cache)
 
     async def arender_context(
         self,
@@ -158,7 +159,7 @@ class ContextRender(PageContainment):
         url_kwargs: Mapping[str, object],
         *,
         dep_cache: dict[str, Any],
-        requested_zones: frozenset[str] | None = None,
+        reads: ContextReads | None = None,
     ) -> dict[str, object]:
         """Build what `build_render_context` builds, awaiting the async page callables.
 
@@ -171,11 +172,7 @@ class ContextRender(PageContainment):
         }
         context_data.update(url_kwargs)
         context_result = await self._context_manager.acollect_context(
-            file_path,
-            request,
-            url_kwargs,
-            dep_cache=dep_cache,
-            requested_zones=requested_zones,
+            file_path, request, url_kwargs, dep_cache=dep_cache, reads=reads
         )
         context_data.update(context_result.context_data)
         context_data[JS_CONTEXT_KEY] = context_result.js_context
@@ -203,7 +200,7 @@ class ContextRender(PageContainment):
         file_path: Path,
         request: HttpRequest | None,
         url_kwargs: Mapping[str, object],
-        requested_zones: frozenset[str] | None,
+        reads: ContextReads | None,
         dep_cache: dict[str, Any],
     ) -> dict[str, object]:
         """Build the render context, resolving through the cache `render()` used."""
@@ -215,11 +212,7 @@ class ContextRender(PageContainment):
         context_data.update(url_kwargs)
 
         context_result = self._context_manager.collect_context(
-            file_path,
-            request,
-            url_kwargs,
-            dep_cache=dep_cache,
-            requested_zones=requested_zones,
+            file_path, request, url_kwargs, dep_cache=dep_cache, reads=reads
         )
         context_data.update(context_result.context_data)
         context_data[JS_CONTEXT_KEY] = context_result.js_context
@@ -257,7 +250,7 @@ class ContextRender(PageContainment):
         *,
         dep_cache: dict[str, Any] | None = None,
         chain: BoundaryChain | None = None,
-        requested_zones: frozenset[str] | None = None,
+        reads: ContextReads | None = None,
     ) -> dict[str, object] | Caught:
         """Build the render context inside the page boundaries of the page.
 
@@ -268,11 +261,7 @@ class ContextRender(PageContainment):
         chain = page_boundaries(file_path) if chain is None else chain
         if not chain.errors:
             return self.build_render_context(
-                file_path,
-                request,
-                kwargs,
-                dep_cache=dep_cache,
-                requested_zones=requested_zones,
+                file_path, request, kwargs, dep_cache=dep_cache, reads=reads
             )
         if self.awaits(file_path):
             return bridged_scope(
@@ -284,7 +273,7 @@ class ContextRender(PageContainment):
                     kwargs,
                     dep_cache=dep_cache,
                     chain=chain,
-                    requested_zones=requested_zones,
+                    reads=reads,
                 ),
             )
         with blaming() as blamed:
@@ -298,7 +287,7 @@ class ContextRender(PageContainment):
                     request,
                     kwargs,
                     dep_cache=dep_cache,
-                    requested_zones=requested_zones,
+                    reads=reads,
                 ),
             )
         tail, _thunk, _entry = self._tail(file_path, request, kwargs, dep_cache, None)
@@ -315,7 +304,7 @@ class ContextRender(PageContainment):
         *,
         dep_cache: dict[str, Any],
         chain: BoundaryChain,
-        requested_zones: frozenset[str] | None = None,
+        reads: ContextReads | None = None,
     ) -> dict[str, object] | Caught:
         """Build what `guarded_context` builds, awaiting the async page callables.
 
@@ -327,11 +316,7 @@ class ContextRender(PageContainment):
                 file_path,
                 blamed,
                 self._context_manager.acollect_context(
-                    file_path,
-                    request,
-                    url_kwargs,
-                    dep_cache=dep_cache,
-                    requested_zones=requested_zones,
+                    file_path, request, url_kwargs, dep_cache=dep_cache, reads=reads
                 ),
             )
         shell, thunk, entry = await self._ashell(

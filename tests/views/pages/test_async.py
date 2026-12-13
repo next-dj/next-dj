@@ -33,7 +33,7 @@ _ASYNC_STATIC = (
     "@context('second')\n"
     "def second(first):\n"
     "    return first + 'B'\n\n"
-    "@context('zoned', zone='z')\n"
+    "@context('zoned')\n"
     "async def zoned(first):\n"
     "    return 'Z' + first\n"
 )

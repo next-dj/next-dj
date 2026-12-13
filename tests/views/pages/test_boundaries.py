@@ -684,6 +684,9 @@ class TestZoneBoundaries:
         )
 
     def test_a_zone_outside_the_boundary_keeps_its_failure(self, zoned) -> None:
+        (zoned / "layout.djx").write_text(
+            '<html>{% zone "outer" %}{{ value }}{% endzone %}{% template %}</html>'
+        )
         page_file = write_page(
             zoned / "z",
             source=_FAILING_CONTEXT,

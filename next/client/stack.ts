@@ -41,7 +41,7 @@ export interface Stack extends LayerStack {
   before(detail: BeforeApply): void;
   /** Tell the layers the ops of an envelope have run. */
   applied(): void;
-  /** Fetch the chunk once a mount finds a layer link. */
+  /** Load the chunk once a mount finds a layer link, then close the layers it marks. */
   scan(root: ParentNode): void;
   /** Bind the layer link clicks and the popstate, returning the teardown. */
   install(doc: Document, popstate?: PopStateAdapter): () => void;
@@ -124,7 +124,7 @@ export function createStack(deps: StackDeps): Stack {
     hostFor: (el) => layers?.hostFor(el),
     rewrite: (el, href) => layers?.rewrite(el, href) ?? true,
     open,
-    close: (detail) => layers?.close(detail),
+    close: (detail, layer) => layers?.close(detail, layer),
     // With no layer open the tags of the page on screen are written as they come.
     head(patch: HeadPatch, page?: string) {
       if (layers) layers.head(patch, page);
@@ -145,8 +145,10 @@ export function createStack(deps: StackDeps): Stack {
       void load().finally(detail.hold());
     },
     applied: () => layers?.applied(),
+    // No layer is open before the chunk loads, so only a loaded one has any to close.
     scan(root) {
-      if (!layers && matching(root, `[${ATTR_LAYER}]`).length > 0) void load();
+      if (layers) layers.scan(root);
+      else if (matching(root, `[${ATTR_LAYER}]`).length > 0) void load();
     },
     install(target, popstate = defaultPopState()) {
       detach?.();

@@ -1,12 +1,7 @@
 from django.http import HttpRequest
 from obs import metrics
 from obs.cdn import BABEL, REACT, REACT_DOM
-from obs.forms import (
-    OVERVIEW_REFRESH_ZONE,
-    OVERVIEW_TOTALS_ZONE,
-    poll_for,
-    refresh_from_query,
-)
+from obs.forms import poll_for, refresh_from_query
 
 from next import context
 from next.pages import MetadataDict
@@ -17,11 +12,11 @@ metadata: MetadataDict = {"robots": {"index": False}}
 scripts = [REACT, REACT_DOM, BABEL]
 
 
-@context("totals", zone=OVERVIEW_TOTALS_ZONE)
+@context("totals")
 def totals() -> dict[str, int]:
     """Return the headline counters every overview tile reads from.
 
-    The `zone=` binding keeps the five aggregations off a GET of any other zone.
+    No other zone reads it, so a GET of another zone skips the five aggregations.
     """
     return {
         "pages_rendered": metrics.total_for_kind("pages.rendered"),
@@ -32,7 +27,7 @@ def totals() -> dict[str, int]:
     }
 
 
-@context("refresh_interval", zone=OVERVIEW_TOTALS_ZONE)
+@context("refresh_interval")
 def refresh_interval(request: HttpRequest) -> str | None:
     """Return the poll interval of the totals from `?refresh=`, `None` for off.
 
@@ -41,7 +36,7 @@ def refresh_interval(request: HttpRequest) -> str | None:
     return poll_for(refresh_from_query(request.GET))
 
 
-@context("refresh", zone=OVERVIEW_REFRESH_ZONE)
+@context("refresh")
 def refresh(request: HttpRequest) -> str:
     """Return the auto-refresh choice of `?refresh=` the picker marks as active."""
     return refresh_from_query(request.GET)

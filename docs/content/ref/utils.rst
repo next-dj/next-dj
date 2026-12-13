@@ -8,7 +8,7 @@ Module summary
 
 ``next.utils`` exposes ``resolve_base_dir``, ``classify_dirs_entries``, ``redirect_or_fallback``, and the ``PageRoot`` value object.
 Other flat modules sit beside it.
-``next.grammar`` holds the directory-name grammars that route groups and intercepting routes use, ``next.html`` a lexical HTML scan, and ``next.conf.durations`` the reader of a duration setting.
+``next.grammar`` holds the directory-name grammars that route groups and intercepting routes use, ``next.html`` a lexical HTML scan, ``next.reads`` the context names a template reads, and ``next.conf.durations`` the reader of a duration setting.
 ``resolve_base_dir`` returns ``settings.BASE_DIR`` coerced to ``pathlib.Path``, or ``None`` when it is unset, for backends that resolve project-relative paths.
 ``classify_dirs_entries`` splits a backend ``DIRS`` list into existing directory roots and plain skip-name segments, the same split the file router applies.
 A ``DIRS`` that is no sequence of trees raises :class:`~next.errors.InvalidDirsError`, a bare string included, because iterating a string would split it into characters.
@@ -56,6 +56,19 @@ Other flat modules at the root of the package, among them ``next.caches``, ``nex
 :doc:`/content/internals/overview` maps each one, :ref:`topics-failure-containment` states the policy ``FailureLog`` applies, and :ref:`internals-failure-log` covers its ``guard`` boundary.
 ``next.seeding`` holds the ``RenderFrame`` that seeds a render context, ``ambient_frame(frame)`` publishes one for the widgets a binder had no instance to reach, and ``current_ambient_frame()`` reads it.
 
+.. _ref-utils-reads:
+
+Template reads
+--------------
+
+``next.reads`` derives the context names a compiled template reads from the reads each node class declares, the analysis that decides which context callables a zone render runs, see :ref:`topics-context-zone-render`.
+``register_node_reads(key, reader)`` declares the reads of a node class or of the function a simple, simple block, or inclusion tag compiles from, and a declaration for a class answers for its subclasses as well.
+A reader takes the node and the running ``Reading`` and returns a ``Reads``, whose ``names`` hold the names the node reads and whose ``opaque`` holds the label of each node that may read any name.
+``own_reads(node)`` returns the read of the arguments a node holds, and ``opaque(node)`` the read of a node that may read any name.
+``Reading.template(template)`` and ``Reading.nodelist(nodelist)`` return the read of a template or a node list the node renders, and one read walks each template once.
+The built-in Django tags carry their reads in the module, each matched by its exact class, so a subclass that reads the context in its own ``render`` declares its reads itself.
+:ref:`topics-partial-rendering-extending-reads` walks a declaration for a third-party tag.
+
 The page-tree walk
 ------------------
 
@@ -79,6 +92,9 @@ Public API
 
 .. automodule:: next.html
    :members:
+
+.. automodule:: next.reads
+   :members: register_node_reads, Reads, Reading, own_reads, opaque
 
 .. automodule:: next.conf.durations
    :members:

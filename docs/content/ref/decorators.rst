@@ -15,7 +15,7 @@ Decorators
 @context
 ~~~~~~~~
 
-.. py:decorator:: context(func_or_key=None, *, inherit_context=False, serialize=False, serializer=None, zone=None, guard=False)
+.. py:decorator:: context(func_or_key=None, *, inherit_context=False, serialize=False, serializer=None, guard=False)
 
    Registers a context function on a page module (``page.py``).
    The first positional argument is ``func_or_key``.
@@ -26,9 +26,7 @@ Decorators
    The value must be JSON-encodable by the active serializer.
    See :ref:`Serialization for the browser <topics-context-serialization>` for the contract.
    Pass ``serializer=`` to route that key through a custom ``JsContextSerializer``.
-   Pass ``zone="name"`` to run the callable only for a matching zone GET request.
-   The callable still runs on a full page render.
-   ``zone=`` cannot be combined with ``inherit_context=True``, and the pair raises ``ValueError`` at registration.
+   A full page render runs every callable, and a zone render runs only the callables its zones read, see :ref:`topics-context-zone-render`.
    Pass ``guard=True`` for a callable that answers 404, 403, or 400, which makes it a guard step of the page.
    A guard step may also return a response, a redirect, an ``HttpResponseForbidden``, or an ``HttpResponse(status=401)`` alike, which answers the request in place of the page, and the guard steps after it do not run.
    A deferred page boundary runs it before the first byte, and an action POST, a zone morph, a wizard step, and a boundary reload run it before they serve anything, see :ref:`topics-boundaries-loading` and :doc:`/content/topics/pages`.

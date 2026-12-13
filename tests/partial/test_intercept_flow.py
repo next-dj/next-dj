@@ -12,6 +12,7 @@ from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 from django.urls import resolve
 
+from next.deps import ContextReads
 from next.deps.objects import SCOPE_DEPENDENCY
 from next.diagnostics import reset_failure_logs
 from next.forms.uid import ORIGIN_FIELD_NAME
@@ -862,11 +863,11 @@ class TestMorphZone:
     ) -> None:
         _site(root)
         served = root / "(.)photo" / "[int:pk]" / "page.py"
-        built: list[tuple[Path, frozenset[str] | None]] = []
+        built: list[tuple[Path, ContextReads | None]] = []
         original = patches_module.page_manager.build_render_context
 
         def spy(page_path, *args, **kwargs):
-            built.append((page_path, kwargs.get("requested_zones")))
+            built.append((page_path, kwargs.get("reads")))
             return original(page_path, *args, **kwargs)
 
         monkeypatch.setattr(patches_module.page_manager, "build_render_context", spy)
@@ -880,9 +881,9 @@ class TestMorphZone:
             )
 
         assert [op.op for op in envelope.ops] == ["morph", "morph"]
-        assert [zones for path, zones in built if path == served] == [
-            frozenset({"peek", "peek-entries"}),
-            frozenset({"peek-entries"}),
+        assert [reads for path, reads in built if path == served] == [
+            ContextReads(keys=frozenset({"pk"})),
+            ContextReads(keys=frozenset()),
         ]
 
     def test_the_render_of_an_intercept_never_runs(self, root: Path) -> None:

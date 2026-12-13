@@ -40,6 +40,7 @@ _CURATED = frozenset(
         "Patches",
         "WindowPlan",
         "StreamMeta",
+        "UndeclaredReadError",
         "UnknownZoneError",
         "Window",
         "ZoneRenderResult",

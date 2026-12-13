@@ -3,9 +3,16 @@
 from next.manifest import Manifest
 
 from . import checks, codes, signals
+from .nodes import HasPermNode, has_perm_reads
 
 
-manifest = Manifest("permissions", checks=checks, codes=codes, signals=signals)
+manifest = Manifest(
+    "permissions",
+    reads=((HasPermNode, has_perm_reads),),
+    checks=checks,
+    codes=codes,
+    signals=signals,
+)
 
 
 __all__ = ["manifest"]

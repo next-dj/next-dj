@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple, override
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, override
 
-from next.caches import PageCache, Registry, rlock
+from next.caches import SETTINGS, PageCache, Registry, rlock
 from next.deps.cache import render_dep_cache
 from next.deps.resolver import current_resolver
 from next.introspect import (
@@ -16,9 +16,27 @@ from next.introspect import (
     is_coroutine_callable,
     refuse_async,
 )
+from next.seeding import (
+    DEP_CACHE_KEY,
+    JS_CONTEXT_KEY,
+    JS_SERIALIZERS_KEY,
+    METADATA_KEY,
+    REQUEST_KEY,
+)
 
-from .graph import ContextGraph, RunOrder, Step, acollect, collect, compile_graph
+from .gating import page_guards
+from .graph import (
+    ContextGraph,
+    RunOrder,
+    Selection,
+    Step,
+    acollect,
+    collect,
+    compile_graph,
+    select,
+)
 from .paths import page_path_info
+from .processors import processor_names
 from .signals import context_registered
 
 
@@ -29,6 +47,7 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
 
     from next.assets.serializers import JsContextSerializer
+    from next.deps.providers import ContextReads
 
     from .context import ContextResult
 
@@ -36,7 +55,6 @@ if TYPE_CHECKING:
 class PageContextEntry(NamedTuple):
     """One context callable registered for a `page.py` file.
 
-    `zones` binds the callable to named zones, so a GET for another zone skips it.
     `guard=True` runs it before the shell of a deferred page boundary.
     """
 
@@ -44,24 +62,27 @@ class PageContextEntry(NamedTuple):
     inherit_context: bool
     serialize: bool
     serializer: JsContextSerializer | None = None
-    zones: frozenset[str] | None = None
     is_async: bool = False
     guard: bool = False
 
 
-class ZoneBinding(NamedTuple):
-    """One registered `@context` with its zone binding, as the checks read it.
-
-    `zones=None` means every render runs the callable.
-    """
+class ContextBinding(NamedTuple):
+    """One registered `@context` with its key and name, as the checks read it."""
 
     key: str | None
     name: str
-    zones: frozenset[str] | None
     func: Callable[..., Any]
 
 
 logger = logging.getLogger(__name__)
+
+_GIVEN: Final = frozenset(
+    {DEP_CACHE_KEY, JS_CONTEXT_KEY, JS_SERIALIZERS_KEY, METADATA_KEY, REQUEST_KEY}
+)
+"""The names a page render sets after its callables, so no callable writes them.
+
+The template paths and the URL kwargs come first, which a keyless callable overrides.
+"""
 
 
 type _OrderedEntries = tuple[tuple[str | None, PageContextEntry], ...]
@@ -115,7 +136,6 @@ def _step(key: str | None, entry: PageContextEntry, group: int) -> Step:
         is_async=entry.is_async,
         serialize=entry.serialize,
         serializer=entry.serializer,
-        zones=entry.zones,
         group=group,
         guard=entry.guard,
         inherits=entry.inherit_context,
@@ -145,6 +165,9 @@ class PageContextRegistry(Registry):
         )
         self._graphs: PageCache[Path, ContextGraph] = PageCache()
         self._steps: PageCache[Path, tuple[int, RunOrder]] = PageCache()
+        self._selections: PageCache[tuple[Path, frozenset[str]], Selection] = PageCache(
+            depends=(SETTINGS,)
+        )
 
     @override
     def changed(self) -> int:
@@ -191,16 +214,11 @@ class PageContextRegistry(Registry):
             for file_path, entries in self._context_registry.items()
         }
 
-    def zone_bindings(self) -> dict[Path, tuple[ZoneBinding, ...]]:
-        """Return the zone view of the callables registered per file, for the checks."""
+    def context_bindings(self) -> dict[Path, tuple[ContextBinding, ...]]:
+        """Return the callables registered per file with their keys, for the checks."""
         return {
             file_path: tuple(
-                ZoneBinding(
-                    key=key,
-                    name=callable_name(entry.func),
-                    zones=entry.zones,
-                    func=entry.func,
-                )
+                ContextBinding(key=key, name=callable_name(entry.func), func=entry.func)
                 for key, entry in entries.items()
             )
             for file_path, entries in self._context_registry.items()
@@ -254,29 +272,21 @@ class PageContextRegistry(Registry):
         inherit_context: bool = False,
         serialize: bool = False,
         serializer: JsContextSerializer | None = None,
-        zone: str | None = None,
     ) -> None:
         """Bind `func` to `file_path` with keyed or dict-merge semantics.
 
-        A `zone` name scopes the callable, and an async generator is refused.
+        An async generator is refused.
         """
         is_async = False
         if is_async_callable(func):
             is_async = is_coroutine_callable(func)
             if not is_async:
                 refuse_async(func, "@context callable")
-        if zone is not None and inherit_context:
-            msg = (
-                "`@context` cannot combine `zone=` with `inherit_context=True`, "
-                "an ancestor page.py cannot reference a descendant template's zone."
-            )
-            raise ValueError(msg)
         entry = PageContextEntry(
             func=func,
             inherit_context=inherit_context,
             serialize=serialize,
             serializer=serializer,
-            zones=None if zone is None else frozenset({zone}),
             is_async=is_async,
         )
         with self._write:
@@ -315,20 +325,21 @@ class PageContextRegistry(Registry):
         url_kwargs: Mapping[str, object] | None = None,
         *,
         dep_cache: dict[str, Any] | None = None,
-        requested_zones: frozenset[str] | None = None,
+        reads: ContextReads | None = None,
         groups: int | None = None,
     ) -> ContextResult:
         """Merge inherited ancestor page.py context with this file's context callables.
 
-        A `groups` count runs only that many leading inherited groups and no own one.
+        Only the callables `reads` needs run, and `groups` cuts to that many groups.
         """
+        kwargs = {} if url_kwargs is None else url_kwargs
         return collect(
             self.run_steps(file_path),
             file_path,
             request=request,
-            url_kwargs={} if url_kwargs is None else url_kwargs,
+            url_kwargs=kwargs,
             dep_cache=render_dep_cache(request) if dep_cache is None else dep_cache,
-            requested_zones=requested_zones,
+            selected=self.selected(file_path, reads),
             groups=groups,
         )
 
@@ -339,22 +350,61 @@ class PageContextRegistry(Registry):
         url_kwargs: Mapping[str, object] | None = None,
         *,
         dep_cache: dict[str, Any] | None = None,
-        requested_zones: frozenset[str] | None = None,
+        reads: ContextReads | None = None,
         groups: int | None = None,
     ) -> ContextResult:
         """Merge what `collect_context` merges, overlapping independent async callables.
 
         The result equals the sequential one, as results merge in run order.
         """
+        kwargs = {} if url_kwargs is None else url_kwargs
         return await acollect(
             self.graph(file_path),
             file_path,
             request=request,
-            url_kwargs={} if url_kwargs is None else url_kwargs,
+            url_kwargs=kwargs,
             dep_cache=render_dep_cache(request) if dep_cache is None else dep_cache,
-            requested_zones=requested_zones,
+            selected=self.selected(file_path, reads),
             groups=groups,
         )
+
+    def selected(
+        self, file_path: Path, reads: ContextReads | None
+    ) -> frozenset[int] | None:
+        """Return the steps a render reading `reads` runs, `None` for every step.
+
+        Guards, the writers of a key read and `serialize=True` run, with their reads.
+        """
+        if reads is None or reads.every:
+            return None
+        return self._selection(file_path, reads.keys).steps
+
+    def unread(self, file_path: Path, reads: ContextReads | None) -> dict[str, str]:
+        """Return each key a render reading `reads` leaves out, with its callable.
+
+        A key some selected step provides stays in, whichever step provides it too.
+        """
+        selected = self.selected(file_path, reads)
+        if selected is None:
+            return {}
+        steps = self.graph(file_path).steps
+        kept = {steps[index].key for index in selected}
+        return {
+            step.key: callable_name(step.func)
+            for step in steps
+            if step.key is not None and step.key not in kept
+        }
+
+    def _selection(self, file_path: Path, keys: frozenset[str]) -> Selection:
+        """Return the selection of a render reading `keys`, kept once per graph."""
+        graph = self.graph(file_path)
+        held = self._selections.get((file_path, keys))
+        if held is not None and held.graph is graph:
+            return held
+        given = _GIVEN | processor_names()
+        held = select(graph, keys, page_guards(graph, file_path), given)
+        self._selections[file_path, keys] = held
+        return held
 
     def awaits(self, file_path: Path) -> bool:
         """Return whether a render of `file_path` runs an async context callable."""

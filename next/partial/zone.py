@@ -16,6 +16,7 @@ from django.utils.text import unescape_string_literal
 from next import djx
 from next.assets.collector import require_bundle
 from next.assets.runtime import RELOAD_CHUNK_KEY
+from next.assets.serializers import resolve_serializer
 from next.boundaries.stash import stash_markup, stashing
 from next.conf.durations import MAX_DURATION, parse_duration
 from next.conf.settings import fail_loudly
@@ -23,6 +24,7 @@ from next.diagnostics import FailureLog
 from next.errors import DurationError
 from next.pages.layouts import ZONE, enclosed, request_response_id
 from next.pages.skeletons import render_skeleton, zone_skeleton
+from next.reads import Reading, Reads, read_names
 from next.seeding import REQUEST_KEY, TEMPLATE_PATH_KEY
 from next.utils import child_nodelists
 from next.wire import CURRENT_ATTR
@@ -54,6 +56,7 @@ register = Library()
 
 ZONE_ATTR = "data-next-zone"
 POLL_ATTR = "data-next-poll"
+CLOSE_ATTR = "data-next-close"
 RELOAD_ATTR = "data-next-reload"
 DELAY_ATTR = "data-next-delay"
 
@@ -67,6 +70,7 @@ _END_ZONE = ("endzone",)
 _RELOADS: Final = (KEEP, LOADING)
 _TAG_KWARG = "tag"
 _POLL_KWARG = "poll"
+_CLOSE_KWARG = "close"
 _RELOAD_KWARG = "reload"
 _DELAY_KWARG = "delay"
 _STASHED: Final = "next.zone.stashed"
@@ -169,6 +173,11 @@ class ZoneOptions:
     tag: str = _DEFAULT_TAG
     poll: int | FilterExpression | None = None
     """The poll interval in milliseconds, or the expression each render resolves."""
+    close: str | float | FilterExpression | None = None
+    """The result that closes the layer holding the zone, or the expression for it.
+
+    It joins the wrapper once the body rendered, so an error UI never closes the layer.
+    """
     reload: str = KEEP
     delay: int | None = None
     html: str = ""
@@ -186,18 +195,30 @@ class ZoneOptions:
         object.__setattr__(self, "fixed", attrs + self.html)
 
     @property
+    def reads(self) -> frozenset[str]:
+        """Return the context names the `poll=` and `close=` expressions read."""
+        return read_names((self.poll, self.close))
+
+    @property
     def declared_attrs(self) -> str:
-        """Wrapper attributes a template analysis reads, a resolved poll left empty."""
+        """Wrapper attributes a template analysis reads, resolved values left empty."""
+        attrs = self.fixed if self.close is None else f'{self.fixed} {CLOSE_ATTR}=""'
         if isinstance(self.poll, FilterExpression):
-            return f' {POLL_ATTR}=""{self.fixed}'
-        return self.fixed
+            return f' {POLL_ATTR}=""{attrs}'
+        return attrs
 
     def attrs_for(self, name: str, origin: "Origin | None", context: "Context") -> str:
-        """Return the wrapper attributes of zone `name` from `origin` in one render."""
+        """Return the wrapper attributes of zone `name` in one render but its close."""
         if not isinstance(self.poll, FilterExpression):
             return self.fixed
         ms = _resolved_poll(name, origin, self.poll, context)
         return self.fixed if ms is None else f' {POLL_ATTR}="{ms}"{self.fixed}'
+
+    def close_for(self, name: str, origin: "Origin | None", context: "Context") -> str:
+        """Return the `data-next-close` attribute of zone `name` in one render."""
+        if self.close is None:
+            return ""
+        return _close_attr(name, origin, self.close, context)
 
 
 def _resolved_poll(
@@ -234,10 +255,44 @@ def _poll_ms(value: object) -> int:
     return ms
 
 
+def _close_attr(
+    name: str,
+    origin: "Origin | None",
+    close: str | float | FilterExpression,
+    context: "Context",
+) -> str:
+    """Return the `data-next-close` attribute `close=` of zone `name` writes, or none.
+
+    `None`, `""` and `False` leave the layer open, while `0` closes it with its value.
+    """
+    value: object
+    if isinstance(close, FilterExpression):
+        value = close.resolve(context, ignore_failures=True)
+    else:
+        value = close
+    if value is None or value is False or value == "":
+        return ""
+    try:
+        encoded = resolve_serializer().dumps(value)
+    except (TypeError, ValueError) as error:
+        if fail_loudly():
+            msg = f'{{% zone "{name}" %}} close= cannot serialize its value, {error}.'
+            raise TemplateSyntaxError(msg) from error
+        _failures.warn(
+            ("close", str(origin), name),
+            '{%% zone "%s" %%} close= cannot serialize its value, %s. The zone '
+            "renders without closing its layer.",
+            name,
+            error,
+        )
+        return ""
+    return format_html(' {}="{}"', CLOSE_ATTR, encoded)
+
+
 class _BodyRender:
     """One render of a zone body, its wrapper attributes resolved first.
 
-    A boundary `around` the render contains a failing poll expression like the body.
+    A boundary `around` the render contains a failing wrapper expression like the body.
     """
 
     __slots__ = ("attrs", "context", "name", "options", "page_template", "partial")
@@ -259,17 +314,25 @@ class _BodyRender:
         self.attrs = options.fixed
 
     def __call__(self) -> SafeString:
-        """Resolve the wrapper attributes, then render the body.
+        """Resolve the wrapper attributes, then render the body before adding the close.
 
         A lookup that fails silently reads `string_if_invalid` off the bound template.
         """
         context, options, origin = self.context, self.options, self.partial.origin
-        if context.template is None and isinstance(options.poll, FilterExpression):
+        if context.template is None and (
+            isinstance(options.poll, FilterExpression)
+            or isinstance(options.close, FilterExpression)
+        ):
             with context.bind_template(self._owner()):
-                self.attrs = options.attrs_for(self.name, origin, context)
+                attrs = options.attrs_for(self.name, origin, context)
+                close = options.close_for(self.name, origin, context)
         else:
-            self.attrs = options.attrs_for(self.name, origin, context)
-        return self.partial.render(context, page_template=self.page_template)
+            attrs = options.attrs_for(self.name, origin, context)
+            close = options.close_for(self.name, origin, context)
+        self.attrs = attrs
+        body = self.partial.render(context, page_template=self.page_template)
+        self.attrs = attrs + close
+        return body
 
     def _owner(self) -> Template:
         """Return the template a read binds, the page one or the body standing in."""
@@ -415,6 +478,11 @@ class ZoneNode(Node):
         return SafeString(enclosed(ZONE, response_id, wrapped))
 
 
+def zone_reads(node: Node, _reading: Reading) -> Reads:
+    """Return what a zone reads beside its body, the names of its wrapper options."""
+    return Reads(cast("ZoneNode", node).options.reads)
+
+
 type Ancestor = type[Node] | tuple[type[Node], ...]
 """A node class, or several, whose subtree a walk tells apart."""
 
@@ -452,6 +520,7 @@ def _parse_options(parser: "Parser", token: "Token") -> tuple[str, ZoneOptions]:
     values: dict[str, str] = {}
     html: dict[str, str] = {}
     poll: int | FilterExpression | None = None
+    close: str | float | FilterExpression | None = None
     for part in bits[_ZONE_NAME_INDEX + 1 :]:
         key, sep, raw = part.partition("=")
         if not sep:
@@ -462,6 +531,8 @@ def _parse_options(parser: "Parser", token: "Token") -> tuple[str, ZoneOptions]:
             raise TemplateSyntaxError(msg)
         if key == _POLL_KWARG:
             poll = _poll_option(parser, raw)
+        elif key == _CLOSE_KWARG:
+            close = _close_option(parser, raw)
         elif key in _KWARGS:
             values[key] = _literal(raw, f"{key}=")
         else:
@@ -476,6 +547,7 @@ def _parse_options(parser: "Parser", token: "Token") -> tuple[str, ZoneOptions]:
     options = ZoneOptions(
         tag=values.get(_TAG_KWARG) or _DEFAULT_TAG,
         poll=poll,
+        close=close,
         reload=reload,
         delay=delay,
         html="".join(format_html(' {}="{}"', key, raw) for key, raw in html.items()),
@@ -495,8 +567,8 @@ def _attribute_name(key: str) -> str:
         return key
     msg = (
         f"{{% zone %}} got an unknown option {key!r}. The valid options are tag, "
-        "poll, reload, and delay, plus the HTML global, aria-* and data-* attributes "
-        "of the wrapper."
+        "poll, close, reload, and delay, plus the HTML global, aria-* and data-* "
+        "attributes of the wrapper."
     )
     raise TemplateSyntaxError(msg)
 
@@ -553,9 +625,21 @@ def _poll_option(parser: "Parser", raw: str) -> int | FilterExpression:
         raise TemplateSyntaxError(msg) from error
 
 
+def _close_option(parser: "Parser", raw: str) -> str | float | FilterExpression | None:
+    """Return a constant close result, or the expression each render resolves."""
+    expression = parser.compile_filter(raw)
+    value = expression.var
+    if expression.filters or (isinstance(value, Variable) and value.lookups):
+        return expression
+    constant: str | float | None = (
+        value.literal if isinstance(value, Variable) else value
+    )
+    return constant
+
+
 @register.tag(name="zone")
 def do_zone(parser: "Parser", token: "Token") -> ZoneNode:
-    """Compile `{% zone "name" tag=... poll=... reload=... %}` … `{% endzone %}`.
+    """Compile `{% zone "name" tag=... poll=... close=... reload=... %}` and its body.
 
     Registers nothing with the zone registry, derived from the compiled page template.
     """
@@ -569,6 +653,7 @@ def do_zone(parser: "Parser", token: "Token") -> ZoneNode:
 
 
 __all__ = [
+    "CLOSE_ATTR",
     "DEFAULT_DELAY_MS",
     "DELAY_ATTR",
     "KEEP",
@@ -586,5 +671,6 @@ __all__ = [
     "register",
     "render_zone_body",
     "render_zone_standalone",
+    "zone_reads",
     "zones_under",
 ]

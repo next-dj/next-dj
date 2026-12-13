@@ -171,7 +171,6 @@ The package splits by subject, one submodule per group of codes.
 - ``modules`` covers what a ``page.py`` declares.
 - ``processors`` covers the context processors a render runs.
 - ``structure`` covers the shape of a tree on disk.
-- ``zones`` covers a ``@context`` reading a key another callable bound to a zone.
 
 ``composed`` carries no check and holds the one walk of the composed page templates that :checkcode:`next.pages.W007` and the partial checks share, a ``RunMemo`` that ``forget_run_memos`` drops.
 

@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from next.deps import ContextReads
 from next.pages import Page
 from next.pages.registry import PageContextRegistry
 
@@ -62,13 +63,14 @@ class TestBenchPageContextRegistry:
         benchmark(registry.collect_context, page_path)
 
     @pytest.mark.benchmark(group="pages.registry")
-    def test_collect_context_zone_tagged_full_render(
+    def test_collect_context_reading_one_key_of_many(
         self, tmp_path: Path, benchmark
     ) -> None:
-        """Full render of zone-bound callables, where the filter runs but skips none."""
+        """A narrowed collect, the kept selection read before one callable runs."""
         page_path = tmp_path / "page.py"
         page_path.touch()
         registry = PageContextRegistry()
         for i in range(20):
-            registry.register_context(page_path, f"k_{i}", _context_func, zone=f"z_{i}")
-        benchmark(registry.collect_context, page_path)
+            registry.register_context(page_path, f"k_{i}", _context_func)
+        reads = ContextReads(keys=frozenset({"k_0"}))
+        benchmark(registry.collect_context, page_path, reads=reads)

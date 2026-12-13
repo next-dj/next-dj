@@ -9,6 +9,7 @@ import pytest
 from django.http import Http404, HttpRequest
 from django.test import override_settings
 
+from next.deps import ContextReads
 from next.pages import Page, page
 from next.pages.boundaries import SHELL_KEY, Caught
 from next.pages.manager import render as manager_render
@@ -460,11 +461,11 @@ class TestRenderContext:
         del context_data, request
         assert freed() is None
 
-    def test_a_zone_batch_gets_the_thunk_too(self, tmp_path: Path) -> None:
+    def test_a_narrowed_render_gets_the_thunk_too(self, tmp_path: Path) -> None:
         instance = Page()
         (leaf,) = write_page_chain(tmp_path, [("leaf", PLAIN)])
         context_data = instance.build_render_context(
-            leaf, requested_zones=frozenset({"z"})
+            leaf, reads=ContextReads(keys=frozenset({"z"}))
         )
         assert isinstance(context_data[METADATA_KEY], MetadataThunk)
 

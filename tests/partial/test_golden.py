@@ -93,6 +93,27 @@ def _zone_get() -> GoldenCase:
     )
 
 
+def _zone_close() -> GoldenCase:
+    html = (
+        '<div data-next-zone="export-progress" data-next-poll="2000" '
+        'data-next-close="{&quot;id&quot;:42}"><p>Export ready</p></div>'
+    )
+    envelope = (
+        Patches.versioned("9f3c2e1b")
+        .morph({"zone": "export-progress"}, html)
+        .envelope()
+    )
+    return GoldenCase(
+        name="zone_close",
+        envelope=envelope,
+        description=(
+            "A poll tick of a zone inside a layer: one morph whose wrapper carries "
+            "data-next-close, so the mount pass accepts the layer with its JSON result."
+        ),
+        version="9f3c2e1b",
+    )
+
+
 def _invalid_form() -> GoldenCase:
     html = (
         '<form data-next-action="ab12cd34">'
@@ -339,6 +360,7 @@ GOLDEN_CASES = [
     _remove_row(),
     _event_only(),
     _zone_get(),
+    _zone_close(),
     _invalid_form(),
     _invalid_form_extract(),
     _validate_form(),
@@ -429,6 +451,12 @@ class TestGoldenFixtureShape:
         assert data["assets"] == [
             {"kind": "css", "url": "/static/next/zoned.css", "load": "link"}
         ]
+
+    def test_zone_close_envelope_morphs_the_wrapper_with_its_close_result(self) -> None:
+        data = _envelope_data(_zone_close())
+        [op] = data["ops"]
+        assert (op["op"], op["target"]) == ("morph", {"zone": "export-progress"})
+        assert 'data-next-close="{&quot;id&quot;:42}"' in op["html"]
 
     def test_invalid_extract_envelope_marks_extract_on_the_form_target(self) -> None:
         data = _envelope_data(_invalid_form_extract())

@@ -108,7 +108,8 @@ Update ``notes/pages/page.py`` so the ``notes`` context honours ``q``, and publi
 Both callables read ``request.GET`` the same way, so the zone fetch and the full page agree on the filter.
 The filter narrows the notes of the scope, so a search never reaches a note of another user, and the login rule of :doc:`tutorial04` binds the zone request as it binds the page.
 The ``query`` context only feeds the input value, and the ``notes`` context drives the list.
-The ``DQuery`` marker reads the same parameter declaratively, and ``zone=`` on ``@context`` skips a callable on a zone ``GET`` for another zone, see :doc:`/content/topics/context`.
+The ``DQuery`` marker reads the same parameter declaratively, see :doc:`/content/topics/context`.
+The zone ``GET`` runs the context callables the ``note-list`` zone reads and leaves out the ones it does not need, see :ref:`topics-context-zone-render`.
 
 There is no handler and no JavaScript.
 Typing ``gro`` debounces, then sends one zone ``GET``.

@@ -9,11 +9,9 @@ from django.urls.converters import get_converters
 
 import next.pages.loaders as loaders_module
 from next.conf import next_framework_settings as s
-from next.deps import RegisteredParameterProvider
 from next.pages.checks import (
     check_context_functions,
     check_context_processor_signature,
-    check_context_reads_foreign_zone,
     check_context_registration_files,
     check_layout_templates,
     check_page_functions,
@@ -43,7 +41,6 @@ from tests.support import (
     next_framework_settings_stand_in,
     patch_checks_route_manager,
     patch_checks_route_manager_with_routers,
-    restored_provider_registry,
 )
 from tests.support.access import PAGE_HEAD
 from tests.support.checks import written
@@ -1048,157 +1045,6 @@ class TestPageModuleImports:
             for m in messages
             if m.id in {"next.pages.E005", "next.pages.E006", "next.pages.W003"}
         ] == []
-
-
-class TestContextReadsForeignZone:
-    """next.pages.E052 refuses a @context reading a key bound to a zone it misses."""
-
-    def _write_page(
-        self,
-        page_file: Path,
-        reader: str,
-        *,
-        imports: str = "",
-        zone: str | None = "table",
-    ) -> None:
-        binding = "" if zone is None else f", zone={zone!r}"
-        page_file.parent.mkdir(parents=True, exist_ok=True)
-        page_file.write_text(
-            "from next.pages import page\n"
-            f"{imports}"
-            f"\n@page.context('entries'{binding})\n"
-            "def entries():\n"
-            "    return ['a', 'b']\n\n"
-            f"{reader}"
-        )
-
-    def test_zone_less_reader_reports_an_error(self, tmp_path) -> None:
-        page_file = tmp_path / "page.py"
-        self._write_page(
-            page_file,
-            "@page.context('count')\ndef count(entries):\n    return len(entries)\n",
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            messages = check_context_reads_foreign_zone(None)
-        assert [m.id for m in messages] == ["next.pages.E052"]
-        assert "count" in messages[0].msg
-        assert "entries" in messages[0].msg
-        assert "'table'" in messages[0].msg
-        assert "UnansweredParameterError" in messages[0].msg
-        assert messages[0].obj == str(page_file)
-
-    def test_reader_bound_to_another_zone_reports_an_error(self, tmp_path) -> None:
-        page_file = tmp_path / "page.py"
-        self._write_page(
-            page_file,
-            "@page.context('count', zone='side')\n"
-            "def count(entries):\n"
-            "    return len(entries)\n",
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            messages = check_context_reads_foreign_zone(None)
-        assert [m.id for m in messages] == ["next.pages.E052"]
-
-    def test_reader_bound_to_the_same_zone_is_silent(self, tmp_path) -> None:
-        page_file = tmp_path / "page.py"
-        self._write_page(
-            page_file,
-            "@page.context('count', zone='table')\n"
-            "def count(entries):\n"
-            "    return len(entries)\n",
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_context_reads_foreign_zone(None) == []
-
-    def test_reader_with_a_default_is_silent(self, tmp_path) -> None:
-        page_file = tmp_path / "page.py"
-        self._write_page(
-            page_file,
-            "@page.context('count')\n"
-            "def count(entries=None):\n"
-            "    return len(entries or [])\n",
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_context_reads_foreign_zone(None) == []
-
-    def test_query_parameter_of_the_same_name_is_silent(self, tmp_path) -> None:
-        page_file = tmp_path / "page.py"
-        self._write_page(
-            page_file,
-            "@page.context('count')\n"
-            "def count(entries: DQuery[int]):\n"
-            "    return entries\n",
-            imports="from next.urls import DQuery\n",
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_context_reads_foreign_zone(None) == []
-
-    def test_url_parameter_of_the_same_name_is_silent(self, tmp_path) -> None:
-        page_file = tmp_path / "[entries]" / "page.py"
-        self._write_page(
-            page_file,
-            "@page.context('count')\ndef count(entries):\n    return entries\n",
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_context_reads_foreign_zone(None) == []
-
-    def test_a_registered_provider_silences_the_error(self, tmp_path) -> None:
-        page_file = tmp_path / "page.py"
-        self._write_page(
-            page_file,
-            "@page.context('count')\ndef count(entries):\n    return len(entries)\n",
-        )
-        with restored_provider_registry():
-
-            class EntriesProvider(RegisteredParameterProvider):
-                priority = 5
-
-                def can_handle(self, param, context) -> bool:
-                    return param.name == "entries"
-
-                def resolve(self, param, context) -> object:
-                    return []
-
-            with patch_checks_route_manager(pages_directory=tmp_path):
-                assert check_context_reads_foreign_zone(None) == []
-
-    def test_page_without_a_zone_bound_context_is_silent(self, tmp_path) -> None:
-        self._write_page(
-            tmp_path / "page.py",
-            "@page.context('count')\ndef count(entries):\n    return len(entries)\n",
-            zone=None,
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_context_reads_foreign_zone(None) == []
-
-    def test_a_parameter_no_zone_binds_is_silent(self, tmp_path) -> None:
-        self._write_page(
-            tmp_path / "page.py",
-            "@page.context('count')\ndef count(title):\n    return title\n",
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_context_reads_foreign_zone(None) == []
-
-    def test_an_unreadable_signature_reads_no_parameter(self, tmp_path) -> None:
-        self._write_page(
-            tmp_path / "page.py",
-            "@page.context('count')\n"
-            "def count(entries):\n"
-            "    return len(entries)\n\n"
-            "count.__signature__ = 'unreadable'\n",
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_context_reads_foreign_zone(None) == []
-
-    def test_a_route_the_parser_refuses_captures_nothing(self, tmp_path) -> None:
-        page_file = tmp_path / "[int:a:b]" / "page.py"
-        self._write_page(
-            page_file,
-            "@page.context('count')\ndef count(entries):\n    return len(entries)\n",
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            messages = check_context_reads_foreign_zone(None)
-        assert [m.id for m in messages] == ["next.pages.E052"]
 
 
 class TestSingleKeylessContext:

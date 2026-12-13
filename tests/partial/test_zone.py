@@ -1,6 +1,7 @@
 import functools
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from django.test import RequestFactory, override_settings
 from next.assets import AssetCollector
 from next.assets.runtime import BUNDLE_NOTE
 from next.partial.zone import (
+    CLOSE_ATTR,
     DELAY_ATTR,
     MAX_POLL_MS,
     MIN_POLL_MS,
@@ -24,9 +26,11 @@ from next.partial.zone import (
     ZonePartial,
     render_zone_body,
     render_zone_standalone,
+    zone_reads,
     zones_under,
 )
 from next.permissions.nodes import HasPermNode
+from next.reads import Reading, Reads
 from next.seeding import COLLECTOR_KEY, TEMPLATE_PATH_KEY
 from next.testing import override_next_settings
 
@@ -149,7 +153,7 @@ class TestZoneTagSyntax:
             Template('{% zone "z" lazy="load" %}b{% endzone %}')
         assert str(raised.value) == (
             "{% zone %} got an unknown option 'lazy'. The valid options are tag, "
-            "poll, reload, and delay, plus the HTML global, aria-* and data-* "
+            "poll, close, reload, and delay, plus the HTML global, aria-* and data-* "
             "attributes of the wrapper."
         )
 
@@ -270,6 +274,37 @@ class TestZoneTagSyntax:
         assert isinstance(poll, FilterExpression)
         assert poll.token == token
 
+    @pytest.mark.parametrize(
+        ("token", "close"),
+        [
+            pytest.param('"done"', "done", id="string"),
+            pytest.param("0", 0, id="zero"),
+            pytest.param("1.5", 1.5, id="float"),
+        ],
+    )
+    def test_a_constant_close_compiles_to_its_value_outside_the_fixed_attrs(
+        self, token: str, close: object
+    ) -> None:
+        template = Template('{% zone "z" close=' + token + " %}b{% endzone %}")
+        options = _zone(template).options
+        assert (options.close, options.fixed) == (close, "")
+
+    @pytest.mark.parametrize(
+        "token",
+        [
+            pytest.param("result", id="variable"),
+            pytest.param('result|default:"done"', id="filtered-variable"),
+            pytest.param('"done"|upper', id="filtered-string"),
+        ],
+    )
+    def test_a_variable_or_filtered_close_compiles_to_an_expression(
+        self, token: str
+    ) -> None:
+        template = Template('{% zone "z" close=' + token + " %}b{% endzone %}")
+        close = _zone(template).options.close
+        assert isinstance(close, FilterExpression)
+        assert close.token == token
+
     def test_stray_bit_without_equals_raises(self) -> None:
         with pytest.raises(TemplateSyntaxError, match="'garbage' is missing '='"):
             Template('{% zone "z" garbage %}body{% endzone %}')
@@ -284,7 +319,9 @@ class TestZoneTagSyntax:
             Template('{% zone "z" pol="5s" %}body{% endzone %}')
 
     def test_unknown_option_error_lists_the_valid_keys(self) -> None:
-        with pytest.raises(TemplateSyntaxError, match="tag, poll, reload, and delay"):
+        with pytest.raises(
+            TemplateSyntaxError, match="tag, poll, close, reload, and delay"
+        ):
             Template('{% zone "z" lzay="load" %}body{% endzone %}')
 
     @pytest.mark.parametrize(
@@ -543,6 +580,23 @@ class TestZoneOptions:
     ) -> None:
         assert _options(poll).attrs_for("p", None, Context(context)) == attrs
 
+    @pytest.mark.parametrize(
+        "close",
+        [
+            pytest.param('"done"', id="constant"),
+            pytest.param("result", id="expression"),
+        ],
+    )
+    def test_an_analysis_reads_a_close_as_declared(self, close: str) -> None:
+        source = (
+            '{% zone "p" poll=interval close=' + close + ' class="c" %}b{% endzone %}'
+        )
+        options = _zone(Template(source)).options
+        assert (options.fixed, options.declared_attrs) == (
+            ' class="c"',
+            f' {POLL_ATTR}="" class="c" {CLOSE_ATTR}=""',
+        )
+
     def test_a_refused_poll_warns_once_per_template(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -563,6 +617,28 @@ class TestZoneOptions:
         template = Template('{% zone "p" tag="ul" poll="5s" %}b{% endzone %}')
         node = template.nodelist.get_nodes_by_type(ZoneNode)[0]
         assert node.options == ZoneOptions(tag="ul", poll=5000)
+
+    @pytest.mark.parametrize(
+        ("options", "names"),
+        [
+            pytest.param('poll="5s" close="done"', set(), id="constants"),
+            pytest.param("close=True", set(), id="builtin"),
+            pytest.param("poll=interval", {"interval"}, id="poll"),
+            pytest.param("close=job.done", {"job"}, id="close"),
+            pytest.param(
+                "poll=interval|default:fallback close=result",
+                {"interval", "fallback", "result"},
+                id="both",
+            ),
+        ],
+    )
+    def test_a_zone_reads_its_wrapper_expressions(
+        self, options: str, names: set[str]
+    ) -> None:
+        source = '{% zone "p" ' + options + " %}{{ body }}{% endzone %}"
+        node = _zone(Template(source))
+        assert node.options.reads == names
+        assert zone_reads(node, Reading()) == Reads(frozenset(names))
 
 
 class TestRenderZoneStandalone:
@@ -695,6 +771,100 @@ class TestZonePollFromContext:
         assert len(warnings) == 1
         assert warnings[0].startswith('{% zone "t" %} poll= refuses its value, ')
         assert warnings[0].endswith(". The zone renders unpolled.")
+
+
+def _circular() -> list[object]:
+    loop: list[object] = []
+    loop.append(loop)
+    return loop
+
+
+# Builders, as pytest-lazy-fixtures recurses into a parametrized value at collection.
+_UNSERIALIZABLE = (
+    pytest.param(object, id="object"),
+    pytest.param(_circular, id="circular"),
+)
+_CLOSER = '{% zone "t" close=result class="c" %}b{% endzone %}'
+
+
+@pytest.mark.parametrize(
+    "render",
+    [pytest.param(_render, id="inline"), pytest.param(_standalone, id="standalone")],
+)
+class TestZoneCloseFromContext:
+    """A `close=` value resolves on each render into the JSON the layer closes with."""
+
+    @pytest.mark.parametrize(
+        ("token", "context", "result"),
+        [
+            pytest.param("result", {"result": True}, "true", id="true"),
+            pytest.param("result", {"result": 0}, "0", id="zero"),
+            pytest.param(
+                "result", {"result": {"id": 42}}, "{&quot;id&quot;:42}", id="mapping"
+            ),
+            pytest.param(
+                "result",
+                {"result": "<b>&"},
+                "&quot;&lt;b&gt;&amp;&quot;",
+                id="escaped-text",
+            ),
+            pytest.param('"done"', {}, "&quot;done&quot;", id="constant"),
+            pytest.param(
+                'result|default:"done"', {}, "&quot;done&quot;", id="default-filter"
+            ),
+        ],
+    )
+    def test_a_result_is_written_as_json_after_the_wrapper_attrs(
+        self, render, token: str, context: dict[str, object], result: str
+    ) -> None:
+        out = render(
+            '{% zone "t" close=' + token + ' class="c" %}b{% endzone %}', **context
+        )
+        assert out == f'<div {ZONE_ATTR}="t" class="c" {CLOSE_ATTR}="{result}">b</div>'
+
+    @pytest.mark.parametrize(
+        "context",
+        [
+            pytest.param({"result": None}, id="none"),
+            pytest.param({"result": ""}, id="empty"),
+            pytest.param({"result": False}, id="false"),
+            pytest.param({}, id="missing"),
+            pytest.param({"result": _missing_row}, id="silent-failure"),
+        ],
+    )
+    def test_no_result_leaves_the_layer_open(
+        self, render, context: dict[str, object]
+    ) -> None:
+        assert render(_CLOSER, **context) == f'<div {ZONE_ATTR}="t" class="c">b</div>'
+
+    @pytest.mark.parametrize("loud", _LOUD)
+    @pytest.mark.parametrize("build", _UNSERIALIZABLE)
+    def test_an_unserializable_result_raises_when_loading_fails_loudly(
+        self, render, loud, build: Callable[[], object]
+    ) -> None:
+        with (
+            loud(),
+            pytest.raises(
+                TemplateSyntaxError,
+                match=re.escape('{% zone "t" %} close= cannot serialize its value, '),
+            ),
+        ):
+            render(_CLOSER, result=build())
+
+    @pytest.mark.parametrize("build", _UNSERIALIZABLE)
+    def test_an_unserializable_result_leaves_the_layer_open_and_warns_once(
+        self, render, build: Callable[[], object], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        value = build()
+        with caplog.at_level(logging.WARNING, logger=_ZONE_LOGGER):
+            outs = {render(_CLOSER, result=value) for _ in range(2)}
+        warnings = [r.getMessage() for r in caplog.records if r.name == _ZONE_LOGGER]
+        assert outs == {f'<div {ZONE_ATTR}="t" class="c">b</div>'}
+        assert len(warnings) == 1
+        assert warnings[0].startswith(
+            '{% zone "t" %} close= cannot serialize its value, '
+        )
+        assert warnings[0].endswith(". The zone renders without closing its layer.")
 
 
 class TestZoneDebugContract:

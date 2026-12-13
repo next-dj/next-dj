@@ -17,7 +17,7 @@ async def arun_graph(graph: ContextGraph, file_path: Path = LEAF, **kwargs):
         "request": None,
         "url_kwargs": {},
         "dep_cache": {},
-        "requested_zones": None,
+        "selected": None,
         **kwargs,
     }
     return await acollect(graph, file_path, **options)

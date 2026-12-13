@@ -231,7 +231,10 @@ export interface LayerBridge {
   resolveSelector(selector: string, root: ParentNode): Element | null;
   urlFor(el: Element): string;
   open(opener: null, href?: PageUrl, zone?: string): unknown;
-  close(detail: { result?: unknown; dismiss?: boolean; reason?: string }): void;
+  close(
+    detail: { result?: unknown; dismiss?: boolean; reason?: string },
+    layer?: Element | string | null,
+  ): void;
   head(patch: HeadPatch, page?: string): void;
   toast(text: string, variant: string): Element;
 }
@@ -283,6 +286,7 @@ interface ApplyState {
   requestKey: string | undefined;
   page: string | undefined;
   owner: string | undefined;
+  layer: Element | null | undefined;
   zones: string[] | undefined;
   isCurrent: ApplyOptions["isCurrent"];
   styled: boolean;
@@ -303,6 +307,9 @@ export interface ApplyOptions {
   page?: string | undefined;
   // The page a meta op belongs to, apart from page so a stream never scopes zones.
   owner?: string | undefined;
+  // The dialog of the request a layer.close op closes, null outside every layer.
+  // Absent, the op closes the layer showing owner, else the top layer.
+  layer?: Element | null | undefined;
   zones?: string[] | undefined;
   // Nodes a snapshot keeps with the styles the page applied, see MorphOptions.styled.
   styled?: boolean | undefined;
@@ -539,14 +546,18 @@ export class Applier {
       const href = patch.href === undefined ? undefined : applier.#url(patch.href);
       applier.#layers()?.open(null, href, patch.zone);
     },
-    "layer.close"(applier, patch) {
+    "layer.close"(applier, patch, state) {
       // Only an explicit close patch reaches the stack, so a validation error, which
-      // addresses no layer, leaves the modal open.
-      applier.#layers()?.close({
-        result: patch.result,
-        dismiss: patch.dismiss === true,
-        ...(patch.reason !== undefined ? { reason: patch.reason } : {}),
-      });
+      // addresses no layer, leaves the modal open. A reply that arrives after a nested
+      // layer opened still closes the layer it was sent from, never the one on top.
+      applier.#layers()?.close(
+        {
+          result: patch.result,
+          dismiss: patch.dismiss === true,
+          ...(patch.reason !== undefined ? { reason: patch.reason } : {}),
+        },
+        state.layer === undefined ? state.owner : state.layer,
+      );
     },
     // The item joins the mount pass like any inserted node, so onMount enhances it.
     toast(applier, patch, state) {
@@ -649,6 +660,7 @@ export class Applier {
       requestKey: key,
       page,
       owner,
+      layer: options.layer,
       zones,
       isCurrent,
       styled: options.styled === true,

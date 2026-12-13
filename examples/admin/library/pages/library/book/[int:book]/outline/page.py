@@ -31,7 +31,7 @@ def manuscript_url(book: DObject[Book]) -> str:
     return page_reverse("library/book/[int:book]/manuscript", book=book.pk)
 
 
-@context("outline", zone="outline")
+@context("outline")
 def outline(book: DObject[Book]) -> dict[str, Any]:
     """Return the chapters of the book in reading order with their total length."""
     return {"chapters": list(book.chapters.all()), "words": book.chapters.total_words()}

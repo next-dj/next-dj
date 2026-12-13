@@ -802,6 +802,102 @@ describe("layer requests carry the host origin", () => {
   });
 });
 
+describe("a zone marked done accepts the layer that holds it", () => {
+  let layers: Stack;
+  let dispatched: Dispatched[];
+  let requests: { url: string; zone: string; headers?: Record<string, string> }[];
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    window.history.replaceState(null, "", "/host/");
+    dispatched = [];
+    requests = [];
+    layers = createTrackedLayers({
+      dispatch: (event, detail) => dispatched.push({ event, detail }),
+      fetch: async (request) => {
+        requests.push(request);
+      },
+      document,
+      dialog: mockDialog().adapter,
+    });
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  function closes(): string[] {
+    return dispatched.flatMap(({ event, detail }) =>
+      event === "partial:layer-accepted"
+        ? [`accepted ${JSON.stringify(detail.result)}`]
+        : event === "partial:layer-dismissed"
+          ? [`dismissed ${String(detail.reason)}`]
+          : [],
+    );
+  }
+
+  function rootOf(zone: string): Element {
+    return document.querySelector(`dialog [data-next-zone="${zone}"]`)!;
+  }
+
+  it("accepts with the parsed result and re-GETs the opener's zone for the host", async () => {
+    const opener = document.createElement("a");
+    opener.setAttribute("data-next-accepted", "request-list");
+    document.body.append(opener);
+    await layers.open(opener, "/export/", "export");
+    requests.length = 0;
+    rootOf("export").innerHTML = `<p data-next-close='{"id":42}'>done</p>`;
+    layers.scan(rootOf("export"));
+    expect(closes()).toEqual(['accepted {"id":42}']);
+    expect(requests).toEqual([
+      {
+        url: resolved("/host/"),
+        zone: "request-list",
+        headers: { [HEADER_ZONE]: "request-list", [HEADER_ORIGIN]: "/host/" },
+      },
+    ]);
+    expect(layers.size()).toBe(0);
+  });
+
+  it.each<[string, () => Element, string, string[], number]>([
+    [
+      "an element outside every layer closes nothing",
+      () => document.body,
+      '<p data-next-close="1"></p>',
+      [],
+      2,
+    ],
+    [
+      "two marked elements close their layer once",
+      () => rootOf("upper"),
+      '<p data-next-close="1"></p><p data-next-close="2"></p>',
+      ["accepted 1"],
+      1,
+    ],
+    [
+      "a marked lower layer dismisses the one above it first",
+      () => rootOf("lower"),
+      '<p data-next-close="1"></p>',
+      ["dismissed parent", "accepted 1"],
+      0,
+    ],
+    [
+      "an unreadable value closes nothing",
+      () => rootOf("upper"),
+      '<p data-next-close="{done"></p>',
+      [],
+      2,
+    ],
+  ])("%s", async (_name, container, html, closed, left) => {
+    await layers.open(null, "/a/", "lower");
+    await layers.open(null, "/b/", "upper");
+    container().insertAdjacentHTML("beforeend", html);
+    layers.scan(document);
+    expect(closes()).toEqual(closed);
+    expect(layers.size()).toBe(left);
+  });
+});
+
 describe("urlFor resolves the page that owns an element", () => {
   beforeEach(() => {
     document.body.innerHTML = "";

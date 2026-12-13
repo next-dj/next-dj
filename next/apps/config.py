@@ -11,6 +11,7 @@ from next.conf.signals import settings_reloaded
 from next.lifecycle import register_participant
 from next.pages.declarations import register_declaration
 from next.ports import page_passes, page_scripts
+from next.reads import register_node_reads
 
 from . import autodiscover, components
 from .areas import CHECK_MODULES, MANIFESTS
@@ -56,6 +57,8 @@ def _composed(manifest: Manifest) -> None:
         page_scripts.register(provider)
     for page_pass in manifest.passes:
         page_passes.register(page_pass)
+    for key, reader in manifest.reads:
+        register_node_reads(key, reader)
 
 
 class NextFrameworkConfig(AppConfig):

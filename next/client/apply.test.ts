@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Applier, parseEnvelope } from "./apply";
 import type {
+  ApplyOptions,
   Asset,
   AssetBridge,
   BeforeApply,
@@ -9,10 +10,14 @@ import type {
   MountRegistry,
   Target,
 } from "./apply";
+import { createLayers } from "./layers";
 import type { Bounds } from "./morph";
 import { createNavigation } from "./navigation";
 import { createDiagnostics } from "./diagnostics";
-import { resolved, stubBridge } from "./test-doubles";
+import { markBusy } from "./protocol";
+import { createStack } from "./stack";
+import type { Stack } from "./stack";
+import { landed, resolved, stubBridge } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -2435,6 +2440,103 @@ describe("Applier layer, toast, and url verbs", () => {
     applier.apply(envelope([{ op: "inner", target: { form: "u1" }, html: "patched" }]));
     expect(document.getElementById("modal-form")!.innerHTML).toBe("patched");
     expect(document.getElementById("page-form")!.innerHTML).toBe("");
+  });
+});
+
+describe("Applier layer.close shuts the layer its request came from", () => {
+  interface Opened {
+    lower: HTMLDialogElement;
+    host: string;
+  }
+
+  let layers: Stack;
+  let closed: string[];
+
+  beforeEach(async () => {
+    document.body.innerHTML = "";
+    closed = [];
+    const dispatch = (event: string, detail: Record<string, unknown>): void => {
+      if (event === "partial:layer-accepted")
+        closed.push(`accepted ${String(detail.result)}`);
+      if (event === "partial:layer-dismissed")
+        closed.push(`dismissed ${String(detail.reason)}`);
+    };
+    layers = createStack({
+      dispatch,
+      chunk: landed(createLayers),
+      build: (factory) =>
+        factory({
+          dispatch,
+          fetch: async () => undefined,
+          document,
+          dialog: { open: () => () => undefined },
+          navigation: createNavigation({ dispatch: () => undefined }),
+          mark: markBusy,
+        }),
+      popped: () => undefined,
+      navigate: () => undefined,
+    });
+  });
+
+  afterEach(() => {
+    layers._reset();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it.each<[string, (opened: Opened) => ApplyOptions, string[], boolean[]]>([
+    [
+      "the lower layer a sender inside it names",
+      ({ lower }) => ({ layer: lower }),
+      ["dismissed parent", "accepted 1"],
+      [false, false],
+    ],
+    [
+      "no layer for a sender outside every layer, whatever its page",
+      () => ({ layer: null, owner: "/b/" }),
+      [],
+      [true, true],
+    ],
+    [
+      "the top layer for a caller naming neither",
+      () => ({}),
+      ["accepted 1"],
+      [true, false],
+    ],
+    [
+      "the layer showing the page of a stream",
+      () => ({ owner: "/a/" }),
+      ["dismissed parent", "accepted 1"],
+      [false, false],
+    ],
+    [
+      "no layer for a stream of the host page",
+      ({ host }) => ({ owner: host }),
+      [],
+      [true, true],
+    ],
+    [
+      "no layer for a stream of a page none shows",
+      () => ({ owner: "/gone/" }),
+      [],
+      [true, true],
+    ],
+  ])("closes %s", async (_name, options, events, open) => {
+    const host = location.pathname;
+    await layers.open(null, "/a/", "a");
+    await layers.open(null, "/b/", "b");
+    const [lower, upper] = document.querySelectorAll("dialog");
+    const applier = new Applier({
+      dispatch: () => undefined,
+      mergeContext: () => undefined,
+      document,
+      layers: () => layers,
+    });
+    applier.apply(
+      envelope([{ op: "layer.close", result: 1 }]),
+      options({ lower: lower!, host }),
+    );
+    expect(closed).toEqual(events);
+    expect([lower!.isConnected, upper!.isConnected]).toEqual(open);
   });
 });
 

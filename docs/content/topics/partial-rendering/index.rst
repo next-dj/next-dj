@@ -47,7 +47,7 @@ The rest of the section deepens one concern at a time.
    Modals opened from a link or from a handler, the zone each one loads, and the CSS hooks the runtime leaves behind.
 
 :doc:`done-choreographies`
-   The two ways a wizard inside a modal refreshes the list on the page beneath it, compared.
+   The ways a wizard inside a modal refreshes the list on the page beneath it, compared.
 
 :doc:`co-located-js`
    Idioms for co-located JavaScript that survives a partial update, and the one anti-pattern that does not.

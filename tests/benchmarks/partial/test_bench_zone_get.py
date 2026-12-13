@@ -61,14 +61,14 @@ def _cheap_provider() -> str:
 def _zone_view(
     directory: Path, *, providers: int = 0
 ) -> Generator[Callable[..., HttpResponseBase]]:
-    """Build the unified view of a ten-zone page with `providers` zone-gated callables.
+    """Build the unified view of a ten-zone page with `providers` context callables.
 
-    Each provider is bound to its own zone, so a tick runs one and filters the rest.
+    Each provider feeds its own zone, so a tick runs one and leaves the rest out.
     """
     page_file = build_layout_page(directory, layouts=2, template=_ZONED_TEMPLATE)
     registry = page_singleton._context_manager
     for i in range(providers):
-        registry.register_context(page_file, f"k_{i}", _cheap_provider, zone=f"z_{i}")
+        registry.register_context(page_file, f"k_{i}", _cheap_provider)
     module = load_python_module_memo(page_file)
     view = unified_view(page_singleton, page_file, module)
     try:

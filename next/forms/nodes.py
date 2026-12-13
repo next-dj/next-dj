@@ -25,6 +25,7 @@ from next.forms.uid import (
     posted_origin_path,
 )
 from next.forms.widgets import bind_component_widgets
+from next.reads import Reading, Reads, opaque, own_reads
 from next.seeding import (
     ACTION_ANCHOR_KEY,
     COLLECTOR_KEY,
@@ -40,6 +41,8 @@ from next.wire import ACTION_ATTR
 
 
 _CSRF_INPUT: Final = '<input type="hidden" name="csrfmiddlewaretoken" value="{}">'
+_FORM: Final = "form"
+_WIZARD: Final = "wizard"
 
 
 if TYPE_CHECKING:
@@ -244,9 +247,9 @@ class FormNode(template.Node):
         )
         hidden_inputs = self._build_hidden_inputs(context, request)
 
-        push_kwargs: dict[str, object] = {"form": form_instance}
+        push_kwargs: dict[str, object] = {_FORM: form_instance}
         if wizard_instance is not None:
-            push_kwargs["wizard"] = wizard_instance
+            push_kwargs[_WIZARD] = wizard_instance
         with context.push(**push_kwargs):
             content = self._render_body(context, frame)
 
@@ -265,4 +268,18 @@ class FormNode(template.Node):
             return self.nodelist.render(context)
 
 
-__all__ = ["FormNode", "anchor_lookup_from_context"]
+def form_reads(node: template.Node, reading: Reading) -> Reads:
+    """Return what `{% form %}` reads, the form its action names in the context too.
+
+    An action named by a variable reads a key only a render knows, so any name. The
+    body reads the `form` the tag always pushes as bound, a `wizard` only sometimes.
+    """
+    found = own_reads(node, reading) | Reads(inner=frozenset({_FORM}))
+    expression = cast("FormNode", node).action_expr
+    name = expression.var
+    if expression.filters or not isinstance(name, str):
+        return found | opaque(node)
+    return found | Reads(frozenset({name}))
+
+
+__all__ = ["FormNode", "anchor_lookup_from_context", "form_reads"]

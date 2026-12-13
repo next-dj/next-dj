@@ -27,6 +27,7 @@ from next.forms.nodes import FormNode
 from next.forms.rendering import ErrorRenderParams, render_form_page_with_errors
 from next.forms.wizard import FormWizard
 from next.partial.keys import KEY_ATTR, TARGET_ATTR
+from next.reads import Reading, Reads
 from next.testing import NextClient
 from tests.forms.actions import SimpleForm
 from tests.support import routed, write_page
@@ -331,6 +332,37 @@ class TestFormTagSyntax:
             form_engine.from_string(
                 f'{{% form "simple_form" {attr}="/x/" %}}x{{% endform %}}'
             )
+
+    @pytest.mark.parametrize(
+        ("source", "found"),
+        [
+            pytest.param(
+                '{% form "simple_form" class=tone %}{{ note }}{% endform %}',
+                Reads(frozenset({"simple_form", "tone", "note"})),
+                id="literal-action",
+            ),
+            pytest.param(
+                '{% form "simple_form" %}{{ form.name }}{{ wizard }}{% endform %}',
+                Reads(frozenset({"simple_form", "wizard"})),
+                id="pushed-form",
+            ),
+            pytest.param(
+                "{% form action %}x{% endform %}",
+                Reads(frozenset({"action"}), frozenset({"next.forms.nodes.FormNode"})),
+                id="variable-action",
+            ),
+            pytest.param(
+                '{% action_url "simple_form" as target %}{{ target }}',
+                Reads(frozenset()),
+                id="action-url",
+            ),
+        ],
+    )
+    def test_the_names_a_form_reads(
+        self, form_engine, source: str, found: Reads
+    ) -> None:
+        nodelist = form_engine.from_string(source).nodelist
+        assert Reading().nodelist(nodelist) == found
 
 
 class TestFormTagRender:

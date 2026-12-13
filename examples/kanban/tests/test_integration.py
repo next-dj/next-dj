@@ -9,6 +9,8 @@ import pytest
 from django.contrib.auth.models import AnonymousUser, User
 from django.core.asgi import get_asgi_application
 from django.core.management import call_command
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from kanban.demo import DEMO_PASSWORD
 from kanban.models import Board, BoardQuerySet, Card, Column
@@ -571,6 +573,21 @@ class TestInheritedHeaderCount:
         assert step.kind is CutKind.SLOT
         assert step.envelope is not None
         assert "1 active boards" in step.envelope.html_for_zone("account")
+
+    def test_a_board_zone_get_skips_the_count_the_zone_never_reads(
+        self, next_client: NextClient, board: Board
+    ) -> None:
+        with CaptureQueriesContext(connection) as queries:
+            response = next_client.get_zones(f"/board/{board.pk}/", "board")
+
+        assert response.status_code == 200
+        assert 'id="kanban-board"' in envelope_of(response).html_for_zone("board")
+        counts = [
+            query["sql"]
+            for query in queries.captured_queries
+            if "COUNT(" in query["sql"] and 'FROM "kanban_board"' in query["sql"]
+        ]
+        assert counts == []
 
 
 class TestCdnCachePolicy:

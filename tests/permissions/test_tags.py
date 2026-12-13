@@ -8,6 +8,7 @@ from next.components import render_component
 from next.djx import Template
 from next.pages import page
 from next.permissions.nodes import HasPermNode
+from next.reads import Reading, Reads
 from tests.support import (
     PermissionHolder,
     build_zone_request,
@@ -222,6 +223,13 @@ class TestLiteralPerm:
         template = Template(f"{{% has_perm {bit} %}}x{{% endhas_perm %}}")
         (node,) = template.nodelist.get_nodes_by_type(HasPermNode)
         assert node.literal_perm() == expected
+
+    def test_the_names_the_tag_reads(self) -> None:
+        template = Template(
+            "{% has_perm perm row %}{{ yes }}{% else %}{{ no }}{% endhas_perm %}"
+        )
+        found = Reading().nodelist(template.nodelist)
+        assert found == Reads(frozenset({"perm", "row", "user", "yes", "no"}))
 
     def test_both_branches_are_child_nodelists(self) -> None:
         template = Template(_GRANTED)

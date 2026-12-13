@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from next.pages.metadata import Metadata
     from next.pages.metadata.markers import Segment
     from next.pages.metadata.registry import MetadataRegistrations, PageMetadataRegistry
-    from next.pages.registry import PageContextRegistry, ZoneBinding
+    from next.pages.registry import ContextBinding, PageContextRegistry
 
 
 class PageRegistrations:
@@ -51,7 +51,6 @@ class PageRegistrations:
         inherit_context: bool = False,
         serialize: bool = False,
         serializer: JsContextSerializer | None = None,
-        zone: str | None = None,
         guard: bool = False,
     ) -> Callable[[C], C]: ...
     def context(
@@ -61,12 +60,11 @@ class PageRegistrations:
         inherit_context: bool = False,
         serialize: bool = False,
         serializer: JsContextSerializer | None = None,
-        zone: str | None = None,
         guard: bool = False,
     ) -> Callable[..., Any]:
         """Register a keyed or dict-merge `@context` for the file declaring `func`.
 
-        `serialize=True` publishes, `zone=` binds, `guard=True` runs at every admission.
+        `serialize=True` publishes, and `guard=True` runs it at every admission.
         """
         registered_from = registering_file()
 
@@ -82,7 +80,6 @@ class PageRegistrations:
                 inherit_context=inherit_context,
                 serialize=serialize,
                 serializer=serializer,
-                zone=zone,
             )
             if guard:
                 self._context_manager.declare_guard(declared_in, key, guard=guard)
@@ -90,9 +87,9 @@ class PageRegistrations:
 
         return decorator(func_or_key) if callable(func_or_key) else decorator
 
-    def zone_bindings(self) -> dict[Path, tuple[ZoneBinding, ...]]:
-        """Return the zone view of every registered `@context`, keyed by file."""
-        return self._context_manager.zone_bindings()
+    def context_bindings(self) -> dict[Path, tuple[ContextBinding, ...]]:
+        """Return every registered `@context` with its key and name, keyed by file."""
+        return self._context_manager.context_bindings()
 
     @overload
     def metadata[C: Callable[..., Any]](self, func: C, /) -> C: ...

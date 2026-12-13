@@ -1075,6 +1075,42 @@ describe("Wire sweep", () => {
     document.body.innerHTML = "";
   });
 
+  it("abortWithin aborts the queued requests filling a root and spares the rest", async () => {
+    document.body.innerHTML =
+      '<dialog id="d"><div id="b" data-next-boundary="b"></div></dialog>' +
+      '<div id="c" data-next-boundary="c"></div>';
+    const inside = document.getElementById("b")!;
+    const signals: AbortSignal[] = [];
+    let answer!: (response: Response) => void;
+    const h = makeWire((url, init) =>
+      init.method === "POST"
+        ? new Promise<Response>((resolve) => (answer = resolve))
+        : hanging(signals)(url, init),
+    );
+    const filling = h.wire.fetch({ url: "/p/", queue: "b", boundaries: [inside] });
+    const outside = h.wire.fetch({
+      url: "/p/",
+      queue: "c",
+      boundaries: [document.getElementById("c")!],
+    });
+    const mutation = h.wire.fetch({
+      url: "/_next/form/u/",
+      method: "POST",
+      uid: "u",
+      boundaries: [inside],
+    });
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    h.wire.abortWithin(document.getElementById("d")!);
+    await expect(filling).resolves.toMatchObject({ status: "dropped" });
+    expect(signals[1]!.aborted).toBe(false);
+    answer(envelopeResponse(ENVELOPE));
+    await expect(mutation).resolves.toMatchObject({ status: "ok" });
+    h.wire.abort("c");
+    await outside;
+    document.body.innerHTML = "";
+  });
+
   it("leaves a queued request with no element to fill running", async () => {
     const signals: AbortSignal[] = [];
     const h = makeWire(hanging(signals));
@@ -3124,6 +3160,27 @@ describe("Wire overload breaker", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect((await tick).status).toBe("ok");
     expect(h.calls).toHaveLength(2);
+  });
+
+  it("abortWithin drops a held background request filling the root before it sends", async () => {
+    document.body.innerHTML =
+      '<dialog id="d"><div id="b" data-next-boundary="b"></div></dialog>';
+    const h = await answered(
+      busy(429, { "Retry-After": "2" }),
+      envelopeResponse(ENVELOPE),
+    );
+    await h.send();
+    const tick = h.wire.fetch({
+      url: "/p/",
+      queue: "b",
+      boundaries: [document.getElementById("b")!],
+      background: true,
+    });
+    h.wire.abortWithin(document.getElementById("d")!);
+    expect((await tick).status).toBe("dropped");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.calls).toHaveLength(1);
+    document.body.innerHTML = "";
   });
 
   it("holds an unqueued background request until the window closes", async () => {

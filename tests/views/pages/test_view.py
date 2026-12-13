@@ -413,13 +413,7 @@ class TestFullPageResponseDeclaresItsNegotiation:
         assert varied.isdisjoint(name.lower() for name in VARY_HEADERS)
 
 
-_RENDER_ARGUMENT_NAMES = (
-    "dep_cache",
-    "file_path",
-    "namespace",
-    "requested_zones",
-    "url_kwargs",
-)
+_RENDER_ARGUMENT_NAMES = ("dep_cache", "file_path", "namespace", "reads", "url_kwargs")
 
 
 class TestRenderArgumentNamesAsUrlKwargs:

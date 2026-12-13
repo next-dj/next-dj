@@ -376,8 +376,8 @@ The head is rendered on the rows that compose the whole document, the full page 
 ``Patches.meta`` is the one caller outside the head, and it runs the inherited callables of the origin chain only after the origin page has admitted the request.
 
 The ``@context`` column hides one difference worth naming.
-The form re-render and the origin zone morph build the context with no zone batch, so every page-level callable runs, ``zone=``-tagged ones included.
-The zone GET, the wizard step morph, and the foreign morph pass the requested batch, so a callable bound to another zone is skipped before its dependencies resolve.
+The form re-render builds the context of the whole page, so every callable runs.
+The zone GET, the origin zone morph, the wizard step morph, and the foreign morph render zones alone and pass the keys those zones read, so a callable they do not need is skipped before its dependencies resolve, see :ref:`topics-context-zone-render`.
 
 What is cached between requests
 -------------------------------

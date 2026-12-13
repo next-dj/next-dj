@@ -3,7 +3,6 @@ from pathlib import Path
 
 import pytest
 
-from next.deps import provider_registry
 from next.pages.declarations import page_declarations
 from next.pages.loaders import forget_layout_texts
 from next.pages.signals import (
@@ -13,7 +12,7 @@ from next.pages.signals import (
     template_loaded,
 )
 from next.testing import SignalRecorder, capture_signals
-from tests.support import restored_provider_registry, rewrite_in_tick
+from tests.support import rewrite_in_tick
 from tests.support.pages import write_page
 
 
@@ -43,19 +42,6 @@ def capture_metadata_registered() -> Generator[SignalRecorder, None, None]:
     """Record ``metadata_registered`` emissions."""
     with capture_signals(metadata_registered) as recorder:
         yield recorder
-
-
-@pytest.fixture()
-def framework_providers() -> Generator[None, None, None]:
-    """Keep only the providers the framework ships, dropping the ones tests declared.
-
-    A provider a test declares stays registered, and a context graph reads it as unknown.
-    """
-    with restored_provider_registry():
-        provider_registry.replace(
-            [cls for cls in provider_registry if cls.__module__.startswith("next.")]
-        )
-        yield
 
 
 @pytest.fixture()

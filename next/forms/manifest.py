@@ -8,6 +8,7 @@ from next.ports import action_owners_slot, form_routes_slot
 from . import checks, codes, signals
 from .autodiscover import declare_before_request
 from .manager import form_action_manager
+from .nodes import FormNode, form_reads
 from .ports import ActionOwnersImpl
 
 
@@ -18,6 +19,7 @@ manifest = Manifest(
         Bind(form_routes_slot, form_action_manager),
     ),
     connects=((request_started, declare_before_request),),
+    reads=((FormNode, form_reads),),
     checks=checks,
     codes=codes,
     signals=signals,

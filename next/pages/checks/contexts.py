@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from next.pages.graph import ContextGraph
-    from next.pages.registry import ZoneBinding
+    from next.pages.registry import ContextBinding
 
 
 # The file router routes only this name, so a context in any other file never runs.
@@ -49,7 +49,7 @@ class PageContexts(NamedTuple):
 
     url_path: str
     page_path: Path
-    bindings: tuple[ZoneBinding, ...]
+    bindings: tuple[ContextBinding, ...]
 
 
 def load_routed_pages() -> list[tuple[str, Path]] | None:
@@ -69,7 +69,7 @@ def loaded_page_contexts() -> list[PageContexts]:
     The registry keys on the path importlib gave the module, so no symlink is resolved.
     """
     loaded = load_routed_pages() or []
-    bindings = page.zone_bindings()
+    bindings = page.context_bindings()
     return [
         PageContexts(url_path, page_path, bindings.get(page_path, ()))
         for url_path, page_path in loaded
@@ -130,7 +130,7 @@ def _check_context_function(
 
 
 def _keyless_context_errors(
-    page_path: Path, bindings: tuple[ZoneBinding, ...]
+    page_path: Path, bindings: tuple[ContextBinding, ...]
 ) -> list[CheckMessage]:
     """Return the return-shape errors of the keyless `@context` of one page."""
     errors: list[CheckMessage] = []

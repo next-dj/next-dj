@@ -5,6 +5,7 @@
 import { isAssetLoad, isPatch, isWellFormedAsset } from "./apply";
 import { readCsrf } from "./csrf";
 import {
+  ATTR_CLOSE,
   ATTR_DEFER,
   ATTR_DETAIL,
   ATTR_KEY,
@@ -139,6 +140,17 @@ function warnPollZone(value: string): void {
   );
 }
 
+// The layers chunk skips such a value without a word, so this is its only report.
+function warnClose(value: string): void {
+  try {
+    JSON.parse(value);
+  } catch {
+    console.warn(
+      `[next.partial] ${ATTR_CLOSE}="${value}" is not JSON and closes no layer. The {% zone %} tag writes the serialised close= value.`,
+    );
+  }
+}
+
 // Warn on hand-written values the runtime ignores.
 function validateAttrs(root: ParentNode): void {
   for (const el of matching(root, `[${ATTR_DEFER}]`)) {
@@ -154,6 +166,7 @@ function validateAttrs(root: ParentNode): void {
     if (pollInterval(value) === null) warnPoll(value);
     else if (el.getAttribute(ATTR_ZONE) === null) warnPollZone(value);
   }
+  for (const el of matching(root, `[${ATTR_CLOSE}]`)) warnClose(attrOf(el, ATTR_CLOSE));
 }
 
 // Warn on a $csrf payload in the seeded context that the runtime ignored.

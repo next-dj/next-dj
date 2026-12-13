@@ -3,20 +3,32 @@
 import functools
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, override
 
 from django.template import Context as DjangoTemplateContext
 
 from next.assets.collector import default_placeholders
 from next.caches import PageCache
+from next.conf.settings import fail_loudly
+from next.deps.providers import READS_EVERY, ContextReads
 from next.diagnostics import degraded_status
 from next.pages.boundaries import Caught, boundary_scope
 from next.pages.manager import defers, page
-from next.pages.nodes import PageBoundaryNode, contained_by, enclosing, failed_by
+from next.pages.nodes import (
+    PageBoundaryNode,
+    contained_by,
+    enclosing,
+    error_reads,
+    failed_by,
+)
+from next.pages.paths import page_template_path
 from next.ports import render_deferred
+from next.reads import NOTHING, Reading, Reads
 from next.seeding import seed_collector
+from next.stamps import all_fresh, snapshot
+from next.utils import template_edits_watched
 
-from .errors import UnknownZoneError
+from .errors import UndeclaredReadError, UnknownZoneError
 from .layers import stash_layers
 from .registry import zones_of
 from .signals import zone_rendered
@@ -33,6 +45,7 @@ if TYPE_CHECKING:
     from next.assets import AssetCollector
     from next.pages.loaders import BoundaryChain
 
+    from .guards import Stamps
     from .registry import ZoneInfo
 
 
@@ -75,6 +88,9 @@ class ZoneRenderResult:
 _ENCLOSING: PageCache[tuple["Template", str], tuple[PageBoundaryNode, ...]] = PageCache(
     depends=()
 )
+_READS: PageCache[tuple["Template", tuple[str, ...]], tuple["Stamps", ContextReads]] = (
+    PageCache(depends=())
+)
 
 
 def render_zone(
@@ -100,17 +116,19 @@ def render_zone(
         if caught is None:
             raise
         raise caught.error from None
-    requested = _context_zone_names(rendered_names, zones)
+    reads = _context_reads(
+        template, page_path, rendered_names, zones, overrides, intercept=stashed
+    )
     with boundary_scope(chain):
         if caught is not None:
             built: dict[str, object] | Caught = caught
         elif chain.errors:
             built = page.guarded_context(
-                page_path, request, url_kwargs, chain=chain, requested_zones=requested
+                page_path, request, url_kwargs, chain=chain, reads=reads
             )
         else:
             built = page.build_render_context(
-                page_path, request, url_kwargs, requested_zones=requested
+                page_path, request, url_kwargs, reads=reads
             )
         if isinstance(built, Caught):
             return _failed_zones(
@@ -119,6 +137,7 @@ def render_zone(
         if overrides:
             built.update(overrides)
         infos = tuple(zones[name] for name in rendered_names)
+        built = _guarded(built, page_path, reads, rendered_names)
         return _rendered_zones(
             page_path, template, infos, built, request, chain, stashed=stashed
         )
@@ -137,16 +156,111 @@ def render_plain_zones(
     """
     zones = zones_of(template, page_path)
     rendered_names = _renderable_zone_names(zone_names, zones)
-    built = page.build_render_context(
-        page_path,
-        request,
-        url_kwargs,
-        requested_zones=_context_zone_names(rendered_names, zones),
-    )
+    reads = _context_reads(template, page_path, rendered_names, zones, None)
+    built = page.build_render_context(page_path, request, url_kwargs, reads=reads)
     infos = tuple(zones[name] for name in rendered_names)
+    built = _guarded(built, page_path, reads, rendered_names)
     return _rendered_zones(
         page_path, template, infos, built, request, None, stashed=False
     )
+
+
+def batch_reads(
+    template: "Template",
+    page_path: "Path",
+    zone_names: tuple[str, ...],
+    zones: "Mapping[str, ZoneInfo]",
+) -> tuple[Reads, "Stamps"]:
+    """Return what the named zones of a page read, with the files the read walked.
+
+    A failure in a zone shows the `error.djx` of each page boundary enclosing it.
+    """
+    reading = Reading(page_template_path(page_path), page_path)
+    found = NOTHING
+    for name in zone_names:
+        info = zones[name]
+        found |= reading.nodelist(info.partial.nodelist) | Reads(info.options.reads)
+        for node in _enclosing(template, info):
+            found |= error_reads(node, reading)
+    return found, frozenset((path, snapshot(path)) for path in reading.walk.files)
+
+
+def _context_reads(
+    template: "Template",
+    page_path: "Path",
+    zone_names: tuple[str, ...],
+    zones: "Mapping[str, ZoneInfo]",
+    overrides: "Mapping[str, object] | None",
+    *,
+    intercept: bool = False,
+) -> ContextReads:
+    """Return the context keys a batch reads, kept once per template and batch.
+
+    A process watching edits reads a batch again once a file it walked moved. An
+    intercept adds what its metadata reads, an override drops the key it replaces.
+    """
+    key = (template, zone_names)
+    kept = _READS.get(key)
+    if kept is None or (
+        kept[0] and template_edits_watched() and not all_fresh(kept[0])
+    ):
+        found, stamps = batch_reads(template, page_path, zone_names, zones)
+        read = READS_EVERY if found.every else ContextReads(keys=found.names)
+        kept = _READS[key] = (stamps, read)
+    held = kept[1]
+    if held.every or not (intercept or overrides):
+        return held
+    keys = held.keys
+    if intercept:
+        metadata = page.metadata_reads(page_path)
+        if metadata.every:
+            return READS_EVERY
+        keys |= metadata.keys
+    if overrides:
+        keys = keys.difference(overrides)
+    return ContextReads(keys=keys)
+
+
+def _guarded(
+    context_data: dict[str, object],
+    page_path: "Path",
+    reads: ContextReads,
+    zone_names: tuple[str, ...],
+) -> dict[str, object]:
+    """Return `context_data`, refusing a key the render left out under loud failures."""
+    if not fail_loudly():
+        return context_data
+    left = page.contexts.unread(page_path, reads)
+    return _Guarded(context_data, left, zone_names) if left else context_data
+
+
+class _Guarded(dict[str, object]):
+    """A zone render context refusing a miss on a key the render left out.
+
+    Django looks a name up through `in`, so a read the zone did not declare surfaces.
+    """
+
+    __slots__ = ("_left", "_zones")
+
+    def __init__(
+        self,
+        data: "Mapping[str, object]",
+        left: "Mapping[str, str]",
+        zones: tuple[str, ...],
+    ) -> None:
+        """Copy `data`, holding the keys left out and the zones of the render."""
+        super().__init__(data)
+        self._left = left
+        self._zones = zones
+
+    @override
+    def __contains__(self, key: object) -> bool:
+        """Return whether `key` is held, raising for a key the render left out."""
+        if super().__contains__(key):
+            return True
+        if isinstance(key, str) and key in self._left:
+            raise UndeclaredReadError(key, self._zones, self._left[key])
+        return False
 
 
 def _rendered_zones(
@@ -308,19 +422,6 @@ def _renderable_zone_names(
     return tuple(name for name in declared if name not in covered)
 
 
-def _context_zone_names(
-    rendered: tuple[str, ...], zones: "Mapping[str, ZoneInfo]"
-) -> frozenset[str]:
-    """Return the batch names widened by the zones nested in their bodies.
-
-    A nested zone renders inside a requested one, so its zone-bound context must run.
-    """
-    widened = set(rendered)
-    for name in rendered:
-        widened |= zones[name].nested
-    return frozenset(widened)
-
-
 def _emit_rendered(
     page_path: "Path", durations: "Mapping[str, float]", request: "HttpRequest"
 ) -> None:
@@ -335,4 +436,4 @@ def _emit_rendered(
         )
 
 
-__all__ = ["ZoneRenderResult", "render_plain_zones", "render_zone"]
+__all__ = ["ZoneRenderResult", "batch_reads", "render_plain_zones", "render_zone"]

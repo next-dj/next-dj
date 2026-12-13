@@ -125,6 +125,7 @@ NEWER = "Show newer rows"
 _ROW_KEY = re.compile(r'<tr data-audit-row data-next-key="(\d+)"')
 _HREF = re.compile(r'href="([^"]*)"')
 _POLL = re.compile(r'data-next-poll="([^"]*)"')
+_CLOSE = re.compile(r'data-next-close="([^"]*)"')
 _LOG_ZONE = r'<div data-next-zone="audit-rows-{}"[^>]*>([\s\S]*?)</div>'
 
 
@@ -1446,6 +1447,23 @@ class TestAuditPeek:
         response = next_client.get_zones(f"/request/{access_request.pk}/audit/", zone)
         html = envelope_of(response).html_for_zone(zone)
         assert _POLL.findall(html) == intervals
+
+    @pytest.mark.parametrize("zone", ["audit-peek", "audit-peek-entries"])
+    def test_the_entries_carry_the_close_once_the_final_dispatch_is_linked(
+        self, next_client, service_filed_request: AccessRequest, zone: str
+    ) -> None:
+        url = f"/request/{service_filed_request.pk}/audit/"
+        before = envelope_of(next_client.get_zones(url, zone)).html_for_zone(zone)
+        final = AuditEntry.objects.create(
+            action_name=WIZARD_ACTION,
+            kind=AuditEntry.KIND_DISPATCHED,
+            source=AuditEntry.SOURCE_BACKEND,
+            request=service_filed_request,
+        )
+        after = envelope_of(next_client.get_zones(url, zone)).html_for_zone(zone)
+
+        assert _CLOSE.findall(before) == []
+        assert _CLOSE.findall(after) == [str(final.pk)]
 
     def test_an_unknown_zone_is_a_400(
         self, next_client, submitted_request: AccessRequest

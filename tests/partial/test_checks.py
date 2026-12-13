@@ -473,91 +473,64 @@ class TestWithOverZoneCheck:
             assert checks.check_with_directly_over_zone() == []
 
 
-class TestContextZoneNameCheck:
-    """`next.partial.E009` fires when a `@context(zone=)` names an undeclared zone."""
+_ROWS_AND_TITLE = (
+    "from next.pages import page\n\n"
+    "@page.context('rows')\n"
+    "def rows():\n"
+    "    return []\n\n"
+    "@page.context('title')\n"
+    "def title():\n"
+    "    return 'x'\n"
+)
+_ROWS_ALONE = (
+    "from next.pages import page\n\n@page.context('rows')\ndef rows():\n    return []\n"
+)
+_DEBUG_LABEL = "django.template.defaulttags.DebugNode"
 
-    def test_undeclared_zone_name(self, tmp_path: Path) -> None:
-        page_file = _page_dir(tmp_path, "zone_unknown")
-        source = (
-            "from next.pages import page\n\n"
-            "@page.context('rows', zone='ledger')\n"
-            "def rows():\n"
-            "    return []\n"
+
+class TestZoneReadsCheck:
+    """`next.partial.W008` names a node in a zone whose class declares no reads."""
+
+    def test_an_undeclared_node_warns_once_per_class(self, tmp_path: Path) -> None:
+        page_file = _page_dir(tmp_path, "zone_opaque")
+        body = (
+            '{% zone "table" %}{% debug %}<p>{{ rows }}</p>{% endzone %}'
+            '{% zone "side" %}{% debug %}{% endzone %}'
         )
-        body = '{% zone "table" %}<p>{{ rows }}</p>{% endzone %}'
-        with _context_pages((page_file, source, body)):
-            messages = checks.check_context_zone_names_exist()
-        assert [m.id for m in messages] == ["next.partial.E009"]
-        assert 'rows (key "rows")' in messages[0].msg
-        assert '"ledger"' in messages[0].msg
-        assert "Declared zones: 'table'." in messages[0].msg
+        with _context_pages((page_file, _ROWS_AND_TITLE, body)):
+            messages = checks.check_zone_reads_declared()
+        assert [m.id for m in messages] == ["next.partial.W008"]
+        assert f'Zone "side" in {page_file} holds a node of {_DEBUG_LABEL}' in (
+            messages[0].msg
+        )
         assert messages[0].obj == str(page_file)
 
     @pytest.mark.parametrize(
-        ("decorator", "body"),
+        ("source", "body"),
         [
             pytest.param(
-                "'rows', zone='table'",
+                _ROWS_AND_TITLE,
                 '{% zone "table" %}<p>{{ rows }}</p>{% endzone %}',
                 id="declared",
             ),
             pytest.param(
-                "'rows', zone='inner'",
-                '{% zone "outer" %}<p>{{ rows }}</p>'
-                '{% zone "inner" %}<b>{{ rows }}</b>{% endzone %}'
-                "{% endzone %}",
-                id="nested",
+                _ROWS_ALONE,
+                '{% zone "table" %}{% debug %}<p>{{ rows }}</p>{% endzone %}',
+                id="every-callable-read",
             ),
             pytest.param(
-                "'rows'",
-                '{% zone "table" %}<p>{{ rows }}</p>{% endzone %}',
-                id="no-zone",
+                _ROWS_AND_TITLE,
+                '{% if shown %}{% zone "table" %}{% debug %}{% endzone %}{% endif %}',
+                id="not-standalone",
             ),
         ],
     )
-    def test_declared_zone_is_silent(
-        self, tmp_path: Path, decorator: str, body: str
+    def test_a_zone_that_loses_nothing_is_silent(
+        self, tmp_path: Path, source: str, body: str
     ) -> None:
         page_file = _page_dir(tmp_path, "zone_ok")
-        source = (
-            "from next.pages import page\n\n"
-            f"@page.context({decorator})\n"
-            "def rows():\n"
-            "    return []\n"
-        )
         with _context_pages((page_file, source, body)):
-            assert checks.check_context_zone_names_exist() == []
-
-    def test_an_unbound_context_beside_a_bound_one_is_skipped(
-        self, tmp_path: Path
-    ) -> None:
-        page_file = _page_dir(tmp_path, "zone_mixed")
-        source = (
-            "from next.pages import page\n\n"
-            "@page.context('rows', zone='table')\n"
-            "def rows():\n"
-            "    return []\n\n"
-            "@page.context('title')\n"
-            "def title():\n"
-            "    return 'x'\n"
-        )
-        body = '{% zone "table" %}<p>{{ rows }}</p>{% endzone %}'
-        with _context_pages((page_file, source, body)):
-            assert checks.check_context_zone_names_exist() == []
-
-    def test_keyless_context_on_a_page_without_zones(self, tmp_path: Path) -> None:
-        page_file = _page_dir(tmp_path, "zone_none")
-        source = (
-            "from next.pages import page\n\n"
-            "@page.context(zone='table')\n"
-            "def merged() -> dict:\n"
-            "    return {}\n"
-        )
-        with _context_pages((page_file, source, "<p>{{ a }}</p>")):
-            messages = checks.check_context_zone_names_exist()
-        assert [m.id for m in messages] == ["next.partial.E009"]
-        assert "The @context merged in" in messages[0].msg
-        assert "The page declares no zones." in messages[0].msg
+            assert checks.check_zone_reads_declared() == []
 
 
 class TestRepeatedFormKeyCheck:

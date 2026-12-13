@@ -88,17 +88,21 @@ A new area writes its ``manifest.py`` and joins that tuple, and nothing else in 
 .. code-block:: python
 
    from next.manifest import Manifest
+   from next.reads import own_reads
 
    from . import checks, codes, signals
    from .layers import LayerPass
    from .lifecycle import PartialParticipant
+   from .more import MoreLinkNode, MoreNode
    from .release import ReleaseScripts
+   from .zone import ZoneNode, zone_reads
 
    manifest = Manifest(
        "partial",
        providers=(ReleaseScripts(),),
        passes=(LayerPass(),),
        participants=(PartialParticipant(),),
+       reads=((ZoneNode, zone_reads), (MoreNode, own_reads), (MoreLinkNode, own_reads)),
        checks=checks,
        codes=codes,
        signals=signals,
@@ -122,6 +126,8 @@ The fields, all optional but the name.
    What the area adds to every rendered page through the asset manager.
 ``passes``
    What rewrites the HTML of every page render before its collector is final, ranked like the providers.
+``reads``
+   Pairs of a template node class, or a tag function, and the reader that declares what its nodes read, each registered through ``register_node_reads`` of ``next.reads``, see :ref:`ref-utils-reads`.
 ``checks``, ``codes``, ``signals``
    The area's checks module, which joins ``NextFrameworkConfig.check_modules``, its codes module, which joins ``CODE_MODULES`` of ``next.apps.areas``, and its signals module, whose every signal ``next.signals`` re-exports.
 

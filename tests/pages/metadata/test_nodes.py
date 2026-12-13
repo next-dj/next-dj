@@ -11,12 +11,14 @@ from django.utils import translation
 from django.utils.functional import lazy
 
 from next.components import ComponentInfo, components_manager
+from next.deps import RegisteredParameterProvider
 from next.diagnostics import degraded, watch_degraded
 from next.pages.metadata import Breadcrumb
 from next.pages.metadata.chain import MetadataThunk
 from next.pages.metadata.nodes import BreadcrumbsNode, MetadataNode, render_breadcrumbs
 from next.pages.metadata.registry import PageMetadataRegistry
 from next.pages.metadata.resolve import published_metadata
+from next.reads import Reading, Reads
 from next.seeding import METADATA_KEY, TEMPLATE_PATH_KEY
 from next.testing import override_next_settings
 from next.testing.metadata import head_tags
@@ -61,6 +63,56 @@ def _thunk_over(root: Path, meta: Callable[..., object]) -> MetadataThunk:
     registry = PageMetadataRegistry()
     registry.register(leaf, meta)
     return MetadataThunk(registry, leaf, None, {}, {})
+
+
+def _titled(label: str) -> dict[str, str]:
+    return {"title": label}
+
+
+_HEAD_LABEL = "next.pages.metadata.nodes.MetadataNode"
+
+
+@pytest.mark.usefixtures("framework_providers")
+class TestMetadataNodeReads:
+    """A head tag reads the keys the metadata callables of its page read."""
+
+    @pytest.mark.parametrize("node", [MetadataNode(), BreadcrumbsNode("crumbs")])
+    def test_a_head_tag_reads_the_keys_of_the_metadata(
+        self, page_instance, tmp_path: Path, node
+    ) -> None:
+        page_file = tmp_path / "page.py"
+        page_file.write_text("x = 1\n")
+        page_instance._metadata_registry.register(page_file, _titled)
+        reading = Reading(page=page_file)
+
+        first = page_instance.metadata_node_reads(node, reading)
+
+        assert first == Reads(frozenset({"label"}))
+        assert page_instance.metadata_node_reads(node, reading) == first
+
+    def test_a_read_without_a_page_may_read_any_name(self, page_instance) -> None:
+        found = page_instance.metadata_node_reads(MetadataNode(), Reading())
+        assert found == Reads(opaque=frozenset({_HEAD_LABEL}))
+
+    def test_a_callable_reading_any_key_may_read_any_name(
+        self, page_instance, tmp_path: Path
+    ) -> None:
+        page_file = tmp_path / "page.py"
+        page_file.write_text("x = 1\n")
+        page_instance._metadata_registry.register(page_file, _titled)
+
+        class Label(RegisteredParameterProvider):
+            def can_handle(self, param, context) -> bool:
+                return param.name == "label"
+
+            def resolve(self, param, context) -> object:
+                return "x"
+
+        found = page_instance.metadata_node_reads(
+            MetadataNode(), Reading(page=page_file)
+        )
+
+        assert found == Reads(opaque=frozenset({_HEAD_LABEL}))
 
 
 class TestMetadataNode:

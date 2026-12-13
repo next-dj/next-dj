@@ -93,6 +93,7 @@ EXPORTS: tuple[tuple[str, str, str], ...] = (
     ("ATTR_LAYOUTS", "next/router/render.py", "LAYOUTS_ATTR"),
     ("ATTR_ZONE", "next/partial/zone.py", "ZONE_ATTR"),
     ("ATTR_POLL", "next/partial/zone.py", "POLL_ATTR"),
+    ("ATTR_CLOSE", "next/partial/zone.py", "CLOSE_ATTR"),
     ("MIN_POLL_MS", "next/partial/zone.py", "MIN_POLL_MS"),
     ("MAX_POLL_MS", "next/partial/zone.py", "MAX_POLL_MS"),
     ("ATTR_RELOAD", "next/partial/zone.py", "RELOAD_ATTR"),
