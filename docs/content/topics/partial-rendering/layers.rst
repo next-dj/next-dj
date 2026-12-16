@@ -78,7 +78,7 @@ An intercept that refuses on the form or action path answers 403, also for a log
 A broken chain of intercepts answers 403 too, except for the import error it shows under ``DEBUG``.
 ``Patches.morph_foreign_zone`` does not consult intercepts and raises ``UnknownZoneError`` for an intercept zone.
 The action owner and its guard protect a mutation, the modal does not.
-A wizard step inside a modal posts the same way, and :doc:`done-choreographies` compares the two ways its last step refreshes the page beneath.
+A wizard step inside a modal posts the same way, and :doc:`done-choreographies` compares the ways its last step refreshes the page beneath.
 
 Response order of a zone GET
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -208,6 +208,72 @@ A click that a handler or ``data-next-confirm`` cancelled leaves the layer open.
    {% endzone %}
 
 Opened on its own page, outside every layer, the zone renders the controls as plain buttons that do nothing.
+
+Closing a layer that has another layer open above it dismisses the layers above first, each with the reason ``parent``, the order Back follows as well.
+A closed layer aborts every safe request in flight whose zones or boundaries sit inside its dialog, such as a poll tick, so a late answer never morphs a zone of the same name on the page beneath.
+A mutation sent from the layer goes on.
+
+.. _topics-partial-rendering-layers-close-from-state:
+
+Closing a layer from its state
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A zone closes the layer that holds it once its render turns from work in progress to work done.
+``close=`` on ``{% zone %}`` takes a value or a template expression, and every render of the zone resolves it before the body, the way it resolves ``poll=``.
+A result other than ``None``, ``""``, and ``False`` writes ``data-next-close`` on the wrapper with the result serialized by the js-context serializer, so ``0`` closes the layer and ``True`` closes it with ``true``.
+The decision stays in the render context of the zone, and the server sends no operation for it.
+The layer closes on the transition, when the attribute appears on an element of an open layer that did not carry it before.
+
+.. code-block:: python
+   :caption: jobs/pages/export/[int:job_id]/page.py
+
+   from django.http import HttpRequest
+   from django.shortcuts import get_object_or_404
+   from jobs.models import ExportJob
+
+   from next import context
+   from next.urls import DUrl
+
+   @context("job")
+   def job(request: HttpRequest, job_id: DUrl[int]) -> ExportJob:
+       """Return the export of the visitor the layer follows."""
+       return get_object_or_404(ExportJob, pk=job_id, owner=request.user)
+
+.. code-block:: jinja
+   :caption: jobs/pages/export/[int:job_id]/template.djx
+
+   {% zone "export" %}
+     <h2>Export {{ job.pk }}</h2>
+     {% zone "export-progress" poll=job.poll_interval close=job.summary %}
+       {{ job.percent }}%
+     {% endzone %}
+   {% endzone %}
+
+.. code-block:: jinja
+   :caption: jobs/pages/template.djx
+
+   <a href="/export/{{ job.pk }}/" data-next-layer="export" data-next-accepted="job-list">Follow the export</a>
+
+``ExportJob.summary`` stands for a model property that returns ``None`` while the job runs and a mapping such as ``{"rows": 1200}`` once it ends.
+While the job runs the wrapper carries no ``data-next-close``, and the zone polls.
+The first poll tick after the job ends morphs the wrapper with the attribute, and the mount pass that follows the morph accepts the layer with the parsed result.
+The runtime fires ``partial:layer-accepted`` with that result and re-GETs the ``job-list`` zone the opening link names in ``data-next-accepted``, as it does for a ``layer_close(result=...)`` from an action.
+
+A layer body that already carries the attribute when it lands, from the open GET or from a prefetched answer, leaves the layer open.
+A visitor who opens the layer after the job ended sees the result and closes the layer as any other.
+A later answer that keeps the attribute closes nothing either, so only the answer that adds it closes the layer.
+An answer that drops the attribute and a later one that adds it back close the layer again.
+A value that is not JSON counts as no attribute, so a later readable value closes the layer.
+The transition counts on every path that brings new HTML into an open layer, a poll tick, a ``refresh``, a stream, the re-render of an invalid form or of an action, a ``morph_zone``, and a node inserted into the layer.
+
+The mount pass closes the layer before it arms any poll or stream inside the removed dialog, so the closed zone sends no further tick.
+A marked zone outside every layer does nothing, so the standalone page of ``/export/7/`` shows the finished job and stays where it is.
+A zone of a layer under another open layer closes its own layer, after the layers above are dismissed with the reason ``parent``.
+
+An ``append`` or ``prepend`` merge grafts the body alone and leaves the wrapper attributes as they are, so a page of rows never closes a layer.
+The error UI of a boundary around the zone never carries the attribute, so a zone whose render failed leaves its layer open.
+A result the serializer cannot encode raises ``TemplateSyntaxError`` naming the zone under ``DEBUG`` or ``NEXT_FRAMEWORK["STRICT_LOADING"]``.
+Otherwise the zone renders without the attribute, and the ``next.partial.zone`` logger writes a warning, rate-limited per zone name and the template that declares it.
 
 Titles under a layer
 --------------------
@@ -354,6 +420,13 @@ An inline validation request inside a layer carries no origin, so its ``layer`` 
 The redirect serves both remaining cases.
 Under the runtime the action answers it with a ``visit``, and without the runtime the browser follows it.
 In both cases the next page shows the flash message once.
+
+``layer_close`` closes the layer the request came from, and never the layer that happens to be on top when the answer lands.
+The runtime reads the dialog that holds the submitting form as the request leaves, so an answer that arrives after a nested layer opened above that dialog still closes the layer of the form.
+The layers above it are dismissed first with the reason ``parent``.
+An answer to a form outside every layer closes no layer.
+A ``layer.close`` a stream pushes closes only the layer whose pushed URL is the page that subscribed the stream, so a stream of the host page closes none.
+A programmatic ``Next.partial.apply()`` names no request, so its ``layer.close`` closes the top layer.
 
 .. _partial-toasts-without-runtime:
 

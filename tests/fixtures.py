@@ -18,13 +18,14 @@ from django.utils.encoding import iri_to_uri
 
 from next import stamps, utils
 from next.bridge.loop import BackgroundLoop, background_loop
+from next.bridge.workers import shared_pool
 from next.checks.common import forget_run_memos
 from next.components import registry as registry_module, tags as component_tags
 from next.components.context import component
 from next.components.registry import DeferredComponents
 from next.components.sources import reset_components_manager_cache
 from next.conf import NextFrameworkSettings, next_framework_settings
-from next.deps import DependencyResolver
+from next.deps import DependencyResolver, provider_registry
 from next.deps.objects import forget_object_rows
 from next.diagnostics import reset_failure_logs, watch_degraded
 from next.discovery import reset_route_manager_cache
@@ -44,6 +45,7 @@ from next.server.autoreload import RouteObserver
 from next.testing import override_next_settings
 from next.urls import URLPatternParser
 from next.urls.checks import reset_collected_patterns_cache
+from tests.database.base import opened
 from tests.support import (
     OBJECT_PERMISSION_BACKENDS,
     TICK_NS,
@@ -53,6 +55,7 @@ from tests.support import (
     install_visibility_hooks,
     isolated_form_registries,
     restored_permissions,
+    restored_provider_registry,
     tags,
     tick_scenario,
 )
@@ -80,6 +83,19 @@ def root(tmp_path: Path) -> Path:
     directory = tmp_path / "pages"
     directory.mkdir()
     return directory
+
+
+@pytest.fixture()
+def framework_providers() -> Generator[None, None, None]:
+    """Keep only the providers the framework ships, dropping the ones tests declared.
+
+    A provider a test declares stays registered, and a context graph reads it as unknown.
+    """
+    with restored_provider_registry():
+        provider_registry.replace(
+            [cls for cls in provider_registry if cls.__module__.startswith("next.")]
+        )
+        yield
 
 
 @pytest.fixture()
@@ -132,8 +148,12 @@ _THREADS = pytest.StashKey[frozenset[threading.Thread]]()
 
 
 def pytest_configure() -> None:
-    """Start the thread asgiref keeps for the whole process, so no test counts it."""
-    SyncToAsync.single_thread_executor.submit(int).result()
+    """Start the thread asgiref keeps for the whole process, so no test counts it.
+
+    Its database connection lives as long as the thread, like the main thread's.
+    """
+    kept = SyncToAsync.single_thread_executor.submit(threading.current_thread)
+    opened.keep(kept.result())
 
 
 @pytest.hookimpl(wrapper=True)
@@ -173,7 +193,7 @@ def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
-    """Fail the test that leaves a setting, a thread or an open stream behind it.
+    """Fail the test that leaves a setting, a thread, a connection or a stream behind.
 
     It runs once the captured logs are dropped, as the collection freezes what is held.
     """
@@ -183,7 +203,8 @@ def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
     funcargs = getattr(item, "funcargs", None)
     if funcargs:
         funcargs.clear()
-    left = collected() + outliving(item.stash.get(_THREADS, frozenset()))
+    started = item.stash.get(_THREADS, frozenset())
+    left = collected() + outliving(started) + opened.unclosed()
     if left:
         pytest.fail(f"The test left behind: {'; '.join(left)}.")
     before = item.stash.get(_BEFORE, None)
@@ -213,7 +234,7 @@ def tick(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> lis
 
 @pytest.fixture(autouse=True)
 def _reload_next_framework_settings_after_test() -> Generator[None, None, None]:
-    """Reload the framework settings after the test, then stop the background loop.
+    """Reload the framework settings, retire the shared pool, stop the background loop.
 
     The reload joins the defer pools first, so no late job of theirs starts the loop.
     """
@@ -221,6 +242,7 @@ def _reload_next_framework_settings_after_test() -> Generator[None, None, None]:
     try:
         next_framework_settings.reload()
     finally:
+        shared_pool.reset()
         background_loop.stop()
 
 

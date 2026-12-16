@@ -7,12 +7,12 @@ from django.http import HttpRequest
 
 import next.pages.registry as registry_module
 from next.assets import AssetCollector
-from next.deps import DependencyResolver
+from next.deps import ContextReads, DependencyResolver
 from next.errors import AsyncCallableError
 from next.pages import Context, Page, PageContextShapeError
 from next.pages.context import ContextByDefaultProvider
 from next.pages.graph import blaming
-from next.pages.registry import PageContextEntry, PageContextRegistry, ZoneBinding
+from next.pages.registry import ContextBinding, PageContextEntry, PageContextRegistry
 from tests.support import inspect_parameter, record_path_calls
 
 
@@ -375,35 +375,27 @@ class TestKeylessContextShape:
             context_manager.collect_context(test_file_path)
 
 
-class TestZoneBindings:
-    """`zone_bindings` gives the checks the zone view of each registration."""
+class TestContextBindings:
+    """`context_bindings` gives the checks the key and name of each registration."""
 
-    def test_bindings_carry_key_name_zones_and_callable(
+    def test_bindings_carry_key_name_and_callable(
         self, context_manager, test_file_path
     ) -> None:
         def rows() -> list:
             return []
 
-        context_manager.register_context(test_file_path, "rows", rows, zone="table")
-        binding = context_manager.zone_bindings()[test_file_path][0]
-        assert binding.key == "rows"
-        assert binding.name == "rows"
-        assert binding.zones == frozenset({"table"})
-        assert binding.func is rows
-
-    def test_a_zone_less_registration_binds_to_no_zone(
-        self, context_manager, test_file_path
-    ) -> None:
         def merged() -> dict:
             return {}
 
+        context_manager.register_context(test_file_path, "rows", rows)
         context_manager.register_context(test_file_path, None, merged)
-        assert context_manager.zone_bindings()[test_file_path] == (
-            ZoneBinding(key=None, name="merged", zones=None, func=merged),
+        assert context_manager.context_bindings()[test_file_path] == (
+            ContextBinding(key="rows", name="rows", func=rows),
+            ContextBinding(key=None, name="merged", func=merged),
         )
 
     def test_an_empty_registry_binds_nothing(self, context_manager) -> None:
-        assert context_manager.zone_bindings() == {}
+        assert context_manager.context_bindings() == {}
 
 
 class TestKeylessConflicts:
@@ -627,7 +619,7 @@ class TestPageContextRegistrySerialize:
     def test_serialized_names_match_the_full_run(self, registry, tmp_path) -> None:
         """The static names equal the js_context keys a full run publishes."""
         path = tmp_path / "page.py"
-        registry.register_context(path, "own", lambda: 1, serialize=True, zone="z")
+        registry.register_context(path, "own", lambda: 1, serialize=True)
         registry.register_context(path, "shared", lambda: 2, serialize=True)
         registry.register_context(path, "plain", lambda: 3)
         registry.register_context(path, None, lambda: {"spread": 4})
@@ -1007,47 +999,56 @@ class TestMergeOrder:
         assert calls == ["a", "b", "c"]
 
 
-class TestZoneBatchWithInheritedChain:
-    """A zone batch narrows this file's callables and leaves the chain alone."""
+class TestReadsWithInheritedChain:
+    """A read narrows the inherited callables and the page's own alike."""
 
-    def test_inherited_runs_while_a_foreign_zone_callable_is_skipped(
-        self, context_manager, tmp_path
+    @pytest.mark.parametrize(
+        ("keys", "context_data"),
+        [
+            pytest.param({"shared"}, {"shared": "inherited"}, id="inherited"),
+            pytest.param({"table"}, {"table": "rows"}, id="own"),
+            pytest.param(
+                {"shared", "table"}, {"shared": "inherited", "table": "rows"}, id="both"
+            ),
+        ],
+    )
+    def test_only_the_read_keys_run(
+        self, context_manager, tmp_path, keys: set[str], context_data: dict
     ) -> None:
-        """The chain has no zone binding, so a batch never gates it."""
         ancestor, child = _build_ancestor_page(tmp_path)
         context_manager.register_context(
             ancestor, "shared", lambda: "inherited", inherit_context=True
         )
-        context_manager.register_context(child, "always", lambda: "own")
-        context_manager.register_context(child, "table", lambda: "rows", zone="table")
+        context_manager.register_context(child, "table", lambda: "rows")
+        context_manager.register_context(child, "other", lambda: "unread")
 
         result = context_manager.collect_context(
-            child, requested_zones=frozenset({"other"})
+            child, reads=ContextReads(keys=frozenset(keys))
         )
 
-        assert result.context_data == {"shared": "inherited", "always": "own"}
+        assert result.context_data == context_data
 
-    def test_the_memoised_chain_serves_every_batch(
+    def test_the_memoised_chain_serves_every_read(
         self, context_manager, tmp_path, monkeypatch
     ) -> None:
-        """Batches differ per request, the chain behind them does not."""
+        """Reads differ per request, the chain behind them does not."""
         ancestor, child = _build_ancestor_page(tmp_path)
         context_manager.register_context(
             ancestor, "shared", lambda: "inherited", inherit_context=True
         )
-        context_manager.register_context(child, "table", lambda: "rows", zone="table")
+        context_manager.register_context(child, "table", lambda: "rows")
         builds = _count_chain_builds(monkeypatch)
 
         first = context_manager.collect_context(
-            child, requested_zones=frozenset({"table"})
+            child, reads=ContextReads(keys=frozenset({"table"}))
         )
         second = context_manager.collect_context(
-            child, requested_zones=frozenset({"other"})
+            child, reads=ContextReads(keys=frozenset({"other"}))
         )
 
         assert builds == [child]
-        assert first.context_data == {"shared": "inherited", "table": "rows"}
-        assert second.context_data == {"shared": "inherited"}
+        assert first.context_data == {"table": "rows"}
+        assert second.context_data == {}
 
 
 class _Category:

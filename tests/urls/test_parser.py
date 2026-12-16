@@ -245,7 +245,7 @@ class TestReservedNames:
             url_parser.parse_url_pattern("x/[cleaned-data]")
 
     @pytest.mark.parametrize(
-        "name", ["dep_cache", "file_path", "namespace", "requested_zones", "url_kwargs"]
+        "name", ["dep_cache", "file_path", "namespace", "reads", "url_kwargs"]
     )
     def test_a_render_pipeline_argument_name_is_routable(
         self, url_parser, name

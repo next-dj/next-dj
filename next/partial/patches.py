@@ -618,7 +618,7 @@ class Patches:
     def layer_close(
         self, *, result: object = None, dismiss: str | None = None
     ) -> "Patches":
-        """Close the top layer with an accept result or a dismissal.
+        """Close the layer the request came from with an accept result or a dismissal.
 
         A dismissal sets the boolean `dismiss` flag and carries the text under `reason`.
         """

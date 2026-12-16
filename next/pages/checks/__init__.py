@@ -60,7 +60,6 @@ from .responses import (
     check_shared_page_responses,
 )
 from .structure import check_pages_structure, check_unrouted_working_directory_pages
-from .zones import check_context_reads_foreign_zone
 
 
 __all__ = [
@@ -68,7 +67,6 @@ __all__ = [
     "check_async_dependency_cycles",
     "check_context_functions",
     "check_context_processor_signature",
-    "check_context_reads_foreign_zone",
     "check_context_registration_files",
     "check_csrf_delivery",
     "check_csrf_endpoint_reversible",

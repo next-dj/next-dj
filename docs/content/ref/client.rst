@@ -216,9 +216,9 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
    * - ``partial:layer-opened``
      - ``{opener, root}``, the opening element, or ``null`` for a server-initiated open, and the zone container the body fills.
    * - ``partial:layer-accepted``
-     - ``{result}``, the accept result the closing side passed, or ``undefined`` for a close without one.
+     - ``{result}``, the accept result the closing side passed, the parsed ``data-next-close`` of a zone that closed its layer, or ``undefined`` for a close without one.
    * - ``partial:layer-dismissed``
-     - ``{reason}``, one of ``escape``, ``backdrop``, ``popstate``, ``navigate`` for a layer a router navigation closes, ``dismissed``, the ``returnValue`` of a ``<form method="dialog">`` close or the value of a ``data-next-dismiss`` control, ``dialog`` when either is empty, or the text a server dismiss carried.
+     - ``{reason}``, one of ``escape``, ``backdrop``, ``popstate``, ``navigate`` for a layer a router navigation closes, ``parent`` for a layer above one that closes, ``dismissed``, the ``returnValue`` of a ``<form method="dialog">`` close or the value of a ``data-next-dismiss`` control, ``dialog`` when either is empty, or the text a server dismiss carried.
    * - ``partial:submit-start``
      - ``{form, submitter}``, as the runtime takes over the submit of a ``data-next-action`` form and marks it pending, ``submitter`` being the button that submitted it or ``null``.
    * - ``partial:submit-end``
@@ -303,11 +303,11 @@ A cancelable event is the only kind whose ``preventDefault()`` changes what the 
    * - ``partial:layer-accepted``
      - The document
      - No
-     - The layer stack, on every close that is not a dismissal, with or without a result.
+     - The layer stack, on every close that is not a dismissal, with or without a result, the close a ``data-next-close`` zone asks for included.
    * - ``partial:layer-dismissed``
      - The document
      - No
-     - The layer stack, on a browser gesture, a ``data-next-dismiss`` control, or a server dismiss.
+     - The layer stack, on a browser gesture, a ``data-next-dismiss`` control, a server dismiss, or the close of a layer below.
    * - ``partial:submit-start``, ``partial:submit-end``
      - The document
      - No
@@ -338,6 +338,7 @@ The partial surface
      - Parse and apply one wire envelope, the entry a parse hook or a test feeds.
        The return is the parsed envelope rather than a completion signal, because a stylesheet in the manifest gates the ops into a continuation.
        A body that is not an object, or one carrying no ``version``, raises a ``TypeError``.
+       A ``layer.close`` op of the envelope closes the top layer, since the call names no request.
    * - ``fetch(request: WireRequest)``
      - ``Promise<Outcome>``
      - Send one partial request through the queues and the mutation lock, and resolve with its `Outcome`_ once the reply is applied.
@@ -447,6 +448,9 @@ WireRequest fields
      - The ``data-next-key`` of the initiating form, threaded to the apply for a repeated form.
    * - ``owner``
      - The page a mutation was submitted from, which receives the ``meta`` op of the reply.
+   * - ``layer``
+     - The ``data-next-dialog`` element the request was sent from, the layer a ``layer.close`` op of the reply closes, or ``null`` for a request from outside every layer, which closes none.
+       Absent, the op closes the layer whose pushed URL is ``owner``, none when no layer pushed it, and the top layer when ``owner`` is absent as well.
    * - ``transport``
      - ``"any"`` lets a POST ride the open WebSocket, and ``"http"`` or absent keeps it on ``fetch``.
    * - ``wait``
@@ -782,6 +786,11 @@ The remaining names carry both authors, written by a template tag parameter, on 
    * - ``data-next-poll``
      - ``{% zone poll= %}``
      - The triggers, which group every zone on one interval into a single timer chain and one batched GET.
+   * - ``data-next-close``
+     - ``{% zone close= %}``
+     - The layer stack, which accepts the layer whose dialog holds the element with the parsed JSON result once the attribute appears on an element of an open layer that did not carry it.
+       It closes in the mount pass, before the triggers and the streams scan the same root, so a closed layer arms no poll or stream.
+       A layer body that arrives with the attribute and an answer that keeps it close nothing.
    * - ``data-next-reload``
      - ``{% zone reload="loading" %}``
      - The reload bundle, which shows the loading content of the zone once a request that reloads it outlasts the delay.

@@ -73,6 +73,8 @@ An async test is an ``async def test_`` function that pytest-asyncio runs in ``a
 After the test the plugin cancels the tasks the test left, closes its async generators and closes the loop.
 A test keeps ``asyncio.run`` only when it asserts on what the loop shutdown itself does, or when its subject is sync code that runs with no loop in the thread.
 Sync ORM code raises ``SynchronousOnlyOperation`` inside the loop, so database setup lives in a sync fixture, and a query in the middle of a scenario goes through ``sync_to_async`` under ``django_db(transaction=True)``.
+That call runs on the one thread asgiref keeps for the process, whose connection lives as long as the run does, while ``asyncio.to_thread`` opens a connection on a thread of the test's loop that nothing closes.
+The leak guard of the suite fails a test that leaves a database connection open on any thread but the main one and that asgiref thread.
 
 Test coverage
 -------------

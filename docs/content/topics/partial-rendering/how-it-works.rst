@@ -70,7 +70,7 @@ The client compares it against the version it already holds and answers with one
 :doc:`/content/ref/partial-protocol` lists the verbs, the addresses, the manifest fields, and the headers in tables.
 
 The view branches into that zone response before the page renders, so the layout chain is never rendered and no markup is produced only to be dropped.
-The addressed bodies still render against the page context, and a ``@context`` callable bound to another zone of the same page does not run for the batch.
+The addressed bodies still render against the page context, and only the ``@context`` callables the bodies read run for the batch, see :ref:`topics-context-zone-render`.
 Data that is expensive to produce guards itself with ``zone_requested``, which keeps it off the full render too, see :doc:`/content/ref/partial`.
 See :doc:`/content/internals/request-lifecycle` for where the view branches.
 

@@ -21,7 +21,6 @@ from next.checks import NEXT, register
 from next.components.context import component
 from next.components.defer import defer_declarations
 from next.components.info import BoundaryFiles, ComponentInfo
-from next.components.reads import read_names, reads
 from next.components.sources import get_components_manager
 from next.components.tags import ComponentNode
 from next.components.trip import addressable, client_mode, declared_props, prop_types
@@ -53,6 +52,7 @@ from next.pages.context import ContextByNameProvider
 from next.pages.processors import context_processors
 from next.permissions.access import declared
 from next.permissions.nodes import HasPermNode
+from next.reads import read_names, reads
 from next.urls.routes import page_route
 from next.utils import child_nodelists
 

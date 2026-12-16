@@ -6,7 +6,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Protocol, cast, runtime_checkable
 
-from asgiref.sync import sync_to_async
 from django.core.exceptions import ImproperlyConfigured
 from django.dispatch import Signal
 
@@ -249,13 +248,6 @@ class SingleBackendManager[T]:
         if self._signal is not None:
             self._signal.send(sender=type(held), config=dict(config), instance=held)
         return held
-
-    async def aget(self) -> T:
-        """Return the backend, built on the shared pool so no loop waits on settings."""
-        held = self._backend
-        if held is not None:
-            return held
-        return await sync_to_async(self.get, thread_sensitive=False)()
 
     def peek(self) -> T | None:
         """Return the backend without building it, `None` before the first `get()`."""

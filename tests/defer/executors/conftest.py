@@ -6,9 +6,9 @@ from django.db import transaction
 from django.db.utils import ConnectionHandler
 from pytest_django import DjangoDbBlocker
 
+from next import connections as thread_connections
 from next.defer.executors import LaneExecutor, hygiene
-from next.transactions import connections as thread_connections
-from tests.defer.executors.shared import Connections
+from tests.support.connections import Connections, fake_thread_connections
 
 
 @pytest.fixture()
@@ -41,9 +41,8 @@ def pools() -> Iterator[Callable[..., LaneExecutor]]:
 
 @pytest.fixture()
 def fake_connections(monkeypatch: pytest.MonkeyPatch) -> Connections:
-    handler = Connections()
+    handler = fake_thread_connections(monkeypatch)
     monkeypatch.setattr(hygiene, "connections", handler)
-    monkeypatch.setattr(thread_connections, "connections", handler)
     return handler
 
 

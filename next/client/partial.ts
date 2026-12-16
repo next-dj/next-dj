@@ -223,9 +223,11 @@ export function createPartial(deps: PartialDeps): Runtime {
     for (const entry of mounts) {
       for (const el of matching(root, entry.selector)) entry.callback(el);
     }
+    // A layer marked done closes first, so a root it removed arms no poll or stream.
+    layers.scan(root);
+    if (!root.isConnected) return;
     triggers.scan(root);
     stream.scan(root);
-    layers.scan(root);
   };
 
   // One guard for every leave of the page, the wire's, the assets' and a chunk's.
@@ -398,6 +400,7 @@ export function createPartial(deps: PartialDeps): Runtime {
           navigation,
           fetch: (request: WireRequest) => wire.fetch(request),
           abort: (key: string) => wire.abort(key),
+          abortWithin: (root: Element) => wire.abortWithin(root),
           take: (href: PageUrl, zone: string) => handlers.take?.(href, zone),
           mark: markBusy,
         }),

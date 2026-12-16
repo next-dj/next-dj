@@ -63,6 +63,7 @@ function fakeLayers() {
     size: vi.fn(() => 2),
     popstate: vi.fn(),
     applied: vi.fn(),
+    scan: vi.fn(),
     _reset: vi.fn(),
   } satisfies Layers;
 }
@@ -244,7 +245,7 @@ describe("the stack before its chunk loads", () => {
     expect(stack.hostFor(el)).toBe("/");
     expect(stack.rewrite(el, "/x/")).toBe(false);
     expect(stack.size()).toBe(2);
-    stack.close({ result: 1 });
+    stack.close({ result: 1 }, el);
     stack.head({ title: "T" });
     stack.scan(document);
     let listen: () => void = () => undefined;
@@ -252,7 +253,8 @@ describe("the stack before its chunk loads", () => {
       listen: (handler) => ((listen = handler), () => undefined),
     });
     listen();
-    expect(layers.close).toHaveBeenCalledWith({ result: 1 });
+    expect(layers.close).toHaveBeenCalledWith({ result: 1 }, el);
+    expect(layers.scan).toHaveBeenCalledWith(document);
     expect(layers.head).toHaveBeenCalledWith({ title: "T" }, undefined);
     expect(layers.popstate).toHaveBeenCalledTimes(1);
     expect(layers.open).toHaveBeenCalledWith(null, undefined, undefined);

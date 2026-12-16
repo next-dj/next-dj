@@ -9,11 +9,10 @@ from dataclasses import replace
 import pytest
 from django.http import Http404, HttpResponseRedirect
 
-from next.deps import Depends
+from next.deps import ContextReads, Depends
 from next.deps.cache import RequestMemo, request_memo
 from next.deps.context import ResolutionContext
 from next.deps.markers import factory_key
-from next.deps.resolver import current_resolver
 from next.deps.scope import RequestScope, render_scope
 from next.pages import PageContextShapeError
 from next.pages.context import ContextResult
@@ -23,7 +22,6 @@ from next.pages.graph import (
     Phase,
     arun_phase,
     blaming,
-    callable_keys,
     closure,
     run as graph_module,
     run_phase,
@@ -42,7 +40,6 @@ from tests.support.graphs import (
 from tests.support.waits import WAIT
 
 
-_READING_FACTORY = Depends(lambda a: a)
 _JS = object()
 
 pytestmark = pytest.mark.usefixtures("framework_providers")
@@ -140,17 +137,27 @@ class TestSerial:
             "total": _JS,
         }
 
-    async def test_a_zone_get_skips_the_callables_of_other_zones(
+    async def test_a_read_skips_the_callables_of_unread_keys(
         self, registry, inline
     ) -> None:
         async def boxed() -> str:
             return "box"
 
-        registry.register_context(LEAF, "boxed", boxed, zone="box")
-        registry.register_context(LEAF, "other", lambda: "other", zone="other")
+        registry.register_context(LEAF, "boxed", boxed)
+        registry.register_context(LEAF, "other", lambda: "other")
 
         result = await registry.acollect_context(
-            LEAF, requested_zones=frozenset({"box"})
+            LEAF, reads=ContextReads(keys=frozenset({"boxed"}))
+        )
+
+        assert result.context_data == {"boxed": "box"}
+
+    def test_a_sync_read_skips_the_callables_of_unread_keys(self, registry) -> None:
+        registry.register_context(LEAF, "boxed", lambda: "box")
+        registry.register_context(LEAF, "other", lambda: "other")
+
+        result = registry.collect_context(
+            LEAF, reads=ContextReads(keys=frozenset({"boxed"}))
         )
 
         assert result.context_data == {"boxed": "box"}
@@ -258,15 +265,15 @@ class TestParallel:
                     func,
                     inherit_context=inherited,
                     serialize=picks.chance(50),
-                    zone=None if inherited else picks.choice([None, "z1", "z2"]),
                 )
-        zones = picks.choice([None, frozenset({"z1"})])
         graph = registry.graph(LEAF)
-
-        parallel = await arun_graph(
-            replace(graph, parallel=True), requested_zones=zones
+        chosen = frozenset(
+            index for index in range(len(graph.steps)) if picks.chance(50)
         )
-        serial = await arun_graph(replace(graph, parallel=False), requested_zones=zones)
+        selected = picks.choice([None, closure(graph, chosen)])
+
+        parallel = await arun_graph(replace(graph, parallel=True), selected=selected)
+        serial = await arun_graph(replace(graph, parallel=False), selected=selected)
 
         assert parallel == serial
         assert list(parallel.context_data) == list(serial.context_data)
@@ -407,10 +414,10 @@ class TestParallel:
         registry.register_context(MID, "k", again, inherit_context=True)
         registry.register_context(LEAF, "one", one)
         registry.register_context(LEAF, "two", two)
-        registry.register_context(LEAF, "zoned", lambda: 3, zone="other")
+        registry.register_context(LEAF, "unread", lambda: 3)
 
         result = await registry.acollect_context(
-            LEAF, requested_zones=frozenset({"box"})
+            LEAF, reads=ContextReads(keys=frozenset({"k", "one", "two"}))
         )
 
         assert result.context_data == {"k": "root", "one": 1, "two": 2}
@@ -811,9 +818,3 @@ class TestPhases:
         graph = registry.graph(LEAF)
 
         assert closure(graph, frozenset({2})) == frozenset({0, 1, 2})
-
-    def test_the_keys_a_callable_reads_include_its_dependencies(self) -> None:
-        def reads(a: int, b: int = _READING_FACTORY) -> int:
-            return a + b
-
-        assert callable_keys(reads, current_resolver()) == frozenset({"a"})

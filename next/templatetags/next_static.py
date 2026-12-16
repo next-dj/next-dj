@@ -110,7 +110,7 @@ def _register_asset(context: template.Context, url: str, kind: str) -> None:
     collector.add(CollectedAsset(url=resolved, kind=kind), prepend=True)
 
 
-class _InlineAssetNode(Node):
+class InlineAssetNode(Node):
     """Render an inline asset body and push it onto the active collector.
 
     Nothing is emitted in place, the collector owns final placement in its slot.
@@ -136,16 +136,16 @@ class _InlineAssetNode(Node):
 
 
 @register.tag(name="#use_style")
-def do_block_use_style(parser: Parser, _token: Token) -> _InlineAssetNode:
+def do_block_use_style(parser: Parser, _token: Token) -> InlineAssetNode:
     """Compile ``{% #use_style %}`` … ``{% /use_style %}`` into an inline CSS block."""
     nodelist = parser.parse(_END_BLOCK_USE_STYLE)
     parser.delete_first_token()
-    return _InlineAssetNode(kind=_KIND_CSS, nodelist=nodelist)
+    return InlineAssetNode(kind=_KIND_CSS, nodelist=nodelist)
 
 
 @register.tag(name="#use_script")
-def do_block_use_script(parser: Parser, _token: Token) -> _InlineAssetNode:
+def do_block_use_script(parser: Parser, _token: Token) -> InlineAssetNode:
     """Compile ``{% #use_script %}`` … ``{% /use_script %}`` into an inline JS block."""
     nodelist = parser.parse(_END_BLOCK_USE_SCRIPT)
     parser.delete_first_token()
-    return _InlineAssetNode(kind=_KIND_JS, nodelist=nodelist)
+    return InlineAssetNode(kind=_KIND_JS, nodelist=nodelist)

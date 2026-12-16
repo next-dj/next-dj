@@ -1,7 +1,6 @@
 """Per-connection limits of a WebSocket, its ping interval and its upstream frames."""
 
 import math
-import os
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -9,6 +8,7 @@ from typing import Final, Self, TypeGuard
 
 from django.core.exceptions import ImproperlyConfigured
 
+from next.bridge.workers import default_size
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.scopes import scope_setting, scope_value
 from next.conf.shapes import int_between, positive_number
@@ -192,11 +192,6 @@ def _section(key: str, keys: frozenset[str]) -> Mapping[str, object]:
     return raw
 
 
-def _default_pool_size() -> int:
-    """Size a pool like the default executor of an event loop."""
-    return min(32, (os.cpu_count() or 1) + 4)
-
-
 @dataclass(frozen=True, slots=True)
 class PoolLimits:
     """How many threads a pool runs and how many of them one connection may hold."""
@@ -212,7 +207,7 @@ class PoolLimits:
         if not valid_pool_size(size) or not valid_pool_size(share):
             msg = "REALTIME.HANDLER_POOL holds a value out of range."
             raise ImproperlyConfigured(msg)
-        threads = _default_pool_size() if size is None else int(size)
+        threads = default_size() if size is None else int(size)
         held = max(1, threads // 4) if share is None else min(int(share), threads)
         return cls(threads, held)
 
@@ -223,7 +218,7 @@ class PoolLimits:
         if not valid_pool_size(size):
             msg = "REALTIME.WORKER_POOL holds a value out of range."
             raise ImproperlyConfigured(msg)
-        threads = _default_pool_size() if size is None else int(size)
+        threads = default_size() if size is None else int(size)
         return cls(threads, threads)
 
 

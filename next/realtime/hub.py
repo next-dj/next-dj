@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager, suppress
 from functools import partial
 from typing import Final, NamedTuple, NoReturn, Protocol
 
+from next.bridge.workers import shared_pool
 from next.caches import FORK, lock
 
 from .errors import BrokerConnectionError
@@ -371,7 +372,7 @@ class PerLoop[V: Closable]:
         if own is not None:
             await _finish(own)
         if pending:
-            await asyncio.to_thread(_settle, pending)
+            await shared_pool.offload(_settle, pending)
 
     def close(self) -> None:
         """Close every resource on its loop, waiting unless this thread runs a loop.

@@ -12,6 +12,7 @@ from django.contrib.auth.models import Group, Permission
 
 from next.components import components_manager
 from next.components.modules import load_component_module
+from next.connections import close_connections
 from next.deps import Depends, DObject, RegisteredParameterProvider, provider_registry
 from next.deps.cache import RequestMemo, request_memo
 from next.deps.objects import SCOPE_DEPENDENCY
@@ -22,7 +23,6 @@ from next.pages import Context, page
 from next.pages.registry import PageContextRegistry
 from next.requests import next_of
 from next.testing import make_resolution_context
-from next.transactions.connections import close_connections
 from tests.support import (
     bound_dependency,
     build_page_request,

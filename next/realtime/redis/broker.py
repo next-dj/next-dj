@@ -1,6 +1,5 @@
 """Redis broker using atomic sequence assignment and topic publication."""
 
-import asyncio
 import importlib
 import importlib.util
 import json
@@ -29,6 +28,7 @@ from django.conf import settings
 from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
+from next.bridge.workers import shared_pool
 from next.conf.checks import errors_for_unknown_keys
 from next.conf.shapes import is_int, non_negative_number
 from next.partial.envelope import Envelope
@@ -746,7 +746,7 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         await self.presence_schedule.aclose(self.aannounce_presence)
         await self.hubs.aclose()
         await self._async_clients.aclose()
-        await asyncio.to_thread(self._close_sync)
+        await shared_pool.offload(self._close_sync)
 
     def _close_sync(self) -> None:
         """Close the sync command pool and the sync subscription pool."""

@@ -49,7 +49,6 @@ class Step(NamedTuple):
     is_async: bool
     serialize: bool
     serializer: JsContextSerializer | None
-    zones: frozenset[str] | None
     group: int
     guard: bool = False
     inherits: bool = False

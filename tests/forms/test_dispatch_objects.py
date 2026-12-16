@@ -407,14 +407,7 @@ class TestGuardStepValuesAcrossAHandler:
         NextClient().post_action(
             "group_rename", {}, origin=f"/{guarded_zone.pk}/", partial="shown"
         )
-        assert RAN == [
-            "name GET",
-            "handler",
-            "label POST",
-            "name POST",
-            "label POST",
-            "name POST",
-        ]
+        assert RAN == ["name GET", "handler", "name POST", "name POST"]
 
     def test_a_re_render_without_a_handler_reuses_only_the_guard_answers(
         self, guarded_zone: Group

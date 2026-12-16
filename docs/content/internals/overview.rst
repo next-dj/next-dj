@@ -110,7 +110,7 @@ The framework system checks are registered by then, since ``next.apps.areas`` im
 ``ready()`` runs the passes over the manifests listed below and then the installers.
 
 1. The receiver pass connects every signal receiver of every manifest, the ordered tables for ``setting_changed`` and ``settings_reloaded`` and the explicit ``connects`` pairs, each with a ``dispatch_uid`` of its module and qualified name, so no module connects a receiver at import time.
-2. The composition pass walks the manifests again and for each one binds its ``next.ports`` slots, runs its startup steps, registers its page declarations, its lifecycle participants, and its page script providers.
+2. The composition pass walks the manifests again and for each one binds its ``next.ports`` slots, runs its startup steps, registers its page declarations, its lifecycle participants, its page script providers, its page passes, and its node reads.
    The dependency resolver setting applies in the startup step of ``deps``, ahead of every area that imports user modules.
 3. The installers come last, the development server's reloader having been connected in the receiver pass through ``autoreload_started`` of the ``server`` manifest.
    ``autodiscover.install()`` imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` modules of every installed application outside Django and next.dj, in that order, so providers, object permissions, shared forms, upstream handlers, and receivers register before the first request arrives.
@@ -197,6 +197,8 @@ A cache whose entries carry the mtime stamp they were read under declares ``depe
 ``tests/test_state.py`` scans ``next/`` with ``ast`` and fails on a bare ``functools`` cache, a cache or memo without ``depends=``, a module-level container or private holder the module writes without a reset attached to a source, a rebound global, a bare ``vars()`` view and a module-level ``itertools.count``, naming the file, the line and the primitive to use.
 Its list of known exceptions only shrinks.
 The leak guard of the test suite names a test that leaves a framework receiver of ``setting_changed``, ``settings_reloaded`` or ``routes_reloaded`` disconnected, since every later memo would then outlive a settings change.
+``tests/test_threads.py`` scans ``next/`` the same way and fails on a call that runs on the default executor of a loop, ``asyncio.to_thread`` included, since the framework runs blocking work only on threads it owns, see :doc:`/content/ref/bridge`.
+It also fails on a module that starts a thread its table does not list with how that thread treats database connections, and on a listed module that no longer starts one.
 
 .. _internals-failure-log:
 
@@ -270,7 +272,7 @@ Its list of known exceptions is empty, so a new import that breaks a contract fa
    * - Layer
      - Areas
    * - foundation
-     - The flat cross-area modules (``next.backends``, ``next.caches``, ``next.diagnostics``, ``next.discovery``, ``next.djx``, ``next.errors``, ``next.grammar``, ``next.html``, ``next.identity``, ``next.intercept``, ``next.interpolation``, ``next.introspect``, ``next.lifecycle``, ``next.manifest``, ``next.marks``, ``next.paths``, ``next.ports``, ``next.requests``, ``next.seeding``, ``next.stamps``, ``next.utils``, ``next.wire``), plus ``next.conf``, ``next.site``, and the check tags of ``next.checks``.
+     - The flat cross-area modules (``next.backends``, ``next.caches``, ``next.connections``, ``next.diagnostics``, ``next.discovery``, ``next.djx``, ``next.errors``, ``next.grammar``, ``next.html``, ``next.identity``, ``next.intercept``, ``next.interpolation``, ``next.introspect``, ``next.lifecycle``, ``next.manifest``, ``next.marks``, ``next.paths``, ``next.ports``, ``next.reads``, ``next.requests``, ``next.seeding``, ``next.stamps``, ``next.utils``, ``next.wire``), plus ``next.conf``, ``next.site``, and the check tags of ``next.checks``.
    * - kernel
      - ``next.bridge``, ``next.permissions``, ``next.csrf``, ``next.transactions``, and ``next.compression`` at the bottom, then ``next.deps``, ``next.boundaries``, ``next.components``, ``next.pages``, ``next.assets``, ``next.forms``, and ``next.urls`` in that order.
    * - protocol

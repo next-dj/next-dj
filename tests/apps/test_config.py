@@ -46,6 +46,7 @@ from next.ports import (
     seo_routes_slot,
     server_load_slot,
 )
+from next.reads import node_reads
 from next.seo.manager import seo_manager
 from next.seo.ports import SeoRoutesImpl
 from next.server.autoreload import RouteObserver
@@ -111,6 +112,11 @@ class TestNextFrameworkConfig:
 
     def test_the_config_holds_the_check_catalogue(self) -> None:
         assert apps.get_app_config("next").check_modules is CHECK_MODULES
+
+    def test_ready_declares_the_node_reads_every_area_names(self) -> None:
+        declared = {key: reader for m in MANIFESTS for key, reader in m.reads}
+        assert declared
+        assert {key: node_reads._readers.get(key) for key in declared} == declared
 
     def test_ready_leaves_the_reloader_classes_of_django_alone(self) -> None:
         """The observer rides the signal, so Django picks its reloader as it would."""

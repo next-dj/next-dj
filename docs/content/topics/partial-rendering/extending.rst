@@ -7,6 +7,7 @@ The protocol is closed by design.
 The server authors every verb and the client never invents one, so a page cannot be asked to do anything the server did not name.
 Seams open that protocol to an application without forking the runtime.
 A custom verb, a server-pushed context value, and a server-fired event each ride the same envelope and the same apply pipeline as the built-ins.
+A reads declaration tells a zone render what context a third-party tag needs.
 Another seam replaces the wire format itself with a protocol backend of the project's own.
 Every name these seams use is documented under :doc:`/content/ref/index`, mainly in :doc:`/content/ref/partial` and :doc:`/content/ref/client`, so each one is public API as :doc:`/content/misc/project-status` defines it.
 
@@ -209,6 +210,58 @@ Consume it with a delegated document listener or the ``Next.on`` bus.
 The ``toast`` verb appends a text item to the first ``[data-next-toasts]`` tray the runtime finds top layer down, and the runtime builds a tray of its own only when the page renders none.
 A project that wants its own notification surface renders that tray where the toasts belong, in a layout or inside a modal.
 A project that renders notifications itself listens for ``next:toast``, which fires once the item is in its tray, and hides the tray with CSS.
+
+.. _topics-partial-rendering-extending-reads:
+
+Declaring the reads of a template tag
+-------------------------------------
+
+A zone render runs only the context callables its zones read, see :ref:`topics-context-zone-render`.
+The analysis knows the built-in Django tags and the tags of next.dj.
+A tag of another library may read any name, so a zone that holds it runs every callable of the page, and ``manage.py check`` reports :checkcode:`next.partial.W008` for its class.
+A simple tag that takes the context counts the same, since its function reads the context directly.
+
+``register_node_reads(key, reader)`` of ``next.reads`` declares what such a tag reads, see :ref:`ref-utils-reads`.
+``key`` is a node class, which answers for its subclasses as well, or the function a ``simple_tag``, a ``simple_block_tag``, or an ``inclusion_tag`` compiles from.
+``reader`` takes the node and the running ``Reading`` and returns a ``Reads`` of the names the node reads, its child node lists left to the walk.
+``own_reads`` returns the variables of the arguments the node holds, the whole read of a tag that reads nothing beyond them.
+
+.. code-block:: python
+   :caption: shop/templatetags/cart.py
+
+   from django import template
+   from django.template import Context
+
+   register = template.Library()
+
+   @register.simple_tag(takes_context=True)
+   def cart_badge(context: Context, size: str = "sm") -> str:
+       return f"{len(context['cart'])} items"
+
+.. code-block:: python
+   :caption: shop/apps.py
+
+   from django.apps import AppConfig
+   from django.template import Node
+   from shop.templatetags.cart import cart_badge
+
+   from next.reads import Reading, Reads, own_reads, register_node_reads
+
+   def cart_badge_reads(node: Node, reading: Reading) -> Reads:
+       """Return what the cart badge reads, its arguments and the cart."""
+       return own_reads(node, reading) | Reads(frozenset({"cart"}))
+
+
+   class ShopConfig(AppConfig):
+       name = "shop"
+
+       def ready(self) -> None:
+           register_node_reads(cart_badge, cart_badge_reads)
+
+Register the reads in ``AppConfig.ready()``, before the first render analyses a template.
+A reader of a tag that renders a template of its own adds ``reading.template(template)``, the read of that template, which the running read walks once.
+A declaration that leaves out a name the tag reads makes a zone render skip the callable of that key.
+Under ``DEBUG`` or ``NEXT_FRAMEWORK["STRICT_LOADING"]`` the read then raises ``UndeclaredReadError`` naming the key and the callable, see :doc:`/content/ref/partial`.
 
 Replacing the wire format
 -------------------------

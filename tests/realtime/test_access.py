@@ -25,7 +25,6 @@ from next.identity import session_user, stored_session
 from next.realtime import access as access_module
 from next.realtime.access import Access, AccessCheck, Liveness, _Request
 from next.realtime.limits import heartbeat_seconds
-from next.realtime.pool import run_detached
 from tests.support.realtime import ServerClock, signed_in_session
 
 
@@ -308,14 +307,6 @@ def test_access_check_anonymous_session_stays_granted() -> None:
         interval=1,
     )
     assert check.check() is Access.GRANTED
-
-
-@pytest.mark.django_db(transaction=True)
-async def test_run_detached_returns_the_result_from_a_pool_thread() -> None:
-    def where(value: int) -> tuple[int, bool]:
-        return value * 2, threading.current_thread() is threading.main_thread()
-
-    assert await run_detached(where, 21) == (42, False)
 
 
 @pytest.mark.django_db(transaction=True)

@@ -367,21 +367,6 @@ def check_object_managers(*args: object, **kwargs: object) -> list[CheckMessage]
     ]
 
 
-def _provides(
-    provided: dict[str, frozenset[str] | None],
-    parent: str,
-    zones: frozenset[str] | None,
-) -> bool:
-    """Whether the context holds `parent` on every render that runs a callable.
-
-    A zone-bound value is absent on other zones, which an unbound callable also runs on.
-    """
-    if parent not in provided:
-        return False
-    held = provided[parent]
-    return held is None or (zones is not None and zones <= held)
-
-
 def _route_warning(run: _PageRun, param: _ObjectParam) -> CheckMessage:
     """Warn about a page context `DObject` whose route captures no kwarg of its name.
 
@@ -410,14 +395,11 @@ def _parent_error(run: _PageRun, param: _ObjectParam) -> CheckMessage:
 
 
 def _binding_messages(
-    run: _PageRun,
-    func: Callable[..., Any],
-    provided: dict[str, frozenset[str] | None] | None,
-    zones: frozenset[str] | None,
+    run: _PageRun, func: Callable[..., Any], provided: set[str] | None
 ) -> Iterator[CheckMessage]:
     """Yield the route and parent messages of the `DObject` parameters of `func`.
 
-    No `provided` mapping means a keyless callable ran earlier, so no parent is judged.
+    No `provided` set means a keyless callable ran earlier, so no parent is judged.
     """
     for param in _object_params(func):
         if run.route_kwargs is not None and param.name not in run.route_kwargs:
@@ -425,7 +407,7 @@ def _binding_messages(
         parent = param.parent
         if parent is None or provided is None:
             continue
-        if not _provides(provided, parent, zones):
+        if parent not in provided:
             yield _parent_error(run, param)
 
 
@@ -434,18 +416,16 @@ def _page_run_messages(run: _PageRun) -> Iterator[CheckMessage]:
 
     A parent after a keyless callable is unjudged, a metadata one holds on every render.
     """
-    provided: dict[str, frozenset[str] | None] = {}
+    provided: set[str] = set()
     open_keys = False
     for key, entry in run.steps:
-        yield from _binding_messages(
-            run, entry.func, None if open_keys else provided, entry.zones
-        )
+        yield from _binding_messages(run, entry.func, None if open_keys else provided)
         if key is None:
             open_keys = True
         else:
-            provided.setdefault(key, entry.zones)
+            provided.add(key)
     for func in run.metadata:
-        yield from _binding_messages(run, func, None if open_keys else provided, None)
+        yield from _binding_messages(run, func, None if open_keys else provided)
 
 
 @register(NEXT)

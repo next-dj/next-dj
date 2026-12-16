@@ -166,13 +166,13 @@ An interval from the context lets a zone stop polling once its work is done.
 The first tick after the job ends answers a wrapper without ``data-next-poll``, and the polling stops.
 The action morphs the zone with the interval of the running job, and the runtime starts polling the morphed wrapper without a reload.
 A changed interval re-times the zone on the morph that carries it.
+A polling zone inside a layer closes that layer once the job ends through ``close=``, see :ref:`topics-partial-rendering-layers-close-from-state`.
 
 The wrapper carries ``data-next-poll`` with the milliseconds of that render, and the live element stays the source of truth across morphs.
 A poll tick, ``Patches.morph_zone``, a ``refresh``, an action that re-renders the zone, and a navigation morph the zone wrapper, and only such a response changes the interval.
 An ``append`` or ``prepend`` merge grafts the body alone and leaves the wrapper attributes as they are.
 
-A ``@context(..., zone="other")`` value is absent from the render of this zone, so an interval bound to another zone stops the polling after the first tick.
-The interval belongs to a callable bound to the zone itself or to none.
+The names the expression reads count as reads of the zone, so a poll tick runs the context callable that publishes the interval, see :ref:`topics-context-zone-render`.
 The expression resolves before the body and inside the boundaries around the zone, so an expression that raises renders the error UI of its boundary without ``data-next-poll``.
 Under the error UI of a boundary that caught the page context, the expression does not resolve, so an expression poll stops there and the retry control renders the zone again.
 
@@ -180,8 +180,7 @@ Zones that share an interval batch into one zone request per owning page.
 A hidden tab holds no poll timers.
 On its return to the foreground each zone refetches only when its own interval elapsed while hidden, and otherwise the countdown resumes with the remaining time.
 A brief flicker between tabs therefore fetches nothing, and switching windows does not storm the server.
-A context function tagged ``@context(..., zone="name")`` does not run on a foreign poll tick.
-A poll GET runs the zone-less callables plus the ones bound to the polled zone, see :doc:`/content/topics/context`.
+A poll GET runs the context callables the polled zones read and leaves out a callable that feeds only another part of the page, see :ref:`topics-context-zone-render`.
 
 The interval is a client timer, so a page without the runtime shows the body of the first paint and never refreshes it.
 A polling zone is therefore an enhancement over what the page already renders rather than the only path to the value, and a page that has to stay fresh without JavaScript keeps a plain reload control beside the zone.

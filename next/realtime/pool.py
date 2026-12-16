@@ -1,200 +1,40 @@
-"""Blocking work run off the event loop on bounded thread pools, with fresh DB links."""
+"""The bounded realtime thread pools, apart from the shared one so none starves it."""
 
 import asyncio
 import atexit
 import functools
 import inspect
-import logging
-import threading
-import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Executor, Future
 from contextlib import suppress
 from contextvars import ContextVar, Token
-from queue import Empty, SimpleQueue
 from types import TracebackType
-from typing import Any, Final, Self, override
+from typing import Any, Self, override
 
-from asgiref.sync import sync_to_async
-from django.db import close_old_connections
 from django.dispatch import Signal
 
 from next.bridge.hops import hop_on
-from next.bridge.loop import running_loop
-from next.bridge.tasks import StealableTask, contextless
-from next.caches import FORK, FRAMEWORK, SERIALS, lock
-from next.transactions.connections import close_connections
+from next.bridge.workers import WorkerPool, Workers, shared_pool
+from next.caches import FORK, FRAMEWORK, lock
 
-from .limits import CLOSE_TIMEOUT, PoolLimits
+from .limits import PoolLimits
 
-
-logger = logging.getLogger(__name__)
 
 type _Responses = list[tuple[Callable[..., object], object]]
 
-_STOPPED: Final = "The realtime pool was shut down, so it runs no new call."
+
+def _worker_size() -> int:
+    """Read the size `REALTIME['WORKER_POOL']` names now."""
+    return PoolLimits.workers().size
 
 
-async def run_detached[**P, R](
-    func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
-) -> R:
-    """Run blocking subscriber code on the shared pool instead of the one sync thread.
+worker_pool = WorkerPool("next-worker", _worker_size)
+"""The bulkhead that handshakes, access rechecks and transforms run in.
 
-    A long-lived socket opens no thread-sensitive context, so such calls serialize.
-    """
-    call = _fresh_links(func, *args, **kwargs)
-    return await sync_to_async(call, thread_sensitive=False)()
+A slow session store or transform then queues only these threads, not the shared ones.
+"""
 
-
-async def run_pooled[**P, R](
-    executor: Executor, func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
-) -> R:
-    """Run blocking code on its own pool, so it never queues the shared one."""
-    return await hop_on(_fresh_links(func, *args, **kwargs), executor)()
-
-
-class _Workers(Executor):
-    """Threads started on demand up to `size`, each closing its database links on exit.
-
-    Django keeps a connection per thread, so a thread that leaves unclosed leaks it.
-    """
-
-    def __init__(self, size: int, name: str) -> None:
-        """Start without threads, naming each one after `name`."""
-        self._size = size
-        self._name = name
-        self._queue: SimpleQueue[StealableTask[Any] | None] = SimpleQueue()
-        self._idle = threading.Semaphore(0)
-        self._lock = lock()
-        self._threads: list[threading.Thread] = []
-        self._stopped = False
-
-    @override
-    def submit[**P, R](
-        self, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
-    ) -> Future[R]:
-        """Queue the call and start a thread for it unless one idles, in no context."""
-        task = StealableTask(functools.partial(fn, *args, **kwargs))
-        with self._lock:
-            if self._stopped:
-                raise RuntimeError(_STOPPED)
-            self._queue.put(task)
-            self._staff()
-        return task.future
-
-    def _staff(self) -> None:
-        """Start a thread unless one idles or the pool is full, under the lock."""
-        if self._idle.acquire(blocking=False) or len(self._threads) >= self._size:
-            return
-        thread = threading.Thread(
-            target=self._serve, name=f"{self._name}-{SERIALS.draw()}", daemon=True
-        )
-        contextless(thread.start)
-        self._threads.append(thread)
-
-    @override
-    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
-        """Refuse new calls and stop each thread once the calls queued before it ran.
-
-        With `wait` it joins them for a bounded time, apart from the thread calling it.
-        """
-        with self._lock:
-            self._stopped = True
-            threads = tuple(self._threads)
-        if cancel_futures:
-            self._cancel_queued()
-        for _ in threads:
-            self._queue.put(None)
-        if wait:
-            _join(threads)
-
-    def _cancel_queued(self) -> None:
-        """Cancel every call still queued, which its thread then skips."""
-        while True:
-            try:
-                task = self._queue.get_nowait()
-            except Empty:
-                return
-            if task is not None:
-                task.future.cancel()
-
-    def _serve(self) -> None:
-        """Run queued calls until a stop, then close the thread's connections.
-
-        An interrupt a call raised already fails its future, so the thread serves on.
-        """
-        while (task := self._queue.get()) is not None:
-            try:
-                task.run()
-            except BaseException:
-                logger.exception("A realtime pool call raised an interrupt.")
-            del task
-            self._idle.release()
-        close_connections()
-
-
-def _join(threads: tuple[threading.Thread, ...]) -> None:
-    """Join `threads` up to `CLOSE_TIMEOUT` in all, skipping the calling thread.
-
-    A loop thread joins none, as a pool call hopping back onto its loop would stall it.
-    """
-    if running_loop() is not None:
-        return
-    current = threading.current_thread()
-    deadline = time.monotonic() + CLOSE_TIMEOUT
-    for thread in threads:
-        if thread is not current:
-            thread.join(max(0.0, deadline - time.monotonic()))
-
-
-class WorkerPool:
-    """The bulkhead that handshakes, access rechecks and transforms run in.
-
-    A slow session store or transform then queues only these threads, not the loop's.
-    """
-
-    __slots__ = ("__weakref__", "_executor", "_lock")
-
-    def __init__(self) -> None:
-        """Start without threads until the first call."""
-        self._lock = lock()
-        self._executor: _Workers | None = None
-
-    @property
-    def executor(self) -> Executor:
-        """Return the pool, built at the size the setting names now."""
-        with self._lock:
-            if self._executor is None:
-                self._executor = _Workers(PoolLimits.workers().size, "next-worker")
-            return self._executor
-
-    def submit[**P, R](
-        self, func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
-    ) -> Future[R]:
-        """Queue a call from any thread, with fresh database links around it."""
-        return self.executor.submit(_fresh_links(func, *args, **kwargs))
-
-    async def run[**P, R](
-        self, func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
-    ) -> R:
-        """Run a call on the pool and await it from the event loop."""
-        return await run_pooled(self.executor, func, *args, **kwargs)
-
-    def reset(self) -> None:
-        """Retire the threads once the queued calls ran, building anew on next use."""
-        with self._lock:
-            executor, self._executor = self._executor, None
-        if executor is not None:
-            executor.shutdown()
-
-    def forget(self) -> None:
-        """Drop the pool a forked child inherits, whose threads never ran in it."""
-        self._executor = None
-        self._lock = lock()
-
-
-worker_pool = WorkerPool()
 FORK.attach(worker_pool.forget)
 FRAMEWORK.attach(worker_pool.reset)
 atexit.register(worker_pool.reset)
@@ -307,7 +147,7 @@ class PoolThread:
         """
         returned = functools.partial(self._returned, asyncio.get_running_loop())
         executor = _Returning(self._pool.executor, returned)
-        outcome = await run_pooled(executor, handler, event)
+        outcome = await hop_on(functools.partial(handler, event), executor)()
         if inspect.isawaitable(outcome):
             await outcome
 
@@ -359,7 +199,7 @@ class HandlerPool:
         """Start unsized, `REALTIME['HANDLER_POOL']` read on first use."""
         self._lock = lock()
         self._limits: PoolLimits | None = None
-        self._executor: _Workers | None = None
+        self._executor: Workers | None = None
         self._busy = 0
         self._ready: deque[ThreadShare] = deque()
 
@@ -380,7 +220,7 @@ class HandlerPool:
         with self._lock:
             limits = self._sized()
             if self._executor is None:
-                self._executor = _Workers(limits.size, "next-handler")
+                self._executor = Workers(limits.size, "next-handler")
             return self._executor
 
     def _sized(self) -> PoolLimits:
@@ -493,21 +333,6 @@ FRAMEWORK.attach(handler_pool.reset)
 atexit.register(handler_pool.reset)
 
 
-def _fresh_links[**P, R](
-    func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
-) -> Callable[[], R]:
-    """Wrap a call in `close_old_connections`, as a request cycle would."""
-
-    def call() -> R:
-        close_old_connections()
-        try:
-            return func(*args, **kwargs)
-        finally:
-            close_old_connections()
-
-    return call
-
-
 class PooledSignal(Signal):
     """A signal whose async send runs its receivers off the loop, on the shared pool.
 
@@ -519,7 +344,7 @@ class PooledSignal(Signal):
         """Send off the loop, nothing at all while no receiver listens to `sender`."""
         if not self.has_listeners(sender):
             return []
-        return await run_detached(self.send_robust, sender, **named)
+        return await shared_pool.run(self.send_robust, sender, **named)
 
 
 __all__ = [
@@ -528,9 +353,6 @@ __all__ = [
     "PoolThread",
     "PooledSignal",
     "ThreadShare",
-    "WorkerPool",
     "handler_pool",
-    "run_detached",
-    "run_pooled",
     "worker_pool",
 ]

@@ -85,7 +85,7 @@ The autodoc blocks under `Public API`_ cover the Stable and Advanced tiers and p
 The ``signals`` and ``checks`` submodules are documented on the pages `Signals`_ and `System checks`_ point at.
 
 Stable.
-   ``Patches``, ``PatchResponse``, ``PatchEventStream``, ``render_zone``, ``ZoneRenderResult``, ``zone_requested``, ``is_partial_request``, ``partial_intent``, ``register_patch_op``, ``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, and ``OriginUnavailableError``.
+   ``Patches``, ``PatchResponse``, ``PatchEventStream``, ``render_zone``, ``ZoneRenderResult``, ``zone_requested``, ``is_partial_request``, ``partial_intent``, ``register_patch_op``, ``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, ``OriginUnavailableError``, and ``UndeclaredReadError``.
    ``Envelope``, ``Patch``, ``Asset``, and ``FormMeta`` are the frozen value objects of the wire contract.
    ``NumberPager``, ``KeysetPager``, ``Paging``, and ``Window`` page a ``{% more %}`` list from a context callable.
    Import all of these from ``next.partial``.
@@ -128,7 +128,7 @@ Detecting a partial request
 Its ``layer`` attribute holds the host page path of the layer a mutation was submitted from, read from ``X-Next-Origin`` on a method other than ``GET``, ``HEAD``, ``OPTIONS``, and ``TRACE``.
 It is ``None`` for every safe request, a navigation, a prefetch, and a layer body load included, for a submission outside a layer, and for a request without the runtime, see :ref:`partial-layer-submissions`.
 ``zone_requested`` answers whether the intent names a given zone, the in-body guard a context provider reads to do work only for a request that re-renders that zone.
-``@context(..., zone="name")`` skips the provider call outright on a GET for another zone, while a full render still runs it.
+A zone GET runs only the context callables its zones read, while a full render runs every one, see :ref:`topics-context-zone-render`.
 
 ``set_partial_vary`` in ``next.partial.headers`` stamps the ``VARY_HEADERS`` tuple on a response that a ``render()`` escape hatch builds itself.
 
@@ -367,7 +367,7 @@ The client parses ``next-hello``, ``next-skip``, and ``next-end`` as JSON in the
 Exceptions
 ~~~~~~~~~~
 
-``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, and ``OriginUnavailableError`` are curated ``next.partial`` exceptions.
+``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, ``OriginUnavailableError``, and ``UndeclaredReadError`` are curated ``next.partial`` exceptions.
 ``UnknownZoneError`` is raised when a partial request names a zone the template does not declare, or one that may not render on its own, as ``ZoneInfo.standalone`` above describes, under an ``{% if %}``, a ``{% for %}``, or a ``{% has_perm %}`` of the composed page, or in the body of a component that decides whether that part shows, surfacing as a 400 before any render.
 A server-side render of such a zone, ``Patches.morph_zone`` included, raises it as well.
 ``Patches.morph_foreign_zone`` raises it for a zone only an intercepting route serves, while ``morph_zone`` on a zone request renders that zone over the intercept page that serves the request, and a zone that page does not serve over the origin page.
@@ -380,6 +380,8 @@ It is a ``PermissionDenied``, so the form and action path answers it with a 403.
 Use ``refresh`` or ``event`` for stream and background messages.
 Its subclass ``RelativeHrefError`` in ``next.partial.errors`` is raised when ``push_url``, ``replace_url``, ``morph_url``, ``layer_open``, or ``redirect`` takes a relative href on a request other than GET or HEAD that posts no origin page.
 A POST resolves a relative href against the page the form was rendered on, and a GET resolves it against the request URL.
+``UndeclaredReadError`` is raised under ``DEBUG`` or ``NEXT_FRAMEWORK["STRICT_LOADING"]`` when a zone render reads a key whose context callable the render left out, because a node of the zone reads more than its class declares.
+It carries the ``key``, the ``zones`` of the render, and the ``step``, the name of the callable that provides the key, see :ref:`topics-context-zone-render`.
 
 The remaining exceptions are rarely caught and stay out of the curated surface.
 They guard the custom-verb contract, the event-name, context-key, and dedupe vocabularies, and the foreign-page and href rules, and live in ``next.partial.errors``.
@@ -394,6 +396,9 @@ They guard the custom-verb contract, the event-name, context-key, and dedupe voc
    :members:
 
 .. autoexception:: next.partial.OriginUnavailableError
+   :members:
+
+.. autoexception:: next.partial.UndeclaredReadError
    :members:
 
 .. autoexception:: next.partial.errors.UnknownPatchOpError

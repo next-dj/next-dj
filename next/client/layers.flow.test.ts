@@ -200,6 +200,78 @@ describe("layer flow through the partial surface", () => {
     ).toBe("fresh");
   });
 
+  describe("a close mark on a zone of an open layer", () => {
+    const done =
+      '<div data-next-zone="export" data-next-close="1"><ul id="rows"></ul></div>';
+    const plain = '<div data-next-zone="export"><ul id="rows"></ul></div>';
+    const unreadable =
+      '<div data-next-zone="export" data-next-close="{oops"><ul id="rows"></ul></div>';
+
+    async function openExport(html: string): Promise<void> {
+      window.history.replaceState(null, "", "/feed/");
+      respond = () => envelopeResponse(zoneMorphBody("export", html));
+      await partial.layers.open(null, "/export/7/", "export");
+    }
+
+    function closes(): string[] {
+      return dispatched
+        .filter((d) => /^partial:layer-(accepted|dismissed)$/.test(d.event))
+        .map((d) => `${d.event} ${String(d.detail.result ?? d.detail.reason)}`);
+    }
+
+    it("leaves a layer whose body arrives marked open on its own URL", async () => {
+      await openExport(done);
+      expect(partial.layers.size()).toBe(1);
+      expect(location.pathname).toBe("/export/7/");
+      expect(closes()).toEqual([]);
+    });
+
+    it("closes nothing on a tick that keeps the mark", async () => {
+      await openExport(done);
+      partial.apply(zoneMorph("export", done));
+      expect(partial.layers.size()).toBe(1);
+      expect(closes()).toEqual([]);
+    });
+
+    it.each([
+      ["a morph that adds it", { op: "morph", target: { zone: "export" }, html: done }],
+      [
+        "a replace that inserts a marked node",
+        {
+          op: "replace",
+          target: { css: "#rows" },
+          html: '<ul data-next-close="1"></ul>',
+        },
+      ],
+      [
+        "an append that inserts a marked row",
+        {
+          op: "append",
+          target: { css: "#rows" },
+          html: '<li data-next-close="1"></li>',
+        },
+      ],
+    ])("accepts the layer on %s and restores the host URL", async (_name, op) => {
+      await openExport(plain);
+      partial.apply(envelope([op]));
+      expect(closes()).toEqual(["partial:layer-accepted 1"]);
+      expect(partial.layers.size()).toBe(0);
+      expect(location.pathname).toBe("/feed/");
+    });
+
+    it.each([
+      ["a mark the body brought, removed, then added back", done, [plain]],
+      ["an unreadable mark, removed, then a readable one", plain, [unreadable, plain]],
+    ])("accepts the layer on %s", async (_name, body, ticks) => {
+      await openExport(body);
+      for (const html of ticks) partial.apply(zoneMorph("export", html));
+      expect(partial.layers.size()).toBe(1);
+      partial.apply(zoneMorph("export", done));
+      expect(closes()).toEqual(["partial:layer-accepted 1"]);
+      expect(partial.layers.size()).toBe(0);
+    });
+  });
+
   it("a meta op after layer.close in one envelope keeps its title", async () => {
     document.title = "Feed";
     respond = () =>

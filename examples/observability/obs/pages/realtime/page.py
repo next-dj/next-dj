@@ -6,7 +6,7 @@ from obs.exporter import (
     UPSTREAM_EVENTS,
     totals_by,
 )
-from obs.realtime import PULSE_TOPIC, REALTIME_TOTALS_ZONE
+from obs.realtime import PULSE_TOPIC
 
 from next import context
 from next.pages import MetadataDict
@@ -21,7 +21,7 @@ def pulse_topic() -> str:
     return PULSE_TOPIC
 
 
-@context("realtime", zone=REALTIME_TOTALS_ZONE)
+@context("realtime")
 def realtime() -> dict[str, object]:
     """Read the stream series back from the process registry the exporter serves."""
     open_streams = totals_by(STREAMS_OPEN, "transport")

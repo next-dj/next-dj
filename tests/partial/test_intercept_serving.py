@@ -27,7 +27,7 @@ _PROBE = (
     '@context("probe")\n'
     "def probe() -> str:\n"
     '    return note_call("probe")\n\n\n'
-    '@context("side_probe", zone="side")\n'
+    '@context("side_probe")\n'
     "def side_probe() -> str:\n"
     '    return note_call("side_probe")\n\n\n'
     "@page.metadata\n"
@@ -49,6 +49,15 @@ _ANSWERING_GUARD = (
     "    return HttpResponse(status={status})\n"
 )
 _PEEK_AND_SIDE = zone_body("peek") + '{% zone "side" %}{{ side_probe }}{% endzone %}'
+_FINISHED = (
+    "from next.pages import context\n\n\n"
+    '@context("finished")\n'
+    "def finished() -> dict[str, int]:\n"
+    '    return {"id": 3}\n\n\n'
+    "@page.metadata\n"
+    "def head() -> dict[str, str]:\n"
+    '    return {"title": "peek done"}\n'
+)
 
 
 def _site(root: Path, *, intercept_source: str = "", peek: str | None = None) -> None:
@@ -59,6 +68,25 @@ def _site(root: Path, *, intercept_source: str = "", peek: str | None = None) ->
         PAGE_HEAD + intercept_source,
         body=zone_body("peek") if peek is None else peek,
     )
+
+
+def test_a_zone_get_of_an_intercept_carries_the_close_and_the_head(root: Path) -> None:
+    _site(
+        root,
+        intercept_source=_FINISHED,
+        peek='{% zone "peek" close=finished %}<p>p</p>{% endzone %}',
+    )
+
+    with routed(root):
+        response = NextClient().get_zones("/photo/3/", "peek")
+
+    ops = envelope_of(response).ops
+    [morph] = [op for op in ops if op["op"] == "morph"]
+    [head] = [op for op in ops if op["op"] == "meta"]
+    assert morph["html"] == (
+        '<div data-next-zone="peek" data-next-close="{&quot;id&quot;:3}"><p>p</p></div>'
+    )
+    assert head["title"] == "peek done"
 
 
 class TestOneContextPerZoneGet:

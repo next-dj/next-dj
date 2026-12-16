@@ -368,13 +368,6 @@ The value raises `ImproperlyConfigured` at its first read, so a page that builds
 canonical URL fails until it is a list or a tuple of non-empty strings.
 """
 
-E_PAGE_ZONE_CONTEXT_UNANSWERED: Final = CheckCode("next.pages.E052")
-"""A `@context` parameter with no default names the key of a context of a foreign zone.
-
-A request outside the zone of that context skips it, so the reader raises
-`UnansweredParameterError` there. A default in the signature marks the value optional.
-"""
-
 E_PAGE_RESPONSE_DECLARATION_INVALID: Final = CheckCode("next.pages.E053")
 """A `page.py` declares a `cache`, `headers` or `frame_ancestors` it cannot send.
 
@@ -719,7 +712,6 @@ __all__ = [
     "E_PAGE_SHARED_CACHE_GUARD_MISPLACED",
     "E_PAGE_SHARED_CACHE_GUARD_MISSING",
     "E_PAGE_STRUCTURE_WALK_FAILED",
-    "E_PAGE_ZONE_CONTEXT_UNANSWERED",
     "E_PARENTHESISED_NAME_UNREADABLE",
     "W_CONTEXT_ASYNC_CYCLE",
     "W_CONTEXT_SYNC_READS_ASYNC",

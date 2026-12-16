@@ -131,7 +131,7 @@ One instance serves the whole process, so every method is called from many reque
    * - ``close()`` and ``aclose()``
      - Release connections and threads.
        ``close`` closes the hubs of the backend, and an override calls ``super().close()``.
-       ``aclose`` closes the hubs on the event loop and then runs ``close`` on the shared thread pool, so a blocking ``close`` never stalls the event loop.
+       ``aclose`` closes the hubs on the event loop and then runs ``close`` on ``shared_pool`` of :doc:`bridge`, so a blocking ``close`` never stalls the event loop.
        ``MemoryBroker`` and ``RedisBroker`` override ``aclose`` to publish the pending presence snapshots through the asynchronous send of ``message_published``, so an async receiver runs on the loop and a sync one on the pool.
        The broker manager calls ``close`` when the framework settings reload.
 
@@ -495,7 +495,7 @@ A broker keeps the coalescing itself with the helpers of ``next.realtime.roster`
    * - ``PresenceWindow``
      - A mixin that holds ``presence_limits`` and ``presence_schedule``.
        Its schedule calls the ``announce_presence(topic)`` hook once a window closes.
-       ``aannounce_presence(topic)`` is the hook ``aclose`` awaits for each pending topic, and it runs ``announce_presence`` on the shared thread pool unless a broker overrides it.
+       ``aannounce_presence(topic)`` is the hook ``aclose`` awaits for each pending topic, and it runs ``announce_presence`` on ``shared_pool`` of :doc:`bridge` unless a broker overrides it.
    * - ``presence_limits(limits=None)``
      - Reads ``REALTIME['PRESENCE']`` into a ``PresenceLimits`` that ``PresenceWindow`` stores on ``self.presence_limits``.
    * - ``PresenceSchedule``

@@ -4,3 +4,4 @@
 {% zone "later" reload="loading" delay="300ms" %}<p>later {{ greeting }}</p>{% endzone %}
 {% zone "ticker" poll="5s" %}<p>tick {{ greeting }}</p>{% endzone %}
 {% zone "pulse" poll=request.GET.every %}<p>pulse {{ greeting }}</p>{% endzone %}
+{% zone "closer" close=request.GET.done %}<p>closer {{ greeting }}</p>{% endzone %}

@@ -320,6 +320,7 @@ describe("layer golden fixtures apply through the layer stack", () => {
       mergeContext: () => undefined,
       document,
       layers: () => layers,
+      mount: { run: (root) => layers.scan(root) },
     });
     return { applier, layers, dispatched };
   }
@@ -352,6 +353,19 @@ describe("layer golden fixtures apply through the layer stack", () => {
     const list = document.querySelector('[data-next-zone="request-list"]')!;
     expect(list.textContent).toContain("fresh");
     expect(list.querySelector("li")!.textContent).toBe("fresh");
+    layers._reset();
+  });
+
+  it("zone_close accepts the layer its polled zone marks done with the JSON result", async () => {
+    const { applier, layers, dispatched } = makeLayerApplier();
+    await layers.open(null, "/exports/7/", "export-progress");
+    const meta = readMeta("zone_close");
+    applier.apply(JSON.parse(readEnvelopeBytes(meta.envelope_file)), {
+      page: "/exports/7/",
+    });
+    const accepted = dispatched.find((d) => d.event === "partial:layer-accepted");
+    expect(accepted?.detail.result).toEqual({ id: 42 });
+    expect(layers.size()).toBe(0);
     layers._reset();
   });
 });

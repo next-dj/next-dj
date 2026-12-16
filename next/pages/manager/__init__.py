@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from django.urls import URLPattern
 
     from next.assets import AssetCollector
+    from next.deps.reads import CallableReads
     from next.urls import URLPatternParser
 
 
@@ -100,6 +101,9 @@ class Page(
         """The counter a write to the context or the metadata registry moves."""
         self._colours: PageCache[Path, tuple[int, bool, bool]] = PageCache()
         self._plans: PageCache[Path, tuple[object, int, object, SplitPlan]] = (
+            PageCache()
+        )
+        self._metadata_reads: PageCache[Path, tuple[int, int, CallableReads]] = (
             PageCache()
         )
         self._context_manager = PageContextRegistry(on_change=self._recolour)

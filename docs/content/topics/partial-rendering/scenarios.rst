@@ -454,7 +454,7 @@ A wizard advance pushes no history entry by default, in a layer or on a full pag
 The mutation lock, held per action and ``data-next-key``, lets exactly one fetch through, so a double-click on Submit sends one request.
 A session that expires mid-wizard returns a non-envelope response, and the runtime performs a full navigation to the login page.
 
-The two choreographies differ only in the last step, and :doc:`done-choreographies` compares them.
+The choreographies differ only in the last step, and :doc:`done-choreographies` compares them.
 The default ``done`` closes the layer with a result and asks the opening link to refresh its accepted zone.
 
 .. code-block:: python
@@ -571,7 +571,7 @@ See also
 .. seealso::
 
    :doc:`zones` for why zones are optional and what the extract default costs.
-   :doc:`done-choreographies` for the two ways the modal wizard refreshes the list.
+   :doc:`done-choreographies` for the ways the modal wizard refreshes the list.
    :doc:`co-located-js` for keeping co-located JavaScript alive across a morph.
    :doc:`extending` for custom verbs and server-pushed context and events.
    :doc:`/content/ref/partial-protocol` for the verbs, headers, attributes, and settings.

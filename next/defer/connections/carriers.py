@@ -10,8 +10,8 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 
 from next.backends import SingleBackendManager
 from next.conf.defer import SCOPE, defer_option, entry_options
+from next.connections import close
 from next.defer.signals import defer_backend_loaded
-from next.transactions.connections import close
 
 
 _POSTGRESQL: Final = "postgresql"

@@ -35,7 +35,7 @@ from .tasks import StealableTask
 
 logger = logging.getLogger(__name__)
 
-TESTED: Final = ((3, 12), (3, 14))
+TESTED: Final = ((3, 12), (3, 15))
 """The asgiref releases the contract tests pass on, the floor kept, the ceiling not."""
 
 _WALKED: Final = ("_work_ready", "_broken", "_old_executor")
@@ -205,18 +205,18 @@ def _marks() -> frozenset[str]:
     return frozenset(vars(SyncToAsync.threadlocal))
 
 
-async def _written() -> frozenset[str]:
+async def _written(executor: ThreadPoolExecutor) -> frozenset[str]:
     """Return the names asgiref writes for a sync caller and for the hop it makes."""
     routed = getattr(AsyncToSync.executors, "current", None) is not None
-    marks = await SyncToAsync(_marks, thread_sensitive=False)()
+    marks = await SyncToAsync(_marks, thread_sensitive=False, executor=executor)()
     return marks | ({"current"} if routed else frozenset())
 
 
 def _read(found: list[frozenset[str]]) -> None:
     """Run `_written` in a loop thread the call joins before it returns."""
     single = cast("type[AbstractContextManager[object]]", AsyncSingleThreadContext)
-    with single():
-        found.append(AsyncToSync(_written)())
+    with single(), ThreadPoolExecutor(1) as executor:
+        found.append(AsyncToSync(_written)(executor))
 
 
 def _probe() -> frozenset[str]:

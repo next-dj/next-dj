@@ -15,6 +15,7 @@ from next.assets import CollectedAsset, KindRegistry
 from next.assets.collector import AssetCollector
 from next.assets.manager import get_asset_manager
 from next.assets.runtime import html_finish
+from next.deps import ContextReads
 from next.diagnostics import degraded, watch_degraded
 from next.pages import ld
 from next.pages.errors import PageMetadataShapeError
@@ -128,17 +129,17 @@ def shared():
     return "all"
 
 
-@page.context("own", zone="main", serialize=True)
+@page.context("own", serialize=True)
 def own():
     return "mine"
 
 
-@page.context("deep", zone="inner", serialize=True)
+@page.context("deep", serialize=True)
 def deep():
     return "nested"
 
 
-@page.context("other", zone="side", serialize=True)
+@page.context("other")
 def other():
     return "theirs"
 """
@@ -168,13 +169,13 @@ def shared(request: HttpRequest):
     return "all"
 
 
-@page.context("own", zone="main", serialize=True)
+@page.context("own", serialize=True)
 def own(request: HttpRequest):
     request.calls.append("own")
     return "mine"
 
 
-@page.context("other", zone="side", serialize=True)
+@page.context("other")
 def other(request: HttpRequest):
     request.calls.append("other")
     return "theirs"
@@ -995,6 +996,7 @@ class TestZoneOverridesReachTheMetadataTag:
         assert "<title>Ann</title>" in ann.ops[1].html
 
 
+@pytest.mark.usefixtures("framework_providers")
 class TestZoneMorphRunsTheZoneGetContext:
     """`morph(zone=...)` runs only the context callables a zone GET of it runs."""
 
@@ -1007,7 +1009,7 @@ class TestZoneMorphRunsTheZoneGetContext:
             got = render_zone(leaf, (zone,), builder.request)
         return builder, got
 
-    def test_a_foreign_zone_callable_stays_out(self, tmp_path: Path) -> None:
+    def test_an_unread_callable_stays_out(self, tmp_path: Path) -> None:
         builder, _got = self._morph_and_get(tmp_path, "main")
         ops = [op.as_dict() for op in builder.envelope().ops]
         assert ops[1] == {
@@ -1066,12 +1068,12 @@ class TestOriginRenderContextMemoised:
     @staticmethod
     def _requested(
         monkeypatch: pytest.MonkeyPatch, build: Callable[[Patches], Patches]
-    ) -> list[frozenset[str] | None]:
-        requested: list[frozenset[str] | None] = []
+    ) -> list[ContextReads | None]:
+        requested: list[ContextReads | None] = []
         original = next.pages.page.build_render_context
 
         def _recording(*args, **kwargs) -> object:
-            requested.append(kwargs.get("requested_zones"))
+            requested.append(kwargs.get("reads"))
             return original(*args, **kwargs)
 
         monkeypatch.setattr(next.pages.page, "build_render_context", _recording)
@@ -1085,7 +1087,7 @@ class TestOriginRenderContextMemoised:
             monkeypatch,
             lambda b: b.context(flag=True).morph(zone="alpha").context(flag=False),
         )
-        assert requested == [frozenset({"alpha"})]
+        assert requested == [ContextReads(keys=frozenset({"greeting"}))]
 
     def test_context_alone_builds_no_render_context(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1093,6 +1095,7 @@ class TestOriginRenderContextMemoised:
         assert self._requested(monkeypatch, lambda b: b.context(flag=True)) == []
 
 
+@pytest.mark.usefixtures("framework_providers")
 class TestBuilderRunsEachContextCallableOnce:
     """A builder runs each context callable of the origin page at most once."""
 
@@ -1111,7 +1114,7 @@ class TestBuilderRunsEachContextCallableOnce:
             ops = [op.as_dict() for op in build(builder).envelope().ops]
         return sorted(request.calls), ops
 
-    def test_a_morph_runs_no_foreign_zone_callable(self, tmp_path: Path) -> None:
+    def test_a_morph_runs_no_unread_callable(self, tmp_path: Path) -> None:
         calls, _ops = self._run(tmp_path, lambda b: b.morph(zone="main"), COUNTED_LEAF)
         assert calls == ["own", "shared"]
 
@@ -1130,7 +1133,7 @@ class TestBuilderRunsEachContextCallableOnce:
         ]
 
     def test_context_alone_runs_no_callable(self, tmp_path: Path) -> None:
-        calls, _ops = self._run(tmp_path, lambda b: b.context(other="z"), COUNTED_LEAF)
+        calls, _ops = self._run(tmp_path, lambda b: b.context(own="z"), COUNTED_LEAF)
         assert calls == []
 
     def test_meta_and_context_share_one_full_build(self, tmp_path: Path) -> None:

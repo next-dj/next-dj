@@ -136,43 +136,6 @@ A directory that shares a value with the pages below it but serves no page of it
 Such a file routes no URL, so ``/admin/`` answers 404, while ``admin/accounts/template.djx`` renders with ``sidebar`` in its context.
 :checkcode:`next.pages.E005` leaves it alone, and :checkcode:`next.forms.W012` warns when no page sits below it, see :doc:`/content/ref/system-checks`.
 
-The zone keyword
-~~~~~~~~~~~~~~~~
-
-``zone="name"`` binds a callable to one :doc:`zone <partial-rendering/zones>`.
-A zone GET that asks for any other zone skips the callable before its dependencies are resolved, so a polling neighbour or a ``{% more %}`` sentinel does not pay for it.
-
-.. code-block:: python
-   :caption: admin/audit/page.py
-
-   from audit.models import AuditEntry
-
-   from next import context
-
-   @context("entries", zone="audit-table")
-   def entries() -> list[AuditEntry]:
-       return list(AuditEntry.objects.all()[:100])
-
-A full page render carries no zone batch and runs every page level callable, tagged or not.
-When the callable must also stay idle on a full render, it checks ``zone_requested`` inside its body, see :doc:`/content/ref/partial`.
-
-.. code-block:: python
-
-   from next import context
-   from next.partial import zone_requested
-
-   @context("entries", zone="audit-table")
-   def entries(request) -> list[AuditEntry]:
-       if not zone_requested(request, "audit-table"):
-           return []
-       return list(AuditEntry.objects.all()[:100])
-
-A zone declared inside the body of a requested zone counts as requested with it, so its bound callables run when the outer body renders.
-
-A ``zone=`` that names a zone the page does not declare is reported as :checkcode:`next.partial.E009` by ``manage.py check``, because no zone request would ever match the callable.
-A callable that takes the key of a zone-bound provider as a parameter finds no value outside that zone, where the provider is skipped, so it raises ``UnansweredParameterError`` unless the parameter has a default, and :checkcode:`next.pages.E052` reports the pair as an error.
-Bind the reader to the same zone with ``zone=``, or give the parameter a default.
-
 The guard flag
 ~~~~~~~~~~~~~~
 
@@ -288,8 +251,6 @@ The framework computes the template scope in this order.
 3. Page level context functions declared in the current ``page.py``.
    The page's own ``inherit_context=True`` callables run first, once, in declaration order, so the page sees what its descendants see.
    The keyless callable follows and the remaining keyed ones come after it in the string order of their keys, so a dict merge never overwrites a value a keyed callable published.
-   A callable tagged ``zone="name"`` runs only when that zone belongs to the batch the current zone GET asks for, and a callable of any other zone is never called.
-   A full page render carries no batch and runs every page level callable, tagged or not.
 4. Context processors run after every ``@context`` callable.
    A processor is called with the request as its one positional argument, so the parameter name is free.
    The first source is ``OPTIONS.context_processors`` on each page backend entry inside ``PAGE_BACKENDS``.
@@ -303,6 +264,95 @@ The framework computes the template scope in this order.
 A later step that uses the same key overrides earlier values.
 The full merged dict is shared across the entire ``layout.djx`` chain for that request, so all layout wrappers see the same final scope.
 The :ref:`topics-layouts-context-processors` section restates this from the layout side.
+A zone render keeps this order for the callables it runs and leaves out the ones its zones do not need, see `What a zone render runs`_.
+
+.. _topics-context-zone-render:
+
+What a zone render runs
+-----------------------
+
+A full page render runs every context callable of the page and of its ancestors.
+A render of zones alone runs only the callables those zones read, whether a zone GET, a poll tick, a ``refresh``, ``Patches.morph_zone``, a wizard step morph, or a foreign morph asked for it.
+The reads of a zone are the names its body reads, the bodies of the zones nested in it included, and the names its ``poll=`` and ``close=`` expressions read.
+A failure in a zone shows the ``error.djx`` of each page boundary around it, so the names that file reads count as reads of the zone too.
+
+The render starts from the callables below and adds every callable they read in turn, so a callable always finds the values it takes as parameters.
+
+- For each name the zones read, every callable that may write the value a full render leaves under that name.
+  These are the keyed callables of the name, a keyless callable of the page that runs after them unless a keyed callable of the page holds the name, and every keyless callable when no keyed callable provides the name.
+- Each guard step of the page, a ``guard=True`` callable or one a ``DObject`` parameter makes a guard.
+- Each ``serialize=True`` callable, since the answer carries the js-context values the client reads.
+- Each callable a metadata callable of the page reads, when an intercepting route serves the zone and the answer carries its ``meta`` patch.
+
+A keyless callable may override a URL kwarg or a template path, so a name of either kind still pulls in the callables that may write it.
+Only the names the render sets after every callable pull in none, the request, the metadata, the dependency cache, the js-context, and the names the configured Django context processors always write, such as ``user`` and ``perms`` of the auth processor.
+
+A key ``Patches.morph_zone(zone, overrides=...)`` passes in does not pull in the callable that provides it.
+
+.. code-block:: python
+   :caption: notes/pages/page.py
+
+   from notes.models import Note
+
+   from next import context
+
+   @context("note_count", inherit_context=True)
+   def note_count() -> int:
+       return Note.objects.count()
+
+.. code-block:: python
+   :caption: notes/pages/audit/page.py
+
+   from audit.models import AuditEntry
+
+   from next import context
+
+   @context("entries")
+   def entries() -> list[AuditEntry]:
+       return list(AuditEntry.objects.all()[:100])
+
+.. code-block:: jinja
+   :caption: notes/pages/audit/template.djx
+
+   <p>{{ note_count }} notes</p>
+   {% zone "audit-table" poll="10s" %}
+     {% for entry in entries %}<p>{{ entry.action }}</p>{% endfor %}
+   {% endzone %}
+
+A full render of ``/audit/`` runs both callables.
+A poll tick of ``audit-table`` reads ``entries`` alone, so it runs ``entries`` and leaves the inherited ``note_count`` out.
+
+A full render still runs every callable, so a callable that only one zone needs and that must stay idle on a full render checks ``zone_requested`` inside its body, see :doc:`/content/ref/partial`.
+
+.. code-block:: python
+   :caption: notes/pages/audit/page.py
+
+   from audit.models import AuditEntry
+   from django.http import HttpRequest
+
+   from next import context
+   from next.partial import zone_requested
+
+   @context("entries")
+   def entries(request: HttpRequest) -> list[AuditEntry]:
+       if not zone_requested(request, "audit-table"):
+           return []
+       return list(AuditEntry.objects.all()[:100])
+
+The reads come from the compiled template, and the analysis never counts fewer names than a node reads.
+A built-in Django tag reads the variables of its own arguments, an ``{% include %}`` of a literal name reads the included template as well, and a ``{% component %}`` reads its props, its template, the keys its context callables read, the parameters of a ``render`` function in its ``component.py``, and its loading and error templates.
+A node the analysis cannot follow may read any name, such as ``{{ block.super }}``, an ``{% include %}`` of a computed name, a simple tag that takes the context, or a tag whose class declares no reads.
+A zone that holds one runs every callable of the page, and ``manage.py check`` names the class of such a node once as :checkcode:`next.partial.W008` where its zone would otherwise leave a callable out.
+``register_node_reads`` of ``next.reads`` declares the reads of a third-party tag, see :ref:`topics-partial-rendering-extending-reads`.
+
+Under ``DEBUG`` or ``NEXT_FRAMEWORK["STRICT_LOADING"]`` the render context of a zone refuses a key of a callable the render left out.
+A node that reads such a key without declaring it raises ``UndeclaredReadError`` from ``next.partial``, naming the key, the zones, and the callable, so an incomplete declaration fails in development and in the test suite.
+Otherwise the key reads as missing, as any absent variable of a Django template does.
+
+The analysis reads what a callable takes through its parameters, so a value one callable hands to another through ``request`` stays invisible to it.
+A callable that sets an attribute of ``request`` for another one to read runs on a zone render only when the render picks it for its own key.
+Declare such a callable a guard step with ``guard=True``, which every render runs, or publish the value under a key the reader takes as a parameter.
+A callable kept for a side effect alone follows the same rule, so a zone render runs it only as a guard step or as a keyless callable that may write a name the zones read.
 
 .. _topics-context-inheritance:
 
@@ -328,9 +378,7 @@ The chain is read from the registry of ``@context`` registrations rather than pr
 The current page can shadow a value an ancestor ``page.py`` inherits by declaring a context function with the same key.
 The page level value takes precedence on that page's own render, and every layout wrapper in the chain sees it, while the descendants of the page still receive the outer value.
 
-``inherit_context=True`` and ``zone=`` are incompatible, and combining them raises ``ValueError`` at registration.
-A zone is declared in the template of a descendant page, so an ancestor ``page.py`` has no way to name it.
-Inherited context therefore always runs, zone GET or full render alike.
+A zone render runs an inherited callable only when its zones read the key or a callable they need takes it, see `What a zone render runs`_.
 
 Inherited function that names a URL parameter
 ---------------------------------------------
@@ -511,14 +559,12 @@ Functions decorated with a key may return any value.
 
 ``check_single_keyless_context`` reports :checkcode:`next.pages.E008` for a second bare ``@context`` on the same ``page.py``.
 A ``page.py`` holds one keyless slot, so registering a second one replaces the first.
-The slot holds one callable whatever its ``zone=``, so a second bare ``@context`` bound to another zone still displaces the first.
 Give each function a key or merge them.
 
 ``check_context_registration_files`` reports :checkcode:`next.pages.E015` for a registration no page render ever collects.
 ``@context`` keys on the file that declares the callable, so an imported helper decorated in place binds to its own module and a callable imported from a sibling ``page.py`` binds to that other page, as :ref:`topics-context-shared-helper` describes.
 
-``check_context_reads_foreign_zone`` reports :checkcode:`next.pages.E052` for a callable that reads the key of a provider bound to a zone it does not share.
-A zone GET that does not name the bound zone skips the provider while the reader still runs, so it takes its default or raises ``UnansweredParameterError``.
+``check_zone_reads_declared`` in ``next.partial.checks`` reports :checkcode:`next.partial.W008` for a node in a zone whose reads the analysis cannot follow, as `What a zone render runs`_ describes.
 
 ``check_context_processor_signature`` reports :checkcode:`next.pages.E012` when a processor listed under ``OPTIONS.context_processors`` cannot be called with the request as its one positional argument, which is how Django calls it, so the parameter may be named ``_request`` when the processor does not read it.
 The check covers ``PAGE_BACKENDS`` entries only, not the Django ``TEMPLATES`` list.

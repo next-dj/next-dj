@@ -17,6 +17,7 @@ import {
   ATTR_ACTION,
   ATTR_CONFIRM,
   ATTR_DEFER,
+  ATTR_DIALOG,
   ATTR_KEY,
   ATTR_MARGIN,
   ATTR_MERGE,
@@ -68,6 +69,8 @@ export interface TriggerRequest {
   abortable?: boolean;
   key?: string;
   owner?: string;
+  // The dialog of the sending element, null outside every layer.
+  layer?: Element | null;
   transport?: WireTransport;
   background?: boolean;
 }
@@ -130,7 +133,7 @@ export interface Triggers {
     submitter: HTMLElement | null,
     send: () => Promise<T> | T,
   ): Promise<T>;
-  sender(el?: Element): Pick<TriggerRequest, "owner" | "headers">;
+  sender(el?: Element): Pick<TriggerRequest, "owner" | "layer" | "headers">;
   /** Send once per entry of an element into view, the sentinels' watch. */
   watch: Watch;
   sweep(): void;
@@ -290,10 +293,11 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   // A mutation fired from inside a layer names the host page, so the server resolves
   // a foreign zone against the host and not the step page in the modal. Its key is its
   // own, so the server runs the action once however often the transport resends it.
-  function sender(el?: Element): Pick<TriggerRequest, "owner" | "headers"> {
+  // Its dialog is read now, so a layer.close in the reply shuts the layer it came from.
+  function sender(el?: Element): Pick<TriggerRequest, "owner" | "layer" | "headers"> {
     const origin = el && layerHost(el);
     return {
-      ...(el && { owner: pageUrl(el) }),
+      ...(el && { owner: pageUrl(el), layer: el.closest(`[${ATTR_DIALOG}]`) }),
       headers: {
         [HEADER_IDEMPOTENCY]: newId(),
         ...(origin !== undefined && { [HEADER_ORIGIN]: origin }),

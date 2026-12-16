@@ -150,6 +150,8 @@ export interface WireRequest {
   key?: string;
   // The page a mutation was submitted from, which receives the meta op of the reply.
   owner?: string | undefined;
+  // The dialog of the sending element, null outside every layer, the one a close shuts.
+  layer?: Element | null | undefined;
   transport?: WireTransport;
   wait?: boolean | "latest";
   navigate?: boolean;
@@ -172,6 +174,8 @@ export interface EnvelopeOptions {
   page: string | undefined;
   // The page a mutation was submitted from.
   owner: string | undefined;
+  // The dialog the request was sent from, absent for a caller that named none.
+  layer: Element | null | undefined;
   zones: string[];
   isCurrent: (zone?: string) => boolean;
   inspect?: ((detail: BeforeApply) => void) | undefined;
@@ -374,6 +378,17 @@ export class Wire {
   }
 
   /**
+   * Abort every queued request that fills an element inside root, a closing layer.
+   *
+   * Its page is gone from the stack, so a late answer would resolve its zones top down
+   * and morph a same-named zone of another page. A mutation queues nowhere and goes on.
+   */
+  abortWithin(root: Element): void {
+    for (const [key, controller] of this.#queues)
+      if (this.#fills.get(controller)?.some((el) => root.contains(el))) this.abort(key);
+  }
+
+  /**
    * The ms a request to the origin of url holds back, the open overload window or the
    * jittered exponential backoff of a retry attempt, whichever is longer.
    */
@@ -570,6 +585,7 @@ export class Wire {
         if (claiming) this.#claims.set(key, lose);
       }
       if (held.size === 0 && zones.length > 0) return none("dropped");
+      if (entry) this.#fills.set(entry, targets);
       // A background request waits out an overload in its queue, so the poll ticks that
       // find it still waiting are dropped and the poller backs off with the breaker.
       if (background && this.backoff(target) > 0)
@@ -581,7 +597,6 @@ export class Wire {
         } catch {
           return none("dropped");
         }
-      if (entry) this.#fills.set(entry, targets);
       if (!background) targets.forEach(stamp);
       started = now();
       let csrf = this.#csrf.current();
@@ -790,6 +805,7 @@ export class Wire {
             key: request.key,
             page,
             owner: request.owner,
+            layer: request.layer,
             zones,
             isCurrent,
             inspect,

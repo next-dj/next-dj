@@ -36,8 +36,8 @@ Pipeline
        Version -- match or absent --> Zones[zones_of composed template]
        Zones --> Batch[Drop undeclared names]
        Batch -- all unknown --> Bad400
-       Batch --> Widen[Widen batch by nested zones]
-       Widen --> Ctx[build_render_context for the batch]
+       Batch --> Reads[Reads of the batch bodies and wrapper options]
+       Reads --> Ctx[build_render_context with the reads]
        Ctx --> Body[render_zone_body per zone]
        Body --> Builder[Patches builder]
        Builder --> Env[Envelope]
@@ -55,8 +55,9 @@ Modules
 
 ``next.partial.zone``.
    The ``{% zone %}`` tag, its ``ZoneOptions``, the ``ZoneNode`` that renders inline, and the ``ZonePartial`` that renders the body alone.
-   ``ZoneOptions`` joins the wrapper attributes known at compile time once, and ``attrs_for`` adds the ``data-next-poll`` of a ``poll=`` expression on each render, before the body and inside the boundaries around it.
-   The template analyses read ``declared_attrs``, which writes that attribute empty.
+   ``ZoneOptions`` joins the wrapper attributes known at compile time once, and on each render ``attrs_for`` adds the ``data-next-poll`` of a ``poll=`` expression and ``close_for`` resolves the ``data-next-close`` of a ``close=`` value, both before the body and inside the boundaries around it.
+   The ``data-next-close`` joins the wrapper only once the body rendered, so the error UI of a boundary that contained a failure never closes a layer.
+   The template analyses read ``declared_attrs``, which writes both attributes empty, and ``ZoneOptions.reads`` holds the names the two expressions read.
    ``ZonePartial`` keeps no per-render state and renders its body under a render-context state owned by the page template, binding that template to the context when none is bound, which is what lets one zone body render outside the page render it was compiled in and keeps a ``DEBUG`` traceback pointing at the real source.
    Only a render with no page template binds the ``ZonePartial`` itself, whose ``get_exception_info`` answers no debug info.
    ``ZoneNode.render`` always renders the body inline inside the addressable marker element, and a ``reload="loading"`` zone follows it with its ``loading.<zone>.djx`` in a ``<template data-next-loading>`` stash, once per zone and response.
@@ -69,6 +70,7 @@ Modules
 ``next.partial.render``.
    ``render_zone`` and the ``ZoneRenderResult`` it returns, which carries the wrapped HTML per zone, the bare body per zone, and the collector the bodies registered assets on.
    The wrapped and the bare forms exist because a morph addresses the wrapper and an append or prepend grafts the bare body, which would otherwise nest a second wrapper inside the live one.
+   ``batch_reads`` returns what a batch of zones reads, which picks the context callables the render runs and which the :checkcode:`next.partial.W008` check reads as well.
 
 ``next.partial.view``.
    ``zone_response``, the branch the page view takes when the intent names zones, together with the 400 and 409 short-circuits.
@@ -139,11 +141,18 @@ Third it reduces the requested names to the declared ones that may render on the
 A zone whose ``ZoneInfo.standalone`` is ``False``, one under a ``{% has_perm %}``, an ``{% if %}``, or a ``{% for %}``, or in the body of a component whose template reaches a ``{% has_perm %}``, is dropped as if it were undeclared.
 An undeclared name is dropped, so one stale name in a batch never poisons the rest, and only a batch left with nothing declared raises ``UnknownZoneError``, which the view turns into a 400.
 
-Fourth it builds the render context for the batch.
-This is where a nested zone widens it.
-A zone declared inside the body of another zone renders as part of that body, so its zone-bound ``@context`` callables have to run even though the client never named it.
-``ZoneInfo.nested`` holds those names, computed once when the template is first indexed, and ``_context_zone_names`` unions them into the batch before ``build_render_context`` sees it.
-The context registry then skips any ``@context`` whose declared zones are disjoint from that widened set, which is what keeps a zone render from paying for the whole page's context.
+Fourth it builds the render context for the batch from what the batch reads.
+``batch_reads`` walks the body of each zone through ``next.reads``, the zones nested in it included, and adds the names the ``poll=`` and ``close=`` expressions of each wrapper read and the names the ``error.djx`` of each page boundary around the zone reads, since a failure in the zone shows that file.
+It returns the files the walk read with their modification stamps, and under ``DEBUG`` the kept reads of a batch are walked again once one of those files changes.
+A node whose reads the walk cannot follow makes the result read every name, and the batch then runs every callable of the page.
+Otherwise the keys become a ``ContextReads``, joined by the keys the metadata callables read when an intercept serves the batch and less the keys ``morph_zone`` passes as overrides, and ``build_render_context`` or ``guarded_context`` receives them as ``reads=``.
+The context registry turns the keys into steps through ``select`` of ``next.pages.graph``, the guard steps, every ``serialize=True`` step, and for each read key the steps that may write its final value, with the closure of what they read.
+The writers of a key are its keyed steps, a keyless step of the page after them that its own keyed steps do not shield from the key, and every keyless step when no keyed step provides the key.
+A key the render sets after every step, the request, the metadata, the dependency cache, the js-context, and the names the configured Django context processors always write, pulls in no step, while a URL kwarg or a template path still does, since a keyless step may override it.
+``next.pages`` sees keys alone and no zone, so the page layer stays below the protocol, see :ref:`topics-context-zone-render` for the rule an application reads.
+
+Under ``DEBUG`` or ``STRICT_LOADING`` the context the zones render against is a ``dict`` whose ``in`` test raises ``UndeclaredReadError`` for a key of a step the selection left out.
+Django looks a template variable up through ``in`` on each dict of the context, so a node that reads more than it declares fails at the first such lookup.
 
 Fifth it renders each zone body through ``render_zone_body``, which returns the bare body and the wrapped element, and it seeds a fresh ``AssetCollector`` so the co-located assets the bodies pull in ride back in the envelope.
 
@@ -175,6 +184,9 @@ The memos below sit on the partial path, each with its own lifetime.
 
 The zone index is per compiled template and weakly held, so it lives exactly as long as the template does.
 
+The reads of a batch are a ``PageCache`` keyed on the compiled template and the zone names, and the selection of steps is a ``PageCache`` of the context registry keyed on the page path and the keys, kept while the context graph of the page stays the same object.
+A warm zone render therefore walks no template to choose its callables.
+
 The composed page template itself is memoised by ``next.pages``, and the composition is re-read from disk only under ``DEBUG``, see :doc:`page-discovery`.
 A zone render therefore costs no template compile on a warm process.
 
@@ -184,7 +196,7 @@ It is cleared on any settings change, because the storage behind the manifest ha
 
 The partial intent is memoised on the request object, so the page view, the dispatcher, and a template tag all read one parse.
 
-The checks add a fifth, the composed-pages memo in ``next.pages.checks.composed``, a ``RunMemo`` that keeps one compile per page for a whole check run and is dropped by ``forget_run_memos`` and by ``reset_framework``.
+The checks add the composed-pages memo in ``next.pages.checks.composed``, a ``RunMemo`` that keeps one compile per page for a whole check run and is dropped by ``forget_run_memos`` and by ``reset_framework``.
 
 Signals
 -------

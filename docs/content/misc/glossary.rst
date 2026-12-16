@@ -195,7 +195,7 @@ Terms used throughout the next.dj documentation.
 
    layer
       A server-initiated overlay stacked above the current page, opened by the ``layer.open`` patch verb or a ``data-next-layer`` link.
-      The client runtime hosts each layer in its own ``<dialog>`` element and closes the top layer on accept, dismissal, or Back.
+      The client runtime hosts each layer in its own ``<dialog>`` element and closes it on accept, dismissal, or Back.
       See :doc:`/content/topics/partial-rendering/layers`, and :doc:`/content/topics/router/index` for how the router treats a link that opens one.
 
    layout

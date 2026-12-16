@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, Final, cast, override
 
 from django import template
 from django.conf import settings
+from django.template import TemplateDoesNotExist, TemplateSyntaxError
 from django.template.base import FilterExpression, Node, NodeList, Template, Variable
+from django.template.loader import get_template
 from django.utils.safestring import SafeString
 
 from next.boundaries import contain
@@ -25,19 +27,26 @@ from next.boundaries.options import DEFAULT_TAG, BoundaryOptions, DeferMode
 from next.boundaries.stash import in_loading, stash_loading
 from next.caches import WeakCache
 from next.conf import fail_loudly, next_framework_settings
+from next.conf.boundaries import boundary_settings
+from next.deps.reads import Analysis
+from next.deps.resolver import current_resolver
 from next.diagnostics import Capture
 from next.marks import marked
-from next.permissions.access import declarations
+from next.permissions.access import declarations, declared
 from next.permissions.nodes import claimed, rendering_guards
 from next.ports import assets_slot
+from next.reads import NOTHING, Reading, Reads, opaque, own_reads
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY, TEMPLATE_PATH_KEY
 
 from .access import PENDING, decide, ruled
 from .boundaries import Attempt, current_attempt, deferral_sink
 from .calls import ComponentErrorUI, DeferredRender, props_lookup, wrapper_source
+from .context import component
 from .defer import defer_declarations
 from .facade import collect_visible_components, get_component, render_component
 from .info import CallRoute
+from .manager import components_manager
+from .modules import component_load
 from .nodes import ComponentTagNode, SetSlotTagNode, SlotTagNode
 from .parsing import Absent, constant
 from .paths import anchored, resolve_template_path
@@ -82,6 +91,8 @@ _SLOT_COLLECTOR_KEY = "_component_slots"
 # Body-only keys. ``_component_props`` is not listed as every node overwrites it.
 _INTERNAL_CONTEXT_KEYS = frozenset({_SLOT_COLLECTOR_KEY})
 
+_CHILDREN: Final = "children"
+_ERROR: Final = "error"
 _ORDINAL: Final = "next.component.ordinal"
 _capturing: ContextVar[bool] = ContextVar("next_component_capturing", default=False)
 _known: WeakCache[ComponentNode, Known] = WeakCache(depends=())
@@ -387,7 +398,7 @@ class ComponentNode(ComponentTagNode):
         own = self._resolved_props(context) if props is None else dict(props)
         own[TEMPLATE_PATH_KEY] = path
         # Children are finished markup inserted unescaped, the calling template escapes.
-        own["children"] = children
+        own[_CHILDREN] = children
         own[COMPONENT_PROPS_CONTEXT_KEY] = self.prop_names
 
         for slot_name, content in slots.items():
@@ -787,4 +798,112 @@ class SetSlotNode(SetSlotTagNode):
         return str(slot_content)
 
 
-__all__ = ["ComponentNode", "SetSlotNode", "SlotNode", "isolated_renderer"]
+def component_reads(node: Node, reading: Reading) -> Reads:
+    """Return what a component call reads through the template and code it renders.
+
+    A name the call sets for the component, a prop, a slot or its children, is no read.
+    """
+    call = cast("ComponentNode", node)
+    found = own_reads(node, reading)
+    path = reading.path
+    info = None if path is None else get_component(call.name, path)
+    if info is None:
+        return found | opaque(node)
+    inner = _body_reads(node, info, reading) | _boundary_reads(node, info, reading)
+    own = call.prop_names | {_CHILDREN}
+    names = frozenset(
+        name
+        for name in inner.names
+        if name not in own and not name.startswith(SLOT_KEY_PREFIX)
+    )
+    return found | Reads(names, inner.opaque)
+
+
+def _body_reads(node: Node, info: ComponentInfo, reading: Reading) -> Reads:
+    """Return what the body of `info` reads, its `component.py` code included.
+
+    A `render` replaces the template, and a context key the template reads is its own.
+    """
+    module_path = info.module_path
+    if info.is_simple or module_path is None:
+        return _template_reads(info, reading)
+    # Stamped like a template, as `DEBUG` executes an edited `component.py` again.
+    reading.walk.files.add(module_path)
+    module = component_load(module_path).module
+    if module is None:
+        return NOTHING
+    requirements = declared(module_path).requirements
+    found = Reads(
+        frozenset(req.obj for req in requirements if isinstance(req.obj, str))
+    )
+    render = getattr(module, "render", None)
+    if callable(render):
+        return found | _code_reads(node, render)
+    functions, _awaiting = component.lookup(module_path)
+    found |= _template_reads(info, reading)
+    for function in functions:
+        found |= _code_reads(node, function.func)
+    keys = frozenset(function.key for function in functions if function.key)
+    return Reads(found.names - keys, found.opaque)
+
+
+def _code_reads(node: Node, func: Callable[..., object]) -> Reads:
+    """Return the context keys the parameters of `func` read, any for an unknown one."""
+    found = Analysis(current_resolver()).callable_reads(func, frozenset())
+    return opaque(node) if found.every else Reads(found.keys)
+
+
+def _template_reads(info: ComponentInfo, reading: Reading) -> Reads:
+    """Return what the template of `info` reads, nothing for one it cannot load."""
+    template = components_manager.template_loader.load_template(info)
+    return NOTHING if template is None else reading.template(template)
+
+
+def _boundary_reads(node: Node, info: ComponentInfo, reading: Reading) -> Reads:
+    """Return what the loading and error UI of a call read, the defaults included.
+
+    They render over the call site with the props and the `error` the call carries.
+    """
+    files = info.files
+    loader = components_manager.template_loader
+    found = NOTHING
+    for source in () if files is None else (files.loading, files.error):
+        try:
+            template = None if source is None else loader.load_file(source)
+        except TemplateSyntaxError:
+            found |= opaque(node)
+            continue
+        if template is not None:
+            found |= reading.template(template)
+    defaults = boundary_settings()
+    for name in (defaults.loading_template, defaults.error_template):
+        if name is not None:
+            found |= _default_reads(node, name, reading)
+    return Reads(found.names - {_ERROR}, found.opaque)
+
+
+def _default_reads(node: Node, name: str, reading: Reading) -> Reads:
+    """Return what the default boundary template `name` reads, any for one unread."""
+    try:
+        held = get_template(name)
+    except (TemplateDoesNotExist, TemplateSyntaxError):
+        return opaque(node)
+    compiled = getattr(held, "template", None)
+    if not isinstance(compiled, Template):
+        return opaque(node)
+    return reading.template(compiled)
+
+
+def set_slot_reads(node: Node, _reading: Reading) -> Reads:
+    """Return what `{% set_slot %}` reads, the slot its component fills."""
+    return Reads(frozenset({f"{SLOT_KEY_PREFIX}{cast('SetSlotTagNode', node).name}"}))
+
+
+__all__ = [
+    "ComponentNode",
+    "SetSlotNode",
+    "SlotNode",
+    "component_reads",
+    "isolated_renderer",
+    "set_slot_reads",
+]

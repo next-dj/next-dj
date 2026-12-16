@@ -1,19 +1,45 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from django.test import override_settings
 
 import next.partial.render as render_module
+from next.components import ComponentInfo, components_manager
+from next.djx import Template
 from next.partial import UnknownZoneError, ZoneRenderResult, render_zone
+from next.partial.registry import zones_of
 from next.partial.signals import zone_rendered
-from next.partial.zone import POLL_ATTR, ZONE_ATTR
-from next.testing import capture_signals
-from tests.support import counting_provider, plain_get
+from next.partial.zone import CLOSE_ATTR, POLL_ATTR, ZONE_ATTR
+from next.testing import boundary_errors, capture_signals
+from tests.support import counting_provider, plain_get, rewrite_in_tick, write_page
+from tests.support.components import component_info
 
 
 PAGES_ROOT = Path(__file__).resolve().parent.parent / "site_pages"
 ZONED_PAGE = PAGES_ROOT / "zoned" / "page.py"
+
+_FAILING_RESULT = (
+    "from next.pages import context\n\n\n"
+    '@context("result")\n'
+    "def result():\n"
+    '    raise ValueError("context")\n'
+)
+
+_FAILING_BODY = (
+    "from next.pages import context\n\n\n"
+    "class _Row:\n"
+    "    @property\n"
+    "    def title(self):\n"
+    '        raise ValueError("body")\n\n\n'
+    '@context("result")\n'
+    "def result():\n"
+    "    return True\n\n\n"
+    '@context("row")\n'
+    "def row():\n"
+    "    return _Row()\n"
+)
 
 
 def _request():
@@ -35,13 +61,8 @@ def scoped_zone_page(tmp_path) -> Iterator[tuple[Path, list[str]]]:
     )
     calls: list[str] = []
     registry = render_module.page.contexts
-    registry.register_context(
-        page_file, "left", counting_provider(calls, "left"), zone="left"
-    )
-    registry.register_context(
-        page_file, "right", counting_provider(calls, "right"), zone="right"
-    )
-    registry.register_context(page_file, "plain", counting_provider(calls, "plain"))
+    for name in ("left", "right", "plain"):
+        registry.register_context(page_file, name, counting_provider(calls, name))
     yield page_file, calls
     registry._context_registry.pop(page_file, None)
 
@@ -60,13 +81,112 @@ def nested_zone_page(tmp_path) -> Iterator[tuple[Path, list[str]]]:
     )
     calls: list[str] = []
     registry = render_module.page.contexts
-    for name in ("outer", "inner", "deep", "away"):
-        registry.register_context(
-            page_file, name, counting_provider(calls, name), zone=name
-        )
-    registry.register_context(page_file, "plain", counting_provider(calls, "plain"))
+    for name in ("outer", "inner", "deep", "away", "plain"):
+        registry.register_context(page_file, name, counting_provider(calls, name))
     yield page_file, calls
     registry._context_registry.pop(page_file, None)
+
+
+@pytest.fixture()
+def bounded_zone_dir(tmp_path) -> Path:
+    pages = tmp_path / "pages"
+    (pages / "z").mkdir(parents=True)
+    (pages / "layout.djx").write_text("<html>{% template %}</html>")
+    (pages / "z" / "error.djx").write_text("<p>failed</p>")
+    return pages / "z"
+
+
+@pytest.mark.parametrize(
+    "close",
+    [pytest.param("result", id="expression"), pytest.param('"done"', id="constant")],
+)
+def test_the_error_ui_of_a_boundary_never_closes_the_layer(
+    bounded_zone_dir: Path, close: str
+) -> None:
+    page_file = write_page(
+        bounded_zone_dir,
+        source=_FAILING_RESULT,
+        body='{% zone "z" close=' + close + " %}{{ result }}{% endzone %}",
+    )
+
+    result = render_zone(page_file, ("z",), _request())
+
+    assert result.failed
+    assert "<p>failed</p>" in result.html["z"]
+    assert CLOSE_ATTR not in result.html["z"]
+
+
+@pytest.mark.parametrize(
+    "close",
+    [pytest.param("result", id="expression"), pytest.param('"done"', id="constant")],
+)
+def test_a_body_failing_inside_a_boundary_never_closes_the_layer(
+    bounded_zone_dir: Path, close: str
+) -> None:
+    page_file = write_page(
+        bounded_zone_dir,
+        source=_FAILING_BODY,
+        body='{% zone "z" close=' + close + " %}{{ row.title }}{% endzone %}",
+    )
+
+    with boundary_errors("render"):
+        result = render_zone(page_file, ("z",), _request())
+
+    assert "<p>failed</p>" in result.html["z"]
+    assert CLOSE_ATTR not in result.html["z"]
+
+
+def _template_card(tmp_path: Path) -> tuple[ComponentInfo, Path]:
+    info = component_info(tmp_path, name="card", template="{{ title }}", is_simple=True)
+    return info, info.template_path
+
+
+def _module_card(tmp_path: Path) -> tuple[ComponentInfo, Path]:
+    module = (tmp_path / "component.py").resolve()
+    module.write_text("def render(title):\n    return title\n")
+    return component_info(tmp_path, name="card", module=module), module
+
+
+@pytest.mark.usefixtures("framework_providers")
+@pytest.mark.parametrize(
+    ("debug", "key"),
+    [
+        pytest.param(True, "subtitle", id="watched"),
+        pytest.param(False, "title", id="kept"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("build", "edit"),
+    [
+        pytest.param(_template_card, "{{ subtitle }}", id="template"),
+        pytest.param(
+            _module_card, "def render(subtitle):\n    return subtitle\n", id="module"
+        ),
+    ],
+)
+def test_a_batch_reads_again_once_a_file_it_walked_moved(
+    tmp_path: Path,
+    *,
+    debug: bool,
+    key: str,
+    build: Callable[[Path], tuple[ComponentInfo, Path]],
+    edit: str,
+) -> None:
+    info, walked = build(tmp_path)
+    page_file = tmp_path / "page.py"
+    page_file.write_text("x = 1\n")
+    template = Template('{% zone "z" %}{% component "card" %}{% endzone %}')
+    zones = zones_of(template, page_file)
+
+    with (
+        override_settings(DEBUG=debug),
+        patch.object(components_manager, "get_component", return_value=info),
+    ):
+        render_module._context_reads(template, page_file, ("z",), zones, None)
+        rewrite_in_tick(walked, edit)
+        found = render_module._context_reads(template, page_file, ("z",), zones, None)
+
+    assert found.keys == {key}
 
 
 class TestRenderZoneBatch:
@@ -213,47 +333,42 @@ class TestZoneRenderedSignal:
 
 
 class TestRenderZoneScopedContext:
-    """A zone GET runs the providers of its own zones plus the zone-less ones."""
+    """A zone GET runs the providers of the keys its zones read, and no other."""
 
-    def test_foreign_zone_provider_is_never_called(self, scoped_zone_page) -> None:
-        page_file, calls = scoped_zone_page
-        result = render_zone(page_file, ("left",), _request())
-        assert sorted(calls) == ["left", "plain"]
-        assert "left-value" in result.html["left"]
-
-    def test_batch_calls_the_providers_of_every_named_zone(
-        self, scoped_zone_page
+    @pytest.mark.parametrize(
+        ("batch", "called"),
+        [
+            pytest.param(("left",), ["left"], id="one"),
+            pytest.param(("left", "right"), ["left", "right"], id="batch"),
+        ],
+    )
+    def test_the_providers_of_the_read_keys_run(
+        self, scoped_zone_page, batch: tuple[str, ...], called: list[str]
     ) -> None:
         page_file, calls = scoped_zone_page
-        result = render_zone(page_file, ("left", "right"), _request())
-        assert sorted(calls) == ["left", "plain", "right"]
-        assert "right-value" in result.html["right"]
+        result = render_zone(page_file, batch, _request())
+        assert sorted(calls) == called
+        assert all(f"{name}-value" in result.html[name] for name in batch)
 
 
 class TestRenderZoneNestedContext:
-    """A zone GET also runs the providers of the zones nested in its body."""
+    """A zone GET also runs the providers the zones nested in its body read."""
 
-    def test_nested_provider_runs_and_reaches_the_html(self, nested_zone_page) -> None:
+    @pytest.mark.parametrize(
+        ("batch", "called"),
+        [
+            pytest.param(("outer",), ["deep", "inner", "outer"], id="two-levels"),
+            pytest.param(("inner",), ["deep", "inner"], id="sibling-out"),
+            pytest.param(("away",), ["away"], id="leaf"),
+        ],
+    )
+    def test_the_nested_providers_run(
+        self, nested_zone_page, batch: tuple[str, ...], called: list[str]
+    ) -> None:
         page_file, calls = nested_zone_page
-        result = render_zone(page_file, ("outer",), _request())
-        assert "inner" in calls
-        assert "inner-value" in result.html["outer"]
-
-    def test_two_levels_deep_provider_runs(self, nested_zone_page) -> None:
-        page_file, calls = nested_zone_page
-        result = render_zone(page_file, ("outer",), _request())
-        assert sorted(calls) == ["deep", "inner", "outer", "plain"]
-        assert "deep-value" in result.html["outer"]
-
-    def test_sibling_zone_provider_stays_out(self, nested_zone_page) -> None:
-        page_file, calls = nested_zone_page
-        render_zone(page_file, ("inner",), _request())
-        assert sorted(calls) == ["deep", "inner", "plain"]
-
-    def test_leaf_zone_batch_runs_no_nested_provider(self, nested_zone_page) -> None:
-        page_file, calls = nested_zone_page
-        render_zone(page_file, ("away",), _request())
-        assert sorted(calls) == ["away", "plain"]
+        result = render_zone(page_file, batch, _request())
+        assert sorted(calls) == called
+        assert f"{called[0]}-value" in result.html[batch[0]]
 
     @pytest.mark.parametrize("batch", [("outer", "inner"), ("inner", "outer")])
     def test_a_nested_name_renders_once_inside_its_outer_zone(
@@ -261,7 +376,7 @@ class TestRenderZoneNestedContext:
     ) -> None:
         page_file, calls = nested_zone_page
         result = render_zone(page_file, batch, _request())
-        assert sorted(calls) == ["deep", "inner", "outer", "plain"]
+        assert sorted(calls) == ["deep", "inner", "outer"]
         assert list(result.html) == ["outer"]
         assert list(result.bodies) == ["outer"]
         assert result.html["outer"].count("inner-value") == 1

@@ -6,7 +6,8 @@ from django.db import transaction
 from django.db.utils import ConnectionHandler
 
 from next.bridge.tasks import StealableTask
-from tests.defer.executors.shared import Connection, Connections, raw, select
+from tests.defer.executors.shared import raw, select
+from tests.support.connections import Connection, Connections
 from tests.support.waits import WAIT, until
 
 
@@ -94,7 +95,7 @@ class TestLaneExecutorConnections:
         executor.submit(
             StealableTask(lambda: execute("CREATE TABLE t (x int)"))
         ).result(WAIT)
-        with caplog.at_level(logging.WARNING, logger="next.defer"):
+        with caplog.at_level(logging.WARNING, logger="next.connections"):
             for _ in range(2):
                 executor.submit(StealableTask(leave_open)).result(WAIT)
                 assert executor.submit(StealableTask(rows)).result(WAIT) == (0, False)

@@ -155,7 +155,9 @@ Pass ``request`` whenever one exists, so the asset URLs of the envelope stay sco
      - none
    * - ``layer.close``
      - ``layer_close()``
-     - Close the top layer with an accept result or a dismissal.
+     - Close the layer the request came from with an accept result or a dismissal, after dismissing the layers above it with the reason ``parent``.
+       The answer to a request sent from outside every layer closes no layer, and a stream closes only the layer whose pushed URL is the page that subscribed it.
+       A programmatic ``Next.partial.apply()`` names no request, so it closes the top layer, see :ref:`partial-layer-submissions`.
      - accept, no result
    * - ``url``
      - ``push_url()``, ``replace_url()``, ``morph_url()``
@@ -902,6 +904,12 @@ The form-behaviour attributes are written by the ``{% form %}`` tag from its par
      - The poll interval in milliseconds that ``poll=`` resolves to on that render, written on the full render and on the partial response wrapper, and absent when the render resolves no interval.
        The runtime re-GETs the zone on the interval while the tab is visible, re-times it when a morph changes the value, and drops it when a morph removes the attribute.
        A hand-written value outside the whole-millisecond grammar, below the one-second floor, or above one day is dropped, as is the attribute on an element without ``data-next-zone``, each with a console warning in dev.
+   * - ``data-next-close``
+     - Zone wrapper
+     - The JSON result ``close=`` resolves to on that render, written on the full render and on the partial response wrapper, and absent when the render resolves ``None``, ``""``, or ``False``.
+       The mount pass accepts the layer whose dialog holds the element with the parsed result when the attribute appears on an element of an open layer that did not carry it.
+       A layer body that arrives with the attribute, an answer that keeps it, and an element outside every layer close nothing.
+       A value that is not JSON counts as no attribute and closes nothing, with a console warning in dev, and an attribute removed and added back closes the layer again, see :ref:`topics-partial-rendering-layers-close-from-state`.
    * - ``data-next-reload``
      - Zone wrapper
      - ``loading``, written by ``reload="loading"`` and left out for the default ``keep``.

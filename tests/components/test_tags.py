@@ -1,5 +1,6 @@
 import difflib
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,7 +21,10 @@ from next.components import (
     tags as component_tags,
 )
 from next.components.tags import ComponentNode
+from next.deps import RegisteredParameterProvider
 from next.djx import Template
+from next.reads import Reading, Reads
+from next.testing import override_next_settings
 from tests.support import record_path_calls
 from tests.support.cases.components import (
     INTERPOLATION_CASES,
@@ -28,6 +32,7 @@ from tests.support.cases.components import (
     InterpolationCase,
     PropRenderCase,
 )
+from tests.support.components import component_info
 
 
 class TestComponentTag:
@@ -1619,6 +1624,7 @@ _MULTILINE_HTML = '<article data-title="Card title"><h1>Injected</h1></article>'
 
 # Django lexes neither comments nor variables across lines, so this is all text.
 _UNLEXED_SOURCE = "A {# note\nstill note #} B\nC {{ x\n}} D"
+_COMPONENT_LABEL = "next.components.tags.ComponentNode"
 
 
 class TestTagsSpanLines:
@@ -1644,3 +1650,165 @@ class TestTagsSpanLines:
     def test_multiline_comment_and_variable_render_verbatim(self) -> None:
         """Widening the block-tag branch alone leaves Django's other tokens alone."""
         assert Template(_UNLEXED_SOURCE).render(Context({"x": 1})) == _UNLEXED_SOURCE
+
+
+_CARD = "<b>{{ label }} {{ owner }} {{ children }} {{ slot_head }}</b>"
+_CARD_CALL = '{% #component "card" label=title %}{{ inside }}{% /component %}'
+_OPAQUE_CALL = Reads(frozenset({"title", "inside"}), frozenset({_COMPONENT_LABEL}))
+
+
+_PROPS = frozenset({"title", "inside"})
+_COUNTED = (
+    "from next.components import component\n\n"
+    'component.permission_required("auth.view_user", obj="record")\n\n\n'
+    '@component.context("total")\n'
+    "def total(rows):\n"
+    "    return len(rows)\n"
+)
+_RENDERED = "def render(user_name):\n    return user_name\n"
+_BROKEN = 'raise RuntimeError("broken")\n'
+
+
+def _card(tmp_path: Path) -> ComponentInfo:
+    return component_info(tmp_path, name="card", template=_CARD, is_simple=True)
+
+
+def _composite(source: str) -> Callable[[Path], ComponentInfo]:
+    def build(tmp_path: Path) -> ComponentInfo:
+        module = (tmp_path / "component.py").resolve()
+        module.write_text(source)
+        template = "<b>{{ total }} {{ label }} {{ owner }}</b>"
+        return component_info(tmp_path, name="card", module=module, template=template)
+
+    return build
+
+
+def _bounded(tmp_path: Path) -> ComponentInfo:
+    return component_info(
+        tmp_path,
+        name="card",
+        template=_CARD,
+        is_simple=True,
+        loading="{{ wait }}",
+        error="{{ error }} {{ hint }}",
+    )
+
+
+def _read_call(info: ComponentInfo | None, path: Path | None) -> Reads:
+    with patch.object(components_manager, "get_component", return_value=info):
+        return Reading(path).nodelist(Template(_CARD_CALL).nodelist)
+
+
+@pytest.mark.usefixtures("framework_providers")
+class TestComponentReads:
+    """A component call reads its props and what its template and code read."""
+
+    @pytest.mark.parametrize(
+        ("build", "names"),
+        [
+            pytest.param(_card, {"owner"}, id="plain"),
+            pytest.param(
+                _composite(_COUNTED), {"rows", "record", "owner"}, id="context-callable"
+            ),
+            pytest.param(_composite(_RENDERED), {"user_name"}, id="render-function"),
+            pytest.param(_composite(_BROKEN), set(), id="unloadable-module"),
+            pytest.param(_bounded, {"owner", "wait", "hint"}, id="boundary-files"),
+        ],
+    )
+    def test_a_call_reads_what_its_component_renders(
+        self, tmp_path: Path, build: Callable[[Path], ComponentInfo], names: set[str]
+    ) -> None:
+        found = _read_call(build(tmp_path), tmp_path / "page.djx")
+        assert found == Reads(_PROPS | names)
+
+    @pytest.mark.parametrize(
+        ("known", "anchored"),
+        [
+            pytest.param(False, True, id="unknown-component"),
+            pytest.param(True, False, id="no-template-path"),
+        ],
+    )
+    def test_a_call_no_component_answers_may_read_any_name(
+        self, tmp_path: Path, *, known: bool, anchored: bool
+    ) -> None:
+        info = _card(tmp_path) if known else None
+        found = _read_call(info, tmp_path / "page.djx" if anchored else None)
+        assert found == _OPAQUE_CALL
+
+    def test_a_callable_reading_any_key_may_read_any_name(self, tmp_path: Path) -> None:
+        info = _composite(_COUNTED)(tmp_path)
+
+        class Rows(RegisteredParameterProvider):
+            def can_handle(self, param, context) -> bool:
+                return param.name == "rows"
+
+            def resolve(self, param, context) -> object:
+                return []
+
+        found = _read_call(info, tmp_path / "page.djx")
+
+        assert found == Reads(
+            _PROPS | {"record", "owner"}, frozenset({_COMPONENT_LABEL})
+        )
+
+    def test_a_second_call_reads_what_the_first_passed(self, tmp_path: Path) -> None:
+        source = '{% component "card" label="X" %}{% component "card" %}'
+        with patch.object(
+            components_manager, "get_component", return_value=_card(tmp_path)
+        ):
+            found = Reading(tmp_path / "page.djx").nodelist(Template(source).nodelist)
+        assert found == Reads(frozenset({"owner", "label"}))
+
+    def test_a_boundary_file_that_fails_to_compile_may_read_any_name(
+        self, tmp_path: Path
+    ) -> None:
+        info = component_info(
+            tmp_path, name="card", template=_CARD, is_simple=True, error="{% if %}"
+        )
+        found = _read_call(info, tmp_path / "page.djx")
+        assert found == Reads(_PROPS | {"owner"}, frozenset({_COMPONENT_LABEL}))
+
+    def test_an_unreadable_template_leaves_the_props(self, tmp_path: Path) -> None:
+        info = _card(tmp_path)
+        with patch.object(
+            components_manager.template_loader, "load_template", return_value=None
+        ):
+            found = _read_call(info, tmp_path / "page.djx")
+        assert found == Reads(_PROPS)
+
+    @pytest.mark.parametrize(
+        ("name", "found"),
+        [
+            pytest.param(
+                "spinner.html", Reads(_PROPS | {"owner", "spin"}), id="default"
+            ),
+            pytest.param(
+                "missing.html", _OPAQUE_CALL | Reads(frozenset({"owner"})), id="missing"
+            ),
+        ],
+    )
+    def test_a_default_boundary_template_is_read(
+        self, tmp_path: Path, settings, name: str, found: Reads
+    ) -> None:
+        (tmp_path / "spinner.html").write_text("{{ spin }}{{ error }}")
+        engine = {**settings.TEMPLATES[0], "DIRS": [str(tmp_path)]}
+        with (
+            override_settings(TEMPLATES=[engine]),
+            override_next_settings(BOUNDARIES={"LOADING_TEMPLATE": name}),
+        ):
+            assert _read_call(_card(tmp_path), tmp_path / "page.djx") == found
+
+    def test_a_default_template_of_another_backend_may_read_any_name(
+        self, tmp_path: Path
+    ) -> None:
+        with (
+            override_next_settings(BOUNDARIES={"ERROR_TEMPLATE": "other.html"}),
+            patch.object(component_tags, "get_template", return_value=object()),
+        ):
+            found = _read_call(_card(tmp_path), tmp_path / "page.djx")
+        assert found == _OPAQUE_CALL | Reads(frozenset({"owner"}))
+
+    def test_a_set_slot_reads_the_slot_and_its_fallback(self) -> None:
+        source = '{% #set_slot "head" %}{{ fallback }}{% /set_slot %}'
+        found = Reading().nodelist(Template(source).nodelist)
+        assert found == Reads(frozenset({"slot_head", "fallback"}))

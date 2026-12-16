@@ -23,13 +23,13 @@ from .more import (
 from .ops import check_custom_patch_ops_well_formed
 from .templates import check_composed_templates_compile
 from .zones import (
-    check_context_zone_names_exist,
     check_duplicate_zone_names,
     check_no_zone_in_component,
     check_with_directly_over_zone,
     check_zone_not_in_has_perm,
     check_zone_not_in_if,
     check_zone_not_in_loop,
+    check_zone_reads_declared,
     check_zone_skeletons_have_zones,
     check_zone_skeletons_shown,
 )
@@ -38,7 +38,6 @@ from .zones import (
 __all__ = [
     "check_asset_version_moves_between_deploys",
     "check_composed_templates_compile",
-    "check_context_zone_names_exist",
     "check_custom_patch_ops_well_formed",
     "check_duplicate_zone_names",
     "check_form_backend_partial_aware",
@@ -60,6 +59,7 @@ __all__ = [
     "check_zone_not_in_has_perm",
     "check_zone_not_in_if",
     "check_zone_not_in_loop",
+    "check_zone_reads_declared",
     "check_zone_skeletons_have_zones",
     "check_zone_skeletons_shown",
 ]

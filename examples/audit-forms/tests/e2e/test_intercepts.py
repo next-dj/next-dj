@@ -15,6 +15,8 @@ from playwright.sync_api import Locator, Page, expect
 pytestmark = pytest.mark.e2e
 
 DIALOG = "dialog[data-next-dialog]"
+REQUEST_LIST = "[data-next-zone='request-list']"
+ENTRIES = "[data-next-zone='audit-peek-entries']"
 LANDING_TITLE = "next.dj — Audit-trail forms"
 POLL_TIMEOUT_MS = 12_000
 
@@ -28,6 +30,15 @@ def filed_request() -> AccessRequest:
         reason="Need read access for analysis.",
         expires_in_days=14,
         approver_email="grace@example.com",
+    )
+
+
+def link_final_dispatch(access_request: AccessRequest) -> AuditEntry:
+    return AuditEntry.objects.create(
+        action_name="access_request_wizard",
+        kind=AuditEntry.KIND_DISPATCHED,
+        source=AuditEntry.SOURCE_BACKEND,
+        request=access_request,
     )
 
 
@@ -121,7 +132,7 @@ def test_the_poll_inside_the_peek_brings_in_new_rows(
 
     AuditEntry.objects.create(
         action_name="reviewer_note",
-        kind=AuditEntry.KIND_DISPATCHED,
+        kind=AuditEntry.KIND_REQUEST_STARTED,
         source=AuditEntry.SOURCE_BACKEND,
         request=access_request,
     )
@@ -136,6 +147,58 @@ def test_the_poll_inside_the_peek_brings_in_new_rows(
     assert polls
     assert {response.url for response in polls} == {f"{base_url}/request/{pk}/audit/"}
     assert {response.status for response in polls} == {200}
+
+
+def test_the_poll_closes_the_peek_once_the_filing_lands_and_refreshes_the_list(
+    page: Page, base_url: str, next_probe: PageProbe
+) -> None:
+    access_request = filed_request()
+    open_audit_peek(page, base_url)
+    request_list = page.locator(REQUEST_LIST)
+    expect(request_list.get_by_text("Grace Hopper")).to_have_count(0)
+
+    create_access_request(
+        full_name="Grace Hopper",
+        email="grace@example.com",
+        team="Compilers",
+        project_slug="compilers",
+        reason="Need write access for the compiler.",
+        expires_in_days=7,
+        approver_email="ada@example.com",
+    )
+    link_final_dispatch(access_request)
+
+    expect(page.locator(DIALOG)).to_have_count(0, timeout=POLL_TIMEOUT_MS)
+    expect(request_list.get_by_text("Grace Hopper")).to_be_visible()
+    expect(request_list.get_by_role("link", name="pending · audit")).to_have_count(2)
+    expect(page).to_have_title(LANDING_TITLE)
+    expect(page).to_have_url(f"{base_url}/")
+    assert_same_document(page)
+
+    refetched = next_probe.partial_requests("request-list")
+    assert [response.url for response in refetched] == [f"{base_url}/"]
+    assert [response.status for response in refetched] == [200]
+    assert all("x-next-origin" in response.request.headers for response in refetched)
+
+
+def test_a_peek_opened_after_the_filing_stays_open(
+    page: Page, base_url: str, next_probe: PageProbe
+) -> None:
+    access_request = filed_request()
+    final = link_final_dispatch(access_request)
+    page.clock.install()
+
+    dialog = open_audit_peek(page, base_url)
+    expect(dialog.locator(ENTRIES)).to_have_attribute("data-next-close", str(final.pk))
+    page.clock.run_for(5_000)
+
+    expect(page.locator(f"{DIALOG}:modal")).to_have_count(1)
+    expect(dialog.locator("[data-audit-peek-row]")).to_have_count(2)
+    expect(page).to_have_url(f"{base_url}/request/{access_request.pk}/audit/")
+    expect(page).to_have_title(
+        f"Audit peek · Request #{access_request.pk} · next.dj audit"
+    )
+    assert next_probe.partial_requests("audit-peek-entries") == []
 
 
 def test_a_log_row_opens_its_request_over_the_audit_log(

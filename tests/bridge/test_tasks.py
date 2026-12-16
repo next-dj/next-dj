@@ -1,5 +1,7 @@
+import asyncio
 import contextvars
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
@@ -17,6 +19,10 @@ def _fail() -> None:
 
 def _halt() -> None:
     raise HaltError
+
+
+def _cancelled() -> None:
+    raise asyncio.CancelledError
 
 
 def _claim_after(barrier: threading.Barrier, task: StealableTask[object]) -> bool:
@@ -116,10 +122,27 @@ class TestStealableTask:
         assert task.run() is True
         assert isinstance(task.future.exception(0), ValueError)
 
-    def test_an_interrupt_fails_the_future_and_reaches_the_runner(self) -> None:
-        task = StealableTask(_halt)
-        with pytest.raises(HaltError):
+    @pytest.mark.parametrize(
+        ("work", "raised", "settled"),
+        [
+            pytest.param(_halt, HaltError, RuntimeError, id="interrupt"),
+            pytest.param(
+                _cancelled,
+                asyncio.CancelledError,
+                asyncio.CancelledError,
+                id="cancellation",
+            ),
+        ],
+    )
+    def test_a_base_exception_reaches_the_runner_and_settles_the_future(
+        self,
+        work: Callable[[], None],
+        raised: type[BaseException],
+        settled: type[BaseException],
+    ) -> None:
+        task = StealableTask(work)
+        with pytest.raises(raised) as caught:
             task.run()
         error = task.future.exception(0)
-        assert isinstance(error, RuntimeError)
-        assert isinstance(error.__cause__, HaltError)
+        assert isinstance(error, settled)
+        assert caught.value in {error, error.__cause__}

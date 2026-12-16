@@ -11,6 +11,7 @@ from typing import Final, override
 from django.template import Context
 from django.template.base import FilterExpression, Node, NodeList, Parser
 
+from next.reads import Reading, Reads, own_reads
 from next.seeding import REQUEST_KEY
 
 from .access import holds
@@ -20,6 +21,7 @@ type Guards = tuple[str | None, ...]
 """The granting branches around a call by the permission each names, `None` unnamed."""
 
 _GRANTING: Final = "next.permissions.granting"
+_USER: Final = "user"
 _rendering: ContextVar[Guards] = ContextVar("next_granting_branches", default=())
 
 
@@ -95,7 +97,7 @@ def _user(context: Context) -> object:
     if request is None:
         request = context.get(REQUEST_KEY)
     user = getattr(request, "user", None)
-    return context.get("user") if user is None else user
+    return context.get(_USER) if user is None else user
 
 
 class HasPermNode(Node):
@@ -149,12 +151,18 @@ class HasPermNode(Node):
             _rendering.reset(token)
 
 
+def has_perm_reads(node: Node, reading: Reading) -> Reads:
+    """Return what `{% has_perm %}` reads, the `user` a request without one falls to."""
+    return own_reads(node, reading) | Reads(frozenset({_USER}))
+
+
 __all__ = [
     "Guards",
     "HasPermNode",
     "claimed",
     "granted_perms",
     "granting",
+    "has_perm_reads",
     "rendered_under",
     "rendering_guards",
 ]

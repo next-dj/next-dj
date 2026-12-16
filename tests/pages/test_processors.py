@@ -11,6 +11,7 @@ from next.pages.processors import (
     _get_context_processors,
     context_processors,
     page_context,
+    processor_names,
 )
 from tests.support import file_router_config_entry
 
@@ -176,6 +177,37 @@ class TestEngineProcessors:
             _get_context_processors.cache_clear()
             assert context_processors() == []
         _get_context_processors.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("paths", "names"),
+    [
+        pytest.param(
+            (
+                "django.template.context_processors.csrf",
+                "django.contrib.auth.context_processors.auth",
+            ),
+            {"csrf_token", "perms", "user"},
+            id="written-every-call",
+        ),
+        pytest.param(
+            (
+                "django.template.context_processors.debug",
+                "tests.pages.test_processors._processor",
+            ),
+            set(),
+            id="written-sometimes-or-unknown",
+        ),
+    ],
+)
+def test_the_names_the_processors_write_on_every_render(
+    paths: tuple[str, ...], names: set[str]
+) -> None:
+    with override_settings(TEMPLATES=_templates_with(*paths), NEXT_FRAMEWORK={}):
+        _get_context_processors.cache_clear()
+        found = processor_names()
+    _get_context_processors.cache_clear()
+    assert found == names
 
 
 @pytest.mark.urls("tests.support.instances")

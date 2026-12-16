@@ -27,6 +27,26 @@ class UnknownZoneError(LookupError):
         super().__init__(message)
 
 
+class UndeclaredReadError(RuntimeError):
+    """Raised when a zone render reads a key whose callable its reads left out.
+
+    A node in the zone reads more than its class declares, which loud failures surface.
+    """
+
+    def __init__(self, key: str, zones: tuple[str, ...], step: str) -> None:
+        """Store the key, the zones of the render and the callable providing the key."""
+        self.key = key
+        self.zones = zones
+        self.step = step
+        names = ", ".join(f'"{zone}"' for zone in zones)
+        super().__init__(
+            f'A render of zone {names} reads "{key}", which the context callable '
+            f"{step} provides, yet no node of the zone declares that read, so the "
+            "render left the callable out. Declare the reads of the tag with "
+            "register_node_reads."
+        )
+
+
 class OriginUnavailableError(RuntimeError):
     """Raised when an operation needs a page origin the request cannot supply."""
 
@@ -261,6 +281,7 @@ __all__ = [
     "ReservedContextKeyError",
     "ReservedEventNameError",
     "ReservedPatchKeyError",
+    "UndeclaredReadError",
     "UnknownContextNameError",
     "UnknownDedupeError",
     "UnknownPatchOpError",

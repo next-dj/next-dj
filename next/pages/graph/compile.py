@@ -4,52 +4,18 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
-from next.deps.introspect import cached_signature, cached_type_hints, prepared_parameter
-from next.deps.providers import READS_EVERY
-from next.introspect import HINT_ERRORS
+from next.deps.reads import Analysis
 
 
 if TYPE_CHECKING:
-    import inspect
-    from collections.abc import Callable
+    from collections.abc import Iterator
 
-    from next.deps.providers import ContextReads, ParameterProvider
+    from next.deps.reads import CallableReads
     from next.deps.resolver import DependencyResolver
 
     from .merge import Step
-
-
-class _Reads(NamedTuple):
-    """The context keys a callable may read, `direct` the ones its parameters name.
-
-    `names` holds the dependency and factory keys the callable reaches, each one once.
-    """
-
-    keys: frozenset[str]
-    every: bool
-    direct: frozenset[str] = frozenset()
-    names: frozenset[str] = frozenset()
-
-
-_NOTHING: Final = _Reads(frozenset(), every=False)
-_EVERY: Final = _Reads(frozenset(), every=True)
-
-
-def _joined(first: _Reads, second: _Reads) -> _Reads:
-    """Return what `first` and `second` read together."""
-    return _Reads(
-        first.keys | second.keys,
-        first.every or second.every,
-        first.direct | second.direct,
-        first.names | second.names,
-    )
-
-
-def _nested(reads: _Reads, names: frozenset[str] = frozenset()) -> _Reads:
-    """Return `reads` as a dependency makes them, none of them direct."""
-    return _Reads(reads.keys, reads.every, frozenset(), reads.names | names)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,99 +40,6 @@ class ContextGraph:
         return resolver.version == self.version
 
 
-class _Analysis:
-    """Find what each parameter reads through the provider the resolver claims it by.
-
-    A provider without `static_reads` may read any key, so its parameter reads all.
-    """
-
-    __slots__ = ("providers", "resolver", "version")
-
-    def __init__(self, resolver: DependencyResolver) -> None:
-        """Read the version and then the providers once, so a racing change shows."""
-        self.resolver = resolver
-        self.version = resolver.version
-        self.providers = resolver.providers
-
-    def callable_reads(
-        self, func: Callable[..., object], seen: frozenset[str | int]
-    ) -> _Reads:
-        """Return what the parameters of `func` read, a callable seen before nothing."""
-        if id(func) in seen:
-            return _NOTHING
-        try:
-            signature = cached_signature(func)
-        except (ValueError, TypeError):
-            return _NOTHING
-        try:
-            hints = cached_type_hints(func)
-        except HINT_ERRORS:
-            hints = {}
-        inner = seen | {id(func)}
-        found = _NOTHING
-        skips = self.resolver.skips
-        for name, raw in signature.parameters.items():
-            if skips(raw):
-                continue
-            param, _fallback = prepared_parameter(name, raw, hints)
-            found = _joined(found, self._param_reads(param, inner))
-        return found
-
-    def dependency_reads(self, name: str, seen: frozenset[str | int]) -> _Reads:
-        """Return what the dependency bound to `name` reads, a cycle reading nothing."""
-        if name in seen:
-            return _NOTHING
-        bound = self.resolver.get_dependency(name)
-        if bound is None:
-            return _NOTHING
-        found = self.callable_reads(bound, seen | {name})
-        return _nested(found, frozenset({name}))
-
-    def _param_reads(
-        self, param: inspect.Parameter, seen: frozenset[str | int]
-    ) -> _Reads:
-        """Return what the providers that may fill `param` read, in claim order."""
-        found = _NOTHING
-        for provider in self.providers:
-            verdict = provider.static_can_handle(param)
-            if verdict is False:
-                continue
-            found = _joined(found, self._provider_reads(provider, param, seen))
-            if verdict is True:
-                break
-        return found
-
-    def _provider_reads(
-        self,
-        provider: ParameterProvider,
-        param: inspect.Parameter,
-        seen: frozenset[str | int],
-    ) -> _Reads:
-        """Return what `provider` reads to fill `param`, every key for one silent on it.
-
-        Its keys, the dependencies it resolves and the callables it runs add up.
-        """
-        hook = getattr(provider, "static_reads", None)
-        declared: ContextReads = READS_EVERY if hook is None else hook(param)
-        if declared.every:
-            return _EVERY
-        keys = declared.keys
-        found = _Reads(keys | declared.nested, every=False, direct=keys)
-        for name in declared.dependencies:
-            found = _joined(found, self.dependency_reads(name, seen))
-        for key, func in declared.calls:
-            names = frozenset() if key is None else frozenset({key})
-            found = _joined(found, _nested(self.callable_reads(func, seen), names))
-        return found
-
-
-def callable_keys(
-    func: Callable[..., object], resolver: DependencyResolver
-) -> frozenset[str]:
-    """Return the context keys the parameters of `func` name, through any dependency."""
-    return _Analysis(resolver).callable_reads(func, frozenset()).keys
-
-
 def closure(graph: ContextGraph, start: frozenset[int]) -> frozenset[int]:
     """Return `start` with every step its members read, directly or through others."""
     found = set(start)
@@ -179,7 +52,54 @@ def closure(graph: ContextGraph, start: frozenset[int]) -> frozenset[int]:
     return frozenset(found)
 
 
-def _needs(steps: tuple[Step, ...], index: int, reads: _Reads) -> frozenset[int]:
+class Selection(NamedTuple):
+    """The steps a render reading some keys runs, `None` standing for every step."""
+
+    graph: ContextGraph
+    steps: frozenset[int] | None
+
+
+def _writers(graph: ContextGraph, key: str) -> Iterator[int]:
+    """Yield the steps that may write the value a full render leaves under `key`.
+
+    A keyless step of an ancestor fills only a name no keyed step took, while one of
+    the page overrides any earlier value it is not shielded from, a URL kwarg too.
+    """
+    steps = graph.steps
+    keyed = [index for index, step in enumerate(steps) if step.key == key]
+    yield from keyed
+    last = keyed[-1] if keyed else -1
+    shielded = key in graph.shielded
+    for index, step in enumerate(steps):
+        if step.key is not None or index <= last:
+            continue
+        ancestor = step.group >= 0
+        if (ancestor and keyed) or (not ancestor and shielded):
+            continue
+        yield index
+
+
+def select(
+    graph: ContextGraph,
+    keys: frozenset[str],
+    guards: frozenset[int],
+    given: frozenset[str],
+) -> Selection:
+    """Return the steps a render reading `keys` runs, with what those steps read.
+
+    It starts from the writers of each key, the `guards` and every `serialize=True`
+    step. A `given` name is set after every step, so no step writes what it reads.
+    """
+    steps = graph.steps
+    start = set(guards)
+    start.update(index for index, step in enumerate(steps) if step.serialize)
+    for key in keys - given:
+        start.update(_writers(graph, key))
+    chosen = closure(graph, frozenset(start))
+    return Selection(graph, None if len(chosen) == len(steps) else chosen)
+
+
+def _needs(steps: tuple[Step, ...], index: int, reads: CallableReads) -> frozenset[int]:
     """Return the earlier steps whose result the step at `index` reads.
 
     An inherited keyed step reads the keys before it to decide whether it runs at all.
@@ -216,7 +136,7 @@ def compile_graph(
     steps: tuple[Step, ...], shielded: frozenset[str], resolver: DependencyResolver
 ) -> ContextGraph:
     """Compile the layers of `steps`, each step one layer below the last it reads."""
-    analysis = _Analysis(resolver)
+    analysis = Analysis(resolver)
     needs: list[frozenset[int]] = []
     named: list[frozenset[int]] = []
     levels: list[int] = []
@@ -248,4 +168,4 @@ def compile_graph(
     )
 
 
-__all__ = ["ContextGraph", "callable_keys", "closure", "compile_graph"]
+__all__ = ["ContextGraph", "Selection", "closure", "compile_graph", "select"]

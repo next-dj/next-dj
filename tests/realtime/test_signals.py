@@ -10,7 +10,7 @@ from django.test import AsyncRequestFactory, RequestFactory
 
 from next import signals as framework_signals
 from next.partial import Patches
-from next.realtime import TopicStream, apublish, pool as pool_module, publish
+from next.realtime import TopicStream, apublish, publish
 from next.realtime.access import AccessCheck, SocketAccessCheck, TopicAuthorizer
 from next.realtime.backends import MemoryBroker
 from next.realtime.errors import BrokerConnectionError
@@ -327,8 +327,9 @@ class TestLifecycle:
                 opening.cancel()
                 await asyncio.sleep(0)
                 release.set()
-                with pytest.raises(HaltError):
+                with pytest.raises(RuntimeError, match="interrupted") as raised:
                     await opening
+                assert isinstance(raised.value.__cause__, HaltError)
                 await asyncio.sleep(0)
             finally:
                 stream_subscribed.disconnect(failing)
@@ -751,24 +752,6 @@ class TestPooledSend:
             stream_subscribed.disconnect(receiver, sender=Stream)
         assert len(set(threads)) == 2
         assert threading.get_ident() not in threads
-
-    async def test_each_sync_call_is_wrapped_in_connection_cleanup(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        steps: list[str] = []
-        monkeypatch.setattr(
-            pool_module, "close_old_connections", lambda: steps.append("clean")
-        )
-
-        def receiver(**_kwargs: object) -> None:
-            steps.append("receiver")
-
-        stream_unsubscribed.connect(receiver, weak=False)
-        try:
-            await stream_unsubscribed.asend_robust(sender=object)
-        finally:
-            stream_unsubscribed.disconnect(receiver)
-        assert steps == ["clean", "receiver", "clean"]
 
     async def test_async_receivers_are_awaited_on_the_loop_and_failures_returned(
         self, caplog: pytest.LogCaptureFixture

@@ -40,6 +40,7 @@ from next.pages.graph import Blame
 from next.pages.loaders import NO_BOUNDARIES, ErrorBoundary, forget_layout_texts
 from next.pages.nodes import PageBoundaryNode, contained_by, enclosing
 from next.ports import PortSlot, render_deferred
+from next.reads import Reading, Reads
 from next.seeding import JS_CONTEXT_KEY, JS_SERIALIZERS_KEY, TEMPLATE_PATH_KEY
 from next.testing import capture_signals
 from tests.pages.shells import boom, boundary_tag, deferred_tag, error_shell, shell_gate
@@ -651,3 +652,50 @@ class TestDeferredTag:
             )
 
         assert sink.queue.call_args.args[1].options.timeout is None
+
+
+_BOUNDARY_LABEL = "next.pages.nodes.PageBoundaryNode"
+
+
+class TestBoundaryReads:
+    """A page boundary reads what its error and loading UI read of the shell."""
+
+    @pytest.mark.parametrize(
+        ("error", "loading", "found"),
+        [
+            pytest.param(
+                "{{ error.kind }} {{ hint }}",
+                "{{ wait }}",
+                Reads(frozenset({"hint", "wait"})),
+                id="both",
+            ),
+            pytest.param(None, None, Reads(), id="neither"),
+            pytest.param(
+                "{% if %}",
+                None,
+                Reads(opaque=frozenset({_BOUNDARY_LABEL})),
+                id="broken",
+            ),
+        ],
+    )
+    def test_the_files_a_boundary_shows(
+        self, tmp_path: Path, error: str | None, loading: str | None, found: Reads
+    ) -> None:
+        paths = []
+        for name, text in (("error.djx", error), ("loading.djx", loading)):
+            path = tmp_path / name
+            if text is not None:
+                path.write_text(text)
+            paths.append(path if text is not None else None)
+        node = PageBoundaryNode(paths[0], None, NodeList(), paths[1])
+
+        assert boundary_nodes.boundary_reads(node, Reading()) == found
+
+    def test_a_file_gone_since_the_compile_may_read_any_name(
+        self, tmp_path: Path
+    ) -> None:
+        node = PageBoundaryNode(tmp_path / "error.djx", None, NodeList())
+
+        found = boundary_nodes.error_reads(node, Reading())
+
+        assert found == Reads(opaque=frozenset({_BOUNDARY_LABEL}))

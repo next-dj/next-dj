@@ -167,11 +167,12 @@ The ``Page`` methods and the ``contexts`` property that carry no leading undersc
 The routed views of ``next.views`` drive the render entry points ``render_plain``, ``render``, ``render_composed``, ``render_caught``, ``resolve_page_body``, ``aresolve_page_body``, ``resolve_guarded``, ``arender_context``, ``aguarded_context``, ``acontain``, ``agated_context``, ``awaits``, ``filled``, ``layout_skeleton``, ``composed_template_for``, and ``composed_chain``, and ask ``admits`` and ``refusal_response`` of each request.
 ``next.forms`` renders a form through ``composed_template_for``, ``composed_chain``, ``guarded_context``, ``render_caught``, and ``render_with_assets``, and asks ``admission`` and ``guarded`` before an action runs.
 ``next.partial`` renders a zone through ``composed_template_for``, ``composed_chain``, ``guarded_context``, ``caught_context``, and ``build_render_context``, asks ``admits``, ``refusal_response``, and ``renders`` of a zone request, and folds the ``meta`` patch verb through ``fold_metadata``.
+It passes the context keys its zones read as ``reads=`` to ``guarded_context`` and ``build_render_context``, adds the keys the metadata callables of an intercept page read through ``metadata_reads``, and asks ``contexts.unread(file_path, reads)`` for the keys a render leaves out.
 
 ``next.defer`` and the page checks read the shell plan of a page through ``gating_plan``, and ``contexts`` hands the registry of every ``@context`` to the checks, the run order of a page included.
 The response policy of ``next.pages.responses`` reads ``personal`` and ``static_metadata``, and the sitemap of ``next.seo`` reads ``static_metadata`` too.
 ``next.urls`` builds every page pattern through ``create_url_pattern``, ``next.testing`` calls ``render`` and ``clear_template_caches`` from its rendering and isolation helpers, and ``next.router`` clears the template caches when a settings reload switches the client router on or off.
-The checks read ``zone_bindings``, ``has_template``, ``guarded``, and ``personal``, and the checks and the ``showmetadata`` command read the metadata chain through ``metadata_chain``, ``metadata_declaration``, and ``metadata_registrations``.
+The checks read ``context_bindings``, ``has_template``, ``guarded``, and ``personal``, and the checks and the ``showmetadata`` command read the metadata chain through ``metadata_chain``, ``metadata_declaration``, and ``metadata_registrations``.
 
 These methods serve framework areas rather than application code, and they are public under the underscore rule of :doc:`/content/faq/general`.
 A breaking change to one of them is listed under the breaking changes of the release notes, see :ref:`misc-project-status-stability`.
@@ -214,6 +215,10 @@ Context graph
 ``compile_graph`` layers each step one below the last it reads.
 ``collect`` runs the steps of a ``RunOrder`` one after another and ``acollect`` overlaps the independent ones on the event loop, while ``run_phase`` and ``arun_phase`` run one phase of a render that a boundary splits.
 ``merged`` folds the results in run order, a keyless callable spreading only the names still free.
+``select`` returns the ``Selection`` of a render that reads some keys, a pair of the graph and its ``steps``, ``None`` for every step.
+The steps are the guard steps, every ``serialize=True`` step, and the steps that may write the final value of each read key outside the ``given`` names, with the ``closure`` of what they read, see :ref:`topics-context-zone-render`.
+The registry asks ``selected(file_path, reads)`` for the steps of a render, and ``unread(file_path, reads)`` for each key the selection leaves out with the callable that provides it.
+``collect`` and ``acollect`` run only the ``selected`` steps when the caller passes them, and every step otherwise.
 A context variable or an asgiref ``Local`` a callable writes reaches the later callables and the caller in declaration order.
 The sync callables of an overlapped layer hand their writes back through the segment runner, so the caller sees them even when the runner runs the callables in a copy of the context.
 The language, the URLconf and the script prefix keep what the last callable that changed them set, even when a later one switched one and restored it, and ``register_local_accessor`` registers a ``LocalAccessor``, an object with ``read()`` and ``write(value)``, that gives a value of the project the same treatment.
@@ -221,7 +226,7 @@ A layer whose callables wrote nothing reads none of these values.
 ``Blame`` names the inherited group a failed run is blamed on.
 
 .. automodule:: next.pages.graph
-   :members: ContextGraph, RunOrder, Step, Phase, Blame, compile_graph, collect, acollect, run_phase, arun_phase, merged, blame, blaming, callable_keys, closure, keyless_result, keyless_shape_error, register_local_accessor, LocalAccessor
+   :members: ContextGraph, RunOrder, Step, Phase, Blame, compile_graph, collect, acollect, run_phase, arun_phase, merged, blame, blaming, closure, select, Selection, keyless_result, keyless_shape_error, register_local_accessor, LocalAccessor
 
 Registry
 ~~~~~~~~
@@ -412,7 +417,7 @@ System checks
 
 ``next.pages.checks`` registers the Django system checks for the pages subsystem.
 They run through ``uv run python manage.py check``.
-The package splits by subject into ``access``, ``branches``, ``composed``, ``contexts``, ``gating``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``responses``, ``structure``, ``walk``, and ``zones``, and importing the package registers every one of them.
+The package splits by subject into ``access``, ``branches``, ``composed``, ``contexts``, ``gating``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``responses``, ``structure``, and ``walk``, and importing the package registers every one of them.
 ``gating`` owns :checkcode:`next.pages.W028` and :checkcode:`next.pages.W031`, the checks of what a deferred boundary reads and raises, and ``reads`` registers no check but finds the names a template or the chrome of a layout reads for the checks that need them.
 ``metadata`` is a package of its own, ``scope``, ``titles``, ``crumbs``, ``shape``, ``head``, ``ld``, ``links``, ``pages``, and ``templates``, and ``responses`` owns the ``cache``, ``headers``, ``CSRF_DELIVERY``, and ``CSRF_USE_SESSIONS`` checks, see :doc:`system-checks` for the codes each one owns.
 ``access`` owns the checks of the access declarations, :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041`, while :checkcode:`next.deps.E007` for an ``obj=DObject[Model]`` lives with the ``DObject`` checks in ``next.deps.checks``.

@@ -72,6 +72,7 @@ export const ATTR_INIT = "data-next-init";
 export const ATTR_LAYOUTS = "data-next-layouts";
 export const ATTR_ZONE = "data-next-zone";
 export const ATTR_POLL = "data-next-poll";
+export const ATTR_CLOSE = "data-next-close";
 export const MIN_POLL_MS = 1000;
 export const MAX_POLL_MS = 86400000;
 export const ATTR_RELOAD = "data-next-reload";

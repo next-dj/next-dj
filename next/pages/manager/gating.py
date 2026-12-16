@@ -9,19 +9,14 @@ from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 
+from next.deps.reads import Analysis, CallableReads
 from next.deps.resolver import current_resolver
 from next.deps.scope import bridged_scope
 from next.pages.boundaries import Caught, ErrorContext
 from next.pages.gating import GATE_KEY, ShellGate, SplitPlan, note_slow, plan_gating
-from next.pages.graph import (
-    Phase,
-    arun_phase,
-    blaming,
-    callable_keys,
-    merged,
-    run_phase,
-)
+from next.pages.graph import Phase, arun_phase, blaming, merged, run_phase
 from next.pages.metadata.chain import FoldedMetadata, contained_chain
+from next.reads import Reading, Reads, opaque
 from next.seeding import METADATA_KEY
 
 from .render import ContextRender
@@ -32,6 +27,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from django.http import HttpRequest
+    from django.template.base import Node
 
     from next.caches import PageCache
     from next.pages.loaders import BoundaryChain
@@ -41,6 +37,42 @@ class PageGating(ContextRender):
     """Split the callables of a page across its boundaries and build its shell."""
 
     _plans: PageCache[Path, tuple[object, int, object, SplitPlan]]
+    _metadata_reads: PageCache[Path, tuple[int, int, CallableReads]]
+
+    def metadata_reads(self, file_path: Path) -> CallableReads:
+        """Return the context keys the metadata callables of `file_path` read.
+
+        It is computed once per registry epoch and resolver version.
+        """
+        resolver = current_resolver()
+        epoch = self.epoch
+        version = resolver.version
+        held = self._metadata_reads.get(file_path)
+        if held is not None and held[0] == epoch and held[1] == version:
+            return held[2]
+        analysis = Analysis(resolver)
+        entry = contained_chain(self._metadata_registry, file_path)
+        found = [
+            analysis.callable_reads(source.func, frozenset())
+            for source in entry.tail
+            if source.func is not None
+        ]
+        reads = CallableReads(
+            frozenset[str]().union(*(read.keys for read in found)),
+            every=any(read.every for read in found),
+        )
+        self._metadata_reads[file_path] = (epoch, version, reads)
+        return reads
+
+    def metadata_node_reads(self, node: Node, reading: Reading) -> Reads:
+        """Return what `{% metadata %}` or `{% breadcrumbs %}` reads, the metadata keys.
+
+        They fold the metadata callables of the page over its render context.
+        """
+        if reading.page is None:
+            return opaque(node)
+        found = self.metadata_reads(reading.page)
+        return opaque(node) if found.every else Reads(found.keys)
 
     def gating_plan(self, file_path: Path, chain: BoundaryChain) -> SplitPlan:
         """Return the split of the callables of `file_path` across its page boundaries.
@@ -58,20 +90,11 @@ class PageGating(ContextRender):
             and held[2] == deferred
         ):
             return held[3]
-        resolver = current_resolver()
-        entry = contained_chain(self._metadata_registry, file_path)
-        metadata = frozenset[str]().union(
-            *(
-                callable_keys(source.func, resolver)
-                for source in entry.tail
-                if source.func is not None
-            )
-        )
         plan = plan_gating(
             graph,
             self._context_manager.inherited_levels(file_path),
             deferred,
-            metadata,
+            self.metadata_reads(file_path).keys,
             file_path,
         )
         self._plans[file_path] = (graph, epoch, deferred, plan)

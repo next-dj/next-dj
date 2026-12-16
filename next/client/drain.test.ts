@@ -912,7 +912,16 @@ describe("yielding", () => {
   it("applies several batches in one task while they fit the budget", () => {
     const ids = Array.from({ length: 12 }, (_, index) => `b-${index}`);
     shell(...ids);
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
     const { boundaries, events } = harness();
+    // Each fill costs half a millisecond, so the runner's speed sizes no batch.
+    document.addEventListener(
+      "partial:applied",
+      (event) =>
+        (now += 0.5 * (event as CustomEvent<{ nodes: Element[] }>).detail.nodes.length),
+      { signal: listening.signal },
+    );
     boundaries.drain();
     push(...ids.map((id) => fill(id, id)));
     frame();

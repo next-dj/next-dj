@@ -227,7 +227,7 @@ Context resolution
 ``Page.build_render_context`` assembles the template scope in this order.
 
 1. URL kwargs from the matched route are seeded into the context dict.
-   They travel the render pipeline as one ``url_kwargs`` mapping beside the framework arguments, so no route name collides with ``file_path``, ``dep_cache`` or ``requested_zones``.
+   They travel the render pipeline as one ``url_kwargs`` mapping beside the framework arguments, so no route name collides with ``file_path``, ``dep_cache`` or ``reads``.
 2. ``PageContextRegistry.collect_context`` runs in the sub-steps below.
 
    a. Inherited context.
@@ -235,6 +235,8 @@ Context resolution
       Each resolves against the inherited context collected so far, a key an outer file owns skips the nearer callable, and the page's own file is left out of this pass.
    b. Page-level context.
       The ``@context`` callables declared in the current ``page.py``, its inheritable ones first in declaration order and once, then the keyless one, then the keyed ones by key, evaluated after inherited values are in place so the page can shadow any inherited key.
+
+   A ``reads=`` that names keys runs only the callables those keys need in both sub-steps, the order unchanged, and a render of zones passes the keys its zones read, see :ref:`topics-context-zone-render`.
 
 3. Context processors merge ``OPTIONS.context_processors`` from each page backend entry with ``OPTIONS.context_processors`` from the **first** ``TEMPLATES`` entry that names ``next.templates.NextTemplates``.
    The page backend paths are concatenated ahead of the Django paths.

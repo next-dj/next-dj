@@ -8,7 +8,7 @@ The example focuses on the form-action subsystem of next-dj: a custom backend wi
 
 | URL | Description |
 | --- | --- |
-| `/` | Landing page. "Start a new request" opens the wizard in a modal layer and refreshes the recent-requests list when it closes. Each recent request opens its audit trail as a modal peek over the landing, with the honest `/request/<id>/audit/` URL in the address bar (section 12). |
+| `/` | Landing page. "Start a new request" opens the wizard in a modal layer and refreshes the recent-requests list when it closes. Each recent request opens its audit trail as a modal peek over the landing, with the honest `/request/<id>/audit/` URL in the address bar. A peek that waits for the filing closes itself once it lands and refreshes the list (section 12). |
 | `/request/identity/` | Step 1: full name, email, team. Saved sections show "✓ saved" pills. |
 | `/request/scope/` | Step 2: project slug, free-form reason, expiry days. |
 | `/request/approval/` | Step 3: confirmation summary and the approver's email. A requester named as their own approver gets this step back with the error (section 4a). |
@@ -452,12 +452,12 @@ The audit peek and the receipt peek read `access_request` in their templates wit
 
 #### The link picks the modal
 
-The link keeps the honest href and names a zone. Nothing else on the client changes:
+The link keeps the honest href and names a zone, plus the landing zone to re-fetch when the peek closes itself (see below). Nothing else on the client changes:
 
 ```html
 <!-- access/pages/template.djx -->
 <a href="{% url 'next:page_request_int_access_request_audit' access_request=r.pk %}"
-   data-next-layer="audit-peek">{{ r.status }} · audit</a>
+   data-next-layer="audit-peek" data-next-accepted="request-list">{{ r.status }} · audit</a>
 ```
 
 The runtime sends a GET of `/request/5/audit/` with `X-Next-Zone: audit-peek`. The audit page declares no such zone, so the intercept page that declares it renders the response, a zone with no layout around it. The same URL serves two different modals, because the zone name and not the URL decides which intercept answers. `audit-peek` opens from the landing and `audit-log-peek` from the log, where the `audit_table` component inside the `audit-table` zone renders the rows and each linked row carries `data-next-layer="audit-log-peek"` through the `audit_row` component. Each modal ends in a plain link to the full page, which carries no `data-next-layer` and so navigates to the real page.
@@ -482,7 +482,7 @@ The peek nests a zone whose poll interval comes from the context:
 ```html
 {% zone "audit-peek" %}
   ...
-  {% zone "audit-peek-entries" poll=entries_poll tag="ol" %}
+  {% zone "audit-peek-entries" poll=entries_poll close=entries_done tag="ol" %}
     {% for entry in entries %}<li data-next-key="{{ entry.pk }}">...</li>{% endfor %}
   {% endzone %}
 {% endzone %}
@@ -490,19 +490,34 @@ The peek nests a zone whose poll interval comes from the context:
 
 ```python
 # access/pages/(.)request/[int:access_request]/audit/page.py
-@context("entries", zone="audit-peek-entries")
+@context("entries")
 def entries(access_request: DObject[AccessRequest]) -> list[AuditEntry]:
     return list(access_request.audit_entries.order_by("-created_at", "-pk"))
 
 
-@context("entries_poll", zone="audit-peek-entries")
+@context("entries_poll")
 def entries_poll(entries: list[AuditEntry]) -> str | None:
     return None if any(entry.is_final_dispatch() for entry in entries) else "5s"
 ```
 
-`poll=` takes a template expression and resolves it on every render of the zone, the `audit-peek` GET that opens the modal and each poll GET alike. While the trail waits for the final dispatch, `entries_poll` returns `"5s"`, the wrapper carries `data-next-poll="5000"`, and every five seconds the runtime GETs the layer URL `/request/5/audit/` with `X-Next-Zone: audit-peek-entries` and nothing else. The server selects the intercept again by that nested zone name, runs the access chain of the target and of the intercept again, and renders only the list. Both callables are bound with `zone="audit-peek-entries"`, so `entries` is the one query a poll runs and `entries_poll` reads the list it returned by parameter name. The interval needs that binding as well, because a value bound to another zone is absent from the render of this one and the poll would stop after the first tick.
+`poll=` takes a template expression and resolves it on every render of the zone, the `audit-peek` GET that opens the modal and each poll GET alike. While the trail waits for the final dispatch, `entries_poll` returns `"5s"`, the wrapper carries `data-next-poll="5000"`, and every five seconds the runtime GETs the layer URL `/request/5/audit/` with `X-Next-Zone: audit-peek-entries` and nothing else. The server selects the intercept again by that nested zone name, runs the access chain of the target and of the intercept again, and renders only the list. A zone GET runs the callables its template reads and the ones they read in turn. The list reads `entries`, and the `poll=` and `close=` expressions of its wrapper read `entries_poll` and `entries_done`, so a poll runs those with `entries` beneath them. `entries` is the one query a poll runs, and both callables read its value by parameter name.
 
 The `dispatched` row the backend writes for the filing POST carries the request, and `AuditEntry.is_final_dispatch()` holds for that row alone. Once it is linked, `entries_poll` returns `None`, the zone renders without `data-next-poll`, and the client stops polling after that response, with no project JavaScript. A request filed through the wizard has its final dispatch before the modal can open, so its peek never polls. A request filed by `services.create_access_request` alone, as the browser test files it, polls until such a row arrives and shows every row linked meanwhile within one tick.
+
+#### The peek closes itself once the filing lands
+
+A peek that polled until the filing landed has nothing left to wait for, so the tick that sees the final dispatch also closes it. The wrapper reads the result from `close=entries_done`:
+
+```python
+# access/pages/(.)request/[int:access_request]/audit/page.py
+@context("entries_done")
+def entries_done(entries: list[AuditEntry]) -> int | None:
+    return next((entry.pk for entry in entries if entry.is_final_dispatch()), None)
+```
+
+`close=` resolves on every render, as `poll=` does, so the server writes the same state on every path, the GET that opens the peek and each poll alike. `None`, `""` and `False` leave the wrapper without the attribute, and any other value renders `data-next-close` with the value as JSON, here the pk of the final dispatch row.
+
+The runtime acts on the transition, not on the state. A layer whose body opens with the attribute already on it stays open, so a peek opened after the filing, every peek of a trail the wizard filed, stays readable, and with `poll=` off it sends no further request. A peek that opened before the filing polls, and the tick that first brings the attribute onto the zone already shown in the dialog accepts that layer with the value as its result, the same accept the `layer.close` of the wizard gives. The link that opened the peek carries `data-next-accepted="request-list"`, so the runtime then re-GETs the `request-list` zone of the landing with `X-Next-Origin`, and the list under the closed modal morphs to the rows the server holds now. The tab title and the address bar return to the landing, as on any close. The GET answers with markup alone, no operation, so a repeated tick closes nothing, because the layer has already left the stack.
 
 #### A modal over a page whose body comes from `render()`
 
@@ -531,7 +546,7 @@ The compiled `next.djx.Template` that `render()` returns is composed into the la
 
 The portal has no accounts and no default login, so neither the targets nor the intercepts declare access and both chains admit everyone. Both still run on every zone GET, so a row `visible_to` hides is a `404` inside the modal too. Under `LoginRequiredMiddleware` an intercept that declares nothing would require a login even over a public target, which `manage.py check` reports as `next.pages.W027`.
 
-`TestAuditPeek`, `TestAuditLogPeek`, and `TestReceipt` in the integration suite pin the server side: the plain GET against the zone GET, the `meta` op, the poll and the interval that stops it once the final dispatch is linked, the `400` for an unknown zone, the `404` for a hidden row, and `render()` running once. [`tests/e2e/test_intercepts.py`](tests/e2e/test_intercepts.py) drives each modal in a browser: the `:modal` dialog, the URL and title on open and close, Back, reload, the plain link, and a poll that brings in a new row.
+`TestAuditPeek`, `TestAuditLogPeek`, and `TestReceipt` in the integration suite pin the server side: the plain GET against the zone GET, the `meta` op, the poll and the interval that stops it once the final dispatch is linked, the `data-next-close` the opening GET and a poll tick both carry from then on, the `400` for an unknown zone, the `404` for a hidden row, and `render()` running once. [`tests/e2e/test_intercepts.py`](tests/e2e/test_intercepts.py) drives each modal in a browser: the `:modal` dialog, the URL and title on open and close, Back, reload, the plain link, a poll that brings in a new row, a poll that closes the peek once the filing lands and refreshes the list under it, and a peek of a filed request that stays open.
 
 ### 13. The receipt is issued with the filing, never on a GET
 

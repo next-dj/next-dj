@@ -223,7 +223,7 @@ Asset pipeline
 Partial rendering
 -----------------
 
-.. describe:: {% zone "<name>" tag="<element>" poll=<interval> reload="<mode>" delay="<duration>" <attribute>="<value>" %}...{% endzone %}
+.. describe:: {% zone "<name>" tag="<element>" poll=<interval> close=<result> reload="<mode>" delay="<duration>" <attribute>="<value>" %}...{% endzone %}
 
    Marks a named slice of a page template the server can re-render on its own.
    A zone always renders inline, and a part of the page that loads later is a component with a ``loading.djx`` instead.
@@ -244,6 +244,13 @@ Partial rendering
    A variable or a filter chain, such as ``poll=job.poll_interval``, resolves on every render of the zone, and ``None``, ``""``, or a missing variable leaves the zone unpolled.
    A resolved value outside the grammar or the bounds raises ``TemplateSyntaxError`` under ``DEBUG`` or ``STRICT_LOADING`` and otherwise renders the zone unpolled with a logged warning, see :doc:`/content/topics/partial-rendering/zones`.
 
+   ``close=<result>`` accepts the layer that holds the zone once the zone renders with a result.
+   It takes a literal, a variable, or a filter chain, such as ``close=job.summary``, and every render of the zone resolves it before the body.
+   ``None``, ``""``, ``False``, and a missing variable write nothing, and any other result, ``0`` included, writes ``data-next-close`` on the wrapper with the result serialized by the js-context serializer.
+   The runtime accepts the layer whose dialog holds the wrapper with the parsed result once an answer adds the attribute to an open layer, while a layer body that arrives with it and a wrapper outside every layer close nothing.
+   A result the serializer cannot encode raises ``TemplateSyntaxError`` under ``DEBUG`` or ``STRICT_LOADING`` and otherwise renders the wrapper without the attribute with a logged warning, see :ref:`topics-partial-rendering-layers-close-from-state`.
+   The error UI of a boundary around the zone never carries the attribute.
+
    ``reload="keep"``, the default, keeps the current content on screen while a request reloads the zone.
    ``reload="loading"`` writes ``data-next-reload="loading"`` and shows loading content once the request outlasts ``delay=``, the zone's ``loading.<zone>.djx`` when the template beside it has one and the ``loading.djx`` of every component boundary inside.
    ``delay="<duration>"`` reads a quoted ``"300ms"`` or ``"1s"`` literal, defaults to 150 milliseconds, is written as ``data-next-delay`` in milliseconds when it differs from the default, and applies to ``reload="loading"`` only.
@@ -251,7 +258,7 @@ Partial rendering
    Any other ``reload`` value, a malformed duration, a ``delay=`` without ``reload="loading"``, or a ``data-next-reserve`` other than ``"off"`` raises ``TemplateSyntaxError`` at parse time.
 
    An option without ``=`` and an unknown option key also raise ``TemplateSyntaxError`` at parse time, so a typo fails the compile rather than being silently dropped.
-   The name and every option value other than ``poll=`` are quoted literals, so an unquoted bit raises rather than standing in for the variable it names.
+   The name and every option value other than ``poll=`` and ``close=`` are quoted literals, so an unquoted bit raises rather than standing in for the variable it names.
 
 .. describe:: {% more zone="<zone>" next=<expr> %}...{% empty %}...{% endmore %}
 

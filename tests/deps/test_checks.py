@@ -392,34 +392,6 @@ class TestParents:
         )
         assert check_ids(messages) == expected
 
-    @pytest.mark.parametrize(
-        ("parent_zone", "child_zone", "expected"),
-        [
-            (None, "side", []),
-            ("side", "side", []),
-            ("side", None, ["next.deps.E002"]),
-            ("side", "main", ["next.deps.E002"]),
-        ],
-        ids=["unbound_parent", "same_zone", "unbound_child", "other_zone"],
-    )
-    def test_a_zone_bound_parent_binds_its_own_zone_only(
-        self,
-        tmp_path: Path,
-        parent_zone: str | None,
-        child_zone: str | None,
-        expected: list[str],
-    ) -> None:
-        parent = PERMISSION_LOCAL.replace(
-            '"permissions"', f'"permissions", zone={parent_zone!r}'
-        )
-        child = ROSTER_CHILD.replace('"roster"', f'"roster", zone={child_zone!r}')
-        messages = _run(
-            tmp_path / "pages",
-            check_object_page_bindings,
-            (CHAIN_ROUTE, parent + child),
-        )
-        assert check_ids(messages) == expected
-
 
 class TestFormParents:
     """A form handler or hook declares no parent `DObject` (`next.deps.E003`)."""
@@ -694,11 +666,6 @@ class TestMetadataCallables:
         [
             pytest.param("", ["next.deps.E002"], id="no-parent"),
             pytest.param(PERMISSION_LOCAL, [], id="parent-context"),
-            pytest.param(
-                PERMISSION_LOCAL.replace('"permissions"', '"permissions", zone="side"'),
-                ["next.deps.E002"],
-                id="zone-bound-parent",
-            ),
             pytest.param(
                 "\n@context\ndef extra() -> dict:\n    return {}\n",
                 [],
