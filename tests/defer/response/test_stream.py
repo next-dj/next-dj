@@ -61,6 +61,7 @@ from next.partial import keys
 from next.testing import capture_signals, of_request, override_next_settings
 from tests.support.boundaries import COMPONENT_SITE, make_call, make_job, open_session
 from tests.support.logs import count_logged, logged, messages
+from tests.support.pools import spied_offloads
 from tests.support.waits import WAIT, until_loop
 
 
@@ -980,22 +981,15 @@ class TestStreamingPageResponse:
         assert inspect.getasyncgenstate(stream._content) == inspect.AGEN_CLOSED
 
     async def test_the_async_shell_compresses_off_the_loop(
-        self, make_stream, async_rf
+        self, make_stream, async_rf, monkeypatch
     ) -> None:
         request = async_rf.get("/", headers={"Accept-Encoding": "gzip"})
         stream, _ = make_stream(_Batches((), ()), request=request)
         stream.settle()
-        away: list[int] = []
-        to_thread = asyncio.to_thread
-
-        async def spy(func, *args):
-            away.append(len(args[0]))
-            return await to_thread(func, *args)
-
-        with mock.patch("next.compression.streams.asyncio.to_thread", spy):
-            writes = [part async for part in stream]
+        offloaded = spied_offloads(monkeypatch)
+        writes = [part async for part in stream]
         await sync_to_async(stream.close)()
-        assert away == [1024]
+        assert [len(call.args[0]) for call in offloaded] == [1024]
         decoder = zlib.decompressobj(31)
         assert b"".join(decoder.decompress(write) for write in writes).startswith(
             b"<html><body>"
@@ -1003,25 +997,17 @@ class TestStreamingPageResponse:
         assert decoder.eof is True
 
     async def test_a_large_async_write_compresses_off_the_loop(
-        self, make_stream, async_rf
+        self, make_stream, async_rf, monkeypatch
     ) -> None:
         request = async_rf.get("/", headers={"Accept-Encoding": "gzip"})
         stream, _ = make_stream(_Batches(()), request=request)
-        away: list[int] = []
-        to_thread = asyncio.to_thread
-
-        async def spy(func, *args):
-            away.append(len(args[0]))
-            return await to_thread(func, *args)
-
-        with (
-            mock.patch("next.compression.streams.OFFLOAD_BYTES", 100),
-            mock.patch("next.compression.streams.asyncio.to_thread", spy),
-        ):
+        offloaded = spied_offloads(monkeypatch)
+        with mock.patch("next.compression.streams.OFFLOAD_BYTES", 100):
             stream.settle()
             async for _ in stream:
                 pass
         await sync_to_async(stream.close)()
+        away = [len(call.args[0]) for call in offloaded]
         assert away[0] == 1024
         assert len(away) == 2
 

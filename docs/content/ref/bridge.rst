@@ -40,10 +40,30 @@ The submodules are imported by their full path, by the framework areas that need
    ``StealableTask``, a unit of work that runs at most once on whichever caller claims it first, and ``contextless``, which starts a thread or a loop in an empty context so nothing it holds pins the caller's values.
 ``next.bridge.deadline``
    ``remaining()``, the seconds left before the deadline of the current job, ``due()``, the instant a blocking wait begun now ends by, and ``deadline(at)``, which runs a block under one.
+``next.bridge.workers``
+   ``Workers``, the threads the framework runs blocking work on, ``WorkerPool``, which builds them on first use and anew after a reset, and ``shared_pool``, the pool for blocking work that no bounded pool of its own takes, see below.
 ``next.bridge.hops``
    The one module that reads or writes the private surface of asgiref, see below.
 ``next.bridge.routes``, ``next.bridge.querysets``, ``next.bridge.atomic``
    The modules that read the private surface of Django, see below.
+
+Worker threads
+--------------
+
+The framework never hands work to the default executor of an event loop.
+Django keeps a connection per thread, and a thread the framework does not own would keep the connections its calls open, or lose those of other code to a check of the framework.
+A ``Workers`` thread runs each call between the connection checks Django runs as a request starts and ends, which close a connection that broke or outlived ``CONN_MAX_AGE``, and it closes every connection as it exits.
+A connection a call left inside an atomic block is closed and dropped, so no next call inherits its transaction, and ``next.connections`` logs that once per alias and pool.
+Each call starts in an empty context, without the asgiref loop markers a call before it left on the thread.
+``WorkerPool.run`` hops as ``sync_to_async`` does, so the call may reach the running loop through ``async_to_sync``.
+``WorkerPool.offload`` hands over code that never calls back into a loop, at about the cost of ``asyncio.to_thread``.
+Both run the call in a copy of the caller's context.
+A cancellation the call raises reaches the awaiting caller as itself, and any other exception outside ``Exception`` as a ``RuntimeError`` caused by it, while the thread serves on.
+``shared_pool`` starts threads on demand up to the size of the default executor of a loop, retires them as the interpreter exits, and forgets them in a forked child.
+A contract test fails on any call in the framework that runs on a default executor, and on a module that starts a thread of its own without saying how that thread treats its database connections.
+
+.. autoclass:: next.bridge.workers.WorkerPool
+   :members: run, offload, submit, reset
 
 Deadlines
 ---------

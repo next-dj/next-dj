@@ -26,6 +26,7 @@ from django.urls import Resolver404, resolve
 from django.utils.http import parse_http_date_safe
 from django.utils.translation import get_language_from_path, override
 
+from next.bridge.workers import shared_pool
 from next.caches import FORK
 from next.csrf import csrf_header_name
 from next.forms.transport import (
@@ -39,7 +40,6 @@ from next.forms.transport import (
 
 from .frames import Refusal, Reply, Request
 from .limits import TunnelLimits
-from .pool import run_detached
 
 
 logger = logging.getLogger(__name__)
@@ -260,7 +260,7 @@ class DjangoTunnel:
         path_info = unquote(path)[len(self._prefix()) :]
         self._routing += 1
         try:
-            routed = await run_detached(self.routes_to_action, path_info)
+            routed = await shared_pool.run(self.routes_to_action, path_info)
         finally:
             self._routing -= 1
         if not routed:

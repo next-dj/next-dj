@@ -24,6 +24,7 @@ from next.conf.defer import (
     defer_option,
     entry_options,
 )
+from next.connections import close_connections, refresh_connections, release_connections
 from next.defer.errors import (
     BoundaryCancelledError,
     BoundaryShedError,
@@ -32,14 +33,8 @@ from next.defer.errors import (
 from next.defer.markers import Capacity
 from next.defer.signals import defer_backend_loaded
 from next.ports import current_clock
-from next.transactions.connections import close_connections
 
-from .hygiene import (
-    refresh_connections,
-    release_connections,
-    restore_wrappers,
-    wrappers,
-)
+from .hygiene import restore_wrappers, wrappers
 
 
 logger = logging.getLogger("next.defer")

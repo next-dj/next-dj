@@ -9,6 +9,7 @@ import pytest
 
 from next.compression import GzipBackend
 from next.compression.streams import FLUSH_BYTES, StreamEncoding, media_type, padding
+from tests.support.pools import spied_offloads
 
 
 _COMMENT = re.compile(rb"<!--[A-Za-z0-9._]*-->")
@@ -135,14 +136,7 @@ class TestStreamEncoding:
         self, monkeypatch, chunk, offload, away
     ):
         encoding = _encoding(offload_bytes=4)
-        offloaded = []
-        to_thread = asyncio.to_thread
-
-        async def spy(func, *args):
-            offloaded.append(args)
-            return await to_thread(func, *args)
-
-        monkeypatch.setattr("next.compression.streams.asyncio.to_thread", spy)
+        offloaded = spied_offloads(monkeypatch)
         out = await encoding.awrite(chunk, offload=offload)
         assert zlib.decompressobj(31).decompress(out) == chunk
         assert bool(offloaded) is away

@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final
 
+from next.bridge.workers import shared_pool
+
 from .backends import Compressor
 
 
@@ -136,7 +138,7 @@ class StreamEncoding:
         """
         away = self.offloads(chunk) if offload is None else offload
         if away:
-            return await asyncio.to_thread(self.write, chunk)
+            return await shared_pool.offload(self.write, chunk)
         return self.write(chunk)
 
     def end(self) -> bytes:
@@ -218,7 +220,7 @@ class StreamEncoding:
     async def _afed(self, chunk: bytes) -> bytes:
         compress = self._compressor.compress
         if self.offloads(chunk):
-            return await asyncio.to_thread(compress, chunk)
+            return await shared_pool.offload(compress, chunk)
         return compress(chunk)
 
 

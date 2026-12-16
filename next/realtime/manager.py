@@ -6,6 +6,7 @@ from typing import Final
 from django.core.exceptions import ImproperlyConfigured
 
 from next.backends import SingleBackendManager, resolve_backend_class
+from next.bridge.workers import shared_pool
 from next.caches import FRAMEWORK
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.scopes import scope_value
@@ -43,4 +44,12 @@ broker_manager: Final = SingleBackendManager(
 FRAMEWORK.attach(broker_manager.close)
 
 
-__all__ = ["broker_class", "broker_config", "broker_manager"]
+async def current_broker() -> BrokerBackend:
+    """Return the broker, built on the shared pool so no loop waits on settings."""
+    held = broker_manager.peek()
+    if held is not None:
+        return held
+    return await shared_pool.run(broker_manager.get)
+
+
+__all__ = ["broker_class", "broker_config", "broker_manager", "current_broker"]

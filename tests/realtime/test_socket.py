@@ -8,6 +8,7 @@ from functools import partial
 from unittest.mock import Mock
 
 import pytest
+from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.test import override_settings
@@ -19,7 +20,7 @@ from next.realtime.access import Access, SocketAccessCheck
 from next.realtime.backends import MemoryBroker
 from next.realtime.errors import BrokerConnectionError
 from next.realtime.frames import Close, Reply, Request
-from next.realtime.manager import broker_manager
+from next.realtime.manager import current_broker
 from next.realtime.messages import Message, Position
 from next.realtime.socket import Handshake, SocketClock, TopicSocket, _Writer
 from next.realtime.tunnel import TunnelHints
@@ -388,7 +389,7 @@ async def test_default_broker_and_heartbeat_come_from_settings(
         socket = _socket(port, session_ticket, heartbeat=None)
         task, hello = await _open(socket, port, session_ticket)
         assert hello["heartbeat"] == 7.5
-        broker = await broker_manager.aget()
+        broker = await current_broker()
         await broker.apublish("room:42", _envelope())
         assert (await _frame(port))["type"] == "patches"
         port.disconnect()
@@ -669,7 +670,7 @@ async def test_heartbeat_rechecks_access_before_its_ping(
     port = MemoryPort()
     socket = _socket(port, session_ticket, broker, socket_class=RecordingSocket)
     task, _ = await _open(socket, port, session_ticket)
-    await asyncio.to_thread(session_ticket.session.cycle_key)
+    await sync_to_async(session_ticket.session.cycle_key)()
     access_clock.now = 60
     broker.feed.put_nowait(None)
     assert await _frame(port) == {"type": "error", "code": "auth"}
@@ -720,7 +721,7 @@ async def test_user_revoked_while_subscribed_closes_before_delivery(
     port = MemoryPort()
     socket = _socket(port, ticket, broker, user=user)
     task, _ = await _open(socket, port, ticket)
-    await asyncio.to_thread(_revoke, user, revocation)
+    await sync_to_async(_revoke)(user, revocation)
     access_clock.now = 60
     await broker.apublish("room:42", _envelope())
     assert await _frame(port) == {"type": "error", "code": "auth"}

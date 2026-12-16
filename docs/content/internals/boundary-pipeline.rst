@@ -33,7 +33,7 @@ A contributor who fixes a bug here opens a few files, and the step that misbehav
    * - A token is refused
      - ``next/defer/reload.py`` and ``next/defer/tokens/backends.py``
    * - A job sees the wrong database state
-     - ``next/defer/connections/guard.py`` and ``next/defer/executors/hygiene.py``
+     - ``next/defer/connections/guard.py``, ``next/defer/executors/hygiene.py`` and ``next/connections.py``
 
 :ref:`internals-boundary-pipeline-debugging` turns each row into a recipe.
 
@@ -317,7 +317,7 @@ Database connections on pool threads
 A pool thread has its own Django connections, so it needs the kinds of care listed below.
 
 Hygiene
-   ``executors/hygiene.py`` runs around every task.
+   The pool runs the connection care of ``next.connections`` and the wrapper care of ``executors/hygiene.py`` around every task.
    Before it, each connection gets Django's request-start check, closing one that is broken or past ``CONN_MAX_AGE``.
    After it, the execute wrappers return to what they were, a connection the task left inside an atomic block is closed so no next task inherits its transaction, and every other connection is checked again.
    The warning for an abandoned block fires once per alias and pool.

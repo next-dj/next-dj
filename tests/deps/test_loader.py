@@ -23,6 +23,7 @@ from next.bridge.context import ContextSnapshot
 from next.bridge.deadline import deadline
 from next.bridge.hops import QuitParentExecutor
 from next.bridge.loop import background_loop
+from next.connections import close_connections
 from next.deps import DependencyCycleError, Loader, MissingKeyError, rows
 from next.deps.cache import RequestMemo, request_memo
 from next.deps.loader import _HUB, _hub, _loaders, drain_loaders, open_loaders
@@ -31,7 +32,6 @@ from next.deps.runner import run_isolated, segment_runner
 from next.deps.scope import RequestScope
 from next.deps.signals import batch_finished, batch_started
 from next.testing import ManualClock, make_resolution_context
-from next.transactions.connections import close_connections
 from tests.support.deps import counted
 from tests.support.errors import BackendDownError, HaltError
 from tests.support.waits import until_loop

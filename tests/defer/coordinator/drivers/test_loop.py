@@ -25,7 +25,6 @@ from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
 from next.ports import Timer
 from next.testing import ManualClock
-from next.transactions import connections as thread_connections
 from tests.defer.coordinator.drivers.doubles import (
     ASGI,
     ATOMIC_ASGI,
@@ -61,7 +60,6 @@ from tests.defer.coordinator.drivers.doubles import (
     view_session,
     waking_body,
 )
-from tests.defer.executors.shared import Connection, Connections
 from tests.support.logs import messages
 from tests.support.waits import until_loop
 
@@ -592,23 +590,19 @@ class TestAsyncDriver:
         pytest.param(boundary_jobs_hung, id="hung"),
     ],
 )
-async def test_an_announce_closes_the_connections_its_receivers_opened(
-    signal: Signal, monkeypatch: pytest.MonkeyPatch
+async def test_an_announce_runs_its_receivers_on_the_shared_pool(
+    signal: Signal,
 ) -> None:
-    held = Connections()
-    monkeypatch.setattr(thread_connections, "connections", held)
-    opened: list[Connection] = []
+    threads: list[str] = []
 
     def receiver(sender: object, **kwargs: object) -> None:
-        conn = Connection()
-        held.hold(conn)
-        opened.append(conn)
+        threads.append(threading.current_thread().name)
 
-    # A recorder only records, and this receiver opens a connection on its own thread.
+    # A recorder only records, and this receiver reads the thread it runs on.
     signal.connect(receiver, sender=Machine)
     try:
         await loop._announce(signal, {})
     finally:
         signal.disconnect(receiver, sender=Machine)
-    [conn] = opened
-    assert conn.closed.is_set()
+    [name] = threads
+    assert name.startswith("next-shared-")

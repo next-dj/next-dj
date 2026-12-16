@@ -11,7 +11,7 @@ from next.partial.patches import Patches
 
 from .backends import BrokerBackend
 from .lifecycle import apublished, log_failures, published
-from .manager import broker_manager
+from .manager import broker_manager, current_broker
 from .messages import Message, validate_topic
 from .outbox import prepare
 from .roster import Presence, presence_broker
@@ -145,7 +145,7 @@ async def apublish(topic: str, patches: Patches | Envelope) -> Message:
     envelope = prepare(patches)
     owed = gaps.take(validated_topic)
     try:
-        backend = await broker_manager.aget()
+        backend = await current_broker()
         message = await backend.apublish(validated_topic, envelope, gap=owed)
     except Exception as error:
         _failed(validated_topic, envelope, owed, error, deferred=False)
@@ -161,7 +161,7 @@ def presence(topic: str) -> Presence:
 
 async def apresence(topic: str) -> Presence:
     """Return the attendance snapshot of a topic through the broker's async API."""
-    broker = presence_broker(await broker_manager.aget())
+    broker = presence_broker(await current_broker())
     return await broker.apresence(validate_topic(topic))
 
 

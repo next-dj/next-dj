@@ -22,7 +22,7 @@ from .attendance import Identifier, aattend, aattending, attend, attending
 from .binding import SUBJECT_SALT, ticket_binding
 from .errors import BrokerConnectionError
 from .lifecycle import StreamLifecycle
-from .manager import broker_manager
+from .manager import broker_manager, current_broker
 from .messages import validate_topics
 from .negotiation import negotiate, wants_websocket
 from .outbox import atransformed, transformed
@@ -291,7 +291,7 @@ class TopicStream(PatchStreamWriter):
                 yield frame
             return
         if backend is None:
-            backend = await broker_manager.aget()
+            backend = await current_broker()
         lifecycle = StreamLifecycle(self, "sse")
         reason = UnsubscribeReason.SERVER
         try:

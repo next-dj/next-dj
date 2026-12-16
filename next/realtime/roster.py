@@ -1,6 +1,5 @@
 """Presence contract a broker implements and the window it announces snapshots on."""
 
-import asyncio
 import heapq
 import json
 import logging
@@ -12,14 +11,15 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Protocol, runtime_checkable
 
-from asgiref.sync import sync_to_async
 from django.core.exceptions import ImproperlyConfigured
 
 from next.bridge.tasks import contextless
+from next.bridge.workers import shared_pool
 from next.caches import FORK
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.scopes import scope_value
 from next.conf.shapes import int_between, positive_number
+from next.connections import checked, close_connections
 from next.partial.envelope import Envelope, Patch
 from next.partial.manager import asset_version
 
@@ -420,7 +420,7 @@ class PresenceSchedule:
             except Exception:
                 logger.exception("Could not publish the presence of %r.", topic)
         if thread is not None:
-            await asyncio.to_thread(thread.join, CLOSE_TIMEOUT)
+            await shared_pool.offload(thread.join, CLOSE_TIMEOUT)
 
     def _drain(self) -> tuple[tuple[str, ...], threading.Thread | None]:
         """Refuse new topics, wake the thread and return it with the pending topics."""
@@ -437,18 +437,28 @@ class PresenceSchedule:
             return ripe, self._thread
 
     def _run(self) -> None:
-        """Sleep until the soonest window closes, publish, and exit once idle."""
-        while True:
-            with self._condition:
-                while True:
-                    if self._closed or not self._due:
-                        self._thread = None
-                        return
-                    wait = self._due[0][0] - self._clock()
-                    if wait <= 0:
-                        break
-                    self._condition.wait(wait)
-            self.run_due()
+        """Sleep until the soonest window closes, publish, and exit once idle.
+
+        Receivers of the publish run here, so the thread cares for their connections.
+        """
+        discarded: set[str] = set()
+        try:
+            while self._await_due():
+                checked(self.run_due, discarded)
+        finally:
+            close_connections()
+
+    def _await_due(self) -> bool:
+        """Wait for the soonest window to close, false once idle or closed."""
+        with self._condition:
+            while True:
+                if self._closed or not self._due:
+                    self._thread = None
+                    return False
+                wait = self._due[0][0] - self._clock()
+                if wait <= 0:
+                    return True
+                self._condition.wait(wait)
 
 
 type Scheduler = Callable[[Callable[[str], object]], PresenceSchedule]
@@ -487,7 +497,7 @@ class PresenceWindow(ABC):
 
     async def aannounce_presence(self, topic: str) -> None:
         """Announce from an event loop, the sync announce run on the shared pool."""
-        await sync_to_async(self.announce_presence, thread_sensitive=False)(topic)
+        await shared_pool.run(self.announce_presence, topic)
 
 
 __all__ = [

@@ -1,6 +1,5 @@
 """The compression façade, backends built on first use, eligibility and negotiation."""
 
-import asyncio
 import logging
 import re
 from collections.abc import (
@@ -19,6 +18,7 @@ from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
 from django.http.response import HttpResponseBase
 from django.utils.cache import patch_vary_headers
 
+from next.bridge.workers import shared_pool
 from next.caches import FRAMEWORK, KeyedMemo, pure_cache
 from next.conf.compression import (
     OPT_OUT,
@@ -578,7 +578,7 @@ async def acompress_response(
     if not isinstance(plan, _Buffered):
         return plan
     if offloads(plan.body):
-        return plan.apply(await asyncio.to_thread(plan.compress))
+        return plan.apply(await shared_pool.offload(plan.compress))
     return plan.apply(plan.compress())
 
 

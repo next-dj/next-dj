@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import create_autospec
 
 import pytest
@@ -7,9 +8,15 @@ from django.test import override_settings
 from next.caches import FRAMEWORK
 from next.errors import BackendImportError
 from next.realtime import MemoryBroker
-from next.realtime.manager import broker_class, broker_config, broker_manager
+from next.realtime.manager import (
+    broker_class,
+    broker_config,
+    broker_manager,
+    current_broker,
+)
 from next.realtime.signals import broker_backend_loaded
 from next.testing import SignalRecorder
+from tests.support.pools import spied_runs
 
 
 def test_manager_repeated_get_builds_once_and_signals_once() -> None:
@@ -65,6 +72,27 @@ async def test_aclose_releases_the_broker_once_from_the_loop(
     await broker_manager.aclose()
     assert closed == [backend]
     assert broker_manager.get() is not backend
+
+
+async def test_the_current_broker_is_built_on_the_shared_pool_once_and_then_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    threads: list[str] = []
+    hops = spied_runs(monkeypatch)
+
+    def loaded(**kwargs: object) -> None:
+        threads.append(threading.current_thread().name)
+
+    broker_backend_loaded.connect(loaded, weak=False)
+    try:
+        first = await current_broker()
+        second = await current_broker()
+    finally:
+        broker_backend_loaded.disconnect(loaded)
+    [thread] = threads
+    assert first is second is broker_manager.peek()
+    assert thread.startswith("next-shared-")
+    assert len(hops) == 1
 
 
 def test_manager_non_mapping_broker_config_raises() -> None:

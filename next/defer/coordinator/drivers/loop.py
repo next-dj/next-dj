@@ -14,16 +14,16 @@ from django.dispatch import Signal
 
 from next.bridge.hops import Handoff
 from next.bridge.tasks import StealableTask
+from next.bridge.workers import shared_pool
 from next.conf.defer import defer_seconds
+from next.connections import refresh_connections
 from next.defer.coordinator import runner
 from next.defer.coordinator.machine import Emit, Machine, Unit
 from next.defer.coordinator.orphans import orphans
-from next.defer.executors.hygiene import refresh_connections
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Lane, ServerKind
 from next.defer.signals import boundary_jobs_cut, boundary_jobs_hung
 from next.deps.loader import drain_loaders
-from next.transactions.connections import close_connections
 
 from .base import (
     CHECK,
@@ -395,18 +395,7 @@ class AsyncDriver(Driver):
 
 async def _announce(signal: Signal, announced: dict[str, object]) -> None:
     """Send `signal` from a worker thread, as a hung job may hold the request thread."""
-    await asyncio.to_thread(_send, signal, announced)
-
-
-def _send(signal: Signal, announced: dict[str, object]) -> None:
-    """Send `signal` to its receivers, then close the connections they opened here.
-
-    The worker thread outlives the send, so no connection of a receiver is left on it.
-    """
-    try:
-        signal.send_robust(sender=Machine, **announced)
-    finally:
-        close_connections()
+    await shared_pool.offload(signal.send_robust, sender=Machine, **announced)
 
 
 def _busy(runs: tuple[Run, ...]) -> bool:

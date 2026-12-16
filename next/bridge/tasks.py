@@ -1,5 +1,6 @@
 """Work run once by its first claimant, and calls run in an empty context."""
 
+import asyncio
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextvars import Context
@@ -50,7 +51,7 @@ class StealableTask[R]:
     def run(self) -> bool:
         """Run the work if this caller claims it and say whether it did.
 
-        An interrupt reaches the future as a `RuntimeError`, which no task re-raises.
+        The runner gets a cancellation and an interrupt, the future the second wrapped.
         """
         if not self.claim():
             return False
@@ -60,6 +61,9 @@ class StealableTask[R]:
             if isinstance(error, Exception):
                 self.future.set_exception(error)
                 return True
+            if isinstance(error, asyncio.CancelledError):
+                self.future.set_exception(error)
+                raise
             interrupted = RuntimeError("The thread was interrupted in this call.")
             interrupted.__cause__ = error
             self.future.set_exception(interrupted)

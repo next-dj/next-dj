@@ -43,6 +43,7 @@ from next.errors import SettingShapeError
 from next.testing import capture_signals, override_next_settings
 from tests.support.compressors import fake_brotli, fake_stdlib_zstd, inflate, install
 from tests.support.logs import logged
+from tests.support.pools import spied_offloads
 
 
 BODY = "<html><body>" + "<p>row</p>" * 300 + "</body></html>"
@@ -638,14 +639,7 @@ class TestAsyncBuffered:
 
     @pytest.mark.parametrize(("limit", "away"), [(16, True), (10**9, False)])
     async def test_the_offload_rule(self, monkeypatch, limit, away) -> None:
-        offloaded = []
-        to_thread = asyncio.to_thread
-
-        async def spy(func, *args):
-            offloaded.append(func)
-            return await to_thread(func, *args)
-
-        monkeypatch.setattr("next.compression.manager.asyncio.to_thread", spy)
+        offloaded = spied_offloads(monkeypatch)
         monkeypatch.setattr("next.compression.manager.OFFLOAD_BYTES", limit)
         response = await acompress_response(_request(), HttpResponse(BODY))
         assert offloads(b"x" * 17) is away

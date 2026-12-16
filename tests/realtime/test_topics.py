@@ -809,7 +809,7 @@ async def test_async_topic_stream_closes_after_logout(
     )
     events = SseReader(stream)
     assert (await anext(events)).event == "next-hello"
-    await sync_to_async(store.flush, thread_sensitive=False)()
+    await sync_to_async(store.flush)()
     assert [event async for event in events] == []
     assert streams.live(of=stream) == 0
     await until_loop(lambda: asyncio.all_tasks() == {asyncio.current_task()})
@@ -964,7 +964,7 @@ async def test_async_anonymous_session_rotation_ends_without_an_end_frame(
     events = SseReader(stream)
     assert (await anext(events)).event == "next-hello"
     store = SessionStore(session_key=anonymous_request.session.session_key)
-    await sync_to_async(store.cycle_key, thread_sensitive=False)()
+    await sync_to_async(store.cycle_key)()
     assert [event async for event in events] == []
     assert streams.live(of=stream) == 0
 

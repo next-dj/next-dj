@@ -1,16 +1,8 @@
-"""The care a pool thread gives the Django connections a task opened and left behind."""
+"""The execute wrappers a pool thread gives back after each task, none outliving it."""
 
-import logging
 from collections.abc import Callable
-from contextlib import suppress
 
-from django.db import DatabaseError, InterfaceError, connections
-from django.db.backends.base.base import BaseDatabaseWrapper
-
-from next.transactions.connections import close
-
-
-logger = logging.getLogger("next.defer")
+from django.db import connections
 
 
 type Wrappers = dict[str, list[Callable[..., object]]]
@@ -30,54 +22,4 @@ def restore_wrappers(saved: Wrappers) -> None:
         conn.execute_wrappers = list(saved.get(conn.alias, ()))
 
 
-def refresh(conn: BaseDatabaseWrapper) -> None:
-    """Close `conn` when broken or past `CONN_MAX_AGE`, rearming its health check.
-
-    It is the check Django runs on every connection as a request starts and finishes.
-    """
-    with suppress(DatabaseError, InterfaceError):
-        conn.close_if_unusable_or_obsolete()
-
-
-def refresh_connections() -> None:
-    """Run the request-boundary check on every connection this thread opened."""
-    for conn in connections.all(initialized_only=True):
-        refresh(conn)
-
-
-def release_connections(discarded: set[str]) -> None:
-    """Discard a connection a task left in an atomic block, check the others.
-
-    `discarded` holds the aliases already warned of, each warned of once per pool.
-    """
-    for conn in connections.all(initialized_only=True):
-        if conn.in_atomic_block:
-            _discard(conn, discarded)
-        else:
-            refresh(conn)
-
-
-def _discard(conn: BaseDatabaseWrapper, discarded: set[str]) -> None:
-    """Close `conn`, ending its transaction, and drop it so the thread opens a new one.
-
-    Closed inside a block whose `Atomic` the task dropped, the old wrapper stays marked.
-    """
-    if conn.alias not in discarded:
-        discarded.add(conn.alias)
-        logger.warning(
-            "A pool task left the %r connection inside an atomic block, so the "
-            "pool closed it, which rolls its transaction back.",
-            conn.alias,
-        )
-    close(conn)
-    del connections[conn.alias]
-
-
-__all__ = [
-    "Wrappers",
-    "refresh",
-    "refresh_connections",
-    "release_connections",
-    "restore_wrappers",
-    "wrappers",
-]
+__all__ = ["Wrappers", "restore_wrappers", "wrappers"]

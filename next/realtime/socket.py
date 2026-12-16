@@ -32,7 +32,7 @@ from .frames import (
 from .handlers import Upstream, dispatch as dispatch_upstream
 from .lifecycle import StreamLifecycle, arejected
 from .limits import SocketLimits, TokenBucket, TunnelLimits, heartbeat_seconds
-from .manager import broker_manager
+from .manager import current_broker
 from .messages import Message, Position
 from .outbox import View, outbox
 from .pool import Lease, handler_pool, worker_pool
@@ -500,7 +500,7 @@ class TopicSocket:
         self._ready.set()
         broker = self._broker
         if broker is None:
-            broker = self._broker = await broker_manager.aget()
+            broker = self._broker = await current_broker()
         async with broker.asubscribe(
             claims.topics, timeout=self._heartbeat
         ) as subscription:

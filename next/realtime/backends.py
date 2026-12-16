@@ -26,10 +26,10 @@ from contextlib import (
 )
 from typing import Final, NamedTuple, Protocol, TypeGuard, override
 
-from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.checks import CheckMessage
 
+from next.bridge.workers import shared_pool
 from next.caches import lock, rlock
 from next.conf.checks import errors_for_unknown_keys
 from next.conf.merge import FROZEN_DEFAULTS
@@ -189,7 +189,7 @@ class BrokerBackend(ABC):
     async def aclose(self) -> None:
         """Release backend resources from an event loop, `close` run on the pool."""
         await self.hubs.aclose()
-        await sync_to_async(self.close, thread_sensitive=False)()
+        await shared_pool.run(self.close)
 
 
 class _Queued(enum.Enum):

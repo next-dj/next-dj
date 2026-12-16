@@ -25,6 +25,7 @@ LAYERS: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = (
                     "caches",
                     "checks",
                     "conf",
+                    "connections",
                     "diagnostics",
                     "discovery",
                     "djx",

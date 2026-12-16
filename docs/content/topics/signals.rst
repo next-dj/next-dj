@@ -390,7 +390,8 @@ A robust send runs every receiver even after one raises.
 ``settings_reloaded`` re-raises the first error once the chain is done, since a settings reload has to reach every manager that cached something from ``NEXT_FRAMEWORK``, and leaving the managers behind a failed receiver holding stale state would be worse than the error itself.
 Every other robust signal logs a raising receiver and drops its error, so an observer never fails the refusal, the committed action, the stream, the navigation, or the publication it watches.
 The form signals and ``page_access_denied`` announce a decision already taken, the form signals a write that has committed, so a receiver can no longer undo it.
-The realtime signals sent from an event loop, and ``message_published`` from ``apublish``, run their synchronous receivers on the shared thread pool wrapped in ``close_old_connections``, so a receiver that queries the database never holds a connection past its call.
+The realtime signals sent from an event loop, and ``message_published`` from ``apublish``, run their synchronous receivers on ``next.bridge.workers.shared_pool``, which runs the connection checks of a request before and after each call, see :doc:`/content/ref/bridge`.
+A receiver that raises an exception outside ``Exception`` reaches the sender as a ``RuntimeError`` caused by it.
 
 Disconnecting
 ~~~~~~~~~~~~~
