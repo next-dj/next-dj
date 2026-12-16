@@ -35,7 +35,7 @@ from .tasks import StealableTask
 
 logger = logging.getLogger(__name__)
 
-TESTED: Final = ((3, 12), (3, 14))
+TESTED: Final = ((3, 12), (3, 15))
 """The asgiref releases the contract tests pass on, the floor kept, the ceiling not."""
 
 _WALKED: Final = ("_work_ready", "_broken", "_old_executor")

@@ -370,7 +370,7 @@ class TestVerdict:
         assert str(raised.value).endswith("Install asgiref 3.12 or later.")
         [error] = check_asgiref_release()
         assert (error.id, error.msg) == ("next.bridge.E001", str(raised.value))
-        assert error.hint == "Install asgiref>=3.12,<3.14."
+        assert error.hint == "Install asgiref>=3.12,<3.15."
 
     def test_attributes_of_another_kind_count_as_missing(
         self, monkeypatch: pytest.MonkeyPatch
@@ -432,7 +432,7 @@ class TestVerdict:
 
     @pytest.mark.parametrize(
         ("version", "named"),
-        [("3.14.0", "3.14"), ("4.0", "4.0"), ("main", "of an unknown release")],
+        [("3.15.0", "3.15"), ("4.0", "4.0"), ("main", "of an unknown release")],
     )
     def test_an_untested_release_warns_once(
         self,
@@ -450,7 +450,7 @@ class TestVerdict:
         [warning] = check_asgiref_release()
         assert (warning.id, warning.msg) == ("next.bridge.W001", record.getMessage())
         assert warning.hint == (
-            "Pin asgiref>=3.12,<3.14 until next.dj lists the release as tested."
+            "Pin asgiref>=3.12,<3.15 until next.dj lists the release as tested."
         )
 
     def test_a_verdict_is_kept_for_the_process(

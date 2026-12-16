@@ -27,7 +27,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "asgiref>=3.12,<3.14",
+    "asgiref>=3.12,<3.15",
     "django>=5.2,<6.2",
 ]
 
