@@ -151,8 +151,8 @@ class TestRoutesIntercepts:
     """An intercept page is listed under its target with the zones it serves."""
 
     @staticmethod
-    def _site(root: Path, source: str = PAGE_HEAD) -> None:
-        write_page(root / "site", "feed/photo")
+    def _site(root: Path, source: str, target: str) -> None:
+        write_page(root / "site", "feed/photo", target)
         write_page(
             root / "site", "feed/(.)photo", source, body=zone_body("peek", "info")
         )
@@ -164,17 +164,21 @@ class TestRoutesIntercepts:
         return out.getvalue().splitlines()
 
     def test_the_table_gains_an_intercept_column(self, tmp_path) -> None:
-        self._site(tmp_path, f"{PAGE_HEAD}page.login_required()\n")
+        self._site(
+            tmp_path,
+            f'{PAGE_HEAD}page.permission_required("auth.add_user")\n',
+            f"{PAGE_HEAD}page.login_required()\ntemplate = 'ok'\n",
+        )
 
         assert self._lines(tmp_path) == [
             (
                 "URL           Name                  "
-                "File                        Access  Intercept"
+                "File                        Access                     Intercept"
             ),
-            ("/feed/photo/  next:page_feed_photo  site/feed/photo/page.py     -"),
+            ("/feed/photo/  next:page_feed_photo  site/feed/photo/page.py     login"),
             (
                 "/feed/photo/  -                     "
-                "site/feed/(.)photo/page.py  login   peek, info"
+                "site/feed/(.)photo/page.py  login, perm auth.add_user  peek, info"
             ),
         ]
 

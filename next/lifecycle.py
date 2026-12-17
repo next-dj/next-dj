@@ -56,7 +56,8 @@ class ResponseSource(enum.Enum):
 class PageCall:
     """One request to a page as its view serves it, which every point receives.
 
-    `held` keeps what a participant carries from one of its points to the next.
+    `held` keeps what a participant carries from one of its points to the next, and
+    `served` names the page whose rule admits it, an intercept a gate picked or its own.
     """
 
     __slots__ = (
@@ -70,6 +71,7 @@ class PageCall:
         "part",
         "policy",
         "request",
+        "served",
         "source",
     )
 
@@ -84,6 +86,7 @@ class PageCall:
         """Hold the request, nothing yet resolved or rendered for it."""
         self.request = request
         self.file_path = file_path
+        self.served = file_path
         self.kwargs = kwargs
         self.kind = kind
         self.dep_cache = dep_cache

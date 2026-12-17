@@ -154,7 +154,7 @@ The view finishes before the first job runs, so everything a response decides ha
 
 Status
    The status is the one the shell answered with, 200 for a page that rendered.
-   A page callable declared ``guard=True``, or one taking a ``DObject`` row, runs before the shell, so its 404, 403, or 400 reaches the response, see :doc:`loading`, and the status an error UI of a job would set never does.
+   A page callable declared ``guard=True`` runs before the shell, and the admission loads the ``DObject`` rows before it, so their 404, 403, or 400 reaches the response, see :doc:`loading`, and the status an error UI of a job would set never does.
 Headers
    The response turns private and revalidated, ``Cache-Control: private, no-cache``, keeping a stricter ``no-store`` or ``no-transform`` the page set and dropping ``max-age``, ``public``, and the other freshness directives.
    It drops ``ETag``, ``Last-Modified``, and ``Content-Length``, adds ``X-Accel-Buffering: no`` and ``Vary: Accept-Encoding, Accept``, and negotiates its content coding last.

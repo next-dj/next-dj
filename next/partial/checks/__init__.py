@@ -13,7 +13,11 @@ from .backends import (
     check_partial_backends_is_a_list,
     check_single_partial_backend,
 )
-from .forms import check_form_backend_partial_aware, check_repeated_form_has_key
+from .forms import (
+    check_form_backend_partial_aware,
+    check_intercept_forms_name_a_zone,
+    check_repeated_form_has_key,
+)
 from .intercepts import check_intercept_bodies, check_intercept_zones_unique
 from .more import (
     check_more_has_page_window,
@@ -42,6 +46,7 @@ __all__ = [
     "check_duplicate_zone_names",
     "check_form_backend_partial_aware",
     "check_intercept_bodies",
+    "check_intercept_forms_name_a_zone",
     "check_intercept_zones_unique",
     "check_manifest_version_has_manifest_storage",
     "check_more_has_page_window",

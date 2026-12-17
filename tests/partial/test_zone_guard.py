@@ -386,7 +386,7 @@ class TestMorphZone:
     def patches_for(self, tmp_path: Path, monkeypatch):
         leaf = _page(tmp_path, _GUARDED)
         match = OriginMatch(page_path=leaf, url_kwargs={}, origin="/guarded/")
-        monkeypatch.setattr(patches_module, "resolve_origin", lambda _request: match)
+        monkeypatch.setattr(patches_module, "form_origin", lambda _request: match)
 
         def build(*held: str) -> Patches:
             request = partial_request(origin="/guarded/")
@@ -693,7 +693,7 @@ class TestZoneUnderPageAccess:
     def test_an_origin_morph(self, tmp_path: Path, monkeypatch, user, status) -> None:
         leaf = _ruled_page(tmp_path, "page")
         match = OriginMatch(page_path=leaf, url_kwargs={}, origin="/ruled/")
-        monkeypatch.setattr(patches_module, "resolve_origin", lambda _request: match)
+        monkeypatch.setattr(patches_module, "form_origin", lambda _request: match)
         patches = Patches(_zone_request(user))
         if status is None:
             assert "open" in patches.morph_zone("pub").envelope().ops[0].html
@@ -721,7 +721,7 @@ class TestBrokenPageUnderAMorph:
         else:
             leaf = broken = templated_page(pages / "ruled", failing, _OPEN_ZONE)
         match = OriginMatch(page_path=leaf, url_kwargs={}, origin="/ruled/")
-        monkeypatch.setattr(patches_module, "resolve_origin", lambda _request: match)
+        monkeypatch.setattr(patches_module, "form_origin", lambda _request: match)
         patches = Patches(_zone_request(PermissionHolder()))
         run = {
             "foreign": lambda: patches.morph(zone="pub", page=leaf),

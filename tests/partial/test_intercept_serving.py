@@ -2,15 +2,13 @@ from pathlib import Path
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import PermissionDenied
 from django.test import RequestFactory
 from django.urls import resolve
 
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.intercept import Intercept, intercepts
-from next.pages.errors import PageModuleImportError
+from next.pages.signals import page_access_denied
 from next.partial import Patches
-from next.partial.errors import ForeignPageNotAuthorizedError
 from next.partial.shaping.targets import served_target
 from next.partial.signals import intercept_access_denied
 from next.testing import NextClient, capture_signals, envelope_of
@@ -147,6 +145,30 @@ class TestDenialAnnounced:
         assert event.kwargs["request"].path == "/photo/3/"
         assert (event.kwargs["status"], event.kwargs["reason"]) == (status, reason)
 
+    @pytest.mark.parametrize(
+        ("target", "intercept"),
+        [("page.login_required()\n", ""), ("", "page.login_required()\n")],
+        ids=["target", "intercept"],
+    )
+    def test_a_refusal_of_either_rule_is_the_intercept_refusal(
+        self, root: Path, target: str, intercept: str
+    ) -> None:
+        write_page(root, "photo/[int:pk]", PAGE_HEAD + target, body="<p>photo</p>")
+        served = write_page(
+            root, "(.)photo/[int:pk]", PAGE_HEAD + intercept, body=zone_body("peek")
+        )
+
+        with (
+            routed(root),
+            capture_signals(page_access_denied, intercept_access_denied) as recorded,
+        ):
+            response = NextClient().get_zones("/photo/3/", "peek")
+
+        assert response.status_code == 302
+        assert [
+            (event.signal, event.kwargs["file_path"]) for event in recorded.events
+        ] == [(page_access_denied, served), (intercept_access_denied, served)]
+
     def test_an_admitted_request_sends_nothing(self, root: Path) -> None:
         _site(root)
 
@@ -210,34 +232,27 @@ class TestMorphPicksOverTheRequestZones:
             assert Patches(_origin_post(None))._served_page("peek") is None
 
 
-class TestRefusingInterceptOnTheActionPath:
-    """A refusal of the intercept is a 403 of the action path, a broken one a 500."""
+@pytest.mark.parametrize(
+    ("zones", "origin", "served"),
+    [
+        pytest.param("peek", "photo/[int:pk]", "(.)photo/[int:pk]", id="intercept"),
+        pytest.param(None, "photo/[int:pk]", "photo/[int:pk]", id="no-zone"),
+        pytest.param("peek", None, None, id="no-page"),
+    ],
+)
+def test_the_shaper_picks_the_serving_page_without_its_rule(
+    root: Path, zones: str | None, origin: str | None, served: str | None
+) -> None:
+    _site(root, intercept_source="page.login_required()\n")
+    request = RequestFactory().post("/x/", **partial_meta(zones=zones))
+    request.user = AnonymousUser()
+    page_path = None if origin is None else root / origin / "page.py"
 
-    def test_a_refusing_intercept_is_a_403(self, root: Path) -> None:
-        _site(root, intercept_source="page.login_required()\n")
-        target = root / "photo" / "[int:pk]" / "page.py"
-        request = RequestFactory().post("/x/", **partial_meta(zones="peek"))
-        request.user = AnonymousUser()
+    with routed(root):
+        resolve("/photo/3/")
+        picked = served_target(request, page_path)
 
-        with routed(root):
-            resolve("/photo/3/")
-            with pytest.raises(PermissionDenied) as caught:
-                served_target(request, target, {"pk": 3})
-
-        assert isinstance(caught.value.__cause__, ForeignPageNotAuthorizedError)
-
-    def test_a_broken_intercept_chain_raises_its_import_failure(
-        self, root: Path
-    ) -> None:
-        _site(root, intercept_source="raise RuntimeError('boom')\n")
-        target = root / "photo" / "[int:pk]" / "page.py"
-        request = RequestFactory().post("/x/", **partial_meta(zones="peek"))
-        request.user = AnonymousUser()
-
-        with routed(root):
-            resolve("/photo/3/")
-            with pytest.raises(PageModuleImportError):
-                served_target(request, target, {"pk": 3})
+    assert picked == (None if served is None else root / served / "page.py")
 
 
 class TestInterceptSkeleton:

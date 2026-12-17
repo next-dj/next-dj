@@ -30,7 +30,7 @@ The project :data:`~django.conf.urls.handler400` answers it with HTTP 400.
 - The path does not resolve against the URLconf.
 
 A resolved view that carries no ``next_page_path`` attribute, such as a hand-written view that has not opted in, names no page (see :ref:`topics-forms-templates-handwritten-views`).
-A page-scoped action whose page runs a guard step refuses such an origin with HTTP 403, as it refuses any origin outside the directory of that page.
+A page-scoped action whose page runs a guard step or loads a ``DObject`` row refuses such an origin with HTTP 403, as it refuses any POST whose serving page lies outside the directory of that page.
 Any other action runs, and on a validation failure it raises ``BadRequest`` with ``The _next_form_origin names no page to re-render``, which answers HTTP 400.
 
 The resolution respects the deployment context.
@@ -177,12 +177,12 @@ The ``on_invalid`` hook.
    Override ``on_invalid`` on a ``next.forms`` form class to answer an invalid or refused submission of that one action with a response of its own.
    ``None`` leaves the request to the re-render, see :ref:`topics-forms-actions-on-invalid`.
 
-Redirecting back to the origin
-------------------------------
+Redirecting back
+----------------
 
 A handler that succeeds usually returns an ``HttpResponseRedirect``.
 When the action can be submitted from more than one page, hardcoding that target sends every caller to the same place.
-The ``redirect_to_origin`` helper sends the user back to whichever page rendered the form.
+The ``redirect_back`` helper sends the user back to the page they stand on, the page that rendered the form or the host of the layer the form sits in.
 
 .. code-block:: python
    :caption: notes/pages/page.py
@@ -190,15 +190,15 @@ The ``redirect_to_origin`` helper sends the user back to whichever page rendered
    from django.http import HttpRequest
 
    from next import action
-   from next.forms import redirect_to_origin
+   from next.forms import redirect_back
    from next.urls import DUrl
 
    @action("toggle_favourite")
    def toggle_favourite(note_id: DUrl["id", int], request: HttpRequest):
        Note.objects.filter(pk=note_id).update(favourite=True)
-       return redirect_to_origin(request, fallback="/notes/")
+       return redirect_back(request, fallback="/notes/")
 
-``redirect_to_origin(request, fallback="/")`` redirects to the validated ``_next_form_origin`` value, query string included, and to ``fallback`` when the value is absent, off site, or longer than a redirect ``Location`` may be, see :doc:`/content/security/csrf-and-forms`.
+``redirect_back(request, fallback="/")`` redirects to the return page, query string included, and to ``fallback`` when no valid page is named or the path is longer than a redirect ``Location`` may be, see :doc:`/content/security/csrf-and-forms`.
 
 One field, two roles
 ~~~~~~~~~~~~~~~~~~~~
@@ -210,7 +210,7 @@ Re-render path.
    The dispatcher resolves the field through the URLconf to recover the origin page module and the typed URL kwargs, as :ref:`topics-forms-validation-rerender-origin` describes.
 
 Success-redirect path.
-   ``redirect_to_origin`` reads the same field as the redirect target, without resolving it.
+   ``redirect_back`` reads the same field as the redirect target, without resolving it, unless a POST fired inside a layer names its host in ``X-Next-Origin``, see :doc:`/content/ref/forms`.
 
 A failing form never redirects, the re-render stays on the dispatch URL.
 

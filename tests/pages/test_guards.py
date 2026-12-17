@@ -21,7 +21,12 @@ from django.shortcuts import get_object_or_404, get_object_or_404 as g404, redir
 
 from next.deps import Depends, DObject
 from next.pages import Context, guards as guards_module
-from next.pages.guards import hidden_guards, scans_as_guard, scans_as_refusal
+from next.pages.guards import (
+    hidden_guards,
+    scans_as_guard,
+    scans_as_refusal,
+    scans_body_as_guard,
+)
 
 
 _REAL_SOURCE = inspect.getsource
@@ -302,6 +307,7 @@ def _named(value: object = Depends("scope"), key: object = Context("key")) -> ob
 @pytest.fixture(autouse=True)
 def _fresh() -> None:
     guards_module._SCANNED.clear()
+    guards_module._BODIES.clear()
 
 
 class TestScansAsGuard:
@@ -405,6 +411,21 @@ class TestInjectedGuards:
     @pytest.mark.parametrize("func", [_twice, _named], ids=lambda f: f.__name__)
     def test_a_plain_factory_or_a_named_value_is_no_guard(self, func) -> None:
         assert scans_as_guard(func) is False
+
+    @pytest.mark.parametrize(
+        ("func", "guards"),
+        [
+            pytest.param(_row, False, id="row"),
+            pytest.param(_through_row_factory, False, id="row-factory"),
+            pytest.param(_through_factory, True, id="refusing-factory"),
+            pytest.param(_through_source, True, id="refusing-source"),
+            pytest.param(_missing, True, id="raising-body"),
+        ],
+    )
+    def test_the_body_scan_leaves_every_row_to_the_admission(
+        self, func: Callable[..., object], *, guards: bool
+    ) -> None:
+        assert scans_body_as_guard(func) is guards
 
     def test_a_signature_that_cannot_be_read_is_read_by_its_body(self) -> None:
         with mock.patch.object(

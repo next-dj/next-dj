@@ -17,6 +17,7 @@ from django.core.checks import run_checks
 from django.core.management import call_command
 from django.db import OperationalError
 from django.http import HttpRequest
+from django.utils.timesince import timesince
 
 from next.forms import FormActionNotFoundError
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
@@ -1522,6 +1523,7 @@ class TestAuditLogPeek:
         assert [op["title"] for op in _meta_ops(response)] == [
             f"Request #{pk} from the log · next.dj audit"
         ]
+        assert _meta_ops(response)[0]["robots"] == "noindex"
 
 
 class TestReceipt:
@@ -1680,3 +1682,24 @@ class TestReceipt:
         )
         assert response.status_code == 400
         assert response.content == b"zone in dynamic body"
+
+
+@pytest.mark.parametrize(
+    ("target", "zone", "carried"),
+    [
+        pytest.param("audit", "audit-peek", True, id="audit-peek"),
+        pytest.param("receipt", "receipt-peek", True, id="receipt-peek"),
+        pytest.param("audit", "audit-log-peek", False, id="log-peek"),
+    ],
+)
+def test_the_carrier_gives_the_age_to_the_peeks_below_it_alone(
+    next_client,
+    submitted_request: AccessRequest,
+    target: str,
+    zone: str,
+    *,
+    carried: bool,
+) -> None:
+    url = f"/request/{submitted_request.pk}/{target}/"
+    html = envelope_of(next_client.get_zones(url, zone)).html_for_zone(zone)
+    assert (f"{timesince(submitted_request.created_at)} ago" in html) is carried

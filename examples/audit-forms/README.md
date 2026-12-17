@@ -209,7 +209,7 @@ The audit log can be read globally at `/admin/audit/` or per-request at `/reques
 
 The page loads the request as `DObject[AccessRequest]` from `next.deps`. The parameter is named after the `[int:access_request]` segment, so it reads the pk out of that URL kwarg and loads the row through `AccessRequest.objects.visible_to(scope)`, and a pk the query does not return answers `404`. `scope` is the named dependency [`access/deps.py`](access/deps.py) registers, the visitor in `request.user`. The portal has no accounts, so `visible_to` in [`access/models.py`](access/models.py) returns every request, and it is the one method a deployment narrows to the requester and the reviewers. The landing's `recent_requests` context reads through it too, taking the visitor as `Depends("scope")`. The `access_request` and `entries` contexts and the `audit_meta` callable of section 11 all declare the same parameter, and `entries` reads the trail off `access_request.audit_entries`. The segment is not `[int:request]` because the resolver reserves `request` for the `HttpRequest` itself.
 
-The correlation column on `AuditEntry.request` is populated on two rows: the `receipt_issued` row the service writes with the request, and the backend's **dispatched** row of the final step. The wizard's `done` calls `note_filing(request, access_request)` right after `create_access_request(...)`, which sets `request.filed_request_id` through the typed `FilingRequest`, and `AuditedFormActionBackend.dispatch` reads that attribute after `super()` returns. The value lives exactly as long as the request object, so nothing can leak it into a later dispatch the way a session key left behind by a failed response would. The backend reads the wizard step the same way, from the public `next.forms.resolve_origin(request).url_kwargs`, the origin match the dispatcher already resolved and memoised on the request. Signal-channel rows stay unlinked by design, because the signal channel sees only the kwargs the signal ships, and `AccessRequest.id` is not among them.
+The correlation column on `AuditEntry.request` is populated on two rows: the `receipt_issued` row the service writes with the request, and the backend's **dispatched** row of the final step. The wizard's `done` calls `note_filing(request, access_request)` right after `create_access_request(...)`, which sets `request.filed_request_id` through the typed `FilingRequest`, and `AuditedFormActionBackend.dispatch` reads that attribute after `super()` returns. The value lives exactly as long as the request object, so nothing can leak it into a later dispatch the way a session key left behind by a failed response would. The backend reads the wizard step the same way, from the public `next.forms.form_origin(request).url_kwargs`, the origin match the dispatcher already resolved and memoised on the request. Signal-channel rows stay unlinked by design, because the signal channel sees only the kwargs the signal ships, and `AccessRequest.id` is not among them.
 
 ### 7. Wizard backend, not hidden form fields
 
@@ -422,7 +422,7 @@ access/pages/
         page.py                      /request/<id>/receipt/, body from render()
   (.)request/
     [int:access_request]/
-      page.py                        no body, what both peeks below share
+      page.py                        no body, the age both peeks below show
       audit/                         zone "audit-peek", with "audit-peek-entries" polling inside
       receipt/                       zone "receipt-peek"
   admin/
@@ -434,21 +434,22 @@ access/pages/
 
 The marker counts from the URL trail of the directory that holds the intercept. `(.)request` sits at the root of the tree, so it targets `request`, and the directories below it extend the target to `request/[int:access_request]/audit`. `(...)request` always starts at the tree root, so the one under `admin/audit/` targets the same trail. The brackets spell the target exactly, `[int:access_request]` on both sides, and `manage.py check` reports a mismatch as `next.pages.E044`.
 
+#### A peek is a view of its target
+
+An intercept renders its own template, and everything else it reads comes from the page it opens over. A zone GET of the audit peek runs the context of `request/[int:access_request]/audit/page.py`, so its template reads `access_request` and `entries` as the trail page does, and `(...)request/.../audit/` under the log reads the same `access_request`. The receipt peek reads `pk` and `receipt` from the receipt page. The metadata folds the same way, the target first and the intercept over it, so every `meta` op carries the `noindex` of the target and the title of the peek. No peek repeats a callable of its target. What an intercept `page.py` declares is what the modal shows beyond the page, the poll interval and the close result of the audit peek, the `linked_rows` count of the log peek, and the title of each.
+
 #### What the two `(.)` peeks share
 
-`(.)request/[int:access_request]/page.py` has no body, so it serves no zone and the router publishes no intercept for it. It sits on the file-system chain of both peeks below it, so it declares once what they share:
+`(.)request/[int:access_request]/page.py` has no body, so it serves no zone and the router publishes no intercept for it. It sits between the marker and both peeks below it, so its inheritable context reaches both, while the `page.py` files above the marker give a peek nothing. Both peeks show how long ago the request came in, which neither target offers, so the carrier declares it once:
 
 ```python
 # access/pages/(.)request/[int:access_request]/page.py
-metadata: MetadataDict = {"robots": {"index": False}}
-
-
-@context("access_request", inherit_context=True)
-def access_request(access_request: DObject[AccessRequest]) -> AccessRequest:
-    return access_request
+@context("age", inherit_context=True)
+def age(access_request: DObject[AccessRequest]) -> str:
+    return timesince(access_request.created_at)
 ```
 
-The audit peek and the receipt peek read `access_request` in their templates without declaring it, and their `meta` ops carry `noindex` without saying so. Each one keeps only what is its own, the rows or the receipt lines and the title. The `(...)` peek under `admin/audit/` lives in another branch of the tree, so it declares its own.
+`age` takes the same `DObject[AccessRequest]` as the callables of the targets, and the row loads once per request whichever of them reads it first. The `(...)` peek under `admin/audit/` lives in another branch of the tree, so the carrier gives it nothing. `test_the_carrier_gives_the_age_to_the_peeks_below_it_alone` pins both halves.
 
 #### The link picks the modal
 
@@ -464,7 +465,7 @@ The runtime sends a GET of `/request/5/audit/` with `X-Next-Zone: audit-peek`. T
 
 #### The tab title follows the modal
 
-Each intercept `page.py` declares its own `@page.metadata`, and the zone response carries it as one `meta` op:
+Each intercept `page.py` declares its own `@page.metadata` over the metadata of its target, and the zone response carries the result as one `meta` op:
 
 ```python
 # access/pages/(.)request/[int:access_request]/audit/page.py
@@ -490,17 +491,12 @@ The peek nests a zone whose poll interval comes from the context:
 
 ```python
 # access/pages/(.)request/[int:access_request]/audit/page.py
-@context("entries")
-def entries(access_request: DObject[AccessRequest]) -> list[AuditEntry]:
-    return list(access_request.audit_entries.order_by("-created_at", "-pk"))
-
-
 @context("entries_poll")
 def entries_poll(entries: list[AuditEntry]) -> str | None:
     return None if any(entry.is_final_dispatch() for entry in entries) else "5s"
 ```
 
-`poll=` takes a template expression and resolves it on every render of the zone, the `audit-peek` GET that opens the modal and each poll GET alike. While the trail waits for the final dispatch, `entries_poll` returns `"5s"`, the wrapper carries `data-next-poll="5000"`, and every five seconds the runtime GETs the layer URL `/request/5/audit/` with `X-Next-Zone: audit-peek-entries` and nothing else. The server selects the intercept again by that nested zone name, runs the access chain of the target and of the intercept again, and renders only the list. A zone GET runs the callables its template reads and the ones they read in turn. The list reads `entries`, and the `poll=` and `close=` expressions of its wrapper read `entries_poll` and `entries_done`, so a poll runs those with `entries` beneath them. `entries` is the one query a poll runs, and both callables read its value by parameter name.
+`entries` is the context of the trail page, the target, and the intercept reads it by parameter name like a key of its own. `poll=` takes a template expression and resolves it on every render of the zone, the `audit-peek` GET that opens the modal and each poll GET alike. While the trail waits for the final dispatch, `entries_poll` returns `"5s"`, the wrapper carries `data-next-poll="5000"`, and every five seconds the runtime GETs the layer URL `/request/5/audit/` with `X-Next-Zone: audit-peek-entries` and nothing else. The server selects the intercept again by that nested zone name, admits the request again under the rule of the intercept, and renders only the list. A zone GET runs the callables its template reads and the ones they read in turn, whether the target or the intercept declares them. The list reads `entries`, and the `poll=` and `close=` expressions of its wrapper read `entries_poll` and `entries_done`, so a poll runs those with `entries` beneath them. Beside the row the URL names, `entries` is the one query a poll runs, and the `age` of the carrier and the other keys of the trail page stay unrun.
 
 The `dispatched` row the backend writes for the filing POST carries the request, and `AuditEntry.is_final_dispatch()` holds for that row alone. Once it is linked, `entries_poll` returns `None`, the zone renders without `data-next-poll`, and the client stops polling after that response, with no project JavaScript. A request filed through the wizard has its final dispatch before the modal can open, so its peek never polls. A request filed by `services.create_access_request` alone, as the browser test files it, polls until such a row arrives and shows every row linked meanwhile within one tick.
 
@@ -525,12 +521,14 @@ The receipt page builds its body in Python, because one URL answers in two forma
 
 ```python
 # access/pages/request/[int:access_request]/receipt/page.py
+@context("filed", guard=True)
+def filed(access_request: AccessRequest = Depends("filed_request")) -> AccessRequest:
+    return access_request
+
+
 def render(
-    request: HttpRequest, access_request: DObject[AccessRequest]
+    request: HttpRequest, access_request: AccessRequest = Depends("filed_request")
 ) -> Template | HttpResponse:
-    if not access_request.is_filed():
-        msg = "No receipt before the backend records the filing."
-        raise Http404(msg)
     if request.GET.get("format") != "txt":
         return RECEIPT
     ...
@@ -538,13 +536,13 @@ def render(
 
 A `render()` body has no zones of its own, so a zone GET of the receipt URL answers `400 zone in dynamic body`. The `(.)request/[int:access_request]/receipt/` intercept is what makes the modal possible, its `template.djx` declares `receipt-peek`, and the trail page opens it with `data-next-layer="receipt-peek"`.
 
-The receipt exists only for a filed request, and that rule holds for the modal as well. The intercept is the page that serves the zone, so its `page.py` declares the same `@context("filed", guard=True)` step as the page it covers, both reading the `filed_request` dependency of section 13, and an unfiled request answers `404` before the modal opens. A `?format=txt` zone GET gets the text download `render()` returned, as is.
+The receipt exists only for a filed request, and that rule holds for the modal as well. `filed` is a guard step, declared with `guard=True`, so it runs before any render on every entry to the page, the visit, a zone GET, a form post and a morph. The intercept is a view of the receipt page, so the zone GET of the peek runs that same step with no copy of it in the intercept, and an unfiled request answers `404` before the modal opens. The `filed_request` dependency of section 13 raises that `404`. A `?format=txt` zone GET gets the text download `render()` returned, as is.
 
 The compiled `next.djx.Template` that `render()` returns is composed into the layout and rendered with the page context. `RECEIPT` is therefore a module-level constant compiled once, and the request data reaches it through `@context("receipt")`, escaped like any template variable. Interpolating `access_request.full_name` into the template source would let a requester named `{{ ... }}` run template code. `AccessRequest.receipt_lines()` feeds the HTML page, the modal, and the `.txt` download alike.
 
 #### Access
 
-The portal has no accounts and no default login, so neither the targets nor the intercepts declare access and both chains admit everyone. Both still run on every zone GET, so a row `visible_to` hides is a `404` inside the modal too. Under `LoginRequiredMiddleware` an intercept that declares nothing would require a login even over a public target, which `manage.py check` reports as `next.pages.W027`.
+The rule of an intercept is the rule of its target joined with what the `page.py` files on its own path declare, the host directories above the marker included. The portal has no accounts and no default login, so nothing on either side declares access and the joined rule admits everyone. The admission still runs on every zone GET and loads the row of the URL, so a row `visible_to` hides is a `404` inside the modal too. The target decides the default login of its intercept, so under `LoginRequiredMiddleware` an intercept that declares nothing over a public target stays open.
 
 `TestAuditPeek`, `TestAuditLogPeek`, and `TestReceipt` in the integration suite pin the server side: the plain GET against the zone GET, the `meta` op, the poll and the interval that stops it once the final dispatch is linked, the `data-next-close` the opening GET and a poll tick both carry from then on, the `400` for an unknown zone, the `404` for a hidden row, and `render()` running once. [`tests/e2e/test_intercepts.py`](tests/e2e/test_intercepts.py) drives each modal in a browser: the `:modal` dialog, the URL and title on open and close, Back, reload, the plain link, a poll that brings in a new row, a poll that closes the peek once the filing lands and refreshes the list under it, and a peek of a filed request that stays open.
 
@@ -565,7 +563,7 @@ with transaction.atomic():
 
 `AccessRequest.is_filed()` asks for that row through `audit_entries.receipts()`, and the receipt page and the trail's `View the receipt` link both read it. The business fact does not depend on the transport layer: the form action backend only observes the dispatch and may be swapped or removed without a filed request losing its receipt. The wizard's `done` runs inside the transaction of the action, so a failure after the service returns rolls both rows back with it.
 
-The receipt page only reads, and what admits a visitor is declared, not buried in `render()`. [`access/deps.py`](access/deps.py) registers the named dependency `filed_request`, which loads the row as `DObject[AccessRequest]` and answers `404` unless `is_filed()`. The page asks for it twice. `render(request, access_request=Depends("filed_request"))` builds the body on a visit of the page, the HTML receipt or the `?format=txt` download, and a `@context("filed", guard=True)` step takes the same dependency. `render()` runs only when the page itself is visited, so a form submission, a zone morph or a wizard step that names the receipt URL as its origin never calls it, and the guard step is what answers them. The peek of section 12 is a page of its own that serves the same URL, so its `page.py` declares the same guard step. A write in either place would run on every such check, a refused one included, so the write lives on the POST that files the request.
+The receipt page only reads, and what admits a visitor is declared, not buried in `render()`. [`access/deps.py`](access/deps.py) registers the named dependency `filed_request`, which loads the row as `DObject[AccessRequest]` and answers `404` unless `is_filed()`. The page asks for it twice. `render(request, access_request=Depends("filed_request"))` builds the body on a visit of the page, the HTML receipt or the `?format=txt` download, and a `@context("filed", guard=True)` step takes the same dependency. `render()` runs only when the page itself is visited, so a form submission, a zone morph or a wizard step that names the receipt URL as its origin never calls it, and the guard step is what answers them. The peek of section 12 is a view of the receipt page, so its zone GET runs the same guard step of the target. A write in either place would run on every such check, a refused one included, so the write lives on the POST that files the request.
 
 `TestReceipt` pins a `404` for an unfiled request on the page in both formats, on the peek zone and on an action posted with the receipt as its origin, one service row per filing, no request left behind by a filing that fails after the service, no write on opening the receipt in either format, and no row from an action posted with the receipt as its origin. The row shows in the log under `?kind=receipt_issued`, and the demo seed files its requests through the same service, so every seeded request has its receipt.
 

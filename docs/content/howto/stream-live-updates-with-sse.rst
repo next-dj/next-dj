@@ -49,7 +49,7 @@ After the increment, ``on_valid`` publishes a ``refresh`` of the results zone to
    from polls.models import Choice, Poll
 
    from next import context
-   from next.forms import Form, ModelChoiceField, redirect_to_origin
+   from next.forms import Form, ModelChoiceField, redirect_back
    from next.partial import Patches, is_partial_request
    from next.realtime import publish
    from next.urls import DUrl
@@ -67,7 +67,7 @@ After the increment, ``on_valid`` publishes a ``refresh`` of the results zone to
            publish(f"poll:{choice.poll_id}", Patches(request).refresh(zone="poll-results"))
            if is_partial_request(request):
                return Patches(request).morph(zone="poll-results").response()
-           return redirect_to_origin(request)
+           return redirect_back(request)
 
 ``publish`` defers the broker call to ``transaction.on_commit`` by default.
 A subscriber therefore never learns of a change that rolls back.

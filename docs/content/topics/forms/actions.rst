@@ -24,7 +24,7 @@ Declare a form class in the ``page.py`` of that page, write ``on_valid`` for wha
    from django.http import HttpRequest
    from notes.models import Note
 
-   from next.forms import ModelForm, redirect_to_origin
+   from next.forms import ModelForm, redirect_back
 
    class NoteForm(ModelForm):
        class Meta:
@@ -33,7 +33,7 @@ Declare a form class in the ``page.py`` of that page, write ``on_valid`` for wha
 
        def on_valid(self, request: HttpRequest):
            self.save()
-           return redirect_to_origin(request)
+           return redirect_back(request)
 
 .. code-block:: jinja
    :caption: notes/pages/note/template.djx
@@ -130,7 +130,14 @@ Lookup order in templates.
    ``{% form %}`` and ``{% action_url %}`` resolve a name against the nearest anchor first.
    Inside a component's own template the chain runs through the component's ``component.py``, then the anchor the enclosing ``{% form %}`` tag resolved for its own action, then the enclosing page's ``page.py``, then the shared registry.
    In a page or layout template the chain is the page's ``page.py``, then the shared registry.
+   An intercepting page adds the ``page.py`` of its target after its own, so the modal renders a form or an action of the target page under the UID the target page renders, and a name both declare resolves to the intercepting page.
    Slot bodies and free children passed to a component render in the page context, so they resolve against the page anchor.
+
+Actions of an intercepting page.
+   An action declared in the ``page.py`` of an intercepting page is posted from its modal with the origin of the target page, and the dispatcher checks its directory against the intercepting page that serves the POST, not against the target.
+   A ``component.py`` whose ``_components`` folder sits above the intercepting page reaches its modal the same way, and a POST with the origin of the target but without the zone of the modal is served by the target, which an owner page running a guard step or loading a row refuses.
+   A POST from the modal names the zone of the intercepting page, so the dispatcher asks the joined rule of that page in place of the admission of the target before any handler runs, see :ref:`topics-access-intercepts`.
+   A valid submission without ``success_url`` returns to the page under the modal through ``redirect_back``.
 
 The ``on_valid`` method
 -----------------------
@@ -154,7 +161,7 @@ The method signature uses the same dependency-injection rules as any other DI-re
 Any additional parameter is resolved through the DI injector, through ``DUrl[...]`` markers, ``Depends`` providers, and similar mechanisms.
 ``on_valid``, every other form hook, and an ``@action`` handler are plain ``def`` functions, and an ``async def`` one raises ``AsyncCallableError`` when its class or action registers, see :ref:`topics-pages-sync-callables`.
 
-The default implementation on ``BaseForm`` redirects to ``Meta.success_url`` when declared, otherwise it returns ``redirect_to_origin(request)``.
+The default implementation on ``BaseForm`` redirects to ``Meta.success_url`` when declared, otherwise it returns ``redirect_back(request)``, the redirect to the return page, see :doc:`/content/ref/forms`.
 The default implementation on ``BaseModelForm`` calls ``self.save()`` then follows the same redirect rule.
 See `Success feedback`_ for the ``success_url`` contract.
 
@@ -275,7 +282,7 @@ A ``{% form "wallet_form" %}`` on this page resolves the page-scoped name before
    from django.http import HttpRequest
 
    from next.deps import DObject
-   from next.forms import DForm, action, redirect_to_origin
+   from next.forms import DForm, action, redirect_back
 
    class WalletEditForm(WalletForm):
        class Meta(WalletForm.Meta):
@@ -288,7 +295,7 @@ A ``{% form "wallet_form" %}`` on this page resolves the page-scoped name before
    @action("wallet_form", form_class=WalletEditForm)
    def update_wallet(request: HttpRequest, form: DForm[WalletEditForm]):
        form.save()
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 A ``get_form_kwargs`` that ``WalletForm`` overrides still runs with its own dependencies resolved, and the default it reaches through ``super()`` turns the row into the ``instance`` of the form.
 
@@ -312,13 +319,13 @@ A bare ``@action`` or an empty ``@action()`` registers the function under its ow
    from notes.models import Note
 
    from next import action
-   from next.forms import redirect_to_origin
+   from next.forms import redirect_back
    from next.urls import DUrl
 
    @action("delete_note")
    def delete_note(note_id: DUrl["id", int], request: HttpRequest):
        Note.objects.filter(pk=note_id).delete()
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 A form-less handler that returns ``None`` answers with HTTP 204 and never re-renders the origin page, unlike the ``None`` return of a form-bound handler.
 
@@ -350,14 +357,14 @@ Keep ``@action`` outermost when other decorators apply to the same handler.
    from notes.models import Note
 
    from next import action
-   from next.forms import redirect_to_origin
+   from next.forms import redirect_back
    from next.urls import DUrl
 
    @action("publish_note")
    @transaction.atomic
    def publish_note(request: HttpRequest, note_id: DUrl["id", int]):
        Note.objects.filter(pk=note_id).update(published=True)
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 ``transaction.atomic`` sets ``__wrapped__`` through :func:`functools.wraps`, so the action still registers under this ``page.py``.
 A hand-written decorator that omits ``functools.wraps`` hides the wrapped function, and the action registers under the decorator's own module instead.
@@ -415,7 +422,7 @@ A service that checks what the form cannot see, such as stock or a balance, rais
    from shop.services import place_order
 
    from next import action
-   from next.forms import DForm, Form, IntegerField, redirect_to_origin
+   from next.forms import DForm, Form, IntegerField, redirect_back
 
    class OrderForm(Form):
        quantity = IntegerField(min_value=1)
@@ -426,7 +433,7 @@ A service that checks what the form cannot see, such as stock or a balance, rais
    @action("place_order", form_class=OrderForm)
    def order(request: HttpRequest, sku: str, form: DForm[OrderForm]):
        place_order(request.user, sku, form.cleaned_data["quantity"])
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 ``place_order`` writes the order and its stock reservation, then raises ``ValidationError({"quantity": "Only 3 left in stock."})`` when the stock runs short.
 
@@ -501,7 +508,7 @@ Set ``Meta.abstract = True`` to skip auto-registration.
 
    from django.http import HttpRequest
 
-   from next.forms import EmailField, Form, redirect_to_origin
+   from next.forms import EmailField, Form, redirect_back
 
    class TenantForm(Form):
        class Meta:
@@ -509,7 +516,7 @@ Set ``Meta.abstract = True`` to skip auto-registration.
            login_required = True
 
        def on_valid(self, request: HttpRequest):
-           return redirect_to_origin(request)
+           return redirect_back(request)
 
    class InviteForm(TenantForm):
        email = EmailField()
@@ -557,7 +564,7 @@ Where the action is declared and what it states decide which rules the dispatche
      - What the page of its directory declares, if one does, and the admission of the origin page, with no default login asked for the owner.
 
 The rule of the page in the directory joins the ``inherit=True`` declarations of every ``page.py`` above it, see :doc:`/content/security/actions`.
-The admission of the origin page runs its access rule and its guard steps, the ``@context(..., guard=True)`` callables and the callables that take a ``DObject`` row, so a page that refuses a visitor refuses that visitor's submissions as well, see :doc:`/content/topics/pages`.
+The admission of the origin page runs its access rule and its guard steps, the ``@context(..., guard=True)`` callables, and loads the ``DObject`` rows of its other callables, so a page that refuses a visitor refuses that visitor's submissions as well, see :doc:`/content/topics/pages`.
 A ``render()`` runs only when its own page is visited, so a refusal written there never answers a submission.
 ``Meta.login_required`` and ``Meta.permission_required`` guard a class-bound form, and the same names are keyword arguments on ``@action``.
 ``Meta.public = True``, or ``@action(public=True)`` on a handler, means what ``page.public()`` means for a page.
@@ -569,7 +576,7 @@ A ``render()`` runs only when its own page is visited, so a refusal written ther
    from notes.models import Note
 
    from next import action
-   from next.forms import Form, redirect_to_origin
+   from next.forms import Form, redirect_back
    from next.urls import DUrl
 
    class NoteDeleteForm(Form):
@@ -580,15 +587,16 @@ A ``render()`` runs only when its own page is visited, so a refusal written ther
    @action("purge_note", login_required=True)
    def purge_note(note_id: DUrl["id", int], request: HttpRequest):
        Note.objects.filter(pk=note_id).delete()
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 The semantics mirror Django's :class:`~django.contrib.auth.mixins.PermissionRequiredMixin`.
 ``permission_required`` accepts a single permission string or an iterable of them, the user must hold every listed permission, and declaring a permission implicitly requires authentication.
 The login of the static guard runs before the pages admit the request, since it reads no row, and its permissions run once they have, before the form is built.
 Both run ahead of ``get_initial``, form binding, and the handler, so a request the static guard denies builds no form and runs no handler.
-An anonymous user is redirected to ``LOGIN_URL`` with ``next`` set to the posted origin page.
+An anonymous user is redirected to ``LOGIN_URL`` with ``next`` set to the return page, the host of the layer for a POST fired inside one and the posted origin page otherwise, see :doc:`/content/ref/forms`.
+A refusal of the owner page or the origin page sends its login to the same return page.
 An authenticated user missing a permission gets :exc:`~django.core.exceptions.PermissionDenied`, which Django renders as HTTP 403.
-A missing or unresolvable ``_next_form_origin`` answers 400 and an origin outside the directory of a guarded page answers 403, both before the guard runs, see :doc:`/content/security/actions`.
+A missing or unresolvable ``_next_form_origin`` answers 400 and a POST whose serving page lies outside the directory of a guarded page answers 403, both before the guard runs, see :doc:`/content/security/actions`.
 
 A permission registered through ``add_perm`` in a ``permissions.py`` is an object permission, and a class-bound form checks it on the row it edits rather than up front.
 The static guard leaves it out, and once the form binds the dispatcher asks ``user.has_perm(perm, form.instance)`` for a ``ModelForm`` that edits a saved row, or ``user.has_perm(perm, None)`` for a new record and a plain ``Form``.
@@ -998,20 +1006,20 @@ Call ``messages.success`` in the handler body instead.
    from notes.models import Note
 
    from next import action
-   from next.forms import redirect_to_origin
+   from next.forms import redirect_back
    from next.urls import DUrl
 
    @action("archive_note")
    def archive_note(note_id: DUrl["id", int], request: HttpRequest):
        Note.objects.filter(pk=note_id).update(archived=True)
        messages.success(request, "Note archived.")
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 Success redirects
 ~~~~~~~~~~~~~~~~~
 
 ``Meta.success_url`` names where the default ``on_valid`` redirects after a valid submission.
-An explicit ``success_url`` wins over the ``redirect_to_origin`` default.
+An explicit ``success_url`` wins over the ``redirect_back`` default.
 Both redirects answer HTTP 302, while ``Patches(...).response()`` answers a request without the client runtime with 303, and under the runtime either becomes a patch envelope, see :doc:`/content/topics/partial-rendering/index`.
 The value is a path string, a lazy object, or a zero-argument callable returning the path, evaluated when the response is built.
 ``next.urls.page_reverse_lazy`` is the lazy companion of ``page_reverse`` for exactly this position, because ``Meta`` evaluates at class definition, before the URLconf is ready.

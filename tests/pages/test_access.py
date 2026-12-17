@@ -8,12 +8,17 @@ from django.db import connection
 from django.http import Http404, HttpRequest, HttpResponseRedirect
 from django.test import Client, RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import resolve
 
 from next.deps import Depends, DObject, UnboundObjectError, UnknownDependencyError
 from next.deps.objects import SCOPE_DEPENDENCY
+from next.intercept import Intercept, intercepts
 from next.pages import access as pages_access, page
 from next.pages.access import (
+    ADMITTED,
     AccessGate,
+    Admission,
+    PageRefusal,
     enforce,
     forget_page_access,
     owner_access,
@@ -46,8 +51,9 @@ from tests.support.access import (
     sign_in,
     write_guard,
 )
-from tests.support.cases.intercepts import zone_body
+from tests.support.cases.intercepts import JOINED_RULE_CASES, JoinedRuleCase, zone_body
 from tests.support.forms import logged_request_error
+from tests.support.statements import group_reads
 
 
 pytestmark = pytest.mark.django_db
@@ -62,6 +68,11 @@ def _three_levels(root: Path) -> Path:
     write_guard(root)
     write_guard(root / "team", _LOGIN_INHERIT)
     return write_page(root, "team/notes", page_source())
+
+
+def _error(outcome: Admission) -> Exception | None:
+    assert isinstance(outcome, PageRefusal)
+    return outcome.error
 
 
 class TestPageModule:
@@ -473,14 +484,6 @@ def group_scope(scoped_models) -> Generator[None, None, None]:
         yield
 
 
-def _group_queries(queries: CaptureQueriesContext) -> list[str]:
-    return [
-        item["sql"]
-        for item in queries.captured_queries
-        if item["sql"].startswith('SELECT "auth_group"')
-    ]
-
-
 @pytest.mark.usefixtures(
     "group_scope", "isolated_permissions", "object_permission_backend"
 )
@@ -500,7 +503,7 @@ class TestObjectRequirements:
             response = client.get(f"/edit/{group.pk}/")
 
         assert response.content == b"t:ada"
-        assert len(_group_queries(queries)) == 1
+        assert len(group_reads(queries)) == 1
 
     def test_another_user_is_refused(self, owned, client) -> None:
         group = Group.objects.create(name="t:ada")
@@ -545,7 +548,7 @@ class TestObjectRequirements:
             response = client.get(f"/edit/{group.pk}/members/")
 
         assert response.status_code == status
-        assert len(_group_queries(queries)) == 1
+        assert len(group_reads(queries)) == 1
 
     def test_a_permission_without_an_object_is_checked_first(
         self, root, client
@@ -559,7 +562,7 @@ class TestObjectRequirements:
             response = client.get(f"/edit/{group.pk}/")
 
         assert response.status_code == 403
-        assert _group_queries(queries) == []
+        assert group_reads(queries) == []
 
     def test_a_route_without_the_kwarg_raises(self, root, client) -> None:
         write_page(root, "edit", _GROUP_PAGE)
@@ -697,8 +700,10 @@ class TestRefusal:
         request = rf.get("/a/")
         request.user = PermissionHolder()
 
-        with routed(root), pytest.raises(PermissionDenied):
-            page.admission(page_path, request, {}, {}, guards=False)
+        with routed(root):
+            outcome = page.admits(page_path, request, {}, {}, guards=False)
+
+        assert isinstance(_error(outcome), PermissionDenied)
 
     def test_a_broken_page_above_raises_its_import_failure(
         self, root, rf: RequestFactory
@@ -711,7 +716,7 @@ class TestRefusal:
             routed(root),
             pytest.raises(PageModuleImportError, match="failed to import"),
         ):
-            page.admission(page_path, request, {}, {}, guards=False)
+            page.admits(page_path, request, {}, {}, guards=False)
 
     def test_a_fixed_page_above_applies_on_the_next_request(self, root) -> None:
         declaring = write_guard(root, "raise RuntimeError('boom')\n")
@@ -819,6 +824,125 @@ class TestAccessMemo:
             assert page_access(page_path) is not held
 
 
+_TARGET_RULES = {
+    "open": "",
+    "public": "page.public()\n",
+    "login": "page.login_required()\n",
+    "view": 'page.permission_required("auth.view_user")\n',
+}
+_INTERCEPT_RULES = {
+    "none": "",
+    "public": "page.public()\n",
+    "login": "page.login_required()\n",
+    "add": 'page.permission_required("auth.add_user")\n',
+}
+
+
+def _intercept_site(
+    root: Path, target: str = "open", intercept: str = "none", host: str = "none"
+) -> tuple[Path, Path, Path]:
+    """Write a target, a `feed/page.py` host and the intercept `feed/(..)photo`."""
+    target_file = write_page(root, "photo/[int:pk]", page_source(_TARGET_RULES[target]))
+    host_file = write_guard(root / "feed", _LOGIN_INHERIT if host == "login" else "")
+    served = write_page(
+        root,
+        "feed/(..)photo/[int:pk]",
+        f"{PAGE_HEAD}{_INTERCEPT_RULES[intercept]}",
+        body=zone_body("peek"),
+    )
+    return target_file, host_file, served
+
+
+class TestInterceptRule:
+    """An intercept answers to the rule of its target joined with its own chain."""
+
+    @pytest.mark.parametrize("case", JOINED_RULE_CASES, ids=lambda case: case.id)
+    def test_the_rule_an_intercept_answers_to(
+        self, root: Path, case: JoinedRuleCase
+    ) -> None:
+        files = _intercept_site(root, case.target, case.intercept, case.host)
+        names = dict(zip(files, ("target", "host", "intercept"), strict=True))
+
+        with routed(root):
+            resolve("/photo/3/")
+            rule = page_access(files[2]).rule
+
+        words = tuple(
+            f"{names[item.source]} {(*item.perms, item.kind)[0].rpartition('.')[2]}"
+            for item in rule.requirements
+        )
+        assert (words, rule.public) == (case.words, case.public)
+
+    @pytest.mark.parametrize("login", [True, False], ids=["login-default", "open"])
+    def test_an_undeclared_intercept_over_a_public_target_admits_anyone(
+        self, root: Path, *, login: bool
+    ) -> None:
+        _intercept_site(root, "public")
+
+        with routed(root, LOGIN_REQUIRED=login):
+            response = NextClient().get_zones("/photo/3/", "peek")
+
+        assert response.status_code == 200
+
+    @pytest.mark.parametrize(
+        ("target", "status"), [("public", 200), ("open", 302)], ids=["public", "open"]
+    )
+    def test_the_target_decides_the_default_login_of_a_public_intercept(
+        self, root: Path, target: str, status: int
+    ) -> None:
+        _intercept_site(root, target, "public")
+
+        with routed(root, LOGIN_REQUIRED=True):
+            response = NextClient().get_zones("/photo/3/", "peek")
+
+        assert response.status_code == status
+
+    def test_a_redeclared_target_drops_the_rule_of_its_intercept(
+        self, root: Path
+    ) -> None:
+        target_file, _host, served = _intercept_site(root)
+
+        with routed(root):
+            resolve("/photo/3/")
+            held = page_access(served).rule
+            declarations.declare(target_file, Requirement("login", target_file))
+            again = page_access(served).rule
+
+        assert (held.requirements, again.requirements) == (
+            (),
+            (Requirement("login", target_file),),
+        )
+
+    def test_a_new_table_keeps_the_rule_of_a_page_over_the_same_target(
+        self, root: Path, tmp_path: Path
+    ) -> None:
+        _target, _host, served = _intercept_site(root, "login")
+
+        with routed(root):
+            resolve("/photo/3/")
+            held = page_access(served)
+            other = tmp_path / "other" / "page.py"
+            intercepts.publish(tmp_path, (Intercept(other, other, "(.)"),))
+            again = page_access(served)
+            version = intercepts.version
+
+        assert again.rule is held.rule
+        assert (held.table == version, again.table == version) == (False, True)
+
+    def test_a_table_naming_a_target_joins_its_rule(
+        self, root: Path, tmp_path: Path
+    ) -> None:
+        target_file = write_page(root, "b", page_source(_TARGET_RULES["login"]))
+        page_path = write_page(root, "a", page_source())
+
+        with routed(root):
+            held = page_access(page_path).rule
+            intercepts.publish(tmp_path, (Intercept(target_file, page_path, "(.)"),))
+            again = page_access(page_path).rule
+
+        assert (len(held.requirements), len(again.requirements)) == (0, 1)
+
+
 class TestOwnerAccess:
     """A file of a tree answers with the rule of the page in its directory."""
 
@@ -912,11 +1036,11 @@ class TestObjectRuleVisit:
     def group(self) -> Group:
         return Group.objects.create(name="t:ada")
 
-    def _admit(self, owned: Path, group: Group, rf: RequestFactory, user) -> object:
+    def _admit(self, owned: Path, group: Group, rf: RequestFactory, user) -> Admission:
         request = rf.post("/_next/form/x/", {"note": "hi"})
         request.user = user
         with routed(owned.parents[2]):
-            return page.admission(
+            return page.admits(
                 owned, request, {"group": group.pk}, {}, visit_url="/edit/?q=1"
             )
 
@@ -933,10 +1057,10 @@ class TestObjectRuleVisit:
         holder = PermissionHolder("auth.edit_group")
 
         with bound_dependency(SCOPE_DEPENDENCY, scope):
-            assert self._admit(owned, group, rf, holder) is None
-            with pytest.raises(PermissionDenied):
-                self._admit(owned, group, rf, PermissionHolder())
+            assert self._admit(owned, group, rf, holder) is ADMITTED
+            denied = self._admit(owned, group, rf, PermissionHolder())
 
+        assert isinstance(_error(denied), PermissionDenied)
         assert holder.asked == [("auth.edit_group", group)]
         assert visits == []
 
@@ -951,10 +1075,10 @@ class TestObjectRuleVisit:
 
         with bound_dependency(SCOPE_DEPENDENCY, scope):
             holder = PermissionHolder("auth.edit_group")
-            assert self._admit(owned, group, rf, holder) is None
-            with pytest.raises(PermissionDenied):
-                self._admit(owned, group, rf, PermissionHolder())
+            assert self._admit(owned, group, rf, holder) is ADMITTED
+            denied = self._admit(owned, group, rf, PermissionHolder())
 
+        assert isinstance(_error(denied), PermissionDenied)
         assert len(visits) == 2
         assert seen == [("GET", {"q": "1"}), ("GET", {"q": "1"})]
 
@@ -969,7 +1093,7 @@ class TestObjectRuleVisit:
             bound_dependency(SCOPE_DEPENDENCY, scope),
         ):
             holder = PermissionHolder("auth.edit_group")
-            assert self._admit(owned, group, rf, holder) is None
+            assert self._admit(owned, group, rf, holder) is ADMITTED
 
         assert len(visits) == 1
 
@@ -985,10 +1109,10 @@ class TestObjectRuleVisit:
         holder = PermissionHolder("auth.edit_group")
 
         with bound_dependency(SCOPE_DEPENDENCY, lambda: "t"):
-            assert self._admit(owned, group, rf, holder) is None
+            assert self._admit(owned, group, rf, holder) is ADMITTED
             with bound_dependency(SCOPE_DEPENDENCY, _get_only):
-                assert self._admit(owned, group, rf, holder) is None
-            assert self._admit(owned, group, rf, holder) is None
+                assert self._admit(owned, group, rf, holder) is ADMITTED
+            assert self._admit(owned, group, rf, holder) is ADMITTED
 
         assert len(visits) == 1
 
@@ -999,5 +1123,6 @@ class TestObjectRuleVisit:
             denial = self._admit(owned, group, rf, AnonymousUser())
 
         assert len(visits) == 1
-        assert isinstance(denial, HttpResponseRedirect)
-        assert "next=/edit/%3Fq%3D1" in denial.url
+        assert isinstance(denial, PageRefusal)
+        assert isinstance(denial.answer, HttpResponseRedirect)
+        assert "next=/edit/%3Fq%3D1" in denial.answer.url

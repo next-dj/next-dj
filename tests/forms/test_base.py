@@ -794,8 +794,8 @@ class TestRecordInvalidMetaScope:
 class TestBaseFormOnValid:
     """BaseForm.on_valid and BaseModelForm.on_valid default implementations."""
 
-    def test_base_form_on_valid_redirects_to_origin(self) -> None:
-        """BaseForm.on_valid calls redirect_to_origin and returns 302."""
+    def test_base_form_on_valid_redirects_to_the_return_page(self) -> None:
+        """BaseForm.on_valid calls redirect_back and returns 302."""
 
         class BasicForm(Form):
             name = django_forms.CharField()
@@ -811,7 +811,7 @@ class TestBaseFormOnValid:
         assert response.url == "/origin/"
 
     def test_base_model_form_on_valid_saves_and_redirects(self) -> None:
-        """BaseModelForm.on_valid calls self.save() and redirects to origin."""
+        """BaseModelForm.on_valid calls self.save() and redirects to the return page."""
         mock_model = MagicMock()
         mock_model._meta = MagicMock()
         mock_model._meta.get_fields.return_value = []

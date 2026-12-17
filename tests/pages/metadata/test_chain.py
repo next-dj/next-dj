@@ -14,6 +14,7 @@ import next.pages.loaders as loaders_module
 from next.caches import BoundedCache
 from next.deps import Depends
 from next.diagnostics import degraded, watch_degraded
+from next.intercept import Intercept, intercepts
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
 from next.pages.loaders import (
     forget_page_roots,
@@ -49,6 +50,7 @@ from tests.support import (
     touch_later,
     write_page_chain,
 )
+from tests.support.graphs import returning
 from tests.support.logs import logged
 
 
@@ -1175,3 +1177,129 @@ class TestRouteGroups:
             ("Feed", "feed")
         ]
         assert meta.description == "Peek"
+
+
+TITLED = 'metadata = {"title": "Target"}\n'
+HOSTED = 'metadata = {"description": "Host"}\n'
+PEEKED = 'metadata = {"title": "Peek"}\n'
+
+
+MARKED = "shop/(...)feed/[id]"
+
+
+def _write_line(
+    tmp_path: Path, target_source: str, modal_source: str, modal_trail: str = MARKED
+) -> tuple[Path, Path]:
+    """Write a tree with a target and an intercept under a host, a page above it."""
+    (tmp_path / "page.py").write_text(ABOVE_THE_TREE)
+    tree = tmp_path / "tree"
+    write_page_chain(tree.parent, [("tree", ROOT)])
+    write_page_chain(tree, [("shop", HOSTED), ("(...)feed", PLAIN)])
+    *_, target = write_page_chain(tree, [("feed", PLAIN), ("[id]", target_source)])
+    modal = tree / modal_trail / "page.py"
+    modal.parent.mkdir(parents=True, exist_ok=True)
+    modal.write_text(modal_source)
+    return target, modal
+
+
+@pytest.fixture()
+def modal_tree(tmp_path: Path) -> Generator[Path, None, None]:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    config = default_page_router_config(tree)
+    with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": config}):
+        yield tree
+
+
+class TestInterceptLine:
+    """An intercept folds the metadata of its target, then of the pages below it."""
+
+    @pytest.mark.parametrize(
+        ("target_source", "target_title", "modal_source", "modal_title", "title"),
+        [
+            pytest.param(TITLED, None, PLAIN, None, "Target | Root", id="target"),
+            pytest.param(
+                PLAIN, "Called", PLAIN, None, "Called | Root", id="target-callable"
+            ),
+            pytest.param(TITLED, None, PEEKED, None, "Peek | Root", id="own-dict"),
+            pytest.param(TITLED, None, PLAIN, "Own", "Own | Root", id="own-callable"),
+        ],
+    )
+    def test_the_modal_folds_the_target_under_its_own(
+        self,
+        registry: PageMetadataRegistry,
+        tmp_path: Path,
+        modal_tree: Path,
+        target_source: str,
+        target_title: str | None,
+        modal_source: str,
+        modal_title: str | None,
+        title: str,
+    ) -> None:
+        target, modal = _write_line(tmp_path, target_source, modal_source)
+        for file_path, called in ((target, target_title), (modal, modal_title)):
+            if called is not None:
+                registry.register(file_path, returning({"title": called}))
+        intercepts.publish(modal_tree, [Intercept(target, modal, "(...)")])
+
+        meta = _fold(registry, modal)
+
+        assert (str(meta.title), meta.description) == (title, "Root")
+        assert not (tmp_path / "loaded").exists()
+
+    @pytest.mark.parametrize(
+        ("linked", "modal_trail"),
+        [
+            pytest.param(False, "wide", id="no-marked-directory"),
+            pytest.param(True, MARKED, id="symlinked-root"),
+        ],
+    )
+    def test_the_chain_keeps_to_the_page_tree(
+        self,
+        registry: PageMetadataRegistry,
+        tmp_path: Path,
+        *,
+        linked: bool,
+        modal_trail: str,
+    ) -> None:
+        base = tmp_path
+        if linked:
+            (tmp_path / "real").mkdir()
+            base = tmp_path / "link"
+            base.symlink_to(tmp_path / "real", target_is_directory=True)
+        (base / "tree").mkdir()
+        target, modal = _write_line(base, TITLED, PLAIN, modal_trail)
+        config = default_page_router_config(base / "tree")
+
+        with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": config}):
+            intercepts.publish(base / "tree", [Intercept(target, modal, "(.)")])
+            meta = _fold(registry, modal)
+
+        assert (str(meta.title), meta.description) == ("Target | Root", "Root")
+        assert not (base / "loaded").exists()
+
+    @pytest.mark.parametrize(
+        ("served", "description"),
+        [
+            pytest.param(True, "Root", id="published"),
+            pytest.param(False, "Host", id="cleared"),
+        ],
+    )
+    def test_a_table_change_rebuilds_the_chain(
+        self,
+        registry: PageMetadataRegistry,
+        tmp_path: Path,
+        modal_tree: Path,
+        *,
+        served: bool,
+        description: str,
+    ) -> None:
+        target, modal = _write_line(tmp_path, TITLED, PLAIN)
+        rule = Intercept(target, modal, "(...)")
+        intercepts.publish(modal_tree, [] if served else [rule])
+        before = chain_entry(registry, modal)
+
+        intercepts.publish(modal_tree, [rule] if served else [])
+
+        assert chain_entry(registry, modal) is not before
+        assert static_metadata(registry, modal).description == description

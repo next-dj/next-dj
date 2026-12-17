@@ -118,6 +118,27 @@ class TestShell:
         }
         assert shell.at(1)["side"] == "SIDE"
 
+    @pytest.mark.parametrize(
+        ("level", "kept"),
+        [
+            pytest.param(1, {"carrier": "C"}, id="carrier-directory"),
+            pytest.param(2, {}, id="above-the-carrier"),
+        ],
+    )
+    def test_a_cut_leaves_out_the_target_line_running_first(
+        self, level: int, kept: dict[str, object]
+    ) -> None:
+        blame = Blame()
+        blame.settle(0, "site", "TARGET-SITE")
+        blame.settle(1, "title", "TARGET")
+        blame.settle(2, "carrier", "C")
+        shell = ErrorContext({}, {}, (-1, -1, 1), blame, boundary_chain(1, 2))
+        blame_keys = {"site", "title", "carrier"}
+
+        cut = shell.at(level)
+
+        assert {key: cut[key] for key in cut.keys() & blame_keys} == kept
+
     def test_a_source_reads_the_cut_of_its_boundary(self) -> None:
         chain = boundary_chain(1, 2)
         shell = ErrorContext({}, {}, (2, 1), self._blame(), chain)

@@ -360,7 +360,7 @@ The partial surface
        A form posts to its ``action`` with its fields, zone, key, and ``data-next-transport``, locked on its ``data-next-action`` uid, or on its URL without one.
        A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
        The body gains ``_next_form_origin`` with the page of ``from``, or the current path and query without it, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.
-       ``from`` is the element the action is fired from, and a ``from`` inside a modal layer stamps the owner page and the ``X-Next-Origin`` host the way a ``<form>`` in that layer does, so the reply resolves its zones against the right page.
+       ``from`` is the element the action is fired from, and a ``from`` inside a modal layer stamps the owner page and the ``X-Next-Origin`` host the way a ``<form>`` in that layer does, so the reply resolves its zones against the owner page and a redirect back returns the user to the host, see :doc:`/content/ref/forms`.
        A submit while the lock is held waits for it, and the waiting submits run one by one in the order they were made, so three quick creates send three requests.
        A ``SubmitAction`` locks on its ``key``, or on its ``action`` without one, so moves of two cards keyed by card id neither wait for nor replace each other.
        With a ``key`` the newest waiting submit wins and the older one resolves as ``dropped``, so only the last move of a card is sent after the one in flight.

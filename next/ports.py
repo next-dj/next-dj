@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from next.components.info import ComponentInfo
     from next.components.trip import TripInput
     from next.pages import Page
+    from next.pages.access import PageRefusal
     from next.urls import PageBackend, RouteManager, URLPatternParser
     from next.utils import PageRoot
 
@@ -107,6 +108,9 @@ class RouteAccess(Protocol):
 
     def page_kwargs(self, root: PageRoot, trail: str) -> frozenset[str] | None:
         """Return the kwargs a page at `trail` of `root` answers, `None` if refused."""
+
+    def publish_intercepts(self) -> None:
+        """Publish the intercepts of every page tree the live routers route."""
 
 
 class PageViews(Protocol):
@@ -379,6 +383,21 @@ class PendingAnswer(Protocol):
         """Return the envelope that changes nothing, which the client applies as is."""
 
 
+class ServedPage(Protocol):
+    """Picks the page serving the zones a request names and announces its refusal.
+
+    `next.partial` sits above `next.forms`, so the action dispatch reaches it here.
+    """
+
+    def pick(self, request: HttpRequest, page_path: Path, /) -> Path:
+        """Return the intercept serving the zones of `request`, else `page_path`."""
+
+    def refused(
+        self, request: HttpRequest, target: Path, refusal: PageRefusal, /
+    ) -> None:
+        """Announce that the intercept serving over `target` refused `request`."""
+
+
 class PagePass(Protocol):
     """Rewrites the HTML of a page render before its collector is final.
 
@@ -496,6 +515,7 @@ route_access_slot = PortSlot["RouteAccess"]("route access port")
 router_stamp_slot = PortSlot["RouterStamp"]("router stamp port")
 zone_marking_slot = PortSlot["ZoneMarking"]("zone marking port")
 pending_answer_slot = PortSlot["PendingAnswer"]("pending answer port")
+served_page_slot = PortSlot["ServedPage"]("served page port")
 seo_routes_slot = PortSlot["SeoRoutes"]("seo routes port")
 server_load_slot = PortSlot["ServerLoad"]("server load port")
 assets_slot = PortSlot["Assets"]("assets port")
@@ -582,6 +602,7 @@ __all__ = [
     "ScriptRender",
     "ScriptShare",
     "SeoRoutes",
+    "ServedPage",
     "ServerLoad",
     "SystemClock",
     "TemplatePass",
@@ -604,6 +625,7 @@ __all__ = [
     "route_access_slot",
     "router_stamp_slot",
     "seo_routes_slot",
+    "served_page_slot",
     "server_backlog",
     "server_load_slot",
     "stamp_router",

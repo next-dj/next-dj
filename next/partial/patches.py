@@ -24,7 +24,12 @@ from next.conf.router import router_enabled
 from next.conf.sentinels import UNSET
 from next.deps import bind_dep_cache, render_dep_cache
 from next.diagnostics import FailureLog, type_name
-from next.forms.origin import resolve_origin, resolve_url_to_match, resolve_url_to_page
+from next.forms.origin import (
+    form_origin,
+    resolve_url_to_match,
+    resolve_url_to_page,
+    return_path,
+)
 from next.forms.uid import current_origin_path, posted_origin_path
 from next.pages import page as page_manager
 from next.pages.access import PageRefusal
@@ -63,7 +68,7 @@ from .headers import (
     vary_on,
 )
 from .hrefs import same_site, web
-from .intercept import pick_intercept, refuse_intercept
+from .intercept import pick_intercept
 from .manager import asset_version, partial_backend_manager
 from .registry import BUILTIN_OPS, patch_op_registry, zones_served
 from .render import render_zone
@@ -387,7 +392,10 @@ class Patches:
         self._authorize_origin()
         served = self._served_page(zone)
         if served is not None:
-            refuse_intercept(served, self._require_request(), self._origin_url_kwargs())
+            request = self._require_request()
+            _admit(
+                served, request, self._origin_url_kwargs(), posted_origin_path(request)
+            )
         result = self._render_zone(zone, overrides, served)
         self._collect_zone_assets(result)
         html = finished_zone(result.html[zone])
@@ -879,26 +887,23 @@ class Patches:
                 )
 
     def _fallback_target(self, fallback: str | None) -> str:
-        """Return the no-runtime target, `fallback` validated, else the visit or origin.
+        """Return the no-runtime target, `fallback` checked, the visit or return page.
 
         A request-free builder has no host, so `fallback` passes through unchecked.
         """
         if fallback is None:
             visit = self._queued_href("visit")
-            return self._origin_path() if visit is None else visit
+            return self._return_path() if visit is None else visit
         if self._request is None:
             return fallback
         return self._safe_url(fallback)
 
-    def _origin_path(self) -> str:
-        """Return the path the no-runtime fallback redirects to."""
+    def _return_path(self) -> str:
+        """Return the return page a no-runtime fallback redirects to, else the URL."""
         request = self._request
         if request is None:
             return "/"
-        match = self._origin_match()
-        if match is not None:
-            return match.origin
-        return request.path
+        return return_path(request) or request.path
 
     def _require_request(self) -> HttpRequest:
         """Return the bound request or raise when the builder has none."""
@@ -920,7 +925,7 @@ class Patches:
     def _origin_match(self) -> "OriginMatch | None":
         """Resolve the request's posted origin once, memoised on the builder."""
         if not self._origin_resolved:
-            self._origin = resolve_origin(self._require_request())
+            self._origin = form_origin(self._require_request())
             self._origin_resolved = True
         return self._origin
 
@@ -940,11 +945,9 @@ class Patches:
         if self._origin_authorized:
             return
         page_path = self._resolve_page_path()
+        request = self._require_request()
         _admit(
-            page_path,
-            self._require_request(),
-            self._origin_url_kwargs(),
-            self._origin_path(),
+            page_path, request, self._origin_url_kwargs(), posted_origin_path(request)
         )
         self._origin_authorized = True
 
@@ -1003,7 +1006,6 @@ class Patches:
             self._require_request(),
             url_kwargs=self._origin_url_kwargs(),
             overrides=dict(overrides) if overrides else None,
-            stashed=served is not None,
         )
 
     def _serializable_names(self) -> frozenset[str]:
@@ -1066,10 +1068,10 @@ class Patches:
         return same_site(href, self._require_request())
 
     def _safe_url(self, href: str) -> str:
-        """Return `href` if it is same-site, else fall back to the origin path."""
+        """Return `href` if it is same-site, else fall back to the return page."""
         if self._is_same_site(href):
             return href
-        return self._origin_path()
+        return self._return_path()
 
     def _require_same_site(self, href: str) -> str:
         """Return `href` if it is same-site, else raise for the caller bug.

@@ -191,7 +191,7 @@ Without ``Meta.instance_from_url``, an edit form loads the article twice and map
    from django.shortcuts import get_object_or_404
    from wiki.models import Article
 
-   from next.forms import CharField, Form, HiddenInput, IntegerField, redirect_to_origin
+   from next.forms import CharField, Form, HiddenInput, IntegerField, redirect_back
 
    class ArticleEditForm(Form):
        article_id = IntegerField(widget=HiddenInput)
@@ -217,7 +217,7 @@ Without ``Meta.instance_from_url``, an edit form loads the article twice and map
            article.title = self.cleaned_data["title"]
            article.body_md = self.cleaned_data.get("body_md", "")
            article.save()
-           return redirect_to_origin(request)
+           return redirect_back(request)
 
 Every piece of that plumbing exists only to relocate the instance the page already addressed in its URL.
 
@@ -297,7 +297,7 @@ In a project whose scope is the user, the create form hands the owner to the new
 Handling submissions
 --------------------
 
-The default ``on_valid`` on ``ModelForm`` calls ``self.save()``, then redirects to ``Meta.success_url`` when the class declares one and back to the origin page otherwise.
+The default ``on_valid`` on ``ModelForm`` calls ``self.save()``, then redirects to ``Meta.success_url`` when the class declares one and to the return page through ``redirect_back`` otherwise.
 Override it only when the redirect target differs or extra logic must run after saving.
 
 .. warning::
@@ -323,7 +323,7 @@ To attach a request-derived value before writing the row, save with ``commit=Fal
        note = self.save(commit=False)
        note.modified_by = request.user
        note.save()
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 Call ``self.save_m2m()`` after ``note.save()`` when the model has many-to-many fields.
 

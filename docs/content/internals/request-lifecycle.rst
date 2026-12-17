@@ -98,7 +98,7 @@ Why a skeleton
 
 A Django middleware sees every request but not the page it resolves to, so it cannot tell whether that page defers, streams, or opens a transaction.
 A view decorator sees the page but fixes its order by decoration, and an access check written as one would be repeated for the form dispatch, the zone request, and the boundary reload that reach the same page.
-The skeleton keeps one admission, ``Page.admission``, that every entry to a page asks, runs the participants in registry order with the finishes reversed, and decides once per page which points a request calls, so a page no participant takes part in pays for none.
+The skeleton keeps one admission, ``Page.admits``, that every entry to a page asks, runs the participants in registry order with the finishes reversed, and decides once per page which points a request calls, so a page no participant takes part in pays for none.
 The price is a protocol of the framework's own, so a feature takes part only at the points the skeleton names, and work that must see every request of the site, a page or not, stays in middleware.
 
 Terms
@@ -166,6 +166,7 @@ The participants of the framework and their points, in registry order.
    * - ``partial``
      - ``zone``, ``navigate``, ``page``
      - Claims a request naming zones and ``serve`` answers it with the envelope, straight from the template for a plain page no intercept serves.
+       Its ``zone`` gate picks the intercept that serves a safe zone read as ``PageCall.served``, so the admission asks the joined rule of that page.
        A navigation gets the stream ``block`` its deferred boundaries fill.
        A plain document that spells no layer link turns the layer pass off in a ``block``.
    * - ``defer``
@@ -190,7 +191,7 @@ Zone requests
 
 After the body source resolves, the view inspects the request for a partial intent.
 A request that targets named zones receives a zone response instead of the full page render.
-A zone body carries no head, so the metadata chain of the page is never folded and a ``@page.metadata`` callable never runs on this path.
+A zone body carries no head, so the metadata chain of the page is never folded and a ``@page.metadata`` callable never runs on this path, save the ``meta`` patch a zone an intercept serves carries.
 See :doc:`/content/topics/partial-rendering/how-it-works` for the zone request wire format and the patch envelope.
 
 Layout chain
@@ -340,11 +341,11 @@ The table below is the reference for deciding where an access check belongs.
      - Before the token opens
      - A visit of the page URL
 
-Every row asks one function, ``Page.admission`` in ``next.pages.access``.
-It refuses a broken ``page.py`` chain, asks the declared access rule, and runs the guard steps, the ``@context(..., guard=True)`` callables and the callables a ``DObject`` parameter makes a guard, each with the callables it reads and no other.
+Every row asks one function, ``Page.admits`` in ``next.pages.access``.
+It refuses a broken ``page.py`` chain, asks the declared access rule, runs the guard steps, the ``@context(..., guard=True)`` callables, each with the callables it reads and no other, and loads the ``DObject`` rows of the other callables without their bodies.
 A guard step that returns a response, a redirect, a 403, or a 401 alike, answers the request with it, and the guard steps after it do not run.
 A page that admitted a request keeps a grant on ``request.next``, held by ``next.pages.grants`` for the page, its URL kwargs, and the user, so a second ask of the same request asks nothing again.
-The grant holds what each guard step returned, and a context render that follows takes those values in place of a second call, the view after its guard steps and the re-render of an invalid submission alike.
+The grant holds what each guard step returned and the rows a visit loaded, and a context render that follows takes those values in place of a second call, the view after its guard steps and the re-render of an invalid submission alike.
 A form dispatch drops the values right before its handler runs and keeps the verdict, so a zone morph or a re-render after the handler calls every callable again and shows what the handler wrote, while the page is not asked for its admission again.
 A guard step that refuses on that later render, such as one whose row the handler deleted, answers as it does on a visit.
 
@@ -354,7 +355,7 @@ A zone GET resolves the body first and only then reads the partial intent, which
 
 No other row runs the routed view of the page, and none of them calls ``render()``.
 They compose the markup from ``composed_template_for``, the compiled static body plus its layout chain, so a refusal written inside ``render()`` holds on a visit of the page alone.
-``manage.py check`` reports such a ``render()`` on a page that hosts a form action or a zone and runs no guard step as :checkcode:`next.pages.E050`, whatever access rule the page declares, since a rule refuses no visitor the ``render()`` refuses.
+``manage.py check`` reports such a ``render()`` on a page that hosts a form action or a zone and declares no guard step as :checkcode:`next.pages.E060`, whatever access rule the page declares and whatever rows its admission loads, since neither refuses a visitor the ``render()`` refuses.
 
 The refusal each row sends differs, deliberately.
 An action POST answers what a visit of the origin answers, the login redirect of the rule, a response a guard step returned, a 403, or the 404 of a missing row.

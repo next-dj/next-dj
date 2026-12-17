@@ -14,6 +14,7 @@ from next.components.sources import import_component_modules
 from next.deps.objects import SCOPE_DEPENDENCY
 from next.forms.dispatch.permissions import OwnerRule, _owner, owner_rule
 from next.forms.signals import form_access_denied
+from next.forms.uid import ORIGIN_HEADER
 from next.pages.errors import PageModuleImportError
 from next.pages.loaders import _load_python_module, load_page_module
 from next.permissions import add_perm
@@ -28,6 +29,7 @@ from tests.support.access import (
     write_guard,
 )
 from tests.support.forms import logged_request_error, post_without_origin
+from tests.support.statements import group_reads
 
 
 _PERM = "auth.view_user"
@@ -150,6 +152,21 @@ class TestOwnerRule:
     def test_login_only(self, tmp_path: Path, kind: str, status: int) -> None:
         root = _Tree({"notes": _action("note", _LOGIN)}).write(tmp_path / "pages")
         _assert_status(_post(root, kind, "note", "/notes/"), status, "/notes/")
+
+    @pytest.mark.parametrize(("kind", "status"), _PERM_STATUS)
+    def test_a_layer_host_moves_the_login_return_and_never_the_rule(
+        self, tmp_path: Path, kind: str, status: int
+    ) -> None:
+        tree = _Tree({"open": _plain(), "notes": _action("note", _REQUIRES_PERM)})
+        root = tree.write(tmp_path / "pages")
+        with routed(root):
+            response = client_as(kind).post_action(
+                "note",
+                {"name": "x"},
+                origin="/notes/",
+                headers={ORIGIN_HEADER: "/open/"},
+            )
+        _assert_status(response, status, "/open/")
 
     def test_a_refusal_is_signalled_on_the_page_layer(self, tmp_path: Path) -> None:
         root = _OWNED["page"].write(tmp_path / "pages")
@@ -596,12 +613,7 @@ class TestObjectRule:
         root = _OBJECTS.write(tmp_path / "pages")
         with CaptureQueriesContext(connection) as queries:
             response = _post(root, "visitor", "shows_group", f"/owner/{group.pk}/")
-        rows = [
-            item
-            for item in queries.captured_queries
-            if item["sql"].startswith('SELECT "auth_group"')
-        ]
-        assert (response.content, len(rows)) == (b"t:acme", 1)
+        assert (response.content, len(group_reads(queries))) == (b"t:acme", 1)
 
 
 @pytest.mark.django_db()
@@ -780,3 +792,129 @@ class TestComponentActionUnderAGuardStep:
             reaches = (_owner(str(module)).reach, _owner(str(stray)).reach)
 
         assert reaches == (root / "club", root / "club")
+
+
+_CARRIER_GATE = """
+from next.pages import context
+
+
+@context("gate", guard=True, inherit_context=True)
+def gate() -> bool:
+    return True
+"""
+
+_PEEK = '{% zone "peek" %}<p>peek</p>{% endzone %}'
+_CARRIERS = ["(.)request", "(.)request/[int:pk]"]
+
+
+def _modals(root: Path) -> None:
+    write_page(root, "request/[int:pk]", _plain(), body="<p>r</p>")
+    write_page(root, "elsewhere", _plain(_PUBLIC), body="<p>e</p>")
+    for modal in ("receipt", "audit"):
+        write_page(root, f"request/[int:pk]/{modal}", _plain(), body="<p>t</p>")
+        write_page(
+            root, f"(.)request/[int:pk]/{modal}", _plain(_REQUIRES_PERM), body=_PEEK
+        )
+
+
+def _carrier_tree(root: Path, carrier: str, *, guarded: bool) -> None:
+    _modals(root)
+    load_page_module(write_page(root, carrier, _CARRIER_GATE if guarded else _plain()))
+    folder = root / carrier / "_components" / "card"
+    folder.mkdir(parents=True)
+    (folder / "component.djx").write_text("card")
+    (folder / "component.py").write_text(_COMPONENT_ACTION.format(declaration=""))
+
+
+def _post_card(root: Path, kind: str, origin: str, *, partial: str | bool = False):
+    with routed(root, COMPONENT_BACKENDS=COMPONENTS):
+        import_component_modules()
+        client = client_as(kind)
+        return client.post_action("card_save", {}, origin=origin, partial=partial)
+
+
+@pytest.mark.django_db()
+@pytest.mark.usefixtures("form_registries")
+class TestComponentActionOfAnInterceptCarrier:
+    """A component above the modals of an intercept answers the posts of each modal."""
+
+    @pytest.mark.parametrize(("kind", "status"), [("holder", 200), ("visitor", 403)])
+    @pytest.mark.parametrize("modal", ["receipt", "audit"])
+    @pytest.mark.parametrize("guarded", [True, False], ids=["guarded", "unguarded"])
+    @pytest.mark.parametrize("carrier", _CARRIERS)
+    def test_a_modal_post_answers_its_joined_rule(
+        self,
+        tmp_path: Path,
+        carrier: str,
+        *,
+        guarded: bool,
+        modal: str,
+        kind: str,
+        status: int,
+    ) -> None:
+        root = tmp_path / "pages"
+        _carrier_tree(root, carrier, guarded=guarded)
+        origin = f"/request/3/{modal}/"
+        response = _post_card(root, kind, origin, partial="peek")
+        _assert_status(response, status, origin)
+
+    @pytest.mark.parametrize(
+        "origin", ["/elsewhere/", "/request/3/", "/request/3/receipt/"]
+    )
+    @pytest.mark.parametrize("carrier", _CARRIERS)
+    def test_a_post_no_modal_serves_is_refused(
+        self, tmp_path: Path, carrier: str, origin: str
+    ) -> None:
+        root = tmp_path / "pages"
+        _carrier_tree(root, carrier, guarded=True)
+        _assert_status(_post_card(root, "holder", origin), 403, origin)
+
+    @pytest.mark.parametrize(
+        ("origin", "zone", "status"),
+        [
+            pytest.param("/club/", "", 200, id="own"),
+            pytest.param("/request/3/receipt/", "peek", 403, id="modal"),
+        ],
+    )
+    def test_a_component_of_a_plain_directory_keeps_its_reach(
+        self, tmp_path: Path, origin: str, zone: str, status: int
+    ) -> None:
+        root = tmp_path / "pages"
+        _club_tree(root)
+        _modals(root)
+        response = _post_card(root, "holder", origin, partial=zone or False)
+        _assert_status(response, status, origin)
+
+
+@pytest.mark.django_db()
+@pytest.mark.usefixtures("form_registries")
+class TestComponentActionOfAnInterceptHost:
+    """A component of a host directory answers the posts of a modal below it."""
+
+    @pytest.mark.parametrize(
+        ("kind", "origin", "zone", "status"),
+        [
+            pytest.param("holder", "/photo/3/", "peek", 200, id="holder"),
+            pytest.param("visitor", "/photo/3/", "peek", 403, id="visitor"),
+            pytest.param("holder", "/open/", "", 403, id="forged"),
+            pytest.param("holder", "/photo/3/", "", 403, id="target-without-zone"),
+        ],
+    )
+    @pytest.mark.parametrize("marker", ["(..)", "(...)"])
+    def test_status(
+        self,
+        tmp_path: Path,
+        marker: str,
+        kind: str,
+        origin: str,
+        zone: str,
+        status: int,
+    ) -> None:
+        root = tmp_path / "pages"
+        _club_tree(root)
+        write_page(root, "photo/[int:pk]", _plain(), body="<p>t</p>")
+        write_page(
+            root, f"club/{marker}photo/[int:pk]", _plain(_REQUIRES_PERM), body=_PEEK
+        )
+        response = _post_card(root, kind, origin, partial=zone or False)
+        _assert_status(response, status, origin)

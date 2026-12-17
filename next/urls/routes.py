@@ -135,11 +135,16 @@ def collect_routes() -> list[Route]:
     return [*mounted_rows(mounted[:split]), *auto, *mounted_rows(mounted[split:])]
 
 
-def with_intercepts(routes: Iterable[Route]) -> list[Route]:
-    """Return `routes` with a row per intercept rule right after the row of its target.
+def publish_intercepts() -> None:
+    """Publish the intercepts of each tree a file router routes that the table lacks."""
+    first = tree_router()
+    for router in route_manager.backends:
+        if isinstance(router, FilePageBackend):
+            router.publish_intercepts(mounts=router is first)
 
-    The rules are read as published, so `routes` comes from `collect_routes` first.
-    """
+
+def with_intercepts(routes: Iterable[Route]) -> list[Route]:
+    """Return `routes` with a row per intercept rule right after its target row."""
     rows: list[Route] = []
     for route in routes:
         rows.append(route)
@@ -150,4 +155,11 @@ def with_intercepts(routes: Iterable[Route]) -> list[Route]:
     return rows
 
 
-__all__ = ["PageRoute", "Route", "collect_routes", "page_route", "with_intercepts"]
+__all__ = [
+    "PageRoute",
+    "Route",
+    "collect_routes",
+    "page_route",
+    "publish_intercepts",
+    "with_intercepts",
+]

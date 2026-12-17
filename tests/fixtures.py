@@ -305,7 +305,7 @@ def _reset_access_memos() -> Generator[None, None, None]:
 
 @pytest.fixture(autouse=True)
 def _fresh_intercepts() -> Generator[None, None, None]:
-    """Empty the intercept table around each test, since a router walk fills it."""
+    """Empty the intercept table around each test, since a read refills it from routers."""
     intercepts.clear()
     yield
     intercepts.clear()

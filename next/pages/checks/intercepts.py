@@ -17,14 +17,13 @@ from next.grammar import (
     parse_intercept,
     strip_route_groups,
 )
-from next.pages.access import anonymous_admitted, default_login, page_access, routed
+from next.pages.access import routed
 from next.pages.codes import (
     E_INTERCEPT_CLIMBS_ABOVE_ROOT,
     E_INTERCEPT_DEFINES_RENDER,
     E_INTERCEPT_KWARG_MISSING,
     E_INTERCEPT_NESTED,
     E_INTERCEPT_TARGET_UNROUTED,
-    W_INTERCEPT_DEFAULT_LOGIN,
     W_INTERCEPT_INERT_DECLARATION,
     W_INTERCEPT_LAYOUT_INERT,
 )
@@ -393,40 +392,8 @@ def check_intercept_layouts(*args: object, **kwargs: object) -> list[CheckMessag
     return warnings
 
 
-@register(NEXT)
-def check_intercept_default_login(
-    *args: object, **kwargs: object
-) -> list[CheckMessage]:
-    """Warn about an intercept asking a login over a public target (`next.pages.W027`).
-
-    The stricter chain wins, so the modal answers a login redirect over an open page.
-    """
-    warnings: list[CheckMessage] = []
-    for served in served_intercepts():
-        access = page_access(served.hit.file)
-        if access.broken is not None or not default_login(access.rule):
-            continue
-        if not anonymous_admitted(page_access(served.target)):
-            continue
-        warnings.append(
-            W_INTERCEPT_DEFAULT_LOGIN.emit(
-                f"The intercept page {served.hit.file} declares no access, so the "
-                f"default login applies to it, while its target {served.target} "
-                "admits anonymous users. An anonymous visitor opening the modal "
-                "gets a login redirect over a public page.",
-                hint=(
-                    "Declare page.public() in the intercept page.py, or "
-                    "page.login_required() to keep the login on purpose."
-                ),
-                obj=str(served.hit.file),
-            )
-        )
-    return warnings
-
-
 __all__ = [
     "ServedIntercept",
-    "check_intercept_default_login",
     "check_intercept_inert_declarations",
     "check_intercept_layouts",
     "check_intercept_render",

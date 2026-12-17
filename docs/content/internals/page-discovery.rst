@@ -124,7 +124,8 @@ A group has no trail of its own, so a ``page.py`` in a group directory gives no 
 
 An intercept directory, named with a ``(.)``, ``(..)``, or ``(...)`` marker, is walked with its trail seeded to the page it targets and is never routed.
 Discovery reports each page under it through ``on_intercept`` as an ``InterceptPage``, and the router imports its module like a routed page.
-The layout, context, access, and metadata chains of an intercept page climb its own file-system ancestors.
+The layout chain of an intercept page climbs its own file-system ancestors, and its access chain climbs them too and joins the rule of its target.
+Its context and metadata follow the line of its target, then the pages from the marked directory down to it.
 The ``on_skipped_dir`` callback receives each skipped directory with a ``scope_trail``, the raw file-system trail of the directory that holds it, groups kept.
 Component scope reads that trail, so the ``_components`` folder of a group is visible below the group only, and the folder of an intercept directory is visible to the pages inside it.
 The folder at the root of the tree stays global.

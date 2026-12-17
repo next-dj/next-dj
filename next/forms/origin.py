@@ -1,16 +1,15 @@
-"""Server-side resolution of the posted form origin to the page it names."""
+"""The form page a POST names and the return page it sends its user back to."""
 
-import enum
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from django.urls import Resolver404, get_script_prefix, resolve
 
 from next.conf.sentinels import UNSET
 from next.deps import RESERVED_KEYS
 from next.requests import next_of
-from next.utils import decode_url_path
+from next.utils import decode_url_path, meta_key, redirect_or_fallback
 
 from .uid import (
     ORIGIN_HEADER,
@@ -22,17 +21,10 @@ from .uid import (
 
 
 if TYPE_CHECKING:
-    from django.http import HttpRequest
+    from django.http import HttpRequest, HttpResponseRedirect
 
 
-class OriginSource(enum.StrEnum):
-    """Where `resolve_origin` reads the page it resolves."""
-
-    FORM = "form"
-    """The posted `_next_form_origin` field, the page that rendered the form."""
-
-    HEADER = "header"
-    """The `X-Next-Origin` header, the page the client shows under a layer."""
+_ORIGIN_KEY: Final = meta_key(ORIGIN_HEADER)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +96,7 @@ def resolve_url_to_page(url: str, request: "HttpRequest") -> "Path | None":
     return match.page_path if match is not None else None
 
 
-def _resolve_origin_match(request: "HttpRequest") -> "OriginMatch | None":
+def _posted_match(request: "HttpRequest") -> "OriginMatch | None":
     """Resolve the posted origin field against the URLconf."""
     origin = posted_origin_path(request)
     if origin is None:
@@ -112,35 +104,48 @@ def _resolve_origin_match(request: "HttpRequest") -> "OriginMatch | None":
     return resolve_url_to_match(origin, request)
 
 
-def resolve_origin(
-    request: "HttpRequest", source: OriginSource = OriginSource.FORM
-) -> "OriginMatch | None":
-    """Return the match of the page `source` names, the form origin memoised.
+def form_origin(request: "HttpRequest") -> "OriginMatch | None":
+    """Return the match of the page that rendered the posted form, memoised.
 
-    The dispatcher, the re-render and every `{% form %}` tag share the form origin.
+    Access, the re-render, the wizard and `get_initial` read it, never the return page.
     """
-    if source is OriginSource.HEADER:
-        header = validated_origin_path(request.headers.get(ORIGIN_HEADER))
-        return None if header is None else resolve_url_to_match(header, request)
     namespace = next_of(request)
     cached = namespace.origin_match
     if cached is not UNSET:
         return cached
-    match = _resolve_origin_match(request)
+    match = _posted_match(request)
     namespace.origin_match = match
     return match
+
+
+def return_path(request: "HttpRequest") -> str | None:
+    """Return the same-site path a POST sends its user back to, `None` for any other.
+
+    A POST from a layer names its host in `X-Next-Origin`, any other the form page.
+    """
+    if request.method != "POST":
+        return None
+    header = validated_origin_path(request.META.get(_ORIGIN_KEY))
+    return header or posted_origin_path(request)
+
+
+def redirect_back(
+    request: "HttpRequest", fallback: str = "/"
+) -> "HttpResponseRedirect":
+    """Redirect to the return page of the POST, or to `fallback` without one."""
+    return redirect_or_fallback(return_path(request) or fallback, fallback)
 
 
 def url_kwargs_for_request(request: "HttpRequest") -> dict[str, object]:
     """Return the URL kwargs of the page the request renders or re-renders."""
     match = request.resolver_match
     if match is not None and match.url_name == URL_NAME_FORM_ACTION:
-        origin_match = resolve_origin(request)
+        origin_match = form_origin(request)
         return dict(origin_match.url_kwargs) if origin_match is not None else {}
     if match is not None and match.kwargs:
         return filter_reserved_url_kwargs(dict(match.kwargs))
     if request.method == "POST":
-        origin_match = resolve_origin(request)
+        origin_match = form_origin(request)
         if origin_match is not None:
             return dict(origin_match.url_kwargs)
     return {}
@@ -148,10 +153,11 @@ def url_kwargs_for_request(request: "HttpRequest") -> dict[str, object]:
 
 __all__ = [
     "OriginMatch",
-    "OriginSource",
     "filter_reserved_url_kwargs",
-    "resolve_origin",
+    "form_origin",
+    "redirect_back",
     "resolve_url_to_match",
     "resolve_url_to_page",
+    "return_path",
     "url_kwargs_for_request",
 ]

@@ -18,6 +18,7 @@ from django.utils.datastructures import MultiValueDict
 from next.conf.sentinels import UNSET
 from next.csrf import memoised_nonce, nonce_minted
 from next.pages import page
+from next.pages.access import ADMITTED, PageRefusal
 from next.pages.loaders import _load_python_module
 from next.pages.responses import (
     ResponsePolicy,
@@ -509,8 +510,9 @@ def _fail_a_visit(request: HttpRequest) -> None:
 
 
 def _refused(file_path: Path, request: HttpRequest) -> HttpResponse:
-    with pytest.raises(PermissionDenied):
-        page.admission(file_path, request, {}, {}, visit_url="/marked/")
+    outcome = page.admits(file_path, request, {}, {}, visit_url="/marked/")
+    assert isinstance(outcome, PageRefusal)
+    assert isinstance(outcome.error, PermissionDenied)
     return HttpResponse("refused", status=403)
 
 
@@ -561,8 +563,8 @@ class TestVisitHandsBackWhatItsGuardMarked:
         self, tmp_path: Path, dispatch_post: HttpRequest
     ) -> None:
         file_path = write_page(tmp_path, "", _QUIET_GUARD)
-        denial = page.admission(file_path, dispatch_post, {}, {}, visit_url="/marked/")
-        assert denial is None
+        outcome = page.admits(file_path, dispatch_post, {}, {}, visit_url="/marked/")
+        assert outcome is ADMITTED
         live = next_of(dispatch_post)
         assert (live.personal_render, live.bound_render, live.cookie_vary) == (
             False,

@@ -16,6 +16,7 @@ from next.forms.manager import (
     build_form_namespace_from_meta,
     form_action_manager,
     resolve_component_anchor,
+    resolve_page_anchor,
 )
 from next.forms.transport import TRANSPORT_ATTR
 from next.forms.uid import (
@@ -93,7 +94,10 @@ def anchor_lookup_from_context(
         meta = resolve_component_anchor(action_name, anchor)
         if meta is not None:
             return anchor, meta
-    return _page_path_from_context(context), None
+    page_path = _page_path_from_context(context)
+    if page_path is None:
+        return None, None
+    return resolve_page_anchor(action_name, page_path)
 
 
 class FormNode(template.Node):

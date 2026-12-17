@@ -491,6 +491,9 @@ A missing URL kwarg is a wiring mistake rather than a missing row, and on a page
 The lookup takes the first matching row, so a ``visible_to`` that joins a many-valued relation and repeats a row needs no ``distinct()``.
 A row loads once per render, so two callables that ask for the same row share one query.
 
+The admission of a page loads the row of every ``DObject`` parameter its ``@context`` callables take before any of their bodies runs, so a hidden row answers 404 on a visit, a zone request, and an action posted from the page alike.
+The body of such a callable runs only when the render reads its key, and a parameter makes no callable a guard step, see :ref:`topics-context-guard`.
+
 The segment takes the name of the model, ``[int:note]`` for ``DObject[Note]`` and ``[int:wallet]`` for ``DObject[Wallet]``.
 A ``DObject`` parameter reads the URL kwarg of its own name, and ``obj=DObject[Note]`` in an access declaration reads the kwarg named after the ``model_name`` of the model, so a segment named after the model serves both with one row and one query.
 

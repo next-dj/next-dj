@@ -99,11 +99,11 @@ class Page(
         self._templates = PageTemplateCache(self._layout_loader)
         self.epoch = 0
         """The counter a write to the context or the metadata registry moves."""
-        self._colours: PageCache[Path, tuple[int, bool, bool]] = PageCache()
+        self._colours: PageCache[Path, tuple[int, int, bool, bool]] = PageCache()
         self._plans: PageCache[Path, tuple[object, int, object, SplitPlan]] = (
             PageCache()
         )
-        self._metadata_reads: PageCache[Path, tuple[int, int, CallableReads]] = (
+        self._metadata_reads: PageCache[Path, tuple[int, int, int, CallableReads]] = (
             PageCache()
         )
         self._context_manager = PageContextRegistry(on_change=self._recolour)

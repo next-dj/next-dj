@@ -128,7 +128,7 @@ Intercepts are selected on GET and HEAD only
 
 The page view picks an intercept on a GET or a HEAD alone.
 A POST never selects one, so no mutation reaches an intercept through the page view.
-A form or an action inside a modal posts with the ``X-Next-Zone`` of the intercept zone instead, and the server resolves the served page from the posted origin.
+A form or an action inside a modal posts with the ``X-Next-Zone`` of the intercept zone instead, and the server resolves the served page from the posted origin and that zone and admits it before the handler runs.
 See :doc:`layers`.
 
 See also

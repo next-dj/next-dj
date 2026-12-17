@@ -11,7 +11,7 @@ from next.checks import NEXT, register
 from next.components.nodes import ComponentTagNode
 from next.forms.codes import E_FORMS_ACTION_UNKNOWN
 from next.forms.errors import FormActionNotFoundError
-from next.forms.manager import form_action_manager
+from next.forms.manager import form_action_manager, resolve_page_anchor
 from next.forms.nodes import FormNode
 from next.pages.checks.composed import component_templates, iter_composed_pages
 from next.utils import child_nodelists
@@ -39,6 +39,11 @@ def _missing(name: str, page_path: str | None) -> FormActionNotFoundError | None
     return None
 
 
+def _reached(name: str, anchor: Path) -> bool:
+    """Return whether the page or the target it serves over declares `name`."""
+    return resolve_page_anchor(name, str(anchor))[1] is not None
+
+
 def _unknown(
     anchor: Path, template: Template, registered: set[str], *, page: bool
 ) -> Iterator[CheckMessage]:
@@ -54,7 +59,7 @@ def _unknown(
         if scope is None and name in registered:
             continue
         missing = _missing(name, scope)
-        if missing is None:
+        if missing is None or (page and _reached(name, anchor)):
             continue
         yield E_FORMS_ACTION_UNKNOWN.emit(
             f"{anchor} renders {{% form {name!r} %}}, which fails at render time. "
@@ -65,7 +70,10 @@ def _unknown(
 
 @register(Tags.templates, NEXT)
 def check_unknown_form_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Refuse a `{% form %}` whose literal action name no registered action answers."""
+    """Refuse a `{% form %}` whose literal action name no registered action answers.
+
+    An intercept page also reaches the actions of its target, as its render does.
+    """
     components = component_templates()
     registered = {meta.name for meta in iter_registered_actions()}
     messages = [

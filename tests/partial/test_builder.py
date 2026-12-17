@@ -639,10 +639,21 @@ class TestResponse:
         assert isinstance(response, PatchResponse)
         assert response["Content-Type"] == CONTENT_TYPE
 
-    def test_no_runtime_default_redirects_to_origin(self) -> None:
-        response = Patches(plain_request()).response()
+    @pytest.mark.parametrize(
+        ("origin", "host", "location"),
+        [
+            pytest.param("/zoned/", None, "/zoned/", id="form-page"),
+            pytest.param("/nowhere/", None, "/nowhere/", id="unrouted-form-page"),
+            pytest.param("/zoned/", "/counted/?t=a", "/counted/?t=a", id="layer-host"),
+            pytest.param("/zoned/", "//evil.test/", "/zoned/", id="offsite-host"),
+        ],
+    )
+    def test_no_runtime_default_redirects_to_the_return_page(
+        self, origin: str, host: str | None, location: str
+    ) -> None:
+        response = Patches(plain_request(origin, host)).response()
         assert response.status_code == 303
-        assert response["Location"] == "/zoned/"
+        assert response["Location"] == location
 
     def test_no_runtime_with_fallback_redirects_to_it(self) -> None:
         response = Patches(plain_request()).response(fallback="/after/")

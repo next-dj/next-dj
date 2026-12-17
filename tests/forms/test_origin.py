@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock
 
+import pytest
 from django import forms as django_forms
 from django.http import HttpRequest, HttpResponse, QueryDict
 from django.test import RequestFactory
@@ -12,14 +13,24 @@ from next.forms.build import form_action_context_callable
 from next.forms.origin import (
     OriginMatch,
     _page_path_from_view,
-    resolve_origin,
+    form_origin,
+    redirect_back,
+    resolve_url_to_match,
+    return_path,
     url_kwargs_for_request,
 )
-from next.forms.uid import ORIGIN_FIELD_NAME
+from next.forms.uid import ORIGIN_FIELD_NAME, ORIGIN_HEADER
 from next.requests import next_of
-
-
-SITE_PAGES = Path(__file__).resolve().parent.parent / "site_pages"
+from next.utils import meta_key
+from tests.support.cases.forms import (
+    FORM_PAGE,
+    REDIRECT_BACK_CASES,
+    RETURN_PATH_CASES,
+    SITE_PAGES,
+    URL_MATCH_CASES,
+    ReturnCase,
+    UrlMatchCase,
+)
 
 
 def _view(request: HttpRequest) -> HttpResponse:
@@ -36,12 +47,22 @@ def _origin_post(value: str) -> QueryDict:
     return post
 
 
-class TestResolveOrigin:
-    """`resolve_origin` turns the posted origin into a typed page identity."""
+def _sent(
+    method: str, *, host: str | None = None, page: str | None = FORM_PAGE
+) -> HttpRequest:
+    data = {} if page is None else {ORIGIN_FIELD_NAME: page}
+    meta = {} if host is None else {meta_key(ORIGIN_HEADER): host}
+    factory = RequestFactory()
+    send = factory.post if method == "POST" else factory.get
+    return send("/_next/form/x/", data, **meta)
+
+
+class TestFormOrigin:
+    """`form_origin` turns the posted origin into a typed page identity."""
 
     def test_root_origin_resolves_to_page_source(self, http_request) -> None:
         req = http_request(method="POST", POST=_origin_post("/"))
-        match = resolve_origin(req)
+        match = form_origin(req)
         assert match is not None
         assert match.page_path == SITE_PAGES / "page.py"
         assert match.url_kwargs == {}
@@ -49,7 +70,7 @@ class TestResolveOrigin:
 
     def test_typed_kwargs_come_from_url_converters(self, http_request) -> None:
         req = http_request(method="POST", POST=_origin_post("/items/42/"))
-        match = resolve_origin(req)
+        match = form_origin(req)
         assert match is not None
         assert match.url_kwargs == {"id": 42}
         assert match.page_path == SITE_PAGES / "items" / "[int:id]" / "page.py"
@@ -58,29 +79,38 @@ class TestResolveOrigin:
         self, http_request
     ) -> None:
         req = http_request(method="POST", POST=_origin_post("/items/7/?q=x"))
-        match = resolve_origin(req)
+        match = form_origin(req)
         assert match is not None
         assert match.origin == "/items/7/?q=x"
         assert match.url_kwargs == {"id": 7}
 
     def test_encoded_question_mark_stays_in_its_segment(self, http_request) -> None:
         req = http_request(method="POST", POST=_origin_post("/groups/a%3Fb/?q=x"))
-        match = resolve_origin(req)
+        match = form_origin(req)
         assert match is not None
         assert match.url_kwargs == {"name": "a?b"}
         assert match.origin == "/groups/a%3Fb/?q=x"
 
+    @pytest.mark.parametrize(
+        "host", [None, "/"], ids=("form-page", "layer-host-naming-another-page")
+    )
+    def test_the_header_never_names_the_form_page(self, host: str | None) -> None:
+        match = form_origin(_sent("POST", host=host))
+        assert match is not None
+        assert match.page_path == SITE_PAGES / "items" / "[int:id]" / "page.py"
+        assert match.origin == FORM_PAGE
+
     def test_get_request_yields_none(self) -> None:
         req = RequestFactory().get("/", {ORIGIN_FIELD_NAME: "/items/"})
-        assert resolve_origin(req) is None
+        assert form_origin(req) is None
 
     def test_missing_origin_field_yields_none(self, http_request) -> None:
         req = http_request(method="POST", POST=QueryDict())
-        assert resolve_origin(req) is None
+        assert form_origin(req) is None
 
     def test_unresolvable_origin_yields_none(self, http_request) -> None:
         req = http_request(method="POST", POST=_origin_post("/no/such/route/anywhere/"))
-        assert resolve_origin(req) is None
+        assert form_origin(req) is None
 
     def test_result_is_memoised_on_the_request(self, http_request, monkeypatch) -> None:
         calls = {"n": 0}
@@ -92,23 +122,23 @@ class TestResolveOrigin:
 
         monkeypatch.setattr(origin, "resolve", counting_resolve)
         req = http_request(method="POST", POST=_origin_post("/"))
-        first = resolve_origin(req)
-        second = resolve_origin(req)
+        first = form_origin(req)
+        second = form_origin(req)
         assert first is second
         assert calls["n"] == 1
         assert next_of(req).origin_match is first
 
     def test_none_result_is_memoised_too(self, http_request) -> None:
         req = http_request(method="POST", POST=QueryDict())
-        assert resolve_origin(req) is None
+        assert form_origin(req) is None
         assert next_of(req).origin_match is None
-        assert resolve_origin(req) is None
+        assert form_origin(req) is None
 
     def test_script_prefix_is_stripped_before_resolve(self, http_request) -> None:
         set_script_prefix("/app/")
         try:
             req = http_request(method="POST", POST=_origin_post("/app/items/3/"))
-            match = resolve_origin(req)
+            match = form_origin(req)
         finally:
             clear_script_prefix()
         assert match is not None
@@ -121,7 +151,7 @@ class TestResolveOrigin:
             POST=_origin_post("/tenant/acme/"),
             urlconf="tests.forms.urls_tenant",
         )
-        match = resolve_origin(req)
+        match = form_origin(req)
         assert match is not None
         assert match.url_kwargs == {"slug": "acme"}
         assert match.page_path == Path("/tenant/pages/page.py")
@@ -134,7 +164,7 @@ class TestResolveOrigin:
             POST=_origin_post("/en-us/docs/intro/"),
             urlconf="tests.forms.urls_i18n",
         )
-        match = resolve_origin(req)
+        match = form_origin(req)
         assert match is not None
         assert match.url_kwargs == {"slug": "intro"}
         assert match.page_path == Path("/i18n/pages/page.py")
@@ -147,7 +177,7 @@ class TestResolveOrigin:
             POST=_origin_post("/fr/docs/intro/"),
             urlconf="tests.forms.urls_i18n",
         )
-        assert resolve_origin(req) is None
+        assert form_origin(req) is None
 
     def test_view_without_page_path_attribute_yields_none_path(
         self, http_request
@@ -157,10 +187,60 @@ class TestResolveOrigin:
             POST=_origin_post("/bare/"),
             urlconf="tests.forms.urls_tenant",
         )
-        match = resolve_origin(req)
+        match = form_origin(req)
         assert match is not None
         assert match.page_path is None
         assert match.url_kwargs == {}
+
+
+class TestResolveUrlToMatch:
+    """`resolve_url_to_match` decodes a URL the way Django decodes `request.path`."""
+
+    @pytest.mark.parametrize("case", URL_MATCH_CASES, ids=lambda case: case.id)
+    def test_resolves_the_decoded_path_and_keeps_the_url(
+        self, http_request, case: UrlMatchCase
+    ) -> None:
+        request = http_request(urlconf=case.urlconf)
+        assert resolve_url_to_match(case.url, request) == OriginMatch(
+            page_path=case.page_path, url_kwargs=case.url_kwargs, origin=case.url
+        )
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            pytest.param("/%2F/evil.example.com/", id="encoded-slash"),
+            pytest.param("/%5C/evil.example.com/", id="encoded-backslash"),
+            pytest.param("/%09/evil.example.com/", id="encoded-tab"),
+            pytest.param("/%FF/", id="invalid-utf8"),
+        ],
+    )
+    def test_refuses_an_encoded_trick(self, http_request, url: str) -> None:
+        assert resolve_url_to_match(url, http_request()) is None
+
+
+class TestReturnPath:
+    """`return_path` names the host of a layer POST, else the form page."""
+
+    @pytest.mark.parametrize("case", RETURN_PATH_CASES, ids=lambda case: case.id)
+    def test_the_return_page(self, case: ReturnCase) -> None:
+        sent = _sent(case.method, host=case.host, page=case.page)
+        assert return_path(sent) == case.expected
+
+
+class TestRedirectBack:
+    """`redirect_back` redirects to the return page, else to its fallback."""
+
+    @pytest.mark.parametrize("case", REDIRECT_BACK_CASES, ids=lambda case: case.id)
+    def test_the_location(self, case: ReturnCase) -> None:
+        sent = _sent(case.method, host=case.host, page=case.page)
+        response = redirect_back(sent, "/safe/")
+        assert response.status_code == 302
+        assert response.url == case.expected
+
+    @pytest.mark.usefixtures("cap_redirects")
+    def test_a_page_past_the_redirect_cap_uses_the_fallback(self) -> None:
+        request = _sent("POST", page="/search/?q=" + "я" * 3000)
+        assert redirect_back(request, fallback="/safe/").url == "/safe/"
 
 
 class TestPagePathFromView:

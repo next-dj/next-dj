@@ -5,10 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from next.conf.router import InterceptMode, router_settings
-from next.intercept import intercepts
+from next.forms.origin import resolve_url_to_page
+from next.intercept import Intercept, intercepts
 from next.partial.headers import partial_intent
 from next.partial.patches import Patches
 from next.partial.registry import zones_served
+from next.utils import is_within
 
 from .clearing import stamp
 from .envelopes import answered
@@ -23,30 +25,42 @@ if TYPE_CHECKING:
     from django.http.response import HttpResponseBase
 
 
-def _layer_zone(file_path: Path) -> str | None:
-    """Return the first zone the first intercept of `file_path` serves, by file order.
+def _depth(rule: Intercept) -> int:
+    """Return how deep the host of `rule` sits, so the nearest host to a page leads."""
+    return len(rule.host.parts)
+
+
+def _layer_zone(
+    rules: tuple[Intercept, ...], file_path: Path, source: Path
+) -> str | None:
+    """Return the first zone of the intercept whose host holds `source` the nearest.
 
     A zone GET of the page with that zone selects the same intercept.
     """
-    for rule in intercepts.of(file_path):
-        served = zones_served(rule.file, file_path)
-        if served:
-            return served[0]
+    for rule in sorted(rules, key=_depth, reverse=True):
+        if is_within(source, rule.host):
+            served = zones_served(rule.file, file_path)
+            if served:
+                return served[0]
     return None
 
 
 def intercepted(request: HttpRequest, file_path: Path) -> HttpResponseBase | None:
     """Answer a link to an intercepted page with its layer under `INTERCEPT = "links"`.
 
-    A navigation to the page shown, or one with no origin, renders the page instead.
+    The URL itself, a page outside every host of its intercepts or no origin renders.
     """
     if router_settings().intercept != InterceptMode.LINKS:
         return None
-    href = target_href(request)
     origin = origin_path(request)
-    if origin is None or origin == href:
+    href = target_href(request)
+    rules = intercepts.of(file_path)
+    if origin is None or origin == href or not rules:
         return None
-    zone = _layer_zone(file_path)
+    source = resolve_url_to_page(origin, request)
+    if source is None:
+        return None
+    zone = _layer_zone(rules, file_path, source)
     if zone is None:
         return None
     if partial_intent(request).prefetch:

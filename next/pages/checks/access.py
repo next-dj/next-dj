@@ -169,10 +169,15 @@ def _hosts_zone(page_path: Path) -> bool:
     return any(declared_zones(source) for source in sources)
 
 
+def _declares_guard(page_path: Path) -> bool:
+    """Return whether the context of a page runs a callable declared `guard=True`."""
+    return any(step.guard for step in page.contexts.graph(page_path).steps)
+
+
 def _refusing_renders() -> list[tuple[Path, str]]:
     """Return each page whose `render()` refuses, with what a refusal skips.
 
-    A rule refuses no visitor the `render()` does, so only a guard step stands in.
+    Neither a rule nor a row refuses a visitor the `render()` does, a guard step does.
     """
     owners = action_owners_slot.get().page_files()
     found: list[tuple[Path, str]] = []
@@ -191,14 +196,14 @@ def _refusing_renders() -> list[tuple[Path, str]]:
             )
             if hosts
         ]
-        if hosted and not page.guarded(page_path):
+        if hosted and not _declares_guard(page_path):
             found.append((page_path, " and ".join(hosted)))
     return found
 
 
 @register(NEXT)
 def check_render_refusals(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a `render()` that refuses on a page with no guard step (`next.pages.E050`).
+    """Flag a `render()` that refuses on a page with no guard step (`next.pages.E060`).
 
     Only the view of the page runs its `render()`, so no other entry meets the refusal.
     """
@@ -206,9 +211,10 @@ def check_render_refusals(*args: object, **kwargs: object) -> list[CheckMessage]
         E_PAGE_RENDER_REFUSES_UNGUARDED.emit(
             f"render() in {page_path} refuses a visitor with a redirect, a status "
             "of 300 or above, or a 404, 403 or 400 it raises, and the page hosts "
-            f"{hosted} while it runs no guard step. render() runs only when the page "
-            "itself is visited, so an action POST, a zone morph and a boundary "
-            "reload never meet that refusal, whatever access rule the page declares.",
+            f"{hosted} while it declares no guard step. render() runs only when the "
+            "page itself is visited, so an action POST, a zone morph and a boundary "
+            "reload never meet that refusal, whatever access rule the page declares "
+            "and whatever DObject rows its admission loads.",
             hint=(
                 "Move the check into a @context(..., guard=True) callable, which "
                 "every entry runs. It raises the 404 or 403 the render() raised, or "

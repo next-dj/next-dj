@@ -3,6 +3,7 @@ from unittest import mock
 
 import pytest
 
+from next.intercept import Intercept, intercepts
 from next.pages.loaders import forget_layout_texts
 from next.router.checks import (
     check_inline_scripts,
@@ -83,6 +84,27 @@ from next.pages import context
 def active_tab() -> str:
     return "none"
 """
+_CATEGORY_LAYOUT = "<main>{{ current }}{% template %}</main>"
+_CATEGORY = """
+from next.pages import context
+
+
+@context("current", inherit_context=True)
+def current() -> str:
+    return "category"
+
+template = "category"
+"""
+_PEEK = """
+from next.pages import context
+
+
+@context("current")
+def current() -> str:
+    return "peek"
+
+template = "peek"
+"""
 
 
 @pytest.mark.usefixtures("router_on")
@@ -159,6 +181,27 @@ class TestLayoutPageReads:
         (tmp_path / "ops" / "page.py").write_text(
             _SECTION.replace('"active_tab"', '"other"')
         )
+
+        with patch_checks_route_manager(pages_directory=tmp_path):
+            assert check_layout_page_reads() == []
+
+    @pytest.mark.parametrize(
+        ("source", "served"),
+        [
+            pytest.param('template = "peek"\n', True, id="target-line"),
+            pytest.param(_PEEK, False, id="own-key"),
+        ],
+    )
+    def test_an_intercept_below_the_layout_is_never_read(
+        self, tmp_path: Path, source: str, *, served: bool
+    ) -> None:
+        write_page(tmp_path, "cat", _CATEGORY)
+        (tmp_path / "cat" / "layout.djx").write_text(_CATEGORY_LAYOUT)
+        target = write_page(tmp_path, "cat/[slug]", 'template = "product"\n')
+        modal = write_page(tmp_path, "cat/(.)[slug]", source)
+        forget_layout_texts()
+        if served:
+            intercepts.publish(tmp_path, [Intercept(target, modal, "(.)")])
 
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_layout_page_reads() == []

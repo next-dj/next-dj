@@ -147,6 +147,15 @@ E_BACKEND_STREAM_DATA_ABSTRACT: Final = CheckCode("next.partial.E022")
 Such a class cannot be built, so the first partial response raises at its build.
 """
 
+E_INTERCEPT_FORM_WITHOUT_ZONE: Final = CheckCode("next.partial.E023")
+"""An intercept page renders a `{% form %}` of its own action without a `zone=`.
+
+The name is a literal, the action belongs to the `page.py` of the intercept, and the
+joined context of the intercept runs a guard step or loads a `DObject` row. Only a form
+with `zone=` sends `X-Next-Zone`, so dispatch finds no intercept serving the POST from
+the modal and refuses it with a 403 before the handler runs.
+"""
+
 W_WITH_OVER_ZONE: Final = CheckCode("next.partial.W001")
 """A `{% zone %}` is a direct child of a `{% with %}` block.
 
@@ -219,6 +228,7 @@ __all__ = [
     "E_BACKEND_WITHOUT_PATH",
     "E_COMPOSED_TEMPLATE_SYNTAX",
     "E_DUPLICATE_ZONE",
+    "E_INTERCEPT_FORM_WITHOUT_ZONE",
     "E_INTERCEPT_WITHOUT_ZONE",
     "E_INTERCEPT_ZONE_SHARED",
     "E_MORE_WITHOUT_WINDOW",

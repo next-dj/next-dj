@@ -3,13 +3,9 @@
 import types
 from typing import TYPE_CHECKING
 
-from django.core.exceptions import PermissionDenied
-from django.http import Http404
-
-from next.forms.origin import resolve_origin, resolve_url_to_match
-from next.partial.errors import ForeignPageNotAuthorizedError
+from next.forms.origin import form_origin, resolve_url_to_match
 from next.partial.headers import partial_intent
-from next.partial.intercept import resolve_served_page
+from next.partial.intercept import served_page
 from next.partial.manager import partial_backend_manager
 from next.partial.registry import standalone_zones
 
@@ -31,27 +27,18 @@ def origin_target(request: "HttpRequest") -> "tuple[Path | None, dict[str, objec
 
     Shared by the validate pass and the success funnel, so both share one resolution.
     """
-    match = resolve_origin(request)
+    match = form_origin(request)
     if match is None:
         return None, {}
-    url_kwargs = dict(match.url_kwargs)
-    return served_target(request, match.page_path, url_kwargs), url_kwargs
+    return served_target(request, match.page_path), dict(match.url_kwargs)
 
 
-def served_target(
-    request: "HttpRequest", page_path: "Path | None", url_kwargs: dict[str, object]
-) -> "Path | None":
+def served_target(request: "HttpRequest", page_path: "Path | None") -> "Path | None":
     """Return the page serving the zones the request names over the origin page.
 
-    A refusing intercept is a 403, as the action may have run, and a broken one a 500.
+    The dispatch admitted it before the action ran, so the pick asks no rule again.
     """
-    if page_path is None:
-        return None
-    zones = partial_intent(request).zones
-    try:
-        return resolve_served_page(page_path, zones, request, url_kwargs)
-    except (ForeignPageNotAuthorizedError, Http404) as exc:
-        raise PermissionDenied from exc
+    return None if page_path is None else served_page(request, page_path)
 
 
 def form_zone(request: "HttpRequest", page_path: "Path | None") -> str | None:

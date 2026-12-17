@@ -27,7 +27,7 @@ Terms used throughout the next.dj documentation.
       See :doc:`/content/topics/router/active-links`.
 
    admission
-      The check every entry of a page passes before the page serves it, the declared access rule followed by the :term:`guard steps <guard step>`.
+      The check every entry of a page passes before the page serves it, the declared access rule followed by the :term:`guard steps <guard step>` and the ``DObject`` rows the context callables take, loaded without their bodies.
       A visit, an action posted from the page, a zone request, a wizard step, and the reload of a client-trip boundary all ask it.
       It asks as a GET visit of the page URL, whatever endpoint the request came through, see :ref:`topics-pages-admission-request` and :doc:`/content/topics/access`.
 
@@ -162,7 +162,8 @@ Terms used throughout the next.dj documentation.
       A page checks its own entries through its :term:`guard steps <guard step>` instead.
 
    guard step
-      A callable that every entry of a page runs after the access rule and before the page serves anything, either a ``@context`` callable declared ``guard=True`` or a callable that takes a ``DObject`` row.
+      A ``@context`` callable declared ``guard=True``, which every entry of a page runs after the access rule and before the page serves anything.
+      A ``DObject`` parameter makes no callable a guard step, since the admission loads its row without the body.
       It refuses by raising ``Http404``, ``PermissionDenied``, or ``BadRequest``, or by returning an ``HttpResponse``, and the guard steps after it do not run.
       Part of the :term:`admission` of the page, see *The guard flag* in :doc:`/content/topics/context`.
 
@@ -173,6 +174,7 @@ Terms used throughout the next.dj documentation.
    intercepting route
       A directory named with a ``(.)``, ``(..)`` or ``(...)`` marker and a segment, whose page answers a zone request of the page it targets.
       The router never routes it.
+      Its page reads the context of the target, answers to the rule of the target joined with its own chain, and renders the actions of the target.
       See :ref:`topics-file-router-intercepts`.
 
    job

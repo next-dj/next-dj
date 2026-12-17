@@ -253,32 +253,42 @@ Intercepting routes
 -------------------
 
 An intercepting page serves a zone of a target page in place of the target, so a modal can open over the page that links to it.
-The page of an intercept directory such as ``feed/(..)photo/[int:photo]/`` declares its own access, and the framework enforces two chains on every zone request over the target.
-One is the chain of the target and the other is the chain of the intercept, each climbing its own ancestors.
-The stricter wins.
-A denial of the target is the response of the request.
+The page of an intercept directory such as ``feed/(..)photo/[int:photo]/`` answers to one rule, the rule of its target joined with the chain of its own file.
+That chain climbs the directories on disk from the root of the tree down to the intercepting page, so the ``page.py`` files of the section that holds the marked directory bind the modal as they bind the pages of that section.
+A chain that declares nothing adds nothing, so an intercepting page over a target repeats none of the rules of the target.
+The rule of the target always holds in the modal, whatever the chain of the intercepting page declares.
 
-The intercept is chosen after the target passes and after the ``render()`` of the target runs.
-A denial of the intercept is the response as well, a 403, a 404, or a login redirect, and the request never falls back to the target.
-A ``render()`` of the target that returns a refusal string does not stop an intercept.
-The target refuses by raising ``PermissionDenied`` or ``Http404``, or by returning an ``HttpResponse``.
-The ``render()`` of an intercept page never runs.
+The target decides the default login, see :ref:`topics-access-default-login`.
+An intercepting page whose chain declares nothing over a target that calls ``page.public()`` admits an anonymous visitor under ``LOGIN_REQUIRED`` or ``LoginRequiredMiddleware``.
+``page.public()`` in the chain of the intercepting page lifts what that chain requires above it and nothing the target requires.
+``manage.py routes`` and ``manage.py permissions`` show the joined rule on the row of the intercepting page, see :doc:`/content/ref/management`.
+
+A zone GET over a target with intercepting pages runs in the order below.
+
+#. The intercepting page that serves the requested zones is picked from the zone names, with nothing rendered.
+#. That page is admitted once, its joined rule, the guard steps of the target and of the intercepting page, and their ``DObject`` rows.
+   A refusal is the response, a 403, a 404, or a login redirect, sent ``private, no-store`` with the partial ``Vary`` headers, and the request never falls back to the target.
+#. The ``render()`` of the target runs, and an ``HttpResponse`` it returns is the response.
+#. A version the client asserts that the server does not hold answers 409.
+#. The zone renders from the template of the intercepting page.
+
+A refusal on that request reports as a refusal of the intercepting page, whichever part of the joined rule refused.
+It sends ``page_access_denied`` with the file of the intercepting page and ``intercept_access_denied`` with the target, see :doc:`/content/ref/signals`.
+The ``render()`` of an intercept page never runs, and :checkcode:`next.pages.E047` reports one.
 
 The URL kwargs of a zone request are the ones of the target URL.
 An object permission on the intercept, ``page.permission_required(perm, obj=DObject[Photo])``, loads the row by the matching kwarg of the target.
 ``manage.py check`` reports a kwarg the target lacks as :checkcode:`next.deps.E007`.
 
-The intercept falls under the default login, see :ref:`topics-access-default-login`.
-An intercept that declares nothing requires a login under ``LOGIN_REQUIRED`` or ``LoginRequiredMiddleware`` even over a target that calls ``page.public()``, and an anonymous visitor then gets a login redirect inside the modal.
-``manage.py check`` warns with :checkcode:`next.pages.W027`, and ``page.public()`` on the intercept lifts the default.
-
-A form or an action posted from the modal travels the form path, where a denied intercept answers 403, also under a login rule, since that path sends no redirect.
-An action keeps the rule of its owner joined with the rule of the posted origin, so the guard of an action protects a mutation and the modal does not.
-An action declared in the intercept ``page.py`` is owned by the intercept chain.
+A form or an action posted from the modal names the target as its origin and the zone of the intercepting page, so the intercepting page serves the POST.
+The dispatcher asks its joined rule in place of the admission of the target before the handler runs, so a refused POST writes nothing.
+A refusal answers its 403 or 404, the response a guard step returned, or a redirect to the login page whose ``next`` is the page under the modal, and it sends the same two signals a refused zone GET sends.
+An action keeps the rule of its owner joined with that admission, so the guard of an action protects a mutation and the modal does not lift it.
+An action declared in the intercept ``page.py`` answers to the joined rule, and it reaches the directory of the target, so the modal posts it with the origin of the target.
 
 Zone names are public markup and not secrets.
-A user who passes the target gets a 403 or a login redirect for a real intercept zone and a 400 for an unknown one.
-Only a GET or a HEAD selects an intercept, so a POST naming the zone reaches the target.
+A user the target admits gets a 403 or a login redirect for a real intercept zone whose own chain refuses them, and a 400 for an unknown one.
+Only a GET or a HEAD to the target URL selects an intercept, so a POST to that URL naming the zone reaches the target.
 
 See :doc:`/content/howto/open-a-page-as-a-modal-over-another` for a walkthrough and :doc:`/content/topics/partial-rendering/layers` for the layer runtime.
 
@@ -309,7 +319,7 @@ A ``page.py`` that raises while importing closes its own page and every page bel
 Their views raise ``PageModuleImportError`` and answer 500, and the actions of that part of the tree are refused the same way.
 Under the default login an anonymous request meets the login redirect first, the answer ``LoginRequiredMiddleware`` gives before any view runs, so the key and the middleware answer alike and the redirect tells nothing about the broken file.
 A ``Patches.morph`` onto a page under a broken ``page.py`` raises ``PageModuleImportError`` too.
-An intercept page under a broken ``page.py`` is refused as a routed page is, on a zone request and inside ``Patches.morph_zone`` or a form outcome alike.
+An intercept page under a broken ``page.py``, or over a target under one, is refused as a routed page is, on a zone request, on a form or action POST from its modal, and inside ``Patches.morph_zone`` alike.
 The chain is read again on every request while a file in it is broken, so a fixed ``page.py`` serves on the next request.
 ``manage.py check`` reports the failure as :checkcode:`next.pages.E007`.
 

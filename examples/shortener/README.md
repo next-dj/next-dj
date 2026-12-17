@@ -12,7 +12,7 @@ This is the example to read first. It is the smallest complete project in the ca
 | `/s/<slug>/` | 302 redirect to the original URL, bumps the click counter. |
 | `/admin/` | Top ten links with a delete button per row, plus the unflushed click counters. Nested admin layout with a subnav. |
 | `/admin/stats/` | Totals for links, persisted clicks, and pending clicks, plus the live per-action dispatch counters. |
-| `/admin/links/<slug>/` | Link detail, resolved through a custom `DBySlug[Link]` DI provider. Edits the destination of that link and resets its cached clicks. The `View details` link on `/admin/` opens it as a quick look modal over the list. |
+| `/admin/links/<slug>/` | Link detail, resolved through a custom `DBySlug[Link]` DI provider. Edits the destination of that link and resets its cached clicks. The `View details` link on `/admin/` opens it as a quick look modal over the list, whose save returns to the list. |
 | `/robots.txt` | Rendered from `config/robots.py`, keeps crawlers off the `/s/` redirects. |
 
 ## How to run
@@ -78,11 +78,13 @@ Ancestor layouts cascade: `pages/admin/stats/` inherits `pages/admin/layout.djx`
     {% /slot %}
   {% /component %}
 
+  {% component "flash_messages" %}
+
   {% template %}
 </div>
 ```
 
-The placeholder is empty. The outer toolbar stays visible on every admin sub-page.
+The placeholder is empty. The outer toolbar stays visible on every admin sub-page, and the `flash_messages` component under it shows the success message of a form saved on any of them.
 
 ### 3. Context functions: feeding data to the template
 
@@ -174,7 +176,7 @@ The `{% form "name" %}` tag resolves the form to its stable UID endpoint, inject
 
 > `{% form %}`, `{% component %}`, `{% collect_styles %}`, `{% url %}` etc. are all globally loaded template tags. **Do not** write `{% load forms components next_static %}`, because the `next.templates.NextTemplates` backend in `TEMPLATES` adds them as Django builtins.
 
-The destination of a link is edited on its detail page, `/admin/links/<slug>/`, so the row being edited is named by the URL and nothing in the form body:
+The destination of a link is edited on its detail page, `/admin/links/<slug>/`, and in the quick look of section 15 over the same URL, so the row being edited is named by the URL and nothing in the form body:
 
 ```python
 class EditLinkForm(ModelForm):
@@ -383,9 +385,24 @@ URL                       Name  File                                            
 /admin/links/<str:slug>/  -     shortener/pages/admin/(.)links/[slug]/page.py  public  link-peek
 ```
 
-The intercept [`page.py`](shortener/pages/admin/%28.%29links/%5Bslug%5D/page.py) declares `page.public()` like every page of this example, resolves the row through `DBySlug[Link]` from the `slug` of the target URL, and adds the clicks still waiting in the cache. Its metadata titles the tab `Quick look · peeked · next.dj shortener` until the modal closes. The [`template.djx`](shortener/pages/admin/%28.%29links/%5Bslug%5D/template.djx) wraps the `link_card` and two `stat_card` tiles in `{% zone "link-peek" %}` and leaves the reset form out, so the destructive action lives on the full page only.
+An intercept is a view of its target. A zone GET of the quick look runs the context of the link page, so the template reads the `link` that `link_context` builds, and the intercept [`page.py`](shortener/pages/admin/%28.%29links/%5Bslug%5D/page.py) declares only what the modal shows beyond the page, the clicks still waiting in the cache. Both resolve the row through `DBySlug[Link]` from the `slug` of the target URL. Its metadata folds over the metadata of the link page and titles the tab `Quick look · peeked · next.dj shortener` until the modal closes. The access rule of the intercept is the rule of the link page joined with what its own path declares. The link page calls `page.public()`, so the quick look is public with no declaration of its own, and the `Access` column above shows that joined rule.
 
-`TestLinkPeek` pins the server side and [`tests/e2e/test_peek.py`](tests/e2e/test_peek.py) drives the modal in a browser, the URL and title on open and close, Back, Escape, reload and the link to the full page.
+#### Editing the destination from the modal
+
+The [`template.djx`](shortener/pages/admin/%28.%29links/%5Bslug%5D/template.djx) wraps the `link_card`, two `stat_card` tiles and the edit form of the link page in `{% zone "link-peek" %}`:
+
+```django
+{% form "edit_link_form" zone="link-peek" class="space-y-2" %}
+  <input id="peek_url" name="url" type="url" value="{{ form.url.value }}">
+  <button type="submit">Save</button>
+{% endform %}
+```
+
+The intercept declares no form. A name in its template resolves against its own `page.py` first, then against the page of its target, then against the shared actions, so `edit_link_form` is the `EditLinkForm` of section 5 with the same endpoint and the same owner rule. The form posts the target URL as its origin, so `instance_from_url` binds the row the modal shows. The runtime sends the address of the page under the modal in `X-Next-Origin`, and the dispatcher admits the POST under the rule of the quick look before the form runs.
+
+A valid save ends in the default `on_valid` of a `ModelForm`, which saves the row and calls `redirect_back`. The return page of a POST from a modal is the page under it, so the response is a `visit` of `/admin/`, the runtime closes the modal with a full load of the list, and the row shows the new destination under the `Destination updated.` message the admin layout renders. The same form on the full link page has no modal around it, so `redirect_back` returns to `/admin/links/<slug>/` there. An invalid URL never reaches `on_valid`, and the dispatcher morphs `link-peek` with the error inside the open modal. The quick look leaves the reset form out, so the destructive action lives on the full page only. The zone answer now carries a CSRF token beside the slug, and the `page.compress(enabled=False)` of the link page of section 16 keeps it plain as well.
+
+`TestLinkPeek` pins the server side, the form in the zone, the `visit` of the list after a save and the error morphed into the modal. [`tests/e2e/test_peek.py`](tests/e2e/test_peek.py) drives the modal in a browser, the URL and title on open and close, Back, Escape, reload, the link to the full page, and a save that lands on the list with the new destination.
 
 ### 16. Keeping one page out of compression
 

@@ -3,7 +3,7 @@ from typing import cast
 from django import forms as django_forms
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDict
 
-from next.forms import Form, OriginMatch, resolve_origin
+from next.forms import Form, OriginMatch, form_origin
 from next.partial import Patches, zone_requested
 from next.realtime import publish
 from next.urls import page_reverse, with_query
@@ -96,7 +96,7 @@ class AutoRefreshForm(Form):
         The action URL carries no `?refresh=`, so the overrides hand the choice over.
         """
         chosen = self.cleaned_data["refresh"]
-        origin = cast("OriginMatch", resolve_origin(request))
+        origin = cast("OriginMatch", form_origin(request))
         href = with_query(origin.origin, refresh=chosen)
         return (
             Patches(request)

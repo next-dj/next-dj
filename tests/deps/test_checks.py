@@ -6,6 +6,7 @@ import pytest
 from django import forms as django_forms
 from django.contrib.auth.models import Group, Permission
 from django.core.checks import CheckMessage
+from django.urls import resolve
 
 from next.components.context import component
 from next.deps import DObject, current_resolver
@@ -79,6 +80,29 @@ ROSTER_CHILD = """
 @context("roster")
 def roster(group: DObject[Group, "permissions"]) -> Group:
     return group
+"""
+
+TARGET_CONTEXT = """
+@context("photo")
+def photo(photo: DObject[Group]) -> Group:
+    return photo
+
+
+@context("caption")
+def caption() -> str:
+    return "caption"
+"""
+
+READS_TARGET_ROW = """
+@context("more")
+def more(photo: Group) -> list[Group]:
+    return [photo]
+"""
+
+READS_TARGET_KEY = """
+@context("more")
+def more(caption: str) -> str:
+    return caption
 """
 
 COMPONENT_SOURCE = """
@@ -874,6 +898,28 @@ class TestInterceptPages:
         )
         with installed_apps(tmp_path, "wallets", urlconf=urlconf):
             assert check_object_page_bindings() == []
+
+    @pytest.mark.parametrize("resolved", [False, True], ids=["fresh", "resolved"])
+    @pytest.mark.parametrize(
+        ("check", "source"),
+        [
+            pytest.param(check_marker_types, READS_TARGET_ROW, id="key-named-as-kwarg"),
+            pytest.param(check_unanswered_parameters, READS_TARGET_KEY, id="key"),
+        ],
+    )
+    def test_a_target_key_read_by_name_is_answered(
+        self, tmp_path: Path, check: CheckFunction, source: str, *, resolved: bool
+    ) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "photo/[int:photo]", HEADER + TARGET_CONTEXT)
+        write_page(root, "photo/(.)[int:photo]", HEADER + source)
+
+        with routed(root):
+            if resolved:
+                resolve("/photo/3/")
+            messages = check()
+
+        assert messages == []
 
 
 class TestLoaderSettings:

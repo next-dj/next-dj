@@ -6,15 +6,6 @@ from next import context, page
 from next.pages import MetadataDict
 
 
-page.public()
-
-
-@context("link")
-def link(item: DBySlug[Link]) -> Link:
-    """Inject the link the quick view covers."""
-    return item
-
-
 @context("pending")
 def pending(item: DBySlug[Link]) -> int:
     """Return the clicks the cache holds for the link and the database does not."""

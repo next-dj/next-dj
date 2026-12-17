@@ -1,8 +1,12 @@
+from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from next.intercept import Intercept, InterceptTable
+from next.intercept import Intercept, InterceptTable, intercepts
+from next.ports import PortSlot, RouteAccess
+from tests.support.cases.intercepts import RULE_FOR_CASES, RuleForCase
 
 
 def _rule(target: str, name: str, marker: str = "(.)") -> Intercept:
@@ -149,17 +153,144 @@ class TestClear:
         assert table.all() == ()
         assert table.of(rule.target_file) == ()
 
-    def test_clear_bumps_the_generation(self, table: InterceptTable) -> None:
+    def test_clear_moves_the_generation_to_its_version(
+        self, table: InterceptTable
+    ) -> None:
         before = table.generation
 
         table.clear()
 
-        assert table.generation == before + 1
+        assert table.generation != before
+        assert table.generation == table.version
 
     def test_a_publish_leaves_the_generation(self, table: InterceptTable) -> None:
+        before = table.generation
+
         table.publish(Path("/tree"), [_rule("feed", "feed/(.)photo")])
 
-        assert table.generation == 0
+        assert table.generation == before
+
+
+def _publish_one(table: InterceptTable) -> None:
+    table.publish(Path("/tree"), [_rule("feed", "feed/(.)photo")])
+
+
+def _refuse_stale(table: InterceptTable) -> None:
+    table.publish(Path("/tree"), [], generation=table.generation - 1)
+
+
+@pytest.mark.parametrize(
+    ("move", "moves"),
+    [
+        pytest.param(_publish_one, True, id="publish"),
+        pytest.param(InterceptTable.clear, True, id="clear"),
+        pytest.param(_refuse_stale, False, id="stale_publish"),
+    ],
+)
+def test_a_change_draws_a_version(table: InterceptTable, move, moves) -> None:
+    before = table.version
+
+    move(table)
+
+    assert (table.version != before) is moves
+
+
+_HELD = (_rule("feed", "feed/(.)a"), _rule("feed", "feed/(.)b"))
+
+
+def _hold_nothing(_table: InterceptTable) -> None:
+    return None
+
+
+def _hold_rules(table: InterceptTable) -> None:
+    table.publish(Path("/tree"), _HELD)
+
+
+@pytest.mark.parametrize(
+    ("hold", "held"),
+    [
+        pytest.param(_hold_nothing, (), id="nothing-held"),
+        pytest.param(_hold_rules, _HELD, id="rules"),
+    ],
+)
+def test_a_publish_of_the_rules_held_is_no_change(
+    table: InterceptTable,
+    hold: Callable[[InterceptTable], None],
+    held: tuple[Intercept, ...],
+) -> None:
+    hold(table)
+    before = table.version
+
+    published = table.publish(Path("/tree"), reversed(held))
+
+    assert (published, table.version, table.holds(Path("/tree"))) == (
+        False,
+        before,
+        True,
+    )
+
+
+class TestRuleFor:
+    """The rule of an intercept page is found by its own file with one dict get."""
+
+    @pytest.mark.parametrize("spell", [Path, str], ids=["path", "string"])
+    @pytest.mark.parametrize("case", RULE_FOR_CASES, ids=lambda case: case.id)
+    def test_the_rule_of_a_file(
+        self, table: InterceptTable, case: RuleForCase, spell: Callable[[str], object]
+    ) -> None:
+        rules = [_rule(target, name) for target, name in case.published]
+        table.publish(Path("/tree"), rules)
+
+        found = table.rule_for(spell(f"/tree/{case.asked}/page.py"))
+
+        assert found == (None if case.expected is None else rules[case.expected])
+
+    @pytest.mark.parametrize(
+        ("after", "expected"),
+        [
+            pytest.param([], None, id="dropped"),
+            pytest.param([_rule("blog", "feed/(.)photo")], 0, id="retargeted"),
+        ],
+    )
+    def test_a_republish_replaces_the_rule_of_a_file(
+        self, table: InterceptTable, after, expected
+    ) -> None:
+        rule = _rule("feed", "feed/(.)photo")
+        table.publish(Path("/tree"), [rule])
+
+        table.publish(Path("/tree"), after)
+
+        assert table.rule_for(rule.file) == (None if expected is None else after[0])
+
+    def test_another_root_keeps_its_rules(self, table: InterceptTable) -> None:
+        kept = _rule("blog", "blog/(.)post")
+        table.publish(Path("/one"), [_rule("feed", "feed/(.)photo")])
+        table.publish(Path("/two"), [kept])
+
+        table.publish(Path("/one"), [])
+
+        assert table.rule_for(kept.file) == kept
+
+    def test_clear_drops_every_file(self, table: InterceptTable) -> None:
+        rule = _rule("feed", "feed/(.)photo")
+        table.publish(Path("/tree"), [rule])
+
+        table.clear()
+
+        assert table.rule_for(rule.file) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "host"),
+    [
+        pytest.param("feed/(.)photo", "/tree/feed", id="marked-page"),
+        pytest.param("feed/(.)photo/[int:pk]", "/tree/feed", id="page-below-marker"),
+        pytest.param("(shop)/(..)cart/(group)", "/tree/(shop)", id="groups-around"),
+        pytest.param("(...)login", "/tree", id="marker-at-root"),
+    ],
+)
+def test_the_host_holds_the_marked_directory(name: str, host: str) -> None:
+    assert _rule("feed", name).host == Path(host)
 
 
 class TestGeneration:
@@ -191,3 +322,139 @@ class TestGeneration:
 
         assert published is False
         assert table.all() == ()
+
+
+_FILLED = _rule("feed", "feed/(.)photo")
+
+
+def _filled_table(*, ready: bool = True) -> tuple[InterceptTable, list[int]]:
+    calls: list[int] = []
+
+    def source() -> bool:
+        calls.append(len(calls))
+        table.publish(Path("/tree"), [_FILLED])
+        return ready
+
+    table = InterceptTable(source)
+    return table, calls
+
+
+def _of(table: InterceptTable) -> object:
+    return table.of(_FILLED.target_file)
+
+
+def _rule_for(table: InterceptTable) -> object:
+    return table.rule_for(_FILLED.file)
+
+
+def _all(table: InterceptTable) -> object:
+    return table.all()
+
+
+def _version(table: InterceptTable) -> object:
+    return table.version
+
+
+_READS = [
+    pytest.param(_of, id="of"),
+    pytest.param(_rule_for, id="rule_for"),
+    pytest.param(_all, id="all"),
+    pytest.param(_version, id="version"),
+]
+
+
+class TestFill:
+    """A read fills the table from its source once per clear."""
+
+    @pytest.mark.parametrize("read", _READS)
+    def test_every_read_fills_once_per_clear(
+        self, read: Callable[[InterceptTable], object]
+    ) -> None:
+        table, calls = _filled_table()
+
+        read(table)
+        read(table)
+        table.clear()
+        read(table)
+
+        assert len(calls) == 2
+
+    def test_a_version_read_first_stamps_the_filled_table(self) -> None:
+        table, _calls = _filled_table()
+
+        stamp = table.version
+        rules = (table.of(_FILLED.target_file), table.rule_for(_FILLED.file))
+
+        assert (rules, table.version) == (((_FILLED,), _FILLED), stamp)
+
+    def test_a_source_not_ready_is_asked_again(self) -> None:
+        table, calls = _filled_table(ready=False)
+
+        table.all()
+        table.all()
+
+        assert len(calls) == 2
+
+    def test_a_clear_inside_the_fill_leaves_the_table_unfilled(self) -> None:
+        calls: list[int] = []
+
+        def source() -> bool:
+            calls.append(len(calls))
+            if len(calls) == 1:
+                table.clear()
+            return True
+
+        table = InterceptTable(source)
+
+        stamps = {table.version for _read in range(3)}
+
+        assert (stamps, len(calls)) == ({table.generation}, 2)
+
+    def test_a_read_inside_the_fill_takes_the_table_as_is(self) -> None:
+        seen: list[tuple[Intercept, ...]] = []
+
+        def source() -> bool:
+            seen.append(table.all())
+            table.publish(Path("/tree"), [_FILLED])
+            return True
+
+        table = InterceptTable(source)
+
+        assert table.all() == (_FILLED,)
+        assert seen == [()]
+
+
+@pytest.mark.parametrize(
+    ("published", "after", "held"),
+    [
+        pytest.param(Path("/tree"), _hold_nothing, True, id="published"),
+        pytest.param(Path("/other"), _hold_nothing, False, id="another-root"),
+        pytest.param(Path("/tree"), InterceptTable.clear, False, id="cleared"),
+    ],
+)
+def test_a_root_is_held_from_its_publish_to_the_next_clear(
+    table: InterceptTable,
+    published: Path,
+    after: Callable[[InterceptTable], None],
+    *,
+    held: bool,
+) -> None:
+    table.publish(published, [])
+
+    after(table)
+
+    assert table.holds(Path("/tree")) is held
+
+
+def test_the_process_table_fills_through_the_route_access_port_once_bound() -> None:
+    slot: PortSlot[RouteAccess] = PortSlot("route access port")
+    access = MagicMock(spec=RouteAccess)
+    intercepts.clear()
+
+    with patch("next.intercept.route_access_slot", slot):
+        intercepts.all()
+        slot.set(access)
+        intercepts.all()
+        intercepts.all()
+
+    assert access.publish_intercepts.call_count == 1

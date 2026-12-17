@@ -233,7 +233,7 @@ component.<span class="c-fn">defer</span>(timeout=<span class="c-str">"1s"</span
             <span class="c-str">f"poll:{choice.poll_id}"</span>,
             <span class="c-fn">Patches</span>(request).<span class="c-fn">refresh</span>(zone=<span class="c-str">"poll-results"</span>),
         )
-        <span class="c-kw">return</span> <span class="c-fn">redirect_to_origin</span>(request)</pre>
+        <span class="c-kw">return</span> <span class="c-fn">redirect_back</span>(request)</pre>
         </div>
       </article>
 

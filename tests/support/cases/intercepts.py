@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from next.pages.lineage import LineRole
+
 
 def zone_body(*names: str) -> str:
     """Return a template body declaring each of `names` as an own standalone zone."""
@@ -155,6 +157,50 @@ ORDER_CASES: tuple[OrderCase, ...] = (
     OrderCase("a_dynamic_unknown_zone", "both", 400, dynamic=True, zone="ghost"),
 )
 
+PLAIN_ORDER_CASES: tuple[OrderCase, ...] = (
+    OrderCase(
+        "anonymous_before_a_stale_version",
+        "anonymous",
+        302,
+        target="view",
+        version="stale",
+    ),
+    OrderCase(
+        "anonymous_before_an_unknown_zone",
+        "anonymous",
+        302,
+        target="view",
+        zone="ghost",
+    ),
+    OrderCase(
+        "anonymous_before_a_dynamic_body", "anonymous", 302, target="view", dynamic=True
+    ),
+    OrderCase(
+        "denial_before_a_stale_version", "visitor", 403, target="view", version="stale"
+    ),
+    OrderCase(
+        "denial_before_an_unknown_zone", "visitor", 403, target="view", zone="ghost"
+    ),
+    OrderCase(
+        "denial_before_a_dynamic_body", "visitor", 403, target="view", dynamic=True
+    ),
+    OrderCase(
+        "a_dynamic_body_before_a_stale_version",
+        "both",
+        400,
+        dynamic=True,
+        version="stale",
+    ),
+    OrderCase(
+        "a_stale_version_before_an_unknown_zone",
+        "both",
+        409,
+        zone="ghost",
+        version="stale",
+    ),
+)
+"""Requests to a target no intercept serves, each `intercept` left unused."""
+
 
 @dataclass(frozen=True, slots=True)
 class ObjectCase:
@@ -199,6 +245,65 @@ OBJECT_CASES: tuple[ObjectCase, ...] = (
         "a_row_the_scope_hides", "ada", 404, intercept="auth.edit_group", group="x:ada"
     ),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class JoinedRuleCase:
+    """One target rule, one intercept rule and the rule its host passes down.
+
+    `words` spells each requirement of the intercept rule as `<file> <ask>` in order.
+    """
+
+    target: str
+    intercept: str
+    host: str
+    words: tuple[str, ...]
+    public: bool = False
+
+    @property
+    def id(self) -> str:
+        """Return the three rules the case joins."""
+        return f"{self.target}-{self.intercept}-{self.host}"
+
+
+JOINED_RULE_CASES: tuple[JoinedRuleCase, ...] = (
+    JoinedRuleCase("public", "none", "none", (), public=True),
+    JoinedRuleCase("public", "none", "login", ("host login",)),
+    JoinedRuleCase("public", "public", "none", (), public=True),
+    JoinedRuleCase("public", "public", "login", (), public=True),
+    JoinedRuleCase("public", "login", "none", ("intercept login",)),
+    JoinedRuleCase("public", "login", "login", ("host login", "intercept login")),
+    JoinedRuleCase("public", "add", "none", ("intercept add_user",)),
+    JoinedRuleCase("public", "add", "login", ("host login", "intercept add_user")),
+    JoinedRuleCase("login", "none", "none", ("target login",)),
+    JoinedRuleCase("login", "none", "login", ("target login", "host login")),
+    JoinedRuleCase("login", "public", "none", ("target login",)),
+    JoinedRuleCase("login", "public", "login", ("target login",)),
+    JoinedRuleCase("login", "login", "none", ("target login", "intercept login")),
+    JoinedRuleCase(
+        "login", "login", "login", ("target login", "host login", "intercept login")
+    ),
+    JoinedRuleCase("login", "add", "none", ("target login", "intercept add_user")),
+    JoinedRuleCase(
+        "login", "add", "login", ("target login", "host login", "intercept add_user")
+    ),
+    JoinedRuleCase("view", "none", "none", ("target view_user",)),
+    JoinedRuleCase("view", "none", "login", ("target view_user", "host login")),
+    JoinedRuleCase("view", "public", "none", ("target view_user",)),
+    JoinedRuleCase("view", "public", "login", ("target view_user",)),
+    JoinedRuleCase("view", "login", "none", ("target view_user", "intercept login")),
+    JoinedRuleCase(
+        "view", "login", "login", ("target view_user", "host login", "intercept login")
+    ),
+    JoinedRuleCase("view", "add", "none", ("target view_user", "intercept add_user")),
+    JoinedRuleCase(
+        "view", "add", "login", ("target view_user", "host login", "intercept add_user")
+    ),
+    JoinedRuleCase("open", "none", "none", ()),
+    JoinedRuleCase("open", "public", "none", ()),
+    JoinedRuleCase("open", "public", "login", ()),
+)
+"""Every target and intercept rule, with and without a login the host passes down."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,5 +485,171 @@ BODY_CASES: tuple[BodyCase, ...] = (
         ),
         None,
         False,
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ZonelessFormCase:
+    """One form in an intercept zone, whether the target guards, and the E023 verdict."""
+
+    id: str
+    form: str
+    guarded: bool
+    flagged: bool
+
+
+ZONELESS_FORM_CASES: tuple[ZonelessFormCase, ...] = (
+    ZonelessFormCase("own_action_without_zone", '{% form "peek_save" %}', True, True),
+    ZonelessFormCase(
+        "own_action_with_zone", '{% form "peek_save" zone="peek" %}', True, False
+    ),
+    ZonelessFormCase(
+        "target_action_without_zone", '{% form "save_note" %}', True, False
+    ),
+    ZonelessFormCase("unguarded_target", '{% form "peek_save" %}', False, False),
+    ZonelessFormCase("variable_name", "{% form chosen %}", True, False),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PostRefusalCase:
+    """A modal POST refused by the rule of `ruled`, `target` or `intercept`.
+
+    `announced` names each signal sent as its kind, its file and its target file.
+    """
+
+    id: str
+    user: str
+    group: str
+    ruled: str
+    zone: str | None
+    status: int
+    announced: tuple[tuple[str, str, str | None], ...]
+
+
+_BY_INTERCEPT = (("page", "intercept", None), ("intercept", "intercept", "target"))
+
+POST_REFUSAL_CASES: tuple[PostRefusalCase, ...] = (
+    PostRefusalCase(
+        "login", "anonymous", "t:ada", "intercept", "peek", 302, _BY_INTERCEPT
+    ),
+    PostRefusalCase("refused", "bob", "t:ada", "intercept", "peek", 403, _BY_INTERCEPT),
+    PostRefusalCase("hidden", "ada", "x:ada", "intercept", "peek", 404, _BY_INTERCEPT),
+    PostRefusalCase(
+        "unserved", "bob", "t:ada", "target", None, 403, (("page", "target", None),)
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RuleForCase:
+    """The intercepts published as target and file trails, the file asked, the match.
+
+    `expected` is the index of the published rule found, `None` when none is.
+    """
+
+    id: str
+    published: tuple[tuple[str, str], ...]
+    asked: str
+    expected: int | None
+
+
+RULE_FOR_CASES: tuple[RuleForCase, ...] = (
+    RuleForCase("published", (("feed", "feed/(.)photo"),), "feed/(.)photo", 0),
+    RuleForCase("target", (("feed", "feed/(.)photo"),), "feed", None),
+    RuleForCase("unknown", (("feed", "feed/(.)photo"),), "blog", None),
+    RuleForCase(
+        "second_over_one_target",
+        (("feed", "feed/(.)alpha"), ("feed", "feed/(.)zeta")),
+        "feed/(.)zeta",
+        1,
+    ),
+)
+
+_INHERITED = LineRole.INHERITED
+_BASE = LineRole.BASE
+_OWN = LineRole.OWN
+
+
+@dataclass(frozen=True, slots=True)
+class LineCase:
+    """The rules published, the page asked for, its line by trail and its target.
+
+    Each rule pairs a target trail with the trail of the intercept over it.
+    """
+
+    id: str
+    rules: tuple[tuple[str, str], ...]
+    trail: str
+    expected: tuple[tuple[str, int, LineRole], ...]
+    target: str | None
+
+
+LINE_CASES: tuple[LineCase, ...] = (
+    LineCase(
+        "routed_page",
+        (),
+        "a/b",
+        (("", 2, _INHERITED), ("a", 1, _INHERITED), ("a/b", -1, _OWN)),
+        None,
+    ),
+    LineCase(
+        "target_of_an_intercept",
+        (("feed/[id]", "feed/(.)[id]"),),
+        "feed/[id]",
+        (("", 2, _INHERITED), ("feed", 1, _INHERITED), ("feed/[id]", -1, _OWN)),
+        None,
+    ),
+    LineCase(
+        "intercept_in_its_marked_directory",
+        (("feed/[id]", "feed/(.)[id]"),),
+        "feed/(.)[id]",
+        (
+            ("", -1, _INHERITED),
+            ("feed", -1, _INHERITED),
+            ("feed/[id]", -1, _BASE),
+            ("feed/(.)[id]", -1, _OWN),
+        ),
+        "feed/[id]",
+    ),
+    LineCase(
+        "host_pages_above_the_marker_left_out",
+        (("photo/[id]", "shop/(...)photo/[id]"),),
+        "shop/(...)photo/[id]",
+        (
+            ("", -1, _INHERITED),
+            ("photo", -1, _INHERITED),
+            ("photo/[id]", -1, _BASE),
+            ("shop/(...)photo", 1, _INHERITED),
+            ("shop/(...)photo/[id]", -1, _OWN),
+        ),
+        "photo/[id]",
+    ),
+    LineCase(
+        "carriers_through_a_group",
+        (("photo/[id]", "(.)photo/(g)/[id]"),),
+        "(.)photo/(g)/[id]",
+        (
+            ("", -1, _INHERITED),
+            ("photo", -1, _INHERITED),
+            ("photo/[id]", -1, _BASE),
+            ("(.)photo", 2, _INHERITED),
+            ("(.)photo/(g)", 1, _INHERITED),
+            ("(.)photo/(g)/[id]", -1, _OWN),
+        ),
+        "photo/[id]",
+    ),
+    LineCase(
+        "no_marked_directory_carries_nothing",
+        (("photo/[id]", "wide"),),
+        "wide",
+        (
+            ("", -1, _INHERITED),
+            ("photo", -1, _INHERITED),
+            ("photo/[id]", -1, _BASE),
+            ("wide", -1, _OWN),
+        ),
+        "photo/[id]",
     ),
 )

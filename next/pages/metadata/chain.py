@@ -13,9 +13,12 @@ from next.deps.resolver import current_resolver
 from next.deps.scope import bridged_scope
 from next.diagnostics import FailureLog, exception_text, type_name
 from next.grammar import is_intercept_name, is_route_group, strip_route_groups
+from next.intercept import intercepts
 from next.introspect import callable_name, is_coroutine_callable
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
-from next.pages.loaders import AncestorStamps, load_page_module
+from next.pages.lineage import lineage
+from next.pages.loaders import AncestorStamps, load_page_module, page_tree_depth
+from next.pages.paths import page_path_info
 
 from .fold import (
     EMPTY_STATE,
@@ -45,6 +48,7 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
 
     from next.diagnostics import Guard
+    from next.pages.lineage import Lineage
 
     from .registry import PageMetadataEntry, PageMetadataRegistry
 
@@ -101,6 +105,7 @@ class ChainEntry:
     ancestors: AncestorStamps
     registry_stamps: tuple[int | None, ...]
     registry_version: int
+    table_version: int
     site: Segment
     sources: tuple[ChainSource, ...]
     prefix: FoldState
@@ -124,36 +129,64 @@ class StaticMetadata(NamedTuple):
 
 
 class _Walk(NamedTuple):
-    """The ancestor modules one build reads, with the stamps taken before reading."""
+    """The modules of the line one build reads, with the stamps taken before reading.
+
+    `target` names the page an intercept serves over, whose callable runs as its own.
+    """
 
     ancestors: AncestorStamps
     modules: tuple[types.ModuleType | None, ...]
     registry_version: int
     registry_stamps: tuple[int | None, ...]
+    table_version: int
+    target: Path | None
+
+
+def _tree_line(file_path: Path, line: Lineage) -> tuple[Path, ...]:
+    """Return the `page.py` files of `line` inside the page tree, root first.
+
+    The target of an intercept heads the line, so its depth in the tree makes the cut.
+    """
+    head = file_path if line.target is None else line.target
+    above = len(page_path_info(head).ancestors) - page_tree_depth(head.parent)
+    return tuple(member.file for member in line.pages[max(above, 0) :])
 
 
 def _begin(registry: PageMetadataRegistry, file_path: Path) -> _Walk:
-    """Load the ancestors of `file_path` and stamp the loads and the registry."""
-    ancestors, modules = AncestorStamps.begin(file_path).loaded()
+    """Load the line of `file_path` and stamp the loads, the registry and the table."""
+    table_version = intercepts.version
+    line = lineage(file_path)
+    ancestors, modules = AncestorStamps.of(_tree_line(file_path, line)).loaded()
     registry_version = registry.version
-    return _Walk(ancestors, modules, registry_version, registry.stamps(ancestors.paths))
+    return _Walk(
+        ancestors,
+        modules,
+        registry_version,
+        registry.stamps(ancestors.paths),
+        table_version,
+        line.target,
+    )
 
 
 def _page_source(
     registry: PageMetadataRegistry,
     ancestor: Path,
     module: types.ModuleType | None,
-    file_path: Path,
     trail: str | None,
+    *,
+    own: bool,
 ) -> ChainSource | None:
-    """Return what the load of the `page.py` at `ancestor` adds to the chain."""
+    """Return what the load of the `page.py` at `ancestor` adds to the chain.
+
+    A callable joins when the page owns it, else only under `inherit=True`.
+    """
     raw, entry = _declaration(registry, ancestor, module)
     if raw is not None:
         if entry is not None:
             raise PageMetadataConflictError(ancestor)
         segment = normalize_metadata(raw, source=str(ancestor))
         return ChainSource(ancestor, replace(segment, trail=trail))
-    if entry is not None and (entry.inherit or ancestor == file_path):
+    if entry is not None and (entry.inherit or own):
         return ChainSource(ancestor, Segment(str(ancestor), trail=trail), entry.func)
     return None
 
@@ -184,11 +217,12 @@ def _build_chain(
     """
     paths = walk.ancestors.paths
     root = paths[0].parent
+    owners = (file_path, walk.target)
     sources: list[ChainSource] = []
     trail: str | None = ""
     for ancestor, module in zip(paths, walk.modules, strict=True):
         trail = _trail(ancestor.parent, root)
-        found = _page_source(registry, ancestor, module, file_path, trail)
+        found = _page_source(registry, ancestor, module, trail, own=ancestor in owners)
         if found is not None:
             sources.append(found)
     split = next(
@@ -203,6 +237,7 @@ def _build_chain(
         ancestors=walk.ancestors,
         registry_stamps=walk.registry_stamps,
         registry_version=walk.registry_version,
+        table_version=walk.table_version,
         site=site,
         sources=tuple(sources),
         prefix=prefix,
@@ -222,6 +257,7 @@ def _refused_entry(site: Segment, walk: _Walk, refusal: ChainRefusal) -> ChainEn
         ancestors=walk.ancestors,
         registry_stamps=walk.registry_stamps,
         registry_version=walk.registry_version,
+        table_version=walk.table_version,
         site=site,
         sources=(),
         prefix=prefix,
@@ -236,7 +272,7 @@ def _revalidated(
     entry: ChainEntry, registry: PageMetadataRegistry, site: Segment
 ) -> ChainEntry | None:
     """Return `entry` while its sources are unchanged, `None` once one changed."""
-    if entry.site is not site:
+    if entry.site is not site or entry.table_version != intercepts.version:
         return None
     ancestors = entry.ancestors.revalidated()
     if ancestors is None:

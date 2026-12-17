@@ -30,7 +30,8 @@ A ``loading.djx`` stands in for everything below its directory, the inner layout
 The job of the boundary runs the ``@context`` callables of the directories below it and of the page, then renders what the loading UI stood in for.
 The callables of the boundary's directory and above run in the shell, and the ``loading.djx`` renders over their context.
 
-Before the first byte only a callable declared ``@context(..., guard=True)`` runs, together with one whose parameter has a provider that answers a status by contract, such as a ``DObject`` row that answers 404.
+Before the first byte only a callable declared ``@context(..., guard=True)`` runs under the ``loading.djx``.
+The admission of the page loads the row of each ``DObject`` parameter before that, without running the body of its callable, so a hidden row answers 404 with its own status while the callable stays deferred.
 Everything else under the ``loading.djx`` is deferred, and `Honest status under streaming`_ shows what that means for the status code.
 
 ``page.defer()`` at the top of the ``page.py`` tunes the job of the page boundary.
@@ -89,7 +90,7 @@ The status is honest whenever the page does not stream, because an inline assemb
 A bot, a ``POST``, and a buffering server get that assembly.
 A boundary reload, an action POST, a zone morph, and a wizard step run the guards before they serve anything, the way the shell does.
 A status check without ``guard=True`` therefore does not hold on the reload of a client-trip boundary either.
-``manage.py check`` reports a deferred callable that answers a status as :checkcode:`next.pages.W031` and a shell that reads a key only the job provides as :checkcode:`next.pages.W028`.
+``manage.py check`` reports a deferred callable whose body can raise a status as :checkcode:`next.pages.W033` and a shell that reads a key only the job provides as :checkcode:`next.pages.W028`.
 
 Component boundaries
 --------------------

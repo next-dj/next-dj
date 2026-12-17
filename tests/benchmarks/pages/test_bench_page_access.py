@@ -6,11 +6,10 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 import pytest
-from django.core.exceptions import PermissionDenied
 from django.urls import resolve
 
 from next.pages import page
-from next.pages.access import forget_page_access
+from next.pages.access import ADMITTED, PageRefusal, forget_page_access
 from next.requests import next_of
 from tests.benchmarks.factories import (
     REQUEST_ROUNDS,
@@ -28,6 +27,8 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
     from django.http.response import HttpResponseBase
+
+    from next.pages.access import Admission
 
 
 _URL = f"/seg_0/{STAND_IN_PK}/seg_2/"
@@ -178,19 +179,16 @@ _TARGET_RULE = 'page.permission_required("auth.add_user")\n'
 
 def first_admission(
     file_path: Path, request: object, url_kwargs: dict[str, object], cache: dict
-) -> object:
+) -> Admission:
     """Admit a request to a page with no grant held, which keeps one when it admits."""
     next_of(request).grants = None
-    return page.admission(file_path, request, url_kwargs, cache, guards=False)
+    return page.admits(file_path, request, url_kwargs, cache)
 
 
 def _refused_file(file_path: Path, request: object) -> bool:
     """Return whether the page at `file_path` refuses `request` with a 403."""
-    try:
-        first_admission(file_path, request, {"pk": 3}, {})
-    except PermissionDenied:
-        return True
-    return False
+    outcome = first_admission(file_path, request, {"pk": 3}, {})
+    return isinstance(outcome, PageRefusal) and outcome.status == HTTPStatus.FORBIDDEN
 
 
 def _write_photo_site(root: Path) -> tuple[Path, Path]:
@@ -208,29 +206,36 @@ class TestBenchInterceptAdmission:
     """The first admission an intercept page owes a request, against its target's."""
 
     @pytest.mark.benchmark(group="pages.page_access")
-    def test_intercept_admission_allowed(self, tmp_path: Path, benchmark) -> None:
+    def test_intercept_admits_by_the_joined_rule(
+        self, tmp_path: Path, benchmark
+    ) -> None:
         _target, intercept = _write_photo_site(tmp_path)
         request = plain_get(_PHOTO_URL)
         request.user = PermissionHolder("auth.view_user", "auth.add_user")
         with routed(tmp_path):
-            assert first_admission(intercept, request, {"pk": 3}, {}) is None
-            assert _asked(request.user.asked) == [("auth.view_user",)]
+            assert first_admission(intercept, request, {"pk": 3}, {}) is ADMITTED
+            assert _asked(request.user.asked) == [
+                ("auth.add_user",),
+                ("auth.view_user",),
+            ]
             request.user = QuietHolder("auth.view_user", "auth.add_user")
             benchmark(first_admission, intercept, request, {"pk": 3}, {})
 
     @pytest.mark.benchmark(group="pages.page_access")
-    def test_target_admission_allowed(self, tmp_path: Path, benchmark) -> None:
+    def test_target_admits_with_its_guards(self, tmp_path: Path, benchmark) -> None:
         target, _intercept = _write_photo_site(tmp_path)
         request = plain_get(_PHOTO_URL)
         request.user = PermissionHolder("auth.view_user", "auth.add_user")
         with routed(tmp_path):
-            assert first_admission(target, request, {"pk": 3}, {}) is None
+            assert first_admission(target, request, {"pk": 3}, {}) is ADMITTED
             assert _asked(request.user.asked) == [("auth.add_user",)]
             request.user = QuietHolder("auth.view_user", "auth.add_user")
             benchmark(first_admission, target, request, {"pk": 3}, {})
 
     @pytest.mark.benchmark(group="pages.page_access")
-    def test_intercept_admission_denied(self, tmp_path: Path, benchmark) -> None:
+    def test_intercept_refuses_by_the_joined_rule(
+        self, tmp_path: Path, benchmark
+    ) -> None:
         _target, intercept = _write_photo_site(tmp_path)
         request = plain_get(_PHOTO_URL)
         request.user = PermissionHolder("auth.add_user")

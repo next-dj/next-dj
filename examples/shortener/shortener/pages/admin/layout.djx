@@ -11,5 +11,7 @@
     {% /slot %}
   {% /component %}
 
+  {% component "flash_messages" %}
+
   {% template %}
 </div>

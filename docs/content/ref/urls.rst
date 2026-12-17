@@ -371,7 +371,10 @@ The route group and intercept checks live in ``next.pages.checks``, see :doc:`sy
 Intercepts
 ----------
 
-``intercepts`` is the process-wide table the file router fills and zone GETs read, see :ref:`internals-url-router`.
+``intercepts`` is the process-wide table the file routers fill and zone GETs read, see :ref:`internals-url-router`.
+Its first read after each clear publishes every page tree of the live file routers it lacks, so the rules do not depend on whether a URLconf was built first.
+The ``version`` of ``InterceptTable`` moves on every clear and every publish that changes the rules of a root, and reading it fills the table first, ``of(target_file)`` returns the rules over a target, and ``rule_for(file)`` the rule of one intercepting page.
+``Intercept.host`` is the parent of its marked directory, the directory whose pages open its layer under ``ROUTER["INTERCEPT"] = "links"``.
 
 .. automodule:: next.intercept
    :members:

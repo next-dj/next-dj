@@ -15,7 +15,7 @@ from next.conf import next_framework_settings
 from next.intercept import Intercept, intercepts
 from next.pages import page
 from next.pages.access import static_gate
-from next.pages.loaders import has_body, load_page_module, renders_itself
+from next.pages.loaders import has_body, load_page_module, renders_itself, serves
 from next.permissions.access import holds, signed_in
 from next.ports import page_views_slot
 from next.utils import (
@@ -34,7 +34,7 @@ from .urlconf import urlconf_mounts
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping
+    from collections.abc import Callable, Generator, Iterable, Mapping
 
     from django.apps import AppConfig
     from django.http import HttpRequest
@@ -204,6 +204,7 @@ class FilePageBackend(PageBackend):
 
         self._app_pages_path_cache: dict[str, tuple[Path, Path | None]] = {}
         self._tree_patterns_cache: dict[Path, list[URLPattern | URLResolver]] = {}
+        self._tree_rules: dict[Path, tuple[Intercept, ...]] = {}
         self._root_patterns_cache: list[URLPattern | URLResolver] | None = None
         self._root_pages_paths_cache: list[Path] | None = None
         self._page_roots_cache: (
@@ -456,10 +457,19 @@ class FilePageBackend(PageBackend):
         routed: dict[str, Path],
         generation: int,
     ) -> None:
-        """Publish every intercept of `pages_path` over a page the same walk routed.
+        """Publish the intercepts of `pages_path`, the ones an earlier walk kept if any.
 
         A tree with none publishes an empty set, so a reload drops its vanished rules.
         """
+        rules = self._tree_rules.get(pages_path)
+        if rules is None:
+            rules = self._keep_rules(pages_path, found, routed)
+        self._publish(pages_path, rules, generation)
+
+    def _keep_rules(
+        self, pages_path: Path, found: list[InterceptPage], routed: dict[str, Path]
+    ) -> tuple[Intercept, ...]:
+        """Keep every intercept of `pages_path` over a page the same walk routed."""
         nested = self._nested_roots(pages_path) if found else ()
         rules: list[Intercept] = []
         for hit in found:
@@ -477,6 +487,13 @@ class FilePageBackend(PageBackend):
             if error is None and not has_body(hit.file, module):
                 continue
             rules.append(Intercept(target_file, hit.file, hit.marker))
+        kept = self._tree_rules[pages_path] = tuple(rules)
+        return kept
+
+    def _publish(
+        self, pages_path: Path, rules: tuple[Intercept, ...], generation: int
+    ) -> None:
+        """Publish the rules of `pages_path`, announcing them once the table changed."""
         if not intercepts.publish(pages_path, rules, generation=generation):
             return
         for rule in rules:
@@ -486,6 +503,52 @@ class FilePageBackend(PageBackend):
                 file_path=rule.file,
                 marker=rule.marker,
             )
+
+    def publish_intercepts(self, *, mounts: bool) -> None:
+        """Publish the intercepts of each tree it routes that the table lacks.
+
+        A `pages()` tree counts only when this router `mounts` the trees of `pages()`.
+        """
+        generation = intercepts.generation
+        for root in self.page_roots():
+            if (root.prefix is None or mounts) and not intercepts.holds(root.path):
+                self._publish(root.path, self._walked_rules(root.path), generation)
+
+    def _walked_rules(self, pages_path: Path) -> tuple[Intercept, ...]:
+        """Return the kept intercepts of `pages_path`, walking it for them alone once.
+
+        It builds no pattern and imports only the intercepts and their target pages.
+        """
+        rules = self._tree_rules.get(pages_path)
+        if rules is not None:
+            return rules
+        found: list[InterceptPage] = []
+        pages: dict[str, list[Path]] = {}
+        for url_path, file_path in self._scan_pages_directory(
+            pages_path, register_components=False, on_intercept=found.append
+        ):
+            pages.setdefault(url_path, []).append(file_path)
+        routed = {
+            trail: target
+            for trail in {hit.target_trail for hit in found}
+            if (target := self._first_routed(trail, pages.get(trail, ()))) is not None
+        }
+        return self._keep_rules(pages_path, found, routed)
+
+    def _first_routed(self, trail: str, files: Iterable[Path]) -> Path | None:
+        """Return the first page at `trail` that a build gives a pattern."""
+        for file_path in files:
+            if self._routes(trail, file_path):
+                return file_path
+        return None
+
+    def _routes(self, trail: str, file_path: Path) -> bool:
+        """Return whether `_page_pattern` gives the page at `trail` a pattern."""
+        try:
+            self._url_parser.parse_url_pattern(trail)
+        except self._url_parser.parameter_error:
+            return False
+        return serves(file_path, *load_page_module(file_path))
 
     def _nested_roots(self, pages_path: Path) -> tuple[Path, ...]:
         """Return the page trees this router reports strictly inside `pages_path`."""

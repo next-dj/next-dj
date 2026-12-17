@@ -3,7 +3,7 @@
   <header class="flex items-start justify-between gap-4">
     <div class="space-y-1">
       <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        Request #{{ access_request.pk }} · {{ access_request.status }}
+        Request #{{ access_request.pk }} · {{ access_request.status }} · <span data-peek-age>{{ age }} ago</span>
       </p>
       <h2 class="text-lg font-semibold tracking-tight">{{ access_request.full_name }}</h2>
       <p class="text-sm text-muted-foreground">

@@ -50,7 +50,7 @@ routes
    /notes/<int:note>/  next:page_notes_int_note  notes/pages/notes/[int:note]/page.py  login
 
 An intercepting page is listed right after the row of the page it sits over, in file order when several do.
-Its row repeats the ``URL`` of that page, reads ``-`` under ``Name`` because the page has no route of its own, names its own ``page.py`` or ``template.djx`` under ``File``, and shows the access rule of its own chain.
+Its row repeats the ``URL`` of that page, reads ``-`` under ``Name`` because the page has no route of its own, names its own ``page.py`` or ``template.djx`` under ``File``, and shows under ``Access`` the rule of the target joined with the chain of its own file.
 A page inside a route group shows the group in its ``File`` path, while its ``URL`` and ``Name`` leave the group out.
 
 A tree of ``next.urls`` is listed only when the root URLconf includes ``next.urls``.
@@ -150,8 +150,10 @@ The action asks ``notes.edit_note`` twice, on the note the URL names by the rule
 An action carries the path of its file, the same path the ``File`` column of ``manage.py routes`` shows for the page declaring it, since two pages may declare actions of one name.
 
 An ``intercept`` row follows the ``page`` row of its target.
-Its ``Access`` and ``Sources`` come from the chain of the intercepting page, which climbs the file-system ancestors of that page and not those of the target.
-Both chains run on a request, and the stricter one wins.
+Its ``Access`` adds the requirements of the chain of the intercepting page to the rule of the target, and that chain climbs the file-system ancestors of the intercepting page past the directory holding its marker.
+Its ``Sources`` names the files of the target chain first and the files of its own chain after them, root first in each, and leaves out a chain that adds no requirement while the other one does.
+The target alone decides the default login, so an intercepting page that declares nothing over a public target reads ``public``.
+A zone GET that the intercepting page serves checks this one rule.
 
 The ``view`` rows walk the patterns of ``django.urls.get_resolver()`` through every include in URLconf order and leave out the patterns of the page trees, which already have ``page`` rows.
 They show without the middleware too, as ``?`` for a view that decides access in its own code, a view behind Django's :func:`~django.contrib.auth.decorators.login_required` among them, so the table lists everything the project answers.
@@ -163,7 +165,8 @@ The dispatch view carries a ``next_access_kind`` attribute naming the kind of ro
 
 ``manage.py permissions <url>`` narrows the table to the page the URL resolves to, the intercepting pages over it, the actions declared in its directory, and the declaring components its composed template renders, nested ones included.
 A URL that resolves to a view outside the page trees prints the row of that view alone, and a URL that resolves to nothing is a ``CommandError``.
-The rule of an action is its owner rule and its ``Meta`` guard, the same rule the dispatcher enforces, since the rule of the posted origin page joins only per request, see :doc:`/content/security/actions`.
+The rule of an action is its owner rule and its ``Meta`` guard, the same rule the dispatcher enforces, since the rules of the posted origin page and of an intercepting page serving the POST join only per request, see :doc:`/content/security/actions`.
+The owner rule of an action declared beside an intercepting page is the joined rule its ``intercept`` row shows.
 
 showmetadata
 ------------
@@ -183,6 +186,10 @@ Each ``@page.metadata`` callable of the page follows under ``*``, since a callab
 Every file is named by its absolute path.
 The path resolves under the language its prefix names, ``LANGUAGE_CODE`` without one, so a translated path under :func:`~django.conf.urls.i18n.i18n_patterns` reaches its page.
 A path that resolves to no URL, or to a view that is no page, is a ``CommandError``.
+
+``--zone <name>`` shows the intercepting page that a zone GET of that zone on the path serves, picked as the view picks it.
+Its chain runs the chain of the target, then each ``page.py`` from the marked directory down, then the intercepting page itself, and leaves out every ``page.py`` above the marked directory.
+A zone that no intercepting page serves over the path is a ``CommandError``.
 
 realtime
 --------

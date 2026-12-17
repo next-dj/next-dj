@@ -180,7 +180,7 @@ Pass ``request`` whenever one exists, so the asset URLs of the envelope stay sco
        The operation carries ``title``, ``description``, ``canonical``, and ``robots``, a ``null`` removing the tag and an absent key leaving it alone.
        No markup travels, see :doc:`/content/topics/seo/metadata`.
        An inherited metadata callable of an ancestor runs as in the render, after the guard of the origin page.
-       A zone GET served by an intercept page carries one ``meta`` patch with the head of that page.
+       A zone GET served by an intercept page carries one ``meta`` patch with the head of that page, its metadata folded over the metadata of its target.
        The tags belong to the page whose envelope carried them, and a ``meta`` for a URL that is neither the page nor an open layer is dropped, see :doc:`/content/topics/partial-rendering/layers`.
      - none
 
@@ -353,9 +353,9 @@ A target off that origin is refused before any request leaves, with a ``partial:
      - Asks for a socket ticket in place of the stream, sent with ``Accept: application/json``, see :ref:`topics-realtime-tunnel` and :doc:`/content/ref/realtime`.
    * - ``X-Next-Origin``
      - Every layer request, the open GET, the accept re-GET, and a mutation submitted from a form inside the layer.
-     - The path and query string of the page that hosts a layer, for a server-side morph of its zones.
-       The server validates the value as sent as a same-site path, then splits off the query and decodes the path as Django decodes ``request.path``.
-       A header that does not resolve to a page falls back to the posted form origin.
+     - The path and query string of the page that hosts a layer.
+       On a mutation it names the return page, where ``redirect_back`` and the login redirect of the action send the user, and it never takes part in access, see :doc:`/content/ref/forms`.
+       The server validates the value as sent as a same-site path, and a mutation whose header fails that test returns to the posted form origin.
        A client router navigation sends it too, naming the page it leaves, see :doc:`/content/ref/router`.
    * - CSRF header
      - Every unsafe method once the runtime holds a token

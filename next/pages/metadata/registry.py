@@ -13,7 +13,7 @@ from next.introspect import (
     refuse_async,
 )
 from next.pages.errors import PageMetadataConflictError
-from next.pages.paths import page_path_info
+from next.pages.lineage import LineRole, lineage
 from next.pages.signals import metadata_registered
 
 
@@ -124,15 +124,15 @@ class PageMetadataRegistry(Registry):
     def awaits(self, file_path: Path) -> bool:
         """Return whether the chain of `file_path` may run an async callable.
 
-        The page's own callable counts, and an ancestor's only under `inherit=True`.
+        An own or a target callable counts, an ancestor's only under `inherit=True`.
         """
         entries = self._entries
-        for ancestor in page_path_info(file_path).ancestors:
-            entry = entries.get(ancestor)
+        for member in lineage(file_path).pages:
+            entry = entries.get(member.file)
             if (
                 entry is not None
                 and entry.is_async
-                and (entry.inherit or ancestor == file_path)
+                and (entry.inherit or member.role is not LineRole.INHERITED)
             ):
                 return True
         return False

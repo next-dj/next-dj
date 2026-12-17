@@ -68,11 +68,13 @@ The steps below use these terms.
 
 Admission.
    The check every entry to a page asks before the page renders, a visit, a form submission, a zone request, or a boundary reload alike.
-   It runs the access rule of the page first and its guard steps after it.
+   It runs the access rule of the page first, then its guard steps, then loads the :term:`DObject` rows of the other context callables without running their bodies.
+   A row the scope cannot see answers 404 there, on every entry alike.
 
 Guard step.
-   A callable that may refuse the entry, either a ``@context(..., guard=True)`` callable or a callable that takes a :term:`DObject` row.
+   A ``@context(..., guard=True)`` callable, which may refuse the entry and runs on every entry whether the render reads its key or not.
    It refuses by raising a 404 or a 403 or by returning a response, see :ref:`topics-pages-guard-redirect`.
+   A ``DObject`` parameter makes no callable a guard step, so a check written in the body of such a callable runs only when the render reads its key.
 
 A full page request runs these steps in order, and the body source runs before the template context is built.
 
@@ -422,10 +424,10 @@ The same holds for any other response a guard step returns, so a returned ``Http
    ``render`` runs only inside the view of its own page, after the access rule and the guard steps of the page, and it only builds the body of that page.
    A redirect, a 403, or a paywall it returns answers a visit of the page URL and nothing else.
    A form submission that names this page as its origin, a zone morph against that origin, a wizard step advance into this page, and the reload of a client-trip boundary on it never call ``render``.
-   Each of them asks the admission of the page, its declared access rule followed by its guard steps.
+   Each of them asks the admission of the page, its declared access rule followed by its guard steps and its ``DObject`` rows.
 
    Access control therefore belongs in ``page.login_required()``, ``page.permission_required()``, or a guard step, which raises a 404 or a 403 or returns a response.
-   ``manage.py check`` reports a ``render`` that refuses, by a redirect, a status of 300 or above, or a 404, a 403 or a 400 it raises, on a page with a form action or a zone and no guard step as :checkcode:`next.pages.E050`, whatever access rule the page declares, the default login included.
+   ``manage.py check`` reports a ``render`` that refuses, by a redirect, a status of 300 or above, or a 404, a 403 or a 400 it raises, on a page with a form action or a zone and no declared guard step as :checkcode:`next.pages.E060`, whatever access rule the page declares, the default login included, and whatever rows its admission loads.
    A page that only redirects moves the redirect into a guard step, since ``page.public()`` does not clear the check.
    See :ref:`internals-request-lifecycle-render-paths` for the table, and :doc:`/content/security/overview` for the other layers an identity check can sit in.
 
@@ -441,7 +443,7 @@ A guard step that reads a query parameter, the method, or the path therefore ans
 ``Patches.morph(zone=..., page=...)`` names its foreign page by file path rather than by URL, so its admission asks as a GET with no query and the live path in place.
 
 The live request keeps its method, path, and POST, so the dispatcher reads its own POST once the page has admitted the request, and a cookie or CSRF token a guard step used reaches the response it sends.
-A page admits a request once, and until the action handler runs a re-render takes what the guard steps returned for the visit, while every other callable runs on the live request.
+A page admits a request once, and until the action handler runs a re-render takes what the guard steps returned and the rows the admission loaded for the visit, while every other callable runs on the live request.
 Once the handler has run, a re-render or a zone morph calls every context callable again, a guard step on the same GET visit and every other callable on the live request, so it shows what the handler wrote.
 See :doc:`/content/internals/request-lifecycle` for the grant that holds the verdict and what each re-render reuses.
 

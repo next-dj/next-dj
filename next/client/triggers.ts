@@ -290,10 +290,10 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     };
   }
 
-  // A mutation fired from inside a layer names the host page, so the server resolves
-  // a foreign zone against the host and not the step page in the modal. Its key is its
-  // own, so the server runs the action once however often the transport resends it.
-  // Its dialog is read now, so a layer.close in the reply shuts the layer it came from.
+  // A mutation fired from inside a layer names the host page, so the server returns
+  // the user there and not to the step page in the modal. Its key is its own, so the
+  // server runs the action once however often the transport resends it. Its dialog is
+  // read now, so a layer.close in the reply shuts the layer it came from.
   function sender(el?: Element): Pick<TriggerRequest, "owner" | "layer" | "headers"> {
     const origin = el && layerHost(el);
     return {

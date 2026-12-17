@@ -83,6 +83,25 @@ def test_reloading_the_link_url_renders_the_full_page(
     expect(page.get_by_role("button", name="Reset cached clicks")).to_be_visible()
 
 
+def test_a_save_in_the_quick_look_returns_to_the_list_under_it(
+    page: Page, base_url: str
+) -> None:
+    open_admin(page, base_url)
+    dialog = open_peek(page, base_url)
+
+    dialog.get_by_label("Destination").fill("https://example.com/moved")
+    dialog.get_by_role("button", name="Save").click()
+
+    expect(page).to_have_url(f"{base_url}/admin/")
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page).to_have_title(ADMIN_TITLE)
+    expect(page.get_by_text("Destination updated.")).to_be_visible()
+    expect(page.locator('li[data-next-key="peeked"]')).to_contain_text(
+        "https://example.com/moved"
+    )
+    assert Link.objects.get(slug="peeked").url == "https://example.com/moved"
+
+
 def test_the_quick_look_links_to_the_full_page(page: Page, base_url: str) -> None:
     open_admin(page, base_url)
     dialog = open_peek(page, base_url)

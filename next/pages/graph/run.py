@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
+    from next.deps.cache import DependencyCache
     from next.deps.resolver import DependencyResolver
     from next.pages.context import ContextResult
 
@@ -88,6 +89,13 @@ def _failure(task: asyncio.Task[object]) -> BaseException | None:
     return None if task.cancelled() else task.exception()
 
 
+def _hold_rows(cache: DependencyCache, rows: Mapping[str, object]) -> None:
+    """Put each row an admission loaded into `cache`, a row already there kept."""
+    for key, row in rows.items():
+        if key not in cache:
+            cache.set(key, row)
+
+
 class _Run:
     """One collection of a page context along its steps, sync or async."""
 
@@ -116,7 +124,7 @@ class _Run:
         file_path: Path,
         base: ResolutionContext,
         selected: frozenset[int] | None = None,
-        groups: int | None = None,
+        groups: frozenset[int] | None = None,
     ) -> None:
         """Hold what every step resolves against, `selected` and `groups` cutting it."""
         self.order = order
@@ -136,6 +144,8 @@ class _Run:
         seed = guard_seed(base.request, file_path, base.url_kwargs, steps)
         self.seeded = seed.taken
         self.asks = seed.visit
+        if seed.rows:
+            _hold_rows(base.cache, seed.rows)
 
     def select(self, phase: Phase) -> dict[int, object]:
         """Run only the steps of `phase` and return the mapping its results go to."""
@@ -152,7 +162,7 @@ class _Run:
     def skipped(self, index: int) -> bool:
         """Return whether a selection by reads, a phase or a group cut skips it."""
         groups = self.groups
-        if groups is not None and not 0 <= self.steps[index].group < groups:
+        if groups is not None and self.steps[index].group not in groups:
             return True
         selected = self.selected
         return selected is not None and index not in selected
@@ -644,11 +654,11 @@ def collect(
     url_kwargs: Mapping[str, object],
     dep_cache: dict[str, object],
     selected: frozenset[int] | None = None,
-    groups: int | None = None,
+    groups: frozenset[int] | None = None,
 ) -> ContextResult:
     """Collect the context of `order` on this thread, every step of it sync.
 
-    Only the `selected` steps run, and a `groups` count only that many leading groups.
+    Only the `selected` steps run, and `groups` keeps only those inherited groups.
     """
     merge = Merge(order, file_path)
     steps = order.steps
@@ -669,11 +679,11 @@ async def acollect(
     url_kwargs: Mapping[str, object],
     dep_cache: dict[str, object],
     selected: frozenset[int] | None = None,
-    groups: int | None = None,
+    groups: frozenset[int] | None = None,
 ) -> ContextResult:
     """Collect the context of `graph`, serially unless a layer overlaps async steps.
 
-    Only the `selected` steps run, and a `groups` count only that many leading groups.
+    Only the `selected` steps run, and `groups` keeps only those inherited groups.
     """
     base = ResolutionContext.for_page(request, url_kwargs, dep_cache)
     run = _Run(graph, file_path, base, selected, groups)

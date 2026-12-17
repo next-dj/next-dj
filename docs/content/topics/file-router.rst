@@ -581,8 +581,11 @@ An intercept whose template fails to compose is skipped when a zone is requested
 Intercept pages are part of discovery, so :checkcode:`next.pages.E007`, :checkcode:`next.partial.E007`, and the ``DObject`` checks cover them against the kwargs of the target, and their actions register with the rest.
 The development server restarts when an intercept page is added, removed, or renamed.
 
-The access chains of the target and of the intercept both run on a zone request, and a denial of either is the response.
-:doc:`/content/ref/system-checks` lists the checks of intercepts, :checkcode:`next.pages.E044` to :checkcode:`next.pages.E048`, :checkcode:`next.partial.E012`, :checkcode:`next.partial.E013`, :checkcode:`next.pages.W026`, :checkcode:`next.pages.W027`, and :checkcode:`next.pages.W032`.
+The page of an intercept is a view of its target.
+Its markup follows its own directory, its context follows the target, see :ref:`topics-context-intercepts`, and its access joins the rule of the target with its own chain, see :ref:`topics-access-intercepts`.
+Its template reaches the forms and actions of the target page, see :doc:`/content/topics/forms/actions`.
+The metadata of the target folds under its own, so a modal without metadata of its own carries the title of the target.
+:doc:`/content/ref/system-checks` lists the checks of intercepts, :checkcode:`next.pages.E044` to :checkcode:`next.pages.E048`, :checkcode:`next.partial.E012`, :checkcode:`next.partial.E013`, :checkcode:`next.pages.W026`, and :checkcode:`next.pages.W032`.
 
 Multiple backends
 -----------------

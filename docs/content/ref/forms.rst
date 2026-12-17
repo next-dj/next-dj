@@ -17,7 +17,7 @@ The lists below are representative.
 The autodoc blocks under `Public API`_ are the exhaustive surface.
 
 Stable.
-   ``Form``, ``ModelForm``, ``BaseForm``, ``BaseModelForm``, ``@action``, ``redirect_to_origin``, ``FormWizard``, ``DForm``, ``FormActionNotFoundError``, and ``autodiscover_forms``.
+   ``Form``, ``ModelForm``, ``BaseForm``, ``BaseModelForm``, ``@action``, ``redirect_back``, ``FormWizard``, ``DForm``, ``FormActionNotFoundError``, and ``autodiscover_forms``.
    Use these in application code.
    Form classes self-register, so reach for ``@action`` only for form-less handlers.
 
@@ -37,7 +37,7 @@ Advanced.
       * - Specs
         - ``FieldSpec``, ``FormsetSpec``, ``FormSpec``, ``FormSectionSpec``, ``FormsetRowSpec``, ``FieldKind``, and the helpers ``field_spec``, ``form_spec``, ``formset_spec``
       * - Origin helpers
-        - ``OriginMatch``, ``OriginSource``, ``resolve_origin``, ``resolve_url_to_match``, ``resolve_url_to_page``
+        - ``OriginMatch``, ``form_origin``, ``return_path``, ``resolve_url_to_match``, ``resolve_url_to_page``
       * - Wizard storage
         - ``FormWizardBackend``, ``SessionFormWizardBackend``, ``CacheFormWizardBackend``
       * - Rendering and formsets
@@ -48,7 +48,8 @@ Advanced.
 Framework machinery.
    The wiring lives on the owning submodules and is not re-exported at the package level.
    ``FormActionDispatch`` lives in ``next.forms.dispatch``, whose ``build``, ``permissions``, ``responses``, and ``wizard`` submodules carry the pipeline bodies.
-   ``FormActionManager``, the ``form_action_manager`` instance, ``build_form_namespace_for_action``, and ``resolve_component_anchor`` live in ``next.forms.manager``.
+   ``FormActionManager``, the ``form_action_manager`` instance, ``build_form_namespace_for_action``, ``resolve_component_anchor``, and ``resolve_page_anchor`` live in ``next.forms.manager``.
+   ``resolve_page_anchor`` answers the anchor a page template looks an action name up under, the page itself, or for an intercepting page the page and then its target, with the meta registered there.
    ``ActionMeta``, ``file_to_dotted_module``, ``scope_key_for``, ``build_action_guard``, ``record_possible_collision``, and ``declaring_files`` live in ``next.forms.backends``.
    ``wire_errors``, ``error_message_count``, and ``error_field_names`` live in ``next.forms.formsets`` and name the errors of a form or a formset the way the signals and the partial form meta report them.
    The ``wizard_backend_manager`` instance lives in ``next.forms.wizard``.
@@ -458,22 +459,58 @@ It lives in ``next.forms.uid`` and is not re-exported at the package level.
 Its path is percent-encoded the way ``request.get_full_path()`` encodes it, so a ``?`` or a non-ASCII character inside a segment survives the round trip, and resolution decodes it back the way Django builds ``request.path``.
 ``validated_origin_path`` answers a posted value only when it is a same-site path of at most ``MAX_ORIGIN_LENGTH`` characters, and ``is_path_only`` is the path test it applies, see :doc:`/content/security/csrf-and-forms` for the rules.
 ``posted_origin_path`` answers the validated origin field of a POST and ``None`` for any other method.
-``redirect_to_origin`` builds the success redirect back to the page named by the posted origin field.
-It falls back to ``fallback`` when the request is not a POST, when the field is absent or off-site, and when the origin exceeds the length Django allows in a redirect ``Location``, which a non-ASCII origin under the cap can still do once encoded.
-The helper behind that last case is ``redirect_or_fallback`` in ``next.utils``, which the login redirect and the no-runtime ``Patches.response`` share, answering ``fallback`` whenever Django refuses the target as a ``Location``.
-It stays out of every curated namespace.
 ``FORM_ORIGIN_OVERRIDE_KEY`` names the render-context key whose value overrides the origin of a rendered form, which the partial shaping layer sets to the next step URL on a wizard advance.
 
 .. automodule:: next.forms.uid
    :members:
 
-Origin resolution
-~~~~~~~~~~~~~~~~~
+Form page and return page
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``OriginMatch``, ``OriginSource``, ``resolve_origin``, ``resolve_url_to_match``, and ``resolve_url_to_page`` are re-exported from ``next.forms``.
-``resolve_origin`` resolves the page its ``source`` names into an ``OriginMatch``, and it reads one source only, never falling back to the other.
-``OriginSource.FORM``, the default, reads the posted ``_next_form_origin`` field, the page that rendered the form, and memoises the match on the request, so the dispatcher and every ``{% form %}`` tag on a re-rendered page share one resolution.
-``OriginSource.HEADER`` reads the same-site ``X-Next-Origin`` header, the page the client shows under a layer, which a ``done`` step addresses through ``morph(zone=, page=)``.
+A POST names two pages.
+The form page is the page that rendered the form, which the posted ``_next_form_origin`` field names.
+It decides the access of the origin, the re-render of an invalid form, the URL kwargs of ``get_initial``, the wizard step page, and the base of a relative ``Location``.
+The return page is the page the user stands on, the host a layer names in ``X-Next-Origin`` on a POST fired inside it, and the form page on any other POST.
+It decides only where the user goes back to, and it never takes part in access.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Where the form renders
+     - Form page
+     - Return page
+   * - A page
+     - The page URL
+     - The form page
+   * - A layer over a page
+     - The layer URL
+     - The host of the layer
+   * - The modal of an intercepting route
+     - The target URL
+     - The host of the layer
+   * - A wizard step on a page
+     - The step URL
+     - The form page
+   * - A wizard step in a layer
+     - The step URL
+     - The host of the layer
+   * - A ``submit`` from JavaScript whose ``from`` sits inside a layer
+     - The page the ``from`` element sits on
+     - The host of the layer
+   * - A page without the client runtime
+     - The posted field
+     - The posted field
+
+``OriginMatch``, ``form_origin``, ``return_path``, ``redirect_back``, ``resolve_url_to_match``, and ``resolve_url_to_page`` are re-exported from ``next.forms``.
+``form_origin`` resolves the form page into an ``OriginMatch`` and memoises the match on the request, so the dispatcher and every ``{% form %}`` tag on a re-rendered page share one resolution.
+``return_path`` answers the return page of a POST as a same-site path, and ``None`` for any other method or a POST that names no page.
+The header passes the same validation as the posted field, so a forged ``X-Next-Origin`` sends the user only to a path of the site, whose own GET is admitted on its own terms.
+``redirect_back`` builds the success redirect to the return page.
+It falls back to ``fallback``, ``/`` by default, when the request is not a POST, when no valid page is named, and when the path exceeds the length Django allows in a redirect ``Location``, which a non-ASCII path under the cap can still do once encoded.
+The helper behind that last case is ``redirect_or_fallback`` in ``next.utils``, which the login redirect and the no-runtime ``Patches.response`` share, answering ``fallback`` whenever Django refuses the target as a ``Location``.
+It stays out of every curated namespace.
+The login redirect of an action sends the user back to the return page as well, and so does the no-runtime redirect of ``Patches.response`` without a queued visit or a ``fallback``.
 ``resolve_url_to_match`` resolves any same-site URL against the URLconf, decoding its path like ``request.path`` once the query is split off and refusing a path that decoding turns protocol-relative, such as ``/%2F/evil.example/``, and passing ``filter_reserved=False`` keeps the captured URL kwargs raw instead of dropping the names the dependency resolver reserves.
 ``resolve_url_to_page`` returns only the page path of the resolved view, or ``None`` when the URL does not name a routed page.
 The ``origin`` field of an ``OriginMatch`` holds the posted URL as submitted, while its ``path`` property drops the query string for a caller that treats the origin as a page address.
@@ -482,7 +519,7 @@ The ``origin`` field of an ``OriginMatch`` holds the posted URL as submitted, wh
 Both sit in ``next.forms.origin`` and are not re-exported at the package level.
 
 .. automodule:: next.forms.origin
-   :members: OriginMatch, OriginSource, filter_reserved_url_kwargs, resolve_origin, resolve_url_to_match, resolve_url_to_page, url_kwargs_for_request
+   :members: OriginMatch, filter_reserved_url_kwargs, form_origin, redirect_back, resolve_url_to_match, resolve_url_to_page, return_path, url_kwargs_for_request
 
 Formset helpers
 ~~~~~~~~~~~~~~~

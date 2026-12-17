@@ -121,7 +121,7 @@ Going private
 
 A response a CDN keeps must not carry anything of one visitor, and the framework enforces it at runtime.
 A page never shares its own response.
-A gated page, one that requires a login or a permission, falls under the default login, or runs a guard step, answers each visitor by who they are, so it is always sent private and the shared form is never offered, which :checkcode:`next.pages.E059` reports for a shared ``cache`` on it.
+A gated page, one that requires a login or a permission, falls under the default login, runs a guard step, or loads a ``DObject`` row at its admission, answers each visitor by who they are, so it is always sent private and the shared form is never offered, which :checkcode:`next.pages.E059` reports for a shared ``cache`` on it.
 Its view stamps the declared cache in the private form, ``private`` in place of ``public`` and ``s-maxage`` with every other directive kept, and leaves the shared form as an offer on the request.
 ``next.middleware.SharedCacheGuardMiddleware`` decides once, on the response that leaves the middleware stack, and grants the shared form only when nothing on that response follows the visitor, see `The shared cache guard`_.
 The response stays private, with a warning naming the file logged at most once every ten minutes per page, when any of the following holds.

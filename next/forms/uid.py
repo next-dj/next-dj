@@ -1,17 +1,17 @@
-"""The uid an action goes by, its dispatch URL, and the origin a POST returns to."""
+"""The uid an action goes by, its dispatch URL, and the origin path a POST carries."""
 
 import hashlib
 import os
 from pathlib import Path, PurePath
 from typing import Final
 
-from django.http import HttpRequest, HttpResponseRedirect
+from django.http import HttpRequest
 from django.urls import reverse
 from django.urls.exceptions import NoReverseMatch
 from django.utils.encoding import escape_uri_path
 
 from next.caches import DEFAULT_CACHE_SIZE, BoundedCache, pure_cache
-from next.utils import app_holding, redirect_or_fallback, resolve_base_dir
+from next.utils import app_holding, resolve_base_dir
 
 
 URL_NAME_FORM_ACTION = "form_action"
@@ -168,13 +168,6 @@ def posted_origin_path(request: HttpRequest) -> str | None:
     return validated_origin_path(request.POST.get(ORIGIN_FIELD_NAME))
 
 
-def redirect_to_origin(
-    request: HttpRequest, fallback: str = "/"
-) -> HttpResponseRedirect:
-    """Redirect back to the page that rendered the form, or to `fallback`."""
-    return redirect_or_fallback(posted_origin_path(request) or fallback, fallback)
-
-
 __all__ = [
     "FORM_ACTION_REVERSE_NAME",
     "FORM_ORIGIN_OVERRIDE_KEY",
@@ -189,7 +182,6 @@ __all__ = [
     "is_path_only",
     "make_action_uid",
     "posted_origin_path",
-    "redirect_to_origin",
     "resolved_path",
     "reverse_form_action",
     "scope_digest",

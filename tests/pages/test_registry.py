@@ -9,11 +9,24 @@ import next.pages.registry as registry_module
 from next.assets import AssetCollector
 from next.deps import ContextReads, DependencyResolver
 from next.errors import AsyncCallableError
+from next.intercept import intercepts
 from next.pages import Context, Page, PageContextShapeError
 from next.pages.context import ContextByDefaultProvider
 from next.pages.graph import blaming
 from next.pages.registry import ContextBinding, PageContextEntry, PageContextRegistry
 from tests.support import inspect_parameter, record_path_calls
+from tests.support.graphs import (
+    CARRIER,
+    HOST,
+    MODAL,
+    SECTION,
+    TARGET,
+    TOP,
+    Declared,
+    declare,
+    failing,
+    serve_modal,
+)
 
 
 class TestPageContextRegistry:
@@ -740,15 +753,15 @@ class TestPageContextRegistrySerializerOverride:
 
 
 def _count_chain_builds(monkeypatch) -> list[Path]:
-    """Collect every ancestor-chain build the registry performs."""
+    """Collect every ancestor-chain build the registry performs, one line read each."""
     builds: list[Path] = []
-    original = registry_module.page_path_info
+    original = registry_module.lineage
 
     def counting(file_path: Path):
         builds.append(file_path)
         return original(file_path)
 
-    monkeypatch.setattr(registry_module, "page_path_info", counting)
+    monkeypatch.setattr(registry_module, "lineage", counting)
     return builds
 
 
@@ -1390,6 +1403,113 @@ class TestFailureBlame:
             registry.collect_context(_LEAF)
 
         assert blamed.group == -1
+
+
+_LINE_DECLARED: tuple[Declared, ...] = (
+    (TOP, "site", "top", True),
+    (SECTION, "nav", "section", True),
+    (TARGET, "title", "target", False),
+    (HOST, "menu", "host", True),
+    (CARRIER, "lane", "carrier", True),
+)
+
+
+class TestInterceptLine:
+    """An intercept runs the line of its target, rebuilt once the table moves."""
+
+    @pytest.mark.parametrize(
+        ("served", "levels"),
+        [
+            pytest.param(False, (3, 2, 1), id="routed"),
+            pytest.param(True, (-1, -1, -1, 1), id="intercept"),
+        ],
+    )
+    def test_the_level_of_each_group(
+        self, *, served: bool, levels: tuple[int, ...]
+    ) -> None:
+        registry = PageContextRegistry()
+        declare(registry, _LINE_DECLARED)
+        if served:
+            serve_modal()
+
+        assert registry.inherited_levels(MODAL) == levels
+
+    @pytest.mark.parametrize(
+        ("before", "after", "expected"),
+        [
+            pytest.param(
+                False,
+                True,
+                {"site": "top", "nav": "section", "title": "target", "lane": "carrier"},
+                id="published",
+            ),
+            pytest.param(
+                True,
+                False,
+                {"site": "top", "menu": "host", "lane": "carrier"},
+                id="cleared",
+            ),
+        ],
+    )
+    def test_a_table_change_rebuilds_the_run(
+        self, *, before: bool, after: bool, expected: dict[str, object]
+    ) -> None:
+        registry = PageContextRegistry()
+        declare(registry, _LINE_DECLARED)
+        if before:
+            serve_modal()
+        registry.collect_context(MODAL)
+
+        if after:
+            serve_modal()
+        else:
+            intercepts.clear()
+
+        assert registry.collect_context(MODAL).context_data == expected
+
+    @pytest.mark.parametrize(
+        ("guarded", "served"),
+        [
+            pytest.param(True, False, id="table-publish"),
+            pytest.param(False, True, id="registry-write"),
+        ],
+    )
+    def test_the_admission_graph_follows_its_stamps(
+        self, *, guarded: bool, served: bool
+    ) -> None:
+        registry = PageContextRegistry()
+        declare(registry, _LINE_DECLARED)
+        registry.declare_guard(TARGET, "title", guard=guarded)
+        if served:
+            serve_modal()
+        before = registry.admission_graph(MODAL)
+
+        registry.declare_guard(TARGET, "title", guard=True)
+        serve_modal()
+
+        assert before is None
+        assert registry.admission_graph(MODAL) is registry.graph(MODAL)
+
+    @pytest.mark.parametrize(
+        ("source", "level"),
+        [
+            pytest.param(SECTION, -1, id="above-the-target"),
+            pytest.param(TARGET, -1, id="target"),
+            pytest.param(CARRIER, 1, id="carrier"),
+        ],
+    )
+    def test_a_failure_is_blamed_on_its_level(self, source: Path, level: int) -> None:
+        registry = PageContextRegistry()
+        declare(registry, _LINE_DECLARED)
+        registry.register_context(
+            source, "broken", failing("broken"), inherit_context=True
+        )
+        serve_modal()
+
+        with blaming() as blamed, pytest.raises(ValueError, match="broken"):
+            registry.collect_context(MODAL)
+
+        assert blamed.level(registry.inherited_levels(MODAL)) == level
 
 
 class TestDeclaredGuard:

@@ -58,7 +58,7 @@ The root layout renders ``{% collect_scripts %}``, which loads the client runtim
    from rooms.models import Room
 
    from next import action, context
-   from next.forms import redirect_to_origin
+   from next.forms import redirect_back
    from next.urls import DUrl
 
    @context("room")
@@ -70,7 +70,7 @@ The root layout renders ``{% collect_scripts %}``, which loads the client runtim
        scored = get_object_or_404(Room, code=code)
        Room.objects.filter(pk=scored.pk).update(score=F("score") + 1)
        announce(scored, request)
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 .. code-block:: jinja
    :caption: rooms/pages/rooms/[slug:code]/template.djx
@@ -794,7 +794,7 @@ The tunnel is opt-in per action.
    from django.http import HttpRequest
    from rooms.models import ChatMessage
 
-   from next.forms import CharField, Form, redirect_to_origin
+   from next.forms import CharField, Form, redirect_back
 
    class MessageForm(Form):
        body = CharField()
@@ -804,7 +804,7 @@ The tunnel is opt-in per action.
 
        def on_valid(self, request: HttpRequest):
            ChatMessage.objects.create(body=self.cleaned_data["body"])
-           return redirect_to_origin(request)
+           return redirect_back(request)
 
 The default is ``"http"``.
 ``@action(..., transport="any")`` sets the flag for a form-less action, and a ``FormWizard`` sets ``Meta.transport`` like a form, see :doc:`/content/topics/forms/actions`.

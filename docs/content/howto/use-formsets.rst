@@ -43,7 +43,7 @@ Register the action.
    from notes.forms import NoteFormSet
 
    from next import action
-   from next.forms import redirect_to_origin
+   from next.forms import redirect_back
 
    def build_bulk_formset() -> tuple[type[BaseFormSet], dict]:
        return NoteFormSet, {"prefix": "notes"}
@@ -53,12 +53,12 @@ Register the action.
        for row in form:
            if row.cleaned_data and not row.cleaned_data.get("DELETE"):
                row.save()
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 Mark the row form ``abstract`` so it registers no action of its own, and register the formset through a factory that returns a non-empty ``(FormSetClass, init_kwargs)`` tuple.
 :doc:`/content/topics/forms/formsets` explains both rules.
 
-``redirect_to_origin`` reads the posted origin path, so a successful submission lands back on the bulk page.
+``redirect_back`` reads the posted origin path, so a successful submission lands back on the bulk page.
 
 Render the formset.
 

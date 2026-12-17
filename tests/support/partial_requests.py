@@ -47,9 +47,13 @@ def partial_request(origin: str | None = "/zoned/", host: str | None = None):
     return RequestFactory().post(_ACTION_PATH, data=data, **partial_meta(host))
 
 
-def plain_request(origin: str = "/zoned/"):
-    """Return a non-partial POST whose form origin resolves to a real page."""
-    return RequestFactory().post(_ACTION_PATH, data={ORIGIN_FIELD_NAME: origin})
+def plain_request(origin: str = "/zoned/", host: str | None = None):
+    """Return a non-partial POST whose form origin resolves to a real page.
+
+    `host` stamps `X-Next-Origin` without the partial flag.
+    """
+    meta = {} if host is None else {wsgi_header(ORIGIN): host}
+    return RequestFactory().post(_ACTION_PATH, data={ORIGIN_FIELD_NAME: origin}, **meta)
 
 
 def plain_get(path: str):

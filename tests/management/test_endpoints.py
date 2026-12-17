@@ -26,7 +26,9 @@ from tests.support.access import (
     COMPONENTS,
     PAGE_HEAD,
     login_required_middleware,
+    page_source,
     write_access_project,
+    write_guard,
 )
 from tests.support.cases.intercepts import guarded_zone_body, zone_body
 
@@ -285,8 +287,87 @@ class TestEndpoints:
         )
 
 
+_TARGET = "photo/[int:pk]/page.py"
+_HOST = "admin/page.py"
+_LOGIN_INHERIT = "page.login_required(inherit=True)\n"
+
+
+def _hosted_site(root: Path, target: str, host: str, intercept: str) -> None:
+    write_page(root, "photo/[int:pk]", page_source(target))
+    write_guard(root / "admin", host)
+    write_page(
+        root,
+        "admin/(...)photo/[int:pk]",
+        f"{PAGE_HEAD}{intercept}",
+        body=zone_body("a"),
+    )
+
+
 class TestInterceptEndpoints:
-    """An intercept row is named by its target and zones and answers to its own page."""
+    """An intercept row is named by its target and zones and shows the joined rule."""
+
+    @pytest.mark.parametrize(
+        ("sources", "login", "access", "named"),
+        [
+            pytest.param(
+                ("page.public()\n", "", ""),
+                False,
+                "public",
+                (_TARGET,),
+                id="a-public-target",
+            ),
+            pytest.param(
+                ("page.public()\n", "", ""),
+                True,
+                "public",
+                (_TARGET,),
+                id="a-public-target-under-the-default-login",
+            ),
+            pytest.param(
+                ("", "", "page.public()\n"),
+                True,
+                "login (default)",
+                (),
+                id="a-public-intercept-over-an-open-target",
+            ),
+            pytest.param(
+                ("page.public()\n", _LOGIN_INHERIT, ""),
+                False,
+                "login",
+                (_HOST,),
+                id="the-host-over-a-public-target",
+            ),
+            pytest.param(
+                (
+                    'page.permission_required("auth.view_user")\n',
+                    _LOGIN_INHERIT,
+                    "page.public()\n",
+                ),
+                False,
+                "perm auth.view_user",
+                (_TARGET,),
+                id="a-public-intercept-under-the-host",
+            ),
+        ],
+    )
+    def test_the_row_shows_the_rule_of_the_target_and_the_own_chain(
+        self,
+        tmp_path,
+        sources: tuple[str, str, str],
+        *,
+        login: bool,
+        access: str,
+        named: tuple[str, ...],
+    ) -> None:
+        root = tmp_path / "pages"
+        _hosted_site(root, *sources)
+
+        with routed(root, COMPONENT_BACKENDS=COMPONENTS, LOGIN_REQUIRED=login):
+            [_target_route, row] = _rows(root)
+            found = page_endpoint(row)
+
+        assert (found.kind, found.access) == ("intercept", access)
+        assert found.sources == tuple(root.resolve() / name for name in named)
 
     def test_the_row_names_its_target_and_zones(self, tmp_path) -> None:
         root = tmp_path / "pages"

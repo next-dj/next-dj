@@ -23,7 +23,7 @@ from next.forms.build import construct_form, form_for_class, resolve_form_class
 from next.forms.errors import SessionRotationError
 from next.forms.formsets import error_field_names, error_message_count
 from next.forms.idempotency import run_once
-from next.forms.origin import resolve_origin
+from next.forms.origin import form_origin
 from next.forms.signals import (
     action_dispatched,
     form_validation_failed,
@@ -230,7 +230,7 @@ class FormActionDispatch:
         pin: "SessionPin | None",
     ) -> "HttpResponseBase":
         """Route the action once its owner, the origin page and its guard admit it."""
-        origin_match = resolve_origin(request)
+        origin_match = form_origin(request)
         if origin_match is None:
             raise BadRequest(MISSING_ORIGIN)
         dep_cache: dict[str, Any] = {}

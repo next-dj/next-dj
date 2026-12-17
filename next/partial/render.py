@@ -3,7 +3,7 @@
 import functools
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import TYPE_CHECKING, Final, override
+from typing import TYPE_CHECKING, Any, Final, override
 
 from django.template import Context as DjangoTemplateContext
 
@@ -12,6 +12,7 @@ from next.caches import PageCache
 from next.conf.settings import fail_loudly
 from next.deps.providers import READS_EVERY, ContextReads
 from next.diagnostics import degraded_status
+from next.intercept import intercepts
 from next.pages.boundaries import Caught, boundary_scope
 from next.pages.manager import defers, page
 from next.pages.nodes import (
@@ -101,11 +102,11 @@ def render_zone(
     overrides: dict[str, object] | None = None,
     caught: Caught | None = None,
     *,
-    stashed: bool = False,
+    dep_cache: dict[str, Any] | None = None,
 ) -> ZoneRenderResult:
     """Render the named zones of a page over the context their batch asks for.
 
-    A batch of unknown names raises, and a `stashed` batch carries each zone's skeleton.
+    A batch of unknown names raises, and each zone of an intercept carries its skeleton.
     """
     template = page.composed_template_for(page_path)
     chain = page.composed_chain(page_path)
@@ -116,6 +117,7 @@ def render_zone(
         if caught is None:
             raise
         raise caught.error from None
+    stashed = intercepts.rule_for(page_path) is not None
     reads = _context_reads(
         template, page_path, rendered_names, zones, overrides, intercept=stashed
     )
@@ -124,11 +126,16 @@ def render_zone(
             built: dict[str, object] | Caught = caught
         elif chain.errors:
             built = page.guarded_context(
-                page_path, request, url_kwargs, chain=chain, reads=reads
+                page_path,
+                request,
+                url_kwargs,
+                dep_cache=dep_cache,
+                chain=chain,
+                reads=reads,
             )
         else:
             built = page.build_render_context(
-                page_path, request, url_kwargs, reads=reads
+                page_path, request, url_kwargs, dep_cache=dep_cache, reads=reads
             )
         if isinstance(built, Caught):
             return _failed_zones(
@@ -149,6 +156,7 @@ def render_plain_zones(
     zone_names: tuple[str, ...],
     request: "HttpRequest",
     url_kwargs: dict[str, object] | None,
+    dep_cache: dict[str, Any],
 ) -> ZoneRenderResult:
     """Render the named zones of a page that has no boundary and defers nothing.
 
@@ -157,7 +165,9 @@ def render_plain_zones(
     zones = zones_of(template, page_path)
     rendered_names = _renderable_zone_names(zone_names, zones)
     reads = _context_reads(template, page_path, rendered_names, zones, None)
-    built = page.build_render_context(page_path, request, url_kwargs, reads=reads)
+    built = page.build_render_context(
+        page_path, request, url_kwargs, dep_cache=dep_cache, reads=reads
+    )
     infos = tuple(zones[name] for name in rendered_names)
     built = _guarded(built, page_path, reads, rendered_names)
     return _rendered_zones(

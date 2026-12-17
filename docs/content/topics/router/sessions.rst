@@ -43,14 +43,14 @@ Apart from the directive, every partial request other than a ``GET`` empties bot
    from django.http import HttpRequest
 
    from next import action
-   from next.forms import redirect_to_origin
+   from next.forms import redirect_back
    from next.router import router_clear
 
    @action("switch_team")
    def switch_team(request: HttpRequest):
        request.session["team"] = request.POST.get("team")
        router_clear(request, "team")
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 The first call of a request wins and later calls change nothing, so the reason names what cleared it first.
 Each request that clears the router sends ``router_cleared`` once, with its ``reason``, see :doc:`/content/ref/signals`.
@@ -80,7 +80,7 @@ It renders the zone as the layer open does and keeps the purpose of a zone reque
 The answers below refuse a prefetch before any render.
 
 ``204`` with an empty body
-   The page declares ``page.router(prefetch=False)`` or ``page.router(navigate=False)``, or it is an intercepted page under ``ROUTER["INTERCEPT"] = "links"``.
+   The page declares ``page.router(prefetch=False)`` or ``page.router(navigate=False)``, or under ``ROUTER["INTERCEPT"] = "links"`` the prefetch would open the layer of an intercept, a prefetch of its target from a page below its host.
    A layer prefetch is refused when the page or the intercept serving its zone declares ``page.router(prefetch=False)``.
 
 ``429`` with ``Retry-After``
@@ -126,6 +126,7 @@ An inline script in navigated HTML runs only when its ``nonce`` is that nonce, s
 
 ``X-Next-Origin`` is untrusted input as well.
 A value that is no same-site path is ignored, so it can neither steer the layer a link to an intercepted page opens nor the page active links are marked for.
+On a POST a valid value names only the page ``redirect_back`` returns to, and it never takes part in access, see :doc:`/content/ref/forms`.
 
 A prefetch runs the context callables of the page, and Speculation Rules let the browser fetch the links the router does not own.
 A page or an endpoint that changes state on a ``GET`` refuses both, see :doc:`prefetch`.

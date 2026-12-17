@@ -34,7 +34,7 @@ The tag does the following.
 2. Resolves the stable dispatch URL for that action.
 3. Emits ``<form action="..." method="post" data-next-action="...">``, then ``data-next-transport`` for an action that opts in to the WebSocket, then the compiled partial ``data-next-*`` attributes, then an automatic ``enctype="multipart/form-data"`` for a multipart form, then the remaining attributes passed to the tag.
 4. Emits a hidden ``csrfmiddlewaretoken`` input, except on a page whose CSRF token is deferred, where the client runtime sends the token in a header, see :ref:`security-csrf-and-forms`.
-5. Emits a hidden ``_next_form_origin`` input set to the URL the page was rendered under, query string included, resolved through the URLconf on every POST and used by ``redirect_to_origin`` on success.
+5. Emits a hidden ``_next_form_origin`` input set to the URL the page was rendered under, query string included, resolved through the URLconf on every POST into the form page, which ``redirect_back`` returns to on success unless the form sits inside a layer, see :doc:`/content/ref/forms`.
 6. Publishes ``form`` inside the block body (see `The form variable`_ below).
 7. Publishes ``wizard`` alongside ``form`` when the action is a ``FormWizard``.
 

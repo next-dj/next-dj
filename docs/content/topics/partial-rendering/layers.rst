@@ -37,8 +37,10 @@ An intercepting route lets a link open a different page in the modal while the a
 The opt-in stays the link.
 ``<a href="/photo/7/" data-next-layer="photo-modal">`` sends a zone GET of ``/photo/7/`` with ``X-Next-Zone: photo-modal``, and the zone name selects which page renders it.
 The client needs no extra attribute, and the zone name on ``data-next-layer`` stays mandatory.
-The markers ``(.)``, ``(..)``, and ``(...)`` of the directory name only the target and give the intercept its inherited layouts, context, access, and components.
-They do not restrict where the modal opens from, so any page can link with that zone.
+The markers ``(.)``, ``(..)``, and ``(...)`` of the directory name only the target, and the directory gives the intercept its markup, its loading UI, and its components.
+The intercept reads the context of its target and of the pages from the marked directory down, never of the pages above the marker, see :ref:`topics-context-intercepts`.
+Its access is the rule of the target joined with the chain of its own file, see :ref:`topics-access-intercepts`.
+A ``data-next-layer`` link opens the modal from any page that names the zone, and under ``ROUTER["INTERCEPT"] = "links"`` a plain link opens it only from a page below the directory that holds the marked directory, see :ref:`topics-router-intercept`.
 
 The selection runs on a GET or a HEAD only and follows the rules below.
 The target keeps every zone it declares as a standalone zone itself.
@@ -54,43 +56,45 @@ A reload renders the real target page with its own head, Back closes the layer, 
 ``Patches.layer_open(href="/photo/7/", zone="photo-modal")`` makes the client issue the same GET, so it selects the intercept the same way.
 
 The modal title comes from the intercept page.
-The zone response carries one ``meta`` patch with the folded metadata of the intercept page, the title, the description, the canonical link, and the robots meta, and a key the page leaves out removes its tag.
+The zone response carries one ``meta`` patch with the metadata of the target folded under that of the intercept page, the title, the description, the canonical link, and the robots meta, and a key both leave out removes its tag.
 The request is the honest target GET, so a self canonical names the target URL.
 The layer restores the host head on close, see `Titles under a layer`_.
 A metadata callable that fails is logged, the patch is left out, and the zone still answers 200.
 A zone GET served by the target itself carries no ``meta`` patch.
 
-A request from inside the modal runs the same selection and both access checks every time.
+A request from inside the modal runs the same selection and the joined rule every time.
 A refresh, a poll, a stream, and a pagination link GET the layer URL, or the href of the pagination link, with ``X-Next-Zone`` only.
 A pagination href is therefore rendered on the target path, and a query string is fine.
 A nested zone of the intercept page is selected like its outer zone.
-The target and the intercept each climb their own file-system ancestors for access, and the stricter chain wins.
 An object permission on the intercept reads the URL kwargs of the target.
 
 Forms and actions in the modal
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A form posts with the ``X-Next-Zone`` of the intercept zone.
-The server resolves the served page from the posted origin and that zone, so an invalid form re-renders the intercept zone, and an action that returns ``None`` morphs it.
-``Patches.morph_zone(zone)`` on such a request renders an intercept zone the origin page lacks, after the intercept page authorizes the request.
-A POST never selects an intercept on the page view, so no mutation reaches an intercept through it.
-An intercept that refuses on the form or action path answers 403, also for a login rule and for an ``Http404``, since that path has no redirect and the action may have run.
-A broken chain of intercepts answers 403 too, except for the import error it shows under ``DEBUG``.
+The template of the intercept renders the forms and actions of its own ``page.py`` and of the ``page.py`` of its target, so the modal posts a form of the target under the UID the target page renders, see :doc:`/content/topics/forms/actions`.
+A form posts with the origin of the target, and ``zone=`` on its ``{% form %}`` adds the ``X-Next-Zone`` of the intercept zone that holds it.
+A form without ``zone=`` names no zone, so its POST is the POST of the target page, and :checkcode:`next.partial.E023` refuses one whose action belongs to the ``page.py`` of a guarded intercept, since dispatch answers it 403.
+The server picks the page that serves that zone over the origin, and the dispatcher asks the joined rule of the intercept before the handler runs.
+A refusal answers its 403 or 404, the response a guard step returned, or a login redirect back to the page under the modal, and a refused POST writes nothing.
+An action declared in the ``page.py`` of the intercept reaches the directory of its target, so the modal posts it with the origin of the target.
+An invalid form re-renders the intercept zone, an action that returns ``None`` morphs it, and a wizard step advances inside it.
+``Patches.morph_zone(zone)`` on such a request renders an intercept zone the origin page lacks, after the intercept page admits a GET visit of the posted origin.
+A POST to the target URL never selects an intercept on the page view, so no mutation reaches an intercept through it.
 ``Patches.morph_foreign_zone`` does not consult intercepts and raises ``UnknownZoneError`` for an intercept zone.
-The action owner and its guard protect a mutation, the modal does not.
-A wizard step inside a modal posts the same way, and :doc:`done-choreographies` compares the ways its last step refreshes the page beneath.
+The joined rule of the intercept and the rule of the action owner both hold for a mutation.
+A valid submission that ``redirect_back`` answers returns the user to the page under the modal, the host the layer names in ``X-Next-Origin``, and the ``visit`` reloads that page and closes the modal, see `Answering a submission from a layer`_.
+:doc:`done-choreographies` compares the ways the last step of a wizard in a modal refreshes the page beneath.
 
 Response order of a zone GET
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A zone GET of a target with intercepts answers with the first step that applies.
 
-#. The access chain of the target refuses, and its response is the answer.
+#. The intercept is picked from the zone names, with nothing rendered.
+#. The page that serves the zones is admitted, the intercept with its joined rule or the target with its own, and a refusal is the answer with no fallback to the target.
+   A 403, a 404, or a login redirect arrives carrying ``private, no-store``, and a refusal of an intercept carries the partial ``Vary`` as well, since the same URL serves the target in full.
+   The project ``handler403`` and ``handler404`` render the 403 and the 404 inside the page view, so ``process_exception`` of a middleware never sees them, and ``page_access_denied`` announces each refusal for the intercept page, with ``intercept_access_denied`` announcing it once more with the target, see :doc:`/content/ref/signals`.
 #. The ``render()`` of a target that resolves a body runs, and an ``HttpResponse`` it returns is the answer.
-#. The intercept is picked.
-#. The access chain of the intercept refuses, and its response is the answer with no fallback to the target.
-   A 403, a 404, or a login redirect arrives carrying ``private, no-store`` and the partial ``Vary``, since the same URL serves the target in full.
-   The project ``handler403`` and ``handler404`` render the 403 and the 404 inside the page view, so ``process_exception`` of a middleware never sees them, and ``intercept_access_denied`` announces each refusal instead, and ``page_access_denied`` announces it once more for the page that refused, see :doc:`/content/ref/signals`.
 #. A dynamic body answers 400, only when no intercept serves.
 #. A stale asset version answers 409.
 #. The zone renders over the intercept page, and a zone the page does not declare answers 400.
@@ -98,10 +102,10 @@ A zone GET of a target with intercepts answers with the first step that applies.
 The browser follows a login redirect with the zone headers kept, so the login page answers 400 for a zone it does not declare, and the runtime then navigates to the login page in full.
 
 Zone names are public markup and no secret.
-A requester who passes the target sees a 403 or a login redirect for a real intercept zone and a 400 for an unknown one.
-A ``render()`` that returns a soft-denial string does not stop an intercept, which still serves.
+A requester the target admits sees a 403 or a login redirect for a real intercept zone whose own chain refuses them and a 400 for an unknown one.
+A refusal by the rule of the target reports as a refusal of the intercept, since the joined rule holds the rule of the target.
+A ``render()`` of the target that returns a soft-denial string does not stop an intercept, which still serves.
 Deny by raising ``PermissionDenied`` or ``Http404``, or by returning an ``HttpResponse``.
-The intercept declares its own access, and a check reports one that leaves a public target's modal behind the default login, see :doc:`/content/ref/system-checks`.
 :doc:`/content/howto/open-a-page-as-a-modal-over-another` walks the whole setup.
 
 Before the answer arrives
@@ -369,8 +373,8 @@ Both load a page zone into a layer.
 Foreign-zone authorization
 --------------------------
 
-The layer runtime sends ``X-Next-Origin`` with the host page on the modal body fetch, the accepted re-GET, and a mutation fired inside the layer, and a handler reads it back through ``resolve_origin(request, OriginSource.HEADER)`` to address a zone of that page with ``morph(page=, url_kwargs=)``.
-Of these requests only the mutation sets ``partial_intent(request).layer``, see `Answering a submission from a layer`_.
+The layer runtime sends ``X-Next-Origin`` with the host page on the modal body fetch, the accepted re-GET, and a mutation fired inside the layer.
+On the mutation a handler reads the host back through ``return_path(request)``, resolves it with ``resolve_url_to_match``, and addresses a zone of that page with ``morph(page=, url_kwargs=)``, see `Answering a submission from a layer`_.
 ``morph(zone=)`` always renders against the posted form origin and ignores the header.
 The server authorizes the page behind every zone render whose own view did not run, the one the handler names and the one the posted form origin names alike, raising ``ForeignPageNotAuthorizedError`` when that page may not be rendered for the requester.
 This keeps a page-addressed render in a response from reaching a zone the requester has no claim on.
@@ -381,15 +385,14 @@ A foreign page whose module fails to import, or that sits under a ``page.py`` th
 Answering a submission from a layer
 -----------------------------------
 
-A form that renders both inside a layer and on its own page needs two answers.
-Inside the layer the handler closes it and shows a toast, while on the standalone page there is no layer to close and ``layer_close`` does nothing.
-``partial_intent(request).layer`` tells the two apart.
-It holds the host page path of the layer the mutation was submitted from, query string included, and ``None`` otherwise.
+A POST names two pages, the form page that rendered the form and the return page the user stands on, see :doc:`/content/ref/forms`.
+The runtime stamps ``X-Next-Origin`` on a POST only for a form submitted inside a layer, and ``return_path(request)`` answers that host, query string included.
+Every other POST returns to its form page, a submission outside every layer, a request without the runtime, and an inline validation request inside a layer alike.
+``redirect_back`` and the default ``on_valid`` of a form send the user to the return page, so a valid submission inside a layer lands back on the host as a ``visit``, which reloads the host and closes every layer.
 
-The runtime stamps ``X-Next-Origin`` on an unsafe request only for a form submitted inside a layer, so ``layer`` is set only for a method other than ``GET``, ``HEAD``, ``OPTIONS``, and ``TRACE`` that carries the header with a same-site path.
-A navigation, a prefetch, the layer body load, and the accepted re-GET send the header on a ``GET`` and leave ``layer`` at ``None``.
-A submission outside every layer and a request without the runtime leave it at ``None`` as well.
-An inline validation request inside a layer carries no origin, so its ``layer`` is ``None`` too.
+A form that renders both inside a layer and on its own page and answers without a reload needs two answers.
+Inside the layer the handler closes it and shows a toast, while on the standalone page there is no layer to close and ``layer_close`` does nothing.
+A return page other than the form page tells the two apart.
 
 .. code-block:: python
    :caption: records/page.py
@@ -400,14 +403,16 @@ An inline validation request inside a layer carries no origin, so its ``layer`` 
    from records.models import Record
 
    from next import action
-   from next.partial import Patches, partial_intent
+   from next.forms import form_origin, return_path
+   from next.partial import Patches
 
    @action("archive_record")
    def archive_record(request: HttpRequest) -> HttpResponse:
        """Archive the record, closing the layer it was opened in."""
        pk = int(request.POST["record_id"])
        Record.objects.filter(pk=pk).update(archived=True)
-       if partial_intent(request).layer:
+       origin = form_origin(request)
+       if origin is not None and return_path(request) != origin.origin:
            return (
                Patches(request)
                .layer_close(result={"id": pk})

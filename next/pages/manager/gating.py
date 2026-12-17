@@ -12,6 +12,7 @@ from django.conf import settings
 from next.deps.reads import Analysis, CallableReads
 from next.deps.resolver import current_resolver
 from next.deps.scope import bridged_scope
+from next.intercept import intercepts
 from next.pages.boundaries import Caught, ErrorContext
 from next.pages.gating import GATE_KEY, ShellGate, SplitPlan, note_slow, plan_gating
 from next.pages.graph import Phase, arun_phase, blaming, merged, run_phase
@@ -37,19 +38,25 @@ class PageGating(ContextRender):
     """Split the callables of a page across its boundaries and build its shell."""
 
     _plans: PageCache[Path, tuple[object, int, object, SplitPlan]]
-    _metadata_reads: PageCache[Path, tuple[int, int, CallableReads]]
+    _metadata_reads: PageCache[Path, tuple[int, int, int, CallableReads]]
 
     def metadata_reads(self, file_path: Path) -> CallableReads:
         """Return the context keys the metadata callables of `file_path` read.
 
-        It is computed once per registry epoch and resolver version.
+        It is computed once per registry epoch, intercept table and resolver version.
         """
+        table = intercepts.version
         resolver = current_resolver()
         epoch = self.epoch
         version = resolver.version
         held = self._metadata_reads.get(file_path)
-        if held is not None and held[0] == epoch and held[1] == version:
-            return held[2]
+        if (
+            held is not None
+            and held[0] == epoch
+            and held[1] == table
+            and held[2] == version
+        ):
+            return held[3]
         analysis = Analysis(resolver)
         entry = contained_chain(self._metadata_registry, file_path)
         found = [
@@ -61,7 +68,7 @@ class PageGating(ContextRender):
             frozenset[str]().union(*(read.keys for read in found)),
             every=any(read.every for read in found),
         )
-        self._metadata_reads[file_path] = (epoch, version, reads)
+        self._metadata_reads[file_path] = (epoch, table, version, reads)
         return reads
 
     def metadata_node_reads(self, node: Node, reading: Reading) -> Reads:

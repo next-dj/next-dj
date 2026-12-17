@@ -61,7 +61,7 @@ The decorator
 -------------
 
 The page-side ``@context`` decorator comes in a keyed single-value shape and an unkeyed dict shape.
-The ``inherit_context`` flag, the ``zone`` keyword, the ``guard`` flag, and direct registration, covered after the shapes, vary how a function is registered.
+The ``inherit_context`` flag, the ``guard`` flag, and direct registration, covered after the shapes, vary how a function is registered.
 
 Keyed single value
 ~~~~~~~~~~~~~~~~~~
@@ -136,12 +136,19 @@ A directory that shares a value with the pages below it but serves no page of it
 Such a file routes no URL, so ``/admin/`` answers 404, while ``admin/accounts/template.djx`` renders with ``sidebar`` in its context.
 :checkcode:`next.pages.E005` leaves it alone, and :checkcode:`next.forms.W012` warns when no page sits below it, see :doc:`/content/ref/system-checks`.
 
+.. _topics-context-guard:
+
 The guard flag
 ~~~~~~~~~~~~~~
 
 ``guard=True`` makes the callable a guard step of the page, a check that every entry of the page runs before it serves anything.
 A visit, an action posted from the page, a zone request, a wizard step, and the reload of a client-trip boundary all run the guard steps first, so the check holds where a check inside ``render()`` holds for a visit alone.
-A callable with a ``DObject`` parameter is a guard step without the flag, since its lookup answers 404 for a row the scope cannot see.
+
+A ``DObject`` parameter makes no callable a guard step.
+The admission loads the row of every ``DObject`` parameter of the callables it does not run, without calling their bodies, so a row the scope cannot see answers 404 on every entry, see :ref:`topics-di-dobject`.
+The body runs only when the render reads its key.
+A callable that publishes the parent of a ``DObject[Model, "parent"]`` row runs whole at the admission, since the row cannot load without it.
+A check in the body of a callable that must hold on every entry, a status it raises or a response it returns, therefore needs ``guard=True``.
 
 .. code-block:: python
    :caption: notes/pages/archive/page.py
@@ -280,9 +287,12 @@ The render starts from the callables below and adds every callable they read in 
 
 - For each name the zones read, every callable that may write the value a full render leaves under that name.
   These are the keyed callables of the name, a keyless callable of the page that runs after them unless a keyed callable of the page holds the name, and every keyless callable when no keyed callable provides the name.
-- Each guard step of the page, a ``guard=True`` callable or one a ``DObject`` parameter makes a guard.
+- Each guard step of the page, a ``guard=True`` callable, with the callables a ``DObject`` row reads as its parent.
 - Each ``serialize=True`` callable, since the answer carries the js-context values the client reads.
+  A zone an intercepting route serves leaves out the ``serialize=True`` callables of the target and of the pages above it, since the js-context patch lands in the document of the host, and keeps those of the pages from the marked directory down.
 - Each callable a metadata callable of the page reads, when an intercepting route serves the zone and the answer carries its ``meta`` patch.
+
+A callable with a ``DObject`` parameter outside that set runs only for a name the zones read, while the admission before the render has already loaded its row.
 
 A keyless callable may override a URL kwarg or a template path, so a name of either kind still pulls in the callables that may write it.
 Only the names the render sets after every callable pull in none, the request, the metadata, the dependency cache, the js-context, and the names the configured Django context processors always write, such as ``user`` and ``perms`` of the auth processor.
@@ -379,6 +389,23 @@ The current page can shadow a value an ancestor ``page.py`` inherits by declarin
 The page level value takes precedence on that page's own render, and every layout wrapper in the chain sees it, while the descendants of the page still receive the outer value.
 
 A zone render runs an inherited callable only when its zones read the key or a callable they need takes it, see `What a zone render runs`_.
+
+.. _topics-context-intercepts:
+
+An intercepting page
+~~~~~~~~~~~~~~~~~~~~
+
+An intercepting page renders a zone of its target in place of the target, see :ref:`topics-file-router-intercepts`, and its context follows the line of that target rather than its own directories.
+The line runs in this order.
+
+1. The ``inherit_context=True`` callables of the ancestors of the target, the outermost first, as they run for the target itself.
+2. Every callable of the target ``page.py``, merged as the render of the target merges them.
+3. The ``inherit_context=True`` callables of each ``page.py`` from the marked directory, such as ``(..)photo/``, down to the intercepting page.
+4. Every callable of the intercepting ``page.py``.
+
+The ``page.py`` files above the marked directory, the chain of the host, give the intercepting page no context, since their callables expect the URL of the host and a zone request carries the kwargs of the target.
+A key of the target beats the same key of a ``page.py`` below the marker, and a key of the intercepting page beats both, so the modal shows the values the target page shows unless the intercepting page declares its own.
+The intercepting page therefore declares only what the modal adds to the target, and a ``DObject`` row or a key the target already publishes is read in its template by name.
 
 Inherited function that names a URL parameter
 ---------------------------------------------

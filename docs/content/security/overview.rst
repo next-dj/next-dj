@@ -160,9 +160,9 @@ Origin spoofing.
    The only page identity a submission carries is the ``_next_form_origin`` path, and the dispatcher checks it in the order below, see :doc:`csrf-and-forms` and :doc:`actions`.
 
    - A missing value, or one that fails the path-only rule or does not resolve through the URLconf, raises :exc:`~django.core.exceptions.BadRequest` and answers 400 before any access check.
-   - The owner page of the action admits the request with its declared rule and its guard steps, and when it runs a guard step an origin outside its directory, a route with no page included, answers 403.
+   - The owner page of the action admits the request with its declared rule, its guard steps, and its ``DObject`` rows, and when it runs a guard step or loads a row a POST whose serving page lies outside its directory, a route with no page included, answers 403.
    - The page the origin names admits the request the same way, and a denial raised as ``PermissionDenied`` emits ``form_access_denied`` with ``layer="page"``.
-   - A ``render()`` takes no part, and :checkcode:`next.pages.E050` reports one that refuses on a page with an action or a zone and no guard step.
+   - A ``render()`` takes no part, and :checkcode:`next.pages.E060` reports one that refuses on a page with an action or a zone and no declared guard step.
 
    A proxy rule or a middleware keyed on a page prefix does not reach the actions of those pages, see :ref:`security-actions-path-controls`.
 
@@ -171,7 +171,7 @@ Caching and content negotiation.
    Every page the routed view renders carries ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, stamped by ``set_partial_vary``, and the partial responses and navigation envelopes carry the same set.
    A shared cache keyed on the URL alone must honour ``Vary`` or it can store a patch envelope under the URL and hand it to a plain browser visit.
    A ``render`` function that returns its own response short-circuits before the stamp, so a page that answers that way and is cached publicly sets the header itself.
-   A page gated by a login, a permission, or a guard step is always sent private, whatever ``cache`` it declares, and :checkcode:`next.pages.E059` reports a shared one.
+   A page gated by a login, a permission, a guard step, or a ``DObject`` row its admission loads is always sent private, whatever ``cache`` it declares, and :checkcode:`next.pages.E059` reports a shared one.
 
 Server-side request forgery.
    The framework issues no outbound HTTP request of its own.
@@ -244,8 +244,9 @@ Enforce access at one of these layers.
 - Declare ``Meta.login_required`` and ``Meta.permission_required`` on the form class, or the same keywords on ``@action``, for a static guard checked before any application code, with a permission registered in ``permissions.py`` checked on the bound row once the form binds, see :ref:`topics-forms-actions-guards`.
 - Override ``check_permissions`` or ``has_object_permission`` on the form class for a per-request decision against the database, the tenant, or the loaded row, see :ref:`topics-forms-actions-dynamic-guards`.
 - Check ``request.user.is_authenticated`` and ownership inside ``on_valid`` before ``self.save()``.
-- Declare a guard step, a ``@context(..., guard=True)`` callable or one that takes a ``DObject`` row, in the ``page.py`` that carries the form, which a visit, the dispatcher, a zone morph, and a boundary reload run before any handler or component, so one check covers the visit, every action posted from that page, and every reload of its boundaries, see :doc:`/content/topics/pages`.
-  A check written inside ``render()`` guards a visit of the page alone, since no other entry runs it.
+- Declare a guard step, a ``@context(..., guard=True)`` callable, in the ``page.py`` that carries the form, which a visit, the dispatcher, a zone morph, and a boundary reload run before any handler or component, so one check covers the visit, every action posted from that page, and every reload of its boundaries, see :doc:`/content/topics/pages`.
+  A check written inside ``render()`` guards a visit of the page alone, since no other entry runs it, and a check in the body of a callable without ``guard=True`` runs only when a render reads its key.
+  The admission also loads the row of every ``DObject`` parameter, so a row the scope cannot see answers 404 on every entry without a guard step.
 - Apply a project-wide login requirement through ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` or Django's ``LoginRequiredMiddleware``, see :doc:`/content/howto/require-login-on-pages`.
 - Enforce a policy in a custom form action backend that wraps every dispatch.
 
@@ -321,9 +322,10 @@ Storage.
    Django unpickles a cache entry before the token MAC is checked, so whoever can write that cache can run code in every process.
    Point ``CACHE_ALIAS`` at a cache whose writers are trusted like those of the session cache, and :checkcode:`next.defer.W012` reports the alias left unset.
 
-A guard in the context of a page that has a ``loading.djx`` runs before the first byte only when its callable is declared ``@context(..., guard=True)``, or has a parameter whose provider answers a status by contract.
+A guard in the context of a page that has a ``loading.djx`` runs before the first byte only when its callable is declared ``@context(..., guard=True)``.
+The row of a ``DObject`` parameter loads at the admission before the first byte, while the body of its callable stays deferred.
 Every other callable under a ``loading.djx`` is deferred, so a status it raises reaches the visitor as an error UI under ``200``, and a reload of a client-trip boundary does not run it again.
-Mark each access check of such a page ``guard=True``, and :checkcode:`next.pages.W031` reports one that is not.
+Mark each access check of such a page ``guard=True``, and :checkcode:`next.pages.W033` reports one that is not.
 See :doc:`/content/topics/boundaries/loading` for the rule and :doc:`/content/topics/boundaries/errors` for what the visitor sees.
 
 A token that is expired, minted under another version of the claims, or whose claims the storage lost or could not answer for answers ``409`` with ``X-Next-Reload: token_expired``, which reloads the page once.
@@ -414,7 +416,7 @@ The framework system checks cover configuration mistakes that affect security.
 - :checkcode:`next.forms.W014` reports an action that opts in to the WebSocket tunnel while messages are stored in a cookie.
 - :checkcode:`next.realtime.W005` reports an explicit ``WebSocketApp`` origin that ``CSRF_TRUSTED_ORIGINS`` does not cover, whose tunneled posts fail the CSRF check.
 - :checkcode:`next.defer.W014` reports a project running ``AuthenticationMiddleware`` whose ``BINDING`` mints boundary tokens bound to nobody.
-- :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, :checkcode:`next.permissions.W003`, :checkcode:`next.forms.W018`, :checkcode:`next.forms.W019`, and :checkcode:`next.pages.E050` report access declarations that guard nothing, name no permission, or contradict the login default, and a ``render()`` that refuses where no guard step does, see :ref:`ref-system-checks`.
+- :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, :checkcode:`next.permissions.W003`, :checkcode:`next.forms.W018`, :checkcode:`next.forms.W019`, and :checkcode:`next.pages.E060` report access declarations that guard nothing, name no permission, or contradict the login default, and a ``render()`` that refuses where no guard step does, see :ref:`ref-system-checks`.
 
 ``uv run python manage.py check`` runs every check above.
 Checks tagged for deployment run only under ``uv run python manage.py check --deploy``, among them the process-local token cache of :checkcode:`next.defer.E003` and the insecure consent cookie of :checkcode:`next.consent.W001`.

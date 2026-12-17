@@ -13,7 +13,7 @@ from next.ports import RouteAccess
 from .backends import PageBackend
 from .manager import RouteManager
 from .parser import default_url_parser
-from .routes import page_route
+from .routes import page_route, publish_intercepts
 
 
 if TYPE_CHECKING:
@@ -47,6 +47,11 @@ class RouteAccessImpl(RouteAccess):
         """Return the kwargs a page at `trail` of `root` answers, `None` if refused."""
         route = page_route(root, trail)
         return None if route is None else route.kwargs
+
+    @override
+    def publish_intercepts(self) -> None:
+        """Publish the intercepts of every page tree the live routers route."""
+        publish_intercepts()
 
 
 __all__ = ["RouteAccessImpl"]

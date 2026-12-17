@@ -6,10 +6,8 @@ from django.http import HttpResponse
 from django.http.response import HttpResponseBase
 
 from next.assets.runtime import html_finish
-from next.intercept import Intercept
-from next.pages.access import Admitted
 from next.pages.manager import page
-from next.pages.responses import never_store, zone_policy
+from next.pages.responses import zone_policy
 
 from . import keys
 from .envelope import Envelope
@@ -19,14 +17,12 @@ from .headers import (
     STREAM_VARY,
     VARY_HEADERS,
     MergeMode,
-    set_partial_vary,
+    partial_intent,
     vary_on,
 )
-from .intercept import pick_intercept
 from .manager import asset_version, partial_backend_manager
 from .patches import Patches, PatchResponse
 from .render import render_plain_zones, render_zone
-from .signals import intercept_access_denied
 from .stream import PROTOCOL, streamable
 
 
@@ -37,6 +33,7 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
     from django.template import Template
 
+    from next.lifecycle import PageCall
     from next.pages.boundaries import Caught
 
     from .headers import PartialIntent
@@ -57,27 +54,18 @@ _SHORT_VARY = {False: VARY_HEADERS, True: (*VARY_HEADERS, ORIGIN)}
 
 
 def zone_response(
-    page_path: "Path",
-    intent: "PartialIntent",
-    request: "HttpRequest",
-    *,
-    dynamic_body: bool,
-    url_kwargs: dict[str, object],
-    dep_cache: dict[str, Any],
-    caught: "Caught | None" = None,
+    call: "PageCall", *, dynamic_body: bool, caught: "Caught | None" = None
 ) -> HttpResponseBase:
-    """Build the partial response for a zone GET, or a refusal or 400/409 short-circuit.
+    """Build the partial response for a zone GET, or its 400 or 409 short-circuit.
 
-    An intercept serving the zones refuses on its own rule before any status check.
+    An intercept the admission asked as `call.served` serves a dynamic body too.
     """
-    served = _served_intercept(page_path, intent)
-    if served is not None:
-        denial = _intercept_refusal(served, page_path, request, url_kwargs, dep_cache)
-        if denial is not None:
-            set_partial_vary(denial)
-            return denial
-    elif dynamic_body:
+    page_path, request = call.file_path, call.request
+    served = None if call.served == page_path else call.served
+    if served is None and dynamic_body:
         return _bad_request("zone in dynamic body")
+    intent = partial_intent(request)
+    url_kwargs = dict(call.kwargs)
     version = asset_version()
     if intent.safe and _version_conflict(intent, version):
         return _conflict()
@@ -90,7 +78,7 @@ def zone_response(
                 request,
                 url_kwargs=url_kwargs,
                 caught=caught,
-                stashed=served is not None,
+                dep_cache=call.dep_cache,
             )
         except UnknownZoneError:
             return _bad_request("unknown zone")
@@ -119,6 +107,7 @@ def plain_zone_response(
     template: "Template",
     *,
     origin: bool,
+    dep_cache: dict[str, Any],
 ) -> HttpResponseBase:
     """Answer the safe zone request of a page no intercept serves and nothing guards.
 
@@ -131,7 +120,7 @@ def plain_zone_response(
         return _conflict(vary)
     try:
         result = render_plain_zones(
-            page_path, template, intent.zones, request, url_kwargs
+            page_path, template, intent.zones, request, url_kwargs, dep_cache
         )
     except UnknownZoneError:
         return _bad_request("unknown zone", vary)
@@ -153,53 +142,6 @@ def _streamed(
     """Return the stream of what the zone render left, plain when the page opts out."""
     compress = zone_policy(page, page_path).compress
     return pending.respond(envelope, page_path=page_path, compress=compress)
-
-
-def _served_intercept(page_path: "Path", intent: "PartialIntent") -> "Path | None":
-    """Return the intercept page serving a safe zone read of `page_path`, None for it.
-
-    An unsafe request naming zones keeps the page, so it never reaches an intercept.
-    """
-    if not intent.safe:
-        return None
-    rule = pick_intercept(page_path, intent.zones)
-    return None if rule is None else rule.file
-
-
-def _intercept_refusal(
-    served: "Path",
-    target: "Path",
-    request: "HttpRequest",
-    url_kwargs: dict[str, object],
-    dep_cache: dict[str, Any],
-) -> HttpResponseBase | None:
-    """Return the response the intercept rule refuses `request` with, None to serve.
-
-    The denial depends on the zone, so it is rendered here to be never stored.
-    """
-    outcome = page.admits(served, request, url_kwargs, dep_cache)
-    if isinstance(outcome, Admitted):
-        return None
-    denial = page.refusal_response(request, outcome)
-    never_store(denial)
-    reason = "raised" if outcome.error is not None else "response"
-    _announce_denial(served, target, request, denial.status_code, reason)
-    return denial
-
-
-def _announce_denial(
-    served: "Path", target: "Path", request: "HttpRequest", status: int, reason: str
-) -> None:
-    """Send `intercept_access_denied` when a receiver listens for it."""
-    if intercept_access_denied.has_listeners(Intercept):
-        intercept_access_denied.send(
-            sender=Intercept,
-            file_path=served,
-            target_file=target,
-            request=request,
-            status=status,
-            reason=reason,
-        )
 
 
 def _version_conflict(intent: "PartialIntent", version: str) -> bool:

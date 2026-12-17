@@ -203,10 +203,14 @@ An intercepting route opens a page as a layer over another one, see :ref:`topics
    Only a ``data-next-layer`` link opens the layer, and a plain link to the URL navigates to the target page.
 
 ``"links"``
-   A navigation to a page an intercept targets, started from another page, is answered before any render with a ``layer.open`` operation instead of the page.
-   The operation names the URL and the first zone the first intercept of the page serves, in file order, so the browser opens the layer over the page shown and loads that zone of the target into it, as a ``data-next-layer`` link would.
-   The zone request that follows runs the access rules of the target and of the intercept.
-   A navigation from the target URL itself, or one that names no origin in ``X-Next-Origin``, renders the page, and a prefetch of an intercepted page is answered ``204``.
+   A navigation to a page an intercept targets is answered before any render with a ``layer.open`` operation instead of the page when it starts from a page below the host of that intercept, the directory that holds its marked directory.
+   ``feed/(..)photo/[int:photo]/`` opens the layer from ``/feed/`` and from the pages below ``feed/``, and a link to the same photo from any other page navigates to the photo page.
+   When several intercepts of one target hold the page the navigation starts from, the one whose host lies nearest to that page wins.
+   The operation names the URL and the first zone that intercept serves, so the browser opens the layer over the page shown and loads that zone of the target into it, as a ``data-next-layer`` link would.
+   The zone request that follows runs the joined access rule of the intercept, see :ref:`topics-access-intercepts`.
+   A navigation from the target URL itself, from a page outside every host, or one whose ``X-Next-Origin`` resolves to no page renders the page.
+   A prefetch that would open the layer is answered ``204``, and a prefetch from any other page renders the target as a navigation does.
+   A ``data-next-layer`` link picks the intercept by its zone name alone, wherever it sits.
 
 Opting out
 ----------

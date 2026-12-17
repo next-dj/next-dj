@@ -133,8 +133,8 @@ half. A lookup open on purpose defines a `visible_to(scope)` that returns every 
 E_FORMS_ACTION_UNKNOWN: Final = CheckCode("next.forms.E027")
 """A `{% form %}` names by a literal an action that no registered action answers.
 
-A page template outside a component body resolves the name from its page, any other
-template passes once some scope registers it. A name read from a variable is not judged.
+A page template outside a component body resolves the name from its page or the page it
+intercepts, any other passes once a scope registers it. A variable name is not judged.
 """
 
 E_FORMS_BACKENDS_NOT_A_SEQUENCE: Final = CheckCode("next.forms.E028")

@@ -37,7 +37,7 @@ The wizard puts the morph of the list's zone into its own response, so one envel
 
 This addresses a zone of a foreign page through ``morph(page=, url_kwargs=)``, the one path the server takes to refresh a host-page zone from a ``done`` step.
 The builder takes ``page=`` and ``url_kwargs=`` alongside ``zone=``, and the request carries ``X-Next-Origin`` with the path and query string of the page that hosts the layer.
-``resolve_origin(request, OriginSource.HEADER)`` reads that header back into the ``page_path`` and ``url_kwargs`` the morph needs.
+``return_path(request)`` reads that header back, and ``resolve_url_to_match`` resolves it into the ``page_path`` and ``url_kwargs`` the morph needs.
 
 .. code-block:: python
    :caption: request/[step]/page.py
@@ -47,7 +47,7 @@ The builder takes ``page=`` and ``url_kwargs=`` alongside ``zone=``, and the req
    from access.models import AccessRequest
    from django.http import Http404, HttpRequest, HttpResponse
 
-   from next.forms import FormWizard, OriginSource, resolve_origin
+   from next.forms import FormWizard, resolve_url_to_match, return_path
    from next.partial import Patches, is_partial_request
 
    class AccessRequestWizard(FormWizard):
@@ -58,20 +58,22 @@ The builder takes ``page=`` and ``url_kwargs=`` alongside ``zone=``, and the req
            access_request = AccessRequest.objects.create(**cleaned_data)
            patches = Patches(request).layer_close(result={"id": access_request.pk})
            if is_partial_request(request):
-               origin = resolve_origin(request, OriginSource.HEADER)
-               if origin is None or origin.page_path is None:
+               host = return_path(request)
+               match = None if host is None else resolve_url_to_match(host, request)
+               if match is None or match.page_path is None:
                    raise Http404
                patches.morph(
                    zone="request-list",
-                   page=origin.page_path,
-                   url_kwargs=origin.url_kwargs,
+                   page=match.page_path,
+                   url_kwargs=match.url_kwargs,
                )
            return patches.toast("Request created", variant="success").response(
                fallback=f"/request/{access_request.pk}/audit/"
            )
 
 The ``is_partial_request`` guard keeps the morph out of a plain POST.
-Without ``X-Next-Origin`` the header source resolves to ``None``, so a plain POST of the step never morphs the list.
+A step submitted inside the layer returns to the host, so the morph renders the list of the page under the modal.
+A step submitted outside every layer returns to its own step page, see :ref:`partial-layer-submissions`.
 
 The last step answers with all three operations in one envelope.
 
@@ -204,7 +206,7 @@ A wizard that also runs on its own page
 
 Every choreography here assumes the wizard sits in a layer.
 A wizard whose steps also open as a standalone page has no layer to close there, and ``layer_close`` answering a form outside every layer closes nothing, so the toast would show over a finished form that never leaves.
-``partial_intent(request).layer`` holds the host page path when the last step was submitted inside a layer and ``None`` otherwise, see :ref:`partial-layer-submissions`.
+The last step submitted inside a layer returns to the host, while one submitted on its own page returns to that step page, see :ref:`partial-layer-submissions`.
 ``done`` closes the layer in the first case and redirects with a flash message in the second.
 
 .. code-block:: python
@@ -217,8 +219,8 @@ A wizard whose steps also open as a standalone page has no layer to close there,
    from django.http import HttpRequest, HttpResponse
    from django.shortcuts import redirect
 
-   from next.forms import FormWizard
-   from next.partial import Patches, partial_intent
+   from next.forms import FormWizard, form_origin, return_path
+   from next.partial import Patches
 
    class AccessRequestWizard(FormWizard):
        def done(
@@ -226,7 +228,8 @@ A wizard whose steps also open as a standalone page has no layer to close there,
        ) -> HttpResponse:
            """Create the access request, closing its layer or leaving its page."""
            access_request = AccessRequest.objects.create(**cleaned_data)
-           if partial_intent(request).layer:
+           origin = form_origin(request)
+           if origin is not None and return_path(request) != origin.origin:
                return (
                    Patches(request)
                    .layer_close(result={"id": access_request.pk})

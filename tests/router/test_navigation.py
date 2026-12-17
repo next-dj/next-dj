@@ -14,12 +14,12 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.http.response import HttpResponseBase
 from django.middleware.csrf import get_token, rotate_token
 from django.test import override_settings
+from django.urls import resolve
 
 from next.assets.runtime import html_finish
 from next.caches import ROUTES
 from next.forms.dispatch import FormActionDispatch
 from next.identity import SessionView
-from next.intercept import Intercept, intercepts
 from next.marks import fragment_marks
 from next.pages import page
 from next.pages.layouts import SLOT, enclosed
@@ -59,11 +59,18 @@ from next.router.navigation import (
     zone_marking,
 )
 from next.router.render import router_render
-from next.testing import capture_signals, of_request, override_next_settings
-from tests.support import unified_view
+from next.testing import NextClient, capture_signals, of_request, override_next_settings
+from tests.support import routed, unified_view
 from tests.support.cases.hrefs import SAFE_HREFS, UNSAFE_HREFS, HrefCase
 from tests.support.logs import logged, messages
-from tests.support.navigation import NAVIGATION, declared_by, get_page, navigate, ops
+from tests.support.navigation import (
+    NAVIGATION,
+    declared_by,
+    get_page,
+    navigate,
+    ops,
+    write_layout_page,
+)
 
 
 RESPONSE_ID = "5ea1ed00"
@@ -609,7 +616,7 @@ class TestZoneMarking:
 
 
 class TestActionMarking:
-    """Zone HTML an action renders is marked for the page its form lives on."""
+    """Zone HTML an action renders is marked for the return page of its POST."""
 
     def _marks(self, request: HttpRequest) -> Callable[[str], str] | None:
         with action_marking(request):
@@ -962,13 +969,9 @@ class TestIntercepted:
         (modal / "page.py").write_text("x = 1\n")
         (modal / "template.djx").write_text(template)
         root = layout_pages["a"].parents[2]
-        rule = Intercept(layout_pages["b"], modal / "page.py", "(..)")
-        with override_next_settings(ROUTER={"ENABLED": True, "INTERCEPT": "links"}):
-            intercepts.publish(root, [rule])
-            try:
-                yield
-            finally:
-                intercepts.publish(root, [])
+        with routed(root, ROUTER={"ENABLED": True, "INTERCEPT": "links"}):
+            resolve("/sec/b/")
+            yield
 
     @pytest.fixture()
     def layered(self, layout_pages: dict[str, Path]) -> Iterator[None]:
@@ -998,11 +1001,20 @@ class TestIntercepted:
         assert response.status_code == 204
 
     @pytest.mark.usefixtures("layered")
-    @pytest.mark.parametrize("origin", ["/sec/b/", ""])
-    def test_the_page_shown_or_no_origin_renders(
-        self, layout_pages: dict[str, Path], origin: str
+    @pytest.mark.parametrize(
+        ("name", "path", "origin"),
+        [
+            pytest.param("b", "/sec/b/", "/sec/b/", id="the-page-shown"),
+            pytest.param("b", "/sec/b/", "", id="no-origin"),
+            pytest.param("b", "/sec/b/", "/nowhere/", id="an-origin-of-no-page"),
+            pytest.param("a", "/sec/a/", "/sec/b/", id="a-page-of-no-intercept"),
+        ],
+    )
+    def test_a_navigation_without_a_hosted_origin_renders(
+        self, layout_pages: dict[str, Path], name: str, path: str, origin: str
     ) -> None:
-        response = self._navigate(layout_pages, {**NAVIGATION, "X-Next-Origin": origin})
+        headers = {**NAVIGATION, "X-Next-Origin": origin}
+        response = get_page(layout_pages[name], path, **headers)
         assert "layer.open" not in [op["op"] for op in ops(response)]
 
     @pytest.mark.usefixtures("zoneless")
@@ -1018,6 +1030,66 @@ class TestIntercepted:
             layout_pages, {**NAVIGATION, "X-Next-Origin": UNPARSABLE}
         )
         assert "layer.open" not in [op["op"] for op in ops(response)]
+
+    @pytest.fixture()
+    def sections(
+        self, layout_pages: dict[str, Path], tmp_path: Path
+    ) -> Iterator[NextClient]:
+        root = tmp_path / "pages"
+        write_layout_page(root / "zine", "<h1>zine</h1>")
+        write_layout_page(root / "elsewhere", "<h1>elsewhere</h1>")
+        for host, marker, zone in (
+            (root / "sec", "(..)", "section-peek"),
+            (root / "sec" / "a", "(...)", "page-peek"),
+            (root / "zine", "(..)", "zine-peek"),
+        ):
+            body = f'{{% zone "{zone}" %}}<p>{zone}</p>{{% endzone %}}'
+            write_layout_page(host / f"{marker}other", body)
+        with routed(root, ROUTER={"ENABLED": True, "INTERCEPT": "links"}):
+            yield NextClient()
+
+    @pytest.mark.parametrize(
+        ("origin", "zones"),
+        [
+            pytest.param("/sec/b/", ["section-peek"], id="under-the-first-host"),
+            pytest.param("/sec/a/", ["page-peek"], id="under-the-nearest-host"),
+            pytest.param("/zine/", ["zine-peek"], id="under-the-last-host"),
+            pytest.param("/elsewhere/", [], id="outside-every-host"),
+        ],
+    )
+    def test_the_layer_follows_the_host_of_the_origin(
+        self, sections: NextClient, origin: str, zones: list[str]
+    ) -> None:
+        navigation = sections.navigate("/other/", origin=origin)
+        assert navigation.envelope is not None
+        layers = [op for op in navigation.envelope.ops if op["op"] == "layer.open"]
+        assert [op["zone"] for op in layers] == zones
+
+    @pytest.fixture()
+    def cards(
+        self, layout_pages: dict[str, Path], tmp_path: Path
+    ) -> Iterator[NextClient]:
+        root = tmp_path / "pages"
+        write_layout_page(root / "card" / "[int:card]", "<h1>card</h1>")
+        body = '{% zone "card-peek" %}<p>peek</p>{% endzone %}'
+        write_layout_page(root / "(.)card" / "[int:card]", body)
+        with routed(root, ROUTER={"ENABLED": True, "INTERCEPT": "links"}):
+            yield NextClient()
+
+    @pytest.mark.parametrize(
+        ("origin", "zones"),
+        [
+            pytest.param("/card/1/", ["card-peek"], id="another-url-of-the-target"),
+            pytest.param("/card/2/", [], id="the-url-itself"),
+        ],
+    )
+    def test_a_link_between_urls_of_one_target_follows_the_url(
+        self, cards: NextClient, origin: str, zones: list[str]
+    ) -> None:
+        navigation = cards.navigate("/card/2/", origin=origin)
+        assert navigation.envelope is not None
+        layers = [op for op in navigation.envelope.ops if op["op"] == "layer.open"]
+        assert [op["zone"] for op in layers] == zones
 
     def test_opt_in_renders(self, layout_pages: dict[str, Path], rf) -> None:
         with override_next_settings(ROUTER={"ENABLED": True}):

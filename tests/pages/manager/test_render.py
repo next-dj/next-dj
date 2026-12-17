@@ -1,6 +1,6 @@
 import gc
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -30,6 +30,7 @@ from tests.support import (
     unified_view,
     write_page_chain,
 )
+from tests.support.graphs import MODAL, TARGET, serve_modal
 from tests.support.pages import folded_metadata, loaded_page, page_calls
 from tests.support.views import write_dynamic_page
 
@@ -101,6 +102,10 @@ _FAILING_METADATA = (
 
 async def _late() -> int:
     return 1
+
+
+async def _meta() -> dict[str, str]:
+    return {"title": "Async"}
 
 
 _FAILING_ASYNC = (
@@ -296,6 +301,32 @@ class TestPageColour:
         with mock.patch.object(instance.contexts, "awaits", side_effect=racing):
             assert instance.awaits(page_file) is False
         assert instance.awaits(page_file) is True
+
+    @pytest.mark.parametrize(
+        "declare",
+        [
+            pytest.param(
+                lambda instance: instance.contexts.register_context(
+                    TARGET, "rows", _rows
+                ),
+                id="context",
+            ),
+            pytest.param(
+                lambda instance: instance._metadata_registry.register(TARGET, _meta),
+                id="metadata",
+            ),
+        ],
+    )
+    def test_an_intercept_awaits_by_its_target_once_the_table_moves(
+        self, declare: Callable[[Page], None]
+    ) -> None:
+        instance = Page()
+        declare(instance)
+        assert instance.awaits(MODAL) is False
+
+        serve_modal()
+
+        assert instance.awaits(MODAL) is True
 
 
 class TestBuildRenderContext:

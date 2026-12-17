@@ -348,19 +348,6 @@ refuses an async callable the same way when it first compiles the injection plan
 affected, since they run async by design.
 """
 
-E_PAGE_RENDER_REFUSES_UNGUARDED: Final = CheckCode("next.pages.E050")
-"""A page `render()` refuses a visitor while the page runs no guard step.
-
-The `render()` returns a redirect or a status of 300 or above, raises
-`PermissionDenied`, `Http404`, `BadRequest` or `SuspiciousOperation`, or calls
-`get_object_or_404`, on a page that hosts a form action or a zone and runs no guard
-step. A `render()` runs only inside the view of its own page, so an action POST, a zone
-morph and a boundary reload never meet that refusal. The rule of the page, declared,
-inherited or the default login, refuses no visitor the `render()` refuses and clears
-nothing. The scan follows the calls of the `render()` three deep. Moving the check into
-a `@context(..., guard=True)` callable, which every entry runs, clears it.
-"""
-
 E_METADATA_CANONICAL_QUERY_INVALID: Final = CheckCode("next.pages.E051")
 """`NEXT_FRAMEWORK["METADATA"]["CANONICAL_QUERY"]` is no list of parameter names.
 
@@ -420,9 +407,24 @@ E_PAGE_PERSONAL_SHARED_CACHE: Final = CheckCode("next.pages.E059")
 """A page its access gates declares a `cache` a shared cache may store.
 
 A routed page declares a `cache` with `public` or `s_maxage`, a callable one included,
-while its rule requires a login or a permission, the default login applies to it, or
-its context runs a guard step. Such a page answers each visitor by who they are, so it
-is always sent with `Cache-Control: private` and the shared part is never offered.
+while its rule requires a login or a permission, the default login applies to it, or its
+context runs a guard step or loads a `DObject` row. Such a page answers each visitor by
+who they are, so it is always sent with `Cache-Control: private`.
+"""
+
+E_PAGE_RENDER_REFUSES_UNGUARDED: Final = CheckCode("next.pages.E060")
+"""A page `render()` refuses a visitor while the page declares no guard step.
+
+The `render()` returns a redirect or a status of 300 or above, raises
+`PermissionDenied`, `Http404`, `BadRequest` or `SuspiciousOperation`, or calls
+`get_object_or_404`, on a page that hosts a form action or a zone while no callable its
+context runs is declared `@context(..., guard=True)`. A `DObject` row the admission
+loads counts as none, since it refuses no visitor the `render()` refuses for another
+reason. A `render()` runs only inside the view of its own page, so an action POST, a
+zone morph and a boundary reload never meet that refusal. The rule of the page,
+declared, inherited or the default login, refuses no visitor the `render()` refuses and
+clears nothing. The scan follows the calls of the `render()` three deep. Moving the
+check into such a guard step, which every entry runs, clears it.
 """
 
 W_LAYOUT_PLACEHOLDER_MISSING: Final = CheckCode("next.pages.W001")
@@ -586,16 +588,6 @@ No layout wraps a zone response, so its markup never renders. Moving the markup 
 intercept template, or into a layout above the intercept, clears it.
 """
 
-W_INTERCEPT_DEFAULT_LOGIN: Final = CheckCode("next.pages.W027")
-"""An intercept page declares no access while the default login applies.
-
-The default login applies through `NEXT_FRAMEWORK["LOGIN_REQUIRED"]` or a listed
-`LoginRequiredMiddleware`, and the target of the intercept admits anonymous users. An
-anonymous visitor opening the modal then gets a login redirect over a public page.
-Declaring `page.public()` in the intercept `page.py` clears it, or
-`page.login_required()` keeps the login on purpose.
-"""
-
 W_DEFERRED_READ_OUTSIDE_BOUNDARY: Final = CheckCode("next.pages.W028")
 """A layout, a loading UI or the metadata reads a key only a deferred callable provides.
 
@@ -630,25 +622,6 @@ The async plan compiler finds it without running anything. The render raises
 first request. Breaking the cycle clears it.
 """
 
-W_CONTEXT_UNGUARDED_STATUS: Final = CheckCode("next.pages.W031")
-"""A deferred `@context` callable can raise a status that a streamed page cannot send.
-
-The callable runs in the job of a deferred page boundary after the shell, since it is
-not declared `guard=True`. It calls `get_object_or_404` or `get_list_or_404`, raises
-`Http404`, `PermissionDenied`, `BadRequest` or `SuspiciousOperation`, or reaches past
-three calls a function whose source names one of them. A streamed page then shows such
-an answer as the error UI of the boundary under a `200` status. It also covers every
-context callable of a page without `guard=True` that renders a `load`, `visible`, or
-`manual` component, by the call site or by `component.defer()`, directly or inside
-another component, since a reload of that boundary by its token never runs the callable
-and an access check in it does not hold there. The scan resolves names through the
-globals and closure of each function it reads and follows plain functions and the
-methods of modules and classes, so it misses dynamic dispatch, and the runtime never
-relies on it, since only `guard=True` and a provider that answers a status by contract
-run a callable before the shell. Declaring the callable `@context(..., guard=True)`, or
-moving the status check into a callable so declared, clears it.
-"""
-
 W_INTERCEPT_INERT_DECLARATION: Final = CheckCode("next.pages.W032")
 """An intercept page declares a breadcrumb, `headers`, `cache` or `frame_ancestors`.
 
@@ -656,6 +629,27 @@ None of them ever takes effect. Its zone response carries the headers of its tar
 never cached and builds no breadcrumbs. The title and the other metadata stay live on
 the intercept and are not reported. Dropping the declarations from the intercept, or
 declaring them on the target page, clears it.
+"""
+
+W_CONTEXT_UNGUARDED_STATUS: Final = CheckCode("next.pages.W033")
+"""A `@context` callable a boundary defers or reloads can raise a status in its body.
+
+The callable is not declared `guard=True` and runs in the job of a deferred page
+boundary after the shell. Its body, or a factory a parameter names, calls
+`get_object_or_404` or `get_list_or_404`, raises `Http404`, `PermissionDenied`,
+`BadRequest` or `SuspiciousOperation`, or reaches past three calls a function whose
+source names one of them. A `DObject` parameter does not count, since the admission of
+the page loads its row and answers 404 before any body runs. A streamed page shows such
+an answer as the error UI of the boundary under a `200` status. It also covers every
+context callable without `guard=True` of a page that renders a `load`, `visible`, or
+`manual` component, by the call site or by `component.defer()`, directly or inside
+another component, since a reload of that boundary by its token never runs the callable
+and an access check in it does not hold there. The scan resolves names through the
+globals and closure of each function it reads and follows plain functions and the
+methods of modules and classes, so it misses dynamic dispatch, and the runtime never
+relies on it, since only `guard=True` runs a callable at every admission. Declaring the
+callable `@context(..., guard=True)` clears it, and so does moving the status check into
+a callable of its own declared so, which every admission then runs first.
 """
 
 __all__ = [
@@ -717,7 +711,6 @@ __all__ = [
     "W_CONTEXT_SYNC_READS_ASYNC",
     "W_CONTEXT_UNGUARDED_STATUS",
     "W_DEFERRED_READ_OUTSIDE_BOUNDARY",
-    "W_INTERCEPT_DEFAULT_LOGIN",
     "W_INTERCEPT_INERT_DECLARATION",
     "W_INTERCEPT_LAYOUT_INERT",
     "W_LAYOUT_DOCUMENT_NESTED",

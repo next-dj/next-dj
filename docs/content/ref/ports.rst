@@ -106,6 +106,11 @@ Callers go through ``marked_zones(request, path=None)``, which opens a block tha
 ``next.partial`` sits above ``next.forms``, so the idempotency guard of the action dispatch reads ``pending_answer_slot`` rather than importing it.
 Callers go through ``pending_answer``, which answers an empty body when no answer is bound, and the guard then sets the ``409`` status, the ``Retry-After`` header, and ``private, no-store`` on the response.
 
+``ServedPage`` picks the page that serves the zones a request names over a page and announces the refusal of an intercepting page.
+``pick(request, page_path)`` returns the intercepting page whose zones the request names over ``page_path``, else ``page_path``, and renders nothing and asks no rule.
+``refused(request, target, refusal)`` sends ``intercept_access_denied`` for the intercepting page over ``target`` that refused the request.
+``next.partial`` sits above ``next.forms``, so the action dispatch reads ``served_page_slot`` to ask the intercepting page that serves a POST from its modal before the handler runs.
+
 ``PortSlot.peek`` answers the bound implementation, or ``None`` before the app is ready.
 The lazy urlpatterns read the seo slot through it, so a concat built before ``NextFrameworkConfig.ready()`` leaves the seo routes out and caches nothing, and a URL resolved or reversed from an earlier ``ready()`` still works.
 
@@ -136,7 +141,7 @@ Implementations
 
 Each area binds its own implementation, one class per port, holding nothing but the delegation to the area's real entry points.
 
-Every implementation lives in the ``ports`` module of its area, save ``Clock``, which ``next.ports.SystemClock`` answers, ``FormRoutes``, which the form action manager answers itself, ``DeferralSink``, which ``next.defer.assembly.inline_sink`` answers, ``PageViews``, which ``next.views.page_view`` answers, ``PendingAnswer``, which ``next.partial.patches.unchanged`` answers, ``TemplatePass``, which ``next.views.containers.mark_containers`` answers, ``ServerLoad``, which ``next.defer.manager.defer_manager`` answers, ``RouterStamp``, which ``next.router.navigation.stamp`` answers, and ``ZoneMarking``, which ``next.router.navigation.action_marking`` answers.
+Every implementation lives in the ``ports`` module of its area, save ``Clock``, which ``next.ports.SystemClock`` answers, ``FormRoutes``, which the form action manager answers itself, ``DeferralSink``, which ``next.defer.assembly.inline_sink`` answers, ``PageViews``, which ``next.views.page_view`` answers, ``PendingAnswer``, which ``next.partial.patches.unchanged`` answers, ``ServedPage``, which ``next.partial.intercept.InterceptServing`` answers, ``TemplatePass``, which ``next.views.containers.mark_containers`` answers, ``ServerLoad``, which ``next.defer.manager.defer_manager`` answers, ``RouterStamp``, which ``next.router.navigation.stamp`` answers, and ``ZoneMarking``, which ``next.router.navigation.action_marking`` answers.
 
 .. list-table::
    :header-rows: 1
@@ -175,6 +180,9 @@ Every implementation lives in the ``ports`` module of its area, save ``Clock``, 
    * - ``SeoRoutes``
      - ``next.seo.ports.SeoRoutesImpl``
      - ``seo_routes_slot``
+   * - ``ServedPage``
+     - ``next.partial.intercept.InterceptServing``
+     - ``served_page_slot``
    * - ``ServerLoad``
      - ``next.defer.manager.defer_manager``
      - ``server_load_slot``

@@ -12,12 +12,13 @@ from django.http.response import HttpResponseBase
 from next.caches import BoundedCache, PageCache
 from next.discovery import iter_pages_roots_with_components_folder_names
 from next.forms.build import resolve_and_call
+from next.forms.origin import return_path
 from next.forms.signals import form_access_denied
-from next.forms.uid import posted_origin_path
 from next.pages import page
 from next.pages.access import (
     AccessGate,
     AccessStamp,
+    Admitted,
     access_stamp,
     enforce,
     owner_access,
@@ -27,6 +28,7 @@ from next.pages.loaders import PAGE_MODULE, in_page_tree
 from next.permissions.access import declared, login_redirect, signed_in
 from next.permissions.manager import permission_manager
 from next.permissions.markers import OPEN, AccessRule, Requirement, joined
+from next.ports import served_page_slot
 
 
 if TYPE_CHECKING:
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
     from next.forms.backends import ActionGuard, ActionMeta
     from next.forms.base import PermissionOutcome
     from next.forms.origin import OriginMatch
+    from next.pages.access import PageRefusal
     from next.permissions.access import Lookup
     from next.permissions.markers import AccessObject
 
@@ -157,9 +160,9 @@ def object_permissions(rule: AccessRule) -> tuple[str, ...]:
     return _NO_PERMISSIONS
 
 
-def _origin_path(request: "HttpRequest") -> str:
+def _return_page(request: "HttpRequest") -> str:
     """Return the page a login sends an action POST back to, the root without one."""
-    return posted_origin_path(request) or "/"
+    return return_path(request) or "/"
 
 
 def check_login(
@@ -172,7 +175,7 @@ def check_login(
     if any(item.kind == "login" for item in rule.requirements) and not signed_in(
         getattr(request, "user", None)
     ):
-        return login_redirect(request, _origin_path(request))
+        return login_redirect(request, _return_page(request))
     return None
 
 
@@ -224,14 +227,14 @@ def _action_lookup(
     return lookup
 
 
-_ACTION_GATE: Final = AccessGate(_action_lookup, _origin_path)
+_ACTION_GATE: Final = AccessGate(_action_lookup, _return_page)
 
 
 @dataclass(frozen=True, slots=True)
 class _Owner:
     """What one action file answers to, read once while no declaration changes.
 
-    `page` is the `page.py` of its directory, `reach` the directory its origins sit in.
+    `page` is the `page.py` of its directory, `reach` the directory of pages serving it.
     """
 
     stamp: AccessStamp | None
@@ -260,7 +263,7 @@ def _owner(file_path: str) -> _Owner:
 
 
 def _reach(source: Path) -> Path:
-    """Return the directory of the pages that may post the actions of `source`.
+    """Return the directory of the pages that may serve the actions of `source`.
 
     A component reaches every page that sees it, the directory above its folder.
     """
@@ -272,16 +275,16 @@ def _reach(source: Path) -> Path:
     return directory
 
 
-def _below(origin_page: Path | None, reach: Path) -> bool:
-    """Return whether the origin page sits in the directory `reach` or under it.
+def _below(served_page: Path | None, reach: Path) -> bool:
+    """Return whether the serving page sits in the directory `reach` or under it.
 
-    The origin walks the tree as served, a symlinked directory included.
+    The page walks the tree as served, a symlinked directory included.
     """
-    if origin_page is None:
+    if served_page is None:
         return False
-    if origin_page.parent.is_relative_to(reach):
+    if served_page.parent.is_relative_to(reach):
         return True
-    return origin_page.resolve().parent.is_relative_to(reach)
+    return served_page.resolve().parent.is_relative_to(reach)
 
 
 def unowned(meta: "ActionMeta") -> bool:
@@ -299,6 +302,7 @@ def _owner_refusal(
     request: "HttpRequest",
     meta: "ActionMeta",
     origin_match: "OriginMatch",
+    served: Path | None,
     dep_cache: dict[str, Any],
 ) -> HttpResponseBase | None:
     """Return the response the file of an action owes, raising a 403 or a 404.
@@ -323,21 +327,65 @@ def _owner_refusal(
         )
         if denial is not None or owner_page is None:
             return denial
-    origin_page = origin_match.page_path
-    if owner_page == origin_page:
+    if owner_page == origin_match.page_path:
         return None
     guards = meta.scope == "page" and page.guarded(owner_page)
-    if guards and not _below(origin_page, owner.reach):
+    if guards and not _below(served, owner.reach):
         raise PermissionDenied
-    return page.admission(
-        owner_page,
+    return _admission(
+        owner_page, request, origin_match, dep_cache, guards=guards, lifted=public
+    )
+
+
+def _admission(
+    page_path: Path,
+    request: "HttpRequest",
+    origin_match: "OriginMatch",
+    dep_cache: dict[str, Any],
+    *,
+    guards: bool = True,
+    lifted: bool = False,
+) -> HttpResponseBase | None:
+    """Return the refusal a page answers a visit of the form page with, `None` to admit.
+
+    The rule asks the visit, so its own login would return to the form page instead.
+    """
+    outcome = page.admits(
+        page_path,
         request,
-        kwargs,
+        origin_match.url_kwargs,
         dep_cache,
         visit_url=origin_match.origin,
         guards=guards,
-        lifted=public,
+        lifted=lifted,
     )
+    if isinstance(outcome, Admitted):
+        return None
+    page.announce(request, outcome)
+    _announce_intercept(request, page_path, origin_match.page_path, outcome)
+    answer = outcome.answer
+    if isinstance(answer, Exception):
+        raise answer
+    if outcome.reason == "login":
+        return login_redirect(request, _return_page(request))
+    return answer
+
+
+def _announce_intercept(
+    request: "HttpRequest",
+    page_path: Path,
+    origin_page: Path | None,
+    refusal: "PageRefusal",
+) -> None:
+    """Announce the refusal of `page_path` as an intercept's when it serves the POST.
+
+    A zone GET of the modal announces the same refusal, so a receiver sees both alike.
+    """
+    if origin_page is None or page_path == origin_page:
+        return
+    serving = served_page_slot.get()
+    if serving.pick(request, origin_page) == page_path:
+        serving.refused(request, origin_page, refusal)
 
 
 def check_tree_access(
@@ -349,21 +397,17 @@ def check_tree_access(
     action_name: str,
     sender: type,
 ) -> HttpResponseBase | None:
-    """Ask the file of an action, then the origin page, whether each admits the POST.
+    """Ask the file of an action, then the page serving its POST, whether each admits.
 
-    A forged origin adds its admission to the owner's and lifts none of it.
+    A serving intercept answers for the origin, and a forged origin lifts no owner rule.
     """
     origin_page = origin_match.page_path
+    serving = served_page_slot.get()
+    served = None if origin_page is None else serving.pick(request, origin_page)
     try:
-        denial = _owner_refusal(request, meta, origin_match, dep_cache)
-        if denial is None and origin_page is not None:
-            denial = page.admission(
-                origin_page,
-                request,
-                origin_match.url_kwargs,
-                dep_cache,
-                visit_url=origin_match.origin,
-            )
+        denial = _owner_refusal(request, meta, origin_match, served, dep_cache)
+        if denial is None and served is not None:
+            denial = _admission(served, request, origin_match, dep_cache)
     except PermissionDenied:
         emit_form_access_denied(
             request, action_name, meta.uid, layer="page", reason="denied", sender=sender

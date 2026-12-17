@@ -38,6 +38,7 @@ from next.pages.responses import (
     zone_policy,
 )
 from next.partial.headers import partial_intent, set_partial_vary
+from next.partial.intercept import intercept_refused
 from next.partial.stream import owned
 from next.requests import RequestKind
 from next.transactions import skip_atomic_requests
@@ -141,15 +142,16 @@ def _admission(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | N
     """Settle every access decision of a request, `None` to serve it.
 
     It runs before the page is read and before the transaction opens, so a refused
-    request composes and opens nothing. Every kind asks the page access here.
+    request composes and opens nothing. Every kind asks the access of `served` here.
     """
     for admit in gates.admit:
         early = admit(call)
         if early is not None:
             return early
     visit = gates.visit
+    served = call.served
     outcome = page.admits(
-        call.file_path,
+        served,
         call.request,
         call.kwargs,
         call.dep_cache,
@@ -157,7 +159,11 @@ def _admission(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | N
     )
     if isinstance(outcome, Admitted):
         return None
-    return _refusal(call, gates, page.refusal_response(call.request, outcome))
+    denial = page.refusal_response(call.request, outcome)
+    if served != call.file_path:
+        set_partial_vary(denial)
+        intercept_refused(call.request, call.file_path, outcome)
+    return _refusal(call, gates, denial)
 
 
 def _refusal(

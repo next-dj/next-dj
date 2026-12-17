@@ -53,7 +53,7 @@ Origin validation
 The framework adds a second hidden field named ``_next_form_origin``.
 The ``{% form %}`` tag sets it to the URL the form was rendered under with its query string, so the HTML never exposes the server filesystem layout.
 The dispatcher resolves the field on every POST, to recover the origin page's URL kwargs for dependency injection and to ask the page it names whether it authorizes the submission.
-The checks below therefore run on every POST, and the access rule and the guard steps of a resolved origin page gate every action posted from it, see :doc:`/content/topics/pages`.
+The checks below therefore run on every POST, and the access rule, the guard steps, and the ``DObject`` rows of a resolved origin page, or of the intercepting page that serves the POST over it, gate every action posted from it, see :doc:`/content/topics/pages`.
 A value that is missing or fails the checks yields no origin match, and the dispatcher answers HTTP 400 before any access check, guard, or handler runs.
 
 The value passes the same-site test only when all of the following hold.
@@ -68,9 +68,10 @@ The value must then resolve against the URLconf through :func:`django.urls.resol
 A re-render further needs the resolved view to carry the ``next_page_path`` attribute the file router sets on every routed page, and answers HTTP 400 without it.
 The client therefore never names a file, and a re-render can target only pages that are already reachable through the routing table.
 
-On the success path the same field feeds ``redirect_to_origin``.
-``redirect_to_origin`` redirects to its ``fallback``, ``/`` by default, for an origin longer than Django allows in a redirect ``Location``.
-Handlers can call ``redirect_to_origin`` from ``next.forms`` to redirect back to the page that rendered the form.
+On the success path the same field feeds ``redirect_back``, unless the POST carries ``X-Next-Origin``, which the client runtime sends from inside a layer to name its host and the server reads on any POST.
+The header passes the same path rules as the field and decides only the redirect target, never the access of the origin, so a forged header sends the user only to a path of the site whose GET is admitted on its own terms.
+``redirect_back`` redirects to its ``fallback``, ``/`` by default, for a path longer than Django allows in a redirect ``Location``.
+Handlers can call ``redirect_back`` from ``next.forms`` to redirect back to the page the user stands on, see :doc:`/content/ref/forms`.
 
 Manual forms
 ------------

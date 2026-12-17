@@ -942,6 +942,14 @@ _GUARD_STEP = (
     "def gate():\n"
     "    return True\n\n\n"
 )
+_ROW_STEP = (
+    "from django.contrib.auth.models import Group\n\n"
+    "from next.deps import DObject\n"
+    "from next.pages import context\n\n\n"
+    "@context('shown')\n"
+    "def shown(group: DObject[Group]) -> str:\n"
+    "    return group.name\n\n\n"
+)
 _ZONED_LAYOUT = '{% zone "side" %}<i>side</i>{% endzone %}{% template %}'
 
 
@@ -963,7 +971,7 @@ _OWNED_ROW = (
 
 @pytest.mark.usefixtures("form_registries")
 class TestRenderRefusals:
-    """next.pages.E050 flags a refusing `render()` on a page that runs no guard step."""
+    """next.pages.E060 flags a refusing `render()` on a page with no declared guard."""
 
     def test_a_refusal_beside_an_action_is_an_error(self, root) -> None:
         page_path = write_page(root, "a", _open_actions() + _REFUSING)
@@ -971,7 +979,7 @@ class TestRenderRefusals:
         with routed(root):
             [error] = check_render_refusals()
 
-        assert (error.id, error.obj) == ("next.pages.E050", str(page_path))
+        assert (error.id, error.obj) == ("next.pages.E060", str(page_path))
         assert "hosts a form action while" in error.msg
         assert "returns the response the render() returned" in error.hint
 
@@ -1000,27 +1008,28 @@ class TestRenderRefusals:
             _open_actions("page.public()\n") + _REFUSING,
             _open_actions() + _NOT_FOUND,
             _open_actions() + _OWNED_ROW,
+            _ROW_STEP + _open_actions() + _REFUSING,
         ],
-        ids=["declared", "public", "raises-404", "object-or-404"],
+        ids=["declared", "public", "raises-404", "object-or-404", "row-only"],
     )
     def test_a_refusal_whatever_the_rule_is_an_error(self, root, source) -> None:
         write_page(root, "a", source)
 
         with routed(root):
-            assert _ids(check_render_refusals()) == [("next.pages.E050", "page.py")]
+            assert _ids(check_render_refusals()) == [("next.pages.E060", "page.py")]
 
     def test_a_rule_passed_down_the_chain_is_an_error(self, root) -> None:
         write_guard(root, _LOGIN_INHERIT)
         write_page(root, "a", _open_actions() + _REFUSING)
 
         with routed(root):
-            assert _ids(check_render_refusals()) == [("next.pages.E050", "page.py")]
+            assert _ids(check_render_refusals()) == [("next.pages.E060", "page.py")]
 
     def test_the_default_login_is_an_error(self, root) -> None:
         write_page(root, "a", _open_actions() + _REFUSING)
 
         with routed(root, LOGIN_REQUIRED=True):
-            assert _ids(check_render_refusals()) == [("next.pages.E050", "page.py")]
+            assert _ids(check_render_refusals()) == [("next.pages.E060", "page.py")]
 
     @pytest.mark.parametrize(
         "source",

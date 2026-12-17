@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from next.forms.checks import check_unknown_form_actions
 from tests.support.access import COMPONENTS
 from tests.support.checks import located, run_check, write_files
@@ -90,3 +92,22 @@ class TestUnknownFormActions:
         messages = _check(root)
 
         assert located(messages, root) == [("next.forms.E027", "home/page.py")]
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            pytest.param("save_note", [], id="target-action"),
+            pytest.param(
+                "save_nte", [("next.forms.E027", "(.)home/page.py")], id="unknown"
+            ),
+        ],
+    )
+    def test_an_intercept_reaches_the_actions_of_its_target(
+        self, tmp_path: Path, name: str, expected: list[tuple[str, str]]
+    ) -> None:
+        root = tmp_path / "pages"
+        _tree(root, "<p>home</p>")
+        body = f'{{% zone "peek" %}}{{% form "{name}" %}}{{% endform %}}{{% endzone %}}'
+        write_files(root, {"(.)home/page.py": f"template = {body!r}\n"})
+
+        assert located(_check(root), root) == expected

@@ -187,7 +187,7 @@ Every check reads the static fold, the settings tier, and the ``metadata`` dicts
 
 ``next.pages.checks.responses`` reads the ``cache`` and ``headers`` of every routed ``page.py``, the ``CSRF_DELIVERY`` setting, and the composed template of every page a shared cache may hold.
 A page that declares a shared ``cache`` needs ``next.middleware.SharedCacheGuardMiddleware`` in ``MIDDLEWARE`` (:checkcode:`next.pages.E057`), first or directly below ``UpdateCacheMiddleware`` (:checkcode:`next.pages.E058`).
-A page that requires a login or a permission, falls under the default login, or runs a guard step answers each visitor by who they are, so a shared ``cache`` on it is :checkcode:`next.pages.E059`.
+A page that requires a login or a permission, falls under the default login, runs a guard step, or loads a ``DObject`` row at its admission answers each visitor by who they are, so a shared ``cache`` on it is :checkcode:`next.pages.E059`.
 The shared-page warnings walk the composed templates through the ``composed`` memo the partial checks share, and those about the forms of such a page live in ``next.forms.checks.csrf``.
 See :doc:`/content/howto/cache-pages-on-a-cdn` for shared pages from the project side.
 
