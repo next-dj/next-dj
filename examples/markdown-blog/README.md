@@ -2,7 +2,7 @@
 
 A blog whose articles are plain Markdown files on disk, each opened by a few lines of front matter. One dynamic route at `pages/posts/[slug]/` serves every post, and the front matter feeds the page head: the description, the keywords, the Open Graph article block and the `BlogPosting` structured data. A custom `MarkdownTemplateLoader` registered under `NEXT_FRAMEWORK["TEMPLATE_LOADERS"]` shows the other road for a static page, a sibling `template.md` read as the page body.
 
-The example covers the reading side of the framework: a custom `TemplateLoader` plug-in, the `template_loaded` signal, a two-root page layout, `@context(serialize=True)` feeding `window.Next.context` for a share button, a co-located `component.js`, a Django context processor wired through the router, page metadata with JSON-LD, breadcrumbs, an RSS feed, a social image, a sitemap and a `robots.py`.
+The example covers the reading side of the framework: a custom `TemplateLoader` plug-in, the `template_loaded` signal, a two-root page layout, `@context(serialize=True)` feeding `window.Next.context` for a share button, a co-located `component.js`, a Django context processor wired through the router, page metadata with JSON-LD, breadcrumbs, an RSS feed, a social image, a sitemap and a robots module.
 
 ## What you will see
 
@@ -15,7 +15,7 @@ The example covers the reading side of the framework: a custom `TemplateLoader` 
 | `/about/` | Static page. A `template.md` body read by the custom loader, and a `page.py` that only declares metadata. |
 | `/feed.xml` | RSS over every post, advertised in the head of every page. |
 | `/sitemap.xml` | Every route, each post dated by its last edit. |
-| `/robots.txt` | Built from `robots.py` at the page root, its `Sitemap:` line written by the framework. |
+| `/robots.txt` | Built from `config/robots.py`, its `Sitemap:` line written by the framework. |
 
 ## How to run
 
@@ -285,7 +285,7 @@ The integration tests read the head back through `next.testing.assert_metadata`,
 
 The index links each post with `{% url 'next:page_posts_slug' slug=post.slug %}`. `pages/posts/` itself holds only `layout.djx`, so it contributes chrome without becoming a route.
 
-### 13. Sitemap and robots from the page root
+### 13. Sitemap from the page root and robots from the config
 
 A `sitemap.py` at the top of a page root switches `/sitemap.xml` on for that tree. The blog's is [`blog/pages/sitemap.py`](blog/pages/sitemap.py):
 
@@ -303,13 +303,13 @@ Every route without a `[param]` segment is listed on its own, so `/` and `/about
 
 `include("next.urls")` sits at the root of [`config/urls.py`](config/urls.py), so it serves `/sitemap.xml`, `/sitemap-<section>.xml` and `/robots.txt` at the host root with no URL of their own. `/sitemap-blog.xml` is the section of this one root, labelled after the app, and with a single root `/sitemap.xml` is the same document. An index takes its place on its own once a second root declares a `sitemap.py` or a section grows past `limit`.
 
-Robots comes from [`blog/pages/robots.py`](blog/pages/robots.py), one `RobotsRule` that allows everything:
+Robots comes from [`config/robots.py`](config/robots.py), which `NEXT_FRAMEWORK["SEO"]["ROBOTS"] = "config.robots"` names, one `RobotsRule` that allows everything:
 
 ```python
 rules = [RobotsRule(allow="/")]
 ```
 
-The framework renders the group and appends the `Sitemap:` line itself, absolute on `SITE["URL"]`, so no host is written into a file. `rules` may also be a callable building the groups per request. A static `robots.txt` at the page root is served byte for byte instead, which suits a file handed over by someone else. A site has one source for `/robots.txt`, both files in one root or robots in two roots is an error at check time.
+The framework renders the group and appends the `Sitemap:` line itself, absolute on `SITE["URL"]`, so no host is written into a file. `rules` may also be a callable building the groups per request. The setting names one module, so a site has one source for `/robots.txt` whatever page roots it routes.
 
 ### 14. A print view under its own root layout
 

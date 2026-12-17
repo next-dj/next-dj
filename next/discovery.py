@@ -303,7 +303,7 @@ def _routed_roots(router: PageBackend) -> list[PageRoot]:
     """
     with _failures.guard(
         ("page_roots", type(router)),
-        "%s, so the scripts.py and SEO sources of its page trees are not loaded. Make "
+        "%s, so the scripts.py and sitemap.py of its page trees are not loaded. Make "
         "page_roots() return a list of next.urls.PageRoot.",
         catch=(PageRootsError,),
         detail=exception_text,
@@ -315,7 +315,7 @@ def _routed_roots(router: PageBackend) -> list[PageRoot]:
 def routed_page_trees(manager: RouteManager) -> list[tuple[PageRoot, frozenset[str]]]:
     """Return each tree `manager` routes once, in router order, with the names it skips.
 
-    The `scripts.py` and SEO sources at the top of each tree are discovered from it.
+    The `scripts.py` and `sitemap.py` at the top of each tree are discovered from it.
     """
     routers = manager.backends
     skip_names_of = _skip_names_by_router(manager, routers)

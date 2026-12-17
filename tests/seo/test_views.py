@@ -1,4 +1,3 @@
-import errno
 import logging
 from collections.abc import Iterator
 from pathlib import Path
@@ -33,6 +32,7 @@ from tests.support import (
     routed,
     touch_later,
     write_page,
+    write_robots,
     write_tree,
 )
 from tests.support.access import (
@@ -143,16 +143,36 @@ URLSET = (
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
     'xmlns:xhtml="http://www.w3.org/1999/xhtml">\n{}\n</urlset>\n'
 )
-GUARDED_ROBOTS = """
+HOST_ROBOTS = """
 from next.seo import RobotsRule
 
-rules = [RobotsRule(disallow="{}")]
+rules = [RobotsRule(user_agent="GPTBot", disallow="/")]
+sitemaps = ["https://cdn.example/news.xml"]
+"""
+HOST_GROUPS = "User-agent: GPTBot\nDisallow: /\n\n"
+OWN_SITEMAP = f"Sitemap: {BASE}/sitemap.xml\n"
+CDN_SITEMAP = "Sitemap: https://cdn.example/news.xml\n"
+OPENING = {"open": {"HTTP_X_OPEN": "1"}, "closed": {}}
+HOST_SITEMAPS = """
+from django.http import HttpRequest
+
+
+def sitemaps(request: HttpRequest) -> list[str]:
+    return [f"https://{request.get_host()}/sitemap-site.xml"]
 """
 INJECTED = """
 from next.seo import RobotsRule
 
 rules = [RobotsRule(disallow="/x\\nUser-agent: evil\\nAllow: /")]
 """
+
+
+def _opened_by_header(request) -> bool:
+    return request is not None and request.headers.get("X-Open") == "1"
+
+
+def _closed(request) -> bool:
+    return False
 
 
 @pytest.fixture(autouse=True)
@@ -184,9 +204,12 @@ class TestNoSource:
         assert (sitemap.status_code, sitemap.content) == (200, b"mine")
         assert (robots.status_code, robots.content) == (200, b"mine")
 
-    def test_a_source_puts_the_framework_route_ahead(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots="")
-        with routed(root, urlconf=USER_URLCONF):
+    def test_a_source_puts_the_framework_route_ahead(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        root = write_tree(tmp_path / "pages", sitemap="")
+        robots = write_robots(tmp_path, monkeypatch)
+        with routed(root, urlconf=USER_URLCONF, **robots.seo):
             sitemap = Client().get("/sitemap.xml")
             robots = Client().get("/robots.txt")
         assert sitemap.status_code == robots.status_code == 200
@@ -223,7 +246,7 @@ class TestNoSource:
                 (
                     views.robots_view,
                     "/robots.txt",
-                    b"No robots.py or robots.txt declares robots",
+                    b"NEXT_FRAMEWORK['SEO']['ROBOTS'] names no robots module",
                 ),
             ):
                 response = view(factory.get(path))
@@ -235,9 +258,12 @@ class TestNoSource:
 class TestSafeMethods:
     """Every SEO view answers `GET` and `HEAD`, and 405 to anything else."""
 
-    def test_head_answers_without_a_body_and_post_is_refused(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots="")
-        with routed(root, **WITH_BASE):
+    def test_head_answers_without_a_body_and_post_is_refused(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        root = write_tree(tmp_path / "pages", sitemap="")
+        robots = write_robots(tmp_path, monkeypatch)
+        with routed(root, **WITH_BASE, **robots.seo):
             for path in ("/sitemap.xml", "/robots.txt"):
                 head = Client().head(path)
                 post = Client().post(path)
@@ -332,49 +358,21 @@ class TestStaticSitemap:
 
 
 class TestBrokenSources:
-    """A source that fails to import keeps its route, and a sitemap answers 404.
+    """A `sitemap.py` that fails to import keeps its route, which answers 404."""
 
-    A broken robots answers 503, since a crawler reads a 404 there as allow all.
-    """
-
-    @pytest.mark.parametrize(
-        ("sources", "path", "failed", "status"),
-        [
-            ({"sitemap": "1/0\n"}, "/sitemap.xml", "sitemap.py", 404),
-            (
-                {"robots": "1/0\n", "robots_txt": b"User-agent: *\n"},
-                "/robots.txt",
-                "robots.py",
-                503,
-            ),
-        ],
-        ids=["sitemap", "robots"],
-    )
-    def test_every_broken_source_holds_its_route_and_logs_once(
-        self, tmp_path, caplog, sources, path, failed, status
+    def test_a_broken_sitemap_holds_its_route_and_logs_once(
+        self, tmp_path, caplog
     ) -> None:
-        root = write_tree(tmp_path / "pages", **sources)
+        root = write_tree(tmp_path / "pages", sitemap="1/0\n")
         with (
             routed(root, **WITH_BASE),
             caplog.at_level(logging.ERROR, logger="next.seo"),
         ):
-            first = Client().get(path)
-            second = Client().get(path)
-        assert first.status_code == second.status_code == status
-        assert caplog.text.count(f"{root / failed} failed to import") == 1
-
-    def test_a_broken_sitemap_answers_the_plain_404(self, tmp_path, client) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="1/0\n")
-        with routed(root, **WITH_BASE):
-            response = client.get("/sitemap.xml")
-        assert response.content == b"Not found"
-
-    def test_a_broken_robots_asks_crawlers_to_retry(self, tmp_path, client) -> None:
-        root = write_tree(tmp_path / "pages", robots="1/0\n")
-        with routed(root, **WITH_BASE):
-            response = client.get("/robots.txt")
-        assert response["Retry-After"] == "300"
-        assert response.content == b""
+            first = Client().get("/sitemap.xml")
+            second = Client().get("/sitemap.xml")
+        assert first.status_code == second.status_code == 404
+        assert first.content == b"Not found"
+        assert caplog.text.count(f"{root / 'sitemap.py'} failed to import") == 1
 
     def test_one_broken_tree_ships_no_partial_sitemap(self, tmp_path) -> None:
         good = write_tree(tmp_path / "a" / "pages", pages=("about",), sitemap="")
@@ -552,10 +550,12 @@ class TestCache:
         yield
         cache.clear()
 
-    def test_the_sitemap_is_cached_and_a_plain_robots_is_not(self, tmp_path) -> None:
+    def test_the_sitemap_is_cached_and_a_plain_robots_is_not(
+        self, tmp_path, monkeypatch
+    ) -> None:
         root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), sitemap=CACHED)
-        (root / "robots.py").write_text("")
-        with routed(root, **WITH_BASE):
+        robots = write_robots(tmp_path, monkeypatch)
+        with routed(root, **WITH_BASE, **robots.seo):
             first = Client().get("/sitemap.xml")
             second = Client().get("/sitemap.xml")
             robots = Client().get("/robots.txt")
@@ -574,11 +574,32 @@ class TestCache:
             fingerprint = seo_manager.fingerprint()
         wrapper.assert_called_once_with(60, key_prefix=f"next-seo-{fingerprint}-1")
 
-    def test_a_declared_robots_cache_caches_robots(self, tmp_path, client) -> None:
-        root = write_tree(tmp_path / "pages", robots="cache = 3600\n")
-        with routed(root, **WITH_BASE):
+    def test_a_declared_robots_cache_caches_robots(
+        self, tmp_path, monkeypatch, client
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch, "cache = 3600\n")
+        with routed(write_tree(tmp_path / "pages"), **WITH_BASE, **robots.seo):
             response = client.get("/robots.txt")
         assert response["Cache-Control"] == "public, max-age=3600"
+
+    @pytest.mark.parametrize(
+        "order",
+        [("open", "closed"), ("closed", "open")],
+        ids=["open-first", "closed-first"],
+    )
+    def test_a_closed_copy_never_carries_the_sitemap_line(
+        self, tmp_path, monkeypatch, order
+    ) -> None:
+        root = write_tree(tmp_path / "pages", sitemap="")
+        robots = write_robots(tmp_path, monkeypatch, "cache = 60\n" + HOST_ROBOTS)
+        site = {"URL": BASE, "INDEXABLE": _opened_by_header}
+        with routed(root, SITE=site, **robots.seo):
+            bodies = {
+                kind: Client().get("/robots.txt", **OPENING[kind]).content.decode()
+                for kind in order
+            }
+        assert bodies["open"] == HOST_GROUPS + OWN_SITEMAP + CDN_SITEMAP
+        assert bodies["closed"] == HOST_GROUPS + CDN_SITEMAP
 
     def test_a_cache_dict_sets_its_directives_and_caches_its_age(
         self, tmp_path
@@ -674,11 +695,14 @@ class TestReloadKeepsDeclaredItems:
 
 
 class TestRobots:
-    """`/robots.txt` renders the `robots.py` groups or serves the static file."""
+    """`/robots.txt` renders the groups of the module `SEO["ROBOTS"]` names."""
 
-    def test_the_groups_render_with_every_sitemap_line(self, tmp_path, client) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots=ROBOTS)
-        with routed(root, **WITH_BASE):
+    def test_the_groups_render_with_every_sitemap_line(
+        self, tmp_path, monkeypatch, client
+    ) -> None:
+        root = write_tree(tmp_path / "pages", sitemap="")
+        robots = write_robots(tmp_path, monkeypatch, ROBOTS)
+        with routed(root, **WITH_BASE, **robots.seo):
             response = client.get("/robots.txt")
         assert response["Content-Type"] == "text/plain; charset=utf-8"
         assert response.content.decode() == (
@@ -694,15 +718,45 @@ class TestRobots:
             "Sitemap: https://cdn.example/news.xml\n"
         )
 
-    def test_an_empty_module_allows_everything(self, tmp_path, client) -> None:
-        with routed(write_tree(tmp_path / "pages", robots="")):
+    def test_an_empty_module_allows_everything(
+        self, tmp_path, monkeypatch, client
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch)
+        with routed(write_tree(tmp_path / "pages"), **robots.seo):
             response = client.get("/robots.txt")
         assert response.content.decode() == "User-agent: *\nDisallow:\n"
 
+    @pytest.mark.parametrize(
+        ("configured", "status"),
+        [(False, 404), (True, 200)],
+        ids=["none", "dotted-path"],
+    )
+    def test_the_route_follows_the_setting(
+        self, tmp_path, monkeypatch, client, configured, status
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch, HOST_ROBOTS)
+        named = robots.name if configured else None
+        with routed(write_tree(tmp_path / "pages"), SEO={"ROBOTS": named}):
+            response = client.get("/robots.txt")
+        served = response.content.decode() == HOST_GROUPS + CDN_SITEMAP
+        assert (response.status_code, served) == (status, configured)
+
     @override_settings(**HOSTS)
-    def test_rules_resolve_per_request_host(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots=HOST_RULES)
-        with routed(root):
+    @pytest.mark.parametrize("host", ["req.example", "docs.example"])
+    def test_the_sitemaps_callable_answers_per_host(
+        self, tmp_path, monkeypatch, host
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch, HOST_SITEMAPS)
+        with routed(write_tree(tmp_path / "pages"), **robots.seo):
+            response = Client().get("/robots.txt", HTTP_HOST=host)
+        assert response.content.decode() == (
+            f"User-agent: *\nDisallow:\n\nSitemap: https://{host}/sitemap-site.xml\n"
+        )
+
+    @override_settings(**HOSTS)
+    def test_rules_resolve_per_request_host(self, tmp_path, monkeypatch) -> None:
+        robots = write_robots(tmp_path, monkeypatch, HOST_RULES)
+        with routed(write_tree(tmp_path / "pages"), **robots.seo):
             main = Client().get("/robots.txt", HTTP_HOST="req.example")
             docs = Client().get("/robots.txt", HTTP_HOST="docs.example")
             again = Client().get("/robots.txt", HTTP_HOST="docs.example")
@@ -719,80 +773,65 @@ class TestRobots:
         )
         assert docs.content == again.content
 
-    def test_an_injected_line_break_never_renders(self, tmp_path, client) -> None:
-        root = write_tree(tmp_path / "pages", robots=INJECTED)
-        with routed(root):
+    def test_an_injected_line_break_never_renders(
+        self, tmp_path, monkeypatch, client
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch, INJECTED)
+        with routed(write_tree(tmp_path / "pages"), **robots.seo):
             response = client.get("/robots.txt")
         assert response.status_code == 503
 
-    def test_a_static_file_is_served_byte_for_byte(self, tmp_path, client) -> None:
-        raw = b"\xff\xfeUser-agent: *\r\nDisallow: /x/\r\n"
-        root = write_tree(tmp_path / "pages", sitemap="", robots_txt=raw)
-        with routed(root):
-            response = client.get("/robots.txt")
-        assert response["Content-Type"] == "text/plain; charset=utf-8"
-        assert response.content == raw
 
-    @override_settings(DEBUG=True)
-    def test_a_watched_robots_module_serves_its_edit(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots=GUARDED_ROBOTS.format("/a/"))
-        with routed(root, SITE={"INDEXABLE": True}):
-            before = Client().get("/robots.txt")
-            touch_later(root / "robots.py", GUARDED_ROBOTS.format("/b/"))
-            after = Client().get("/robots.txt")
-        assert before.content == b"User-agent: *\nDisallow: /a/\n"
-        assert after.content == b"User-agent: *\nDisallow: /b/\n"
+class TestHostRobots:
+    """`/robots.txt` publishes the rules of the host whether the site is open or not."""
 
-    def test_an_unwatched_robots_module_waits_for_a_reset(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots=GUARDED_ROBOTS.format("/a/"))
-        with routed(root):
-            Client().get("/robots.txt")
-            touch_later(root / "robots.py", GUARDED_ROBOTS.format("/b/"))
-            kept = Client().get("/robots.txt")
-            seo_manager.reset()
-            fresh = Client().get("/robots.txt")
-        assert kept.content == b"User-agent: *\nDisallow: /a/\n"
-        assert fresh.content == b"User-agent: *\nDisallow: /b/\n"
+    @pytest.mark.parametrize(
+        ("site", "debug", "own", "stamped"),
+        [
+            ({"INDEXABLE": True}, False, True, False),
+            ({"INDEXABLE": False}, False, False, True),
+            ({"INDEXABLE": _closed}, False, False, True),
+            ({}, True, True, True),
+        ],
+        ids=["open", "closed", "closed-by-callable", "auto-under-debug"],
+    )
+    def test_the_declared_groups_answer_on_every_site(
+        self, tmp_path, monkeypatch, site, debug, own, stamped
+    ) -> None:
+        root = write_tree(tmp_path / "pages", sitemap="")
+        robots = write_robots(tmp_path, monkeypatch, HOST_ROBOTS)
+        with (
+            override_settings(DEBUG=debug),
+            routed(root, SITE={"URL": BASE, **site}, **robots.seo),
+        ):
+            response = Client().get("/robots.txt")
+        assert response.status_code == 200
+        assert response.content.decode() == (
+            HOST_GROUPS + (OWN_SITEMAP if own else "") + CDN_SITEMAP
+        )
+        assert ("X-Robots-Tag" in response) is stamped
 
-    def test_a_rewritten_then_removed_file_answers_then_404s(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots_txt=b"one\n")
-        with routed(root):
-            assert Client().get("/robots.txt").content == b"one\n"
-            (root / "robots.txt").write_bytes(b"two\n")
-            touch_later(root / "robots.txt")
-            assert Client().get("/robots.txt").content == b"two\n"
-            (root / "robots.txt").unlink()
-            assert Client().get("/robots.txt").status_code == 404
-
-    def test_a_failing_read_answers_the_last_copy_then_503(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots_txt=b"one\n")
-        denied = PermissionError(errno.EACCES, "denied")
-        with routed(root):
-            assert Client().get("/robots.txt").content == b"one\n"
-            touch_later(root / "robots.txt")
-            with patch.object(Path, "read_bytes", side_effect=denied):
-                stale = Client().get("/robots.txt")
-            seo_manager.reset()
-            with patch.object(Path, "read_bytes", side_effect=denied):
-                failed = Client().get("/robots.txt")
-        assert stale.content == b"one\n"
-        assert failed.status_code == 503
-        assert failed["Retry-After"] == "300"
-
-    def test_robots_py_wins_in_one_root(self, tmp_path, client) -> None:
-        root = write_tree(tmp_path / "pages", robots="", robots_txt=b"static\n")
-        with routed(root):
-            assert client.get("/robots.txt").content.startswith(b"User-agent: *")
-
-    def test_the_first_root_wins_across_roots(self, tmp_path, client) -> None:
-        first = write_tree(tmp_path / "a", robots_txt=b"first\n")
-        second = write_tree(tmp_path / "b", robots="")
-        with routed(first, second):
-            assert client.get("/robots.txt").content == b"first\n"
+    @pytest.mark.parametrize(
+        "site", [{"INDEXABLE": True}, {"INDEXABLE": False}], ids=["open", "closed"]
+    )
+    def test_a_module_that_fails_to_import_answers_503(
+        self, tmp_path, monkeypatch, caplog, site
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch, "1/0\n")
+        with (
+            routed(write_tree(tmp_path / "pages"), SITE=site, **robots.seo),
+            caplog.at_level(logging.ERROR, logger="next.seo"),
+        ):
+            first = Client().get("/robots.txt")
+            second = Client().get("/robots.txt")
+        assert first.status_code == second.status_code == 503
+        assert first["Retry-After"] == "300"
+        assert first.content == b""
+        assert caplog.text.count(f"{robots.name} failed to import") == 1
 
 
 class TestClosedSite:
-    """A site closed to search allows every crawler and lists no URL."""
+    """A site closed to search lists no URL and stamps noindex on every route."""
 
     def test_the_sitemap_answers_404_while_the_site_is_closed(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", pages=("about",), sitemap="")
@@ -803,67 +842,50 @@ class TestClosedSite:
                 assert Client().get("/sitemap-pages.xml").status_code == 404
             assert Client().get("/sitemap.xml").status_code == 200
 
-    @pytest.mark.parametrize(
-        "sources",
-        [
-            {"robots": ROBOTS},
-            {"robots_txt": b"User-agent: *\nDisallow: /\n"},
-            {"robots": "1/0\n"},
-        ],
-        ids=["robots-py", "robots-txt", "broken-robots-py"],
-    )
-    def test_robots_answers_the_fixed_open_document(
-        self, tmp_path, sources, client
-    ) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", **sources)
-        with routed(root, **CLOSED_SITE):
-            response = client.get("/robots.txt")
-        assert response.content == b"User-agent: *\nDisallow:\n"
-        assert response["X-Robots-Tag"] == "noindex, nofollow"
-
     @pytest.mark.parametrize("path", ["/sitemap.xml", "/robots.txt"])
     def test_every_route_and_its_404_carry_the_closed_header(
-        self, tmp_path, path
+        self, tmp_path, monkeypatch, path
     ) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots="")
-        with routed(root, **CLOSED_SITE):
+        root = write_tree(tmp_path / "pages", sitemap="")
+        robots = write_robots(tmp_path, monkeypatch)
+        with routed(root, **CLOSED_SITE, **robots.seo):
             head = Client().head(path)
             post = Client().post(path)
         assert head["X-Robots-Tag"] == post["X-Robots-Tag"] == "noindex, nofollow"
         assert post.status_code == 405
 
     @override_settings(DEBUG=True)
-    def test_debug_under_auto_previews_both_routes_under_noindex(
+    def test_debug_under_auto_previews_the_sitemap_under_noindex(
         self, tmp_path
     ) -> None:
-        robots = b"User-agent: *\nDisallow: /x/\n"
-        root = write_tree(
-            tmp_path / "pages", pages=("about",), sitemap="", robots_txt=robots
-        )
+        root = write_tree(tmp_path / "pages", pages=("about",), sitemap="")
         with routed(root):
             sitemap = Client().get("/sitemap.xml")
-            served = Client().get("/robots.txt")
-        assert sitemap.status_code == served.status_code == 200
+        assert sitemap.status_code == 200
         assert _locs(sitemap) == ["http://testserver/about/"]
-        assert served.content == robots
-        assert sitemap["X-Robots-Tag"] == served["X-Robots-Tag"] == "noindex, nofollow"
+        assert sitemap["X-Robots-Tag"] == "noindex, nofollow"
 
     @override_settings(DEBUG=True)
-    def test_debug_keeps_an_explicitly_closed_site_closed(self, tmp_path) -> None:
-        robots = b"User-agent: *\nDisallow: /x/\n"
-        root = write_tree(tmp_path / "pages", sitemap="", robots_txt=robots)
-        with routed(root, **CLOSED_SITE):
+    def test_debug_keeps_an_explicitly_closed_site_closed(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        root = write_tree(tmp_path / "pages", sitemap="")
+        robots = write_robots(tmp_path, monkeypatch, HOST_ROBOTS)
+        with routed(root, **CLOSED_SITE, **robots.seo):
             assert Client().get("/sitemap.xml").status_code == 404
             served = Client().get("/robots.txt")
-        assert served.content == b"User-agent: *\nDisallow:\n"
+        assert served.content.decode() == HOST_GROUPS + CDN_SITEMAP
 
 
 class TestHostRootMount:
     """`next.seo.urls` at the host root serves a tree mounted under a prefix."""
 
-    def test_the_seo_urls_serve_at_the_host_root_and_only_there(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", pages=("about",), sitemap="", robots="")
-        with routed(root, urlconf=PREFIXED_URLCONF):
+    def test_the_seo_urls_serve_at_the_host_root_and_only_there(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        root = write_tree(tmp_path / "pages", pages=("about",), sitemap="")
+        seo = write_robots(tmp_path, monkeypatch).seo
+        with routed(root, urlconf=PREFIXED_URLCONF, **seo):
             assert reverse("next_seo:robots") == "/robots.txt"
             assert reverse("next_seo:sitemap") == "/sitemap.xml"
             assert reverse("next:sitemap") == "/prefix/sitemap.xml"
@@ -923,9 +945,12 @@ class TestHostRootMount:
 
     @override_settings(**I18N)
     @pytest.mark.parametrize("urlconf", I18N_ROOT_URLCONFS)
-    def test_a_language_prefix_serves_no_copy(self, tmp_path, urlconf) -> None:
-        root = write_tree(tmp_path / "pages", pages=("about",), sitemap="", robots="")
-        with routed(root, urlconf=urlconf):
+    def test_a_language_prefix_serves_no_copy(
+        self, tmp_path, monkeypatch, urlconf
+    ) -> None:
+        root = write_tree(tmp_path / "pages", pages=("about",), sitemap="")
+        seo = write_robots(tmp_path, monkeypatch).seo
+        with routed(root, urlconf=urlconf, **seo):
             robots = Client().get("/robots.txt")
             top = Client().get("/sitemap.xml")
             copies = [
@@ -950,10 +975,11 @@ def test_an_seo_view_is_exempt_from_the_login_middleware(view) -> None:
 @pytest.mark.django_db()
 @pytest.mark.parametrize("path", ["/robots.txt", "/sitemap.xml"])
 def test_an_anonymous_visitor_reads_it_under_the_login_middleware(
-    tmp_path, path: str, client
+    tmp_path, monkeypatch, path: str, client
 ) -> None:
-    root = write_tree(tmp_path / "pages", sitemap="", robots="")
-    with login_required_middleware(), routed(root, urlconf=USER_URLCONF):
+    root = write_tree(tmp_path / "pages", sitemap="")
+    seo = write_robots(tmp_path, monkeypatch).seo
+    with login_required_middleware(), routed(root, urlconf=USER_URLCONF, **seo):
         response = client.get(path)
     assert response.status_code == 200
 

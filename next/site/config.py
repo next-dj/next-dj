@@ -295,9 +295,9 @@ def debug_closed() -> bool:
 
 
 def site_closed_to_crawlers(request: HttpRequest | None) -> bool:
-    """Whether the SEO routes serve the closed documents for `request`.
+    """Whether the SEO routes withhold the sitemap and its `Sitemap:` line.
 
-    A site closed only by `DEBUG` still serves its own documents, under noindex.
+    A site closed only by `DEBUG` still serves its sitemap, under noindex.
     """
     return not site_indexable(request) and not debug_closed()
 

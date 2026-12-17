@@ -92,25 +92,19 @@ class TestSectionLabel:
 
 
 class TestDiscoverSeoRoots:
-    """Every routed tree is probed once for its three SEO sources."""
+    """Every routed tree is probed once for its `sitemap.py`."""
 
-    def test_probes_every_source_of_every_tree(self, tmp_path) -> None:
-        first = write_tree(tmp_path / "a", sitemap="", robots_txt=b"User-agent: *\n")
-        second = write_tree(tmp_path / "b", robots="")
+    def test_probes_the_sitemap_of_every_tree(self, tmp_path) -> None:
+        first = write_tree(tmp_path / "a", sitemap="")
+        second = write_tree(tmp_path / "b")
         with routed(first, second):
             roots = _roots()
         assert [root.section for root in roots] == ["a", "b"]
         assert roots[0].sitemap is not None
         assert roots[0].sitemap.path == first / "sitemap.py"
         assert roots[0].sitemap_module is roots[0].sitemap.module
-        assert roots[0].robots is None
-        assert roots[0].robots_module is None
-        assert roots[0].robots_file == first / "robots.txt"
         assert roots[0].path == first
         assert roots[1].sitemap_module is None
-        assert roots[1].robots is not None
-        assert roots[1].robots.path == second / "robots.py"
-        assert roots[1].robots_file is None
 
     def test_a_tree_reported_twice_is_probed_once(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", sitemap="")
@@ -186,8 +180,8 @@ class TestLoadSource:
         assert load_source(tmp_path / "missing.py") is None
 
     def test_a_module_that_imports_answers_itself(self, tmp_path) -> None:
-        (tmp_path / "robots.py").write_text("cache = 60\n")
-        source = load_source(tmp_path / "robots.py")
+        (tmp_path / "sitemap.py").write_text("cache = 60\n")
+        source = load_source(tmp_path / "sitemap.py")
         assert source is not None
         assert source.error is None
         assert source.module is not None
@@ -196,7 +190,7 @@ class TestLoadSource:
     def test_a_broken_module_keeps_its_cause_and_logs_it_once(
         self, tmp_path, caplog
     ) -> None:
-        path = tmp_path / "robots.py"
+        path = tmp_path / "sitemap.py"
         path.write_text("raise RuntimeError('boom')\n")
         with caplog.at_level(logging.ERROR, logger="next.seo"):
             source = load_source(path)
@@ -208,11 +202,11 @@ class TestLoadSource:
         assert caplog.text.count(f"{path} failed to import") == 1
 
     def test_a_broken_source_leaves_the_page_health_flag_down(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots="raise RuntimeError('boom')\n")
+        root = write_tree(tmp_path / "pages", sitemap="raise RuntimeError('boom')\n")
         with routed(root):
             [seo_root] = _roots()
-        assert seo_root.robots is not None
-        assert seo_root.robots.error is not None
+        assert seo_root.sitemap is not None
+        assert seo_root.sitemap.error is not None
         assert has_load_errors() is False
 
     def test_executing_a_sitemap_again_starts_its_registrations_afresh(
@@ -230,18 +224,19 @@ class TestSourceStamps:
     """A discovered tree reports whether a source file changed since discovery."""
 
     def test_the_stamps_follow_the_source_names(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots="")
+        absent = dict(source_stamps(write_tree(tmp_path / "a")))
+        root = write_tree(tmp_path / "b", sitemap="")
         stamps = dict(source_stamps(root))
         assert list(stamps) == [root / name for name in SOURCE_NAMES]
-        assert stamps[root / "robots.py"] is not None
-        assert stamps[root / "sitemap.py"] is None
+        assert stamps[root / "sitemap.py"] is not None
+        assert absent[tmp_path / "a" / "sitemap.py"] is None
 
     def test_a_new_file_makes_the_tree_stale(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages")
         with routed(root):
             [seo_root] = _roots()
         assert not seo_root.stale()
-        (root / "robots.txt").write_bytes(b"User-agent: *\n")
+        (root / "sitemap.py").write_text("")
         assert seo_root.stale()
 
     @pytest.mark.usefixtures("tick")

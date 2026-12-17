@@ -35,28 +35,29 @@ class TestServed:
     """A route is served only while its source exists, broken or not."""
 
     @pytest.mark.parametrize(
-        ("sources", "names"),
+        ("sitemap", "names"),
         [
-            ({}, set()),
-            ({"sitemap": ""}, {"sitemap", "sitemap_section"}),
-            ({"sitemap": "raise ValueError\n"}, {"sitemap", "sitemap_section"}),
-            ({"robots": ""}, {"robots"}),
-            ({"robots": "raise ValueError\n"}, {"robots"}),
-            ({"robots_txt": b"User-agent: *\n"}, {"robots"}),
+            (None, set()),
+            ("", {"sitemap", "sitemap_section"}),
+            ("raise ValueError\n", {"sitemap", "sitemap_section"}),
         ],
-        ids=[
-            "none",
-            "sitemap",
-            "broken-sitemap",
-            "robots-py",
-            "broken-robots-py",
-            "robots-txt",
-        ],
+        ids=["none", "sitemap", "broken-sitemap"],
     )
-    def test_a_route_needs_its_source(self, tmp_path, sources, names) -> None:
-        with routed(write_tree(tmp_path / "pages", **sources)):
+    def test_the_sitemap_route_needs_its_source(self, tmp_path, sitemap, names) -> None:
+        with routed(write_tree(tmp_path / "pages", sitemap=sitemap)):
             assert served_names() == names
             assert {pattern.name for pattern in served_patterns(PATTERNS)} == names
+
+    @pytest.mark.parametrize(
+        ("dotted", "names"),
+        [(None, set()), ("absent_robots_name", {"robots"})],
+        ids=["unset", "set"],
+    )
+    def test_the_robots_route_follows_the_setting_alone(
+        self, tmp_path, dotted, names
+    ) -> None:
+        with routed(write_tree(tmp_path / "pages"), SEO={"ROBOTS": dotted}):
+            assert served_names() == names
 
 
 class TestFailingProbe:
@@ -65,7 +66,7 @@ class TestFailingProbe:
     def test_a_raising_probe_keeps_the_route_and_degrades(self, tmp_path) -> None:
         with (
             routed(write_tree(tmp_path / "pages")),
-            patch.object(seo_manager, "robots_source", side_effect=OSError("disk")),
+            patch.object(seo_manager, "serves_robots", side_effect=OSError("disk")),
         ):
             watch_degraded()
             assert served_names() == {"robots"}
@@ -76,7 +77,7 @@ class TestFailingProbe:
     def test_debug_raises_naming_the_route(self, tmp_path) -> None:
         with (
             routed(write_tree(tmp_path / "pages")),
-            patch.object(seo_manager, "robots_source", side_effect=OSError("disk")),
+            patch.object(seo_manager, "serves_robots", side_effect=OSError("disk")),
             pytest.raises(OSError, match="disk") as caught,
         ):
             served_names()
@@ -92,9 +93,9 @@ class TestSeoPatterns:
     """The lazy patterns filter once per manager version."""
 
     def test_a_sequence_refiltered_after_a_reset(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots="")
+        root = write_tree(tmp_path / "pages")
         patterns = SeoPatterns(PATTERNS)
-        with routed(root):
+        with routed(root, SEO={"ROBOTS": "absent_robots_name"}):
             assert [pattern.name for pattern in patterns] == ["robots"]
             assert len(patterns) == 1
             assert isinstance(patterns[0], URLPattern)

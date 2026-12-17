@@ -109,12 +109,13 @@ See :doc:`/content/topics/seo/auditing` for the checks and the test helpers.
 Sitemap and robots
 ------------------
 
-Review these when a page root carries a ``sitemap.py``, a ``robots.py``, or a ``robots.txt``.
+Review these when a page root carries a ``sitemap.py`` or ``SEO["ROBOTS"]`` names a module.
 
 - ``django.contrib.sitemaps`` is in ``INSTALLED_APPS`` and the Django template backend keeps ``APP_DIRS``, otherwise :checkcode:`next.seo.E003` reports the missing templates.
 - ``SITE["URL"]`` is set on every deployment that installs ``django.contrib.sites``, because without it the canonical links, the sitemap, and the robots file all take their origin from the ``Site`` row, and the row ships as ``example.com``.
 - ``include("next.seo.urls")`` sits at the root of the URLconf when ``include("next.urls")`` is under a prefix or inside ``i18n_patterns``, otherwise :checkcode:`next.seo.W005` reports the unreachable routes.
 - Fetch ``/sitemap.xml`` and ``/robots.txt`` on the deployed host and read the first ``<loc>`` and the ``Sitemap:`` line for the public origin.
+- Compare the body of ``/robots.txt`` on the deployed host with the response of the test client, since a CDN, a proxy, or a static file server that answers first is out of reach of any check, and :checkcode:`next.seo.W018` reports a file under ``WHITENOISE_ROOT`` alone.
 - A sitemap over a large table answers a ``QuerySet`` from its items callable, declares ``cache``, and the default cache is shared across every worker.
 - A page a CDN caches declares ``cache`` with ``public`` or ``s_maxage``, and the CDN bypasses requests that carry ``X-Next-Request``, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 - ``next.middleware.SharedCacheGuardMiddleware`` sits first in ``MIDDLEWARE``, or directly below ``UpdateCacheMiddleware``, since no page reaches a shared cache without it, which :checkcode:`next.pages.E057` and :checkcode:`next.pages.E058` report, see :doc:`/content/topics/caching`.
@@ -249,7 +250,7 @@ A plain ``check`` already reports :checkcode:`next.pages.E007` for a ``page.py``
 - :checkcode:`next.assets.W011` reports a client runtime bundle or lazy chunk the static files storage cannot serve.
 - :checkcode:`next.site.W001` reports a missing ``SITE["URL"]``.
 - :checkcode:`next.site.W002` reports a missing ``SITE["URL"]`` while ``ALLOWED_HOSTS`` holds ``'*'``.
-- :checkcode:`next.seo.W014` reports a closed site that still publishes crawler documents.
+- :checkcode:`next.seo.W015` reports a closed site that still mounts ``/sitemap.xml``.
 - :checkcode:`next.scripts.W003` reports a script over plain HTTP.
 - :checkcode:`next.consent.W001` reports an insecure consent cookie.
 - :checkcode:`next.realtime.W007` reports a process-local realtime broker in a project that uses realtime.

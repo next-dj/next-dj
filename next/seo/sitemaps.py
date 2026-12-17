@@ -101,7 +101,7 @@ class SitemapOptions:
 
     @classmethod
     def read(cls, module: types.ModuleType) -> SitemapOptions:
-        """Read the attributes of `module`, leaving bad values to `next.seo.E004`."""
+        """Read the attributes of `module`, leaving bad values to `next.seo.E014`."""
         priority = getattr(module, "priority", None)
         limit = getattr(module, "limit", None)
         languages = getattr(module, "languages", None)

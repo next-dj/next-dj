@@ -101,7 +101,7 @@ Resolution algorithm
 --------------------
 
 ``include("next.urls")`` hands Django a single ``TrieURLResolver`` that wraps the lazy sequence of CSRF, form-action, router, and SEO patterns, in that order.
-The SEO source is read through the ``SeoRoutes`` port, because ``next.seo`` imports ``next.urls`` and the manager cannot import it back, and it holds the sitemap routes only while the project serves a sitemap and the robots route only while its source exists at the top of a page root, see :doc:`seo-pipeline`.
+The SEO source is read through the ``SeoRoutes`` port, because ``next.seo`` imports ``next.urls`` and the manager cannot import it back, and it holds the sitemap routes only while the project serves a sitemap and the robots route only while ``SEO["ROBOTS"]`` names a module, see :doc:`seo-pipeline`.
 The sequence caches the concatenated pattern list against a version token made of the counter bumped by ``route_manager.reload()``, the counter bumped when form actions register or clear through the form-action manager, and the version of the ``SEO_ROUTES`` source for the SEO routes.
 ``SEO_ROUTES`` lives in ``next.urls.manager``, ``NextFrameworkConfig.ready()`` moves it right after it binds the SEO port and the seo manager moves it on every reset of its sources, so the token is read as a plain attribute and never through the port.
 A sequence read before the port is bound leaves the seo routes out and caches nothing.

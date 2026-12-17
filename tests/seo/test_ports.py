@@ -20,7 +20,7 @@ class TestSeoRoutesImpl:
     """The routes port returns the routes whose source exists."""
 
     def test_the_routes_are_those_of_the_seo_urls(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots="")
-        with routed(root):
+        root = write_tree(tmp_path / "pages", sitemap="")
+        with routed(root, SEO={"ROBOTS": "absent_robots_name"}):
             patterns = SeoRoutesImpl().patterns()
         assert patterns == list(urls.PATTERNS[:3])

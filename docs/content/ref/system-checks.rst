@@ -59,8 +59,8 @@ The deployment checks carry ``deploy=True``, so ``manage.py check`` alone never 
    * - ``check_site_url_for_deploy``
      - :checkcode:`next.site.W001`, :checkcode:`next.site.W002`
      - It reads the site settings a deployment runs on, and carries the ``seo`` tag.
-   * - ``check_seo_sources_on_closed_site``
-     - :checkcode:`next.seo.W014`
+   * - ``check_sitemap_on_closed_site``
+     - :checkcode:`next.seo.W015`
      - It reads the site settings a deployment runs on, and carries the ``seo`` tag.
    * - ``check_script_deploy``
      - :checkcode:`next.scripts.W003`
@@ -194,15 +194,15 @@ See :doc:`/content/howto/cache-pages-on-a-cdn` for shared pages from the project
 Sitemap and robots
 ~~~~~~~~~~~~~~~~~~
 
-``next.seo.checks`` reads the ``sitemap.py``, ``robots.py``, and ``robots.txt`` at the top of every page root, loaded through the same discovery the routes run, and the ``SEO`` settings scope.
-The package splits into ``sources`` for the files themselves and a site closed to search that still publishes them, ``sitemaps`` for what a ``sitemap.py`` lists, ``robots`` for the robots sources, ``routes`` for the addresses the routes answer, and ``backends`` for ``SEO``.
-``roots`` carries no check and holds ``loaded_seo_roots``, which answers ``seo_manager.roots()``, the discovery the routes already hold, so a check run executes no ``sitemap.py`` or ``robots.py`` again and leaves the items registry as the runtime filled it.
+``next.seo.checks`` reads the ``sitemap.py`` at the top of every page root, loaded through the same discovery the routes run, the module ``SEO["ROBOTS"]`` names, loaded through the manager, and the ``SEO`` settings scope.
+The package splits into ``sources`` for the modules themselves and a site closed to search that still mounts a sitemap, ``sitemaps`` for what a ``sitemap.py`` lists, ``robots`` for the robots groups, ``routes`` for the addresses the routes answer and the files a static root puts before them, and ``backends`` for ``SEO``.
+``roots`` carries no check and holds ``loaded_seo_roots``, which answers ``seo_manager.roots()``, the discovery the routes already hold, so a check run executes no ``sitemap.py`` or robots module again and leaves the items registry as the runtime filled it.
 
 A route manager that fails to start is :checkcode:`next.urls.E006`, reported once, and every SEO check then answers nothing.
 Every check carries the ``seo`` tag beside ``next``, and needs neither a request nor a database.
 No check calls a callable ``SITE["INDEXABLE"]`` or ``SITE["URL"]``, which read as open and are judged by their signature alone, while a ``SITEMAP_BACKENDS`` backend is asked for ``sections(None)``.
 
-The checks call the helpers the routes call, ``SitemapOptions``, ``listed_trails``, and ``is_excluded`` of ``next.seo.sitemaps`` and ``declared_rules`` and ``robots_candidates`` of ``next.seo.robots``, so a check reports what the runtime serves.
+The checks call the helpers the routes call, ``SitemapOptions``, ``listed_trails``, and ``is_excluded`` of ``next.seo.sitemaps`` and ``declared_rules`` of ``next.seo.robots``, so a check reports what the runtime serves.
 See :doc:`seo` for the check callables.
 
 .. automodule:: next.seo.checks

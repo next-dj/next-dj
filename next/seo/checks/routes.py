@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from django.conf import settings
@@ -10,7 +11,11 @@ from django.core.checks import CheckMessage, Tags
 from django.urls import Resolver404, ResolverMatch, resolve
 
 from next.checks import NEXT, SEO, register
-from next.seo.codes import E_SEO_ROUTE_SHADOWS_PAGE, W_SEO_ROUTE_BEHIND_URLCONF
+from next.seo.codes import (
+    E_SEO_ROUTE_SHADOWS_PAGE,
+    W_SEO_ROUTE_BEHIND_STATIC_ROOT,
+    W_SEO_ROUTE_BEHIND_URLCONF,
+)
 from next.seo.routes import ROBOTS_ROUTE, SITEMAP_ROUTE
 from next.seo.views import robots_view, sitemap_view
 
@@ -21,10 +26,9 @@ from .roots import loaded_seo_roots, serves_robots, serves_sitemap
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from next.seo.discovery import SeoRoot
-
 
 _SECTION_TRAIL: Final = re.compile(r"sitemap-[-a-zA-Z0-9_]+\.xml")
+_STATIC_ROOT: Final = "WHITENOISE_ROOT"
 
 
 def _resolved(url: str) -> ResolverMatch | None:
@@ -35,13 +39,13 @@ def _resolved(url: str) -> ResolverMatch | None:
         return None
 
 
-def _served(roots: tuple[SeoRoot, ...]) -> list[tuple[str, Callable[..., Any], str]]:
+def _served() -> list[tuple[str, Callable[..., Any], str]]:
     """Return the served SEO paths, each with its view and a source description."""
     served: list[tuple[str, Callable[..., Any], str]] = []
     if serves_sitemap():
         served.append((SITEMAP_ROUTE, sitemap_view, "a sitemap backend"))
-    if serves_robots(roots):
-        served.append((ROBOTS_ROUTE, robots_view, "a robots source"))
+    if serves_robots():
+        served.append((ROBOTS_ROUTE, robots_view, "the robots module"))
     return served
 
 
@@ -62,7 +66,7 @@ def check_seo_route_collisions(*args: object, **kwargs: object) -> list[CheckMes
     """
     roots = loaded_seo_roots()
     errors: list[CheckMessage] = []
-    routes = [route for route, _view, _source in _served(roots)]
+    routes = [route for route, _view, _source in _served()]
     for root in roots:
         for trail, page_path in root.trails.items():
             address = _trail_address(root.root.route_trail(trail), routes)
@@ -88,10 +92,9 @@ def check_seo_routes_at_host_root(
 
     An include of `next.urls` under a prefix or `i18n_patterns()` moves the routes.
     """
-    roots = loaded_seo_roots()
     warnings: list[CheckMessage] = []
     urlconf = str(getattr(settings, "ROOT_URLCONF", ""))
-    for route, view, source in _served(roots):
+    for route, view, source in _served():
         match = _resolved(f"/{route}")
         if match is not None and match.func is view:
             continue
@@ -111,4 +114,33 @@ def check_seo_routes_at_host_root(
     return warnings
 
 
-__all__ = ["check_seo_route_collisions", "check_seo_routes_at_host_root"]
+@register(Tags.urls, NEXT, SEO)
+def check_seo_routes_behind_static_root(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Warn when a `WHITENOISE_ROOT` file takes a served SEO address (`next.seo.W018`).
+
+    The check reads the setting alone and never imports WhiteNoise.
+    """
+    static_root = getattr(settings, _STATIC_ROOT, None)
+    if not static_root:
+        return []
+    routes = [route for route, _view, _source in _served()]
+    return [
+        W_SEO_ROUTE_BEHIND_STATIC_ROOT.emit(
+            f"{file_path} under WHITENOISE_ROOT answers {address} before URL "
+            f"resolution, so crawlers read it instead of the {address} the framework "
+            "serves. Remove the file so the framework route answers.",
+            obj=str(file_path),
+        )
+        for file_path in sorted(Path(static_root).glob("*"))
+        if file_path.is_file()
+        and (address := _trail_address(file_path.name, routes)) is not None
+    ]
+
+
+__all__ = [
+    "check_seo_route_collisions",
+    "check_seo_routes_at_host_root",
+    "check_seo_routes_behind_static_root",
+]

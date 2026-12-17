@@ -105,7 +105,8 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         "SEO": {
             "SITEMAP_BACKENDS": [
                 {"BACKEND": "next.seo.PageTreeSitemapBackend", "OPTIONS": {}}
-            ]
+            ],
+            "ROBOTS": None,
         },
         "CSRF_DELIVERY": AUTO,
         "CSP_NONCE": True,

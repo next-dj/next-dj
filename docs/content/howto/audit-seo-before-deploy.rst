@@ -72,7 +72,10 @@ Verification
 
 Unset ``SITE["URL"]`` in the CI settings and run the checks.
 The run warns that canonical, Open Graph, sitemap, and robots URLs follow the ``Host`` header, and fails the step.
-Set ``SITE["INDEXABLE"]`` to ``False`` on a tree that serves a ``sitemap.py``, and the run warns about a deployment that would drop out of every search index while still inviting crawlers.
+Set ``SITE["INDEXABLE"]`` to ``False`` on a tree that serves a ``sitemap.py``, and the run warns with :checkcode:`next.seo.W015` about a deployment that would drop out of every search index while still mounting a sitemap.
+
+Compare the body of ``/robots.txt`` on the deployed host with the response of the test client.
+A CDN or a proxy that answers the address before Django is out of reach of any check, and a difference between the two bodies names it.
 
 See also
 --------

@@ -1401,14 +1401,19 @@ A ``METADATA`` value that is not a dict is reported as :checkcode:`next.conf.E00
 SEO
 ~~~
 
-Dict holding the sitemap backends.
+Dict holding the sitemap backends and the robots module.
 
-Default value ``{"SITEMAP_BACKENDS": [{"BACKEND": "next.seo.PageTreeSitemapBackend", "OPTIONS": {}}]}``.
+Default value ``{"SITEMAP_BACKENDS": [{"BACKEND": "next.seo.PageTreeSitemapBackend", "OPTIONS": {}}], "ROBOTS": None}``.
 
 ``SITEMAP_BACKENDS`` lists the sources of sitemap sections in merge order, each an entry of ``BACKEND`` naming a ``next.seo.SitemapBackend`` subclass and ``OPTIONS``.
 A value that is no list or tuple of mappings is :checkcode:`next.seo.E013`, and the first read of it raises ``ImproperlyConfigured`` with the same words, so a server that runs no system check refuses it too.
 A backend that raises while serving makes the sitemap answer 503.
 See :doc:`/content/topics/seo/sitemap-sections`.
+
+``ROBOTS`` is the dotted path of the module that serves ``/robots.txt``, such as ``"config.robots"``, or ``None``, which leaves the route unmounted.
+A value that is no string or ``None`` is :checkcode:`next.conf.E005`, and a module that is not found is :checkcode:`next.conf.E004`.
+A module that fails to import makes ``/robots.txt`` answer 503.
+See :doc:`/content/topics/seo/robots`.
 
 CSRF_DELIVERY
 ~~~~~~~~~~~~~

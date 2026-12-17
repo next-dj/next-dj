@@ -9,7 +9,7 @@ from next.discovery import discover_page_registrations
 from next.forms.manager import form_action_manager
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.pages.errors import PageModuleImportError
-from tests.support import partial_meta, routed, write_page, write_tree
+from tests.support import partial_meta, routed, write_page, write_robots, write_tree
 from tests.support.access import (
     login_required_middleware,
     page_source,
@@ -204,11 +204,12 @@ class TestFrameworkEndpoints:
 
     @pytest.mark.parametrize("framing", list(_FRAMINGS))
     @pytest.mark.parametrize("url", ["/robots.txt", "/sitemap.xml"])
-    def test_the_seo_files(self, tmp_path, client, url, framing) -> None:
-        root = write_tree(tmp_path / "seo", sitemap="", robots_txt=b"User-agent: *\n")
+    def test_the_seo_files(self, tmp_path, monkeypatch, client, url, framing) -> None:
+        root = write_tree(tmp_path / "seo", sitemap="")
+        seo = write_robots(tmp_path, monkeypatch).seo
         closing, framework = _FRAMINGS[framing]
 
-        with routed(root, **framework), closing():
+        with routed(root, **framework, **seo), closing():
             assert client.get(url).status_code == 200
 
 

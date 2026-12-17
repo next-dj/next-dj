@@ -1,4 +1,4 @@
-"""Value objects that a `sitemap.py` and a `robots.py` declare their entries with.
+"""Value objects that a `sitemap.py` and the robots module declare their entries with.
 
 Both validate on construction, so an invalid value is never rendered.
 """
@@ -83,7 +83,7 @@ def _check_path(name: str, path: object) -> None:
 
 @dataclass(frozen=True, slots=True)
 class RobotsRule:
-    """One `User-agent` group of a `robots.py`.
+    """One `User-agent` group of the robots module.
 
     Each string field accepts a string or a sequence of strings and stores a tuple.
     """

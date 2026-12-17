@@ -529,7 +529,7 @@ A port is the narrow surface one subsystem calls another through.
    * - ``zone_marking_slot``
      - Opens the active-link pass over the zone HTML an action response renders, for the page the form lives on or for the path a ``morph_url`` names.
    * - ``seo_routes_slot``
-     - Answers the sitemap and robots routes the lazy urlpatterns append, each only while its source exists.
+     - Answers the sitemap and robots routes the lazy urlpatterns append, the sitemap routes while a backend serves a sitemap and the robots route while ``SEO["ROBOTS"]`` names a module.
    * - ``server_load_slot``
      - Answers the backlog of the deferred work of the process, which the prefetch shed of the client router reads.
    * - ``template_pass_slot``

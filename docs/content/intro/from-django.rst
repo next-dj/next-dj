@@ -95,7 +95,7 @@ The left column names the Django idiom, the middle column names the shape that t
        A script bound to ``DOMContentLoaded`` runs once per document, so page scripts register through ``Next.partial.onMount``.
      - :doc:`/content/topics/router/index`, :doc:`/content/topics/partial-rendering/co-located-js`
    * - ``path("sitemap.xml", sitemap, {"sitemaps": sitemaps})`` and a robots view in ``urls.py``
-     - A ``sitemap.py`` and a ``robots.py`` at the top of the page root, served under ``include("next.urls")``, with the origin from ``NEXT_FRAMEWORK["SITE"]``.
+     - A ``sitemap.py`` at the top of the page root and a robots module named by ``NEXT_FRAMEWORK["SEO"]["ROBOTS"]``, served under ``include("next.urls")``, with the origin from ``NEXT_FRAMEWORK["SITE"]``.
        An existing Django ``Sitemap`` class becomes a section through a sitemap backend.
        A Django sitemap route listed above ``include("next.urls")`` keeps answering, since the URLconf matches it first, and beside a ``sitemap.py`` :checkcode:`next.seo.W005` reports that crawlers never reach the framework route.
      - :doc:`/content/topics/seo/sitemaps`, :doc:`/content/topics/seo/sitemap-sections`

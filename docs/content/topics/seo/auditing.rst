@@ -12,7 +12,7 @@ The system checks, ``manage.py showmetadata``, and the test helpers of ``next.te
 The system checks
 -----------------
 
-Every ``manage.py check`` validates the ``METADATA``, ``SITE``, and ``SEO`` scopes, the ``metadata`` of every page, and the ``sitemap.py`` and ``robots.py`` of every tree.
+Every ``manage.py check`` validates the ``METADATA``, ``SITE``, and ``SEO`` scopes, the ``metadata`` of every page, the ``sitemap.py`` of every tree, and the robots module.
 It reports a declaration the framework cannot serve as intended, a key of the wrong shape, a title template without a default, a route the sitemap cannot reverse, or a ``Disallow`` covering a ``noindex`` page.
 The metadata, crawler, and site checks carry the ``seo`` tag beside ``next``, so ``--tag seo`` narrows a run to them.
 
@@ -21,7 +21,7 @@ The metadata, crawler, and site checks carry the ``seo`` tag beside ``next``, so
 
    uv run python manage.py check --deploy --tag seo
 
-``--deploy`` adds the deployment checks of the site scope, a missing ``SITE["URL"]`` and a site closed by ``INDEXABLE`` that still publishes a sitemap or a robots source.
+``--deploy`` adds the deployment checks of the site scope, a missing ``SITE["URL"]`` and a site closed by ``INDEXABLE`` while ``/sitemap.xml`` is mounted.
 :doc:`/content/ref/system-checks` holds every code and its condition.
 
 What the checks can see

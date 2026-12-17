@@ -86,7 +86,7 @@ The framework views below carry ``login_not_required``, so ``LoginRequiredMiddle
 - The form dispatch view at ``/_next/form/<uid>/`` applies the login rule of the action and of its origin page, see `Access control`_.
 - The token view at ``/_next/csrf/`` answers only a same-origin ``GET`` or ``HEAD`` that carries ``X-Next-Request: 1``, see :doc:`csrf-and-forms`.
 - The route table at ``/_next/routes/<digest>/`` lists only the pages the visitor may open, see `The client router`_.
-- ``/sitemap.xml`` leaves out every route an anonymous visitor cannot reach, and ``/robots.txt`` publishes the rules of ``robots.py``, see :doc:`/content/topics/seo/sitemaps`.
+- ``/sitemap.xml`` leaves out every route an anonymous visitor cannot reach, and ``/robots.txt`` publishes the rules of the robots module, see :doc:`/content/topics/seo/sitemaps`.
 - The ticket introspection view for gateways, once a URLconf includes it, also carries ``csrf_exempt`` and accepts only the ``REALTIME['GATEWAY_TOKEN']`` bearer, see :ref:`security-realtime-gateway`.
 
 ``manage.py permissions`` lists each of them among its view rows, see :ref:`security-overview-auditing-access`.

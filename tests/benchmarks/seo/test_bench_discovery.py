@@ -16,16 +16,12 @@ if TYPE_CHECKING:
 def _tree(tmp_path: Path) -> Path:
     pages = ("", *(f"section-{n}/page-{m}" for n in range(10) for m in range(10)))
     return write_tree(
-        tmp_path / "pages",
-        pages=(*pages, "posts/[slug]"),
-        sitemap=POSTS_ITEMS,
-        robots="",
-        robots_txt=b"User-agent: *\n",
+        tmp_path / "pages", pages=(*pages, "posts/[slug]"), sitemap=POSTS_ITEMS
     )
 
 
 class TestBenchDiscovery:
-    """Finding and loading the SEO sources of the routed page trees."""
+    """Finding and loading the `sitemap.py` of the routed page trees."""
 
     @pytest.mark.walltime()
     @pytest.mark.benchmark(group="seo.discovery")

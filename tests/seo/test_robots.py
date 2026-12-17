@@ -1,31 +1,33 @@
-import errno
 import logging
 import types
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from django.http import HttpRequest
-from django.test import RequestFactory, override_settings
+from django.test import RequestFactory
 
 from next.deps import Depends
 from next.errors import AsyncCallableError
 from next.pages.responses import NO_STORE, cache_control
 from next.seo import RobotsRule
-from next.seo.discovery import BrokenSource, SeoRoot, SeoSource, declared_cache
+from next.seo.discovery import BrokenSource, declared_cache
 from next.seo.robots import (
     DeclaredRobots,
-    TextFile,
     declared_rules,
     is_sitemap_url,
+    load_robots,
+    module_file,
     render_group,
     render_robots,
-    robots_candidates,
     rule_pattern,
     rules_of,
 )
-from next.utils import PageRoot
-from tests.support import bound_dependency, rewrite_in_tick, touch_later
+from tests.support import (
+    bound_dependency,
+    touch_later,
+    write_packaged_robots,
+    write_robots,
+)
 
 
 def _module(**attributes: object) -> types.ModuleType:
@@ -33,6 +35,14 @@ def _module(**attributes: object) -> types.ModuleType:
     for name, value in attributes.items():
         setattr(module, name, value)
     return module
+
+
+def _host_sitemaps(request: HttpRequest) -> list[str]:
+    return [f"https://{request.get_host()}/sitemap-site.xml"]
+
+
+def _unsafe_sitemaps(request: HttpRequest) -> list[str]:
+    return [*_host_sitemaps(request), "https://x.example/a.xml\nUser-agent: evil"]
 
 
 class TestRender:
@@ -74,7 +84,7 @@ class TestRender:
 
 
 class TestDeclaredRules:
-    """A `robots.py` lists its groups or resolves them per request."""
+    """The robots module lists its groups or resolves them per request."""
 
     def test_a_list_keeps_only_the_groups(self) -> None:
         rule = RobotsRule(disallow="/x/")
@@ -123,21 +133,34 @@ class TestDeclaredRules:
     def test_the_render_puts_the_own_sitemap_first(self) -> None:
         module = _module(
             rules=[RobotsRule(disallow="/x/")],
-            sitemaps=["https://cdn.example/news.xml", "not a url"],
+            sitemaps=["https://cdn.example/news.xml"],
         )
         robots = DeclaredRobots(Path("robots.py"), module)
-        assert robots.sitemaps == ("https://cdn.example/news.xml",)
         assert robots.render(None, "https://acme.example/sitemap.xml").endswith(
             "Sitemap: https://acme.example/sitemap.xml\n"
             "Sitemap: https://cdn.example/news.xml\n"
         )
         assert "Sitemap: https://acme" not in robots.render(None, None)
 
-    def test_sitemaps_of_the_wrong_shape_read_as_none(self) -> None:
-        robots = DeclaredRobots(
-            Path("robots.py"), _module(sitemaps="https://x.example")
-        )
-        assert robots.sitemaps == ()
+    @pytest.mark.parametrize(
+        ("declared", "expected"),
+        [
+            (
+                ["https://cdn.example/news.xml", "not a url"],
+                ("https://cdn.example/news.xml",),
+            ),
+            ("https://x.example", ()),
+            (_host_sitemaps, ("https://testserver/sitemap-site.xml",)),
+            (_unsafe_sitemaps, ("https://testserver/sitemap-site.xml",)),
+        ],
+        ids=["list", "string", "callable", "callable-with-an-invalid-url"],
+    )
+    def test_sitemaps_keep_the_absolute_urls_for_the_request(
+        self, declared, expected
+    ) -> None:
+        robots = DeclaredRobots(Path("robots.py"), _module(sitemaps=declared))
+        request = RequestFactory().get("/robots.txt")
+        assert robots.sitemaps(request) == expected
 
     @pytest.mark.parametrize(
         ("value", "expected"),
@@ -173,97 +196,75 @@ class TestDeclaredRules:
         assert is_sitemap_url(url) is expected
 
 
-class TestTextFile:
-    """A static file is served byte for byte, re-read on a new mtime."""
+class TestLoadRobots:
+    """The module a dotted path names loads through the import system."""
 
-    def test_a_rewrite_is_picked_up_on_a_new_mtime(self, tmp_path) -> None:
-        path = tmp_path / "robots.txt"
-        path.write_bytes(b"one\n")
-        source = TextFile(path)
-        assert source.read() == b"one\n"
-        path.write_bytes(b"two\n")
-        touch_later(path)
-        assert source.read() == b"two\n"
+    def test_a_module_that_imports_is_declared(self, tmp_path, monkeypatch) -> None:
+        robots = write_robots(tmp_path, monkeypatch, "rules = []\n")
+        source = load_robots(robots.name)
+        assert isinstance(source, DeclaredRobots)
+        assert (source.path, source.module.rules) == (robots.path, [])
 
-    @pytest.mark.usefixtures("tick")
-    def test_a_same_tick_rewrite_is_read_while_edits_are_watched(
-        self, tmp_path
+    def test_a_raising_module_keeps_its_cause_and_logs_once(
+        self, tmp_path, monkeypatch, caplog
     ) -> None:
-        path = tmp_path / "robots.txt"
-        rewrite_in_tick(path, "one\n")
-        source = TextFile(path)
-        with override_settings(DEBUG=True):
-            assert source.read() == b"one\n"
-            rewrite_in_tick(path, "two\n")
-            assert source.read() == b"two\n"
+        robots = write_robots(tmp_path, monkeypatch, "raise RuntimeError('boom')\n")
+        with caplog.at_level(logging.ERROR, logger="next.seo"):
+            source = load_robots(robots.name)
+        assert isinstance(source, BrokenSource)
+        assert source.path == robots.path
+        assert isinstance(source.cause, RuntimeError)
+        assert source.stamps[0][0] == robots.path
+        assert source.stamps[0][1] is not None
+        assert caplog.text.count(f"{robots.name} failed to import") == 1
 
-    def test_the_memo_answers_while_the_mtime_stands(self, tmp_path) -> None:
-        path = tmp_path / "robots.txt"
-        path.write_bytes(b"one\n")
-        source = TextFile(path)
-        source.read()
-        with patch.object(Path, "read_bytes", side_effect=AssertionError):
-            assert source.read() == b"one\n"
-
-    def test_a_gone_file_answers_none(self, tmp_path) -> None:
-        path = tmp_path / "robots.txt"
-        path.write_bytes(b"one\n")
-        source = TextFile(path)
-        source.read()
-        path.unlink()
-        assert source.read() is None
-
-    def test_a_failed_read_answers_the_last_good_bytes(self, tmp_path, caplog) -> None:
-        path = tmp_path / "robots.txt"
-        path.write_bytes(b"one\n")
-        source = TextFile(path)
-        source.read()
-        touch_later(path)
-        denied = PermissionError(errno.EACCES, "denied")
-        with (
-            patch.object(Path, "read_bytes", side_effect=denied),
-            caplog.at_level(logging.ERROR, logger="next.seo"),
-        ):
-            assert source.read() == b"one\n"
-        assert "the last copy read is served" in caplog.text
-
-    def test_a_failed_first_read_raises(self, tmp_path) -> None:
-        path = tmp_path / "robots.txt"
-        path.write_bytes(b"one\n")
-        denied = PermissionError(errno.EACCES, "denied")
-        with (
-            patch.object(Path, "read_bytes", side_effect=denied),
-            pytest.raises(PermissionError),
-        ):
-            TextFile(path).read()
-
-
-def _root(path: Path, **sources: object) -> SeoRoot:
-    return SeoRoot(
-        root=PageRoot(path, "Root"), label="p", section="p", trails={}, **sources
+    @pytest.mark.parametrize(
+        "helper_source",
+        ["raise RuntimeError('boom')\n", "def broken(:\n"],
+        ids=["raising-helper", "syntax-error-helper"],
     )
+    def test_a_failed_import_watches_every_file_it_ran_through(
+        self, tmp_path, monkeypatch, helper_source
+    ) -> None:
+        helper = write_robots(tmp_path, monkeypatch, helper_source)
+        robots = write_robots(tmp_path, monkeypatch, f"import {helper.name}\n")
+        source = load_robots(robots.name)
+        assert isinstance(source, BrokenSource)
+        watched = [path for path, _stamp in source.stamps]
+        assert watched[0] == robots.path
+        assert helper.path in watched
+        assert source.stale() is False
+        touch_later(helper.path, "rules = []\n")
+        assert source.stale() is True
 
+    @pytest.mark.parametrize(
+        ("package_source", "raised"),
+        [
+            ("1/0\n", ZeroDivisionError),
+            ("import absent_dependency_name\n", ModuleNotFoundError),
+        ],
+        ids=["raising", "missing-dependency"],
+    )
+    def test_a_raising_parent_package_keeps_its_cause_without_a_path(
+        self, tmp_path, monkeypatch, package_source, raised
+    ) -> None:
+        robots = write_packaged_robots(tmp_path, monkeypatch, package_source)
+        source = load_robots(robots.name)
+        assert isinstance(source, BrokenSource)
+        assert source.path is None
+        assert type(source.cause) is raised
+        assert robots.path.parent / "__init__.py" in [p for p, _s in source.stamps]
 
-class TestCandidates:
-    """Each source is paired with what it serves, in order of precedence."""
-
-    def test_a_robots_py_precedes_its_robots_txt(self, tmp_path) -> None:
-        module = _module()
-        root = _root(
-            tmp_path,
-            robots=SeoSource(tmp_path / "robots.py", module, None),
-            robots_file=tmp_path / "robots.txt",
-        )
-        [(first, declared), (second, static)] = robots_candidates((root,))
-        assert (first, second) == (tmp_path / "robots.py", tmp_path / "robots.txt")
-        assert isinstance(declared, DeclaredRobots)
-        assert declared.module is module
-        assert isinstance(static, TextFile)
-
-    def test_a_failed_robots_py_holds_its_route(self, tmp_path) -> None:
-        path = tmp_path / "robots.py"
-        root = _root(tmp_path, robots=SeoSource(path, None, None))
-        assert robots_candidates((root,)) == ((path, BrokenSource(path)),)
+    @pytest.mark.parametrize(
+        "dotted",
+        ["absent_robots_name", "absent_package.robots", ".relative", "sys"],
+        ids=["no-module", "no-package", "relative", "built-in"],
+    )
+    def test_a_name_without_a_module_file_holds_no_path(self, dotted) -> None:
+        source = load_robots(dotted)
+        assert module_file(dotted) is None
+        assert source == BrokenSource(None)
+        assert source.stale() is False
 
 
 class TestRulePattern:

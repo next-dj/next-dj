@@ -2065,12 +2065,24 @@ class TestPageMetadata:
             robots="noindex, nofollow",
         )
 
+    def test_robots_publishes_the_host_rules_of_a_closed_site(self, next_client):
+        response = next_client.get("/robots.txt")
+        assert response.status_code == 200
+        assert response["X-Robots-Tag"] == "noindex, nofollow"
+        assert response.content.decode().splitlines() == [
+            "User-agent: GPTBot",
+            "User-agent: ClaudeBot",
+            "User-agent: Google-Extended",
+            "User-agent: CCBot",
+            "Disallow: /",
+        ]
+
     @pytest.mark.parametrize(
         "path",
-        ["/robots.txt", "/sitemap.xml", "/admin/robots.txt", "/admin/sitemap.xml"],
-        ids=["root-robots", "root-sitemap", "admin-robots", "admin-sitemap"],
+        ["/sitemap.xml", "/admin/robots.txt", "/admin/sitemap.xml"],
+        ids=["root-sitemap", "admin-robots", "admin-sitemap"],
     )
-    def test_no_seo_route_is_mounted(self, admin_client, path):
+    def test_no_other_seo_route_answers(self, admin_client, path):
         assert admin_client.get(path).status_code == 404
 
 
