@@ -107,6 +107,7 @@ NEXT_FRAMEWORK = {
         "NAME": "next.dj shortener",
         "INDEXABLE": True,
     },
+    "SEO": {"ROBOTS": "config.robots"},
     "METADATA": {
         "DEFAULTS": {
             "viewport": "width=device-width, initial-scale=1",

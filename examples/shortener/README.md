@@ -13,7 +13,7 @@ This is the example to read first. It is the smallest complete project in the ca
 | `/admin/` | Top ten links with a delete button per row, plus the unflushed click counters. Nested admin layout with a subnav. |
 | `/admin/stats/` | Totals for links, persisted clicks, and pending clicks, plus the live per-action dispatch counters. |
 | `/admin/links/<slug>/` | Link detail, resolved through a custom `DBySlug[Link]` DI provider. Edits the destination of that link and resets its cached clicks. The `View details` link on `/admin/` opens it as a quick look modal over the list. |
-| `/robots.txt` | Served as written from a static `robots.txt`, keeps crawlers off the `/s/` redirects. |
+| `/robots.txt` | Rendered from `config/robots.py`, keeps crawlers off the `/s/` redirects. |
 
 ## How to run
 
@@ -360,16 +360,15 @@ def _on_action_dispatched(action_name: str, **kwargs) -> None:
 
 The framework imports `signals.py` at startup, so the receiver connects with no `ready()` code, and [`admin/stats/page.py`](shortener/pages/admin/stats/page.py) exposes `action_counts()` as the `form_actions` context. Submitting the create form, an edit of a destination, a delete, or a clicks reset moves a row in that card without any of those handlers knowing the counter exists.
 
-### 14. A static `robots.txt` at the page root
+### 14. Robots from the config
 
-[`shortener/pages/robots.txt`](shortener/pages/robots.txt) sits beside the root `page.py` and holds two lines:
+[`config/robots.py`](config/robots.py) holds one group, and `NEXT_FRAMEWORK["SEO"]["ROBOTS"] = "config.robots"` names the module:
 
-```text
-User-agent: *
-Disallow: /s/
+```python
+rules = [RobotsRule(disallow="/s/")]
 ```
 
-The file's presence switches `/robots.txt` on, served byte for byte as `text/plain; charset=utf-8` and read again when its mtime changes. The rules never vary and there is no `Sitemap:` line to write, so a static file needs no Python. `/s/<slug>/` is the plain Django view of section 11, a redirect that bumps the click counter of section 12 on every hit. A crawler chasing short links would count as traffic, and there is nothing at those URLs to index. `/admin/` is left open on purpose. Its [`page.py`](shortener/pages/admin/page.py) declares `"robots": {"index": False}`, and a crawler has to fetch a page to read that tag. There is no `sitemap.py` here. The one public page is `/` and a document listing it would add nothing, so `/sitemap.xml` stays a 404. Nothing is appended to a static file, so a project that adds a `sitemap.py` writes the `Sitemap:` line into `robots.txt` by hand, and `manage.py check` warns while it is missing. The [markdown-blog](../markdown-blog/) and the [wiki](../wiki/) show the declared `robots.py` form, where the framework writes the `Sitemap:` line and `manage.py check` compares each `Disallow` with the sitemap and the `noindex` pages. Those checks read only a `robots.py`.
+The setting switches `/robots.txt` on, rendered as `text/plain; charset=utf-8` with `User-agent: *` and `Disallow: /s/`. The module sits beside the settings because the file describes the host and not a page tree. There is no `Sitemap:` line, since no sitemap is served. `/s/<slug>/` is the plain Django view of section 11, a redirect that bumps the click counter of section 12 on every hit. A crawler chasing short links would count as traffic, and there is nothing at those URLs to index. `/admin/` is left open on purpose. Its [`page.py`](shortener/pages/admin/page.py) declares `"robots": {"index": False}`, and a crawler has to fetch a page to read that tag. There is no `sitemap.py` here. The one public page is `/` and a document listing it would add nothing, so `/sitemap.xml` stays a 404. A project that adds a `sitemap.py` gets the `Sitemap:` line from the framework, as the [markdown-blog](../markdown-blog/) and the [wiki](../wiki/) show, and `manage.py check` compares each `Disallow` of the `*` group with the sitemap and the `noindex` pages.
 
 `NEXT_FRAMEWORK["SITE"]` in [`config/settings.py`](config/settings.py) names `https://short.example` as the origin and pins `INDEXABLE` to `True`. The default `"auto"` follows `DEBUG`, so the dev server would put `noindex` on every page and send `/robots.txt` under `X-Robots-Tag: noindex, nofollow`. The pinned value shows the pages and the headers a deploy serves.
 
@@ -447,5 +446,5 @@ Two rules:
 - [next/components/context.py](../../next/components/context.py): `@component.context` mechanics.
 - [next/pages/loaders.py](../../next/pages/loaders.py): layout composition logic.
 - [next/partial/](../../next/partial/): zones, patch envelopes, and the fallback contract used in section 6.
-- [next/seo/](../../next/seo/): the robots view that serves the static file of section 14.
+- [next/seo/](../../next/seo/): the robots view that renders the module of section 14.
 - [next/intercept.py](../../next/intercept.py) and [next/partial/intercept.py](../../next/partial/intercept.py): the intercept table and the zone selection of section 15.

@@ -5,13 +5,13 @@ SEO
 
 A page declares its metadata next to its body, in ``page.py``, and one ``{% metadata %}`` tag in the root layout renders the whole head.
 ``NEXT_FRAMEWORK["SITE"]`` names the public origin of the site and whether search engines may index it, and every head tag, response header, sitemap, and robots file reads that one answer.
-A ``sitemap.py`` and a ``robots.py`` at the top of the page root serve the crawler documents from the same tree.
+A ``sitemap.py`` at the top of the page root serves the sitemap from the same tree, and the module ``SEO["ROBOTS"]`` names serves ``/robots.txt``.
 
 A project thus keeps one source per page for its head tags, its sitemap entry, and its index state, and writes no sitemap or robots view of its own.
 :doc:`/content/howto/audit-seo-before-deploy` turns a broken declaration into a failed pipeline before a crawler meets it.
 
 The model replaces a ``{% block title %}`` and its head siblings in every template, the hand-written views of :doc:`django:ref/contrib/sitemaps`, and a robots view.
-It has the shape of the Next.js Metadata API, a static ``metadata`` value or a callable per route segment, with a sitemap and a robots source at the root.
+It has the shape of the Next.js Metadata API, a static ``metadata`` value or a callable per route segment, with a sitemap source at the root of the page tree and a robots module beside the settings.
 It departs from that model in the points below.
 
 - The merge is deep, so a page that sets ``og.title`` keeps the inherited ``og.images``, see :doc:`merge`.
@@ -63,7 +63,7 @@ A plain Django view renders none, so it writes its own head, and its URL reaches
    Sections, the index, sitemap backends, the origin of every URL, caching, and mounting at the host root.
 
 :doc:`robots`
-   ``robots.py`` with static or per-request rules, blocking AI crawlers, the static ``robots.txt``, and a site closed to search.
+   The robots module with static or per-request rules, blocking AI crawlers, a site closed to search, a static file before the route, and a private app on a public host.
 
 .. rubric:: Checking
 

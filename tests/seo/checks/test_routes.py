@@ -1,8 +1,14 @@
 import pytest
 from django.conf import settings
+from django.test import override_settings
 
-from next.seo.checks import check_seo_route_collisions, check_seo_routes_at_host_root
+from next.seo.checks import (
+    check_seo_route_collisions,
+    check_seo_routes_at_host_root,
+    check_seo_routes_behind_static_root,
+)
 from tests.support import (
+    NAMESPACED_URLCONF,
     PREFIX_ONLY_URLCONF,
     PREFIXED_URLCONF,
     SHADOWED_URLCONF,
@@ -16,6 +22,9 @@ from tests.support import (
 )
 
 
+ROBOTS_NAMED = {"SEO": {"ROBOTS": "absent_robots_name"}}
+
+
 class TestRouteCollisions:
     """A page on a served SEO address is an error (`next.seo.E006`)."""
 
@@ -24,9 +33,8 @@ class TestRouteCollisions:
             tmp_path / "pages",
             pages=("sitemap.xml", "sitemap-a.xml", "robots.txt"),
             sitemap="",
-            robots="",
         )
-        with routed(root):
+        with routed(root, **ROBOTS_NAMED):
             messages = check_seo_route_collisions()
         assert check_ids(messages) == ["next.seo.E006"] * 3
         assert {m.obj for m in messages} == {
@@ -64,8 +72,8 @@ class TestRoutesAtHostRoot:
     """The SEO routes resolve at the host root or warn (next.seo.W005)."""
 
     def test_routes_under_a_prefix_warn(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots="")
-        with routed(root, urlconf=PREFIX_ONLY_URLCONF):
+        root = write_tree(tmp_path / "pages", sitemap="")
+        with routed(root, urlconf=PREFIX_ONLY_URLCONF, **ROBOTS_NAMED):
             messages = check_seo_routes_at_host_root()
         assert check_ids(messages) == ["next.seo.W005", "next.seo.W005"]
         assert messages[0].msg.startswith("/sitemap.xml does not resolve")
@@ -74,8 +82,8 @@ class TestRoutesAtHostRoot:
         assert all(m.obj is settings for m in messages)
 
     def test_a_urlpattern_ahead_of_the_framework_warns(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots="")
-        with routed(root, urlconf=SHADOWED_URLCONF):
+        root = write_tree(tmp_path / "pages", sitemap="")
+        with routed(root, urlconf=SHADOWED_URLCONF, **ROBOTS_NAMED):
             messages = check_seo_routes_at_host_root()
         assert check_ids(messages) == ["next.seo.W005", "next.seo.W005"]
         assert "/sitemap.xml resolves to tests.support.sites.mine" in messages[0].msg
@@ -83,15 +91,49 @@ class TestRoutesAtHostRoot:
 
     @pytest.mark.parametrize(
         "urlconf",
-        [None, PREFIXED_URLCONF, USER_URLCONF],
+        [NAMESPACED_URLCONF, PREFIXED_URLCONF, USER_URLCONF],
         ids=["next_urls_at_root", "host_root_mount", "pattern_behind_the_include"],
     )
     def test_the_framework_route_at_the_host_root_passes(
-        self, tmp_path, urlconf: str | None
+        self, tmp_path, urlconf: str
     ) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots="")
-        with routed(root, **({} if urlconf is None else {"urlconf": urlconf})):
+        root = write_tree(tmp_path / "pages", sitemap="")
+        with routed(root, urlconf=urlconf, **ROBOTS_NAMED):
             assert check_seo_routes_at_host_root() == []
+
+
+class TestRoutesBehindStaticRoot:
+    """A `WHITENOISE_ROOT` file on a mounted SEO address warns (`next.seo.W018`)."""
+
+    @pytest.mark.parametrize("mounted", [True, False], ids=["mounted", "unmounted"])
+    @pytest.mark.parametrize("name", ["robots.txt", "sitemap.xml", "sitemap-a.xml"])
+    def test_a_static_file_on_a_mounted_address_warns(
+        self, tmp_path, name, mounted
+    ) -> None:
+        public = tmp_path / "public"
+        (public / "assets").mkdir(parents=True)
+        (public / "index.html").write_text("")
+        (public / name).write_text("")
+        root = write_tree(tmp_path / "pages", sitemap="" if mounted else None)
+        robots = "absent_robots_name" if mounted else None
+        with (
+            routed(root, SEO={"ROBOTS": robots}),
+            override_settings(WHITENOISE_ROOT=public),
+        ):
+            messages = check_seo_routes_behind_static_root()
+        assert check_ids(messages) == ["next.seo.W018"] * mounted
+        assert [m.obj for m in messages] == [str(public / name)] * mounted
+        assert all(f"answers /{name} before URL" in m.msg for m in messages)
+
+    @pytest.mark.parametrize("value", [None, ""], ids=["none", "empty"])
+    def test_an_unset_static_root_reads_no_file(
+        self, tmp_path, monkeypatch, value
+    ) -> None:
+        (tmp_path / "robots.txt").write_text("")
+        monkeypatch.chdir(tmp_path)
+        root = write_tree(tmp_path / "pages", sitemap="")
+        with routed(root, **ROBOTS_NAMED), override_settings(WHITENOISE_ROOT=value):
+            assert check_seo_routes_behind_static_root() == []
 
 
 class TestMountedTreeRouteCollisions:

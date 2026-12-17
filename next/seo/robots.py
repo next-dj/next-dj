@@ -1,16 +1,20 @@
-"""The `/robots.txt` sources, a `robots.py` and a static text file."""
+"""The `/robots.txt` source, the module `NEXT_FRAMEWORK["SEO"]["ROBOTS"]` names."""
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import logging
 import re
+import traceback
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
 from next.deps.resolver import current_resolver
 from next.introspect import describe_callable
-from next.stamps import stamp_of, stat_mtime_ns
+from next.stamps import snapshot
 from next.utils import WEB_SCHEMES
 
 from .discovery import BrokenSource, declared_cache
@@ -19,22 +23,17 @@ from .markers import RobotsRule
 
 if TYPE_CHECKING:
     import types
-    from collections.abc import Iterable, Sequence
-    from pathlib import Path
+    from collections.abc import Sequence
 
     from django.http import HttpRequest
 
     from next.pages.responses import CacheControl
 
-    from .discovery import SeoRoot
-
 
 logger = logging.getLogger(__name__)
 
-CLOSED_ROBOTS_TXT: Final = "User-agent: *\nDisallow:\n"
-"""The `/robots.txt` body of a site closed to search, so crawlers can read noindex."""
-
 _BREAKS: Final = re.compile(r"[\r\n]")
+_FAILED_IMPORT: Final = "%s failed to import, so /robots.txt answers 503"
 
 
 def render_group(rule: RobotsRule) -> str:
@@ -68,7 +67,7 @@ def rules_of(value: object) -> tuple[RobotsRule, ...]:
 
 
 def declared_rules(module: types.ModuleType) -> tuple[RobotsRule, ...]:
-    """Return the groups a `robots.py` lists, empty when `rules` is a callable."""
+    """Return the groups a robots module lists, empty when `rules` is a callable."""
     return rules_of(getattr(module, "rules", ()))
 
 
@@ -83,37 +82,44 @@ def is_sitemap_url(value: object) -> bool:
     return parts.scheme in WEB_SCHEMES and bool(parts.netloc)
 
 
+def sitemap_urls_of(value: object) -> tuple[str, ...]:
+    """Return the absolute sitemap URLs a declared list or tuple holds."""
+    if not isinstance(value, list | tuple):
+        return ()
+    return tuple(url for url in value if is_sitemap_url(url))
+
+
 @dataclass(frozen=True, slots=True)
 class DeclaredRobots:
-    """A `robots.py` whose `rules` is a list or a callable resolved per request."""
+    """A robots module whose `rules` and `sitemaps` are lists or callables."""
 
     path: Path
     module: types.ModuleType
 
-    def rules(self, request: HttpRequest | None) -> tuple[RobotsRule, ...]:
-        """Return the groups, calling `rules` through the resolver when it is one."""
-        declared = getattr(self.module, "rules", ())
-        if callable(declared):
-            try:
-                resolved = current_resolver().resolve_dependencies(
-                    declared, request=request
-                )
-                declared = declared(**resolved)
-            except Exception as exc:
-                exc.add_note(
-                    f"Raised by the rules callable {describe_callable(declared)} "
-                    f"of {self.path}."
-                )
-                raise
-        return rules_of(declared)
+    def _declared(self, name: str, request: HttpRequest | None) -> object:
+        """Return the attribute `name`, a callable called through the resolver."""
+        declared = getattr(self.module, name, ())
+        if not callable(declared):
+            return declared
+        try:
+            resolved = current_resolver().resolve_dependencies(
+                declared, request=request
+            )
+            return declared(**resolved)
+        except Exception as exc:
+            exc.add_note(
+                f"Raised by the {name} callable {describe_callable(declared)} "
+                f"of {self.path}."
+            )
+            raise
 
-    @property
-    def sitemaps(self) -> tuple[str, ...]:
-        """Return the extra sitemap URLs the module lists for the robots.txt."""
-        declared = getattr(self.module, "sitemaps", ())
-        if not isinstance(declared, list | tuple):
-            return ()
-        return tuple(url for url in declared if is_sitemap_url(url))
+    def rules(self, request: HttpRequest | None) -> tuple[RobotsRule, ...]:
+        """Return the groups the module declares for `request`."""
+        return rules_of(self._declared("rules", request))
+
+    def sitemaps(self, request: HttpRequest | None) -> tuple[str, ...]:
+        """Return the extra sitemap URLs the module declares for `request`."""
+        return sitemap_urls_of(self._declared("sitemaps", request))
 
     @property
     def cache(self) -> CacheControl | None:
@@ -123,72 +129,76 @@ class DeclaredRobots:
     def render(self, request: HttpRequest | None, sitemap_url: str | None) -> str:
         """Render the groups, then the framework sitemap ahead of the declared ones."""
         own = () if sitemap_url is None else (sitemap_url,)
-        return render_robots(self.rules(request), (*own, *self.sitemaps))
+        return render_robots(self.rules(request), (*own, *self.sitemaps(request)))
 
 
-class TextFile:
-    """A static text file served unchanged and read again when its mtime changes."""
-
-    __slots__ = ("_held", "path")
-
-    def __init__(self, path: Path) -> None:
-        """Store the path without reading the file."""
-        self.path = path
-        self._held: tuple[int | None, bytes] | None = None
-
-    def read(self) -> bytes | None:
-        """Return the bytes of the file, `None` once it no longer exists.
-
-        A failed read returns the last content read and raises only when there is none.
-        """
-        try:
-            return self._read()
-        except FileNotFoundError:
-            self._held = None
-            return None
-        except OSError:
-            held = self._held
-            if held is None:
-                raise
-            logger.exception(
-                "%s failed to read, so the last copy read is served", self.path
-            )
-            return held[1]
-
-    def _read(self) -> bytes:
-        held = self._held
-        mtime_ns = stat_mtime_ns(self.path)
-        if held is not None and mtime_ns == held[0]:
-            return held[1]
-        # Stamped before the read, so a write in between leaves the copy stale.
-        stamp = None if mtime_ns is None else stamp_of(mtime_ns)
-        content = self.path.read_bytes()
-        self._held = (stamp, content)
-        return content
+type RobotsSource = DeclaredRobots | BrokenSource
 
 
-type RobotsSource = DeclaredRobots | TextFile | BrokenSource
+def _on_path(name: str | None, dotted: str) -> bool:
+    """Whether the module `name` is `dotted` or one of its parent packages."""
+    return name is not None and (dotted == name or dotted.startswith(f"{name}."))
 
 
-def robots_candidates(
-    roots: Iterable[SeoRoot],
-) -> tuple[tuple[Path, RobotsSource], ...]:
-    """Return every `/robots.txt` source with what it serves, in order of precedence.
+def module_file(dotted: str) -> Path | None:
+    """Return the source file of the module `dotted` names, `None` when none is found.
 
-    A `robots.py` beats its sibling `robots.txt` and keeps the route on a failed import.
+    Finding it imports the parent packages, and what a parent raises propagates.
     """
-    candidates: list[tuple[Path, RobotsSource]] = []
-    for root in roots:
-        if root.robots is not None:
-            module = root.robots.module
-            path = root.robots.path
-            served = (
-                BrokenSource(path) if module is None else DeclaredRobots(path, module)
-            )
-            candidates.append((path, served))
-        if root.robots_file is not None:
-            candidates.append((root.robots_file, TextFile(root.robots_file)))
-    return tuple(candidates)
+    if dotted.startswith("."):
+        return None
+    try:
+        spec = importlib.util.find_spec(dotted)
+    except ModuleNotFoundError as exc:
+        if not _on_path(exc.name, dotted):
+            raise
+        return None
+    if spec is None or spec.origin is None or not spec.has_location:
+        return None
+    return Path(spec.origin)
+
+
+def failed_files(exc: BaseException) -> tuple[Path, ...]:
+    """Return every source file the traceback of `exc` ran through, in order."""
+    names = [frame.filename for frame in traceback.extract_tb(exc.__traceback__)]
+    if isinstance(exc, SyntaxError) and exc.filename:
+        names.append(exc.filename)
+    return tuple(dict.fromkeys(Path(name) for name in names if Path(name).is_file()))
+
+
+def _broken(
+    exc: Exception, held: tuple[Path, int | None] | None = None
+) -> BrokenSource:
+    """Return the source of a failed import, stamping every file it ran through.
+
+    `held` is the module file with the stamp taken before the import ran.
+    """
+    path = None if held is None else held[0]
+    rest = ((file, snapshot(file)) for file in failed_files(exc) if file != path)
+    stamps = (*(() if held is None else (held,)), *rest)
+    return BrokenSource(path, exc, stamps)
+
+
+def load_robots(dotted: str) -> RobotsSource:
+    """Import the module `dotted` names, keeping an import failure for the checks.
+
+    A name the import system finds no file for is never imported, see `next.conf.E004`.
+    """
+    try:
+        path = module_file(dotted)
+    except Exception as exc:
+        logger.exception(_FAILED_IMPORT, dotted)
+        return _broken(exc)
+    if path is None:
+        return BrokenSource(None)
+    # Stamped before the import, so a write in between leaves the source stale.
+    held = (path, snapshot(path))
+    try:
+        module = importlib.import_module(dotted)
+    except Exception as exc:
+        logger.exception(_FAILED_IMPORT, dotted)
+        return _broken(exc, held)
+    return DeclaredRobots(path, module)
 
 
 def rule_pattern(path: str) -> re.Pattern[str]:
@@ -199,15 +209,16 @@ def rule_pattern(path: str) -> re.Pattern[str]:
 
 
 __all__ = [
-    "CLOSED_ROBOTS_TXT",
     "DeclaredRobots",
     "RobotsSource",
-    "TextFile",
     "declared_rules",
+    "failed_files",
     "is_sitemap_url",
+    "load_robots",
+    "module_file",
     "render_group",
     "render_robots",
-    "robots_candidates",
     "rule_pattern",
     "rules_of",
+    "sitemap_urls_of",
 ]

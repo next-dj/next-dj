@@ -268,7 +268,7 @@ Terms used throughout the next.dj documentation.
    page root
       A directory that the router walks for page discovery.
       Comes from ``APP_DIRS`` and ``DIRS`` in ``PAGE_BACKENDS``.
-      A ``sitemap.py``, ``robots.py``, ``robots.txt``, or ``scripts.py`` at its top serves the tree's crawler documents or declares its third-party scripts.
+      A ``sitemap.py`` or ``scripts.py`` at its top serves the tree's sitemap or declares its third-party scripts.
 
    pager
       An object that cuts the rows of a list into the ``Window`` the query string of the request asks for, ``NumberPager`` by ``?page=N`` and ``KeysetPager`` by ``?cursor=<token>``.
@@ -345,8 +345,8 @@ Terms used throughout the next.dj documentation.
       The server renders the response for each subscriber and its own cookies.
 
    robots source
-      The one file a site serves ``/robots.txt`` from, a ``robots.py`` declaring ``RobotsRule`` groups or a static ``robots.txt`` served as written.
-      A site has exactly one, and ``manage.py check`` reports a second.
+      The module ``NEXT_FRAMEWORK["SEO"]["ROBOTS"]`` names by dotted path, which declares the ``RobotsRule`` groups ``/robots.txt`` serves.
+      A site has at most one, and a page tree holds none.
       See :doc:`/content/topics/seo/robots`.
 
    root layout

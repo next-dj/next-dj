@@ -1,14 +1,14 @@
-"""The façade over the sitemap backends and the SEO sources of the page trees."""
+"""The façade over the sitemap backends, the page trees and the robots module."""
 
 from __future__ import annotations
 
 import hashlib
+import importlib
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeGuard, override
 
-from django.conf import settings
 from django.urls import clear_url_caches
 from django.utils.functional import Promise
 
@@ -17,6 +17,7 @@ from next.caches import FRAMEWORK, ROUTES
 from next.conf.defaults import DEFAULTS
 from next.conf.scopes import scope_setting
 from next.conf.sentinels import UNSET, Unset
+from next.conf.settings import next_framework_settings
 from next.diagnostics import FailureLog
 from next.site.config import site_closed_to_crawlers, site_config
 from next.urls.manager import SEO_ROUTES
@@ -25,12 +26,12 @@ from next.utils import template_edits_watched
 from .backends import SitemapBackend, backend_path, shortest_cache
 from .discovery import SOURCE_NAMES, BrokenSource, page_tree_roots
 from .registry import sitemap_items_registry
-from .robots import RobotsSource, robots_candidates
+from .robots import RobotsSource, load_robots, module_file
 from .signals import sitemap_backend_loaded
 
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
     from pathlib import Path
 
     from django.contrib.sitemaps import Sitemap
@@ -46,6 +47,7 @@ _failures = FailureLog(logger)
 
 SEO_SCOPE: Final = "SEO"
 SITEMAP_BACKENDS: Final = "SITEMAP_BACKENDS"
+ROBOTS: Final = "ROBOTS"
 SEO_KEYS: Final = frozenset(DEFAULTS[SEO_SCOPE])
 """The keys a `NEXT_FRAMEWORK["SEO"]` mapping may carry."""
 
@@ -55,6 +57,9 @@ _FINGERPRINT_WIDTH: Final = 12
 
 BACKEND_ENTRIES: Final = "a list or a tuple of mappings, one per backend"
 """The shape `SITEMAP_BACKENDS` takes, as its reader and its check word it."""
+
+ROBOTS_VALUE: Final = "a dotted module path or None"
+"""The shape `ROBOTS` takes, as its reader and its check word it."""
 
 
 def valid_backend_entries(value: object) -> TypeGuard[Sequence[Mapping[str, Any]]]:
@@ -71,35 +76,43 @@ def sitemap_backend_entries() -> Sequence[Mapping[str, Any]]:
     )
 
 
-def _first_served[P: tuple[Path, object]](
-    kind: str, candidates: Sequence[P]
-) -> P | None:
-    """Return the first candidate that serves, warning about the rest under `DEBUG`.
+def valid_robots(value: object) -> TypeGuard[str | None]:
+    """Whether a `ROBOTS` value is `None` or a non-empty dotted module path."""
+    return value is None or (isinstance(value, str) and bool(value))
 
-    In production only the `next.seo.E005` check reports the ignored sources.
+
+def robots_setting() -> str | None:
+    """Return the dotted path `ROBOTS` names, refusing a value of another shape."""
+    return scope_setting(SEO_SCOPE, ROBOTS, valid_robots, ROBOTS_VALUE)
+
+
+def _robots_file() -> Path | None:
+    """Return the file of the robots module without importing it, or `None`.
+
+    A parent package that raises leaves the file out, as its route answers 503.
     """
-    served = next((pair for pair in candidates if pair[1] is not None), None)
-    if served is not None and len(candidates) > 1 and settings.DEBUG:
-        _failures.warn(
-            (kind, served[0]),
-            "%s has %d sources and %s serves it, the rest are ignored: %s",
-            kind,
-            len(candidates),
-            served[0],
-            ", ".join(str(pair[0]) for pair in candidates if pair is not served),
+    dotted = robots_setting()
+    if dotted is None:
+        return None
+    try:
+        return module_file(dotted)
+    except Exception:
+        logger.exception(
+            "Finding the robots module %s raised, so the SEO cache keys leave its "
+            "file out",
+            dotted,
         )
-    return served
+        return None
 
 
-def _source_bytes(roots: Sequence[SeoRoot]) -> bytes:
-    """Return the bytes of every SEO source file, in router order."""
+def _source_bytes(paths: Iterable[Path | None]) -> bytes:
+    """Return the bytes of every source file, empty for one that is absent."""
     chunks: list[bytes] = []
-    for root in roots:
-        for name in SOURCE_NAMES:
-            try:
-                chunks.append((root.path / name).read_bytes())
-            except OSError:
-                chunks.append(b"")
+    for path in paths:
+        try:
+            chunks.append(b"" if path is None else path.read_bytes())
+        except OSError:
+            chunks.append(b"")
     return b"\0".join(chunks)
 
 
@@ -155,7 +168,7 @@ def _serves(backend: SitemapBackend) -> bool:
 
 
 class SeoManager(BackendListManager[SitemapBackend]):
-    """Load the sitemap backends and memoise the robots source."""
+    """Load the sitemap backends and memoise the robots module."""
 
     def __init__(self) -> None:
         """Create the manager with no backend loaded and no source discovered."""
@@ -199,15 +212,31 @@ class SeoManager(BackendListManager[SitemapBackend]):
         clear_url_caches()
 
     def refresh(self) -> None:
-        """Reset the sources under `DEBUG` once a source file changed on disk.
+        """Reset the sources under `DEBUG` once a `sitemap.py` or a failed import moved.
 
-        Every entry point calls it first, so an edit applies without a process reload.
+        An imported robots module sits in `sys.modules`, where the autoreloader watches.
         """
-        if template_edits_watched() and any(root.stale() for root in self.roots()):
+        if template_edits_watched() and (
+            self._robots_stale() or any(root.stale() for root in self.roots())
+        ):
             self.reset()
 
+    def _robots_stale(self) -> bool:
+        """Whether a failed robots source would load differently now.
+
+        A module the import system did not find is loaded again on every call.
+        """
+        held = self._robots
+        if not isinstance(held, BrokenSource):
+            return False
+        if held.cause is not None:
+            return held.stale()
+        importlib.invalidate_caches()
+        dotted = robots_setting()
+        return dotted is not None and load_robots(dotted) != held
+
     def roots(self) -> tuple[SeoRoot, ...]:
-        """Return every routed page tree with its SEO sources loaded."""
+        """Return every routed page tree with its `sitemap.py` loaded."""
         return page_tree_roots()
 
     def serves_sitemap(self) -> bool:
@@ -256,17 +285,21 @@ class SeoManager(BackendListManager[SitemapBackend]):
         """
         return shortest_cache(backend.cache_control() for backend in self.backends)
 
-    def robots_source(self) -> RobotsSource | None:
-        """Return the `/robots.txt` source, warning once about the ignored ones.
+    def serves_robots(self) -> bool:
+        """Whether `SEO["ROBOTS"]` names a module, which mounts `/robots.txt`."""
+        return robots_setting() is not None
 
-        A source found while a reset happens is returned but not memoised.
+    def robots_source(self) -> RobotsSource | None:
+        """Return the `/robots.txt` source `SEO["ROBOTS"]` names, or `None`.
+
+        A source loaded while a reset happens is returned but not memoised.
         """
         held = self._robots
         if held is not UNSET:
             return held
         version = self.version
-        served = _first_served("/robots.txt", robots_candidates(self.roots()))
-        found = None if served is None else served[1]
+        dotted = robots_setting()
+        found = None if dotted is None else load_robots(dotted)
         if self.version == version:
             self._robots = found
         return found
@@ -280,8 +313,9 @@ class SeoManager(BackendListManager[SitemapBackend]):
         if held is not None:
             return held
         version = self.version
-        digest = hashlib.sha256(_source_bytes(self.roots()))
-        digest.update(stable_repr(sitemap_backend_entries()).encode())
+        paths = [root.path / name for root in self.roots() for name in SOURCE_NAMES]
+        digest = hashlib.sha256(_source_bytes([*paths, _robots_file()]))
+        digest.update(stable_repr(getattr(next_framework_settings, SEO_SCOPE)).encode())
         digest.update(stable_repr(site_config()).encode())
         held = digest.hexdigest()[:_FINGERPRINT_WIDTH]
         if self.version == version:
@@ -304,13 +338,17 @@ ROUTES.attach(seo_manager.reset)
 
 __all__ = [
     "BACKEND_ENTRIES",
+    "ROBOTS",
+    "ROBOTS_VALUE",
     "SEO_KEYS",
     "SEO_SCOPE",
     "SITEMAP_BACKENDS",
     "SeoManager",
     "reset_seo_sources",
+    "robots_setting",
     "seo_manager",
     "sitemap_backend_entries",
     "stable_repr",
     "valid_backend_entries",
+    "valid_robots",
 ]

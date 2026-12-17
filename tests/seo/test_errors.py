@@ -41,6 +41,6 @@ class TestSeoSourceImportError:
     """The import error names the failing file and carries no cause of its own."""
 
     def test_names_the_file(self) -> None:
-        error = SeoSourceImportError(Path("/site/pages/robots.py"))
-        assert error.path == Path("/site/pages/robots.py")
-        assert str(error) == "/site/pages/robots.py failed to import"
+        error = SeoSourceImportError(Path("/site/pages/sitemap.py"))
+        assert error.path == Path("/site/pages/sitemap.py")
+        assert str(error) == "/site/pages/sitemap.py failed to import"

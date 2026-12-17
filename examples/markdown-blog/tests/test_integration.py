@@ -315,7 +315,7 @@ class TestFeed:
 
 
 class TestSitemapAndRobots:
-    """`sitemap.py` lists the page tree, `robots.py` points crawlers at it."""
+    """`sitemap.py` lists the page tree, `config/robots.py` points crawlers at it."""
 
     def test_sitemap_lists_every_route(self, next_client) -> None:
         response = next_client.get("/sitemap.xml")

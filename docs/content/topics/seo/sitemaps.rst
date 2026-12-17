@@ -30,7 +30,7 @@ While ``DEBUG`` is on an edit shows on the next request without a restart, since
 A file that fails to import is logged, keeps its route, and answers 404, so no partial sitemap is served, and ``manage.py check`` reports the cause.
 A 404 is safe here, since a crawler reads a missing sitemap as nothing listed and keeps the URLs it already knows.
 ``sitemap.py`` is read by the dependency resolver like a ``page.py``, so it keeps ``from __future__ import annotations`` out.
-A ``sitemap.py`` below the top of the tree is never read, and the checks say so.
+A ``sitemap.py`` below the top of the tree is never read, and :checkcode:`next.seo.W016` says so.
 
 ``django.contrib.sitemaps`` sits in ``INSTALLED_APPS`` with ``APP_DIRS`` on the Django template backend, because the XML is rendered from the ``sitemap.xml`` and ``sitemap_index.xml`` templates it ships.
 A site closed to search answers 404 for every sitemap address, see :doc:`site`.

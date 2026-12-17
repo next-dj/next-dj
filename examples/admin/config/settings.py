@@ -121,6 +121,7 @@ NEXT_FRAMEWORK = {
         "NAME": "next.dj admin",
         "INDEXABLE": False,
     },
+    "SEO": {"ROBOTS": "config.robots"},
     "METADATA": {
         "DEFAULTS": {
             "viewport": "width=device-width, initial-scale=1",

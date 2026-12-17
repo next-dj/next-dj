@@ -14,7 +14,7 @@ A wiki served from two stores at once. Some pages live as files in `wiki/pages/`
 | `/wiki/<slug>/` | Public article view rendered from the database row. |
 | `/search/?q=routing` | Mixed search across the file catalogue and article titles plus bodies. A click on an article result opens a preview modal over the results. |
 | `/sitemap.xml` | The three documentation routes plus one entry per article row with its save date as `lastmod`, paged by the database. |
-| `/robots.txt` | Rendered from `robots.py`, keeps crawlers off the search and two AI training crawlers off the wiki, names the sitemap. |
+| `/robots.txt` | Rendered from `config/robots.py`, keeps crawlers off the search and two AI training crawlers off the wiki, names the sitemap. |
 
 Articles persist in SQLite. An article is a row behind the one `wiki/[slug]/` route, so it is reachable the moment its row commits and nothing rebuilds the URL set.
 
@@ -131,7 +131,7 @@ The static side of the tree needs no declaration. `/`, `/docs/routing/` and `/do
 
 ### 13. Robots from a list of rules
 
-[`wiki/pages/robots.py`](wiki/pages/robots.py) declares `rules` as a list of `RobotsRule` groups, two here:
+[`config/robots.py`](config/robots.py) sits beside the settings and the URLconf, because `/robots.txt` describes the host and not a page tree. `NEXT_FRAMEWORK["SEO"]["ROBOTS"] = "config.robots"` names it. The module declares `rules` as a list of `RobotsRule` groups, two here:
 
 ```python
 rules = [

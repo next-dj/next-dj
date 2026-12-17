@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import itertools
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from django.test import override_settings
@@ -15,6 +17,8 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
     from pathlib import Path
 
+    import pytest
+
 
 METADATA_LAYOUT = "<html><head>{% metadata %}</head><body>{% template %}</body></html>"
 NOINDEX = 'template = "x"\nmetadata = {"robots": {"index": False}}\n'
@@ -28,24 +32,60 @@ def posts():
 """
 
 
+_ROBOTS_NAMES = itertools.count()
+
+
 def write_tree(
-    root: Path,
-    *,
-    pages: Iterable[str] = ("",),
-    sitemap: str | None = None,
-    robots: str | None = None,
-    robots_txt: bytes | None = None,
+    root: Path, *, pages: Iterable[str] = ("",), sitemap: str | None = None
 ) -> Path:
-    """Write a page tree with the SEO sources named and return its root."""
+    """Write a page tree with the `sitemap.py` named and return its root."""
     root.mkdir(parents=True, exist_ok=True)
     for trail in pages:
         write_page(root, trail)
-    for name, text in (("sitemap.py", sitemap), ("robots.py", robots)):
-        if text is not None:
-            (root / name).write_text(text)
-    if robots_txt is not None:
-        (root / "robots.txt").write_bytes(robots_txt)
+    if sitemap is not None:
+        (root / "sitemap.py").write_text(sitemap)
     return root
+
+
+@dataclass(frozen=True, slots=True)
+class RobotsModule:
+    """A robots module written for one test, importable under its own name."""
+
+    name: str
+    path: Path
+
+    @property
+    def seo(self) -> dict[str, object]:
+        """Return the `NEXT_FRAMEWORK` keys that name the module."""
+        return {"SEO": {"ROBOTS": self.name}}
+
+
+def write_robots(
+    directory: Path, monkeypatch: pytest.MonkeyPatch, source: str = ""
+) -> RobotsModule:
+    """Write a robots module into `directory` under a name no earlier test imported.
+
+    The name is new per call, since `import_module` answers from `sys.modules`.
+    """
+    name = f"robots_module_{next(_ROBOTS_NAMES)}"
+    path = directory / f"{name}.py"
+    directory.mkdir(parents=True, exist_ok=True)
+    path.write_text(source)
+    monkeypatch.syspath_prepend(str(directory))
+    return RobotsModule(name, path)
+
+
+def write_packaged_robots(
+    directory: Path, monkeypatch: pytest.MonkeyPatch, package_source: str
+) -> RobotsModule:
+    """Write a robots module in a new package whose `__init__.py` holds the source."""
+    package = directory / f"robots_package_{next(_ROBOTS_NAMES)}"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(package_source)
+    path = package / "robots.py"
+    path.write_text("rules = []\n")
+    monkeypatch.syspath_prepend(str(directory))
+    return RobotsModule(f"{package.name}.robots", path)
 
 
 def write_metadata_tree(root: Path, *pages: tuple[str, str], sitemap: str = "") -> Path:

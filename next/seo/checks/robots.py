@@ -1,4 +1,4 @@
-"""System checks on the `/robots.txt` sources."""
+"""System checks on the robots module `/robots.txt` serves."""
 
 from __future__ import annotations
 
@@ -11,15 +11,12 @@ from django.urls.converters import get_converters
 
 from next.checks import NEXT, SEO, register
 from next.seo.codes import (
-    E_ROBOTS_MULTIPLE_SOURCES,
-    E_ROBOTS_NOT_UTF8,
     W_ROBOTS_DISALLOWS_NOINDEX_PAGES,
     W_ROBOTS_DISALLOWS_SITEMAP_URLS,
-    W_ROBOTS_NO_SITEMAP_LINE,
 )
-from next.seo.robots import declared_rules, robots_candidates, rule_pattern
+from next.seo.robots import declared_rules, rule_pattern
 from next.seo.sitemaps import SitemapOptions, listed_trails, static_trails
-from next.site.config import indexable_without_request
+from next.site.config import debug_closed, indexable_without_request
 from next.urls.errors import URLParameterError
 from next.urls.parser import default_url_parser
 from next.urls.reverse import page_reverse_in
@@ -27,9 +24,9 @@ from next.utils import UNMOUNTED, PageRoot
 
 from .roots import (
     checked_noindex,
+    declared_robots,
     items_trails,
     loaded_seo_roots,
-    robots_modules,
     serves_sitemap,
     sitemap_roots,
 )
@@ -37,8 +34,6 @@ from .roots import (
 
 if TYPE_CHECKING:
     import types
-    from collections.abc import Sequence
-    from pathlib import Path
 
     from next.seo.discovery import SeoRoot
 
@@ -46,81 +41,6 @@ if TYPE_CHECKING:
 SITEMAP_URL: Final = "/sitemap.xml"
 _PARAMETER: Final = re.compile(r"<(?P<converter>[^>:]+):(?P<name>[^>]+)>")
 _PLACEHOLDERS: Final = ("0", "x", "00000000-0000-0000-0000-000000000000")
-
-
-def _single_source(url: str, paths: Sequence[Path]) -> list[CheckMessage]:
-    """Return `next.seo.E005` naming the source that answers `url` and those ignored."""
-    if len(paths) <= 1:
-        return []
-    winner, *ignored = paths
-    listed = ", ".join(str(path) for path in ignored)
-    return [
-        E_ROBOTS_MULTIPLE_SOURCES.emit(
-            f"{url} has {len(paths)} sources, and {winner} answers it while "
-            f"{listed} is ignored. Keep one source across the page trees, "
-            "deleting the ignored ones or merging them into the one that answers.",
-            obj=str(winner),
-        )
-    ]
-
-
-@register(Tags.urls, NEXT, SEO)
-def check_seo_single_sources(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require one `/robots.txt` source across every page tree (`next.seo.E005`)."""
-    roots = loaded_seo_roots()
-    errors: list[CheckMessage] = []
-    errors.extend(
-        _single_source("/robots.txt", [path for path, _s in robots_candidates(roots)])
-    )
-    return errors
-
-
-def _file_text(file_path: Path) -> tuple[str | None, CheckMessage | None]:
-    """Decode a static text file, answering `next.seo.E008` when it is not UTF-8."""
-    try:
-        text = file_path.read_bytes().decode("utf-8")
-    except OSError:
-        return None, None
-    except UnicodeDecodeError as exc:
-        return None, E_ROBOTS_NOT_UTF8.emit(
-            f"{file_path} does not decode as UTF-8 ({exc.reason} at byte "
-            f"{exc.start}), so crawlers misread its rules. Save the file as UTF-8.",
-            obj=str(file_path),
-        )
-    return text, None
-
-
-def _names_sitemap(text: str) -> bool:
-    lines = text.splitlines()
-    return any(line.strip().lower().startswith("sitemap:") for line in lines)
-
-
-@register(Tags.urls, NEXT, SEO)
-def check_seo_text_files(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate every static `robots.txt` (`next.seo.E008`, `next.seo.W009`).
-
-    The files are served unchanged, so the framework cannot add a `Sitemap:` line.
-    """
-    roots = loaded_seo_roots()
-    messages: list[CheckMessage] = []
-    served = serves_sitemap()
-    for root in roots:
-        if root.robots_file is None:
-            continue
-        text, error = _file_text(root.robots_file)
-        messages.extend(() if error is None else (error,))
-        if text is None or not served or _names_sitemap(text):
-            continue
-        messages.append(
-            W_ROBOTS_NO_SITEMAP_LINE.emit(
-                f"{root.robots_file} names no Sitemap: line while the project "
-                "serves /sitemap.xml, and a static file is served as written. Add "
-                "'Sitemap: https://<host>/sitemap.xml', or switch to a robots.py "
-                "that writes the line itself.",
-                obj=str(root.robots_file),
-            )
-        )
-    return messages
 
 
 def _reverse(root: PageRoot, trail: str, kwargs: dict[str, Any]) -> str | None:
@@ -222,12 +142,16 @@ def _covered(prefix: str, paths: set[str], allows: list[str]) -> list[str]:
 
 
 def _noindex_paths(roots: tuple[SeoRoot, ...]) -> set[str]:
-    """Return the URL path of every routed page whose static metadata is noindex."""
+    """Return the URL path of every routed page that renders noindex.
+
+    Every page counts on a site `INDEXABLE` closes, not on one only `DEBUG` closes.
+    """
+    closed = not indexable_without_request() and not debug_closed()
     return {
         path
         for root in roots
         for trail, path in route_paths(root).items()
-        if checked_noindex(root.trails[trail])
+        if closed or checked_noindex(root.trails[trail])
     }
 
 
@@ -245,21 +169,20 @@ def _listed_paths(roots: tuple[SeoRoot, ...]) -> set[str]:
 def check_robots_disallow(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Compare the `Disallow` rules of static `*` groups with the listed URLs.
 
-    `next.seo.W006` flags a blocked listed URL, `next.seo.W007` a blocked noindex page.
+    `next.seo.W006` flags a blocked listed URL, `next.seo.W017` a blocked noindex page.
     """
+    robots = declared_robots()
+    if robots is None:
+        return []
+    allows, disallows = _star_rules(robots.module)
+    if not disallows:
+        return []
     roots = loaded_seo_roots()
     warnings: list[CheckMessage] = []
-    disallowed = [
-        (path, prefix, allows)
-        for path, module in robots_modules(roots)
-        for allows, disallows in (_star_rules(module),)
-        for prefix in disallows
-    ]
-    if not disallowed:
-        return warnings
     listed = _listed_paths(roots)
     noindex = _noindex_paths(roots)
-    for source, prefix, allows in disallowed:
+    source = robots.path
+    for prefix in disallows:
         invited = _covered(prefix, listed, allows)
         if invited:
             warnings.append(
@@ -275,21 +198,14 @@ def check_robots_disallow(*args: object, **kwargs: object) -> list[CheckMessage]
         if hidden:
             warnings.append(
                 W_ROBOTS_DISALLOWS_NOINDEX_PAGES.emit(
-                    f"{source} disallows {prefix!r}, which covers the noindex pages "
-                    f"{', '.join(hidden)}. A blocked crawler never reads the noindex, "
-                    "so links from other sites keep the page indexed. Allow the "
-                    "path and keep the noindex.",
+                    f"{source} disallows {prefix!r}, which covers "
+                    f"{', '.join(hidden)}, pages that render noindex. A blocked "
+                    "crawler never reads the noindex, so links from other sites keep "
+                    "the page indexed. Allow the path and keep the noindex.",
                     obj=str(source),
                 )
             )
     return warnings
 
 
-__all__ = [
-    "SITEMAP_URL",
-    "check_robots_disallow",
-    "check_seo_single_sources",
-    "check_seo_text_files",
-    "route_path",
-    "route_paths",
-]
+__all__ = ["SITEMAP_URL", "check_robots_disallow", "route_path", "route_paths"]

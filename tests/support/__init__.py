@@ -218,8 +218,11 @@ from tests.support.sites import (
 from tests.support.trees import (
     NOINDEX,
     POSTS_ITEMS,
+    RobotsModule,
     routed,
     write_metadata_tree,
+    write_packaged_robots,
+    write_robots,
     write_tree,
 )
 from tests.support.wizard import CountingWizardBackend
@@ -327,6 +330,7 @@ __all__ = [
     "RecordingAssetBackend",
     "RequestRecordingAssetBackend",
     "RobotsCase",
+    "RobotsModule",
     "RootPagesRouter",
     "SchemaParityCase",
     "SignalSender",
@@ -414,8 +418,10 @@ __all__ = [
     "write_app",
     "write_colocated_component_assets",
     "write_metadata_tree",
+    "write_packaged_robots",
     "write_page",
     "write_page_chain",
+    "write_robots",
     "write_tree",
     "write_twin_pages",
     "write_urlconf",

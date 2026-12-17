@@ -182,7 +182,7 @@ The proxy forwards each of them to the application, and it forwards ``WS_PATH`` 
    * - ``/sitemap.xml`` and ``/sitemap-<section>.xml``
      - The sitemap built from ``sitemap.py``, open to every visitor.
    * - ``/robots.txt``
-     - The robots file built from ``robots.py``, open to every visitor.
+     - The robots file built from the module ``SEO["ROBOTS"]`` names, open to every visitor.
    * - The gateway introspection path the URLconf of the project names
      - Ticket introspection for a WebSocket gateway, ``POST`` with the ``REALTIME['GATEWAY_TOKEN']`` bearer only, off until a URLconf includes ``next.realtime.urls``, see :ref:`security-realtime-gateway`.
 

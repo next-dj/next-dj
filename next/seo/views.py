@@ -29,7 +29,7 @@ from next.urls.manager import SEO_ROUTES
 from .discovery import BrokenSource
 from .manager import seo_manager
 from .origin import Origin, request_origin
-from .robots import CLOSED_ROBOTS_TXT, DeclaredRobots, TextFile
+from .robots import DeclaredRobots
 from .routes import (
     DEFAULT_NAMESPACE,
     HOST_ROOT_NAMESPACE,
@@ -67,8 +67,7 @@ _BROKEN_SITEMAP: Final = (
 _NO_SITEMAP: Final = "No backend lists a sitemap, or the site is closed to search"
 _NO_SECTION: Final = "No sitemap section by that name"
 _NO_PAGE: Final = "No sitemap page by that number"
-_NO_ROBOTS: Final = "No robots.py or robots.txt declares robots"
-_ROBOTS_GONE: Final = "The robots.txt is gone"
+_NO_ROBOTS: Final = "NEXT_FRAMEWORK['SEO']['ROBOTS'] names no robots module"
 
 type View = Callable[..., HttpResponse]
 
@@ -215,49 +214,24 @@ def _sitemap(request: HttpRequest, section: str | None = None) -> HttpResponse:
 
 
 def _own_sitemap_url(request: HttpRequest) -> str | None:
-    """Return the absolute `sitemap.xml` URL for the `Sitemap:` line, or `None`."""
-    if not seo_manager.serves_sitemap():
+    """Return the absolute `sitemap.xml` URL while the request is served a sitemap."""
+    if site_closed_to_crawlers(request) or not seo_manager.serves_sitemap():
         return None
     path = reverse(f"{_namespace(request)}:{SITEMAP_NAME}")
     return request_origin(request).url(path)
 
 
-def _file_response(source: TextFile) -> HttpResponse:
-    """Return a static text file, 404 when it is missing and 503 when unreadable."""
-    try:
-        content = source.read()
-    except OSError:
-        logger.exception("%s failed to read, so it answers 503", source.path)
-        return _unavailable()
-    if content is None:
-        return _not_found(_ROBOTS_GONE)
-    return HttpResponse(content, content_type=TEXT_CONTENT_TYPE)
-
-
 def _robots(request: HttpRequest) -> HttpResponse:
-    """Return the declared robots, or the fixed permissive document on a closed site.
+    """Return the declared robots, a module that failed to import answering 503.
 
-    A `robots.py` that failed to import answers 503, as a 404 reads as allow-all.
+    A crawler reads a 404 on `/robots.txt` as no restriction at all.
     """
     if _is_prefixed_copy(request):
         return _not_found(_PREFIXED_COPY)
     source = seo_manager.robots_source()
     if source is None:
         return _not_found(_NO_ROBOTS)
-    if site_closed_to_crawlers(request):
-        return HttpResponse(CLOSED_ROBOTS_TXT, content_type=TEXT_CONTENT_TYPE)
-    if isinstance(source, BrokenSource):
-        return _unavailable()
-    return _source_response(request, source)
-
-
-def _source_response(
-    request: HttpRequest, source: DeclaredRobots | TextFile
-) -> HttpResponse:
-    """Return the response of a robots source, 503 when the site URL fails."""
-    if isinstance(source, TextFile):
-        return _file_response(source)
-    if site_url_failed(request):
+    if isinstance(source, BrokenSource) or site_url_failed(request):
         return _unavailable()
     return HttpResponse(
         source.render(request, _own_sitemap_url(request)),

@@ -133,7 +133,6 @@ A ``sitemap.py`` at the top of the page root switches ``/sitemap.xml`` on, and a
    notes/pages/
        layout.djx
        sitemap.py
-       robots.py
        about/
        notes/
            [int:note_id]/
@@ -159,17 +158,25 @@ See :doc:`sitemaps` for the module attributes and :doc:`sitemap-sections` for se
 Add a robots file
 -----------------
 
-A ``robots.py`` beside it serves ``/robots.txt``.
+A module named by ``SEO["ROBOTS"]`` serves ``/robots.txt``.
 
 .. code-block:: python
-   :caption: notes/pages/robots.py
+   :caption: config/settings.py
+
+   NEXT_FRAMEWORK = {
+       "SITE": {"URL": "https://notes.example"},
+       "SEO": {"ROBOTS": "config.robots"},
+   }
+
+.. code-block:: python
+   :caption: config/robots.py
 
    from next.seo import RobotsRule
 
    rules = [RobotsRule(disallow="/search/")]
 
-The file answers the group and a ``Sitemap:`` line naming ``https://notes.example/sitemap.xml``.
-An empty ``robots.py`` answers ``User-agent: *`` with an empty ``Disallow:``, which allows everything.
+The module answers the group and a ``Sitemap:`` line naming ``https://notes.example/sitemap.xml``.
+An empty module answers ``User-agent: *`` with an empty ``Disallow:``, which allows everything.
 Keep a page out of the index with ``"robots": {"index": False}`` in its metadata rather than a ``Disallow``, see :doc:`robots`.
 
 Both routes join ``include("next.urls")`` on their own.

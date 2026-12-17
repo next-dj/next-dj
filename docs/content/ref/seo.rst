@@ -6,7 +6,7 @@ SEO reference
 Module summary
 --------------
 
-``next.seo`` serves ``/sitemap.xml``, ``/sitemap-<section>.xml``, and ``/robots.txt`` from the sources at the top of every page root and from the configured sitemap backends, on top of :doc:`django:ref/contrib/sitemaps`.
+``next.seo`` serves ``/sitemap.xml``, ``/sitemap-<section>.xml``, and ``/robots.txt`` from the ``sitemap.py`` at the top of every page root, the configured sitemap backends, and the module ``SEO["ROBOTS"]`` names, on top of :doc:`django:ref/contrib/sitemaps`.
 Its public surface is every module this page documents, the ``SitemapBackend`` contract an extension builds on included, as :doc:`/content/misc/project-status` defines public API.
 Every other module of the package is internal, and :doc:`/content/internals/seo-pipeline` describes it.
 The page metadata the sitemap reads belongs to :doc:`metadata`, and the site origin and indexability to :doc:`site`.
@@ -18,7 +18,7 @@ Markers
 ~~~~~~~
 
 ``SitemapEntry`` is one URL an ``@sitemap.items`` callable lists, the kwargs that reverse the route plus its optional ``lastmod``, ``changefreq``, and ``priority``, validated on construction.
-``RobotsRule`` is one ``User-agent`` group of a ``robots.py``, its sequences pinned as tuples and every value validated on construction.
+``RobotsRule`` is one ``User-agent`` group of the robots module, its sequences pinned as tuples and every value validated on construction.
 A bare string for ``user_agent``, ``allow``, or ``disallow`` counts as one value.
 
 .. automodule:: next.seo.markers
@@ -50,10 +50,11 @@ A backend takes its ``SITEMAP_BACKENDS`` entry, keeps ``OPTIONS`` as ``options``
 Routes
 ~~~~~~
 
-``include("next.urls")`` carries the routes under ``next`` as ``next:sitemap``, ``next:sitemap_section``, and ``next:robots``, each mounted only while its source exists.
+``include("next.urls")`` carries the routes under ``next`` as ``next:sitemap``, ``next:sitemap_section``, and ``next:robots``, the sitemap routes while a backend serves a sitemap and the robots route while ``NEXT_FRAMEWORK["SEO"]["ROBOTS"]`` names a module.
 ``next.seo.urls`` is the URLconf that serves the same routes under the ``next_seo`` namespace, for a project whose ``include("next.urls")`` sits under a prefix or inside :func:`~django.conf.urls.i18n.i18n_patterns`, see :ref:`topics-seo-host-root`.
 Every route answers ``GET`` and ``HEAD`` alone and a miss as a plain-text 404 that skips the project's 404 page.
-Project code that raises inside a route answers 503 with ``Retry-After``, a broken ``robots.py`` included, while a broken ``sitemap.py`` answers 404.
+Project code that raises inside a route answers 503 with ``Retry-After``, a robots module that fails to import included, while a broken ``sitemap.py`` answers 404.
+A site closed to search answers ``/sitemap.xml`` with 404 and ``/robots.txt`` with the declared groups, and every response carries ``X-Robots-Tag: noindex, nofollow``.
 
 Errors
 ~~~~~~
@@ -100,8 +101,8 @@ The codes each one reports and their conditions live in :doc:`system-checks`.
    "check_seo_module_attributes", "sources"
    "check_sitemap_items_files", "sources"
    "check_seo_module_annotations", "sources"
-   "check_seo_sources_below_root", "sources"
-   "check_seo_sources_on_closed_site", "sources"
+   "check_sitemaps_below_root", "sources"
+   "check_sitemap_on_closed_site", "sources"
    "check_sitemap_items_trails", "sitemaps"
    "check_sitemap_templates", "sitemaps"
    "check_sitemap_section_collisions", "sitemaps"
@@ -110,11 +111,10 @@ The codes each one reports and their conditions live in :doc:`system-checks`.
    "check_sitemap_section_labels", "sitemaps"
    "check_sitemap_i18n_options", "sitemaps"
    "check_sitemap_excluded_items", "sitemaps"
-   "check_seo_single_sources", "robots"
-   "check_seo_text_files", "robots"
    "check_robots_disallow", "robots"
    "check_seo_route_collisions", "routes"
    "check_seo_routes_at_host_root", "routes"
+   "check_seo_routes_behind_static_root", "routes"
    "check_seo_settings", "backends"
 
 .. automodule:: next.seo.checks

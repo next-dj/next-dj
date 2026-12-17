@@ -107,6 +107,7 @@ NEXT_FRAMEWORK = {
     "ROUTER": {"PREFETCH": "viewport"},
     "ASSET_VERSION": "v1",
     "SITE": {"URL": "https://blog.example", "NAME": "next.dj blog", "INDEXABLE": True},
+    "SEO": {"ROBOTS": "config.robots"},
     "METADATA": {
         "DEFAULTS": {
             "viewport": "width=device-width, initial-scale=1",

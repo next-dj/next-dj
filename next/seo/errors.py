@@ -37,7 +37,7 @@ class RobotsRuleError(ValueError):
 
 
 class SeoSourceImportError(Exception):
-    """A `sitemap.py` or a `robots.py` raised an exception during import.
+    """A `sitemap.py` raised an exception during import.
 
     The original exception is `__cause__`, and `path` is the failing file.
     """

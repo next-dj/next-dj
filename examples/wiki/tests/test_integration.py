@@ -803,7 +803,7 @@ class TestSitemap:
 
 
 class TestRobots:
-    """`robots.py` fences the search, keeps two AI crawlers out and names the sitemap."""
+    """`config/robots.py` fences the search and two AI crawlers, names the sitemap."""
 
     def test_the_groups_render_before_the_sitemap_line(
         self, next_client: NextClient

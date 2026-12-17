@@ -58,11 +58,11 @@ def _served(route: str, probe: Callable[[], bool]) -> bool:
 
 
 def served_names() -> frozenset[str]:
-    """Return the names of the routes whose source a page tree or a backend has."""
+    """Return the names of the routes a sitemap backend or `SEO["ROBOTS"]` serves."""
     names: set[str] = set()
     if _served(SITEMAP_ROUTE, seo_manager.serves_sitemap):
         names.update((SITEMAP_NAME, SECTION_NAME))
-    if _served(ROBOTS_ROUTE, lambda: seo_manager.robots_source() is not None):
+    if _served(ROBOTS_ROUTE, seo_manager.serves_robots):
         names.add(ROBOTS_NAME)
     return frozenset(names)
 

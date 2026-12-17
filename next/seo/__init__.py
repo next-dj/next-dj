@@ -1,4 +1,4 @@
-"""The sitemap and robots.txt routes built from the page trees and sitemap backends."""
+"""The sitemap and robots.txt routes, served by the sitemap backends and a module."""
 
 from . import checks, signals
 from .backends import PageTreeSitemapBackend, SitemapBackend

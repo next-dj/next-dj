@@ -1,12 +1,12 @@
-"""Discovery of the SEO sources at the top of every routed page tree.
+"""Discovery of the `sitemap.py` at the top of every routed page tree.
 
-The sources use their own loader, so an import failure never flags a page as broken.
+It uses its own loader, so an import failure never flags a page as broken.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 from django.utils.text import slugify
@@ -36,9 +36,7 @@ if TYPE_CHECKING:
 
 
 SITEMAP_MODULE: Final = "sitemap.py"
-ROBOTS_MODULE: Final = "robots.py"
-ROBOTS_FILE: Final = "robots.txt"
-SOURCE_NAMES: Final = (SITEMAP_MODULE, ROBOTS_MODULE, ROBOTS_FILE)
+SOURCE_NAMES: Final = (SITEMAP_MODULE,)
 """Every file the top of a page tree may hold for the SEO routes."""
 
 SLUG: Final = re.compile(r"[-a-zA-Z0-9_]+")
@@ -56,20 +54,27 @@ class BrokenSource:
     Falling back to another source would serve rules the project did not declare.
     """
 
-    path: Path
+    path: Path | None
+    """The file that failed, `None` for a robots module without a file."""
+    cause: Exception | None = field(default=None, compare=False)
+    """What the import raised, `None` when the import system found no module."""
+    stamps: tuple[tuple[Path, int | None], ...] = ()
+    """Every file the failed import ran through, each with its stamp."""
+
+    def stale(self) -> bool:
+        """Whether a file of the failed import changed since, never without one."""
+        return bool(self.stamps) and not all_fresh(self.stamps)
 
 
 @dataclass(frozen=True, slots=True)
 class SeoRoot:
-    """One page tree with its routed trails and the SEO sources at its top."""
+    """One page tree with its routed trails and the `sitemap.py` at its top."""
 
     root: PageRoot
     label: str
     section: str
     trails: Mapping[str, Path]
     sitemap: SeoSource | None = None
-    robots: SeoSource | None = None
-    robots_file: Path | None = None
     skip_names: frozenset[str] = frozenset()
     stamps: tuple[tuple[Path, int | None], ...] = ()
 
@@ -87,11 +92,6 @@ class SeoRoot:
     def sitemap_module(self) -> types.ModuleType | None:
         """Return the imported `sitemap.py` module of the tree, or `None`."""
         return None if self.sitemap is None else self.sitemap.module
-
-    @property
-    def robots_module(self) -> types.ModuleType | None:
-        """Return the imported `robots.py` module of the tree, or `None`."""
-        return None if self.robots is None else self.robots.module
 
     def items_entries(self) -> tuple[SitemapItemsEntry, ...]:
         """Return the `@sitemap.items` entries the `sitemap.py` of the tree ran."""
@@ -166,12 +166,8 @@ def section_label(path: Path, module: types.ModuleType | None = None) -> str:
     return declared_section(module) or tree_label(path)
 
 
-def _file(path: Path) -> Path | None:
-    return path if path.is_file() else None
-
-
 def discover_seo_roots(manager: RouteManager) -> tuple[SeoRoot, ...]:
-    """Return every page tree in router order, each with its SEO sources loaded.
+    """Return every page tree in router order, each with its `sitemap.py` loaded.
 
     The trails are sorted, so their order never depends on the directory listing.
     """
@@ -189,8 +185,6 @@ def discover_seo_roots(manager: RouteManager) -> tuple[SeoRoot, ...]:
             section=section,
             trails=dict(sorted(routed_pages(walk_page_tree(root.path, skip_names)))),
             sitemap=sitemap,
-            robots=load_source(root.path / ROBOTS_MODULE),
-            robots_file=_file(root.path / ROBOTS_FILE),
             skip_names=skip_names,
             stamps=stamp,
         )
@@ -224,8 +218,6 @@ def forget_page_tree_roots() -> None:
 
 
 __all__ = [
-    "ROBOTS_FILE",
-    "ROBOTS_MODULE",
     "SITEMAP_MODULE",
     "SLUG",
     "SOURCE_NAMES",

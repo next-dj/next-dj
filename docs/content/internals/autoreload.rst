@@ -90,7 +90,7 @@ Only Python entrypoints are watched.
 ``.djx`` templates and co-located assets are deliberately omitted from the specs.
 Templates are re-read on render, and under ``DEBUG`` the page and component layers invalidate their cached compilation against the source mtime, so a saved edit shows up on the next request, while with ``DEBUG`` off it takes a restart.
 The reloader never restarts on an edit to an existing template, only on a template that appears or goes beside a ``page.py``.
-The tree-top sources, ``sitemap.py``, ``robots.py``, ``robots.txt``, and ``scripts.py``, are omitted as well, because they reload in process without restarting ``runserver``.
+The tree-top sources, ``sitemap.py`` and ``scripts.py``, are omitted as well, because they reload in process without restarting ``runserver``.
 While ``DEBUG`` is on, every SEO route compares the modification times of the SEO sources with the ones they were loaded at, every page render does the same for ``scripts.py``, and a file that appeared, went, or moved is read again on that request, see :doc:`seo-pipeline`.
 
 ``iter_all_autoreload_watch_specs`` appends the specs registered through ``register_autoreload_watch_spec``.

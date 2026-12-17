@@ -168,7 +168,7 @@ Delivery stays in pages
 -----------------------
 
 The page tree holds delivery files and nothing else.
-These are ``page.py``, ``layout.djx``, ``template.djx``, ``component.py``, ``component.djx``, their co-located assets, and the ``sitemap.py``, ``robots.py``, and ``scripts.py`` sources the framework reads at the top of a page root.
+These are ``page.py``, ``layout.djx``, ``template.djx``, ``component.py``, ``component.djx``, their co-located assets, and the ``sitemap.py`` and ``scripts.py`` sources the framework reads at the top of a page root.
 
 The reason is how the tree loads.
 The loader executes each ``page.py`` by its file path under one fixed module name, outside any package, and treats ``component.py`` the same way.

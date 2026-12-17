@@ -41,13 +41,13 @@ The table runs roughly in order of how much it assumes.
    * - :repo:`shortener <tree/main/examples/shortener>`
      - Shortens a URL, lists the results, and prepends a new row into the live list without a reload.
        Reads request values through custom DI providers, caches lookups in ``LocMemCache``, declares the post-submit redirect and flash message on the form itself, and seeds data from a management command.
-       Serves a static ``robots.txt`` that keeps crawlers off the redirect URLs.
+       Names a ``config/robots.py`` through ``SEO["ROBOTS"]`` that keeps crawlers off the redirect URLs.
        Opens a link as a quick look modal over the admin list through a ``(.)links`` intercept.
      - :doc:`/content/topics/file-router`, :doc:`/content/topics/dependency-injection`, :doc:`/content/topics/partial-rendering/index`, :doc:`/content/topics/seo/robots`, :ref:`topics-file-router-intercepts`
    * - :repo:`markdown-blog <tree/main/examples/markdown-blog>`
      - Publishes Markdown posts through nested layouts, hands serialised values to the browser, feeds a site-wide value through a context processor, and runs a co-located ``component.js`` beside the component that needs it.
        Builds the head from ``DEFAULTS`` down to a per-post ``@page.metadata`` callable with a plain ``BlogPosting`` JSON-LD dict and keywords from the front matter, renders ``{% breadcrumbs %}`` in its nested layouts, names a static social card in ``og.images``, and advertises an RSS feed through ``alternates.feeds``.
-       Adds a dated sitemap and a ``robots.py``.
+       Adds a dated sitemap and a ``config/robots.py`` named by ``SEO["ROBOTS"]``.
        Serves a print view of each post under a root layout that cuts the site shell.
        Sets ``ROUTER["PREFETCH"]`` to ``"viewport"`` so every link in view is prefetched, and keeps the print link out of it with ``data-next-prefetch="off"``, since its root layout answers a navigation with a full load.
      - :doc:`/content/topics/layouts`, :doc:`/content/howto/give-a-section-its-own-document-shell`, :doc:`/content/topics/context`, :doc:`/content/topics/assets/js-context`, :doc:`/content/topics/seo/metadata`, :doc:`/content/topics/seo/structured-data`, :doc:`/content/topics/seo/breadcrumbs`, :doc:`/content/topics/router/prefetch`
@@ -109,7 +109,7 @@ The table runs roughly in order of how much it assumes.
        Each guarded tree declares its staff login and permission with ``inherit=True`` in its root ``page.py``, and the roots of ``admin_audit`` and ``library`` serve no page of their own and carry only those declarations and the ``Dashboard`` crumb, while the login and logout pages open through ``page.public()``.
        Each application keeps one ``pages/`` tree under the shared ``include("next.urls")`` at ``admin/``, so the ``library`` outline answers under ``/admin/library/book/<int:book>/outline/``, and the manuscript page beside it checks ``library.change_book`` on the book itself through ``obj=DObject[Book]``.
        The crumbs of each page come from its own tree, so the activity feed reads ``Dashboard › Activity`` and the outline ``Dashboard › Outline``.
-       Titles every model page, the changelist, the add, change, and delete forms, and the history, after its model through ``@page.metadata(inherit=True)``, and keeps the whole site out of search through ``SITE["INDEXABLE"] = False``, publishing no sitemap or robots file.
+       Titles every model page, the changelist, the add, change, and delete forms, and the history, after its model through ``@page.metadata(inherit=True)``, and keeps the whole site out of search through ``SITE["INDEXABLE"] = False``, publishing no sitemap and serving the rules of its host from a ``config/robots.py`` that ``SEO["ROBOTS"]`` names, at the root of the URLconf through ``include("next.seo.urls")``.
        Its ``admin_audit`` application serves its activity feed from its own ``pages/activity/`` and plugs its sidebar link and dashboard panel into ``shadcn_admin`` from its ``admin.py`` through ``register_nav`` and ``register_panel``, a registry in ``shadcn_admin/services.py`` that works the way ``admin.register`` does, so the base never imports the plugin.
        Splits the pages of ``shadcn_admin`` into the route groups ``(auth)`` and ``(app)``, which add nothing to any URL, and gives ``(auth)`` a root layout that opens with ``{% layout root %}`` and cuts the admin chrome out of the login and logout pages.
        Opens a quick-edit modal through the intercept ``(.)[int:pk]/change/`` over the changelist with the change form inside it, a ``(..)history/`` peek of the latest entries of a row, and a manuscript peek in ``library/pages/library/book/[int:book]/(.)manuscript/`` whose target and intercept each check an object permission.

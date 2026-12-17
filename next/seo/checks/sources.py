@@ -1,4 +1,4 @@
-"""System checks on the SEO source files themselves."""
+"""System checks on the `sitemap.py` files and the robots module themselves."""
 
 from __future__ import annotations
 
@@ -22,10 +22,11 @@ from next.seo.codes import (
     E_SEO_SOURCE_VALUE_SHAPE,
     E_SITEMAP_ITEMS_OUTSIDE_TREE_TOP,
     E_SITEMAP_ITEMS_TRAIL_REPEATED,
-    W_SEO_SOURCE_BELOW_TREE_TOP,
-    W_SEO_SOURCES_ON_CLOSED_SITE,
+    W_SITEMAP_BELOW_TREE_TOP,
+    W_SITEMAP_ON_CLOSED_SITE,
 )
-from next.seo.discovery import SLUG, SOURCE_NAMES, SeoRoot, SeoSource
+from next.seo.discovery import SITEMAP_MODULE, SLUG, BrokenSource, SeoRoot
+from next.seo.manager import robots_setting
 from next.seo.markers import CHANGEFREQS, RobotsRule, is_number
 from next.seo.registry import sitemap_items_registry
 from next.seo.robots import is_sitemap_url
@@ -33,7 +34,13 @@ from next.seo.sitemaps import MAX_LIMIT, SitemapOptions
 from next.site.config import site_config
 from next.utils import WEB_SCHEMES
 
-from .roots import loaded_seo_roots, published_sources, robots_modules, sitemap_roots
+from .roots import (
+    declared_robots,
+    loaded_seo_roots,
+    robots_source,
+    serves_sitemap,
+    sitemap_roots,
+)
 
 
 if TYPE_CHECKING:
@@ -55,61 +62,59 @@ def imports_future_annotations(file_path: Path) -> bool:
     )
 
 
-def _import_error(source: SeoSource) -> CheckMessage | None:
-    """Return `next.seo.E001` naming the cause of a failed import."""
-    if source.error is None:
-        return None
-    cause = source.error.__cause__
-    return E_SEO_SOURCE_IMPORT_FAILED.emit(
-        f"{source.path} failed to import ({type(cause).__name__}: {cause}), so "
-        "it declares nothing. Fix the module so its declarations reach the SEO "
-        "routes.",
-        obj=str(source.path),
-    )
+def _failed_imports(roots: tuple[SeoRoot, ...]) -> Iterator[tuple[object, object]]:
+    """Yield every `sitemap.py` and robots module that raised, with what it raised.
+
+    A robots module whose parent package raised has no file and goes by its name.
+    """
+    for root in roots:
+        if root.sitemap is not None and root.sitemap.error is not None:
+            yield root.sitemap.path, root.sitemap.error.__cause__
+    robots = robots_source()
+    if isinstance(robots, BrokenSource) and robots.cause is not None:
+        yield robots.path or robots_setting(), robots.cause
 
 
-def _sources(root: SeoRoot) -> Iterator[SeoSource]:
-    """Yield the `sitemap.py` and the `robots.py` of the tree that exist."""
-    for source in (root.sitemap, root.robots):
-        if source is not None:
-            yield source
+def _module_files(roots: tuple[SeoRoot, ...]) -> Iterator[Path]:
+    """Yield every `sitemap.py` and the file of the robots module, imported or not."""
+    for root in roots:
+        if root.sitemap is not None:
+            yield root.sitemap.path
+    robots = robots_source()
+    if robots is not None and robots.path is not None:
+        yield robots.path
 
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_module_imports(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require every Python SEO source to import (`next.seo.E001`)."""
-    roots = loaded_seo_roots()
-    errors: list[CheckMessage] = []
-    for root in roots:
-        errors.extend(
-            error
-            for source in _sources(root)
-            if (error := _import_error(source)) is not None
+    """Require every `sitemap.py` and the robots module to import (`next.seo.E015`)."""
+    return [
+        E_SEO_SOURCE_IMPORT_FAILED.emit(
+            f"{path} failed to import ({type(cause).__name__}: {cause}), so it "
+            "declares nothing. Fix the module so its declarations reach the SEO "
+            "routes.",
+            obj=str(path),
         )
-    return errors
+        for path, cause in _failed_imports(loaded_seo_roots())
+    ]
 
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_module_annotations(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Refuse deferred annotations in the Python SEO sources (`next.seo.E010`).
+    """Refuse deferred annotations in the SEO source modules (`next.seo.E016`).
 
-    The dependency resolver reads the annotations of the callables of both sources.
+    The dependency resolver reads the callables of `sitemap.py` and the robots module.
     """
-    roots = loaded_seo_roots()
-    errors: list[CheckMessage] = []
-    for root in roots:
-        for source in _sources(root):
-            if not imports_future_annotations(source.path):
-                continue
-            errors.append(
-                E_SEO_SOURCE_FUTURE_ANNOTATIONS.emit(
-                    f"{source.path} imports annotations from __future__, which turns "
-                    "the annotations of its callables into strings the dependency "
-                    "resolver cannot read. Drop the import and keep them real.",
-                    obj=str(source.path),
-                )
-            )
-    return errors
+    return [
+        E_SEO_SOURCE_FUTURE_ANNOTATIONS.emit(
+            f"{path} imports annotations from __future__, which turns the "
+            "annotations of its callables into strings the dependency resolver "
+            "cannot read. Drop the import and keep them real.",
+            obj=str(path),
+        )
+        for path in _module_files(loaded_seo_roots())
+        if imports_future_annotations(path)
+    ]
 
 
 def _is_string_list(value: object) -> bool:
@@ -126,7 +131,9 @@ def _is_rules(value: object) -> bool:
 
 
 def _is_sitemap_urls(value: object) -> bool:
-    return isinstance(value, list | tuple) and all(map(is_sitemap_url, value))
+    return callable(value) or (
+        isinstance(value, list | tuple) and all(map(is_sitemap_url, value))
+    )
 
 
 type _Shape = tuple[Callable[[Any], bool], str]
@@ -178,7 +185,10 @@ _ROBOTS_ATTRIBUTES: Final[tuple[_Attribute, ...]] = (
     (
         "sitemaps",
         _is_sitemap_urls,
-        "a list of absolute http or https URLs on one line each",
+        (
+            "a list of absolute http or https URLs on one line each, or a callable "
+            "taking the request"
+        ),
     ),
     ("cache", *_CACHE_SHAPE),
 )
@@ -187,7 +197,7 @@ _ROBOTS_ATTRIBUTES: Final[tuple[_Attribute, ...]] = (
 def _shape_errors(
     path: Path, module: types.ModuleType, attributes: tuple[_Attribute, ...]
 ) -> list[CheckMessage]:
-    """Return `next.seo.E004` for every declared attribute outside its shape."""
+    """Return `next.seo.E014` for every declared attribute outside its shape."""
     errors: list[CheckMessage] = []
     for name, accepts, expected in attributes:
         value = getattr(module, name, None)
@@ -219,7 +229,7 @@ def _items_conflicts(path: Path) -> list[CheckMessage]:
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_module_attributes(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate the module attributes of `sitemap.py` and `robots.py` (`next.seo.E004`).
+    """Validate the attributes of the SEO source modules (`next.seo.E014`).
 
     Two `@sitemap.items` callables on one trail are `next.seo.E012`.
     """
@@ -228,8 +238,9 @@ def check_seo_module_attributes(*args: object, **kwargs: object) -> list[CheckMe
     for root, module in sitemap_roots(roots):
         errors.extend(_shape_errors(root.sitemap_path, module, _SITEMAP_ATTRIBUTES))
         errors.extend(_items_conflicts(root.sitemap_path))
-    for path, module in robots_modules(roots):
-        errors.extend(_shape_errors(path, module, _ROBOTS_ATTRIBUTES))
+    robots = declared_robots()
+    if robots is not None:
+        errors.extend(_shape_errors(robots.path, robots.module, _ROBOTS_ATTRIBUTES))
     return errors
 
 
@@ -257,54 +268,42 @@ def check_sitemap_items_files(*args: object, **kwargs: object) -> list[CheckMess
     ]
 
 
-def _sources_below(root: SeoRoot) -> Iterator[Path]:
-    """Yield every SEO source file below the top of the tree."""
+def _sitemaps_below(root: SeoRoot) -> Iterator[Path]:
+    """Yield every `sitemap.py` below the top of the tree."""
     for dirpath, dirnames, filenames in os.walk(root.path):
         dirnames[:] = sorted(name for name in dirnames if name not in root.skip_names)
-        if Path(dirpath) == root.path:
-            continue
-        for name in SOURCE_NAMES:
-            if name in filenames:
-                yield Path(dirpath) / name
+        if Path(dirpath) != root.path and SITEMAP_MODULE in filenames:
+            yield Path(dirpath) / SITEMAP_MODULE
 
 
 @register(Tags.urls, NEXT, SEO)
-def check_seo_sources_below_root(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about an SEO source below the top of its page tree (`next.seo.W008`)."""
-    roots = loaded_seo_roots()
-    warnings: list[CheckMessage] = []
-    for root in roots:
-        warnings.extend(
-            W_SEO_SOURCE_BELOW_TREE_TOP.emit(
-                f"{file_path} sits below the top of the page tree {root.path}, "
-                f"where nothing reads it. Move it to {root.path / file_path.name}.",
-                obj=str(file_path),
-            )
-            for file_path in _sources_below(root)
+def check_sitemaps_below_root(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Warn about a `sitemap.py` below the top of its page tree (`next.seo.W016`)."""
+    return [
+        W_SITEMAP_BELOW_TREE_TOP.emit(
+            f"{file_path} sits below the top of the page tree {root.path}, where no "
+            f"sitemap build reads it. Move it to {root.path / SITEMAP_MODULE}.",
+            obj=str(file_path),
         )
-    return warnings
+        for root in loaded_seo_roots()
+        for file_path in _sitemaps_below(root)
+    ]
 
 
 @register(NEXT, SEO, deploy=True)
-def check_seo_sources_on_closed_site(
-    *args: object, **kwargs: object
-) -> list[CheckMessage]:
-    """Warn when a site closed to search still publishes for crawlers (`next.seo.W014`).
+def check_sitemap_on_closed_site(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Warn when a site closed to search mounts `/sitemap.xml` (`next.seo.W015`).
 
-    A private site without a sitemap or a robots.txt raises no warning.
+    A robots module raises no warning, since a closed site still publishes its rules.
     """
-    if site_config().indexable is not False:
-        return []
-    roots = loaded_seo_roots()
-    sources = published_sources(roots)
-    if not sources:
+    if site_config().indexable is not False or not serves_sitemap():
         return []
     return [
-        W_SEO_SOURCES_ON_CLOSED_SITE.emit(
+        W_SITEMAP_ON_CLOSED_SITE.emit(
             "NEXT_FRAMEWORK['SITE']['INDEXABLE'] is False, so every page renders "
-            f"noindex, yet the site publishes {' and '.join(sources)} for crawlers. "
-            "Remove the key, answer per request through a callable, or drop the "
-            "sources if the site is private.",
+            "noindex and /sitemap.xml answers 404, yet a sitemap source mounts the "
+            "route. Remove the key, answer per request through a callable, or drop "
+            "the sitemap sources if the site is private.",
             obj=settings,
         )
     ]
@@ -314,8 +313,8 @@ __all__ = [
     "check_seo_module_annotations",
     "check_seo_module_attributes",
     "check_seo_module_imports",
-    "check_seo_sources_below_root",
-    "check_seo_sources_on_closed_site",
     "check_sitemap_items_files",
+    "check_sitemap_on_closed_site",
+    "check_sitemaps_below_root",
     "imports_future_annotations",
 ]

@@ -52,7 +52,7 @@ Any other answer goes through the same validation as a literal, and a callable t
 
 Under ``DEBUG`` or ``STRICT_LOADING`` a callable that raises fails with its own exception, and one that answers no origin fails with ``ImproperlyConfigured``.
 Otherwise the failure is contained and a page falls back to the request host.
-``/sitemap.xml`` and a ``robots.py`` answer 503 with ``Retry-After``, so no crawler document is built on a host a ``Host`` header chose, see :ref:`topics-failure-containment`.
+``/sitemap.xml`` and ``/robots.txt`` answer 503 with ``Retry-After``, so no crawler document is built on a host a ``Host`` header chose, see :ref:`topics-failure-containment`.
 
 .. code-block:: python
    :caption: tenants/site.py
@@ -84,7 +84,7 @@ Indexability
      - ``DEBUG`` is off, whatever the host.
    * - ``True`` or ``False``
      - Always, or never.
-       ``manage.py check --deploy`` warns about ``False`` while the site still publishes a sitemap or a robots source.
+       ``manage.py check --deploy`` warns about ``False`` while ``/sitemap.xml`` is mounted, :checkcode:`next.seo.W015`.
    * - A callable
      - It answers true for the request, which is ``None`` where no request exists.
        One that raises closes the site for the request outside ``DEBUG``, see below.
@@ -121,16 +121,17 @@ A site that is not indexable for a request answers that request as follows.
 
 - Every page renders ``<meta name="robots" content="noindex, nofollow">`` in place of the robots directives its metadata declares.
 - Every page response, zone response, and SEO route carries ``X-Robots-Tag: noindex, nofollow``.
-- ``/robots.txt`` answers ``User-agent: *`` with an empty ``Disallow:``, ignoring the declared rules and the ``Sitemap:`` line, and it answers 404 when no robots source exists.
+- ``/robots.txt`` serves the groups and the ``sitemaps`` of the module ``SEO["ROBOTS"]`` names, without the framework's own ``Sitemap:`` line, and it answers 404 when no module is named.
 - ``/sitemap.xml`` answers 404.
 
-The robots file never answers ``Disallow: /``, for the reason :doc:`robots` gives.
+The framework writes no ``Disallow`` the project did not declare, for the reason :doc:`robots` gives.
 The site rule overrides the page, so a page cannot opt back into the index on a closed host.
 
 A site that only ``DEBUG`` closes, under the ``"auto"`` rule, still serves ``/sitemap.xml`` and its own ``/robots.txt`` for a preview, both under ``X-Robots-Tag: noindex, nofollow``.
 An explicit ``False`` or a callable answering false serves the closed documents above.
 
 Responses the framework does not build, the admin, an API view, or the media files, get the same header from ``RobotsHeaderMiddleware``.
+The middleware stands below the static file middleware, so a public static site answered before it carries no ``noindex``, see the recipe in :doc:`robots`.
 
 .. code-block:: python
    :caption: config/settings.py
@@ -151,6 +152,7 @@ What the checks read
 The system checks run without a request and never call a callable ``INDEXABLE``, which reads as open there so every check runs, and ``"auto"`` reads ``DEBUG`` at check time.
 :checkcode:`next.site.E002` reports a callable that cannot take the request as its one positional argument.
 On a site closed at check time the checks treat every page as ``noindex``, and the checks that read the served sitemap, :checkcode:`next.seo.W004` and :checkcode:`next.seo.W006`, stay quiet, since no sitemap is served.
+:checkcode:`next.seo.W017` counts every page of a site ``INDEXABLE`` closes as ``noindex``, a site only ``DEBUG`` closes under ``"auto"`` aside, and reports a ``Disallow`` of a ``*`` group that covers one.
 
 See also
 --------
@@ -158,6 +160,6 @@ See also
 .. seealso::
 
    :doc:`social-and-canonical` for the page-level robots directives and ``X-Robots-Tag``.
-   :doc:`robots` for the robots file on an open site.
+   :doc:`robots` for the robots file and the recipe of a private app on a public host.
    :doc:`/content/ref/site` for ``site_url``, ``site_indexable``, and the middleware.
    :doc:`/content/ref/settings` for the ``SITE`` defaults.

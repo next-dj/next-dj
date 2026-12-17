@@ -979,7 +979,7 @@ A second call turns them on.
    def test_deploy_checks_pass() -> None:
        call_command("check", deploy=True, fail_level="WARNING", verbosity=0)
 
-That run adds :checkcode:`next.defer.E003`, :checkcode:`next.defer.W015`, :checkcode:`next.partial.W006`, :checkcode:`next.assets.W011`, :checkcode:`next.site.W001`, :checkcode:`next.seo.W014`, :checkcode:`next.scripts.W003`, :checkcode:`next.consent.W001`, :checkcode:`next.site.W002`, :checkcode:`next.realtime.W007`, and whatever the ``check_deployment`` hook of the configured broker returns, see :doc:`/content/deployment/checklist` for what each one reports.
+That run adds :checkcode:`next.defer.E003`, :checkcode:`next.defer.W015`, :checkcode:`next.partial.W006`, :checkcode:`next.assets.W011`, :checkcode:`next.site.W001`, :checkcode:`next.seo.W015`, :checkcode:`next.scripts.W003`, :checkcode:`next.consent.W001`, :checkcode:`next.site.W002`, :checkcode:`next.realtime.W007`, and whatever the ``check_deployment`` hook of the configured broker returns, see :doc:`/content/deployment/checklist` for what each one reports.
 A suite that gates on ``fail_level="WARNING"`` runs against settings that name ``SITE["URL"]``, see :doc:`seo/auditing`.
 The same suite selects a shared realtime broker, or lists :checkcode:`next.realtime.W007` in ``SILENCED_SYSTEM_CHECKS`` for a single-process deployment, because the default ``MemoryBroker`` keeps topics inside one process.
 See :ref:`ref-system-checks` for the full catalog.

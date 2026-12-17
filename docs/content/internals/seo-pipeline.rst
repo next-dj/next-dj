@@ -3,7 +3,7 @@
 SEO pipeline
 ============
 
-The SEO machinery covers the metadata of one page from the ``page.py`` declarations to the head markup, and the crawler documents served from the sources at the top of every page root.
+The SEO machinery covers the metadata of one page from the ``page.py`` declarations to the head markup, and the crawler documents, the sitemap served from the ``sitemap.py`` at the top of every page root and ``/robots.txt`` served from the module ``SEO["ROBOTS"]`` names.
 
 .. contents::
    :local:
@@ -141,7 +141,7 @@ Components
        Manager --> Backends["backends<br/>PageTreeSitemapBackend and others"]
        Backends --> Sitemaps["sitemaps<br/>PageTreeSitemap, ChainedEntries"]
        Registry --> Sitemaps
-       Manager --> Sources["robots sources"]
+       Manager --> Sources["robots module"]
        Manager --> Ports["ports<br/>SeoRoutesImpl"]
        Ports --> Slot["next.ports<br/>seo_routes_slot"]
        Slot --> Lazy["next.urls.manager<br/>_LazyUrlPatterns"]
@@ -152,14 +152,16 @@ Components
 Discovery
 ~~~~~~~~~
 
-``page_tree_roots`` walks the backends of the route manager once per move of the ``SEO_ROUTES`` source, under a lock so concurrent first requests discover once, and, for each page root a backend reports, probes the source names at the top of the tree, ``sitemap.py``, ``robots.py``, and ``robots.txt``.
-A root two backends report is visited once, and the roots keep router order, which is the order the source selection and the sitemap index follow.
-Each root becomes a ``SeoRoot`` carrying the page root, its label and section, its routed trails walked once, the Python sources, the path of the static ``robots.txt``, and the stamp of each.
+``page_tree_roots`` walks the backends of the route manager once per move of the ``SEO_ROUTES`` source, under a lock so concurrent first requests discover once, and, for each page root a backend reports, probes the ``sitemap.py`` at the top of the tree.
+A root two backends report is visited once, and the roots keep router order, which is the order the sitemap index follows.
+Each root becomes a ``SeoRoot`` carrying the page root, its label and section, its routed trails walked once, the ``sitemap.py`` source, and its stamp.
+A page tree holds no robots source, and the robots module is named by ``SEO["ROBOTS"]`` and read through the manager.
 
-``load_source`` executes a Python source through ``load_tree_source`` of ``next.utils``, the loader ``scripts.py`` goes through as well, outside the page module memo, after forgetting what the file registered before, so a re-executed ``sitemap.py`` registers its callables afresh.
+``load_source`` executes a ``sitemap.py`` through ``load_tree_source`` of ``next.utils``, the loader ``scripts.py`` goes through as well, outside the page module memo, after forgetting what the file registered before, so a re-executed ``sitemap.py`` registers its callables afresh.
 The answer is a ``TreeSource`` carrying the module or the failure and the modification time the file ran at.
-A source that raises is logged on each execution and keeps a ``SeoSourceImportError`` on its ``SeoSource`` for the checks, and its route keeps a ``BrokenSource`` rather than falling back to another source, a sitemap answering 404 and a robots file 503.
-The page module memo and its failure record never see an SEO source, so a broken ``robots.py`` leaves ``has_load_errors`` of the pages untouched.
+A source that raises is logged on each execution and keeps a ``SeoSourceImportError`` on its ``SeoSource`` for the checks, and its route keeps a ``BrokenSource``, a sitemap answering 404.
+``load_robots`` imports the robots module through ``importlib.import_module``, as ``ROOT_URLCONF`` is imported, and keeps an import failure as a ``BrokenSource`` for the checks, the route answering 503 on every site.
+The page module memo and its failure record never see an SEO source, so a broken ``sitemap.py`` leaves ``has_load_errors`` of the pages untouched.
 
 The section of a root is the ``section`` its ``sitemap.py`` declares, else the label of the innermost installed application holding the root, else the slugified directory, and ``unique_labels`` of ``next.seo.discovery`` hands out the lowest free ``-N`` suffix to a repeat.
 
@@ -172,9 +174,10 @@ The registry keeps an ordered list and an index keyed by ``(file, trail)``, the 
 Manager and backends
 ~~~~~~~~~~~~~~~~~~~~
 
-``seo_manager`` loads the ``SITEMAP_BACKENDS`` through the shared ``load_backends`` loader, which sends ``sitemap_backend_loaded`` per entry, and memoises the selected robots source.
+``seo_manager`` loads the ``SITEMAP_BACKENDS`` through the shared ``load_backends`` loader, which sends ``sitemap_backend_loaded`` per entry, and memoises the robots source ``SEO["ROBOTS"]`` names.
+``serves_robots()`` answers from the setting alone, so the route is mounted without an import, and ``robots_source()`` imports the module on first use.
 ``sections(request)`` answers nothing on a site closed to search, save one only ``DEBUG`` closes, and otherwise merges the sections of every backend in order, the first holder of a name keeping it.
-``fingerprint`` hashes the bytes of every source file, the backend entries, and the site config, and prefixes the ``cache_page`` keys with it, so an edited source never answers from a stale copy.
+``fingerprint`` hashes the bytes of every ``sitemap.py``, the file of the robots module, the whole ``SEO`` scope, and the site config, and prefixes the ``cache_page`` keys with it, so an edited source never answers from a stale copy.
 The entries and the config are spelled through ``stable_repr``, sorted collections, a callable as its dotted name, and a lazy string as its text, so every worker computes the same key.
 
 Its ``version`` reads the ``SEO_ROUTES`` source of ``next.urls.manager``, which every reset moves, and the cached views and the route filter hold their values in a ``Lazy`` attached to that source.
@@ -223,32 +226,34 @@ The sitemap and robots views sit behind a wrapper that applies the declared ``Ca
 The cache control is read once per manager version, and the indexability of the request is read only when a copy is stored.
 
 The sitemap view answers the only section as a urlset, or the index once there are several sections or a section paginates, rendering the templates of ``django.contrib.sitemaps`` with Django's ``SitemapIndexItem``.
-The robots view answers the fixed open document on a closed site, the bytes of a static file, or the rendered rules with the project's own ``Sitemap:`` line first.
-A site only ``DEBUG`` closes, ``debug_closed()`` of ``next.site``, still answers its sections and its own robots, and the closed-site stamp marks both ``noindex, nofollow``.
-A static file read that fails answers the last good bytes, or a 503 with ``Retry-After`` when there are none.
+The robots view answers the rendered rules and the ``sitemaps`` of the module on every site, with the project's own ``Sitemap:`` line first while the request is served a sitemap, and it answers 404 without a module and 503 for a module that failed to import.
+A site only ``DEBUG`` closes, ``debug_closed()`` of ``next.site``, still answers its sections and its own ``Sitemap:`` line, and the closed-site stamp marks every response ``noindex, nofollow``.
+A closed site answers ``/sitemap.xml`` with 404 and its robots copy carries no ``Sitemap:`` line of its own, so the indexability bit of the cache prefix keeps the two copies apart.
 
 Resets
 ~~~~~~
 
-``seo_manager.reset`` drops the backends, the discovered roots, the selected sources, and the fingerprint, moves the version, and clears Django's URL caches, since the route set may change with the sources.
+``seo_manager.reset`` drops the backends, the discovered roots, the robots source, and the fingerprint, moves the version, and clears Django's URL caches, since the route set may change with the sources.
 
 - ``seo_manager.reset`` is attached to the ``ROUTES`` source of ``next.caches``, since a router reload can change which roots exist.
 - It is attached to ``FRAMEWORK`` too, since the backends, the site config, and the fingerprint read settings.
-- ``seo_manager.refresh()`` resets it while ``DEBUG`` watches template edits and a source file of any root appeared, went, or moved on disk, and every SEO view asks it first, so an edited source shows without a restart.
+- ``seo_manager.refresh()`` resets it while ``DEBUG`` watches template edits and a source file of any root appeared, went, or moved on disk, or a file the failed import of the robots module ran through moved, or a robots module the import system did not find appeared, and every SEO view asks it first, so an edited source shows without a restart.
+  A robots module that imported sits in ``sys.modules``, where the Django autoreloader watches its file.
 - ``next.testing.reset_framework`` calls ``reset_seo_sources``, which also drops the items registry, so a check run or a test after an in-place edit executes the sources again.
 
 Autoreload
 ~~~~~~~~~~
 
-The development watcher leaves the tree-top sources out of its specs, ``sitemap.py``, ``robots.py``, ``robots.txt``, and ``scripts.py`` alike.
-``seo_manager.refresh()`` and the mtime a ``TextFile`` holds reload them in process on the next request, so an edit to one of them never restarts ``runserver``.
+The development watcher leaves the tree-top sources out of its specs, ``sitemap.py`` and ``scripts.py`` alike.
+``seo_manager.refresh()`` reloads a ``sitemap.py`` in process on the next request, so an edit never restarts ``runserver``.
+The robots module is an ordinary imported module, so the autoreloader restarts the process on an edit.
 See :doc:`autoreload` for the spec list and the reload decisions.
 
 Checks
 ~~~~~~
 
 ``loaded_seo_roots`` in ``next.seo.checks.roots`` answers ``seo_manager.roots()``, the discovery the routes hold, so a check run executes no source again, leaves the items registry alone, and reads the sources, the modules, and the import errors the runtime loaded.
-The checks call the helpers the routes call, ``SitemapOptions``, ``listed_trails``, and ``is_excluded`` for the sitemap and ``declared_rules`` and ``robots_candidates`` for robots, rather than restating them.
+The checks call the helpers the routes call, ``SitemapOptions``, ``listed_trails``, and ``is_excluded`` for the sitemap and ``declared_rules`` for robots, rather than restating them.
 See :doc:`/content/ref/seo` for the check list and :doc:`/content/ref/system-checks` for the codes.
 
 See also

@@ -14,7 +14,7 @@ from next.seo import SitemapBackend
 from next.seo.manager import seo_manager
 from next.testing import parse_sitemap
 from tests.seo.sources import CALLS
-from tests.support import BASE, WITH_BASE, routed, write_tree
+from tests.support import BASE, WITH_BASE, routed, write_robots, write_tree
 
 
 RAISING_RULES = """
@@ -139,19 +139,20 @@ class TestFailingSources:
     """Project code that raises answers 503 and logs once, and `DEBUG` re-raises."""
 
     @pytest.mark.parametrize(
-        ("sources", "path", "named"),
+        ("sitemap", "robots", "path", "named"),
         [
-            ({"robots": RAISING_RULES}, "/robots.txt", "rules callable"),
-            ({"sitemap": RAISING_KWARGS}, "/sitemap.xml", "the kwargs= callable"),
-            ({"sitemap": UNREVERSABLE}, "/sitemap.xml", "reversing the trail"),
+            (None, RAISING_RULES, "/robots.txt", "rules callable"),
+            (RAISING_KWARGS, "", "/sitemap.xml", "the kwargs= callable"),
+            (UNREVERSABLE, "", "/sitemap.xml", "reversing the trail"),
         ],
         ids=["rules", "kwargs", "reverse"],
     )
     def test_a_raising_source_answers_503_and_logs_once(
-        self, tmp_path, caplog, sources, path, named
+        self, tmp_path, monkeypatch, caplog, sitemap, robots, path, named
     ) -> None:
-        root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), **sources)
-        with routed(root, **WITH_BASE), caplog.at_level(logging.ERROR):
+        root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), sitemap=sitemap)
+        seo = write_robots(tmp_path, monkeypatch, robots).seo
+        with routed(root, **WITH_BASE, **seo), caplog.at_level(logging.ERROR):
             first = Client().get(path)
             second = Client().get(path)
         assert first.status_code == second.status_code == 503
@@ -161,20 +162,21 @@ class TestFailingSources:
         assert named in record.getMessage()
 
     @pytest.mark.parametrize(
-        ("sources", "path", "raised", "named"),
+        ("sitemap", "robots", "path", "raised", "named"),
         [
-            ({"robots": RAISING_RULES}, "/robots.txt", RuntimeError, "rules"),
-            ({"sitemap": RAISING_KWARGS}, "/sitemap.xml", KeyError, "kwargs= callable"),
-            ({"sitemap": UNREVERSABLE}, "/sitemap.xml", NoReverseMatch, "'a/b'"),
+            (None, RAISING_RULES, "/robots.txt", RuntimeError, "rules"),
+            (RAISING_KWARGS, "", "/sitemap.xml", KeyError, "kwargs= callable"),
+            (UNREVERSABLE, "", "/sitemap.xml", NoReverseMatch, "'a/b'"),
         ],
         ids=["rules", "kwargs", "reverse"],
     )
     @override_settings(DEBUG=True)
     def test_debug_raises_naming_the_source(
-        self, tmp_path, sources, path, raised, named, client
+        self, tmp_path, monkeypatch, sitemap, robots, path, raised, named, client
     ) -> None:
-        root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), **sources)
-        with routed(root, **WITH_BASE), pytest.raises(raised) as caught:
+        root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), sitemap=sitemap)
+        seo = write_robots(tmp_path, monkeypatch, robots).seo
+        with routed(root, **WITH_BASE, **seo), pytest.raises(raised) as caught:
             client.get(path)
         notes = " ".join(caught.value.__notes__)
         assert "Raised" in notes
@@ -278,11 +280,12 @@ class TestBackends:
             "/sitemap.xml stays mounted"
         )
 
-    def test_a_raising_robots_lookup_keeps_every_route(self, tmp_path, caplog) -> None:
-        root = write_tree(tmp_path / "pages", pages=("", "about"), robots="")
+    def test_a_misshapen_robots_setting_keeps_every_route(
+        self, tmp_path, caplog
+    ) -> None:
+        root = write_tree(tmp_path / "pages", pages=("", "about"))
         with (
-            routed(root, **WITH_BASE),
-            patch.object(seo_manager, "robots_source", side_effect=OSError("disk")),
+            routed(root, **WITH_BASE, SEO={"ROBOTS": 1}),
             caplog.at_level(logging.ERROR),
         ):
             page = Client().get("/about/")
@@ -303,17 +306,14 @@ def _entry(name: str) -> dict[str, str]:
 class TestSiteUrl:
     """A callable `URL` that fails leaves no origin, so the SEO routes answer 503."""
 
-    @pytest.mark.parametrize(
-        ("sources", "path"),
-        [({"sitemap": ""}, "/sitemap.xml"), ({"robots": ""}, "/robots.txt")],
-        ids=["sitemap", "robots"],
-    )
+    @pytest.mark.parametrize("path", ["/sitemap.xml", "/robots.txt"])
     def test_a_raising_url_answers_503_and_logs_once(
-        self, tmp_path, caplog, sources, path
+        self, tmp_path, monkeypatch, caplog, path
     ) -> None:
-        root = write_tree(tmp_path / "pages", **sources)
+        root = write_tree(tmp_path / "pages", sitemap="")
+        seo = write_robots(tmp_path, monkeypatch).seo
         with (
-            routed(root, SITE={"URL": _raising_url}),
+            routed(root, SITE={"URL": _raising_url}, **seo),
             caplog.at_level(logging.ERROR, logger="next.site"),
         ):
             first = Client().get(path)

@@ -103,6 +103,7 @@ NEXT_FRAMEWORK = {
     ],
     "ASSET_VERSION": "v1",
     "SITE": {"URL": "https://wiki.example", "NAME": "next.dj Wiki", "INDEXABLE": True},
+    "SEO": {"ROBOTS": "config.robots"},
     "METADATA": {
         "DEFAULTS": {
             "viewport": "width=device-width, initial-scale=1",

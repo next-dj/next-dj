@@ -14,7 +14,7 @@ from tests.support import routed, write_tree
 
 TAGS = {
     "check_seo_settings": {NEXT, SEO},
-    "check_seo_sources_on_closed_site": {NEXT, SEO},
+    "check_sitemap_on_closed_site": {NEXT, SEO},
     "check_sitemap_templates": {Tags.templates, NEXT, SEO},
 }
 CHECKS = [getattr(checks, name) for name in checks.__all__]

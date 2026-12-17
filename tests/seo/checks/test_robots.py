@@ -2,13 +2,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from django.test import override_settings
 from django.urls import NoReverseMatch
 
-from next.seo.checks import (
-    check_robots_disallow,
-    check_seo_single_sources,
-    check_seo_text_files,
-)
+from next.seo.checks import check_robots_disallow
 from next.seo.checks.robots import route_path, route_paths
 from next.seo.checks.roots import loaded_seo_roots
 from tests.support import (
@@ -21,6 +18,7 @@ from tests.support import (
     routed,
     write_app,
     write_page,
+    write_robots,
     write_tree,
     write_urlconf,
 )
@@ -44,90 +42,21 @@ _EVERY_CRAWLER_AMONG_BOTS = (
 )
 
 
-class TestSingleSources:
-    """`/robots.txt` takes one source across every tree (`next.seo.E005`)."""
-
-    def test_both_forms_in_one_tree_are_an_error(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots="", robots_txt=b"User-agent: *\n")
-        with routed(root):
-            messages = check_seo_single_sources()
-        assert check_ids(messages) == ["next.seo.E005"]
-        assert (
-            f"{root / 'robots.py'} answers it while {root / 'robots.txt'} is ignored"
-            in messages[0].msg
-        )
-        assert messages[0].obj == str(root / "robots.py")
-
-    def test_a_source_in_two_trees_is_an_error(self, tmp_path) -> None:
-        first = write_tree(tmp_path / "a", robots_txt=b"User-agent: *\n")
-        second = write_tree(tmp_path / "b", robots="")
-        with routed(first, second):
-            messages = check_seo_single_sources()
-        assert check_ids(messages) == ["next.seo.E005"]
-        assert "/robots.txt has 2 sources" in messages[0].msg
-        assert messages[0].obj == str(first / "robots.txt")
-
-    def test_one_source_passes(self, tmp_path) -> None:
-        with routed(write_tree(tmp_path / "pages", robots="")):
-            assert check_seo_single_sources() == []
-
-
-class TestTextFiles:
-    """A static `robots.txt` decodes as UTF-8 and names a sitemap."""
-
-    def test_a_file_that_is_not_utf8_is_an_error(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots_txt=b"User-agent: \xff\xfe\n")
-        with routed(root):
-            messages = check_seo_text_files()
-        assert check_ids(messages) == ["next.seo.E008"]
-        assert "does not decode as UTF-8" in messages[0].msg
-        assert messages[0].obj == str(root / "robots.txt")
-
-    def test_a_file_without_a_sitemap_line_warns_beside_a_sitemap(
-        self, tmp_path
-    ) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots_txt=b"User-agent: *\n")
-        with routed(root):
-            messages = check_seo_text_files()
-        assert check_ids(messages) == ["next.seo.W009"]
-        assert "names no Sitemap: line" in messages[0].msg
-        assert messages[0].obj == str(root / "robots.txt")
-
-    @pytest.mark.parametrize(
-        ("sitemap", "content"),
-        [
-            ("", b"User-agent: *\n\nsitemap: https://acme.example/sitemap.xml\n"),
-            (None, b"User-agent: *\n"),
-        ],
-        ids=["names_the_sitemap", "no_sitemap"],
-    )
-    def test_a_file_naming_every_served_sitemap_passes(
-        self, tmp_path, sitemap: str | None, content: bytes
-    ) -> None:
-        root = write_tree(tmp_path / "pages", sitemap=sitemap, robots_txt=content)
-        with routed(root):
-            assert check_seo_text_files() == []
-
-    def test_a_file_gone_since_the_scan_is_skipped(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", sitemap="", robots_txt=b"User-agent: *\n")
-        with routed(root):
-            loaded_seo_roots()
-            (root / "robots.txt").unlink()
-            assert check_seo_text_files() == []
+def _disallowing(tmp_path: Path, monkeypatch, source: str) -> dict[str, object]:
+    return write_robots(tmp_path, monkeypatch, source).seo
 
 
 class TestRobotsDisallow:
     """A disallow over a listed or noindex route warns, read like a crawler."""
 
-    def test_a_disallow_over_the_sitemap_url_warns(self, tmp_path) -> None:
-        root = write_tree(
-            tmp_path / "pages", sitemap="", robots=_disallow("/sitemap.xml")
-        )
-        with routed(root):
+    def test_a_disallow_over_the_sitemap_url_warns(self, tmp_path, monkeypatch) -> None:
+        root = write_tree(tmp_path / "pages", sitemap="")
+        robots = write_robots(tmp_path, monkeypatch, _disallow("/sitemap.xml"))
+        with routed(root, **robots.seo):
             messages = check_robots_disallow()
         assert check_ids(messages) == ["next.seo.W006"]
         assert "covers /sitemap.xml" in messages[0].msg
-        assert messages[0].obj == str(root / "robots.py")
+        assert messages[0].obj == str(robots.path)
 
     @pytest.mark.parametrize(
         ("allow", "warned"),
@@ -135,40 +64,38 @@ class TestRobotsDisallow:
         ids=["longer", "equal", "shorter"],
     )
     def test_an_allow_as_long_as_the_disallow_lets_the_url_in(
-        self, tmp_path, allow, warned
+        self, tmp_path, monkeypatch, allow, warned
     ) -> None:
         robots = (
             "from next.seo import RobotsRule\n\n"
             f"rules = [RobotsRule(allow={allow!r}, disallow='/about')]\n"
         )
-        root = write_tree(
-            tmp_path / "pages", pages=("about",), sitemap="", robots=robots
-        )
-        with routed(root):
+        root = write_tree(tmp_path / "pages", pages=("about",), sitemap="")
+        with routed(root, **_disallowing(tmp_path, monkeypatch, robots)):
             messages = check_robots_disallow()
         assert check_ids(messages) == (["next.seo.W006"] if warned else [])
 
-    def test_a_disallow_over_a_listed_route_warns(self, tmp_path) -> None:
+    def test_a_disallow_over_a_listed_route_warns(self, tmp_path, monkeypatch) -> None:
         root = write_tree(
-            tmp_path / "pages",
-            pages=("", "about", "posts/[slug]"),
-            sitemap=POSTS_ITEMS,
-            robots=_disallow("/about/", "/posts/", "/team/"),
+            tmp_path / "pages", pages=("", "about", "posts/[slug]"), sitemap=POSTS_ITEMS
         )
-        with routed(root):
+        robots = _disallow("/about/", "/posts/", "/team/")
+        with routed(root, **_disallowing(tmp_path, monkeypatch, robots)):
             messages = check_robots_disallow()
         assert check_ids(messages) == ["next.seo.W006", "next.seo.W006"]
         assert "disallows '/about/', which covers /about/" in messages[0].msg
         assert "disallows '/posts/', which covers /posts/" in messages[1].msg
 
-    def test_a_disallow_follows_the_mount_of_the_tree(self, tmp_path) -> None:
+    def test_a_disallow_follows_the_mount_of_the_tree(
+        self, tmp_path, monkeypatch
+    ) -> None:
         root = write_tree(
-            tmp_path / "pages",
-            pages=("", "posts/[slug]"),
-            sitemap=POSTS_ITEMS,
-            robots=_disallow("/posts/", "/prefix/posts/"),
+            tmp_path / "pages", pages=("", "posts/[slug]"), sitemap=POSTS_ITEMS
         )
-        with routed(root, urlconf=PREFIXED_URLCONF):
+        seo = _disallowing(
+            tmp_path, monkeypatch, _disallow("/posts/", "/prefix/posts/")
+        )
+        with routed(root, urlconf=PREFIXED_URLCONF, **seo):
             messages = check_robots_disallow()
         assert check_ids(messages) == ["next.seo.W006"]
         assert "disallows '/prefix/posts/', which covers /prefix/posts/" in (
@@ -177,80 +104,98 @@ class TestRobotsDisallow:
 
     @pytest.mark.parametrize(
         ("urlconf", "prefix"),
-        [(None, "/posts/"), (PREFIXED_URLCONF, "/prefix/posts/")],
+        [(NAMESPACED_URLCONF, "/posts/"), (PREFIXED_URLCONF, "/prefix/posts/")],
         ids=["host_root", "prefixed"],
     )
     def test_a_tree_of_dynamic_routes_alone_is_read(
-        self, tmp_path, urlconf: str | None, prefix: str
+        self, tmp_path, monkeypatch, urlconf: str, prefix: str
     ) -> None:
         root = write_tree(
-            tmp_path / "pages",
-            pages=("posts/[slug]",),
-            sitemap=POSTS_ITEMS,
-            robots=_disallow(prefix),
+            tmp_path / "pages", pages=("posts/[slug]",), sitemap=POSTS_ITEMS
         )
-        with routed(root, **({} if urlconf is None else {"urlconf": urlconf})):
+        seo = _disallowing(tmp_path, monkeypatch, _disallow(prefix))
+        with routed(root, urlconf=urlconf, **seo):
             messages = check_robots_disallow()
         assert check_ids(messages) == ["next.seo.W006"]
         assert f"disallows {prefix!r}, which covers {prefix}" in messages[0].msg
 
-    def test_a_disallow_over_a_dynamic_noindex_page_alone_warns(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", pages=(), robots=_disallow("/hidden/"))
+    def test_a_disallow_over_a_dynamic_noindex_page_alone_warns(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        root = write_tree(tmp_path / "pages", pages=())
         write_page(root, "hidden/[int:id]", NOINDEX)
-        with routed(root):
+        with routed(root, **_disallowing(tmp_path, monkeypatch, _disallow("/hidden/"))):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.seo.W007"]
-        assert "covers the noindex pages /hidden/" in messages[0].msg
+        assert check_ids(messages) == ["next.seo.W017"]
+        assert "covers /hidden/, pages that render noindex" in messages[0].msg
 
-    def test_wildcards_and_anchors_read_like_a_crawler(self, tmp_path) -> None:
-        root = write_tree(
-            tmp_path / "pages",
-            pages=("about", "about/team"),
-            sitemap="",
-            robots=_disallow("/*/team/", "/about/$"),
-        )
-        with routed(root):
+    def test_wildcards_and_anchors_read_like_a_crawler(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        root = write_tree(tmp_path / "pages", pages=("about", "about/team"), sitemap="")
+        seo = _disallowing(tmp_path, monkeypatch, _disallow("/*/team/", "/about/$"))
+        with routed(root, **seo):
             messages = check_robots_disallow()
         assert check_ids(messages) == ["next.seo.W006", "next.seo.W006"]
         assert "covers /about/team/," in messages[0].msg
         assert "covers /about/," in messages[1].msg
 
-    def test_a_disallow_over_a_noindex_page_warns(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots=_disallow("/hidden/"))
-        write_page(root, "hidden", NOINDEX)
-        with routed(root):
+    @pytest.mark.parametrize(
+        ("site", "debug", "noindex", "warned"),
+        [
+            ({"INDEXABLE": False}, False, False, ["next.seo.W017"]),
+            ({}, False, True, ["next.seo.W017"]),
+            ({}, False, False, []),
+            ({}, True, False, []),
+        ],
+        ids=[
+            "closed-site-plain-page",
+            "open-site-noindex-page",
+            "open-site-plain-page",
+            "debug-closed-plain-page",
+        ],
+    )
+    def test_a_disallow_over_a_page_that_renders_noindex_warns(
+        self, tmp_path, monkeypatch, site, debug, noindex, warned
+    ) -> None:
+        root = write_tree(tmp_path / "pages")
+        write_page(root, "hidden", NOINDEX if noindex else 'template = "ok"\n')
+        robots = write_robots(tmp_path, monkeypatch, _disallow("/hidden/"))
+        with routed(root, SITE=site, **robots.seo), override_settings(DEBUG=debug):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.seo.W007"]
-        assert "covers the noindex pages /hidden/" in messages[0].msg
-        assert messages[0].obj == str(root / "robots.py")
+        assert check_ids(messages) == warned
+        assert [m.obj for m in messages] == [str(robots.path)] * len(warned)
+        assert all("covers /hidden/, pages that render" in m.msg for m in messages)
 
-    def test_a_group_naming_other_bots_alone_passes(self, tmp_path) -> None:
-        root = write_tree(
-            tmp_path / "pages",
-            pages=("", "about"),
-            sitemap="",
-            robots=_BOTS_DISALLOW_ALL,
-        )
+    def test_a_group_naming_other_bots_alone_passes(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        root = write_tree(tmp_path / "pages", pages=("", "about"), sitemap="")
         write_page(root, "hidden", NOINDEX)
-        with routed(root):
+        with routed(root, **_disallowing(tmp_path, monkeypatch, _BOTS_DISALLOW_ALL)):
             assert check_robots_disallow() == []
 
-    def test_a_group_naming_every_crawler_among_bots_warns(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots=_EVERY_CRAWLER_AMONG_BOTS)
+    def test_a_group_naming_every_crawler_among_bots_warns(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        root = write_tree(tmp_path / "pages")
         write_page(root, "hidden", NOINDEX)
-        with routed(root):
+        seo = _disallowing(tmp_path, monkeypatch, _EVERY_CRAWLER_AMONG_BOTS)
+        with routed(root, **seo):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.seo.W007"]
-        assert "covers the noindex pages /hidden/" in messages[0].msg
+        assert check_ids(messages) == ["next.seo.W017"]
+        assert "covers /hidden/, pages that render noindex" in messages[0].msg
 
-    def test_a_disallow_over_an_excluded_or_indexed_page_passes(self, tmp_path) -> None:
+    def test_a_disallow_over_an_excluded_page_passes(
+        self, tmp_path, monkeypatch
+    ) -> None:
         root = write_tree(
             tmp_path / "pages",
             pages=("", "about", "private"),
             sitemap='exclude = ["private"]',
-            robots=_disallow("/private/", "/team/"),
         )
-        with routed(root):
+        seo = _disallowing(tmp_path, monkeypatch, _disallow("/private/", "/team/"))
+        with routed(root, **seo):
             assert check_robots_disallow() == []
 
 
@@ -326,13 +271,12 @@ class TestRoutePaths:
             assert _paths(tmp_path, "about") == {}
 
 
-def _mounted_project(root: Path, robots: str) -> str:
+def _mounted_project(root: Path) -> str:
     write_app(root, "shop", {"pages": ("", "about")})
     write_app(root, "wallets", {"pages": ("", "about", "ops/[int:pk]")})
     write_app(root, "audit", {"pages": ("", "log")})
     for app in ("shop", "wallets", "audit"):
         (root / app / "pages" / "sitemap.py").write_text("")
-    (root / "audit" / "pages" / "robots.py").write_text(robots)
     return write_urlconf(
         root,
         "robots_urls",
@@ -348,7 +292,7 @@ class TestMountedTreeRobots:
     """The robots checks place every route of a `pages()` tree under its prefix."""
 
     def test_the_route_paths_carry_the_prefix(self, tmp_path: Path) -> None:
-        urlconf = _mounted_project(tmp_path, "")
+        urlconf = _mounted_project(tmp_path)
 
         with installed_apps(tmp_path, "shop", "wallets", "audit", urlconf=urlconf):
             paths = {
@@ -372,11 +316,14 @@ class TestMountedTreeRobots:
         ids=["static_prefix", "pages_include", "unprefixed_path", "parameter_prefix"],
     )
     def test_a_disallow_over_a_listed_included_route(
-        self, tmp_path: Path, disallowed: str, warned: list[str]
+        self, tmp_path: Path, monkeypatch, disallowed: str, warned: list[str]
     ) -> None:
-        urlconf = _mounted_project(tmp_path, _disallow(disallowed))
+        urlconf = _mounted_project(tmp_path)
+        seo = _disallowing(tmp_path / "config", monkeypatch, _disallow(disallowed))
 
-        with installed_apps(tmp_path, "shop", "wallets", "audit", urlconf=urlconf):
+        with installed_apps(
+            tmp_path, "shop", "wallets", "audit", urlconf=urlconf, framework=seo
+        ):
             messages = check_robots_disallow()
 
         assert check_ids(messages) == ["next.seo.W006"] * len(warned)

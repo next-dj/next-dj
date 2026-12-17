@@ -28,11 +28,20 @@ from next.seo.manager import (
     stable_repr,
 )
 from next.seo.registry import sitemap_items_registry
-from next.seo.robots import DeclaredRobots, TextFile
+from next.seo.robots import DeclaredRobots
 from next.urls import route_manager
 from next.urls.manager import SEO_ROUTES
 from tests.django_setup import PROJECT_ROOT
-from tests.support import CLOSED_SITE, POSTS_ITEMS, WITH_BASE, routed, write_tree
+from tests.support import (
+    CLOSED_SITE,
+    POSTS_ITEMS,
+    WITH_BASE,
+    routed,
+    touch_later,
+    write_packaged_robots,
+    write_robots,
+    write_tree,
+)
 
 
 DEFAULT_ENTRY = {"BACKEND": "next.seo.PageTreeSitemapBackend", "OPTIONS": {}}
@@ -150,68 +159,55 @@ class TestSections:
 
 
 class TestSources:
-    """The robots source is chosen once per version."""
+    """The robots module `SEO["ROBOTS"]` names is loaded once per version."""
 
-    def test_each_source_is_memoised_until_a_reset(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots="")
-        with routed(root):
+    @pytest.mark.parametrize(
+        ("source", "kind"),
+        [(None, type(None)), ("", DeclaredRobots), ("1/0\n", BrokenSource)],
+        ids=["none", "module", "raising-module"],
+    )
+    def test_the_source_follows_the_setting(
+        self, tmp_path, monkeypatch, source, kind
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch, source or "")
+        named = None if source is None else robots.name
+        with routed(write_tree(tmp_path / "pages"), SEO={"ROBOTS": named}):
+            found = seo_manager.robots_source()
+            assert seo_manager.serves_robots() is (source is not None)
+            assert seo_manager.robots_source() is found
+        assert isinstance(found, kind)
+
+    def test_each_source_is_memoised_until_a_reset(self, tmp_path, monkeypatch) -> None:
+        seo = write_robots(tmp_path, monkeypatch).seo
+        with routed(write_tree(tmp_path / "pages"), **seo):
             robots = seo_manager.robots_source()
-            assert isinstance(robots, DeclaredRobots)
-            assert seo_manager.robots_source() is robots
             seo_manager.reset()
             assert seo_manager.robots_source() is not robots
 
-    def test_no_source_answers_none_once(self, tmp_path) -> None:
-        with routed(write_tree(tmp_path / "pages")):
-            assert seo_manager.robots_source() is None
-            assert seo_manager.robots_source() is None
-
-    @override_settings(DEBUG=True)
-    def test_a_broken_robots_py_holds_the_route_over_its_robots_txt(
-        self, tmp_path, caplog
-    ) -> None:
-        root = write_tree(
-            tmp_path / "pages",
-            robots="raise RuntimeError('boom')\n",
-            robots_txt=b"User-agent: *\n",
-        )
-        with routed(root), caplog.at_level(logging.WARNING, logger="next.seo"):
-            source = seo_manager.robots_source()
-            seo_manager.reset()
-            seo_manager.robots_source()
-        assert source == BrokenSource(root / "robots.py")
-        assert caplog.text.count(f"{root / 'robots.py'} serves it") == 1
-        assert f"ignored: {root / 'robots.txt'}" in caplog.text
-
-    def test_production_leaves_the_choice_to_the_checks(self, tmp_path, caplog) -> None:
-        root = write_tree(tmp_path / "pages", robots="", robots_txt=b"x\n")
-        with routed(root), caplog.at_level(logging.WARNING, logger="next.seo"):
-            source = seo_manager.robots_source()
-        assert isinstance(source, DeclaredRobots)
-        assert "serves it" not in caplog.text
-
-    def test_a_single_source_warns_nothing(self, tmp_path, caplog) -> None:
+    @pytest.mark.parametrize("value", [1, ["config.robots"], ""], ids=repr)
+    def test_a_value_of_the_wrong_shape_is_refused_at_its_read(self, value) -> None:
         with (
-            routed(write_tree(tmp_path / "pages", robots="")),
-            caplog.at_level(logging.WARNING, logger="next.seo"),
+            override_settings(NEXT_FRAMEWORK={"SEO": {"ROBOTS": value}}),
+            pytest.raises(ImproperlyConfigured, match="a dotted module path or None"),
         ):
-            seo_manager.robots_source()
-        assert "sources" not in caplog.text
+            seo_manager.serves_robots()
 
 
 class TestResetDuringALookup:
     """A value computed while a reset happens is returned but never memoised."""
 
-    def test_a_robots_source_found_across_a_reset_is_not_kept(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots="")
-        real = seo_manager_module.robots_candidates
+    def test_a_robots_source_found_across_a_reset_is_not_kept(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        seo = write_robots(tmp_path, monkeypatch).seo
+        real = seo_manager_module.load_robots
 
-        def candidates(roots):
+        def load(dotted):
             seo_manager.reset()
-            return real(roots)
+            return real(dotted)
 
-        with routed(root):
-            with patch.object(seo_manager_module, "robots_candidates", candidates):
+        with routed(write_tree(tmp_path / "pages"), **seo):
+            with patch.object(seo_manager_module, "load_robots", load):
                 found = seo_manager.robots_source()
             assert isinstance(found, DeclaredRobots)
             assert seo_manager.robots_source() is not found
@@ -220,9 +216,9 @@ class TestResetDuringALookup:
         root = write_tree(tmp_path / "pages", sitemap="cache = 60\n")
         real = seo_manager_module._source_bytes
 
-        def source_bytes(roots):
+        def source_bytes(paths):
             seo_manager.reset()
-            return real(roots)
+            return real(paths)
 
         with routed(root):
             with patch.object(seo_manager_module, "_source_bytes", source_bytes):
@@ -242,6 +238,42 @@ class TestFingerprint:
             (root / "sitemap.py").write_text("cache = 120\n")
             seo_manager.reset()
             assert seo_manager.fingerprint() != first
+
+    def test_it_moves_with_the_robots_module_and_its_setting(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        first = write_robots(tmp_path, monkeypatch, "rules = []\n")
+        second = write_robots(tmp_path, monkeypatch, "rules = []\n")
+        root = write_tree(tmp_path / "pages")
+        prints = []
+        with routed(root, **first.seo):
+            prints.append(seo_manager.fingerprint())
+            first.path.write_text("rules = ()\n")
+            seo_manager.reset()
+            prints.append(seo_manager.fingerprint())
+        with routed(root, **second.seo):
+            prints.append(seo_manager.fingerprint())
+        assert len(set(prints)) == 3
+
+    def test_it_reads_the_robots_module_without_importing_it(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch, "rules = []\n")
+        with routed(write_tree(tmp_path / "pages"), **robots.seo):
+            seo_manager.fingerprint()
+            assert robots.name not in sys.modules
+
+    def test_a_raising_robots_package_leaves_the_file_out(
+        self, tmp_path, monkeypatch, caplog
+    ) -> None:
+        robots = write_packaged_robots(tmp_path, monkeypatch, "1/0\n")
+        with (
+            routed(write_tree(tmp_path / "pages"), **robots.seo),
+            caplog.at_level(logging.ERROR, logger="next.seo"),
+        ):
+            prints = {seo_manager.fingerprint(), seo_manager.fingerprint()}
+        assert len(prints) == 1
+        assert caplog.text.count(f"Finding the robots module {robots.name}") == 1
 
     def test_it_moves_with_the_site_settings(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", sitemap="")
@@ -343,15 +375,15 @@ class TestRefresh:
     def test_a_watched_edit_resets_the_sources(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages")
         with routed(root), override_settings(DEBUG=True):
-            assert seo_manager.robots_source() is None
-            (root / "robots.txt").write_bytes(b"User-agent: *\n")
+            assert seo_manager.roots()[0].sitemap is None
+            (root / "sitemap.py").write_text("")
             version = seo_manager.version
             seo_manager.refresh()
             assert seo_manager.version != version
-            assert isinstance(seo_manager.robots_source(), TextFile)
+            assert seo_manager.roots()[0].sitemap is not None
 
     def test_an_unmoved_tree_keeps_the_sources(self, tmp_path) -> None:
-        root = write_tree(tmp_path / "pages", robots_txt=b"User-agent: *\n")
+        root = write_tree(tmp_path / "pages", sitemap="")
         with routed(root), override_settings(DEBUG=True):
             roots = seo_manager.roots()
             seo_manager.refresh()
@@ -361,9 +393,60 @@ class TestRefresh:
         root = write_tree(tmp_path / "pages")
         with routed(root):
             roots = seo_manager.roots()
-            (root / "robots.txt").write_bytes(b"User-agent: *\n")
+            (root / "sitemap.py").write_text("")
             seo_manager.refresh()
             assert seo_manager.roots() is roots
+
+    @pytest.mark.parametrize("through_helper", [False, True], ids=["module", "helper"])
+    def test_a_robots_module_that_failed_is_read_again_once_edited(
+        self, tmp_path, monkeypatch, through_helper
+    ) -> None:
+        failing = write_robots(tmp_path, monkeypatch, "1/0\n")
+        robots = (
+            write_robots(tmp_path, monkeypatch, f"import {failing.name}\n")
+            if through_helper
+            else failing
+        )
+        with (
+            routed(write_tree(tmp_path / "pages"), **robots.seo),
+            override_settings(DEBUG=True),
+        ):
+            assert isinstance(seo_manager.robots_source(), BrokenSource)
+            touch_later(failing.path, "rules = []\n")
+            seo_manager.refresh()
+            found = seo_manager.robots_source()
+        assert isinstance(found, DeclaredRobots)
+
+    def test_a_robots_module_written_after_the_lookup_is_read(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch)
+        robots.path.unlink()
+        with (
+            routed(write_tree(tmp_path / "pages"), **robots.seo),
+            override_settings(DEBUG=True),
+        ):
+            missing = seo_manager.robots_source()
+            seo_manager.refresh()
+            assert seo_manager.robots_source() is missing
+            robots.path.write_text("rules = []\n")
+            seo_manager.refresh()
+            found = seo_manager.robots_source()
+        assert missing == BrokenSource(None)
+        assert isinstance(found, DeclaredRobots)
+
+    def test_an_unedited_robots_module_that_failed_is_kept(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        robots = write_robots(tmp_path, monkeypatch, "1/0\n")
+        touch_later(robots.path)
+        with (
+            routed(write_tree(tmp_path / "pages"), **robots.seo),
+            override_settings(DEBUG=True),
+        ):
+            held = seo_manager.robots_source()
+            seo_manager.refresh()
+            assert seo_manager.robots_source() is held
 
 
 class TestReset:

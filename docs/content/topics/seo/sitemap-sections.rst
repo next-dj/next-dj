@@ -120,7 +120,7 @@ When the cache lets a copy be kept for a number of seconds, the views are also w
 The cache key holds a fingerprint of the source files, so an edited ``sitemap.py`` never serves a stale copy, and whether the request is open to search, so a host a callable ``INDEXABLE`` closes never reads the copy of an open one.
 The fingerprint covers the files of the page trees and the backend list, not the data a backend reads, so a backend whose rows change keeps serving the cached copy for the declared age.
 The index and every section share the wrapper, and with several trees the shortest declared ``cache`` wins, one that forbids storing beating every age.
-Only a 200 carries the declared ``Cache-Control`` and is stored, so no shared cache holds a 404 or a 503 for its age, and ``cache`` in ``robots.py`` works the same way for ``/robots.txt``.
+Only a 200 carries the declared ``Cache-Control`` and is stored, so no shared cache holds a 404 or a 503 for its age, and ``cache`` in the robots module works the same way for ``/robots.txt``.
 
 Items callables run on every uncached request, so a large table pays one ``COUNT`` and one page query per crawler visit.
 
