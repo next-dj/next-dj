@@ -75,10 +75,15 @@ Modules
 ``next.partial.view``.
    ``zone_response``, the branch the page view takes when the intent names zones, together with the 400 and 409 short-circuits.
 
+``next.partial.intercept``.
+   ``pick_intercept`` and ``served_page``, the static pick of the intercepting page that serves the zones a request names over a target, which renders nothing and asks no rule.
+   ``intercept_refused`` sends ``intercept_access_denied``, and ``InterceptServing`` binds both to the ``served_page_slot`` port the form dispatch reads.
+
 ``next.partial.patches``.
    The ``Patches`` builder and the ``PatchResponse`` it serialises into.
    Every verb has a method of its own, ``morph``, ``replace``, ``inner``, ``append``, ``prepend``, ``remove``, ``refresh``, ``toast``, ``event``, ``layer_open``, ``layer_close``, ``push_url``, ``replace_url``, ``redirect``, ``context``, and ``meta``.
    The builder also has ``morph_zone``, ``morph_foreign_zone``, and ``morph_url``, which render before recording.
+   Each asks the page it renders, the intercepting page that serves the zone included, before the render and raises ``ForeignPageNotAuthorizedError`` on a refusal.
    It has ``add_asset`` for an asset the render did not collect and ``op`` for a registered project verb.
 
 ``next.partial.envelope``.
@@ -124,8 +129,11 @@ Both branches do the same thing at the end.
 They read the intent through ``partial_intent``.
 ``route_request`` in ``next.views.kinds`` takes the ``RequestKind.ZONE`` the partial participant claims for a non-empty ``intent.zones``, whose serve point hands off to ``zone_response``, and anything else renders the full page and stamps the partial ``Vary`` headers on the way out.
 
-The resolving branch resolves the page body first, so a ``render()`` that returns its own ``HttpResponse`` short-circuits before the partial branch is reached at all.
-It also passes the ``dynamic`` flag through, because a body a ``render()`` produced per request has no compiled zone source to re-render, which is the 400 the zone branch answers with.
+Before either branch, the gate of the partial participant names the intercepting page that serves a safe zone read as ``PageCall.served``, so the admission asks the joined rule of that page in place of the rule of the target.
+A refusal there carries the partial ``Vary`` headers and sends ``intercept_access_denied``.
+
+The resolving branch resolves the page body next, so a ``render()`` that returns its own ``HttpResponse`` short-circuits before the partial branch is reached at all.
+It also passes the ``dynamic`` flag through, because a body a ``render()`` produced per request has no compiled zone source to re-render, which is the 400 the zone branch answers with when no intercepting page serves the zones.
 
 The form dispatcher branches at the same seam.
 ``FormActionBackend.shape_response`` asks the backend's ``shaper`` first, a class named by a dotted path rather than imported, which is why ``next.forms`` does not depend on ``next.partial``.
@@ -146,7 +154,10 @@ Fourth it builds the render context for the batch from what the batch reads.
 It returns the files the walk read with their modification stamps, and under ``DEBUG`` the kept reads of a batch are walked again once one of those files changes.
 A node whose reads the walk cannot follow makes the result read every name, and the batch then runs every callable of the page.
 Otherwise the keys become a ``ContextReads``, joined by the keys the metadata callables read when an intercept serves the batch and less the keys ``morph_zone`` passes as overrides, and ``build_render_context`` or ``guarded_context`` receives them as ``reads=``.
-The context registry turns the keys into steps through ``select`` of ``next.pages.graph``, the guard steps, every ``serialize=True`` step, and for each read key the steps that may write its final value, with the closure of what they read.
+The context registry turns the keys into steps through ``select`` of ``next.pages.graph``, the guard steps and the steps a ``DObject`` row reads as its parent, every ``serialize=True`` step, and for each read key the steps that may write its final value, with the closure of what they read.
+``render_zone`` asks ``intercepts.rule_for(page_path)`` of ``next.intercept`` whether the page is an intercepting page, and each zone of such a page carries its skeleton.
+The graph of an intercepting page holds the steps of its target and of the ancestors of the target with their ``serialize=True`` flag dropped, see :ref:`topics-context-intercepts`.
+The dependency cache a caller passes as ``dep_cache`` holds the rows the admission loaded, so the render reads them instead of querying again.
 The writers of a key are its keyed steps, a keyless step of the page after them that its own keyed steps do not shield from the key, and every keyless step when no keyed step provides the key.
 A key the render sets after every step, the request, the metadata, the dependency cache, the js-context, and the names the configured Django context processors always write, pulls in no step, while a URL kwarg or a template path still does, since a keyless step may override it.
 ``next.pages`` sees keys alone and no zone, so the page layer stays below the protocol, see :ref:`topics-context-zone-render` for the rule an application reads.
@@ -208,7 +219,8 @@ Signals
 ``partial_backend_loaded`` fires when the protocol backend is built from settings.
 
 ``field_validated`` fires once per validate-only pass, with the action, the field names the pass checked, and the error count.
-``intercept_access_denied`` fires when an intercepting route refuses a zone request, with the served page, the target page, the status, and the reason, beside the ``page_access_denied`` of ``next.pages`` that every refused entry of a page sends once.
+``intercept_access_denied`` fires when the joined rule of an intercepting page refuses a zone GET over its target or a form or action POST it serves, with the served page, the target page, the status, and the reason, beside the ``page_access_denied`` of ``next.pages`` that every refused entry of a page sends once.
+A refusal by the rule of the target on such a request reports as a refusal of the intercepting page, since the joined rule holds the rule of the target.
 Only ``sse_stream_opened`` and ``sse_stream_closed`` are sent robustly, so a raising receiver of any other partial signal breaks the operation that emitted it.
 
 Extension points

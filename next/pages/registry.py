@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, override
 from next.caches import SETTINGS, PageCache, Registry, rlock
 from next.deps.cache import render_dep_cache
 from next.deps.resolver import current_resolver
+from next.intercept import intercepts
 from next.introspect import (
     MisattributedContext,
     MisattributionLog,
@@ -35,7 +36,7 @@ from .graph import (
     compile_graph,
     select,
 )
-from .paths import page_path_info
+from .lineage import LineRole, lineage
 from .processors import processor_names
 from .signals import context_registered
 
@@ -128,17 +129,52 @@ def _page_order(entries: dict[str | None, PageContextEntry]) -> _PageOrder:
     return _PageOrder(ordered, frozenset())
 
 
-def _step(key: str | None, entry: PageContextEntry, group: int) -> Step:
+class _Asked(NamedTuple):
+    """The graph an admission of one page runs, `None` when it asks nothing.
+
+    It carries the stamps `graph` checks, read before the build, so a write voids it.
+    """
+
+    version: int
+    table: int
+    resolver: int
+    graph: ContextGraph | None
+
+
+class _Group(NamedTuple):
+    """The callables one ancestor of a line gives a render, with how they merge.
+
+    `base` marks the target of an intercept, `published` whether `serialize` holds.
+    """
+
+    level: int
+    entries: _OrderedEntries
+    shielded: frozenset[str]
+    base: bool
+    published: bool
+
+
+def _step(
+    key: str | None,
+    entry: PageContextEntry,
+    group: int,
+    shielded: frozenset[str],
+    *,
+    base: bool = False,
+    published: bool = True,
+) -> Step:
     """Return the graph step of one registered callable."""
     return Step(
         key=key,
         func=entry.func,
         is_async=entry.is_async,
-        serialize=entry.serialize,
+        serialize=published and entry.serialize,
         serializer=entry.serializer,
         group=group,
         guard=entry.guard,
         inherits=entry.inherit_context,
+        base=base,
+        shields=shielded if key is None else frozenset(),
     )
 
 
@@ -160,11 +196,12 @@ class PageContextRegistry(Registry):
         # Bounded, since a router may name page paths without end. Each entry carries
         # the version read before its build, so a build a write overtook never serves.
         self._merge_order: PageCache[Path, tuple[int, _PageOrder]] = PageCache()
-        self._inheritable: PageCache[Path, tuple[int, tuple[_OrderedEntries, ...]]] = (
+        self._inheritable: PageCache[Path, tuple[int, int, tuple[_Group, ...]]] = (
             PageCache()
         )
         self._graphs: PageCache[Path, ContextGraph] = PageCache()
-        self._steps: PageCache[Path, tuple[int, RunOrder]] = PageCache()
+        self._steps: PageCache[Path, tuple[int, int, RunOrder]] = PageCache()
+        self._asked: PageCache[Path, _Asked] = PageCache()
         self._selections: PageCache[tuple[Path, frozenset[str]], Selection] = PageCache(
             depends=(SETTINGS,)
         )
@@ -326,11 +363,11 @@ class PageContextRegistry(Registry):
         *,
         dep_cache: dict[str, Any] | None = None,
         reads: ContextReads | None = None,
-        groups: int | None = None,
+        groups: frozenset[int] | None = None,
     ) -> ContextResult:
         """Merge inherited ancestor page.py context with this file's context callables.
 
-        Only the callables `reads` needs run, and `groups` cuts to that many groups.
+        Only the callables `reads` needs run, and `groups` cuts to those groups.
         """
         kwargs = {} if url_kwargs is None else url_kwargs
         return collect(
@@ -351,7 +388,7 @@ class PageContextRegistry(Registry):
         *,
         dep_cache: dict[str, Any] | None = None,
         reads: ContextReads | None = None,
-        groups: int | None = None,
+        groups: frozenset[int] | None = None,
     ) -> ContextResult:
         """Merge what `collect_context` merges, overlapping independent async callables.
 
@@ -402,7 +439,7 @@ class PageContextRegistry(Registry):
         if held is not None and held.graph is graph:
             return held
         given = _GIVEN | processor_names()
-        held = select(graph, keys, page_guards(graph, file_path), given)
+        held = select(graph, keys, page_guards(graph, file_path).steps, given)
         self._selections[file_path, keys] = held
         return held
 
@@ -420,37 +457,66 @@ class PageContextRegistry(Registry):
         graph = self._graphs.get(file_path)
         if graph is not None and graph.steps is order.steps and graph.current(active):
             return graph
-        graph = compile_graph(order.steps, order.shielded, active)
+        graph = compile_graph(order.steps, active)
         self._graphs[file_path] = graph
         return graph
+
+    def admission_graph(self, file_path: Path) -> ContextGraph | None:
+        """Return the graph an admission of `file_path` runs, `None` if it asks nothing.
+
+        A page that asks nothing answers from one memo, with no graph or run order read.
+        """
+        table = intercepts.version
+        version = self.version
+        resolver = current_resolver().version
+        held = self._asked.get(file_path)
+        if (
+            held is not None
+            and held.version == version
+            and held.table == table
+            and held.resolver == resolver
+        ):
+            return held.graph
+        graph = self.graph(file_path)
+        asked = graph if page_guards(graph, file_path).asks else None
+        self._asked[file_path] = _Asked(version, table, resolver, asked)
+        return asked
 
     def run_steps(self, file_path: Path) -> RunOrder:
         """Return the steps a render of `file_path` runs, an ancestor a group each.
 
         The page's own steps follow in group `-1`, with what its keyless merge shields.
         """
+        table = intercepts.version
         version = self.version
         held = self._steps.get(file_path)
-        if held is not None and held[0] == version:
-            return held[1]
+        if held is not None and held[0] == version and held[1] == table:
+            return held[2]
         steps = [
-            _step(key, entry, group)
-            for group, entries in enumerate(self._inheritable_groups(file_path))
-            for key, entry in entries
+            _step(
+                key,
+                entry,
+                group,
+                found.shielded,
+                base=found.base,
+                published=found.published,
+            )
+            for group, found in enumerate(self._groups(file_path))
+            for key, entry in found.entries
         ]
         own = self._page_order(file_path)
-        steps.extend(_step(key, entry, -1) for key, entry in own.entries)
-        order = RunOrder(tuple(steps), own.shielded, any(step.guard for step in steps))
-        self._steps[file_path] = (version, order)
+        steps.extend(_step(key, entry, -1, own.shielded) for key, entry in own.entries)
+        order = RunOrder(tuple(steps), any(step.guard for step in steps))
+        self._steps[file_path] = (version, table, order)
         return order
 
     def run_order(self, file_path: Path) -> _OrderedEntries:
         """Return every callable a render of `file_path` runs, in the order of the run.
 
-        The inheritable callables of the ancestor pages lead, root first.
+        The callables the ancestors of its line give lead, root first.
         """
         inherited = tuple(
-            step for group in self._inheritable_groups(file_path) for step in group
+            item for found in self._groups(file_path) for item in found.entries
         )
         return inherited + self._page_order(file_path).entries
 
@@ -464,17 +530,18 @@ class PageContextRegistry(Registry):
         self._merge_order[file_path] = (version, order)
         return order
 
-    def _inheritable_groups(self, file_path: Path) -> tuple[_OrderedEntries, ...]:
-        """Return the inheritable callables of every ancestor file, outermost first.
+    def _groups(self, file_path: Path) -> tuple[_Group, ...]:
+        """Return what every ancestor of the line of `file_path` runs, outermost first.
 
         The page itself is left out, because its own merge runs those callables.
         """
+        table = intercepts.version
         version = self.version
         held = self._inheritable.get(file_path)
-        if held is not None and held[0] == version:
-            return held[1]
-        groups = tuple(self._build_inheritable_groups(file_path))
-        self._inheritable[file_path] = (version, groups)
+        if held is not None and held[0] == version and held[1] == table:
+            return held[2]
+        groups = tuple(self._inherited(file_path))
+        self._inheritable[file_path] = (version, table, groups)
         return groups
 
     def inherited_levels(self, file_path: Path) -> tuple[int, ...]:
@@ -482,26 +549,36 @@ class PageContextRegistry(Registry):
 
         The order is the run order, so a group index of a failed run reads its level.
         """
-        return tuple(level for level, _group in self._inherited(file_path))
+        return tuple(found.level for found in self._groups(file_path))
 
-    def _build_inheritable_groups(self, file_path: Path) -> Iterator[_OrderedEntries]:
-        """Yield the inheritable callables of each ancestor file from the registry."""
-        for _level, group in self._inherited(file_path):
-            yield group
+    def _inherited(self, file_path: Path) -> Iterator[_Group]:
+        """Yield what each ancestor of the line gives with its level, outermost first.
 
-    def _inherited(self, file_path: Path) -> Iterator[tuple[int, _OrderedEntries]]:
-        """Yield each ancestor's inheritable callables with its level, outermost first.
-
-        No directory is probed, so a deleted `page.py` contributes until a reload.
+        The target of an intercept and the pages above it run without publishing.
         """
-        ancestors = page_path_info(file_path).ancestors
-        for level in range(len(ancestors) - 1, -1, -1):
-            ancestor = ancestors[level]
-            entries = self._context_registry.get(ancestor)
-            if ancestor == file_path or not entries:
+        line = lineage(file_path)
+        published = line.target is None
+        for member in line.pages:
+            if member.role is LineRole.OWN:
+                continue
+            if member.role is LineRole.BASE:
+                published = True
+                order = self._page_order(member.file)
+                if order.entries:
+                    yield _Group(
+                        member.level,
+                        order.entries,
+                        order.shielded,
+                        base=True,
+                        published=False,
+                    )
                 continue
             group = tuple(
-                (key, entry) for key, entry in entries.items() if entry.inherit_context
+                (key, entry)
+                for key, entry in self._context_registry.get(member.file, {}).items()
+                if entry.inherit_context
             )
             if group:
-                yield level, group
+                yield _Group(
+                    member.level, group, frozenset(), base=False, published=published
+                )

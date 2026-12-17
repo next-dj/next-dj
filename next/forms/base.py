@@ -37,10 +37,10 @@ from next.transactions import AtomicOverride
 from .backends import ActionGuard, ActionRegistration, build_action_guard
 from .build import initial_form_kwargs, resolve_and_call
 from .manager import form_action_manager
-from .origin import url_kwargs_for_request
+from .origin import redirect_back, url_kwargs_for_request
 from .registration import checked_atomic, registration_diagnostics
 from .transport import Transport, checked_transport
-from .uid import redirect_to_origin, resolved_path
+from .uid import resolved_path
 
 
 if TYPE_CHECKING:
@@ -512,11 +512,11 @@ class BaseForm(FormKwargsHook, _PermissionHooks, _InvalidHook, DjangoBaseForm):
         return format_success_message(type(self), cleaned_data)
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
-        """Redirect to Meta.success_url when declared, otherwise back to origin."""
+        """Redirect to Meta.success_url when declared, otherwise to the return page."""
         url = _declared_success_url(type(self))
         if url is not None:
             return HttpResponseRedirect(url)
-        return redirect_to_origin(request)
+        return redirect_back(request)
 
 
 class BaseModelForm(FormKwargsHook, _PermissionHooks, _InvalidHook, _DjangoModelForm):
@@ -566,12 +566,12 @@ class BaseModelForm(FormKwargsHook, _PermissionHooks, _InvalidHook, _DjangoModel
         return format_success_message(type(self), cleaned_data)
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
-        """Save this model form, then follow Meta.success_url or the origin."""
+        """Save this model form, then follow Meta.success_url or the return page."""
         self.save()
         url = _declared_success_url(type(self))
         if url is not None:
             return HttpResponseRedirect(url)
-        return redirect_to_origin(request)
+        return redirect_back(request)
 
 
 class Form(BaseForm, metaclass=DeclarativeFieldsMetaclass):

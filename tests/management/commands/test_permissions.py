@@ -340,6 +340,46 @@ class TestPermissionsOfIntercepts:
             "(pages/feed/photo/page.py)",
         ]
 
+    def test_the_sources_run_from_the_target_through_the_host(self, tmp_path) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "photo/[int:pk]", page_source("page.login_required()\n"))
+        write_guard(
+            root / "admin",
+            'page.permission_required("auth.view_group", inherit=True)\n',
+        )
+        write_guard(
+            root / "admin" / "(...)photo",
+            'page.permission_required("auth.change_group", inherit=True)\n',
+        )
+        write_page(
+            root,
+            "admin/(...)photo/[int:pk]",
+            f'{PAGE_HEAD}page.permission_required("auth.add_user")\n',
+            body=zone_body("peek"),
+        )
+
+        lines = self._lines(root, "/photo/1/")
+
+        assert [line.split() for line in lines[1:]] == [
+            ["page", "/photo/<int:pk>/", "login", "pages/photo/[int:pk]/page.py"],
+            [
+                "intercept",
+                "/photo/<int:pk>/",
+                "(peek)",
+                "login,",
+                "perm",
+                "auth.view_group,",
+                "perm",
+                "auth.change_group,",
+                "perm",
+                "auth.add_user",
+                "pages/photo/[int:pk]/page.py,",
+                "pages/admin/page.py,",
+                "pages/admin/(...)photo/page.py,",
+                "pages/admin/(...)photo/[int:pk]/page.py",
+            ],
+        ]
+
     def test_a_page_url_lists_the_actions_of_its_intercepts(self, tmp_path) -> None:
         root = tmp_path / "pages"
         write_page(root, "other", f"{_ACTION_HEAD}{_ping('other_ping')}")

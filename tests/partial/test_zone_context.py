@@ -4,12 +4,16 @@ from pathlib import Path
 
 import pytest
 from django import forms
+from django.contrib.auth.models import Group
+from django.db import connection
 from django.template.base import VariableNode
 from django.test import RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.urls import resolve
 
 from next.assets.runtime import CSRF_PAYLOAD_KEY
 from next.deps import RegisteredParameterProvider
+from next.deps.objects import SCOPE_DEPENDENCY
 from next.forms.dispatch.responses import ActionOutcome, ActionOutcomeKind
 from next.forms.manager import form_action_manager
 from next.forms.uid import ORIGIN_FIELD_NAME
@@ -22,10 +26,11 @@ from next.partial.registry import zones_of
 from next.partial.shaping import ActionRef, shape_validate
 from next.reads import NOTHING, Reads, node_reads, register_node_reads
 from next.testing import NextClient, boundary_errors, envelope_of
-from tests.support import partial_request, routed, write_page
+from tests.support import bound_dependency, partial_request, routed, write_page
 from tests.support.access import CONTEXT_CALLS, PAGE_HEAD
 from tests.support.cases.intercepts import zone_body
 from tests.support.partial_requests import partial_meta
+from tests.support.statements import group_reads
 
 
 ZONED_PAGE = Path(__file__).resolve().parent.parent / "site_pages" / "zoned" / "page.py"
@@ -734,3 +739,202 @@ class TestBoundaryZoneSelection:
 
         assert set(ran) == steps
         assert shown in envelope.html_for_zone(zone)
+
+
+_LINE_TOP = (
+    "from next.pages import context\n"
+    "from tests.support.access import note_call\n\n\n"
+    '@context("site", inherit_context=True)\n'
+    "def site():\n"
+    '    return note_call("site")\n'
+)
+_LINE_HOST = _LINE_TOP.replace("site", "menu")
+_LINE_TARGET = (
+    "from next.pages import context\n"
+    "from tests.support.access import note_call\n\n\n"
+    '@context("gate", guard=True)\n'
+    "def gate():\n"
+    '    return note_call("gate")\n\n\n'
+    '@context("title")\n'
+    "def title():\n"
+    '    return note_call("title")\n\n\n'
+    '@context("payload", serialize=True)\n'
+    "def payload():\n"
+    '    return note_call("payload")\n\n\n'
+    '@context("unread")\n'
+    "def unread():\n"
+    '    return note_call("unread")\n\n\n'
+    "@page.metadata\n"
+    "def head(title):\n"
+    '    return {"title": title}\n'
+)
+_LINE_MODAL = (
+    "from next.pages import context\n"
+    "from tests.support.access import note_call\n\n\n"
+    '@context("flag", serialize=True)\n'
+    "def flag():\n"
+    '    return note_call("flag")\n\n\n'
+    '@context("lanes")\n'
+    "def lanes():\n"
+    '    return note_call("lanes")\n'
+)
+_LINE_BODY = (
+    '{% zone "peek" %}{{ title }}|{{ site }}|{{ menu }}|{{ lanes }}{% endzone %}'
+)
+
+
+@pytest.mark.django_db()
+@pytest.mark.usefixtures("framework_providers")
+class TestInterceptLine:
+    """A zone of an intercept reads the target line and runs what it reads of it."""
+
+    @_SHAPES
+    @pytest.mark.parametrize(
+        ("own_meta", "title"),
+        [
+            pytest.param("", "title", id="target-head"),
+            pytest.param('metadata = {"title": "Peek"}\n', "Peek", id="own-head"),
+        ],
+    )
+    def test_the_zone_reads_the_target_and_publishes_its_own(
+        self, root: Path, ran: list[str], shape: str, own_meta: str, title: str
+    ) -> None:
+        write_page(root, "", _shaped(_LINE_TOP, shape))
+        write_page(root, "shop", _shaped(_LINE_HOST, shape))
+        target_source = PAGE_HEAD + _shaped(_LINE_TARGET, shape)
+        write_page(root, "photo/[int:pk]", target_source, body="<p>photo</p>")
+        modal_source = PAGE_HEAD + own_meta + _shaped(_LINE_MODAL, shape)
+        write_page(root, "shop/(...)photo/[int:pk]", modal_source, body=_LINE_BODY)
+
+        envelope = _zone_get(root, "/photo/3/", ("peek",))
+
+        assert set(ran) == {"gate", "title", "site", "lanes", "flag"}
+        assert envelope.html_for_zone("peek") == (
+            '<div data-next-zone="peek">title|site||lanes</div>'
+        )
+        assert [op for op in envelope.ops if op["op"] == "context"] == [
+            {"op": "context", "data": {"flag": "flag"}}
+        ]
+        (head,) = [op for op in envelope.ops if op["op"] == "meta"]
+        assert head["title"] == title
+
+
+_ROWS = (
+    "from django.contrib.auth.models import Group\n"
+    "from next.deps import DObject\n"
+    "from next.pages import context\n"
+    "from tests.support.access import note_call\n\n\n"
+    '@context("checked"{guard})\n'
+    "def checked(group: DObject[Group]) -> str:\n"
+    '    return note_call("checked")\n\n\n'
+    '@context("shown")\n'
+    "def shown(group: DObject[Group]) -> str:\n"
+    '    note_call("shown")\n'
+    "    return group.name\n"
+)
+_ROWS_BODY = (
+    '{% zone "named" %}<b>{{ shown }}</b>{% endzone %}'
+    '{% zone "plain" %}<i>plain</i>{% endzone %}'
+)
+_GUARDED = ", guard=True"
+
+
+def _visit(url: str, zones: tuple[str, ...] | None):
+    client = NextClient()
+    return client.get(url) if zones is None else client.get_zones(url, zones)
+
+
+@pytest.mark.django_db()
+@pytest.mark.usefixtures("framework_providers", "scoped_models", "group_scope")
+class TestRowSteps:
+    """A `DObject` row loads at the admission, and a body runs only for its read."""
+
+    @pytest.fixture()
+    def group_scope(self) -> Iterator[None]:
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: "t"):
+            yield
+
+    @pytest.mark.parametrize(
+        "name", [pytest.param("other:ada", id="hidden"), pytest.param(None, id="gone")]
+    )
+    @pytest.mark.parametrize(
+        "zones",
+        [
+            pytest.param(None, id="page"),
+            pytest.param(("named",), id="read-zone"),
+            pytest.param(("plain",), id="unread-zone"),
+        ],
+    )
+    def test_a_row_the_scope_does_not_see_answers_404_before_any_body(
+        self, root: Path, ran: list[str], name: str | None, zones: tuple[str, ...]
+    ) -> None:
+        write_page(root, "[int:group]", _ROWS.format(guard=""), body=_ROWS_BODY)
+        pk = 999 if name is None else Group.objects.create(name=name).pk
+
+        with routed(root):
+            response = _visit(f"/{pk}/", zones)
+
+        assert (response.status_code, ran) == (404, [])
+
+    @pytest.mark.parametrize(
+        ("shape", "guard", "zones", "bodies"),
+        [
+            pytest.param("sync", "", None, ["checked", "shown"], id="page"),
+            pytest.param("sync", "", ("named",), ["shown"], id="read-zone"),
+            pytest.param("sync", "", ("plain",), [], id="unread-zone"),
+            pytest.param("sync", _GUARDED, None, ["checked", "shown"], id="guard-page"),
+            pytest.param(
+                "sync", _GUARDED, ("named",), ["checked", "shown"], id="guard-read-zone"
+            ),
+            pytest.param(
+                "sync", _GUARDED, ("plain",), ["checked"], id="guard-unread-zone"
+            ),
+            pytest.param("async", "", None, ["checked", "shown"], id="async-page"),
+            pytest.param("async", "", ("named",), ["shown"], id="async-read-zone"),
+            pytest.param("async", "", ("plain",), [], id="async-unread-zone"),
+        ],
+    )
+    def test_a_body_runs_once_for_a_read_over_the_row_loaded_once(
+        self,
+        root: Path,
+        ran: list[str],
+        shape: str,
+        guard: str,
+        zones: tuple[str, ...] | None,
+        bodies: list[str],
+    ) -> None:
+        source = _shaped(_ROWS.format(guard=guard), shape)
+        write_page(root, "[int:group]", source, body=_ROWS_BODY)
+        group = Group.objects.create(name="t:ada")
+
+        with routed(root), CaptureQueriesContext(connection) as queries:
+            response = _visit(f"/{group.pk}/", zones)
+
+        assert response.status_code == 200
+        assert sorted(ran) == bodies
+        assert len(group_reads(queries)) == 1
+
+    @pytest.mark.parametrize(
+        ("name", "status"),
+        [
+            pytest.param("t:ada", 200, id="visible"),
+            pytest.param("other:ada", 404, id="hidden"),
+        ],
+    )
+    def test_an_intercept_zone_loads_the_target_row_once_and_runs_no_body(
+        self, root: Path, ran: list[str], name: str, status: int
+    ) -> None:
+        write_page(root, "grp/[int:group]", _ROWS.format(guard=""), body=_ROWS_BODY)
+        write_page(
+            root,
+            "(.)grp/[int:group]",
+            PAGE_HEAD,
+            body='{% zone "peek" %}<b>peek</b>{% endzone %}',
+        )
+        group = Group.objects.create(name=name)
+
+        with routed(root), CaptureQueriesContext(connection) as queries:
+            response = NextClient().get_zones(f"/grp/{group.pk}/", "peek")
+
+        assert (response.status_code, ran) == (status, [])
+        assert len(group_reads(queries)) == 1

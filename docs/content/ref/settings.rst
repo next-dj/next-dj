@@ -1145,7 +1145,7 @@ The string choices of ``SCOPE``, ``FOREIGN``, ``PREFETCH``, ``PRESS``, ``INTERCE
    Runs each swap of a slot or the body inside a view transition, where the browser supports one and the visitor has not asked for reduced motion.
 
 ``INTERCEPT``, default ``"opt_in"``
-   ``"opt_in"`` opens the layer of an intercepted page only from a ``data-next-layer`` link, and ``"links"`` answers a plain navigation to such a page with its layer.
+   ``"opt_in"`` opens the layer of an intercepted page only from a ``data-next-layer`` link, and ``"links"`` answers a plain navigation to such a page with its layer when the navigation starts from a page below the directory that holds the marked directory of an intercept, see :ref:`topics-router-intercept`.
 
 ``SPECULATION``, default ``None``
    ``None`` emits no Speculation Rules.

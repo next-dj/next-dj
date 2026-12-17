@@ -190,7 +190,7 @@ def _page_path(route: "Route") -> Path:
 def page_endpoint(route: "Route") -> Endpoint:
     """Return the access of the page a route serves, the `page.py` chain included.
 
-    An intercept row answers to its own chain and is named by its target and zones.
+    An intercept row is named by its target and zones and answers to the joined rule.
     """
     held = page_access(_page_path(route))
     rule = held.rule
@@ -215,7 +215,7 @@ def served_zones(route: "Route") -> str:
 def action_endpoint(meta: "ActionMeta") -> Endpoint:
     """Return the access an action owes to its owner and its own guard.
 
-    The rule of the posted origin page joins it per request and stays out.
+    The rules of the origin and of a serving intercept join per request and stay out.
     """
     source = Path(meta.file_path)
     owner = owner_rule(source)

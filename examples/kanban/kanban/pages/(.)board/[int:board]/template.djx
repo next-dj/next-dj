@@ -1,6 +1,6 @@
 {% zone "board-peek" %}
 <div data-board-peek class="w-full max-w-[30rem] space-y-3">
-  <h2 class="text-lg font-semibold tracking-tight text-foreground">{{ board.title }}</h2>
+  <h2 class="text-lg font-semibold tracking-tight text-foreground">{{ board_object.title }}</h2>
   <ul class="divide-y divide-border rounded-md border border-border text-sm">
     {% for lane in lanes %}
       <li class="flex items-center justify-between px-3 py-2" data-peek-lane>

@@ -199,7 +199,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``action_name``, ``uid``, ``request``, ``layer``, ``reason``
      - When the access rule of the page tree, the origin page, a dynamic permission hook, or a registered permission checked on the bound form denies a request, never on the static guard path.
        ``layer`` is ``"page"``, ``"view"``, or ``"object"``, and a registered permission refused on the bound form is ``"object"`` with ``"denied"``.
-       ``reason`` is ``"raised"``, ``"denied"``, or ``"response"``, and a ``"page"`` denial is always ``"denied"``, for a refused access rule, a guard step that raised a 403, or an origin outside the directory of an owner page that runs a guard step, a route with no page included.
+       ``reason`` is ``"raised"``, ``"denied"``, or ``"response"``, and a ``"page"`` denial is always ``"denied"``, for a refused access rule, a guard step that raised a 403, or a POST whose serving page lies outside the directory of an owner page that runs a guard step or loads a ``DObject`` row, a route with no page included.
        It is sent outside any transaction of the dispatch, once a refusal on the bound row has rolled back, so a receiver's writes and its :func:`~django.db.transaction.on_commit` hooks persist.
    * - ``form_backend_loaded``
      - The form action backend class
@@ -218,16 +218,17 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``intercept_access_denied``
      - ``Intercept``
      - ``file_path``, ``target_file``, ``request``, ``status``, ``reason``
-     - When the access chain of an intercept page refuses a zone GET over its target, after the refusal is rendered.
+     - When the joined access rule of an intercept page refuses a zone GET over its target, or a form or action POST that the intercept serves, a refusal by the rule of the target included.
        ``file_path`` is the page of the intercept and ``target_file`` the ``page.py`` of the target.
-       ``status`` is the status code of the answer, and ``reason`` is ``"raised"`` for a ``PermissionDenied`` or an ``Http404`` the project handler rendered and ``"response"`` for a login redirect or a response a guard step returned.
-       A refusal on the form or action path raises ``PermissionDenied`` instead and sends nothing.
+       ``status`` is the status code of the refusal, and ``reason`` is ``"raised"`` for a ``PermissionDenied`` or an ``Http404`` and ``"response"`` for a login redirect or a response a guard step returned.
+       A zone GET sends it once the refusal is rendered, and a POST sends it before the action runs.
    * - ``intercept_registered``
      - ``FilePageBackend``
      - ``target_file``, ``file_path``, ``marker``
      - Once per intercept rule, after the file router publishes the rules of a page tree to the intercept table.
        ``target_file`` is the ``page.py`` of the routed page the rule sits over, ``file_path`` is the page of the intercept, and ``marker`` is the prefix of its directory name, ``(.)``, ``(..)`` repeated once per level, or ``(...)``.
        A walk that began before a router reload and finished after it publishes nothing and sends nothing.
+       A publish that repeats the rules the tree already holds sends nothing.
    * - ``message_dropped``
      - The realtime broker class
      - ``topic``, ``message``, ``count``
@@ -254,6 +255,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``file_path``, ``request``, ``status``, ``reason``
      - Once per request a page refuses, on every entry, the page, a zone, a navigation, a boundary reload, and a form action naming the page.
        ``reason`` is ``"login"``, ``"permission"``, ``"guard"``, ``"not_found"``, or ``"bad_request"``, and ``status`` the status of the answer.
+       An intercepting page that serves a zone GET or a form POST and refuses it is the ``file_path``, whether its own chain or the rule of its target refused, and ``intercept_access_denied`` follows.
        A guard step asked again after a form handler sends nothing, and neither does a broken access chain, which answers its import error.
        It is sent with ``send_robust``, so a raising receiver is logged and never turns the refusal into a 500.
    * - ``page_backend_loaded``

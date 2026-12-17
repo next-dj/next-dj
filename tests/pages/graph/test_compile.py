@@ -4,13 +4,24 @@ from typing import Literal
 import pytest
 from django.contrib.auth.models import Permission
 
-from next.deps import Depends, DObject
+from next.deps import ContextReads, Depends, DObject
 from next.deps.resolver import DependencyResolver, current_resolver
 from next.pages import Context
 from next.pages.graph import compile_graph
 from next.testing import override_provider
 from tests.support import bound_dependency
-from tests.support.graphs import LEAF, MID, ROOT
+from tests.support.graphs import (
+    CARRIER,
+    LEAF,
+    MID,
+    MODAL,
+    ROOT,
+    TARGET,
+    Declared,
+    declare,
+    returning,
+    serve_modal,
+)
 
 
 _READS_A = Context("a")
@@ -266,14 +277,14 @@ class TestCompile:
         assert registry.graph(LEAF).parallel is False
 
     def test_an_empty_run_order_has_no_layer(self) -> None:
-        graph = compile_graph((), frozenset(), current_resolver())
+        graph = compile_graph((), current_resolver())
 
         assert graph.layers == ()
         assert graph.parallel is False
 
     def test_a_graph_is_current_for_the_resolver_it_read_alone(self) -> None:
         held = DependencyResolver()
-        graph = compile_graph((), frozenset(), held)
+        graph = compile_graph((), held)
 
         assert graph.current(held) is True
         assert graph.current(DependencyResolver()) is False
@@ -288,3 +299,75 @@ class TestCompile:
 
         registry.register_context(LEAF, "b", lambda: 2)
         assert registry.graph(LEAF) is not first
+
+
+def _selected_keys(registry, reads: frozenset[str]) -> set[str | None]:
+    steps = registry.graph(MODAL).steps
+    chosen = registry.selected(MODAL, ContextReads(keys=reads))
+    indices = range(len(steps)) if chosen is None else chosen
+    return {steps[index].key for index in indices}
+
+
+class TestInterceptSelection:
+    """A zone of an intercept runs what it reads of the target line, never more."""
+
+    @pytest.mark.parametrize(
+        ("reads", "expected"),
+        [
+            pytest.param(frozenset(), {"gate", "flag"}, id="nothing-read"),
+            pytest.param(frozenset({"title"}), {"gate", "flag", "title"}, id="target"),
+            pytest.param(
+                frozenset({"payload"}),
+                {"gate", "flag", "payload"},
+                id="serialized-target-key-read",
+            ),
+            pytest.param(frozenset({"lane"}), {"gate", "flag", "lane"}, id="carrier"),
+            pytest.param(frozenset({"lanes"}), {"gate", "flag", "lanes"}, id="own"),
+        ],
+    )
+    def test_the_start_holds_the_guards_and_the_own_serialized_steps(
+        self, registry, reads: frozenset[str], expected: set[str]
+    ) -> None:
+        registry.register_context(TARGET, "title", returning("t"))
+        registry.register_context(TARGET, "payload", returning("p"), serialize=True)
+        registry.register_context(TARGET, "gate", returning("g"))
+        registry.declare_guard(TARGET, "gate", guard=True)
+        registry.register_context(CARRIER, "lane", returning("c"), inherit_context=True)
+        registry.register_context(MODAL, "flag", returning("f"), serialize=True)
+        registry.register_context(MODAL, "lanes", returning("l"))
+        serve_modal()
+
+        assert _selected_keys(registry, reads) == expected
+
+    @pytest.mark.parametrize(
+        ("declared", "expected"),
+        [
+            pytest.param(
+                ((TARGET, None, {"title": "t"}, False),),
+                {None},
+                id="target-keyless-for-a-free-name",
+            ),
+            pytest.param(
+                ((TARGET, None, {"title": "t"}, False), (CARRIER, "title", "c", True)),
+                {None, "title"},
+                id="carrier-key-decided-by-the-target-keyless",
+            ),
+            pytest.param(
+                ((TARGET, "title", "t", False), (MODAL, None, {"title": "m"}, False)),
+                {"title", None},
+                id="own-keyless-over-a-target-key",
+            ),
+            pytest.param(
+                ((TARGET, "title", "t", True), (TARGET, None, {"title": "x"}, False)),
+                {"title"},
+                id="shielded-target-keyless-left-out",
+            ),
+        ],
+    )
+    def test_the_writers_of_a_read_key(
+        self, registry, declared: tuple[Declared, ...], expected: set[str | None]
+    ) -> None:
+        declare(registry, declared)
+        serve_modal()
+
+        assert _selected_keys(registry, frozenset({"title"})) == expected

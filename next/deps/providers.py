@@ -107,7 +107,7 @@ class ReachingParameterProvider(ParameterProvider, Protocol):
 class AnsweringParameterProvider(ParameterProvider, Protocol):
     """Protocol of a provider whose filling answers a status by contract.
 
-    A provider without the hook never makes the callable it fills run before a shell.
+    A page admission fills such a parameter of a `@context` callable, its body unrun.
     """
 
     def static_answers(self, param: inspect.Parameter) -> bool:

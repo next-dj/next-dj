@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 
 from next.deps import Depends
-from next.pages.graph import blame, blaming
+from next.pages.graph import blame, blaming, groups_at
 from tests.support.graphs import LEAF, MID, ROOT, collect, failing
 
 
@@ -35,6 +35,20 @@ class TestBlame:
             blame(group)
 
         assert blamed.level((3, 1)) == level
+
+    @pytest.mark.parametrize(
+        ("levels", "level", "groups"),
+        [
+            pytest.param((3, 1), 1, frozenset({0, 1}), id="routed-all"),
+            pytest.param((3, 1), 2, frozenset({0}), id="routed-outer"),
+            pytest.param((-1, -1, 2, 1), 1, frozenset({2, 3}), id="target-first"),
+            pytest.param((-1, -1, 2, 1), 0, frozenset({2, 3}), id="page-directory"),
+        ],
+    )
+    def test_the_groups_at_a_level_skip_the_target_line(
+        self, levels: tuple[int, ...], level: int, groups: frozenset[int]
+    ) -> None:
+        assert groups_at(levels, level) == groups
 
     def test_a_blame_outside_a_watch_is_dropped(self) -> None:
         blame(3)

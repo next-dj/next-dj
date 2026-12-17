@@ -49,6 +49,17 @@ _DEEP = (
     "template = 'ok'\n"
 )
 
+_ROWED = (
+    "from django.contrib.auth.models import Group\n"
+    "from django.http import Http404\n"
+    "from next.deps import DObject\n"
+    "from next.pages import context\n\n"
+    "@context('item'{guard})\n"
+    "def item(group: DObject[Group]):\n"
+    "    {body}\n\n"
+    "template = 'ok'\n"
+)
+
 _WRAPPING = (
     "from next.pages import context\n\n"
     "@context('product')\n"
@@ -122,6 +133,38 @@ class TestGatedReads:
 
         assert check_gated_reads() == []
 
+    @pytest.mark.parametrize(
+        ("layout", "loading", "flagged"),
+        [
+            pytest.param(
+                "<html>{{ product }}{% template %}</html>",
+                "<p>loading</p>",
+                False,
+                id="layout-read",
+            ),
+            pytest.param(
+                "<html>{% template %}</html>",
+                "<p>{{ summary }}</p>",
+                True,
+                id="loading-read",
+            ),
+        ],
+    )
+    def test_an_intercept_is_read_by_its_own_boundary_alone(
+        self, tmp_path: Path, layout: str, loading: str, *, flagged: bool
+    ) -> None:
+        (tmp_path / "layout.djx").write_text(layout)
+        write_page(tmp_path, "shop/item", body="<p>item</p>")
+        modal = write_page(tmp_path, "shop/(.)item", _GATED)
+        (modal.parent / "loading.djx").write_text(loading)
+        forget_layout_texts()
+
+        messages = check_gated_reads()
+
+        assert _flags(messages) == (
+            [("next.pages.W028", str(modal))] if flagged else []
+        )
+
     def test_metadata_reading_a_gated_key_is_flagged(self, tmp_path: Path) -> None:
         page_file = _tree(tmp_path, _TITLED)
 
@@ -132,14 +175,14 @@ class TestGatedReads:
 
 
 class TestHiddenGuards:
-    """next.pages.W031 flags a deferred callable the scan sees answer a status."""
+    """next.pages.W033 flags a deferred callable the scan sees answer a status."""
 
     def test_a_guard_past_the_scan_depth_is_flagged(self, tmp_path: Path) -> None:
         page_file = _tree(tmp_path, _DEEP)
 
         messages = check_hidden_guards()
 
-        assert _flags(messages) == [("next.pages.W031", str(page_file))]
+        assert _flags(messages) == [("next.pages.W033", str(page_file))]
         assert "'item'" in messages[0].msg
         assert "four" in messages[0].msg
         assert "guard=True" in messages[0].hint
@@ -149,8 +192,27 @@ class TestHiddenGuards:
 
         messages = check_hidden_guards()
 
-        assert _flags(messages) == [("next.pages.W031", str(page_file))]
+        assert _flags(messages) == [("next.pages.W033", str(page_file))]
         assert "answers 404, 403 or 400" in messages[0].msg
+
+    @pytest.mark.parametrize(
+        ("guard", "body", "flagged"),
+        [
+            pytest.param("", "raise Http404", True, id="raising-body"),
+            pytest.param("", "return group.name", False, id="row-alone"),
+            pytest.param(", guard=True", "raise Http404", False, id="declared"),
+        ],
+    )
+    def test_a_row_parameter_leaves_the_body_to_the_scan(
+        self, tmp_path: Path, guard: str, body: str, *, flagged: bool
+    ) -> None:
+        page_file = _tree(tmp_path, _ROWED.format(guard=guard, body=body))
+
+        messages = check_hidden_guards()
+
+        assert _flags(messages) == (
+            [("next.pages.W033", str(page_file))] if flagged else []
+        )
 
     def test_a_declared_guard_runs_in_the_shell_and_is_quiet(
         self, tmp_path: Path

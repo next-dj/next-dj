@@ -16,6 +16,7 @@ from next.components.registry import error_files
 from next.diagnostics import mark_degraded
 from next.seeding import JS_CONTEXT_KEY, JS_SERIALIZERS_KEY
 
+from .graph import groups_at
 from .loaders import template_source
 
 
@@ -68,16 +69,16 @@ class ErrorContext:
 
     def at(self, level: int) -> dict[str, object]:
         """Return the shell of a boundary `level` directories above the page."""
-        return self._cut(sum(1 for found in self.levels if found >= level))
+        return self._cut(groups_at(self.levels, level))
 
     def of(self, source: Path) -> dict[str, object]:
         """Return the shell of the boundary of the `error.djx` at `source`."""
         for guard in self.chain.errors:
             if guard.source == source:
                 return self.at(guard.level)
-        return self._cut(0)
+        return self._cut(frozenset())
 
-    def _cut(self, groups: int) -> dict[str, object]:
+    def _cut(self, groups: frozenset[int]) -> dict[str, object]:
         context = dict(self.head)
         context.update(self.blame.cut(groups))
         context[JS_CONTEXT_KEY] = {}

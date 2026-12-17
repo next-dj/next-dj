@@ -67,8 +67,8 @@ interface Layer {
   opener: HTMLElement | null;
   close: DialogControl;
   returnFocus: Element | null;
-  // The opening page URL, captured at open time. Sent as X-Next-Origin so the
-  // server resolves the host for an out-of-band render of its zones.
+  // The opening page URL, captured at open time. Sent as X-Next-Origin, the page the
+  // server marks the links of a zone for and returns the user to after an action.
   host: string;
   // The host with its fragment, the address a close restores.
   back: PageUrl;
@@ -245,7 +245,7 @@ export function createLayers(deps: LayerDeps): Layers {
   }
 
   // The opening page of the layer an element is in. A mutation fired there sends it as
-  // X-Next-Origin, so the server resolves a foreign zone against the host.
+  // X-Next-Origin, so the server returns the user to the host.
   function hostFor(el: Element): string | undefined {
     return layerOf(el)?.host;
   }

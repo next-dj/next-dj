@@ -9,11 +9,15 @@ from typing import TYPE_CHECKING, Any, NamedTuple, get_origin
 from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
-from next.checks.common import RegistrationSubject, registration_file_errors
+from next.checks.common import RegistrationSubject, RunMemo, registration_file_errors
 from next.deps.errors import DependencyCycleError
 from next.deps.introspect import cached_type_hints
 from next.deps.resolver import current_resolver
-from next.discovery import discover_page_registrations, get_route_manager
+from next.discovery import (
+    discover_page_registrations,
+    get_route_manager,
+    iter_scanned_intercepts,
+)
 from next.introspect import HINT_ERRORS, callable_name
 from next.pages.codes import (
     E_PAGE_CONTEXT_UNCOLLECTED,
@@ -33,6 +37,7 @@ if TYPE_CHECKING:
 
     from next.pages.graph import ContextGraph
     from next.pages.registry import ContextBinding
+    from next.urls import RouteManager
 
 
 # The file router routes only this name, so a context in any other file never runs.
@@ -61,6 +66,33 @@ def load_routed_pages() -> list[tuple[str, Path]] | None:
     if route_manager is None:
         return None
     return discover_page_registrations(route_manager)
+
+
+_wrapped: RunMemo[tuple[tuple[str, Path], ...]] = RunMemo()
+
+
+def load_wrapped_pages() -> tuple[tuple[str, Path], ...]:
+    """Return the loaded pages a layout wraps, every page of an intercept left out.
+
+    An intercept answers its zones alone, and its context is the one of its target.
+    """
+    route_manager, _init_errors = get_route_manager()
+    return _wrapped.get(route_manager, lambda: _read_wrapped(route_manager))
+
+
+def _read_wrapped(route_manager: RouteManager | None) -> tuple[tuple[str, Path], ...]:
+    """Walk the intercepts of every router once and keep the routed pages outside."""
+    backends = () if route_manager is None else route_manager.backends
+    inside = {
+        page_path
+        for router in backends
+        for _root, _trail, page_path in iter_scanned_intercepts(router)
+    }
+    return tuple(
+        (url_path, page_path)
+        for url_path, page_path in load_routed_pages() or []
+        if page_path not in inside
+    )
 
 
 def loaded_page_contexts() -> list[PageContexts]:
@@ -286,5 +318,6 @@ __all__ = [
     "check_context_registration_files",
     "check_single_keyless_context",
     "load_routed_pages",
+    "load_wrapped_pages",
     "loaded_page_contexts",
 ]

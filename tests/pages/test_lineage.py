@@ -1,0 +1,66 @@
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from next.intercept import Intercept, intercepts
+from next.pages.lineage import LinePage, lineage
+from tests.support.cases.intercepts import LINE_CASES, LineCase
+
+
+ROOT = Path("/t")
+
+
+def _file(trail: str) -> Path:
+    return ROOT / trail / "page.py"
+
+
+def _publish(*rules: tuple[str, str]) -> list[Intercept]:
+    published = [Intercept(_file(target), _file(file), "(.)") for target, file in rules]
+    intercepts.publish(ROOT, published)
+    return published
+
+
+class TestLine:
+    """A routed page runs its ancestors, an intercept the line of its target first."""
+
+    @pytest.mark.parametrize("case", LINE_CASES, ids=lambda case: case.id)
+    def test_the_pages_of_a_line(self, case: LineCase) -> None:
+        _publish(*case.rules)
+
+        line = lineage(_file(case.trail))
+
+        assert line.pages == tuple(
+            LinePage(_file(page), level, role) for page, level, role in case.expected
+        )
+        assert line.target == (None if case.target is None else _file(case.target))
+
+
+def _republish_empty() -> None:
+    intercepts.publish(ROOT, [])
+
+
+class TestMemo:
+    """A line is held until the intercept table changes."""
+
+    def test_an_unchanged_table_serves_the_held_line(self) -> None:
+        _publish(("feed/[id]", "feed/(.)[id]"))
+
+        first = lineage(_file("feed/(.)[id]"))
+
+        assert lineage(_file("feed/(.)[id]")) is first
+
+    @pytest.mark.parametrize(
+        "move",
+        [
+            pytest.param(_republish_empty, id="republish"),
+            pytest.param(intercepts.clear, id="clear"),
+        ],
+    )
+    def test_a_table_change_rebuilds_the_line(self, move: Callable[[], None]) -> None:
+        _publish(("feed/[id]", "feed/(.)[id]"))
+        assert lineage(_file("feed/(.)[id]")).target == _file("feed/[id]")
+
+        move()
+
+        assert lineage(_file("feed/(.)[id]")).target is None

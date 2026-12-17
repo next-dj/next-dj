@@ -185,16 +185,34 @@ A rule whose directory lies under a nested page root belongs to the inner root a
 A body-less ``page.py`` that only carries rules to the intercepts below it publishes no rule.
 The router imports the page module of each published intercept, as it does for a routed page, so its context, metadata, actions, and access rules register.
 ``publish(root, rules, generation=)`` replaces every rule of that root in one assignment, and a root with no intercepts publishes an empty set, so a rule deleted on disk vanishes at the next reload.
-``generation`` guards against a race with a reload.
-The walk reads the table's ``generation`` before it starts, a reload bumps it, and a walk that began before the reload is refused at publish, so its stale rules never overwrite the cleared table.
-``intercepts.of(target_file)`` returns the rules over one routed page in file order with a single dictionary lookup, and ``all()`` returns every rule.
+Every publish that changes the rules of its root and every ``clear()`` draw a new ``version`` of ``InterceptTable`` from ``SERIALS`` of ``next.caches``, so a memo stamped with that version knows when a rule changed.
+A publish of the rules the root already holds changes nothing, moves no version, and returns ``False``.
+``generation`` is the version the last ``clear()`` drew, which guards against a race with a reload.
+The walk reads the table's ``generation`` before it starts, a reload clears the table and draws a new one, and a walk that began before the reload is refused at publish, so its stale rules never overwrite the cleared table.
+``intercepts.of(target_file)`` returns the rules over one routed page in file order with a single dictionary lookup, ``rule_for(file)`` returns the rule of one intercepting page by its own file, a ``Path`` or a string, and ``None`` for any other page, with a single lookup too, and ``all()`` returns every rule.
 ``RouteManager.reload()`` clears the table right after it installs the new backends and before it sends ``routes_reloaded``, so a build inside ``routes_reloaded`` publishes into the fresh table and the rebuild publishes it again.
+The first read through ``of``, ``rule_for``, ``all``, or ``version`` after a ``clear()`` publishes every page tree of the live file routers that the table does not hold yet, so a system check, a management command, and a request read the same rules whether or not a URLconf was built before.
+A memo stamped with ``version`` therefore always describes the filled table, and the memos that stamp other counters beside it read ``version`` first.
+A tree the router walked before publishes the rules it kept from that walk, and a tree it never walked is walked for its rules alone.
+That walk builds no URL pattern, registers no component, sends no ``route_registered``, imports only the intercept pages and the pages their targets name, and routes a page as the build does.
+The router keeps the rules of each tree from whichever walk comes first, so a later URLconf build publishes the same rules and changes nothing.
+A read from inside the fill, such as a page module the walk imports, takes the table as it stands, and another thread waits until the fill ends.
+``holds(root)`` tells whether a page root published since the last ``clear()``.
 
-Each published rule sends ``intercept_registered``, only when the publish was accepted.
+An ``Intercept`` holds the ``target_file``, the ``file`` of the intercepting page, and the ``marker`` of its marked directory.
+``Intercept.host`` is the parent of the marked directory, the directory whose pages link to the layer, which ``ROUTER["INTERCEPT"] = "links"`` reads to pick a rule by the page a navigation starts from, see :ref:`topics-router-intercept`.
+
+Each published rule sends ``intercept_registered``, only when the publish changed the rules of its root.
 The table is read at request time to pick the intercepting page that serves a zone request over its target.
 
+``next.pages.lineage`` reads the table to give each page its line, the ``page.py`` files whose context a render of the page runs, outermost first.
+``lineage(file_path)`` returns a ``Lineage`` of ``LinePage`` entries, each with its ``file``, its ``level``, and its ``LineRole``, and the ``target`` an intercepting page serves over, ``None`` for a routed page.
+The line of a routed page is its ancestors on disk followed by the page, ``INHERITED`` and then ``OWN``.
+The line of an intercepting page is the ancestors of the target as ``INHERITED``, the target as ``BASE``, the ``page.py`` files from the marked directory down as ``INHERITED``, and the page as ``OWN``, and it leaves out every ``page.py`` above the marked directory.
+The memo of a line is stamped with the version of the table, and the context registry, the metadata chain, and the access rule of a page compare the same version, so a republished root rebuilds them.
+
 ``manage.py routes`` lists an intercepting page as an extra row right after the row of its target.
-``manage.py permissions`` lists it with the kind ``intercept`` and the access rule of its own chain.
+``manage.py permissions`` lists it with the kind ``intercept`` and the rule of its target joined with the chain of its own file.
 :doc:`/content/ref/management` describes both tables.
 
 Trees placed by pages()
@@ -219,7 +237,7 @@ Reload mechanics
 
 1. Rebuilds the backend list from ``PAGE_BACKENDS``, sending ``page_backend_loaded`` once per entry the shared loader instantiates.
 2. Publishes the new list in one assignment, so a read racing the build never sees a partial one.
-3. Clears the intercept table, so the rebuild publishes it afresh.
+3. Clears the intercept table, so the next read of it or the rebuild publishes it afresh.
 4. Bumps the version counter that invalidates the cached pattern concat and the resolver's route index.
 5. Clears the Django URL resolver cache.
 6. Emits the ``routes_reloaded`` signal.
@@ -310,7 +328,7 @@ Extension points
 - Subscribe to ``routes_reloaded`` to observe the rebuild itself, sent by the ``RouteManager`` class with no keyword arguments.
 
 - Subscribe to ``intercept_registered`` to observe each intercept rule the file router publishes.
-  It fires once per rule with ``sender=FilePageBackend`` and the ``target_file``, ``file_path``, and ``marker`` keyword arguments, and only after the table accepted the publish.
+  It fires once per rule with ``sender=FilePageBackend`` and the ``target_file``, ``file_path``, and ``marker`` keyword arguments, and only after the publish changed the rules of its tree.
 
 The signals above are the whole signal surface of the URL area.
 See :doc:`/content/ref/signals` for their payloads and :doc:`/content/topics/signals` for the wider catalog.

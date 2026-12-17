@@ -56,7 +56,7 @@ Reach for ``modelformset_factory`` when the set has to load an existing queryset
    from notes.forms import NoteFormSet
 
    from next import action
-   from next.forms import redirect_to_origin
+   from next.forms import redirect_back
 
    def build_bulk_formset() -> tuple[type[BaseFormSet], dict]:
        return NoteFormSet, {"initial": [{"title": "Draft"}]}
@@ -66,7 +66,7 @@ Reach for ``modelformset_factory`` when the set has to load an existing queryset
        for row in form:
            if row.cleaned_data and not row.cleaned_data.get("DELETE"):
                row.save()
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 Passing a formset class directly to ``form_class`` is accepted at decoration time but fails at request time, because the dispatcher calls ``get_initial`` on a directly passed class and Django formset classes have none.
 Register a factory callable that returns a ``(FormSetClass, init_kwargs)`` tuple instead.
@@ -166,7 +166,7 @@ Use ``modelformset_factory`` for editing several existing instances.
    from notes.models import Note
 
    from next import action, context
-   from next.forms import redirect_to_origin
+   from next.forms import redirect_back
 
    @context("edit_all_notes")
    def edit_formset() -> SimpleNamespace:
@@ -179,7 +179,7 @@ Use ``modelformset_factory`` for editing several existing instances.
    @action("edit_all_notes", form_class=build_edit_formset)
    def edit_all_notes(request: HttpRequest, form: NoteEditFormSet) -> HttpResponseRedirect:
        form.save()
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 The ``@context("edit_all_notes")`` callable publishes a bound formset under the action-named key the ``{% form %}`` tag reads.
 The handler receives the same formset for save.

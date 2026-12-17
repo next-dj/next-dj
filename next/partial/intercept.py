@@ -1,25 +1,19 @@
 """Selection of the intercept page that serves a zone request over its target."""
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from django.core.exceptions import PermissionDenied
-
-from next.deps import render_dep_cache
-from next.intercept import intercepts
-from next.pages import page
+from next.intercept import Intercept, intercepts
 from next.pages.access import PageRefusal
 
-from .errors import ForeignPageNotAuthorizedError
+from .headers import partial_intent
 from .registry import zones_served
+from .signals import intercept_access_denied
 
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
     from pathlib import Path
 
     from django.http import HttpRequest
-
-    from next.intercept import Intercept
 
 
 def pick_intercept(target_file: "Path", zones: tuple[str, ...]) -> "Intercept | None":
@@ -35,36 +29,37 @@ def pick_intercept(target_file: "Path", zones: tuple[str, ...]) -> "Intercept | 
     )
 
 
-def refuse_intercept(
-    page_path: "Path", request: "HttpRequest", url_kwargs: "Mapping[str, Any]"
+def served_page(request: "HttpRequest", page_path: "Path") -> "Path":
+    """Return the intercept serving the zones of `request` over `page_path`, else it.
+
+    The pick reads no method and checks no access, so the caller admits what it gets.
+    """
+    rule = pick_intercept(page_path, partial_intent(request).zones)
+    return page_path if rule is None else rule.file
+
+
+def intercept_refused(
+    request: "HttpRequest", target: "Path", refusal: PageRefusal
 ) -> None:
-    """Raise `ForeignPageNotAuthorizedError` when the rule of a page refuses `request`.
+    """Send `intercept_access_denied` for the intercept over `target` that refused."""
+    if intercept_access_denied.has_listeners(Intercept):
+        intercept_access_denied.send(
+            sender=Intercept,
+            file_path=refusal.file_path,
+            target_file=target,
+            request=request,
+            status=refusal.status,
+            reason="raised" if refusal.error is not None else "response",
+        )
 
-    Its guard steps answer with the rule, and a broken chain raises its import failure.
-    """
-    outcome = page.admits(page_path, request, url_kwargs, render_dep_cache(request))
-    if isinstance(outcome, PageRefusal):
-        error = outcome.error
-        if error is not None and not isinstance(error, PermissionDenied):
-            raise error
-        raise ForeignPageNotAuthorizedError(page_path, outcome.status)
 
+class InterceptServing:
+    """The serving port the forms area reads, the intercept pick and its refusal."""
 
-def resolve_served_page(
-    target_file: "Path",
-    zones: tuple[str, ...],
-    request: "HttpRequest",
-    url_kwargs: "Mapping[str, Any]",
-) -> "Path":
-    """Return the page that serves `zones` of `target_file`, its access checked first.
+    __slots__ = ()
 
-    A refused intercept raises `ForeignPageNotAuthorizedError`, never falling back.
-    """
-    rule = pick_intercept(target_file, zones)
-    if rule is None:
-        return target_file
-    refuse_intercept(rule.file, request, url_kwargs)
-    return rule.file
+    pick = staticmethod(served_page)
+    refused = staticmethod(intercept_refused)
 
 
 def _serves_all(page_path: "Path", target_file: "Path", zones: tuple[str, ...]) -> bool:
@@ -73,4 +68,4 @@ def _serves_all(page_path: "Path", target_file: "Path", zones: tuple[str, ...]) 
     return all(name in served for name in zones)
 
 
-__all__ = ["pick_intercept", "refuse_intercept", "resolve_served_page"]
+__all__ = ["InterceptServing", "intercept_refused", "pick_intercept", "served_page"]

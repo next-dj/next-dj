@@ -11,7 +11,7 @@ from django.db.models import Model
 from django.forms import BaseFormSet
 from django.http import HttpResponse, HttpResponseBase, HttpResponseRedirect
 
-from next.forms.origin import resolve_origin
+from next.forms.origin import form_origin
 from next.introspect import callable_name, code_filename
 from next.pages import page
 from next.pages.responses import frame_page_response
@@ -169,7 +169,7 @@ def _origin_rerender_response(
 
     The response skips `backend.shape_response`, so INVALID envelopes stay untouched.
     """
-    origin_match = resolve_origin(request)
+    origin_match = form_origin(request)
     if origin_match is None:
         raise BadRequest(MISSING_ORIGIN)
     if origin_match.page_path is None:

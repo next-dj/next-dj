@@ -292,11 +292,26 @@ def _rule(guard: ActionGuard) -> AccessRule:
 class TestCheckAccess:
     """_check_access enforces AccessMixin semantics on the dispatch request."""
 
-    def test_request_without_user_redirects_to_login(self, rf) -> None:
-        request = rf.post("/_next/form/x/", {"_next_form_origin": "/boards/2/"})
+    @pytest.mark.parametrize(
+        ("host", "location"),
+        [
+            pytest.param(None, "/accounts/login/?next=/boards/2/", id="form-page"),
+            pytest.param(
+                "/board/3/?tab=a",
+                "/accounts/login/?next=/board/3/%3Ftab%3Da",
+                id="layer-host",
+            ),
+        ],
+    )
+    def test_login_returns_to_the_return_page(
+        self, rf, host: str | None, location: str
+    ) -> None:
+        extra = {} if host is None else {"HTTP_X_NEXT_ORIGIN": host}
+        data = {"_next_form_origin": "/boards/2/"}
+        request = rf.post("/_next/form/x/", data, **extra)
         denial = _check_access(request, _rule(ActionGuard(login_required=True)))
         assert denial is not None
-        assert denial.url == "/accounts/login/?next=/boards/2/"
+        assert denial.url == location
 
     def test_anonymous_user_redirects_with_root_fallback(self, rf) -> None:
         request = rf.post("/_next/form/x/")

@@ -89,6 +89,7 @@ class Scan:
 
 _NO_GUARD: Final = Scan(guards=False)
 _SCANNED: BoundedCache[object, Scan] = BoundedCache(depends=())
+_BODIES: BoundedCache[object, Scan] = BoundedCache(depends=())
 _REFUSALS: BoundedCache[object, bool] = BoundedCache(depends=())
 
 
@@ -232,6 +233,8 @@ def _injected(
     resolved: set[object],
     seen: set[object],
     hidden: list[str],
+    *,
+    rows: bool,
 ) -> bool:
     """Return whether the resolver fills a parameter of `func` with a 404 by contract.
 
@@ -242,12 +245,12 @@ def _injected(
     except (ValueError, TypeError):
         return False
     for param in parameters:
-        if names_object(param.annotation):
+        if rows and names_object(param.annotation):
             return True
         factory = _factory(param.default)
         if factory is not None and factory not in resolved:
             resolved.add(factory)
-            if _settles(factory, resolved, seen, hidden):
+            if _settles(factory, resolved, seen, hidden, rows=rows):
                 return True
     return False
 
@@ -257,26 +260,29 @@ def _settles(
     resolved: set[object],
     seen: set[object],
     hidden: list[str],
+    *,
+    rows: bool,
 ) -> bool:
     """Return whether resolving the parameters of `func` or running it guards."""
-    return _injected(func, resolved, seen, hidden) or any(
+    return _injected(func, resolved, seen, hidden, rows=rows) or any(
         layer not in seen and _walk(layer, 0, seen, hidden) for layer in _layers(func)
     )
 
 
-def _scan(func: Callable[..., object]) -> Scan:
+def _scan(func: Callable[..., object], *, rows: bool) -> Scan:
     """Return the scan of `func`, read once per outermost function object."""
     layers = tuple(_layers(func))
     if not layers:
         return _NO_GUARD
-    held = _SCANNED.get(layers[0])
+    held_scans = _SCANNED if rows else _BODIES
+    held = held_scans.get(layers[0])
     if held is not None:
         return held
     seen: set[object] = set()
     hidden: list[str] = []
-    found = _settles(func, set(), seen, hidden)
+    found = _settles(func, set(), seen, hidden, rows=rows)
     scan = Scan(guards=found, hidden=() if found else tuple(dict.fromkeys(hidden)))
-    _SCANNED[layers[0]] = scan
+    held_scans[layers[0]] = scan
     return scan
 
 
@@ -285,7 +291,15 @@ def scans_as_guard(func: Callable[..., object]) -> bool:
 
     Names resolve against the globals and closure of each function the scan reads.
     """
-    return _scan(func).guards
+    return _scan(func, rows=True).guards
+
+
+def scans_body_as_guard(func: Callable[..., object]) -> bool:
+    """Return whether `func` answers 404, 403 or 400 past the rows an admission loads.
+
+    A `DObject` parameter is left out, while a factory a parameter names is read.
+    """
+    return _scan(func, rows=False).guards
 
 
 def scans_as_refusal(func: Callable[..., object]) -> bool:
@@ -316,8 +330,8 @@ def _mentions(func: FunctionType) -> bool:
 
 
 def hidden_guards(func: Callable[..., object]) -> tuple[str, ...]:
-    """Return the functions past `DEPTH` whose source names a guard the scan missed."""
-    return _scan(func).hidden
+    """Return the functions past `DEPTH` naming a guard that the body scan missed."""
+    return _scan(func, rows=False).hidden
 
 
 __all__ = [
@@ -330,4 +344,5 @@ __all__ = [
     "hidden_guards",
     "scans_as_guard",
     "scans_as_refusal",
+    "scans_body_as_guard",
 ]

@@ -13,6 +13,7 @@ from next.pages import page as page_manager
 from next.pages.access import PageRefusal
 from next.partial import keys
 from next.partial.headers import set_partial_vary
+from next.partial.intercept import served_page
 from next.partial.patches import Patches, PatchResponse, finished_zone, redirected
 from next.partial.render import render_zone
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
@@ -87,7 +88,7 @@ def _shape_invalid(
     patches = Patches(request)
     form = outcome.form
     uid = outcome.uid or ""
-    page_path = served_target(request, outcome.page_path, outcome.url_kwargs or {})
+    page_path = served_target(request, outcome.page_path)
     zone = form_zone(request, page_path)
     if zone is not None:
         overrides = zone_overrides(form, outcome.wizard, outcome.action_name)
@@ -120,7 +121,7 @@ def _shape_advance(
 ) -> HttpResponse:
     """Shape a wizard step advance as a master-zone morph, never a redirect.
 
-    A denial by the next step's page falls back to the plain redirect.
+    The next step renders on the page serving the zones, and its denial redirects.
     """
     wizard = outcome.wizard
     redirect_to = outcome.redirect_to
@@ -133,11 +134,12 @@ def _shape_advance(
     target = resolve_step_target(request, redirect_to)
     if target is None:
         return _step_redirect(redirect_to)
-    page_path, url_kwargs = target
+    step_page, url_kwargs = target
     # The step URL comes from the posted origin, so only the wizard's own page morphs.
-    if page_path != outcome.page_path or _step_denies(
-        request, page_path, url_kwargs, redirect_to
-    ):
+    if step_page != outcome.page_path:
+        return _step_redirect(redirect_to)
+    page_path = served_page(request, step_page)
+    if _step_denies(request, page_path, url_kwargs, redirect_to):
         return _step_redirect(redirect_to)
     next_wizard = type(wizard)(
         request=request, url_kwargs=url_kwargs, base_path=redirect_to

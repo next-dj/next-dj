@@ -9,6 +9,7 @@ from next.conf.sentinels import UNSET
 from next.deps.cache import DependencyCache
 from next.deps.context import ResolutionContext
 from next.pages import access as pages_access, grants as pages_grants, page
+from next.pages.access import ADMITTED, Admission, PageRefusal
 from next.pages.grants import (
     Grant,
     forget_result,
@@ -103,9 +104,13 @@ def _post(rf, user: object, url: str = "/_next/form/x/") -> HttpRequest:
     return request
 
 
-def _admit(page_path: Path, request: HttpRequest, **options: object) -> object:
+def _admit(page_path: Path, request: HttpRequest, **options: object) -> Admission:
     options.setdefault("visit_url", "/p/")
-    return page.admission(page_path, request, {}, {}, **options)
+    return page.admits(page_path, request, {}, {}, **options)
+
+
+def _status(outcome: Admission) -> int | None:
+    return outcome.status if isinstance(outcome, PageRefusal) else None
 
 
 class TestOneGrantARequest:
@@ -115,8 +120,8 @@ class TestOneGrantARequest:
         page_path = _page(tmp_path)
         request = _post(rf, member)
 
-        assert _admit(page_path, request) is None
-        assert _admit(page_path, request) is None
+        assert _admit(page_path, request) is ADMITTED
+        assert _admit(page_path, request) is ADMITTED
 
         assert ran == ["early", "gate GET"]
         assert len(asked) == 1
@@ -128,9 +133,10 @@ class TestOneGrantARequest:
         request = _post(rf, member)
 
         _admit(page_path, request)
-        with pytest.raises(PermissionDenied):
-            _admit(page_path, request, visit_url="/p/?deny=1")
+        denied = _admit(page_path, request, visit_url="/p/?deny=1")
 
+        assert isinstance(denied, PageRefusal)
+        assert isinstance(denied.error, PermissionDenied)
         assert ran == ["early", "gate GET", "early", "gate GET"]
         assert len(asked) == 1
 
@@ -156,7 +162,7 @@ class TestOneGrantARequest:
         other = User.objects.create_user("other", password="x")
 
         _admit(page_path, request)
-        page.admission(page_path, request, {"pk": 3}, {}, visit_url="/p/")
+        page.admits(page_path, request, {"pk": 3}, {}, visit_url="/p/")
         request.user = other
         _admit(page_path, request)
         _admit(page_path, _post(rf, other))
@@ -167,9 +173,9 @@ class TestOneGrantARequest:
         page_path = _page(tmp_path)
         request = _post(rf, AnonymousUser())
 
-        assert _admit(page_path, request).status_code == 302
-        assert _admit(page_path, request).status_code == 302
+        refusals = [_admit(page_path, request) for _ in range(2)]
 
+        assert [_status(refusal) for refusal in refusals] == [302, 302]
         assert len(asked) == 2
         assert next_of(request).grants is None
 
@@ -189,9 +195,7 @@ class TestOneGrantARequest:
             lifted = _admit(page_path, request, visit_url="/open/", lifted=True)
             asked = _admit(page_path, request, visit_url="/open/")
 
-        assert lifted is None
-        assert asked is not None
-        assert asked.status_code == 302
+        assert (_status(lifted), _status(asked)) == (None, 302)
 
 
 class TestGuardResults:
@@ -229,7 +233,7 @@ class TestGuardResults:
 
         _admit(page_path, request)
         spend_grants(request)
-        assert _admit(page_path, request) is None
+        assert _admit(page_path, request) is ADMITTED
         page.build_render_context(page_path, request, {})
 
         assert ran == ["early", "gate GET", "early", "favor", "gate GET", "late"]

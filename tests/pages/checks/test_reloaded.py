@@ -18,6 +18,17 @@ _TRIP_PAGE = (
     "@context('title')\n"
     "def title():\n    return 'T'\n"
 )
+_ROW_TRIP = (
+    "from django.contrib.auth.models import Group\n"
+    "from django.http import Http404\n"
+    "from next import page\n"
+    "from next.deps import DObject\n"
+    "from next.pages import context\n\n"
+    "page.public()\n\n"
+    "@context('item')\n"
+    "def item(group: DObject[Group]):\n"
+    "    {body}\n"
+)
 _LOADED = 'from next.components import component\n\ncomponent.defer("load")\n'
 
 
@@ -39,7 +50,7 @@ def _trip_tree(root: Path, body: str, *, guard: str = "", **files: str) -> Path:
 
 
 class TestReloadedGuards:
-    """next.pages.W031 flags an unguarded status check of a page a trip reloads."""
+    """next.pages.W033 flags an unguarded status check of a page a trip reloads."""
 
     @pytest.mark.parametrize(
         "body",
@@ -56,10 +67,33 @@ class TestReloadedGuards:
         messages = run_check(check_hidden_guards, root, COMPONENT_BACKENDS=COMPONENTS)
 
         assert [(m.id, Path(m.obj).resolve()) for m in messages] == [
-            ("next.pages.W031", page_file.resolve())
+            ("next.pages.W033", page_file.resolve())
         ]
         assert "never runs it" in messages[0].msg
         assert "guard=True" in messages[0].hint
+
+    @pytest.mark.parametrize(
+        ("body", "flagged"),
+        [
+            pytest.param("raise Http404", True, id="raising-body"),
+            pytest.param("return group.name", False, id="row-alone"),
+        ],
+    )
+    def test_a_row_parameter_leaves_the_body_to_the_scan(
+        self, tmp_path: Path, body: str, *, flagged: bool
+    ) -> None:
+        root = tmp_path / "pages"
+        page_file = _trip_tree(
+            root,
+            "{% component 'card' %}",
+            **{"home/page.py": _ROW_TRIP.format(body=body)},
+        )
+
+        messages = run_check(check_hidden_guards, root, COMPONENT_BACKENDS=COMPONENTS)
+
+        assert [(m.id, Path(m.obj).resolve()) for m in messages] == (
+            [("next.pages.W033", page_file.resolve())] if flagged else []
+        )
 
     @pytest.mark.parametrize(
         ("body", "guard"),

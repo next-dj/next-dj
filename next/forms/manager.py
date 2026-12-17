@@ -11,6 +11,7 @@ from django.urls import clear_url_caches
 
 from next.backends import BackendListManager, backend_entries, load_backends
 from next.caches import FRAMEWORK, SERIALS
+from next.intercept import intercepts
 from next.introspect import refuse_async
 
 from .backends import FormActionBackend, declaring_files
@@ -362,6 +363,23 @@ def resolve_component_anchor(
     return None
 
 
+def resolve_page_anchor(
+    action_name: str, page_path: str
+) -> "tuple[str, ActionMeta | None]":
+    """Return the anchor a page template looks an action up under, with its exact meta.
+
+    An intercept page reaches the actions of its target before the shared registry.
+    """
+    rule = intercepts.rule_for(page_path)
+    if rule is None:
+        return page_path, None
+    for anchor in (page_path, str(rule.target_file)):
+        meta = resolve_component_anchor(action_name, anchor)
+        if meta is not None:
+            return anchor, meta
+    return page_path, None
+
+
 def build_form_namespace_for_action(
     action_name: str, request: "HttpRequest", page_path: str | None = None
 ) -> types.SimpleNamespace | None:
@@ -392,4 +410,5 @@ __all__ = [
     "build_form_namespace_for_action",
     "form_action_manager",
     "resolve_component_anchor",
+    "resolve_page_anchor",
 ]

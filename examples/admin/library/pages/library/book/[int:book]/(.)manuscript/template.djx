@@ -1,6 +1,6 @@
 {% zone "manuscript-peek" %}
 <div class="w-full max-w-[32rem] space-y-4">
-  {% #component "page_header" eyebrow="Manuscript" title=peek.book.title description=peek.book.author.full_name %}{% /component %}
+  {% #component "page_header" eyebrow="Manuscript" title=book.title description=book.author.full_name %}{% /component %}
 
   <dl class="grid grid-cols-2 gap-3 text-sm">
     <div class="rounded-lg border border-border bg-card px-3 py-2">
@@ -18,8 +18,8 @@
   {% else %}
     <p class="text-sm text-muted-foreground">No chapters yet.</p>
   {% endif %}
-  {% if peek.book.summary %}
-    <p class="text-sm text-muted-foreground">{{ peek.book.summary }}</p>
+  {% if book.summary %}
+    <p class="text-sm text-muted-foreground">{{ book.summary }}</p>
   {% endif %}
 
   <div class="flex justify-end">

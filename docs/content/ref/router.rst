@@ -192,7 +192,7 @@ A navigation is a ``GET`` of the page URL with these request headers.
        ``full`` is sent at the press of a link and asks for the page as a navigation gets it, jobs run and the answer streamed when the server can stream.
        ``request.next.depth`` is ``PrefetchDepth.SHELL`` or ``PrefetchDepth.FULL`` accordingly.
    * - ``X-Next-Origin``
-     - The path and query the browser navigates from, which decides between pushing and replacing the history entry and, under ``ROUTER["INTERCEPT"] = "links"``, whether a link to an intercepted page opens its layer.
+     - The path and query the browser navigates from, which decides between pushing and replacing the history entry and, under ``ROUTER["INTERCEPT"] = "links"``, whether a link to an intercepted page opens its layer and which intercept serves it, by the page that path resolves to.
        A value that is no same-site path is ignored.
    * - ``X-Next-Version``
      - The asset version the browser holds, answered ``409`` when it differs from the server's.
@@ -224,11 +224,11 @@ A slot morph targets ``{"slot": id}``, a body morph ``{"body": true}``, and a ha
      - A page that declares ``navigate=False``, a path that opens with ``//``, or a ``render()`` that returns a response of its own other than a redirect.
        A redirect past a login, a logout, a changed session key, a ``router_clear`` call, or a rotated CSRF token gets one too, the cookies of the redirect included.
    * - ``200`` ``layer.open`` envelope
-     - A navigation from another page to a page an intercept targets, under ``ROUTER["INTERCEPT"] = "links"``.
+     - A navigation to a page an intercept targets from a page below the host of that intercept, under ``ROUTER["INTERCEPT"] = "links"``.
    * - ``200`` event stream
      - A navigation of a page whose ``stream`` boundaries follow the envelope.
    * - ``204``
-     - A prefetch of a page that declares ``prefetch=False`` or ``navigate=False``, or of an intercepted page under ``ROUTER["INTERCEPT"] = "links"``.
+     - A prefetch of a page that declares ``prefetch=False`` or ``navigate=False``, or a prefetch that would open the layer of an intercept under ``ROUTER["INTERCEPT"] = "links"``.
    * - ``403``
      - ``Sec-Fetch-Site`` names anything but ``same-origin``.
    * - ``409``

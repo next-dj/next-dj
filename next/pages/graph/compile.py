@@ -29,7 +29,6 @@ class ContextGraph:
     needs: tuple[frozenset[int], ...]
     layers: tuple[tuple[int, ...], ...]
     parallel: bool
-    shielded: frozenset[str]
     guarded: bool
     reads: tuple[frozenset[int], ...] = ()
     shared: frozenset[str] = frozenset()
@@ -69,12 +68,11 @@ def _writers(graph: ContextGraph, key: str) -> Iterator[int]:
     keyed = [index for index, step in enumerate(steps) if step.key == key]
     yield from keyed
     last = keyed[-1] if keyed else -1
-    shielded = key in graph.shielded
     for index, step in enumerate(steps):
         if step.key is not None or index <= last:
             continue
-        ancestor = step.group >= 0
-        if (ancestor and keyed) or (not ancestor and shielded):
+        ancestor = step.group >= 0 and not step.base
+        if (ancestor and keyed) or (not ancestor and key in step.shields):
             continue
         yield index
 
@@ -105,7 +103,7 @@ def _needs(steps: tuple[Step, ...], index: int, reads: CallableReads) -> frozens
     An inherited keyed step reads the keys before it to decide whether it runs at all.
     """
     step = steps[index]
-    decides = step.group >= 0 and step.key is not None
+    decides = step.group >= 0 and step.key is not None and not step.base
     by_name = bool(reads.keys)
     found: set[int] = set()
     for earlier, before in enumerate(steps[:index]):
@@ -133,7 +131,7 @@ def _named(
 
 
 def compile_graph(
-    steps: tuple[Step, ...], shielded: frozenset[str], resolver: DependencyResolver
+    steps: tuple[Step, ...], resolver: DependencyResolver
 ) -> ContextGraph:
     """Compile the layers of `steps`, each step one layer below the last it reads."""
     analysis = Analysis(resolver)
@@ -160,7 +158,6 @@ def compile_graph(
         tuple(needs),
         layers,
         parallel,
-        shielded,
         any(step.guard for step in steps),
         reads=tuple(named),
         shared=frozenset(name for name, count in counts.items() if count > 1),

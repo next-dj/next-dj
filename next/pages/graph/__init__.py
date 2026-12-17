@@ -1,6 +1,6 @@
 """The dependency graph the context callables of an async page render run along."""
 
-from .blame import Blame, blame, blaming
+from .blame import Blame, blame, blaming, groups_at
 from .compile import ContextGraph, Selection, closure, compile_graph, select
 from .merge import RunOrder, Step, keyless_result, keyless_shape_error
 from .run import GuardAnswer, Phase, acollect, arun_phase, collect, merged, run_phase
@@ -23,6 +23,7 @@ __all__ = [
     "closure",
     "collect",
     "compile_graph",
+    "groups_at",
     "keyless_result",
     "keyless_shape_error",
     "merged",

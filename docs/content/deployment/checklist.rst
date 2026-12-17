@@ -260,8 +260,8 @@ The access checks run under a plain ``check`` as well, and a release resolves ea
 
 - :checkcode:`next.forms.W018` reports actions in a page tree that no access declaration covers, once the project declares access anywhere.
 - :checkcode:`next.forms.W019` reports actions outside every page tree that state no access, which dispatch refuses with ``403``.
-- :checkcode:`next.pages.E050` reports a ``render()`` that refuses a visitor on a page that runs no guard step, so its actions, zones, and reloads skip that refusal.
-- :checkcode:`next.pages.W031` reports a deferred ``@context`` callable that raises a status after the shell went out.
+- :checkcode:`next.pages.E060` reports a ``render()`` that refuses a visitor on a page that declares no guard step, so its actions, zones, and reloads skip that refusal.
+- :checkcode:`next.pages.W033` reports a deferred ``@context`` callable whose body can raise a status after the shell went out.
 - :checkcode:`next.defer.W004` reports a client-trip component call under a template condition that no access rule repeats.
 - :checkcode:`next.defer.W014` reports boundary tokens bound to nobody in a project running ``AuthenticationMiddleware``.
 - :checkcode:`next.defer.W012` reports a cache token storage that leaves ``CACHE_ALIAS`` unset, so its claims land in the ``default`` cache.

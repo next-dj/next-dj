@@ -11,14 +11,12 @@ from next.components.defer import defer_declarations
 from next.components.nodes import ComponentTagNode
 from next.components.sources import get_components_manager
 from next.components.trip import client_mode
-from next.deps.resolver import current_resolver
 from next.introspect import callable_name
 from next.pages.codes import (
     W_CONTEXT_UNGUARDED_STATUS,
     W_DEFERRED_READ_OUTSIDE_BOUNDARY,
 )
-from next.pages.gating import answers_by_contract
-from next.pages.guards import hidden_guards, scans_as_guard
+from next.pages.guards import hidden_guards, scans_body_as_guard
 from next.pages.loaders import (
     layout_chain,
     load_page_module,
@@ -29,7 +27,7 @@ from next.pages.loaders import (
 from next.pages.manager import page
 
 from .composed import component_templates, iter_composed_pages
-from .contexts import load_routed_pages
+from .contexts import load_routed_pages, load_wrapped_pages
 from .reads import template_names
 
 
@@ -119,18 +117,23 @@ def _metadata_reads(page_path: Path, plan: SplitPlan) -> Iterator[CheckMessage]:
 
 @register(Tags.templates, NEXT)
 def check_gated_reads(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a gated key read outside a page boundary (`next.pages.W028`)."""
+    """Warn about a gated key read outside a page boundary (`next.pages.W028`).
+
+    No layout wraps the zones an intercept answers, so only its own files are read.
+    """
+    wrapped = {page_path for _url, page_path in load_wrapped_pages()}
     warnings: list[CheckMessage] = []
     for page_path, plan in _gated_plans():
-        warnings.extend(_template_reads(page_path, plan))
+        if page_path in wrapped:
+            warnings.extend(_template_reads(page_path, plan))
         warnings.extend(_loading_reads(page_path, plan))
         warnings.extend(_metadata_reads(page_path, plan))
     return warnings
 
 
 def _answer(func: Callable[..., object]) -> str | None:
-    """Return how the guard scan sees `func` answer a status, `None` for not at all."""
-    if scans_as_guard(func):
+    """Return how the body scan sees `func` answer a status, `None` for not at all."""
+    if scans_body_as_guard(func):
         return "answers 404, 403 or 400"
     hidden = hidden_guards(func)
     if hidden:
@@ -209,9 +212,8 @@ def _deferred_answers(page_path: Path, plan: SplitPlan) -> Iterator[CheckMessage
 
 def _reloaded_answers(page_path: Path) -> Iterator[CheckMessage]:
     """Yield a warning per unguarded callable answering a status on a trip page."""
-    resolver = current_resolver()
     for step in page.contexts.graph(page_path).steps:
-        if step.guard or answers_by_contract(step.func, resolver):
+        if step.guard:
             continue
         answer = _answer(step.func)
         if answer is not None:
@@ -220,7 +222,7 @@ def _reloaded_answers(page_path: Path) -> Iterator[CheckMessage]:
 
 @register(Tags.templates, NEXT)
 def check_hidden_guards(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about an unguarded callable seen answering a status (`next.pages.W031`).
+    """Warn about an unguarded callable seen answering a status (`next.pages.W033`).
 
     It runs after the first byte under a `loading.djx`, and never on a client trip.
     """

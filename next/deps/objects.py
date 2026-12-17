@@ -214,6 +214,9 @@ class _Rows(NamedTuple):
     not_found: str
 
 
+_ROW_KEY_HEAD: Final = "DObject["
+"""The start of every key a row is cached under, its model label and pk following."""
+
 _rows_of: dict[type[Model], _Rows] = {}
 
 
@@ -226,7 +229,7 @@ def _rows(model: type[Model]) -> _Rows:
     if held is None:
         held = _rows_of[model] = _Rows(
             _scoped_query(model),
-            f"DObject[{model._meta.label_lower}]",
+            f"{_ROW_KEY_HEAD}{model._meta.label_lower}]",
             f"No {model._meta.object_name} matches the given query.",
         )
     return held
@@ -465,6 +468,17 @@ def url_row(
     )
     resolver = current_resolver()
     return _pk_row(_rows(model), meta.pk.to_python, raw, resolver, context, None)
+
+
+def loaded_rows(
+    cache: Mapping[str, object], held: Mapping[str, object]
+) -> dict[str, object]:
+    """Return the rows `cache` holds by their cache keys, less the keys `held` has."""
+    return {
+        key: row
+        for key, row in cache.items()
+        if key.startswith(_ROW_KEY_HEAD) and key not in held
+    }
 
 
 _SCOPE_READS: Final[KeyedMemo[int, bool]] = KeyedMemo(depends=(FRAMEWORK,))

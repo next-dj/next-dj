@@ -9,7 +9,7 @@ from next.diagnostics import status_kept
 from next.pages import page
 from next.pages.boundaries import Caught, boundary_scope
 
-from .origin import resolve_origin
+from .origin import form_origin
 
 
 if TYPE_CHECKING:
@@ -92,7 +92,7 @@ def _bind_form(
         namespace = types.SimpleNamespace(form=form)
         # An overridden wizard is bound to its step, a rebuild would use the old origin.
         if wizard_class is not None and "wizard" not in overrides:
-            origin_match = resolve_origin(request)
+            origin_match = form_origin(request)
             origin = origin_match.path if origin_match is not None else ""
             wizard = wizard_class(
                 request=request, url_kwargs=url_kwargs, base_path=origin

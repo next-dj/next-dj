@@ -11,12 +11,13 @@ from functools import partial
 from typing import TYPE_CHECKING, Final
 
 from next.intercept import intercepts
-from next.lifecycle import Share
+from next.lifecycle import Gate, Share
 from next.pages.boundaries import Caught
 from next.pages.manager.bodies import BodyResolution
 from next.requests import PrefetchDepth, RequestKind, depth_of
 
 from .headers import partial_intent
+from .intercept import served_page
 from .layers import layer_links
 from .stream import Streamable, streamable
 from .view import plain_zone_response, zone_response
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     from django.http.response import HttpResponseBase
     from django.template import Template
 
-    from next.lifecycle import Claiming, Gate, PageCall, PageFacts
+    from next.lifecycle import Claiming, PageCall, PageFacts
 
 
 NAME: Final = "partial"
@@ -102,16 +103,18 @@ def _zone(
     intent = partial_intent(request)
     if template is not None and not intercepts.of(file_path):
         return plain_zone_response(
-            file_path, intent, request, dict(call.kwargs), template, origin=links
+            file_path,
+            intent,
+            request,
+            dict(call.kwargs),
+            template,
+            origin=links,
+            dep_cache=call.dep_cache,
         )
     body = call.body
     return zone_response(
-        file_path,
-        intent,
-        request,
+        call,
         dynamic_body=isinstance(body, BodyResolution) and body.dynamic,
-        url_kwargs=dict(call.kwargs),
-        dep_cache=call.dep_cache,
         caught=body if isinstance(body, Caught) else None,
     )
 
@@ -119,6 +122,19 @@ def _zone(
 def _claimed(request: HttpRequest) -> RequestKind | None:
     """Return `ZONE` for a partial request that names zones."""
     return RequestKind.ZONE if partial_intent(request).zones else None
+
+
+def _picked(call: PageCall) -> None:
+    """Name the intercept serving a safe zone read as the page the admission asks.
+
+    The pick renders nothing, and an unsafe request keeps its page, never an intercept.
+    """
+    request = call.request
+    if partial_intent(request).safe:
+        call.served = served_page(request, call.file_path)
+
+
+_ZONE_GATE: Final = Gate(admit=_picked)
 
 
 class PartialParticipant:
@@ -130,9 +146,9 @@ class PartialParticipant:
         """Return the claim of a zone request."""
         return _claimed
 
-    def gate(self, _kind: RequestKind) -> Gate | None:
-        """Return no gate, the router gates every zone request."""
-        return None
+    def gate(self, kind: RequestKind) -> Gate | None:
+        """Return the gate picking the page that serves a zone request."""
+        return _ZONE_GATE if kind is RequestKind.ZONE else None
 
     def share(self, facts: PageFacts) -> Share | None:
         """Return the zone serve, the navigation stream block or the layer block."""

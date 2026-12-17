@@ -14,11 +14,19 @@ class TestRouteAccessPort:
             "create_backend",
             "create_manager",
             "page_kwargs",
+            "publish_intercepts",
             "url_parser",
         ]
 
     @pytest.mark.parametrize(
-        "name", ["create_backend", "create_manager", "page_kwargs", "url_parser"]
+        "name",
+        [
+            "create_backend",
+            "create_manager",
+            "page_kwargs",
+            "publish_intercepts",
+            "url_parser",
+        ],
     )
     def test_implementation_parameters_match_the_port(self, name) -> None:
         assert call_shape(RouteAccessImpl, name) == call_shape(RouteAccess, name)

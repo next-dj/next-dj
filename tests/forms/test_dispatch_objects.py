@@ -7,8 +7,10 @@ import pytest
 from django import forms as django_forms
 from django.contrib.auth.models import Group
 from django.core.exceptions import BadRequest
+from django.db import connection
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.test import RequestFactory
+from django.test.utils import CaptureQueriesContext
 
 from next.deps import DObject, UnboundObjectError
 from next.deps.objects import SCOPE_DEPENDENCY
@@ -26,6 +28,7 @@ from next.pages.loaders import _load_python_module
 from next.testing import NextClient, envelope_of
 from tests.support import bound_dependency, routed, write_page
 from tests.support.cases.admission import RAN
+from tests.support.statements import group_reads
 
 
 _FAKE_FILE = "/fake/myapp/forms.py"
@@ -205,7 +208,7 @@ from django.http import HttpResponse
 
 from next import context
 from next.deps import DObject
-from next.forms import ModelForm, action
+from next.forms import Form, ModelForm, action
 
 template = "<h1>{{ shown.name }}</h1>{{ title }}"
 
@@ -237,6 +240,23 @@ class GroupEditForm(ModelForm):
 def update_group(form: GroupEditForm) -> HttpResponse:
     form.save()
     return HttpResponse(form.instance.name)
+
+
+class GroupMarkForm(Form):
+    note = forms.CharField()
+
+    class Meta:
+        abstract = True
+
+    @classmethod
+    def get_initial(cls, group: DObject[Group]) -> dict[str, str]:
+        group.name = "t:marked"
+        return {"note": group.name}
+
+
+@action("group_mark", form_class=GroupMarkForm)
+def mark_group(form: GroupMarkForm) -> HttpResponse:
+    return HttpResponse("marked")
 
 
 @action("group_refuse", form_class=GroupEditForm)
@@ -285,6 +305,29 @@ class TestInvalidModelFormRerender:
         assert "t:new" not in html
         assert "t:changed" not in html
         assert Group.objects.get(pk=group.pk).name == "t:old"
+
+    @pytest.mark.parametrize("partial", [False, True], ids=["full", "partial"])
+    @pytest.mark.parametrize(
+        ("action", "data", "heading"),
+        [
+            pytest.param(
+                "group_edit", {"name": "t:new"}, "<h1>t:old</h1>", id="admission-row"
+            ),
+            pytest.param("group_mark", {}, "<h1>t:marked</h1>", id="live-row"),
+        ],
+    )
+    def test_the_re_render_reads_a_held_row_without_a_query(
+        self, action: str, data: dict[str, str], heading: str, *, partial: bool
+    ) -> None:
+        group = Group.objects.create(name="t:old")
+
+        with CaptureQueriesContext(connection) as queries:
+            response = NextClient().post_action(
+                action, data, origin=f"/{group.pk}/", partial=partial
+            )
+
+        assert (response["X-Next-Form"], len(group_reads(queries))) == ("invalid", 2)
+        assert heading in response.content.decode()
 
     def test_a_valid_post_saves_through_the_shared_row(self) -> None:
         group = Group.objects.create(name="t:old")
@@ -361,6 +404,12 @@ def group_rename(request: HttpRequest, group: DObject[Group]) -> HttpResponse:
     return Patches(request).morph(zone="shown").morph(zone="shown").response()
 
 
+@action("group_bump")
+def group_bump(request: HttpRequest, group: int) -> HttpResponse:
+    Group.objects.filter(pk=group).update(name="t:bumped")
+    return Patches(request).morph(zone="shown").response()
+
+
 @action("group_retire")
 def group_retire(request: HttpRequest, group: DObject[Group]) -> HttpResponse:
     group.name = "t:retired"
@@ -391,23 +440,30 @@ def guarded_zone(tmp_path: Path, scoped_models: None) -> Generator[Group, None, 
 class TestGuardStepValuesAcrossAHandler:
     """A guard step is asked once before a handler and read again once it ran."""
 
+    @pytest.mark.parametrize(
+        ("action", "name"),
+        [
+            pytest.param("group_rename", "t:new", id="through-the-row"),
+            pytest.param("group_bump", "t:bumped", id="past-the-row"),
+        ],
+    )
     def test_a_morph_after_the_write_shows_the_new_value(
-        self, guarded_zone: Group
+        self, guarded_zone: Group, action: str, name: str
     ) -> None:
         response = NextClient().post_action(
-            "group_rename", {}, origin=f"/{guarded_zone.pk}/", partial="shown"
+            action, {}, origin=f"/{guarded_zone.pk}/", partial="shown"
         )
         html = envelope_of(response).html_for_zone("shown")
-        assert "t:new" in html
+        assert name in html
         assert "t:old" not in html
 
-    def test_the_dispatch_and_the_morph_share_one_ask(
+    def test_the_dispatch_loads_the_row_and_each_morph_runs_the_body(
         self, guarded_zone: Group
     ) -> None:
         NextClient().post_action(
             "group_rename", {}, origin=f"/{guarded_zone.pk}/", partial="shown"
         )
-        assert RAN == ["name GET", "handler", "name POST", "name POST"]
+        assert RAN == ["handler", "name POST", "name POST"]
 
     def test_a_re_render_without_a_handler_reuses_only_the_guard_answers(
         self, guarded_zone: Group
@@ -417,7 +473,7 @@ class TestGuardStepValuesAcrossAHandler:
         )
         assert response["X-Next-Form"] == "invalid"
         assert b"<p>t:old</p>" in response.content
-        assert RAN == ["name GET", "label POST"]
+        assert RAN == ["label POST", "name POST"]
 
     def test_a_handler_resolves_its_dependencies_on_the_post(
         self, guarded_zone: Group

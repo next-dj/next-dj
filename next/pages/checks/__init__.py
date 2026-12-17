@@ -20,7 +20,6 @@ from .contexts import (
 from .gating import check_gated_reads, check_hidden_guards
 from .groups import check_parenthesised_directory_names, check_pointless_route_groups
 from .intercepts import (
-    check_intercept_default_login,
     check_intercept_inert_declarations,
     check_intercept_layouts,
     check_intercept_render,
@@ -74,7 +73,6 @@ __all__ = [
     "check_declaring_modules",
     "check_gated_reads",
     "check_hidden_guards",
-    "check_intercept_default_login",
     "check_intercept_inert_declarations",
     "check_intercept_layouts",
     "check_intercept_render",

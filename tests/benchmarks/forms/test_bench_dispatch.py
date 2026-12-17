@@ -15,7 +15,7 @@ from next.forms.build import form_action_context_callable
 from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.permissions import _owners
 from next.forms.dispatch.responses import normalize_handler_response
-from next.forms.origin import OriginMatch, filter_reserved_url_kwargs, resolve_origin
+from next.forms.origin import OriginMatch, filter_reserved_url_kwargs, form_origin
 from next.forms.uid import ORIGIN_FIELD_NAME, validated_origin_path
 from next.pages.access import forget_page_access
 from next.requests import next_of
@@ -57,7 +57,7 @@ class TestBenchDispatchHelpers:
         benchmark(filter_reserved_url_kwargs, payload)
 
     @pytest.mark.benchmark(group="forms.dispatch")
-    def test_resolve_origin_cold(self, benchmark) -> None:
+    def test_form_origin_cold(self, benchmark) -> None:
         # A fixed urlconf measures the resolver, not the live test site page count.
         request = build_http_request(
             method="POST",
@@ -67,21 +67,21 @@ class TestBenchDispatchHelpers:
 
         def run() -> object:
             next_of(request).origin_match = UNSET
-            return resolve_origin(request)
+            return form_origin(request)
 
         match = benchmark(run)
         assert match is not None
         assert match.url_kwargs == {"id": 42}
 
     @pytest.mark.benchmark(group="forms.dispatch")
-    def test_resolve_origin_memoised(self, benchmark) -> None:
+    def test_form_origin_memoised(self, benchmark) -> None:
         request = build_http_request(
             method="POST",
             POST=QueryDict("_next_form_origin=/items/42/"),
             urlconf="tests.benchmarks.forms.urls_bench",
         )
-        first = resolve_origin(request)
-        match = benchmark(resolve_origin, request)
+        first = form_origin(request)
+        match = benchmark(form_origin, request)
         assert match is first
 
 
@@ -433,7 +433,7 @@ class TestBenchDispatchUnderTreeAccess:
             response = FormActionDispatch.dispatch(
                 backend, request, "bench_action", meta
             )
-            assert resolve_origin(request) is not None
+            assert form_origin(request) is not None
             assert isinstance(response, HttpResponseRedirect)
             assert response.url == "/"
             assert bool(request.user.asked) is (shape != "open")

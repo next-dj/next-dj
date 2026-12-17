@@ -35,12 +35,12 @@ A permission registered in a ``permissions.py`` runs its predicate on the user a
 Intercepting routes
 -------------------
 
-An intercepting page serves a zone of its target page, and a zone request over the target runs both access chains, the stricter winning.
-A denial of the intercept is the response, with no fallback to the target.
-The form and action path answers a denied intercept with 403 and no redirect.
-An action guard protects a mutation, and the modal needs a rule of its own on the intercept ``page.py``.
+An intercepting page serves a zone of its target page under one rule, the rule of the target joined with the chain of its own file, so every requirement of the target holds in the modal.
+A denial is the response, with no fallback to the target.
+A form or an action posted from the modal meets the same rule before its handler runs, and a denial there writes nothing.
+An action guard protects a mutation on top of that rule.
 Zone names are public markup, so the rule is the protection and the name is not.
-Under the default login an intercept that declares nothing requires a login even over a public target, and ``page.public()`` on the intercept opens it, see :ref:`topics-access-intercepts`.
+The target decides the default login, so an intercept that declares nothing over a public target stays public, see :ref:`topics-access-intercepts`.
 
 Where the framework writes to the session
 -----------------------------------------

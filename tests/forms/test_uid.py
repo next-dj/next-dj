@@ -1,10 +1,7 @@
-from urllib.parse import urlencode
-
 import pytest
 from django.test import RequestFactory
 from django.utils.http import MAX_URL_LENGTH
 
-from next.forms import redirect_to_origin
 from next.forms.uid import (
     MAX_ORIGIN_LENGTH,
     ORIGIN_FIELD_NAME,
@@ -15,80 +12,6 @@ from next.forms.uid import (
 
 
 _LONG_QUERY_ORIGIN = "/items/?q=" + "x" * MAX_URL_LENGTH
-_OVERSIZE_ORIGIN = "/search/?q=" + "\u044f" * 3000
-
-
-def _posting(origin: str):
-    """Return a urlencoded POST whose origin field keeps its control characters."""
-    return RequestFactory().post(
-        "/",
-        urlencode({ORIGIN_FIELD_NAME: origin}),
-        content_type="application/x-www-form-urlencoded",
-    )
-
-
-class TestRedirectToOrigin:
-    @pytest.mark.parametrize(
-        "origin",
-        ["/admin/library/book/", "/admin/library/book/?q=wiz"],
-        ids=("path", "path_with_query"),
-    )
-    def test_valid_same_site_path(self, origin) -> None:
-        response = redirect_to_origin(_posting(origin))
-        assert response.status_code == 302
-        assert response.url == origin
-
-    @pytest.mark.parametrize(
-        "origin",
-        [
-            "https://attacker.example.com/x/",
-            "//attacker.example.com/x/",
-            "/\\attacker.example.com/x/",
-            "/\\/attacker.example.com/x/",
-            "javascript:alert(1)",
-            "ftp://x/y",
-            "",
-            "no-leading-slash",
-            "/\t/attacker.example.com/x/",
-            "/\t\\attacker.example.com/x/",
-            "/\n/attacker.example.com/x/",
-            "/\r/attacker.example.com/x/",
-            "/items/?q=x\ty",
-        ],
-        ids=(
-            "https",
-            "protocol_relative",
-            "backslash_protocol_relative",
-            "backslash_slash",
-            "javascript",
-            "ftp",
-            "empty",
-            "relative",
-            "tab_hidden_protocol_relative",
-            "tab_hidden_backslash",
-            "newline_hidden_protocol_relative",
-            "carriage_return_hidden_protocol_relative",
-            "tab_inside_query",
-        ),
-    )
-    def test_rejects_open_redirect_attempts(self, origin) -> None:
-        response = redirect_to_origin(_posting(origin), fallback="/safe/")
-        assert response.url == "/safe/"
-
-    def test_get_request_uses_fallback(self) -> None:
-        request = RequestFactory().get("/", {ORIGIN_FIELD_NAME: "/items/"})
-        response = redirect_to_origin(request, fallback="/home/")
-        assert response.url == "/home/"
-
-    def test_origin_past_the_length_cap_is_kept(self) -> None:
-        request = RequestFactory().post("/", {ORIGIN_FIELD_NAME: _LONG_QUERY_ORIGIN})
-        assert redirect_to_origin(request).url == _LONG_QUERY_ORIGIN
-
-    @pytest.mark.usefixtures("cap_redirects")
-    def test_origin_past_the_redirect_cap_uses_fallback(self) -> None:
-        request = RequestFactory().post("/", {ORIGIN_FIELD_NAME: _OVERSIZE_ORIGIN})
-        response = redirect_to_origin(request, fallback="/safe/")
-        assert response.url == "/safe/"
 
 
 class TestPostedOriginPath:

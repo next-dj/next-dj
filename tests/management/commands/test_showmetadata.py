@@ -1,4 +1,5 @@
 from io import StringIO
+from pathlib import Path
 
 import pytest
 from django.core.management import CommandError, call_command
@@ -12,12 +13,67 @@ from tests.support import (
     write_page,
     write_tree,
 )
+from tests.support.cases.intercepts import zone_body
 
 
-def _show(path: str) -> str:
+def _show(path: str, **options: str) -> str:
     out = StringIO()
-    call_command("showmetadata", path, stdout=out)
+    call_command("showmetadata", path, stdout=out, **options)
     return out.getvalue()
+
+
+def _intercepted_tree(root: Path) -> dict[str, Path]:
+    write_tree(root, pages=())
+    return {
+        "root": write_page(
+            root,
+            "",
+            "metadata = {'title': 'Home', 'description': 'Site'}\n",
+            body="<p>x</p>",
+        ),
+        "target": write_page(
+            root, "photo/[int:pk]", "metadata = {'title': 'Photo'}\n", body="<p>x</p>"
+        ),
+        "host": write_page(root, "admin", "metadata = {'description': 'Admin'}\n"),
+        "intercept": write_page(
+            root,
+            "admin/(...)photo/[int:pk]",
+            "metadata = {'title': 'Peek'}\n",
+            body=zone_body("peek"),
+        ),
+    }
+
+
+class TestShowMetadataOfAnIntercept:
+    """`--zone` shows the intercept serving it, its chain folded over its target."""
+
+    @pytest.mark.parametrize(
+        ("options", "shown"),
+        [
+            pytest.param({}, "target", id="the-target"),
+            pytest.param({"zone": "peek"}, "intercept", id="the-intercept"),
+        ],
+    )
+    def test_the_line_of_the_page_shown(
+        self, tmp_path, options: dict[str, str], shown: str
+    ) -> None:
+        files = _intercepted_tree(tmp_path / "pages")
+
+        with routed(tmp_path / "pages"):
+            printed = _show("/photo/1/", **options)
+
+        assert printed == (
+            f"{files[shown]}\n  description: {files['root']}\n  title: {files[shown]}\n"
+        )
+
+    def test_a_zone_no_intercept_serves_is_an_error(self, tmp_path) -> None:
+        _intercepted_tree(tmp_path / "pages")
+
+        with (
+            routed(tmp_path / "pages"),
+            pytest.raises(CommandError, match="No intercept serves the zone 'ghost'"),
+        ):
+            _show("/photo/1/", zone="ghost")
 
 
 class TestShowMetadata:

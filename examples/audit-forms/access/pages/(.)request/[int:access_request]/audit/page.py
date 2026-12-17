@@ -5,12 +5,6 @@ from next.deps import DObject
 from next.pages import MetadataDict
 
 
-@context("entries")
-def entries(access_request: DObject[AccessRequest]) -> list[AuditEntry]:
-    """Return the rows linked to the request, the one query a poll of the peek runs."""
-    return list(access_request.audit_entries.order_by("-created_at", "-pk"))
-
-
 @context("entries_poll")
 def entries_poll(entries: list[AuditEntry]) -> str | None:
     """Return the trail's poll interval until the backend links the final dispatch."""

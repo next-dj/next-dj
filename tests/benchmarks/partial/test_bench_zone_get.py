@@ -9,7 +9,7 @@ import pytest
 from django.test import RequestFactory, override_settings
 from django.urls import resolve
 
-from next.forms import OriginSource, resolve_origin
+from next.forms import resolve_url_to_match, return_path
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.pages.loaders import load_python_module_memo
 from next.pages.manager import page as page_singleton
@@ -303,7 +303,9 @@ class TestBenchLayerPost:
                     data={ORIGIN_FIELD_NAME: "/photo/3/"},
                     **partial_meta("/photo/3/"),
                 )
-                origin = resolve_origin(request, OriginSource.HEADER)
+                host = return_path(request)
+                assert host is not None
+                origin = resolve_url_to_match(host, request)
                 assert origin is not None
                 envelope = (
                     Patches(request)

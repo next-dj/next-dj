@@ -5,11 +5,11 @@ import pytest
 from django.core.checks import CheckMessage
 
 from next.pages.checks.intercepts import (
-    check_intercept_default_login,
     check_intercept_inert_declarations,
     check_intercept_render,
     check_intercept_url_kwargs,
 )
+from next.partial.checks.forms import check_intercept_forms_name_a_zone
 from next.partial.checks.intercepts import (
     check_intercept_bodies,
     check_intercept_zones_unique,
@@ -21,8 +21,10 @@ from tests.support.access import PAGE_HEAD
 from tests.support.cases.intercepts import (
     BODY_CASES,
     SHARED_ZONE_CASES,
+    ZONELESS_FORM_CASES,
     BodyCase,
     SharedZoneCase,
+    ZonelessFormCase,
     guarded_zone_body,
     zone_body,
 )
@@ -202,27 +204,12 @@ class TestBodyLessCarrier:
             check_intercept_render,
             check_intercept_url_kwargs,
             check_intercept_inert_declarations,
-            check_intercept_default_login,
         ],
     )
     def test_no_intercept_check_flags_it(
         self, root: Path, carrier: Path, check: Callable[..., list[CheckMessage]]
     ) -> None:
         assert run_check(check, root, LOGIN_REQUIRED=True) == []
-
-    def test_a_context_carrier_over_a_public_target_asks_no_login(
-        self, root: Path
-    ) -> None:
-        write_page(root, "request", f"{PAGE_HEAD}page.public()\ntemplate = 'ok'\n")
-        write_page(
-            root,
-            "(.)request",
-            "from next.pages import context\n\n\n"
-            '@context("pk", inherit_context=True)\n'
-            "def pk() -> int:\n    return 1\n",
-        )
-
-        assert run_check(check_intercept_default_login, root, LOGIN_REQUIRED=True) == []
 
     def test_a_body_less_page_passing_nothing_is_flagged(self, root: Path) -> None:
         write_page(root, "request")
@@ -288,3 +275,46 @@ class TestCarrierOwnerOrder:
         write_page(root, "feed/(.)photo/[int:id]", PAGE_HEAD, body=zone_body("peek"))
 
         assert run_check(check_intercept_bodies, root) == []
+
+
+_TARGET = """
+from next.forms import action
+
+
+@action("save_note")
+def save_note():
+    return None
+"""
+
+_GATE = """
+from next.pages import context
+
+
+@context("gate", guard=True)
+def gate() -> bool:
+    return True
+"""
+
+_PEEK = """
+from next.forms import action
+
+
+@action("peek_save")
+def peek_save():
+    return None
+"""
+
+
+@pytest.mark.parametrize("case", ZONELESS_FORM_CASES, ids=lambda c: c.id)
+def test_an_intercept_form_of_its_own_guarded_action_names_a_zone(
+    root: Path, case: ZonelessFormCase
+) -> None:
+    gate = _GATE if case.guarded else ""
+    write_page(root, "home", _TARGET + gate, body="<p>home</p>")
+    body = f'{{% zone "peek" %}}{case.form}{{% endform %}}{{% endzone %}}'
+    write_page(root, "(.)home", _PEEK, body=body)
+
+    messages = run_check(check_intercept_forms_name_a_zone, root)
+
+    expected = [("next.partial.E023", "(.)home/page.py")] if case.flagged else []
+    assert located(messages, root) == expected

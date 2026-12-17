@@ -43,6 +43,8 @@ SUBNAV_CASES: tuple[SubnavCase, ...] = (
 )
 
 
+PEEK_HOST = {"X-Next-Origin": "/admin/"}
+
 STAT_VALUE_RE = r"{label}</p>\s*<p[^>]*>\s*([^<\s]+)\s*</p>"
 
 
@@ -222,7 +224,7 @@ class TestAdminSurface:
 
 
 class TestLinkEdit:
-    """The edit form lives on the link detail page and binds the row its URL names."""
+    """The edit form lives on the link page and its quick look, bound by the URL."""
 
     def test_the_list_carries_no_edit_form(self, next_client, make_link) -> None:
         make_link("alpha")
@@ -402,6 +404,17 @@ class TestCompressionOptOut:
         assert response.status_code == 200
         assert "Content-Encoding" not in response.headers
 
+    def test_the_quick_look_with_its_form_is_sent_plain(
+        self, next_client, make_link
+    ) -> None:
+        make_link("peeked")
+        response = next_client.get_zones(
+            "/admin/links/peeked/", "link-peek", headers={"Accept-Encoding": "gzip"}
+        )
+        assert response.status_code == 200
+        assert "csrfmiddlewaretoken" in envelope_of(response).html_for_zone("link-peek")
+        assert "Content-Encoding" not in response.headers
+
     def test_a_page_without_the_declaration_is_compressed(self, next_client) -> None:
         response = next_client.get("/admin/", headers={"Accept-Encoding": "gzip"})
         assert response.headers["Content-Encoding"] == "gzip"
@@ -455,6 +468,58 @@ class TestLinkPeek:
     def test_an_unknown_slug_is_a_404(self, next_client) -> None:
         response = next_client.get_zones("/admin/links/ghost/", "link-peek")
         assert response.status_code == 404
+
+    def test_the_peek_renders_the_edit_form_of_its_target(
+        self, next_client, make_link
+    ) -> None:
+        make_link("peeked", url="https://example.com/p")
+        response = next_client.get_zones("/admin/links/peeked/", "link-peek")
+        html = envelope_of(response).html_for_zone("link-peek")
+        form = find_form(html, action=next_client.get_action_url("edit_link_form"))
+        assert 'data-next-target="link-peek"' in form
+        assert 'value="https://example.com/p"' in form
+
+    @pytest.mark.django_db(transaction=True)
+    def test_a_save_from_the_peek_returns_to_the_list_under_it(
+        self, next_client, make_link
+    ) -> None:
+        make_link("peeked", url="https://example.com/p")
+        make_link("other", url="https://example.com/o")
+        response = next_client.post_action(
+            "edit_link_form",
+            {"url": "https://example.com/moved"},
+            origin="/admin/links/peeked/",
+            partial="link-peek",
+            headers=PEEK_HOST,
+        )
+        assert response.status_code == 200
+        assert [(op["op"], op["href"]) for op in envelope_of(response).ops] == [
+            ("visit", "/admin/")
+        ]
+        assert Link.objects.get(slug="peeked").url == "https://example.com/moved"
+        assert Link.objects.get(slug="other").url == "https://example.com/o"
+        body = next_client.get("/admin/").content.decode()
+        assert "Destination updated." in body
+        assert "https://example.com/moved" in body
+
+    def test_an_invalid_save_morphs_the_error_into_the_peek(
+        self, next_client, make_link
+    ) -> None:
+        make_link("peeked", url="https://example.com/p")
+        response = next_client.post_action(
+            "edit_link_form",
+            {"url": "not-a-url"},
+            origin="/admin/links/peeked/",
+            partial="link-peek",
+            headers=PEEK_HOST,
+        )
+        assert response.status_code == 200
+        envelope = envelope_of(response)
+        assert envelope.zone_targets() == ["link-peek"]
+        html = envelope.html_for_zone("link-peek")
+        assert "data-link-peek" in html
+        assert "Enter a valid URL" in html
+        assert Link.objects.get(slug="peeked").url == "https://example.com/p"
 
     def test_the_intercept_is_listed_as_public_under_its_target(self) -> None:
         out = StringIO()

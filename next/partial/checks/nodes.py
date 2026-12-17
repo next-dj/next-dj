@@ -24,6 +24,11 @@ def zone_nodes(template: "Template") -> list[ZoneNode]:
     return cast("list[ZoneNode]", template.nodelist.get_nodes_by_type(ZoneNode))
 
 
+def form_nodes(template: "Template") -> list[FormNode]:
+    """Return every `{% form %}` node of a compiled template."""
+    return cast("list[FormNode]", template.nodelist.get_nodes_by_type(FormNode))
+
+
 def significant(nodelist: NodeList) -> list[Node]:
     """Return the nodes of a list that are not pure whitespace text."""
     out: list[Node] = []
@@ -55,4 +60,10 @@ def forms_in_loop(nodelist: NodeList, *, inside: bool = False) -> "Iterator[Form
             yield from forms_in_loop(child, inside=now_inside)
 
 
-__all__ = ["forms_in_loop", "significant", "zone_nodes", "zones_directly_in_with"]
+__all__ = [
+    "form_nodes",
+    "forms_in_loop",
+    "significant",
+    "zone_nodes",
+    "zones_directly_in_with",
+]

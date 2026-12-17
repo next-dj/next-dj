@@ -54,8 +54,9 @@ The compiler reads it once per async plan, so a key two consumers of one render 
 ``RegisteredParameterProvider`` answers an empty tuple, and a provider without the hook still resolves correctly while the keys it reaches are computed in its own segment.
 
 ``static_answers`` is declared by ``AnsweringParameterProvider`` and tells whether filling a parameter raises ``Http404`` or ``PermissionDenied`` by contract, as ``ObjectProvider`` does for a ``DObject`` row the scope does not see.
-A ``@context`` callable with such a parameter, directly or through a callable ``static_reach`` names, runs before the shell of a deferred page boundary, see :ref:`topics-boundaries-loading`.
-``RegisteredParameterProvider`` answers ``False``, and a provider without the hook never makes a callable run before the shell.
+The admission of a page fills each such parameter of its ``@context`` callables through the provider without calling the body of the callable, directly or through a callable ``static_reach`` names, so the status answers every entry of the page while the body runs only when the render reads its key, see :ref:`topics-context-guard`.
+The parameter makes no callable a guard step, and the callable stays deferred under a ``loading.djx``, see :ref:`topics-boundaries-loading`.
+``RegisteredParameterProvider`` answers ``False``, and a provider without the hook fills its parameter only when the body of the callable runs.
 
 ``static_reads`` is declared by ``ReadingParameterProvider`` and returns a ``ContextReads`` that tells the context graph of a page what filling a parameter reads, the context ``keys`` the parameter names itself, the ``nested`` keys it reads under another name, the named ``dependencies`` it resolves, and the ``calls`` it runs as ``static_reach`` pairs, whose own parameters the graph reads in turn.
 The graph orders the ``@context`` callables of a page by these reads, so two callables that read nothing of each other run side by side in an async render.

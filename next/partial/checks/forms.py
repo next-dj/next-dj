@@ -3,20 +3,30 @@
 import ast
 import inspect
 import textwrap
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Final
 
 from django.core.checks import CheckMessage, Tags
+from django.template import Template
 
 from next.checks import NEXT, register
 from next.forms.backends import FormActionBackend
-from next.forms.manager import form_action_manager
+from next.forms.checks.csrf import literal_action
+from next.forms.manager import form_action_manager, resolve_page_anchor
 from next.introspect import signature_of
+from next.pages import page
 from next.pages.checks.composed import iter_composed_pages
-from next.partial.codes import W_FORM_BACKEND_NOT_AWARE, W_FORM_IN_FOR_NO_KEY
+from next.partial.codes import (
+    E_INTERCEPT_FORM_WITHOUT_ZONE,
+    W_FORM_BACKEND_NOT_AWARE,
+    W_FORM_IN_FOR_NO_KEY,
+)
+from next.partial.headers import ZONE
 from next.partial.keys import KEY_ATTR, TARGET_ATTR
 
 from .backends import partial_backends_active
-from .nodes import forms_in_loop
+from .nodes import form_nodes, forms_in_loop
 
 
 _HOOK: Final = "shape_response"
@@ -44,6 +54,39 @@ def check_repeated_form_has_key(*args: object, **kwargs: object) -> list[CheckMe
                 )
             )
     return messages
+
+
+def _zoneless(anchor: Path, template: Template) -> Iterator[CheckMessage]:
+    """Yield `next.partial.E023` per zoneless form of an intercept's own action."""
+    for node in form_nodes(template):
+        name = literal_action(node)
+        if name is None or node.has_partial_attr(TARGET_ATTR):
+            continue
+        owner, meta = resolve_page_anchor(name, str(anchor))
+        if meta is None or owner != str(anchor) or not page.guarded(anchor):
+            continue
+        yield E_INTERCEPT_FORM_WITHOUT_ZONE.emit(
+            f"The intercept page {anchor} renders {{% form {name!r} %}} without a "
+            f"zone=, so its POST from the modal sends no {ZONE} and dispatch "
+            "refuses it with a 403.",
+            hint="Add zone= naming the intercept zone that holds the form.",
+            obj=str(anchor),
+        )
+
+
+@register(Tags.templates, NEXT)
+def check_intercept_forms_name_a_zone(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Refuse a zoneless `{% form %}` of a guarded intercept's own action.
+
+    The POST from the modal then names no zone, so no intercept serves it.
+    """
+    return [
+        message
+        for anchor, template in iter_composed_pages()
+        for message in _zoneless(anchor, template)
+    ]
 
 
 def _parsed(function: object) -> ast.Module | None:
@@ -177,4 +220,8 @@ def check_form_backend_partial_aware(
     return messages
 
 
-__all__ = ["check_form_backend_partial_aware", "check_repeated_form_has_key"]
+__all__ = [
+    "check_form_backend_partial_aware",
+    "check_intercept_forms_name_a_zone",
+    "check_repeated_form_has_key",
+]

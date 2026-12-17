@@ -11,8 +11,9 @@ from next.conf import next_framework_settings
 from next.deps.cache import render_dep_cache
 from next.deps.runner import run_segment
 from next.deps.scope import bridged_scope
+from next.intercept import intercepts
 from next.pages.boundaries import FAILURE_KEY, Caught, ErrorContext
-from next.pages.graph import blaming
+from next.pages.graph import blaming, groups_at
 from next.pages.loaders import BoundaryChain, page_boundaries
 from next.pages.metadata.chain import (
     ChainEntry,
@@ -92,35 +93,36 @@ class ContextRender(PageContainment):
     """Build the render context of a page, the shell its error UI renders in too."""
 
     epoch: int
-    _colours: PageCache[Path, tuple[int, bool, bool]]
+    _colours: PageCache[Path, tuple[int, int, bool, bool]]
     _metadata_registry: PageMetadataRegistry
 
     def awaits(self, file_path: Path) -> bool:
         """Return whether a render of `file_path` runs async context or metadata.
 
-        Memoised against the epoch both registries move, the read a sync render pays.
+        Memoised against the epoch and the intercept table, the read a sync render pays.
         """
         held = self._colours.get(file_path)
-        if held is None or held[0] != self.epoch:
+        if held is None or held[0] != self.epoch or held[1] != intercepts.version:
             held = self._colour(file_path)
-        return held[1]
+        return held[2]
 
     def _metadata_awaits(self, file_path: Path) -> bool:
         """Return whether the metadata chain of `file_path` runs an async callable."""
         held = self._colours.get(file_path)
-        if held is None or held[0] != self.epoch:
+        if held is None or held[0] != self.epoch or held[1] != intercepts.version:
             held = self._colour(file_path)
-        return held[2]
+        return held[3]
 
-    def _colour(self, file_path: Path) -> tuple[int, bool, bool]:
+    def _colour(self, file_path: Path) -> tuple[int, int, bool, bool]:
         """Memoise whether a render of `file_path` awaits, its metadata alone too.
 
-        The epoch is read first, so a write during the read leaves the memo stale.
+        Both stamps are read first, so a write during the read leaves the memo stale.
         """
+        table = intercepts.version
         epoch = self.epoch
         metadata = self._metadata_registry.awaits(file_path)
         found = metadata or self._context_manager.awaits(file_path)
-        held = self._colours[file_path] = (epoch, found, metadata)
+        held = self._colours[file_path] = (epoch, table, found, metadata)
         return held
 
     def build_render_context(
@@ -411,8 +413,7 @@ class ContextRender(PageContainment):
 
         The inherited groups at or above `level` run for it, as their layouts render.
         """
-        levels = self._context_manager.inherited_levels(file_path)
-        groups = sum(1 for found in levels if found >= level)
+        groups = groups_at(self._context_manager.inherited_levels(file_path), level)
         with blaming() as blamed:
             if groups and self._context_manager.awaits(file_path):
                 bridged_scope(

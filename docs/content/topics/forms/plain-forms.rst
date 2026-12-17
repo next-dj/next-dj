@@ -52,7 +52,7 @@ See :doc:`actions` for the full scope rules.
 Handling submissions
 --------------------
 
-The default ``on_valid`` on a plain ``Form`` redirects to ``Meta.success_url`` when declared, otherwise back to the origin page through ``redirect_to_origin(request)``.
+The default ``on_valid`` on a plain ``Form`` redirects to ``Meta.success_url`` when declared, otherwise to the return page through ``redirect_back(request)``.
 See :ref:`topics-forms-actions-success` for the redirect contract.
 
 Override ``on_valid`` when the submission needs a different redirect or its own logic.
@@ -134,7 +134,7 @@ Without it the control resets to the first choice on every render and shows a fi
        def get_initial(cls, window: DQuery[str] = "7d") -> dict:
            return {"window": window}
 
-The ``{% form %}`` tag writes the rendering URL with its query string into ``_next_form_origin``, so a handler that ends in ``redirect_to_origin`` returns the visitor to the filtered view rather than the bare page.
+The ``{% form %}`` tag writes the rendering URL with its query string into ``_next_form_origin``, so a handler that ends in ``redirect_back`` returns the visitor to the filtered view rather than the bare page.
 
 Success feedback on a plain form
 --------------------------------

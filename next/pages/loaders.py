@@ -164,10 +164,13 @@ class AncestorStamps:
     def begin(cls, file_path: Path) -> AncestorStamps:
         """Walk the ancestors of `file_path` inside its page tree, before any load."""
         depth = page_tree_depth(file_path.parent)
+        return cls.of(tuple(reversed(page_path_info(file_path).ancestors[:depth])))
+
+    @classmethod
+    def of(cls, paths: tuple[Path, ...]) -> AncestorStamps:
+        """Stamp the modules at `paths`, root first, before any load."""
         return cls(
-            paths=tuple(reversed(page_path_info(file_path).ancestors[:depth])),
-            version=_version.value,
-            watched=template_edits_watched(),
+            paths=paths, version=_version.value, watched=template_edits_watched()
         )
 
     def loaded(self) -> tuple[AncestorStamps, tuple[types.ModuleType | None, ...]]:

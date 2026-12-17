@@ -62,7 +62,7 @@ The current URL depends on the response.
 
 - A document or a navigation is marked for the path and query of its request.
 - A zone response is marked for the page the browser shows beneath it, which the ``X-Next-Origin`` header names, and for the URL of the zone request when the header is absent.
-- The zones an action response re-renders are marked for the page the form lives on, which ``X-Next-Origin`` names, or else the origin the form posted.
+- The zones an action response re-renders are marked for the return page of the POST, the host ``X-Next-Origin`` names for a form inside a layer, or else the origin the form posted.
   An action whose request names neither leaves its zones unmarked on the server.
 - The zones ``Patches.morph_url`` renders are marked for the URL it names, the address the same envelope moves the browser to, not for the page the form lives on.
 - A server push, which no request path stands behind, is not marked on the server.

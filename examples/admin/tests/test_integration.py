@@ -2615,7 +2615,6 @@ INTERCEPT_CHECKS = frozenset(
         "next.pages.W024",
         "next.pages.W032",
         "next.pages.W026",
-        "next.pages.W027",
         "next.partial.E012",
         "next.partial.E013",
     }
@@ -2681,7 +2680,7 @@ class TestInterceptChecks:
             "/admin/<str:app_label>/<str:model_name>/<int:pk>/history/"
         )
         assert rows[MANUSCRIPT_PEEK]["access"] == (
-            f"{admin_access}, perm library.view_book on library.Book"
+            f"{MANUSCRIPT_ACCESS}, perm library.view_book on library.Book"
         )
         urls = [row["url"] for row in route_table()]
         target = urls.index(rows[QUICK_EDIT]["url"])
@@ -2960,10 +2959,11 @@ class TestManuscriptPeek:
     def test_the_permission_table_lists_the_peek_after_its_page(self):
         rows = permission_rows("/admin/library/book/1/manuscript/")
         endpoint = f"/admin/library/book/<int:book>/manuscript/ ({MANUSCRIPT_PEEK})"
+        peek_rule = "library/pages/library/book/[int:book]/(.)manuscript/page.py"
         assert rows[endpoint] == (
             "intercept",
-            "login, perm shadcn_admin.use_admin, perm library.view_book on library.Book",
-            f"{LIBRARY_RULE}, library/pages/library/book/[int:book]/(.)manuscript/page.py",
+            f"{MANUSCRIPT_ACCESS}, perm library.view_book on library.Book",
+            f"{LIBRARY_RULE}, {MANUSCRIPT_RULE}, {peek_rule}",
         )
 
 

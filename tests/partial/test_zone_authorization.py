@@ -49,8 +49,11 @@ class TestAuthorizingOriginStillMorphs:
         assert op["target"] == {"zone": "alpha"}
         assert op["html"] == '<div data-next-zone="alpha"><p>alpha hi</p></div>'
 
+    @pytest.mark.parametrize(
+        "host", [None, "/counted/"], ids=("form-page", "layer-host")
+    )
     def test_origin_admission_is_asked_once_per_builder(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, host: str | None
     ) -> None:
         calls: list[tuple[Path, str | None]] = []
         original = patches_module.page_manager.admits
@@ -62,7 +65,7 @@ class TestAuthorizingOriginStillMorphs:
             )
 
         monkeypatch.setattr(patches_module.page_manager, "admits", _spy)
-        Patches(partial_request()).morph(zone="alpha").morph(zone="beta")
+        Patches(partial_request(host=host)).morph(zone="alpha").morph(zone="beta")
         assert calls == [(_ZONED_PAGE, "/zoned/")]
 
 

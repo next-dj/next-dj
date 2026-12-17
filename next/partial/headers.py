@@ -9,7 +9,7 @@ from django.http import HttpResponse
 from django.utils.cache import patch_vary_headers
 
 from next.caches import pure_cache
-from next.forms.uid import ORIGIN_HEADER as ORIGIN, validated_origin_path
+from next.forms.uid import ORIGIN_HEADER as ORIGIN
 from next.requests import PrefetchDepth, cross_site, next_of
 from next.transactions.policy import SAFE_METHODS
 from next.utils import meta_key
@@ -85,8 +85,7 @@ class MergeMode(enum.StrEnum):
 class PartialIntent:
     """Parsed partial-request headers naming what the client asks for.
 
-    `safe` and `cross_site` hold the one trust verdict of any request, and the rest stay
-    empty without `X-Next-Request`. `layer` is the host page of a submit from a layer.
+    `safe` and `cross_site` fill on any request, the rest only under `X-Next-Request`.
     """
 
     safe: bool = True
@@ -102,7 +101,6 @@ class PartialIntent:
     navigate: bool = False
     layouts: str | None = None
     prefetch: PrefetchDepth | None = None
-    layer: str | None = None
 
 
 # Every field is immutable, so non-partial requests share one instance per verdict.
@@ -153,9 +151,6 @@ def _parse_intent(request: "HttpRequest") -> PartialIntent:
     zones = _split_names(meta.get(_ZONE_KEY))
     wire = meta.get(_PREFETCH_KEY) if navigate or zones else None
     depth = _WIRE_DEPTHS.get(wire) if wire is not None else None
-    origin = meta.get(_ORIGIN_KEY)
-    # Only a submission from a layer sends the origin on an unsafe method.
-    layer = None if safe else validated_origin_path(origin)
     return PartialIntent(
         safe=safe,
         cross_site=foreign,
@@ -166,11 +161,10 @@ def _parse_intent(request: "HttpRequest") -> PartialIntent:
         version=meta.get(_VERSION_KEY),
         protocol=meta.get(_PROTOCOL_KEY),
         request_id=meta.get(_REQUEST_ID_KEY),
-        origin=origin,
+        origin=meta.get(_ORIGIN_KEY),
         navigate=navigate,
         layouts=meta.get(_LAYOUTS_KEY) if navigate else None,
         prefetch=PrefetchDepth.FULL if zones and depth is not None else depth,
-        layer=layer,
     )
 
 

@@ -12,10 +12,9 @@ page.permission_required("library.view_book", obj=DObject[Book])
 
 @context("peek")
 def peek(book: DObject[Book]) -> dict[str, Any]:
-    """Return where the draft stands, its length and the chapter written last."""
+    """Return how long the draft is and the chapter written last."""
     chapters = book.chapters.all()
     return {
-        "book": book,
         "count": chapters.count(),
         "words": chapters.total_words(),
         "latest": chapters.order_by("-number").first(),

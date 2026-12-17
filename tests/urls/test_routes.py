@@ -1,11 +1,15 @@
 from pathlib import Path
 
+import pytest
 from django.urls import reverse
 
 from next.intercept import Intercept, intercepts
+from next.testing import capture_signals
 from next.urls.routes import Route, collect_routes, with_intercepts
+from next.urls.signals import intercept_registered, route_registered
 from tests.support import (
     ENTRY_ROUTER,
+    file_router_config_entry,
     installed_apps,
     routers_from,
     write_app,
@@ -245,12 +249,89 @@ class TestWithIntercepts:
             ("/b/feed/photo/", True),
         ]
 
-    def test_a_cleared_table_lists_no_intercept(self, tmp_path) -> None:
+    @pytest.mark.parametrize("cleared", [False, True], ids=["built", "cleared"])
+    def test_a_cleared_table_lists_the_intercept_again(
+        self, tmp_path, *, cleared: bool
+    ) -> None:
         site = tmp_path / "site"
-        _intercept_site(site)
+        target, rule = _intercept_site(site)
 
         with installed_apps(tmp_path, dirs=[site]):
             routes = collect_routes()
-            intercepts.clear()
+            if cleared:
+                intercepts.clear()
+            listed = with_intercepts(routes)
 
-            assert [route.intercept for route in with_intercepts(routes)] == [None]
+        assert [route.intercept for route in listed] == [
+            None,
+            Intercept(target.resolve(), rule.resolve(), "(.)"),
+        ]
+
+
+def _mounted_site(root: Path) -> tuple[Path, Path, str]:
+    write_app(root, "blog", {"pages": ("feed/photo",)})
+    pages = root / "blog" / "pages"
+    rule = write_page(pages, "feed/(.)photo", PAGE_HEAD, body=zone_body("peek"))
+    urlconf = write_urlconf(root, "mounted_urls", 'path("a/", pages("blog"))')
+    return pages / "feed" / "photo" / "page.py", rule, urlconf
+
+
+class TestPublishIntercepts:
+    """A read of the table publishes every tree the routers route, built or not."""
+
+    @pytest.mark.parametrize("built", [False, True], ids=["read-first", "built-first"])
+    @pytest.mark.parametrize("mounted", [False, True], ids=["auto", "mounted"])
+    def test_a_rule_is_found_and_announced_once(
+        self, tmp_path, *, built: bool, mounted: bool
+    ) -> None:
+        if mounted:
+            target, rule, urlconf = _mounted_site(tmp_path)
+            context = installed_apps(tmp_path, "blog", urlconf=urlconf)
+        else:
+            target, rule = _intercept_site(tmp_path / "site")
+            context = installed_apps(tmp_path, dirs=[tmp_path / "site"])
+
+        with (
+            context,
+            capture_signals(route_registered, intercept_registered) as recorder,
+        ):
+            if built:
+                collect_routes()
+            found = intercepts.of(target.resolve())
+            collect_routes()
+
+        assert [found_rule.file for found_rule in found] == [rule.resolve()]
+        assert len(recorder.events_for(intercept_registered)) == 1
+        assert len(recorder.events_for(route_registered)) == 1
+
+    @pytest.mark.parametrize("built", [False, True], ids=["read-first", "built-first"])
+    @pytest.mark.parametrize(
+        ("target_trail", "target_source"),
+        [
+            pytest.param("twice/[x]/[x]", 'template = "ok"\n', id="refused-trail"),
+            pytest.param("feed/photo", "title = 'no body'\n", id="no-body"),
+        ],
+    )
+    def test_an_unrouted_target_takes_no_rule(
+        self, tmp_path, target_trail: str, target_source: str, *, built: bool
+    ) -> None:
+        site = tmp_path / "site"
+        target = write_page(site, target_trail, target_source)
+        head, _slash, tail = target_trail.rpartition("/")
+        write_page(site, f"{head}/(.){tail}", PAGE_HEAD, body=zone_body("peek"))
+
+        with installed_apps(tmp_path, dirs=[site]):
+            if built:
+                collect_routes()
+            found = intercepts.of(target.resolve())
+
+        assert found == ()
+
+    def test_a_router_of_another_kind_beside_it_adds_no_rule(self, tmp_path) -> None:
+        site = tmp_path / "site"
+        target, rule = _intercept_site(site)
+
+        with routers_from(ENTRY_ROUTER, file_router_config_entry(pages_dir=site)):
+            found = intercepts.all()
+
+        assert found == (Intercept(target.resolve(), rule.resolve(), "(.)"),)

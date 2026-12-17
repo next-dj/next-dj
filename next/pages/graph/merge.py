@@ -52,13 +52,16 @@ class Step(NamedTuple):
     group: int
     guard: bool = False
     inherits: bool = False
+    base: bool = False
+    """Whether it belongs to the target an intercept serves over, merged as its own."""
+    shields: frozenset[str] = frozenset()
+    """The keyed values of its page that a keyless step's merge must not overwrite."""
 
 
 class RunOrder(NamedTuple):
-    """The steps of one render in run order, with the keys the keyless merge keeps."""
+    """The steps of one render in run order, and whether any of them is a guard."""
 
     steps: tuple[Step, ...]
-    shielded: frozenset[str]
     guarded: bool
 
 
@@ -68,10 +71,6 @@ class Ordered(Protocol):
     @property
     def steps(self) -> tuple[Step, ...]:
         """Return the steps in run order."""
-
-    @property
-    def shielded(self) -> frozenset[str]:
-        """Return the keyed values the keyless callable's merge must not overwrite."""
 
     @property
     def guarded(self) -> bool:
@@ -100,7 +99,6 @@ class Merge:
         "_group",
         "_merged",
         "_page",
-        "_shielded",
         "_steps",
         "inherited",
         "js_context",
@@ -113,7 +111,6 @@ class Merge:
         Inherited steps lead the run, so without one the page context needs no copy.
         """
         steps = self._steps = order.steps
-        self._shielded = order.shielded
         self._file_path = file_path
         self.inherited: dict[str, object] = {}
         self._page: dict[str, object] | None = (
@@ -140,7 +137,7 @@ class Merge:
             page = self._page
             return self._open() if page is None else page
         key = step.key
-        if key is not None:
+        if key is not None and not step.base:
             if group != self._group:
                 self._group = group
                 self._merged = ()
@@ -152,14 +149,17 @@ class Merge:
         """Merge the result of the step at `index`, publishing what it serializes."""
         step = self._steps[index]
         if step.group >= 0:
-            self._inherit(step, value)
+            if step.base:
+                self._override(step, value)
+            else:
+                self._inherit(step, value)
             return
         key = step.key
         context_data = self._page
         if context_data is None:
             context_data = self._open()
         if key is None:
-            result = keyless_result(value, step, self._file_path, self._shielded)
+            result = keyless_result(value, step, self._file_path, step.shields)
             context_data.update(result)
             if step.serialize:
                 self.js_context.update(result)
@@ -185,6 +185,19 @@ class Merge:
             self._merged = spread(self.inherited, value)
         else:
             raise keyless_shape_error(step.func, self._file_path)
+
+    def _override(self, step: Step, value: object) -> None:
+        """Merge a result of the target over what it inherits, as its own render does.
+
+        The pages below the marker inherit the outcome, so the target wins over them.
+        """
+        key = step.key
+        if key is not None:
+            self.inherited[key] = value
+            return
+        self.inherited.update(
+            keyless_result(value, step, self._file_path, step.shields)
+        )
 
     def result(self) -> ContextResult:
         """Return the merged context, built positionally as keywords cost a dict."""

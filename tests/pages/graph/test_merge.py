@@ -1,12 +1,31 @@
 import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from next.pages import PageContextShapeError
+from next.pages.context import ContextResult
 from next.pages.graph import merged
-from tests.support.graphs import LEAF, MID, ROOT, collect, run_graph
+from next.pages.registry import PageContextRegistry
+from tests.support.graphs import (
+    CARRIER,
+    HOST,
+    LEAF,
+    MID,
+    MODAL,
+    ROOT,
+    SECTION,
+    TARGET,
+    TOP,
+    Declared,
+    collect,
+    declare,
+    returning,
+    run_graph,
+    serve_modal,
+)
 
 
 pytestmark = pytest.mark.usefixtures("framework_providers")
@@ -101,3 +120,140 @@ class TestMerge:
         result = merged(graph, LEAF, {1: "own", 0: "mid"})
 
         assert result.context_data == {"nav": "own"}
+
+
+def _sync(registry: PageContextRegistry, file_path: Path) -> ContextResult:
+    return registry.collect_context(file_path)
+
+
+def _async(registry: PageContextRegistry, file_path: Path) -> ContextResult:
+    return collect(registry, file_path)
+
+
+_RUNS = pytest.mark.parametrize(
+    "run", [pytest.param(_sync, id="sync"), pytest.param(_async, id="async")]
+)
+
+
+@pytest.mark.usefixtures("inline")
+class TestInterceptLine:
+    """An intercept merges the context of its target, then of the pages below it."""
+
+    @_RUNS
+    @pytest.mark.parametrize(
+        ("declared", "expected"),
+        [
+            pytest.param(
+                ((TARGET, "title", "target", False),),
+                {"title": "target"},
+                id="key-of-the-target",
+            ),
+            pytest.param(
+                ((SECTION, "nav", "section", True),),
+                {"nav": "section"},
+                id="inherited-key-above-the-target",
+            ),
+            pytest.param(
+                ((TARGET, None, {"spread": "target"}, False),),
+                {"spread": "target"},
+                id="keyless-of-the-target",
+            ),
+            pytest.param(
+                (
+                    (SECTION, "title", "section", True),
+                    (TARGET, "title", "target", False),
+                ),
+                {"title": "target"},
+                id="target-over-its-ancestor",
+            ),
+            pytest.param(
+                (
+                    (TARGET, "title", "keyed", True),
+                    (TARGET, None, {"title": "x"}, False),
+                ),
+                {"title": "keyed"},
+                id="target-keyless-shielded",
+            ),
+            pytest.param(
+                ((TARGET, "title", "target", False), (MODAL, "title", "modal", False)),
+                {"title": "modal"},
+                id="own-key-over-the-target",
+            ),
+            pytest.param(
+                (
+                    (TARGET, "title", "target", False),
+                    (MODAL, None, {"title": "m"}, False),
+                ),
+                {"title": "m"},
+                id="own-keyless-over-the-target",
+            ),
+            pytest.param(
+                ((TARGET, "title", "target", False), (CARRIER, "title", "c", True)),
+                {"title": "target"},
+                id="target-over-a-carrier-key",
+            ),
+            pytest.param(
+                (
+                    (TARGET, "title", "target", False),
+                    (CARRIER, None, {"title": "c", "more": "c"}, True),
+                ),
+                {"title": "target", "more": "c"},
+                id="carrier-keyless-fills-the-free-names",
+            ),
+            pytest.param(
+                ((HOST, "menu", "host", True),), {}, id="host-above-the-marker-left-out"
+            ),
+        ],
+    )
+    def test_the_context_of_the_modal(
+        self,
+        registry,
+        run: Callable[[PageContextRegistry, Path], ContextResult],
+        declared: tuple[Declared, ...],
+        expected: dict[str, object],
+    ) -> None:
+        declare(registry, declared)
+        serve_modal()
+
+        assert run(registry, MODAL).context_data == expected
+
+    @_RUNS
+    def test_the_target_values_match_its_own_render(
+        self, registry, run: Callable[[PageContextRegistry, Path], ContextResult]
+    ) -> None:
+        declare(
+            registry,
+            (
+                (TOP, "site", "top", True),
+                (SECTION, "site", "section", True),
+                (TARGET, None, {"site": "spread", "body": "spread"}, False),
+                (TARGET, "body", "target", False),
+            ),
+        )
+        serve_modal()
+
+        modal = run(registry, MODAL).context_data
+
+        assert (
+            modal
+            == run(registry, TARGET).context_data
+            == {"site": "spread", "body": "target"}
+        )
+
+    @pytest.mark.parametrize(
+        ("file_path", "published"),
+        [
+            pytest.param(TARGET, {"payload": "payload"}, id="target"),
+            pytest.param(MODAL, {"flag": "flag"}, id="modal"),
+        ],
+    )
+    def test_only_the_own_serialized_values_publish(
+        self, registry, file_path: Path, published: dict[str, object]
+    ) -> None:
+        registry.register_context(
+            TARGET, "payload", returning("payload"), serialize=True
+        )
+        registry.register_context(MODAL, "flag", returning("flag"), serialize=True)
+        serve_modal()
+
+        assert registry.collect_context(file_path).js_context == published

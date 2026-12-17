@@ -65,12 +65,12 @@ An action in a ``component.py``, in a page tree or outside every tree, also answ
 The dispatcher runs the checks in the order below, see :ref:`topics-permissions-tree`.
 
 #. The login of the ``Meta`` guard runs first, since it reads no row.
-#. The rule and the guard steps of the owner page and of the origin page run with the order and the answers the page view gives.
+#. The rule, the guard steps, and the ``DObject`` rows of the owner page and of the origin page run with the order and the answers the page view gives, an intercepting page that serves the POST standing in for the origin page.
 #. The model permissions of the ``Meta`` guard run next.
 #. The ``check_permissions`` hook runs before the form binds.
 #. A ``Meta`` permission registered in a ``permissions.py`` and then ``has_object_permission`` run on the bound row, see :ref:`topics-forms-actions-dynamic-guards`.
 
-An anonymous POST is redirected to ``LOGIN_URL`` with the origin path as ``next``, and a broken ``page.py`` over the owner refuses the action as it closes the pages.
+An anonymous POST is redirected to ``LOGIN_URL`` with the return page as ``next``, the host of the layer for a POST fired inside one and the origin path otherwise, and a broken ``page.py`` over the owner refuses the action as it closes the pages.
 A refusal of the rule or of a guard step that raises ``PermissionDenied`` answers 403 and sends ``form_access_denied`` with ``layer="page"`` and ``reason="denied"``, while a response a guard step returns answers the POST as it is and sends no signal.
 
 Cross-site posts and resends
@@ -109,16 +109,20 @@ A POST without the field, or with a value that does not resolve through the URLc
 The rule of the origin page joins the owner rule for that request and removes none of its requirements.
 Posting ``delete_note`` with the origin of a public page therefore still meets the login of ``notes/page.py`` and the permission of the note page.
 
-The guard steps of the owner page hold as well, the ``@context(..., guard=True)`` callables of its ``page.py`` and the callables that take a ``DObject`` row.
-When the ``page.py`` that declares a page-scoped action runs a guard step, the dispatcher refuses a POST whose origin lies outside the directory of that page with HTTP 403 before the handler runs.
+The guard steps of the owner page hold as well, the ``@context(..., guard=True)`` callables of its ``page.py``, and so do the ``DObject`` rows its admission loads.
+When the ``page.py`` that declares a page-scoped action runs a guard step or loads a row, the dispatcher refuses a POST whose origin lies outside the directory of that page with HTTP 403 before the handler runs.
 An origin that resolves to a route with no page, such as a hand-written Django view, lies outside every page directory and gets the same 403 and the same ``form_access_denied`` with ``reason="denied"``.
 The owner of an action in a ``component.py`` under ``_components/<name>/`` takes the guard steps its directory inherits, and the directory an origin must lie in is the one that holds ``_components``, so every page that sees the component posts its actions and a page outside that directory gets the 403.
 A ``scope="shared"`` action posts from any page, so it answers to the rule of its owner page and to no guard step of it.
 An origin below that directory runs the guard steps of the owner with the URL kwargs of the origin, against a GET visit of the origin URL, and a 403, a 404, or a 400 they raise or a response they return answers the POST.
 The guard steps of the origin page run the same way, so a submission meets what a visit of that page meets.
 
+A POST from the modal of an intercepting route names the target as its origin and the zone of the intercepting page, so the intercepting page serves it.
+Its joined rule, which holds the rule of the target, is asked in place of the origin admission before the handler runs, and a refusal leaves nothing written, see :ref:`topics-access-intercepts`.
+An action declared in the ``page.py`` of an intercepting page reaches the directory of its target, so its modal posts it with the origin of the target.
+
 A ``render()`` takes no part in this.
-It runs only when its own page is visited, so a redirect or a refusal it returns never answers a POST, and ``manage.py check`` reports a refusing ``render()`` on a page that hosts an action and runs no guard step with :checkcode:`next.pages.E050`, whatever access rule the page declares.
+It runs only when its own page is visited, so a redirect or a refusal it returns never answers a POST, and ``manage.py check`` reports a refusing ``render()`` on a page that hosts an action and declares no guard step with :checkcode:`next.pages.E060`, whatever access rule the page declares and whatever rows its admission loads.
 A guard step that returns the response instead answers every entry, the POST included, and one that returns an ``HttpResponseForbidden`` refuses as surely as one that raises, though only the raised ``PermissionDenied`` sends ``form_access_denied``.
 
 The owner rule binds only an action declared inside a page tree, and `Actions outside every page tree`_ covers the rest.

@@ -141,7 +141,7 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - After a validate-only blur pass runs, always behind the action guard.
    * - ``intercept_access_denied``
      - Partial
-     - When the access chain of an intercept page refuses a zone GET over its target.
+     - When the joined access rule of an intercept page refuses a zone GET over its target, or a form or action POST that the intercept serves, a refusal by the rule of the target included.
    * - ``sse_stream_opened``
      - Partial
      - When a patch event stream starts.

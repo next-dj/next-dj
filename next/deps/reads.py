@@ -84,7 +84,7 @@ class Analysis:
             if skips(raw):
                 continue
             param, _fallback = prepared_parameter(name, raw, hints)
-            found = _joined(found, self._param_reads(param, inner))
+            found = _joined(found, self.parameter_reads(param, inner))
         return found
 
     def dependency_reads(self, name: str, seen: frozenset[str | int]) -> CallableReads:
@@ -97,7 +97,7 @@ class Analysis:
         found = self.callable_reads(bound, seen | {name})
         return _nested(found, frozenset({name}))
 
-    def _param_reads(
+    def parameter_reads(
         self, param: inspect.Parameter, seen: frozenset[str | int]
     ) -> CallableReads:
         """Return what the providers that may fill `param` read, in claim order."""

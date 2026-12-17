@@ -28,6 +28,15 @@ def statement_log() -> Generator[list[str]]:
     statements.extend(statement(query["sql"]) for query in queries.captured_queries)
 
 
+def group_reads(queries: CaptureQueriesContext) -> list[str]:
+    """Return the SQL of every `auth_group` row read the context captured."""
+    return [
+        query["sql"]
+        for query in queries.captured_queries
+        if query["sql"].startswith('SELECT "auth_group"')
+    ]
+
+
 def close_driver(wrapper: BaseDatabaseWrapper) -> None:
     """Close the driver connection of `wrapper`, if it opened one."""
     if wrapper.connection is not None:
@@ -56,6 +65,7 @@ def query_missing_table() -> None:
 __all__ = [
     "close_driver",
     "fresh_default",
+    "group_reads",
     "query_missing_table",
     "statement",
     "statement_log",

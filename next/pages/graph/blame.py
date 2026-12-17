@@ -35,17 +35,25 @@ class Blame:
         group = self.group
         return inherited[group] if 0 <= group < len(inherited) else -1
 
-    def cut(self, groups: int) -> dict[str, object]:
-        """Return the context the first `groups` inherited groups merged."""
+    def cut(self, groups: frozenset[int]) -> dict[str, object]:
+        """Return the context the inherited `groups` merged, in run order."""
         merged: dict[str, object] = {}
         for group, key, value in self.settled:
-            if group >= groups:
+            if group not in groups:
                 continue
             if key is not None:
                 merged[key] = value
             else:
                 spread(merged, cast("dict[str, object]", value))
         return merged
+
+
+def groups_at(levels: tuple[int, ...], level: int) -> frozenset[int]:
+    """Return the inherited groups `level` or more directories above the page.
+
+    The target of an intercept runs first at the page's own level, so no prefix holds.
+    """
+    return frozenset(group for group, found in enumerate(levels) if found >= level)
 
 
 blame_watch: contextvars.ContextVar[Blame | None] = contextvars.ContextVar(
@@ -71,4 +79,4 @@ def blaming() -> Generator[Blame]:
         blame_watch.reset(token)
 
 
-__all__ = ["Blame", "blame", "blame_watch", "blaming"]
+__all__ = ["Blame", "blame", "blame_watch", "blaming", "groups_at"]

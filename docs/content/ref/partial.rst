@@ -38,7 +38,7 @@ One module graph sits behind the package facade, and the table below names the p
    * - ``hrefs``
      - The rules an href passes before a patch or a layer takes it as this site's.
    * - ``intercept``
-     - The selection of the intercept page that serves a zone request over its target.
+     - The selection of the intercept page that serves a zone request over its target, the ``served_page_slot`` binding the form dispatch reads, and ``intercept_refused``.
    * - ``keys``
      - The wire keys of the patch protocol, the one module the TypeScript runtime mirrors.
    * - ``layers``
@@ -110,6 +110,8 @@ Framework machinery.
    A response ``render()`` returns gets the set only when it is a successful ``HttpResponse`` that carries ``Cache-Control``, so any other one calls ``set_partial_vary`` when the same URL also answers partial requests.
 
    ``ActionRef``, ``shape_validate``, and ``drain_messages`` live in ``next.partial.shaping``.
+   ``served_target(request, page_path)`` of ``next.partial.shaping.targets`` returns the page serving the zones of a form POST over its origin page, the intercepting page the request names a zone of or the origin page itself, and asks no rule, since the dispatch admitted that page before the handler ran.
+   ``pick_intercept``, ``served_page``, ``intercept_refused``, and ``InterceptServing`` live in ``next.partial.intercept``.
    ``PatchOpRegistry``, the ``patch_op_registry`` instance, and ``BUILTIN_OPS`` live in ``next.partial.registry``.
    The wire keys of the patch protocol, ``TARGET_ATTR`` and ``KEY_ATTR`` among them, live in ``next.partial.keys``, which is the one module the TypeScript runtime mirrors.
 
@@ -125,8 +127,7 @@ Detecting a partial request
 
 ``is_partial_request`` returns ``True`` when the request carries the ``X-Next-Request`` switch, the test a ``render`` escape hatch reads before shaping a patch response.
 ``partial_intent`` parses and memoises the ``X-Next-*`` headers into a ``PartialIntent``.
-Its ``layer`` attribute holds the host page path of the layer a mutation was submitted from, read from ``X-Next-Origin`` on a method other than ``GET``, ``HEAD``, ``OPTIONS``, and ``TRACE``.
-It is ``None`` for every safe request, a navigation, a prefetch, and a layer body load included, for a submission outside a layer, and for a request without the runtime, see :ref:`partial-layer-submissions`.
+The host page a mutation inside a layer names in ``X-Next-Origin`` is read by ``next.forms.return_path``, see :ref:`partial-layer-submissions`.
 ``zone_requested`` answers whether the intent names a given zone, the in-body guard a context provider reads to do work only for a request that re-renders that zone.
 A zone GET runs only the context callables its zones read, while a full render runs every one, see :ref:`topics-context-zone-render`.
 
@@ -203,7 +204,9 @@ Zones
 ~~~~~
 
 ``render_zone`` renders one or more zones of a page standalone, returning a ``ZoneRenderResult`` that carries the wrapped HTML and the collected assets.
-It builds the zone-scoped context a zone GET builds, the ``@context`` callables bound to no zone plus the ones bound to a requested zone or a zone nested in one, and a ``morph_zone`` patch renders through the same call.
+It builds the zone-scoped context a zone GET builds, the ``@context`` callables the requested zones read with the guard steps and the ``serialize=True`` callables, see :ref:`topics-context-zone-render`, and a ``morph_zone`` patch renders through the same call.
+The keyword ``dep_cache`` passes the dependency cache of the request, so the render reads the rows its admission loaded, and without it the render uses the cache bound to the request.
+A ``page_path`` the intercept table names as an intercepting page renders over the context of its target, see :ref:`topics-context-intercepts`, and each of its zones carries its skeleton.
 ``zones_of(template, page_path)`` returns the compiled zones of the composed template of a page as a mapping of ``ZoneInfo``, both reached through ``next.partial.registry``.
 ``ZoneInfo.standalone`` is ``True`` when the zone may render on its own and ``False`` for a zone under a ``{% has_perm %}``, an ``{% if %}``, or a ``{% for %}`` of the page, or in the body of a component that decides whether that part shows, and for a zone under a block tag from a module outside ``django.`` and ``next.``, whose body the analysis cannot read.
 A zone that is not standalone counts as undeclared for every request, see :ref:`topics-permissions-zones`.
@@ -275,10 +278,10 @@ A ``Paging`` annotation that names no pager, or more than one, raises ``TypeErro
 Origin and authorization
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-``next.forms.resolve_origin(request, OriginSource.HEADER)`` reads the host page that owns a zone out of the same-site ``X-Next-Origin`` header, so a ``done`` step can hand the path to ``morph(zone=, page=)`` for a server out-of-band swap.
-The header is validated as sent, percent-encoded like the form origin, and its path is decoded the way Django builds ``request.path`` only once split from the query, so an encoded ``?`` stays in its segment.
-A header that is absent or invalid, or a path that names no route, resolves to ``None``, and the posted form origin is never read in its place.
-The core reads the posted form origin, ``OriginSource.FORM``, for every dispatch, re-render, and ``morph(zone=)``, see :doc:`/content/ref/forms`.
+``next.forms.return_path(request)`` answers the page a POST returns its user to, the host a layer names in ``X-Next-Origin`` or else the form page, so a ``done`` step can hand the path to ``morph(zone=, page=)`` for a server out-of-band swap of a host zone.
+The header is validated as sent, percent-encoded like the form origin, and ``morph`` decodes its path the way Django builds ``request.path`` only once split from the query, so an encoded ``?`` stays in its segment.
+The return page never takes part in access.
+The core reads the form page, ``next.forms.form_origin``, for every dispatch, re-render, and ``morph(zone=)``, see :doc:`/content/ref/forms`.
 
 Shaping
 ~~~~~~~
@@ -372,7 +375,7 @@ Exceptions
 A server-side render of such a zone, ``Patches.morph_zone`` included, raises it as well.
 ``Patches.morph_foreign_zone`` raises it for a zone only an intercepting route serves, while ``morph_zone`` on a zone request renders that zone over the intercept page that serves the request, and a zone that page does not serve over the origin page.
 ``ForeignPageNotAuthorizedError`` is raised when a zone morph names a page that denies the request, whether the handler named that page itself or ``morph_zone`` took it from the posted origin, so a zone never travels in a response the page would have denied.
-A refused intercepting route raises it from ``morph_zone`` too, and ``morph_url`` raises it when the page its URL routes to refuses the visit.
+A refused intercepting route raises it from ``morph_zone`` too, its joined rule and guard steps asked against a GET visit of the posted origin, as the form dispatch asks them, and ``morph_url`` raises it when the page its URL routes to refuses the visit.
 It is a ``PermissionDenied``, so the form and action path answers it with a 403.
 ``meta()`` raises it too when the fold runs an inherited metadata callable of an origin page that denies the request.
 ``LayerHrefWithoutZoneError`` is raised when a layer seeds an ``href`` but names no ``zone=`` to load it into, so the builder refuses the layer instead of opening an empty one on the client.
@@ -442,7 +445,7 @@ See :doc:`signals` and :doc:`/content/topics/signals` for the partial signals (`
 System checks
 -------------
 
-See :doc:`system-checks` for the zone-placement, template-compile, intercept-zone, custom-verb, context-binding, infinite-list, loading-skeleton, and backend-configuration checks (:checkcode:`next.partial.E001` to :checkcode:`next.partial.E022` and :checkcode:`next.partial.W001` to :checkcode:`next.partial.W007`).
+See :doc:`system-checks` for the zone-placement, template-compile, intercept-zone, custom-verb, context-binding, infinite-list, loading-skeleton, and backend-configuration checks (:checkcode:`next.partial.E001` to :checkcode:`next.partial.E023` and :checkcode:`next.partial.W001` to :checkcode:`next.partial.W007`).
 
 See also
 --------

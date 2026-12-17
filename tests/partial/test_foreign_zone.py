@@ -1,13 +1,14 @@
 from pathlib import Path
-from urllib.parse import quote
 
 import pytest
+from django.test import override_settings
 
-from next.forms import OriginSource, resolve_origin
+from next.forms import return_path
+from next.pages.errors import PageModuleImportError
 from next.partial import ForeignPageNotAuthorizedError, Patches
 from next.partial.errors import DynamicForeignPageError
-from tests.partial.urls_origin import CAFE_PAGE
-from tests.support import partial_request
+from tests.support import partial_request, routed, write_page
+from tests.support.access import PAGE_HEAD, login_required_middleware
 from tests.support.pages import loaded_page
 
 
@@ -15,7 +16,8 @@ _PAGES_ROOT = Path(__file__).resolve().parent.parent / "site_pages"
 _ZONED_PAGE = _PAGES_ROOT / "zoned" / "page.py"
 _GUARDED_PAGE = _PAGES_ROOT / "guarded" / "page.py"
 _DYNAMIC_PAGE = _PAGES_ROOT / "dynamic" / "page.py"
-_GROUP_PAGE = _PAGES_ROOT / "groups" / "[name]" / "page.py"
+
+_BROKEN = f"{PAGE_HEAD}raise RuntimeError('boom')\n"
 
 _ANSWERING = """
 from django.http import HttpResponse, JsonResponse
@@ -66,7 +68,7 @@ class TestForeignZoneByUrl:
 
 
 class TestForeignZoneAuthorization:
-    """A foreign page whose guard step refuses never morphs its zone."""
+    """A foreign page that refuses or fails to import never morphs its zone."""
 
     def test_refusing_page_raises_not_authorized(self) -> None:
         with pytest.raises(ForeignPageNotAuthorizedError) as exc:
@@ -79,6 +81,28 @@ class TestForeignZoneAuthorization:
         with pytest.raises(ForeignPageNotAuthorizedError):
             patches.morph(zone="guarded-zone", page=_GUARDED_PAGE)
         assert patches.envelope().ops == ()
+
+    @pytest.mark.parametrize("debug", [False, True], ids=["production", "debug"])
+    def test_a_broken_page_raises_its_import_failure(self, root: Path, debug) -> None:
+        page_file = write_page(root, "broken", _BROKEN, body="x")
+        with (
+            routed(root),
+            override_settings(DEBUG=debug),
+            pytest.raises(PageModuleImportError),
+        ):
+            Patches(partial_request()).morph(zone="x", page=page_file)
+
+    def test_a_broken_page_sends_an_anonymous_user_to_login_first(
+        self, root: Path
+    ) -> None:
+        page_file = write_page(root, "broken", _BROKEN, body="x")
+        with (
+            login_required_middleware(),
+            routed(root),
+            pytest.raises(ForeignPageNotAuthorizedError) as caught,
+        ):
+            Patches(partial_request()).morph(zone="x", page=page_file)
+        assert caught.value.status_code == 302
 
 
 class TestForeignZoneDynamicBody:
@@ -109,113 +133,10 @@ class TestForeignZoneDynamicBody:
         assert patches.envelope().ops == ()
 
 
-def _host(request):
-    return resolve_origin(request, OriginSource.HEADER)
-
-
-class TestResolveOriginSources:
-    """`resolve_origin` reads only the source it is asked for, never a fallback."""
-
-    def test_header_source_reads_the_header(self) -> None:
-        origin = _host(partial_request(origin="/counted/", host="/zoned/"))
-        assert origin is not None
-        assert origin.page_path == _ZONED_PAGE
-
-    def test_form_source_reads_the_posted_field(self) -> None:
-        origin = resolve_origin(partial_request(origin="/zoned/", host="/counted/"))
-        assert origin is not None
-        assert origin.page_path == _ZONED_PAGE
-
-    def test_header_source_without_the_header_is_none(self) -> None:
-        assert _host(partial_request(origin="/zoned/")) is None
-
-    def test_unresolvable_header_is_none(self) -> None:
-        assert _host(partial_request(origin="/zoned/", host="/no/such/url/")) is None
-
-    def test_offsite_header_is_none(self) -> None:
-        request = partial_request(origin="/zoned/", host="//evil.example.com/")
-        assert _host(request) is None
-
-    def test_host_header_morphs_the_named_page(self) -> None:
-        request = partial_request(origin="/zoned/", host="/zoned/")
-        origin = _host(request)
-        assert origin is not None
-        envelope = (
-            Patches(request)
-            .morph(zone="beta", page=origin.page_path, url_kwargs=origin.url_kwargs)
-            .envelope()
-        )
-        assert envelope.ops[0].target == {"zone": "beta"}
-
-
-class TestEncodedOriginHeader:
-    """The header path decodes the way Django decodes `request.path`."""
-
-    def test_encoded_kwarg_resolves_decoded(self) -> None:
-        origin = _host(partial_request(origin="/counted/", host="/groups/a%20b/"))
-        assert origin is not None
-        assert origin.page_path == _GROUP_PAGE
-        assert origin.url_kwargs == {"name": "a b"}
-        assert origin.origin == "/groups/a%20b/"
-
-    def test_encoded_question_mark_stays_in_its_segment(self) -> None:
-        origin = _host(partial_request(origin=None, host="/groups/a%3Fb/?q=1"))
-        assert origin is not None
-        assert origin.page_path == _GROUP_PAGE
-        assert origin.url_kwargs == {"name": "a?b"}
-        assert origin.origin == "/groups/a%3Fb/?q=1"
-
-    def test_non_ascii_static_route_resolves(self) -> None:
-        request = partial_request(origin=None, host=quote("/café/"))
-        request.urlconf = "tests.partial.urls_origin"
-        origin = _host(request)
-        assert origin is not None
-        assert origin.page_path == CAFE_PAGE
-        assert origin.origin == quote("/café/")
-
-    def test_query_stays_encoded(self) -> None:
-        origin = _host(partial_request(host="/zoned/?q=a%20b"))
-        assert origin is not None
-        assert origin.origin == "/zoned/?q=a%20b"
-
-    @pytest.mark.parametrize(
-        "host",
-        ["/%2F/evil.example.com/", "/%5C/evil.example.com/", "/%09/evil.example.com/"],
-    )
-    def test_encoded_offsite_trick_is_none(self, host: str) -> None:
-        assert _host(partial_request(origin="/zoned/", host=host)) is None
-
-    def test_invalid_utf8_is_none(self) -> None:
-        assert _host(partial_request(origin="/zoned/", host="/%FF/")) is None
-
-
-class TestNonPageHeaderOrigin:
-    """A header naming a view that is not a page resolves without a page path."""
-
-    def test_non_page_view_has_no_page_path(self) -> None:
-        origin = _host(partial_request(origin="/zoned/", host="/_next/form/x/"))
-        assert origin is not None
-        assert origin.page_path is None
-
-
-class TestLayerOriginMorphsTheHostNotTheStep:
-    """A layer carries its host in `X-Next-Origin`, the OOB morph renders it."""
-
-    def test_header_host_renders_the_host_pages_zone_body(self) -> None:
-        origin = _host(partial_request(origin="/counted/", host="/zoned/"))
-        assert origin is not None
-        assert origin.page_path == _ZONED_PAGE
-
-    def test_done_morphs_the_host_zone_html_over_the_step_page(self) -> None:
-        request = partial_request(origin="/counted/", host="/zoned/")
-        origin = _host(request)
-        assert origin is not None
-        envelope = (
-            Patches(request)
-            .morph(zone="beta", page=origin.page_path, url_kwargs=origin.url_kwargs)
-            .envelope()
-        )
-        op = envelope.ops[0].as_dict()
-        assert op["target"] == {"zone": "beta"}
-        # The body is the host page's zone, never the step page the form posts from.
-        assert op["html"] == '<section data-next-zone="beta"><p>beta hi</p></section>'
+def test_a_layer_post_morphs_the_zone_of_its_return_page() -> None:
+    request = partial_request(origin="/counted/", host="/zoned/")
+    envelope = Patches(request).morph(zone="beta", page=return_path(request)).envelope()
+    op = envelope.ops[0].as_dict()
+    assert op["target"] == {"zone": "beta"}
+    # The body is the host page's zone, never the step page the form posts from.
+    assert op["html"] == '<section data-next-zone="beta"><p>beta hi</p></section>'

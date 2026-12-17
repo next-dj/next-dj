@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from next.checks import NEXT, register
 from next.conf.router import router_enabled
 from next.discovery import get_layout_djx_paths_for_watch
-from next.pages.checks.contexts import load_routed_pages
+from next.pages.checks.contexts import load_wrapped_pages
 from next.pages.checks.reads import chrome_names
 from next.pages.gating import step_levels
 from next.pages.loaders import (
@@ -95,7 +95,7 @@ def _page_reads() -> dict[Path, dict[str, Path]]:
     """Map each layout to the page keys its chrome reads, with a page that sets each."""
     kept: dict[Path, frozenset[str]] = {}
     found: dict[Path, dict[str, Path]] = {}
-    for _url, page_path in load_routed_pages() or []:
+    for _url, page_path in load_wrapped_pages():
         if not serves(page_path, *load_page_module(page_path)):
             continue
         for layout in layout_chain(page_path):

@@ -6,7 +6,7 @@ from django.http import HttpRequest
 
 from access.forms import POLICY_FIELD
 from access.models import AuditEntry
-from next.forms import RegistryFormActionBackend, resolve_origin
+from next.forms import RegistryFormActionBackend, form_origin
 
 
 if TYPE_CHECKING:
@@ -45,7 +45,7 @@ def _safe_form_payload(request: HttpRequest) -> dict[str, list[str]]:
 
 def _origin_step(request: HttpRequest) -> str:
     """Return the wizard step the posted origin page serves, empty outside a wizard."""
-    origin = resolve_origin(request)
+    origin = form_origin(request)
     if origin is None:
         return ""
     return str(origin.url_kwargs.get("step", ""))

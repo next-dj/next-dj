@@ -37,6 +37,7 @@ def _entry() -> ChainEntry:
         ancestors=AncestorStamps(paths=(), version=0, watched=False),
         registry_stamps=(),
         registry_version=0,
+        table_version=0,
         site=Segment("site"),
         sources=(),
         prefix=EMPTY_STATE,

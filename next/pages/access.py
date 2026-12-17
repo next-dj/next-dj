@@ -6,10 +6,8 @@ A rule is read once per reload of a file in its chain, so a request reads one me
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from operator import methodcaller
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from django.core.exceptions import PermissionDenied
@@ -17,7 +15,8 @@ from django.http import Http404
 
 from next.caches import FRAMEWORK, PageCache
 from next.conf.sentinels import UNSET
-from next.deps.objects import object_target, row_reads_request, url_row
+from next.deps.objects import loaded_rows, object_target, row_reads_request, url_row
+from next.intercept import intercepts
 from next.introspect import registering_site
 from next.permissions.access import (
     answer,
@@ -32,12 +31,12 @@ from next.permissions.access import (
     signed_in,
     static_perms,
 )
-from next.permissions.markers import chained
+from next.permissions.markers import chained, joined
 from next.requests import next_of
 from next.utils import exception_response, template_edits_watched
 
-from .gating import page_guards, run_guards
-from .grants import Grant, granted, keep_grant
+from .gating import run_guards
+from .grants import Grant, GuardSeed, granted, keep_grant
 from .graph import GuardAnswer
 from .guards import GUARD_RAISES
 from .loaders import (
@@ -56,7 +55,7 @@ from .visits import hand_back, visit_request
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping
     from pathlib import Path
 
     from django.db.models import Model
@@ -129,7 +128,8 @@ class PageDeclarations:
 class PageAccess:
     """The access rule of the page at `page_path` with the stamps of its chain.
 
-    `broken` names the first file of the chain whose latest load failed.
+    `broken` names the first file of the chain whose latest load failed, and `target`
+    the page an intercept serves over, whose chain the stamps hold beside its own.
     """
 
     page_path: Path
@@ -139,6 +139,8 @@ class PageAccess:
     version: int
     stamps: tuple[int | None, ...]
     rowless: bool
+    target: Path | None
+    table: int
 
 
 logger = logging.getLogger(__name__)
@@ -146,10 +148,9 @@ logger = logging.getLogger(__name__)
 _PAGES: PageCache[Path, PageAccess] = PageCache(depends=(FRAMEWORK,))
 
 type AccessStamp = tuple[int, int, int]
-type Taken = Mapping[int, object]
 type RefusalReason = Literal["login", "permission", "not_found", "guard", "bad_request"]
 
-_UNTAKEN: Final[Taken] = MappingProxyType({})
+_UNSEEDED: Final = GuardSeed()
 
 
 def access_stamp() -> AccessStamp | None:
@@ -162,30 +163,72 @@ def access_stamp() -> AccessStamp | None:
     return module_version(), module_generation(), declarations.version
 
 
-def _read(file_path: Path) -> PageAccess:
-    """Load every `page.py` of the chain once and join what each declares, root first.
+def _target_of(file_path: Path) -> Path | None:
+    """Return the page the intercept at `file_path` serves over, `None` for a page."""
+    rule = intercepts.rule_for(file_path)
+    return None if rule is None else rule.target_file
+
+
+def _chained(paths: tuple[Path, ...], file_path: Path) -> AccessRule:
+    """Return the rule the chain `paths` gives the page at `file_path`, root first.
 
     A `page.py` above passes down what it declares with `inherit=True` alone.
     """
+    above = map(declarations.inherited, paths[:-1])
+    return chained((*above, declarations.declared(file_path)))
+
+
+def _joined(target: AccessRule, own: AccessRule) -> AccessRule:
+    """Return an intercept rule, the requirements of its chain added to its target's.
+
+    The target alone decides the default login, so a public chain lifts none of it.
+    """
+    if not own.requirements:
+        return target
+    if not target.requirements:
+        return own
+    return joined((target, own))
+
+
+def _read(file_path: Path) -> PageAccess:
+    """Load every `page.py` of the chain once and join what each declares, root first.
+
+    An intercept loads the chain of its target too, whose rule its own chain extends.
+    """
+    table = intercepts.version
     version = declarations.version
-    ancestors = AncestorStamps.begin(file_path).loaded()[0]
+    target = _target_of(file_path)
+    own = AncestorStamps.begin(file_path).paths
+    base = () if target is None else AncestorStamps.begin(target).paths
+    ancestors = AncestorStamps.of(tuple(dict.fromkeys((*base, *own)))).loaded()[0]
     paths = ancestors.paths
     broken = None
     if has_load_errors():
         broken = next(
             (path for path in paths if last_load_error(path) is not None), None
         )
-    above = map(declarations.inherited, paths[:-1])
-    rule = chained((*above, declarations.declared(file_path)))
+    rule = _chained(own, file_path)
+    if target is not None:
+        rule = _joined(_chained(base, target), rule)
     rowless = all(requirement.obj is None for requirement in rule.requirements)
     stamps = declarations.stamps(paths)
-    return PageAccess(file_path, rule, broken, ancestors, version, stamps, rowless)
+    return PageAccess(
+        file_path, rule, broken, ancestors, version, stamps, rowless, target, table
+    )
 
 
 def _revalidated(held: PageAccess) -> PageAccess | None:
-    """Return `held` while no file of its chain reloaded or redeclared, else `None`."""
+    """Return `held` while no file of its chain reloaded or redeclared, else `None`.
+
+    A new intercept table keeps it while the page serves over the same target.
+    """
     if held.broken is not None:
         return None
+    table = intercepts.version
+    if held.table != table:
+        if _target_of(held.page_path) != held.target:
+            return None
+        held = replace(held, table=table)
     ancestors = held.ancestors.revalidated()
     if ancestors is None:
         return None
@@ -392,27 +435,25 @@ def _raised(file_path: Path, error: Exception) -> PageRefusal:
 class PageAdmission:
     """Whether a request may be served a page, the one answer every entry asks for.
 
-    A broken chain, the declared rule and the guard steps answer, once a request.
+    A broken chain, the declared rule, the guard steps and rows answer, once a request.
     """
 
     _context_manager: PageContextRegistry
 
     def guarded(self, file_path: Path) -> bool:
-        """Return whether the context of the page at `file_path` runs a guard step."""
-        return self._guard_graph(file_path) is not None
+        """Return whether the context of the page at `file_path` runs a guard step.
+
+        A `DObject` row the admission loads counts, since it answers 404 the same way.
+        """
+        return self._context_manager.admission_graph(file_path) is not None
 
     def personal(self, file_path: Path) -> bool:
         """Return whether the page answers each visitor by who they are, never shared.
 
-        A requirement, the default login or a guard step of the page makes it personal.
+        A requirement, the default login, a guard step or a row makes it personal.
         """
         rule = page_access(file_path).rule
         return bool(rule.requirements) or default_login(rule) or self.guarded(file_path)
-
-    def _guard_graph(self, file_path: Path) -> ContextGraph | None:
-        """Return the graph of the page at `file_path`, `None` for one with no guard."""
-        graph = self._context_manager.graph(file_path)
-        return graph if page_guards(graph, file_path) else None
 
     def admits(
         self,
@@ -430,7 +471,7 @@ class PageAdmission:
         `visit_url` asks a GET visit of it, `guards` and `lifted` narrow what is asked.
         """
         access = page_access(file_path)
-        graph = self._guard_graph(file_path) if guards else None
+        graph = self._context_manager.admission_graph(file_path) if guards else None
         rule = access.rule
         undeclared = rule.undeclared and not lifted
         asks = rule.requirements or (undeclared and login_by_default())
@@ -445,38 +486,6 @@ class PageAdmission:
             visit_url=visit_url,
             lifted=lifted,
         )
-
-    def admission(
-        self,
-        file_path: Path,
-        request: HttpRequest,
-        url_kwargs: Mapping[str, object],
-        dep_cache: dict[str, Any],
-        *,
-        visit_url: str | Unset | None = UNSET,
-        guards: bool = True,
-        lifted: bool = False,
-    ) -> HttpResponseBase | None:
-        """Return the response refusing `request`, `None` to admit, or raise its error.
-
-        The refusal is announced, as the caller turns it into the response it sends.
-        """
-        outcome = self.admits(
-            file_path,
-            request,
-            url_kwargs,
-            dep_cache,
-            visit_url=visit_url,
-            guards=guards,
-            lifted=lifted,
-        )
-        if isinstance(outcome, Admitted):
-            return None
-        self.announce(request, outcome)
-        answer = outcome.answer
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
 
     def refusal_response(
         self, request: HttpRequest, refusal: PageRefusal
@@ -524,7 +533,7 @@ class PageAdmission:
         visit_url: str | Unset | None,
         lifted: bool,
     ) -> Admission:
-        """Ask the rule of `access` and the guard steps of `graph`, once a request.
+        """Ask the rule of `access`, then the guard steps and rows of `graph`, once.
 
         Guard steps asked on a visit resolve on a cache of their own, the live one kept.
         """
@@ -539,7 +548,7 @@ class PageAdmission:
         )
         asked = request if visit is None else visit
         refused: PageRefusal | None = None
-        taken = _UNTAKEN
+        seed = _UNSEEDED
         try:
             if not ruled:
                 denial = enforce(
@@ -556,8 +565,7 @@ class PageAdmission:
                         file_path, denial.status_code, "login", denial
                     )
             if refused is None and graph is not None:
-                cache = dep_cache if visit is None else dict(dep_cache)
-                taken = run_guards(graph, file_path, asked, url_kwargs, cache)
+                seed = _guarded(graph, file_path, asked, url_kwargs, dep_cache, visit)
         except GuardAnswer as answered:
             response = answered.response
             refused = PageRefusal(file_path, response.status_code, "guard", response)
@@ -569,8 +577,27 @@ class PageAdmission:
         if refused is not None:
             return refused
         if not lifted or not rule.undeclared:
-            _keep(grant, request, file_path, url_kwargs, graph, visit_url, taken)
+            _keep(grant, request, file_path, url_kwargs, graph, visit_url, seed)
         return ADMITTED
+
+
+def _guarded(
+    graph: ContextGraph,
+    file_path: Path,
+    asked: HttpRequest,
+    url_kwargs: Mapping[str, object],
+    dep_cache: dict[str, Any],
+    visit: HttpRequest | None,
+) -> GuardSeed:
+    """Run the guard steps and rows of `graph`, a visit on a cache of its own.
+
+    The rows a visit loads go to the grant, so a render of the page alone reads them.
+    """
+    if visit is None:
+        return GuardSeed(run_guards(graph, file_path, asked, url_kwargs, dep_cache))
+    cache = dict(dep_cache)
+    taken = run_guards(graph, file_path, asked, url_kwargs, cache)
+    return GuardSeed(taken, rows=loaded_rows(cache, dep_cache))
 
 
 def _keep(
@@ -580,16 +607,17 @@ def _keep(
     url_kwargs: Mapping[str, object],
     graph: ContextGraph | None,
     visit_url: str | Unset | None,
-    taken: Taken,
+    seed: GuardSeed,
 ) -> None:
-    """Keep the grant an admission settled, with what its guard steps returned."""
+    """Keep the grant an admission settled, with what its guard steps ran and loaded."""
     if grant is None:
         grant = Grant(file_path, dict(url_kwargs), getattr(request, "user", None))
         keep_grant(request, grant)
     if graph is not None:
         grant.visit_url = visit_url
         grant.steps = graph.steps
-        grant.taken = taken
+        grant.taken = seed.taken
+        grant.rows = seed.rows
         grant.asked = frozenset()
 
 

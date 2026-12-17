@@ -15,7 +15,6 @@ from next.conf.router import router_enabled
 from next.intercept import intercepts
 from next.lifecycle import Gate, ResponseSource, Share
 from next.partial.headers import partial_intent, set_partial_vary
-from next.partial.intercept import pick_intercept
 from next.partial.lifecycle import stream_of
 from next.requests import RequestKind, depth_of, purpose_of
 
@@ -296,16 +295,15 @@ def _gated(call: PageCall) -> HttpResponseBase | None:
 def _zone_gated(call: PageCall) -> HttpResponseBase | None:
     """Answer a zone request from another site, a refused prefetch or a shed read.
 
-    A layer prefetch renders what the layer would, so a serving intercept may refuse.
-    A busy pool sheds every safe zone read, and a mutation always goes through.
+    A layer prefetch renders what the layer would, so the intercept in `call.served`
+    may refuse. A busy pool sheds every safe zone read, and a mutation goes through.
     """
     request, file_path = call.request, call.file_path
     intent = partial_intent(request)
     if intent.cross_site:
         return refused_foreign()
     if intent.prefetch is not None:
-        rule = pick_intercept(file_path, intent.zones)
-        served = file_path if rule is None else rule.file
+        served = call.served
         if not (page_router(file_path).prefetch and page_router(served).prefetch):
             return refused_prefetch()
     elif not intent.safe:

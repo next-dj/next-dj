@@ -4,7 +4,6 @@ from unittest.mock import patch
 import pytest
 
 from next.pages.checks.intercepts import (
-    check_intercept_default_login,
     check_intercept_inert_declarations,
     check_intercept_layouts,
     check_intercept_render,
@@ -448,48 +447,3 @@ class TestInterceptLayouts:
         write_files(root, {"(.)/layout.djx": "<div>{% template %}</div>"})
 
         assert run_check(check_intercept_layouts, root) == []
-
-
-class TestInterceptDefaultLogin:
-    """next.pages.W027 warns about an intercept asking a login over a public target."""
-
-    @staticmethod
-    def _tree(root: Path, target: str, intercept: str) -> None:
-        write_page(root, "photo", f"{PAGE_HEAD}{target}\ntemplate = 'ok'\n")
-        _intercept(root, "(.)photo", f"{PAGE_HEAD}{intercept}\n")
-
-    def test_no_access_over_a_public_target_is_flagged(self, root: Path) -> None:
-        self._tree(root, "page.public()", "")
-
-        messages = run_check(check_intercept_default_login, root, LOGIN_REQUIRED=True)
-
-        assert located(messages, root) == [("next.pages.W027", "(.)photo/page.py")]
-        assert "page.public()" in messages[0].hint
-
-    @pytest.mark.parametrize(
-        ("target", "intercept", "login"),
-        [
-            ("page.public()", "page.public()", True),
-            ("page.public()", "page.login_required()", True),
-            ("page.public()", 'page.permission_required("auth.view_group")', True),
-            ("", "", True),
-            ("page.login_required()", "", True),
-            ("page.public()", "", False),
-        ],
-        ids=[
-            "public_intercept",
-            "login_intercept",
-            "permission_intercept",
-            "closed_target",
-            "login_target",
-            "no_default_login",
-        ],
-    )
-    def test_a_declared_or_closed_or_open_case_is_silent(
-        self, root: Path, target: str, intercept: str, *, login: bool
-    ) -> None:
-        self._tree(root, target, intercept)
-
-        messages = run_check(check_intercept_default_login, root, LOGIN_REQUIRED=login)
-
-        assert messages == []

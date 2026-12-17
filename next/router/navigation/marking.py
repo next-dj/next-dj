@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Final
 from django.template import Template
 
 from next.assets.runtime import html_finish
-from next.forms.uid import posted_origin_path
+from next.forms.origin import return_path
 from next.marks import fragment_marks
 from next.partial.headers import ORIGIN, vary_on
 from next.router.links import TemplateLinks, active_links, origin_of
@@ -195,11 +195,11 @@ def zone_marking(request: HttpRequest) -> AbstractContextManager[None]:
 def action_marking(
     request: HttpRequest, path: str | None = None
 ) -> AbstractContextManager[None]:
-    """Mark the zone HTML an action response renders for `path`, else for its form."""
+    """Mark the zones an action response renders for `path`, else its return page."""
     links = active_links()
     if links is None:
         return _Marking(None)
-    path = path or origin_path(request) or posted_origin_path(request)
+    path = path or return_path(request)
     return _Marking(None if path is None else _ZoneMarks(links, request, path))
 
 

@@ -15,10 +15,12 @@ from django.urls import resolve
 from next.deps import ContextReads
 from next.deps.objects import SCOPE_DEPENDENCY
 from next.diagnostics import reset_failure_logs
+from next.discovery import discover_page_registrations
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.intercept import Intercept, intercepts
 from next.pages import access as pages_access
 from next.pages.errors import PageModuleImportError
+from next.pages.signals import page_access_denied
 from next.partial import (
     ForeignPageNotAuthorizedError,
     Patches,
@@ -26,15 +28,19 @@ from next.partial import (
 )
 from next.partial.errors import UnknownZoneError
 from next.partial.headers import CONTENT_TYPE
+from next.partial.signals import intercept_access_denied
 from next.permissions import add_perm
-from next.testing import NextClient, envelope_of
+from next.testing import NextClient, capture_signals, envelope_of
 from tests.support import bound_dependency, partial_meta, routed, write_page
 from tests.support.access import CONTEXT_CALLS, PAGE_HEAD, sign_in
 from tests.support.cases.intercepts import (
     OBJECT_CASES,
     ORDER_CASES,
+    PLAIN_ORDER_CASES,
+    POST_REFUSAL_CASES,
     ObjectCase,
     OrderCase,
+    PostRefusalCase,
 )
 from tests.urls import urls_namespaced
 
@@ -59,6 +65,8 @@ _USERS: dict[str, tuple[str, ...] | None] = {
     "viewer": ("view_user",),
     "adder": ("add_user",),
     "both": ("view_user", "add_user"),
+    "ada": (),
+    "bob": (),
 }
 _NO_STORE = {"private", "no-store"}
 _CONDITIONAL_GET = [
@@ -108,9 +116,9 @@ def _site(
 
 
 @contextmanager
-def _mounted(root: Path) -> Generator[None, None, None]:
+def _mounted(root: Path, url: str = "/photo/3/") -> Generator[None, None, None]:
     with routed(root):
-        resolve("/photo/3/")
+        resolve(url)
         yield
 
 
@@ -135,11 +143,27 @@ def _ops(response, op: str) -> list[dict]:
 
 
 class TestOrder:
-    """Both refusals run before any status check, the target's first."""
+    """The rule of the page serving the zones answers before any status check."""
 
     @pytest.mark.parametrize("case", ORDER_CASES, ids=lambda case: case.id)
     def test_the_status_a_request_earns(self, root: Path, case: OrderCase) -> None:
         _site(root, target=case.target, intercept=case.intercept, dynamic=case.dynamic)
+
+        with routed(root):
+            response = _peek(_client(case.user), case.zone, version=case.version)
+
+        assert response.status_code == case.status
+
+    @pytest.mark.parametrize("case", PLAIN_ORDER_CASES, ids=lambda case: case.id)
+    def test_the_status_a_target_without_an_intercept_earns(
+        self, root: Path, case: OrderCase
+    ) -> None:
+        write_page(
+            root,
+            "photo/[int:pk]",
+            f"{PAGE_HEAD}{_RULES[case.target]}{_RENDER if case.dynamic else ''}",
+            body=None if case.dynamic else _PEEK_BODY,
+        )
 
         with routed(root):
             response = _peek(_client(case.user), case.zone, version=case.version)
@@ -166,7 +190,7 @@ class TestOrder:
 
 
 class TestAdmission:
-    """A request must pass the chain of the target and the chain of the intercept."""
+    """A request must pass the rule of the target joined with the intercept chain."""
 
     def test_both_chains_admit(self, root: Path) -> None:
         _site(root, target="view", intercept="add")
@@ -201,13 +225,18 @@ class TestAdmission:
         assert _directives(response) >= _NO_STORE
         assert "X-Next-Zone" in response["Vary"]
 
-    def test_an_intercept_403_carries_no_store_and_the_partial_vary(
-        self, root: Path
+    @pytest.mark.parametrize(
+        ("target", "intercept", "user"),
+        [("open", "add", "viewer"), ("view", "open", "visitor")],
+        ids=["intercept", "target"],
+    )
+    def test_a_403_of_either_rule_carries_no_store_and_the_partial_vary(
+        self, root: Path, target: str, intercept: str, user: str
     ) -> None:
-        _site(root, intercept="add", target_source="cache = 60\n")
+        _site(root, target=target, intercept=intercept, target_source="cache = 60\n")
 
         with routed(root):
-            response = _peek(_client("viewer"))
+            response = _peek(_client(user))
 
         assert response.status_code == 403
         assert _directives(response) >= _NO_STORE
@@ -224,16 +253,6 @@ class TestAdmission:
         assert response.status_code == 403
         assert not response.has_header("ETag")
 
-    def test_a_target_403_on_a_zone_get_is_never_stored(self, root: Path) -> None:
-        _site(root, target="view")
-
-        with routed(root):
-            response = _peek(_client("visitor"))
-
-        assert response.status_code == 403
-        assert _directives(response) >= _NO_STORE
-        assert "X-Next-Zone" not in response.get("Vary", "")
-
     def test_the_denial_of_an_intercept_leaks_none_of_its_zone(
         self, root: Path
     ) -> None:
@@ -243,6 +262,70 @@ class TestAdmission:
             response = _peek(_client("viewer"))
 
         assert b"peek" not in response.content
+
+
+def _gate(name: str) -> str:
+    return (
+        "from next.pages import context\n"
+        "from tests.support.access import note_call\n\n\n"
+        f'@context("{name}", guard=True)\n'
+        f"def {name}() -> str:\n"
+        f'    return note_call("{name}")\n'
+    )
+
+
+class TestOneAdmission:
+    """A zone GET through an intercept asks one joined rule and each guard step once."""
+
+    def test_the_joined_rule_is_enforced_once(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _site(root, target="view", intercept="add")
+        served = root / "(.)photo" / "[int:pk]" / "page.py"
+        checked: list[object] = []
+        original = pages_access.enforce
+
+        def spy(rule, *args, **kwargs):
+            checked.append(rule)
+            return original(rule, *args, **kwargs)
+
+        monkeypatch.setattr(pages_access, "enforce", spy)
+
+        with _mounted(root):
+            joined = pages_access.page_access(served).rule
+            response = _peek(_client("both"))
+
+        assert response.status_code == 200
+        assert checked == [joined]
+        assert len(joined.requirements) == 2
+
+    @pytest.mark.parametrize(
+        ("peek", "shown"),
+        [
+            (
+                '{% zone "peek" %}{{ target_gate }} {{ intercept_gate }}{% endzone %}',
+                "target_gate intercept_gate",
+            ),
+            (_PEEK_BODY, "peek 3"),
+        ],
+        ids=["read", "unread"],
+    )
+    def test_each_guard_step_runs_once_and_feeds_the_modal(
+        self, root: Path, peek: str, shown: str
+    ) -> None:
+        _site(
+            root,
+            target_source=_gate("target_gate"),
+            intercept_source=_gate("intercept_gate"),
+            peek=peek,
+        )
+        CONTEXT_CALLS.clear()
+
+        with routed(root):
+            response = _peek(_client())
+
+        assert sorted(CONTEXT_CALLS) == ["intercept_gate", "target_gate"]
+        assert shown in envelope_of(response).html_for_zone("peek")
 
 
 class TestBrokenIntercept:
@@ -269,6 +352,19 @@ class TestBrokenIntercept:
             client = _client("visitor")
             with pytest.raises(PageModuleImportError):
                 _peek(client)
+
+    def test_a_post_from_the_modal_raises_its_import_failure_before_the_action(
+        self, root: Path
+    ) -> None:
+        _owned_site(root, "target", intercept_source=self._BROKEN)
+        CONTEXT_CALLS.clear()
+
+        with _mounted(root), pytest.raises(PageModuleImportError):
+            _client("visitor").post_action(
+                "ping", {}, origin="/photo/3/", partial="peek"
+            )
+
+        assert CONTEXT_CALLS == []
 
 
 class TestSelection:
@@ -493,7 +589,7 @@ class TestMeta:
 
 
 class TestPolls:
-    """Every request from inside the modal passes both refusals again."""
+    """Every request from inside the modal passes the joined rule again."""
 
     def test_a_poll_after_the_grant_is_revoked_is_a_403(self, root: Path) -> None:
         _site(root, intercept="add")
@@ -570,18 +666,30 @@ class TestRenderTarget:
 
         assert envelope_of(response).zone_targets() == ["peek"]
 
-    def test_render_runs_once_for_a_zone_get(self, root: Path) -> None:
-        self._target(
+    @pytest.mark.parametrize(
+        ("intercept", "status", "calls"),
+        [("open", 200, ["render"]), ("add", 403, [])],
+        ids=["admitted", "refused"],
+    )
+    def test_render_runs_once_and_only_for_an_admitted_zone_get(
+        self, root: Path, intercept: str, status: int, calls: list[str]
+    ) -> None:
+        _site(
             root,
-            "from tests.support.access import note_call\n\n\n"
-            "def render(request, **kwargs):\n    return note_call('render')\n",
+            intercept=intercept,
+            target_source=(
+                "from tests.support.access import note_call\n\n\n"
+                "def render(request, **kwargs):\n    return note_call('render')\n"
+            ),
+            target_body=None,
         )
         CONTEXT_CALLS.clear()
 
         with routed(root):
-            _peek(_client())
+            response = _peek(_client("viewer"))
 
-        assert CONTEXT_CALLS == ["render"]
+        assert response.status_code == status
+        assert calls == CONTEXT_CALLS
 
 
 class TestObjectPermissions:
@@ -701,6 +809,49 @@ class TestObjectPermissions:
         assert b"Page not found" in response.content
         assert response["Cache-Control"] == "private, no-store"
 
+    @pytest.mark.parametrize("case", POST_REFUSAL_CASES, ids=lambda case: case.id)
+    def test_a_post_from_the_modal_announces_its_refusal_as_a_zone_get_does(
+        self, root: Path, case: PostRefusalCase
+    ) -> None:
+        ruled = {case.ruled: self._rule("auth.edit_group")}
+        files = {
+            "target": write_page(
+                root,
+                "grp/[int:group]",
+                f"{PAGE_HEAD}{ruled.get('target', '')}{_PING}",
+                body="<p>grp</p>",
+            ),
+            "intercept": write_page(
+                root,
+                "(.)grp/[int:group]",
+                f"{PAGE_HEAD}{ruled.get('intercept', '')}",
+                body='{% zone "peek" %}<b>peek</b>{% endzone %}',
+            ),
+            None: None,
+        }
+        signals = {"page": page_access_denied, "intercept": intercept_access_denied}
+        row = Group.objects.create(name=case.group)
+        client = _client(case.user)
+        origin = f"/grp/{row.pk}/"
+
+        with (
+            _mounted(root, origin),
+            capture_signals(page_access_denied, intercept_access_denied) as recorded,
+        ):
+            response = client.post_action(
+                "peek_ping", {}, origin=origin, partial=case.zone or True
+            )
+
+        assert response.status_code == case.status
+        assert [
+            (event.signal, event.kwargs["file_path"], event.kwargs.get("target_file"))
+            for event in recorded.events
+        ] == [
+            (signals[signal], files[file], files[target])
+            for signal, file, target in case.announced
+        ]
+        assert {event.kwargs["status"] for event in recorded.events} == {case.status}
+
 
 _NOTE_FORM = """
 from django import forms
@@ -719,6 +870,98 @@ _NOTE_BODY = (
     '{% form "peek_note" zone="peek" %}{{ form.note }}{{ form.note.errors }}'
     "{% endform %}{% endzone %}"
 )
+_GATE = (
+    "from next.pages import context\n\n\n"
+    '@context("gate", guard=True)\n'
+    "def gate() -> bool:\n"
+    "    return True\n"
+)
+_GET_GATE = (
+    "from django.core.exceptions import PermissionDenied\n"
+    "from django.http import HttpRequest\n\n"
+    "from next.pages import context\n\n\n"
+    '@context("gate", guard=True)\n'
+    "def gate(request: HttpRequest) -> bool:\n"
+    '    if request.method != "GET":\n'
+    "        raise PermissionDenied\n"
+    "    return True\n"
+)
+_PING = (
+    "from next.forms import action\n\n\n"
+    '@action("peek_ping")\n'
+    "def peek_ping() -> None:\n"
+    "    return None\n"
+)
+_OWNERS = {
+    "target": "photo/[int:pk]",
+    "intercept": "(.)photo/[int:pk]",
+    "shared": "elsewhere",
+}
+
+
+def _ping(owner: str, *declaring: str) -> str:
+    """Return the source declaring the recording action `ping` when `owner` does."""
+    if owner not in declaring:
+        return ""
+    scope = ', scope="shared"' if owner == "shared" else ""
+    return (
+        "from next.forms import action\n"
+        "from tests.support.access import note_call\n\n\n"
+        f'@action("ping"{scope})\n'
+        "def ping() -> None:\n"
+        '    note_call("ping")\n'
+    )
+
+
+def _owned_site(root: Path, *owners: str, **kwargs: str) -> None:
+    """Write the photo pages and a page apart, each declaring `ping` when it owns it."""
+    intercept_source = kwargs.pop("intercept_source", "")
+    _site(
+        root,
+        target_source=_ping("target", *owners),
+        intercept_source=intercept_source + _ping("intercept", *owners),
+        **kwargs,
+    )
+    write_page(
+        root, _OWNERS["shared"], PAGE_HEAD + _ping("shared", *owners), body="<p>e</p>"
+    )
+
+
+_STEPS = """
+from typing import ClassVar
+
+from django import forms
+
+from next.forms import Form, FormWizard
+
+
+class FirstStep(Form):
+    first = forms.CharField(max_length=20)
+
+
+class SecondStep(Form):
+    second = forms.CharField(max_length=20)
+
+
+class PeekWizard(FormWizard):
+    class Meta:
+        steps: ClassVar = [("one", FirstStep), ("two", SecondStep)]
+        url_param = "step"
+"""
+_STEPS_BODY = (
+    '{% zone "steps" %}{% form "peek_wizard" zone="steps" %}'
+    "{% if form.first %}{{ form.first }}{% endif %}"
+    "{% if form.second %}{{ form.second }}{% endif %}"
+    "{% endform %}{% endzone %}"
+)
+
+
+def _zone_get(client: NextClient) -> HttpResponse:
+    return _peek(client)
+
+
+def _ping_post(client: NextClient) -> HttpResponse:
+    return client.post_action("peek_ping", {}, origin="/photo/3/", partial="peek")
 
 
 class TestForms:
@@ -820,19 +1063,90 @@ class TestForms:
 
         assert response.status_code == 403
 
-    @pytest.mark.parametrize("note", ["", "hello"], ids=["invalid", "valid"])
-    def test_an_action_of_the_target_meets_the_intercept_rule_on_its_outcome(
-        self, root: Path, note: str
+    @pytest.mark.parametrize(
+        ("owners", "expected"),
+        [
+            pytest.param(("target",), "target", id="target"),
+            pytest.param(("intercept",), "intercept", id="intercept"),
+            pytest.param(("shared",), "shared", id="shared"),
+            pytest.param(("target", "intercept"), "intercept", id="both"),
+            pytest.param(("target", "shared"), "target", id="target-over-shared"),
+        ],
+    )
+    def test_a_name_in_the_modal_resolves_by_the_intercept_then_its_target(
+        self, root: Path, owners: tuple[str, ...], expected: str
     ) -> None:
-        _site(root, intercept="add", target_source=_NOTE_FORM)
-        write_page(
-            root, "(.)photo/[int:pk]", f"{PAGE_HEAD}{_RULES['add']}", body=_NOTE_BODY
+        _owned_site(
+            root, *owners, peek='{% zone "peek" %}{% action_url "ping" %}{% endzone %}'
         )
+        client = _client()
 
         with _mounted(root):
-            response = self._post(_client("viewer"), note)
+            discover_page_registrations()
+            url = client.get_action_url("ping", page=root / _OWNERS[expected])
+            response = _peek(client)
 
-        assert response.status_code == 403
+        assert url in envelope_of(response).html_for_zone("peek")
+
+    @pytest.mark.parametrize(
+        ("kind", "status", "ran"),
+        [
+            pytest.param("adder", 200, ["ping"], id="held"),
+            pytest.param("viewer", 403, [], id="short"),
+        ],
+    )
+    @pytest.mark.parametrize("gate", ["", _GET_GATE], ids=["plain", "guard-step"])
+    @pytest.mark.parametrize("owner", list(_OWNERS))
+    def test_the_modal_admits_an_action_before_it_runs(
+        self, root: Path, owner: str, gate: str, kind: str, status: int, ran: list[str]
+    ) -> None:
+        _owned_site(root, owner, intercept="add", intercept_source=gate)
+        CONTEXT_CALLS.clear()
+
+        with _mounted(root):
+            response = _client(kind).post_action(
+                "ping", {}, origin="/photo/3/", partial="peek"
+            )
+
+        assert (response.status_code, CONTEXT_CALLS) == (status, ran)
+
+    @pytest.mark.parametrize("note", ["", "hello"], ids=["invalid", "valid"])
+    def test_an_intercept_with_a_guard_step_admits_its_own_action(
+        self, root: Path, note: str
+    ) -> None:
+        _site(root, intercept_source=f"{_GATE}{_NOTE_FORM}", peek=_NOTE_BODY)
+
+        with _mounted(root):
+            response = self._post(_client("visitor"), note)
+
+        assert response.status_code == 200
+        assert envelope_of(response).zone_targets() == ["peek"]
+
+    @pytest.mark.parametrize("send", [_zone_get, _ping_post], ids=["zone", "post"])
+    def test_a_guard_step_reading_the_method_answers_the_modal_alike(
+        self, root: Path, send
+    ) -> None:
+        _site(root, target_source=_PING, intercept_source=_GET_GATE)
+
+        with _mounted(root):
+            response = send(_client("visitor"))
+
+        assert response.status_code == 200
+        assert envelope_of(response).zone_targets() == ["peek"]
+
+    def test_a_wizard_step_advances_in_the_intercept_zone(self, root: Path) -> None:
+        write_page(root, "steps/[step]", PAGE_HEAD, body="<p>steps {{ step }}</p>")
+        write_page(root, "(.)steps/[step]", f"{PAGE_HEAD}{_STEPS}", body=_STEPS_BODY)
+
+        with _mounted(root, "/steps/one/"):
+            response = _client("visitor").post_action(
+                "peek_wizard", {"first": "Ada"}, origin="/steps/one/", partial="steps"
+            )
+
+        envelope = envelope_of(response)
+        assert envelope.zone_targets() == ["steps"]
+        assert 'name="second"' in envelope.html_for_zone("steps")
+        assert 'name="first"' not in envelope.html_for_zone("steps")
 
 
 def _origin_post(user, zones: str | None = "peek"):
@@ -910,6 +1224,18 @@ class TestMorphZone:
 
         assert caught.value.status_code == 302
         assert patches.envelope().ops == ()
+
+    def test_a_guard_step_of_the_intercept_reads_the_visit_never_the_post(
+        self, root: Path
+    ) -> None:
+        _site(root, intercept_source=_GET_GATE)
+
+        with _mounted(root):
+            envelope = (
+                Patches(_origin_post(AnonymousUser())).morph_zone("peek").envelope()
+            )
+
+        assert envelope.ops[0].html.startswith('<div data-next-zone="peek"><h2>peek 3')
 
     def test_a_request_naming_no_zone_never_consults_an_intercept(
         self, root: Path

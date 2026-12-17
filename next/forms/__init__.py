@@ -87,10 +87,11 @@ from .formsets import cleanup_extra_initial
 from .markers import DForm
 from .origin import (
     OriginMatch,
-    OriginSource,
-    resolve_origin,
+    form_origin,
+    redirect_back,
     resolve_url_to_match,
     resolve_url_to_page,
+    return_path,
 )
 from .serializers import (
     FieldKind,
@@ -103,7 +104,6 @@ from .serializers import (
     form_spec,
     formset_spec,
 )
-from .uid import redirect_to_origin
 from .widgets import ComponentFileWidget, ComponentWidget
 from .wizard import FormWizard
 
@@ -177,7 +177,6 @@ __all__ = [
     "MultipleChoiceField",
     "NumberInput",
     "OriginMatch",
-    "OriginSource",
     "PasswordInput",
     "PermissionOutcome",
     "RadioSelect",
@@ -208,15 +207,16 @@ __all__ = [
     "cleanup_extra_initial",
     "declare_every_action",
     "field_spec",
+    "form_origin",
     "form_spec",
     "formset_factory",
     "formset_spec",
     "inlineformset_factory",
     "modelform_factory",
     "modelformset_factory",
-    "redirect_to_origin",
-    "resolve_origin",
+    "redirect_back",
     "resolve_url_to_match",
     "resolve_url_to_page",
+    "return_path",
     "signals",
 ]

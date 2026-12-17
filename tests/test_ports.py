@@ -17,6 +17,7 @@ from next.defer.manager import defer_manager
 from next.forms.manager import FormActionManager
 from next.forms.ports import ActionOwnersImpl
 from next.pages.ports import PageScanImpl
+from next.partial.intercept import InterceptServing, intercept_refused, served_page
 from next.partial.layers import LayerPass
 from next.ports import (
     PortList,
@@ -38,6 +39,7 @@ from next.ports import (
     route_access_slot,
     router_stamp_slot,
     seo_routes_slot,
+    served_page_slot,
     server_backlog,
     server_load_slot,
     stamp_router,
@@ -142,6 +144,12 @@ class TestAppComposition:
 
     def test_the_server_load_slot_holds_the_boundary_pool(self) -> None:
         assert server_load_slot.get() is defer_manager
+
+    def test_the_served_page_slot_holds_the_intercept_pick_and_refusal(self) -> None:
+        serving = served_page_slot.get()
+
+        assert isinstance(serving, InterceptServing)
+        assert (serving.pick, serving.refused) == (served_page, intercept_refused)
 
 
 class TestStampRouter:

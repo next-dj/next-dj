@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 
 _NONE: Final[Mapping[int, object]] = MappingProxyType({})
+_NO_ROWS: Final[Mapping[str, object]] = MappingProxyType({})
 _NO_STEPS: Final[frozenset[int]] = frozenset()
 
 
@@ -40,7 +41,7 @@ def _declared(steps: tuple[Step, ...] | None, among: Iterable[int]) -> frozenset
 class Grant:
     """One admission of a page to a user under the URL kwargs it was asked with.
 
-    `taken` holds guard step returns by index, `asked` the steps a render asks again.
+    `taken` and `rows` hold what it ran and loaded, `asked` what a render asks again.
     """
 
     page_path: Path
@@ -49,6 +50,7 @@ class Grant:
     visit_url: str | Unset | None = None
     steps: tuple[Step, ...] | None = None
     taken: Mapping[int, object] = _NONE
+    rows: Mapping[str, object] = _NO_ROWS
     asked: frozenset[int] = _NO_STEPS
 
     def holds(self, steps: tuple[Step, ...], visit_url: str | Unset | None) -> bool:
@@ -113,10 +115,14 @@ class GuardVisit:
 
 @dataclass(frozen=True, slots=True)
 class GuardSeed:
-    """What an admission hands a context run of its page, `taken` in place of a call."""
+    """What an admission hands a context run of its page, `taken` in place of a call.
+
+    `rows` holds the rows its visit loaded, which the run reads instead of a query.
+    """
 
     taken: Mapping[int, object] = _NONE
     visit: GuardVisit | None = None
+    rows: Mapping[str, object] = _NO_ROWS
 
 
 _NO_SEED: Final = GuardSeed()
@@ -139,12 +145,12 @@ def guard_seed(
         return _NO_SEED
     url = grant.visit_url
     if not grant.asked or url is UNSET:
-        return GuardSeed(grant.taken)
-    return GuardSeed(grant.taken, GuardVisit(grant.asked, request, url))
+        return GuardSeed(grant.taken, rows=grant.rows)
+    return GuardSeed(grant.taken, GuardVisit(grant.asked, request, url), grant.rows)
 
 
 def spend_grants(request: object) -> None:
-    """Drop what the guard steps of every grant returned, the grants themselves kept.
+    """Drop what the guard steps of every grant returned and loaded, the grants kept.
 
     A handler may change what any step reads, so a render after it calls each again.
     """
@@ -153,6 +159,7 @@ def spend_grants(request: object) -> None:
     for grant in held or ():
         grant.asked = _declared(grant.steps, range(len(grant.steps or ())))
         grant.taken = _NONE
+        grant.rows = _NO_ROWS
 
 
 def forget_result(request: object, value: object) -> None:

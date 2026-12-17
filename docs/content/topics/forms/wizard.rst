@@ -62,7 +62,7 @@ Each form class is a plain ``django.forms.Form`` or ``django.forms.ModelForm``.
    from django import forms
    from django.http import HttpRequest
 
-   from next.forms import FormWizard, redirect_to_origin
+   from next.forms import FormWizard, redirect_back
 
    class IdentityStep(forms.ModelForm):
        class Meta:
@@ -88,7 +88,7 @@ Each form class is a plain ``django.forms.Form`` or ``django.forms.ModelForm``.
 
        def done(self, request: HttpRequest, cleaned_data):
            AccessRequest.objects.create(**cleaned_data)
-           return redirect_to_origin(request)
+           return redirect_back(request)
 
 Every step form subclasses ``django.forms`` directly.
 A step is not a standalone action, so a plain Django form has nothing to register and nothing to suppress.
@@ -136,7 +136,7 @@ For the step the request posts it returns the cleaned data of the posted form.
 
    def done(self, request: HttpRequest, cleaned_data):
        AccessRequest.objects.create(**cleaned_data)
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 ``done`` is required.
 The base implementation raises ``NotImplementedError``, so every wizard subclass must override it.
@@ -169,7 +169,7 @@ The action transaction rolls back, the errors land on the last step form, and th
 
    def done(self, request: HttpRequest, cleaned_data):
        open_request(**cleaned_data)
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 ``open_request`` writes the request and its audit row, then raises ``ValidationError({"email": "A request for this project is already open."})`` when the person already holds one.
 ``done`` needs no ``try`` block for it.
@@ -198,7 +198,7 @@ Beyond the reserved names, ``done`` declares markers and named dependencies like
 
    def done(self, request: HttpRequest, cleaned_data, tenant=Depends("active_tenant")):
        AccessRequest.objects.create(tenant=tenant, **cleaned_data)
-       return redirect_to_origin(request)
+       return redirect_back(request)
 
 ``self.url_kwargs`` still carries the captured URL values for code that prefers an explicit read.
 A wizard module falls under the DI annotation rule.

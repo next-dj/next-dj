@@ -1,9 +1,12 @@
+import functools
 import logging
 from collections.abc import Callable, Generator
 from pathlib import Path
+from typing import Literal
 
 import pytest
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.test import override_settings
@@ -11,22 +14,21 @@ from django.test import override_settings
 from next.assets.serializers import JsonJsContextSerializer
 from next.deps import Depends, DObject
 from next.deps.objects import SCOPE_DEPENDENCY
-from next.deps.resolver import current_resolver
 from next.pages import gating
 from next.pages.gating import (
     GATE_KEY,
     SLOW_SHELL,
+    Guards,
     ShellGate,
     Split,
     SplitPlan,
-    answers_by_contract,
-    guard_steps,
     note_slow,
     page_guards,
+    plan_admission,
     plan_gating,
     run_guards,
 )
-from next.pages.graph import Blame, Phase, merged, run_phase
+from next.pages.graph import Blame, ContextGraph, Phase, Step, merged, run_phase
 from next.pages.loaders import BoundaryChain, PageBoundary
 from next.pages.registry import PageContextRegistry
 from next.testing import NextClient
@@ -73,6 +75,10 @@ def _missing() -> str:
 
 def _row(group: DObject[Group]) -> str:
     return group.name
+
+
+def _spread_row(group: DObject[Group]) -> dict[str, str]:
+    return {"spread": group.name}
 
 
 def _guard(
@@ -154,7 +160,7 @@ class TestSplit:
 
 
 class TestGuards:
-    """A declared guard or a status contract runs in the shell, with its reads."""
+    """A declared guard runs in the shell, with its reads."""
 
     def test_a_declared_guard_moves_with_what_it_reads(self, layered_registry) -> None:
         layered_registry.declare_guard(LEAF, "extra", guard=True)
@@ -174,13 +180,13 @@ class TestGuards:
         assert "found" in _keys(plan, plan.split.shell)
         assert _keys(plan, frozenset(plan.split.guards)) == {"found"}
 
-    def test_a_url_addressed_row_moves_to_the_shell(self, layered_registry) -> None:
+    def test_a_url_addressed_row_stays_in_its_job(self, layered_registry) -> None:
         layered_registry.register_context(LEAF, "row", _row)
 
         plan = _plan(layered_registry, _loading(0, LEAF_LOADING))
 
-        assert _keys(plan, frozenset(plan.split.guards)) == {"row"}
-        assert "row" not in _keys(plan, plan.split.job(LEAF_LOADING))
+        assert plan.split.guards == ()
+        assert "row" in _keys(plan, plan.split.job(LEAF_LOADING))
 
     def test_a_guard_takes_every_callable_before_it_into_the_shell(
         self, layered_registry
@@ -252,29 +258,51 @@ class TestGuards:
 
 
 class _Claiming:
-    """A stub provider with a fixed verdict, contract and reach."""
+    """A stub provider with a fixed verdict, and the contract and reach it reports."""
 
-    def __init__(self, verdict, *, answers=None, reach=()) -> None:
-        """Hold what the provider reports."""
+    def __init__(self, verdict, *, answers=None, reach=None, handles=True) -> None:
+        """Hold what the provider reports and record each parameter it fills."""
         self.verdict = verdict
-        self.reach = reach
+        self.handles = handles
+        self.filled: list[str] = []
         if answers is not None:
             self.static_answers = lambda _param: answers
+        if reach is not None:
+            self.static_reach = lambda _param: reach
 
     def static_can_handle(self, _param) -> object:
         return self.verdict
 
-    def static_reach(self, _param) -> tuple:
-        return self.reach
+    def can_handle(self, _param, _context) -> bool:
+        return self.handles
+
+    def resolve(self, param, _context) -> None:
+        self.filled.append(param.name)
 
 
 class _Stub:
     """A resolver stub holding providers and a skip rule."""
 
+    version = 0
+
     def __init__(self, *providers, skips=lambda _param: False) -> None:
         """Hold the providers."""
         self.providers = providers
         self.skips = skips
+
+
+STUB_PAGE = Path("/gating/stub/page.py")
+
+
+def _one_step(func: Callable[..., object]) -> ContextGraph:
+    step = Step(
+        "value", func, is_async=False, serialize=False, serializer=None, group=-1
+    )
+    return ContextGraph((step,), (frozenset(),), ((0,),), parallel=False, guarded=False)
+
+
+def _row_names(plan: Guards) -> list[str]:
+    return [param.name for _index, fills in plan.rows for _provider, param in fills]
 
 
 def _taking(value):
@@ -289,68 +317,145 @@ _hinted.__annotations__ = {"value": "Unresolved"}
 
 
 class TestContract:
-    """A provider answering a status by contract makes its callable a guard."""
+    """A parameter a provider fills by contract is a row the admission loads."""
 
-    def test_a_dobject_behind_a_factory_answers(self) -> None:
+    def test_a_dobject_behind_a_factory_is_a_row(self) -> None:
         def row(group: DObject[Group]) -> Group:
             return group
 
         def shown(found: Group = Depends(row)) -> str:
             return found.name
 
-        assert answers_by_contract(shown, current_resolver()) is True
-        assert answers_by_contract(lambda: 1, current_resolver()) is False
+        assert _row_names(plan_admission(_one_step(shown))) == ["group"]
+        assert _row_names(plan_admission(_one_step(lambda: 1))) == []
 
-    def test_a_provider_without_the_hook_answers_nothing(self) -> None:
-        assert answers_by_contract(_taking, _Stub(_Claiming(True))) is False
+    @pytest.mark.parametrize(
+        ("func", "providers", "skipped", "rows"),
+        [
+            pytest.param(_taking, (_Claiming(True),), False, [], id="no-contract"),
+            pytest.param(
+                _taking,
+                (_Claiming(None), _Claiming(True), _Claiming(True, answers=True)),
+                False,
+                [],
+                id="claimed-before-the-contract",
+            ),
+            pytest.param(
+                _taking,
+                (_Claiming(None, answers=True),),
+                False,
+                ["value"],
+                id="deferring-contract",
+            ),
+            pytest.param(
+                _taking,
+                (_Claiming(True, reach=((None, _taking),)),),
+                False,
+                [],
+                id="reach-back",
+            ),
+            pytest.param(
+                42, (_Claiming(True, answers=True),), False, [], id="no-signature"
+            ),
+            pytest.param(
+                _hinted,
+                (_Claiming(True, answers=True),),
+                False,
+                ["value"],
+                id="unresolved-hints",
+            ),
+            pytest.param(
+                _hinted, (_Claiming(True, answers=True),), True, [], id="skipped"
+            ),
+        ],
+    )
+    def test_the_walk_over_the_providers(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        func: Callable[..., object],
+        providers: tuple[_Claiming, ...],
+        *,
+        skipped: bool,
+        rows: list[str],
+    ) -> None:
+        stub = _Stub(*providers, skips=lambda _param: skipped)
+        monkeypatch.setattr(gating, "current_resolver", lambda: stub)
 
-    def test_the_claiming_provider_ends_the_walk(self) -> None:
-        stub = _Stub(_Claiming(None), _Claiming(True), _Claiming(True, answers=True))
-        assert answers_by_contract(_taking, stub) is False
-        assert answers_by_contract(_taking, _Stub(_Claiming(None, answers=True)))
+        plan = plan_admission(_one_step(func))
 
-    def test_a_reach_back_to_the_callable_stops(self) -> None:
-        stub = _Stub(_Claiming(True, reach=((None, _taking),)))
-        assert answers_by_contract(_taking, stub) is False
-
-    def test_a_callable_without_a_signature_or_hints_still_reads(self) -> None:
-        stub = _Stub(_Claiming(True, answers=True))
-        assert answers_by_contract(42, stub) is False
-        assert answers_by_contract(_hinted, stub) is True
-        assert answers_by_contract(_hinted, _Stub(skips=lambda _param: True)) is False
+        assert _row_names(plan) == rows
 
 
-class TestGuardSteps:
-    """An admission runs the guard steps and what they read, whatever the boundaries."""
+def _member(permission: DObject[Permission, Literal["content_type"]]) -> str:
+    return permission.codename
 
-    def test_a_graph_without_a_guard_runs_nothing(self, layered_registry) -> None:
-        assert guard_steps(layered_registry.graph(LEAF)) == frozenset()
 
-    def test_a_guard_reading_nothing_runs_alone(self, layered_registry) -> None:
-        _guard(layered_registry, "body_found", _missing)
-        graph = layered_registry.graph(LEAF)
+class TestAdmissionPlan:
+    """An admission runs the guard steps with what they read, the rest gives rows."""
 
-        steps = guard_steps(graph)
-
-        assert {graph.steps[index].key for index in steps} == {"body_found"}
-
-    def test_a_guard_runs_with_the_steps_it_reads(self, layered_registry) -> None:
-        _guard(layered_registry, "body_found", lambda body: body)
-        graph = layered_registry.graph(LEAF)
-
-        steps = guard_steps(graph)
-
-        assert {graph.steps[index].key for index in steps} == {"body", "body_found"}
-
-    def test_an_inherited_guard_runs_alone_before_the_page(
+    def test_a_graph_without_a_guard_or_a_row_asks_nothing(
         self, layered_registry
     ) -> None:
-        layered_registry.declare_guard(ROOT, "site", guard=True)
+        plan = plan_admission(layered_registry.graph(LEAF))
+
+        assert (plan.steps, plan.rows, plan.asks) == (frozenset(), (), False)
+
+    @pytest.mark.parametrize(
+        ("declare", "keys"),
+        [
+            pytest.param(
+                lambda held: _guard(held, "body_found", _missing),
+                {"body_found"},
+                id="alone",
+            ),
+            pytest.param(
+                lambda held: _guard(held, "body_found", lambda body: body),
+                {"body", "body_found"},
+                id="with-its-reads",
+            ),
+            pytest.param(
+                lambda held: held.declare_guard(ROOT, "site", guard=True),
+                {"site"},
+                id="inherited",
+            ),
+            pytest.param(lambda held: _guard(held, "row", _row), {"row"}, id="row"),
+        ],
+    )
+    def test_a_guard_runs_with_what_it_reads(
+        self,
+        layered_registry,
+        declare: Callable[[PageContextRegistry], None],
+        keys: set[str],
+    ) -> None:
+        declare(layered_registry)
         graph = layered_registry.graph(LEAF)
 
-        steps = guard_steps(graph)
+        plan = plan_admission(graph)
 
-        assert {graph.steps[index].key for index in steps} == {"site"}
+        assert {graph.steps[index].key for index in plan.steps} == keys
+        assert plan.rows == ()
+
+    def test_a_row_step_gives_its_row_and_runs_nothing(self, layered_registry) -> None:
+        layered_registry.register_context(LEAF, "row", _row)
+        graph = layered_registry.graph(LEAF)
+
+        plan = plan_admission(graph)
+
+        ((index, ((_provider, param),)),) = plan.rows
+        assert (graph.steps[index].key, param.name) == ("row", "group")
+        assert (plan.steps, plan.asks) == (frozenset(), True)
+
+    def test_the_step_giving_a_parent_runs_with_the_guards(
+        self, layered_registry
+    ) -> None:
+        layered_registry.register_context(LEAF, "content_type", lambda: "C")
+        layered_registry.register_context(LEAF, "member", _member)
+        graph = layered_registry.graph(LEAF)
+
+        plan = plan_admission(graph)
+
+        assert {graph.steps[index].key for index in plan.steps} == {"content_type"}
+        assert [graph.steps[index].key for index, _fills in plan.rows] == ["member"]
 
 
 async def _refused() -> str:
@@ -368,7 +473,7 @@ class TestRunGuards:
         assert run_guards(graph, LEAF, rf.get("/"), {}, {}) == {}
 
         assert ran == []
-        assert page_guards(graph, LEAF) == frozenset()
+        assert page_guards(graph, LEAF).asks is False
 
     def test_a_guard_raises_what_it_raises_in_a_render(
         self, layered_registry, rf
@@ -410,7 +515,7 @@ class TestRunGuards:
         taken = run_guards(graph, LEAF, rf.get("/"), {}, {})
 
         assert ran == ["guard"]
-        assert set(taken) == page_guards(graph, LEAF)
+        assert set(taken) == page_guards(graph, LEAF).steps
 
     def test_the_steps_are_read_once_a_graph(
         self, layered_registry, monkeypatch: pytest.MonkeyPatch
@@ -418,16 +523,120 @@ class TestRunGuards:
         _guard(layered_registry, "body_found", _missing)
         graph = layered_registry.graph(LEAF)
         read: list[object] = []
-        steps = guard_steps(graph)
+        plan = plan_admission(graph)
         monkeypatch.setattr(
-            gating, "guard_steps", lambda held: read.append(held) or steps
+            gating, "plan_admission", lambda held: read.append(held) or plan
         )
 
-        assert page_guards(graph, MID) == page_guards(graph, MID) == steps
+        assert page_guards(graph, MID) is page_guards(graph, MID) is plan
         layered_registry.register_context(LEAF, "more", lambda: "x")
-        assert page_guards(layered_registry.graph(LEAF), MID) == steps
+        assert page_guards(layered_registry.graph(LEAF), MID) is plan
 
         assert len(read) == 2
+
+    @pytest.mark.parametrize(
+        ("handles", "filled"),
+        [
+            pytest.param(True, ["value"], id="claimed"),
+            pytest.param(False, [], id="declined"),
+        ],
+    )
+    def test_a_deferring_provider_fills_only_a_row_it_claims(
+        self, monkeypatch: pytest.MonkeyPatch, rf, *, handles: bool, filled: list[str]
+    ) -> None:
+        provider = _Claiming(None, answers=True, handles=handles)
+        monkeypatch.setattr(gating, "current_resolver", lambda: _Stub(provider))
+
+        taken = run_guards(_one_step(_taking), STUB_PAGE, rf.get("/"), {}, {})
+
+        assert (taken, provider.filled) == ({}, filled)
+
+
+def _counted(ran: list[str], func: Callable[..., object]) -> Callable[..., object]:
+    @functools.wraps(func)
+    def counting(*args: object, **kwargs: object) -> object:
+        ran.append(func.__name__)
+        return func(*args, **kwargs)
+
+    return counting
+
+
+@pytest.mark.django_db()
+@pytest.mark.usefixtures("scoped_models")
+class TestRowLoading:
+    """The admission loads the rows of the steps it leaves, each body unrun."""
+
+    @pytest.fixture()
+    def ran(self) -> Generator[list[str], None, None]:
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: "t"):
+            yield []
+
+    def test_a_visible_row_lands_in_the_cache(self, layered_registry, rf, ran) -> None:
+        layered_registry.register_context(LEAF, "row", _counted(ran, _row))
+        layered_registry.register_context(LEAF, None, _counted(ran, _spread_row))
+        group = Group.objects.create(name="t:ada")
+        cache: dict[str, object] = {}
+
+        taken = run_guards(
+            layered_registry.graph(LEAF), LEAF, rf.get("/"), {"group": group.pk}, cache
+        )
+
+        assert (taken, ran) == ({}, [])
+        assert list(cache.values()) == ["t", group]
+
+    def test_a_hidden_row_answers_404(self, layered_registry, rf, ran) -> None:
+        layered_registry.register_context(LEAF, "row", _counted(ran, _row))
+        group = Group.objects.create(name="other:ada")
+
+        with pytest.raises(Http404):
+            run_guards(
+                layered_registry.graph(LEAF), LEAF, rf.get("/"), {"group": group.pk}, {}
+            )
+
+        assert ran == []
+
+    def test_a_shadowed_inherited_step_loads_nothing(
+        self, layered_registry, rf, ran
+    ) -> None:
+        layered_registry.register_context(ROOT, "site", _row, inherit_context=True)
+        layered_registry.register_context(MID, "site", _member, inherit_context=True)
+        group = Group.objects.create(name="t:ada")
+        cache: dict[str, object] = {}
+
+        run_guards(
+            layered_registry.graph(LEAF), LEAF, rf.get("/"), {"group": group.pk}, cache
+        )
+
+        assert list(cache.values()) == ["t", group]
+
+    def test_the_step_giving_a_parent_runs_before_the_row(
+        self, layered_registry, rf, ran
+    ) -> None:
+        chosen = Permission.objects.select_related("content_type").get(
+            codename="change_group"
+        )
+
+        def content_type() -> ContentType:
+            return chosen.content_type
+
+        layered_registry.register_context(
+            LEAF, "content_type", _counted(ran, content_type)
+        )
+        layered_registry.register_context(LEAF, "member", _counted(ran, _member))
+        cache: dict[str, object] = {}
+
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: chosen.content_type.app_label):
+            taken = run_guards(
+                layered_registry.graph(LEAF),
+                LEAF,
+                rf.get("/"),
+                {"permission": chosen.pk},
+                cache,
+            )
+
+        assert ran == ["content_type"]
+        assert list(taken.values()) == [chosen.content_type]
+        assert chosen in cache.values()
 
 
 class TestMetadata:
@@ -622,7 +831,7 @@ class TestGate:
             (1, "section", "M"),
             (1, "late", "L"),
         ]
-        assert gate.blame().cut(2) == {"site": "S", "section": "M"}
+        assert gate.blame().cut(frozenset({0, 1})) == {"site": "S", "section": "M"}
 
     def test_a_job_adds_the_merged_context_and_the_next_gate(
         self, layered_registry
@@ -764,7 +973,7 @@ def hidden_pages(tmp_path: Path) -> Path:
 
 @pytest.mark.django_db()
 class TestLateStatus:
-    """Only a declared guard or a provider contract answers its status before a byte."""
+    """Only a declared guard or a row the admission loads answers before a byte."""
 
     def test_an_unmarked_404_streams_as_its_error_ui(
         self, hidden_pages: Path, caplog

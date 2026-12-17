@@ -16,7 +16,7 @@ from django.utils.text import capfirst
 from shadcn_admin import utils
 
 from next import action, context, page
-from next.forms import redirect_to_origin
+from next.forms import redirect_back
 from next.pages import MetadataDict
 from next.urls import with_query
 
@@ -173,7 +173,7 @@ def bulk_action(request: HttpRequest, app_label: str, model_name: str) -> HttpRe
         request, queryset=model_admin.get_queryset(request)
     )
     if response is None or isinstance(response, HttpResponseRedirect):
-        return redirect_to_origin(
+        return redirect_back(
             request, fallback=utils.changelist_url(app_label, model_name)
         )
     return response
