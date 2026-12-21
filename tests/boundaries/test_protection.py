@@ -4,24 +4,20 @@ from contextlib import suppress
 
 import pytest
 from django.contrib.auth.models import Group
-from django.db import connection, connections, transaction
+from django.db import DatabaseError, connection, connections, transaction
 from django.db.backends.signals import connection_created
 from django.test.utils import CaptureQueriesContext
 
 from next.assets import AssetCollector
 from next.assets.assets import CollectedAsset
-from next.boundaries import (
-    contain,
-    protection as protection_module,
-    scope as scope_module,
-)
+from next.boundaries import contain, protection as protection_module
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import Boundary, BoundaryFailure, ErrorKind
-from next.boundaries.protection import protect
-from next.boundaries.scope import render_boundaries
+from next.boundaries.protection import Protection, protect
+from next.boundaries.scope import current, render_boundaries
 from next.testing import capture_signals
 from next.transactions import savepoints
-from tests.support.boundaries import RecordingErrorUI, defer_errors, raising
+from tests.support.boundaries import RecordingErrorUI, raising
 from tests.support.statements import statement_log
 
 
@@ -385,18 +381,26 @@ def test_a_render_without_queries_opens_no_connection() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-class TestWritesInAutocommit:
-    """`ATOMIC="writes"` opens a transaction before the first write of the subtree."""
+class TestAutocommit:
+    """In autocommit a boundary opens no transaction, so a failed subtree keeps its writes."""
 
-    def test_two_writes_and_a_failure_leave_nothing(self) -> None:
-        contain(
-            Boundary("card", Addressing.COMPONENT),
-            _write_then_fail("one", "two"),
-            _error_ui_writes("error-ui"),
+    def test_the_writes_of_a_failed_subtree_stay_beside_the_error_ui(self) -> None:
+        def render() -> str:
+            Group.objects.create(name="one")
+            assert not connection.in_atomic_block
+            assert connection.execute_wrappers == []
+            raise ValueError
+
+        html = contain(
+            Boundary("card", Addressing.COMPONENT), render, _error_ui_writes("error-ui")
         )
-        assert list(Group.objects.values_list("name", flat=True)) == ["error-ui"]
+        assert ">2</div>" in html
+        assert sorted(Group.objects.values_list("name", flat=True)) == [
+            "error-ui",
+            "one",
+        ]
 
-    def test_atomic_false_reads_a_block_opened_inside_the_render(self) -> None:
+    def test_a_block_opened_inside_the_render_is_protected(self) -> None:
         def nested() -> str:
             with transaction.atomic():
                 return contain(
@@ -405,18 +409,8 @@ class TestWritesInAutocommit:
                     RecordingErrorUI(),
                 )
 
-        with defer_errors(ATOMIC=False):
-            contain(Boundary("outer", Addressing.COMPONENT), nested, RecordingErrorUI())
+        contain(Boundary("outer", Addressing.COMPONENT), nested, RecordingErrorUI())
         assert list(Group.objects.values_list("name", flat=True)) == []
-
-    def test_atomic_false_leaves_the_writes_of_autocommit(self) -> None:
-        with defer_errors(ATOMIC=False):
-            contain(
-                Boundary("card", Addressing.COMPONENT),
-                _write_then_fail("one"),
-                RecordingErrorUI(),
-            )
-        assert list(Group.objects.values_list("name", flat=True)) == ["one"]
 
     def test_a_read_only_subtree_opens_no_transaction(self) -> None:
         def render() -> str:
@@ -429,54 +423,123 @@ class TestWritesInAutocommit:
 
 
 @pytest.mark.django_db(transaction=True)
-class TestProtectInAutocommit:
-    """Work outside a template undoes its writes as a guarded subtree does."""
+class TestProtect:
+    """Work outside a template undoes its writes inside a transaction alone."""
 
-    def test_an_undone_protection_rolls_the_writes_back(self) -> None:
+    def test_in_autocommit_an_undone_protection_keeps_the_writes(self) -> None:
         protection = protect()
         Group.objects.create(name="one")
-        protection.undo()
-        assert list(Group.objects.values_list("name", flat=True)) == []
-
-    def test_a_kept_protection_keeps_the_writes(self) -> None:
-        protection = protect()
-        Group.objects.create(name="kept")
-        protection.keep()
-        assert list(Group.objects.values_list("name", flat=True)) == ["kept"]
-
-    def test_atomic_false_leaves_the_writes_of_autocommit(self) -> None:
-        with defer_errors(ATOMIC=False):
-            protection = protect()
-            Group.objects.create(name="one")
-            protection.undo()
+        assert protection.undo()
         assert list(Group.objects.values_list("name", flat=True)) == ["one"]
 
+    def test_in_a_transaction_an_undone_protection_rolls_the_writes_back(self) -> None:
+        with transaction.atomic():
+            protection = protect()
+            Group.objects.create(name="one")
+            assert protection.undo()
+            Group.objects.create(name="after")
+        assert list(Group.objects.values_list("name", flat=True)) == ["after"]
 
-class TestProtectProbes:
-    """A protection inside a render shares the probe the boundaries of it share."""
+    def test_a_kept_protection_keeps_the_writes(self) -> None:
+        with transaction.atomic():
+            protection = protect()
+            Group.objects.create(name="kept")
+            protection.keep()
+        assert list(Group.objects.values_list("name", flat=True)) == ["kept"]
 
-    @pytest.fixture()
-    def probes(self, monkeypatch: pytest.MonkeyPatch) -> list[int]:
-        found: list[int] = []
-        for module in (protection_module, scope_module):
-            monkeypatch.setattr(
-                module, "probe_atomic_aliases", lambda: found.append(1) or ()
-            )
-        return found
 
-    def test_outside_a_render_it_probes_for_itself(self, probes: list[int]) -> None:
+def _names() -> list[str]:
+    return sorted(Group.objects.values_list("name", flat=True))
+
+
+def _hold_two_levels() -> tuple[Protection, Protection]:
+    """Open an outer and an inner level in the render, each with one write."""
+    state = current()
+    assert state is not None
+    outer = state.holding().open("outer")
+    Group.objects.create(name="outer")
+    inner = state.holding().open("inner")
+    Group.objects.create(name="inner")
+    return outer, inner
+
+
+def _render_two_levels(*, fails: bool) -> None:
+    with render_boundaries():
+        _hold_two_levels()
+        if fails:
+            msg = "render failed"
+            raise ValueError(msg)
+
+
+@pytest.mark.django_db(transaction=True)
+class TestHeldLevels:
+    """A level closes the ones opened inside it first, and the render closes the rest."""
+
+    def test_a_level_no_part_took_is_kept_with_the_render(self) -> None:
+        with transaction.atomic():
+            _render_two_levels(fails=False)
+            assert connection.savepoint_ids == []
+        assert _names() == ["inner", "outer"]
+
+    def test_a_level_no_part_took_is_undone_with_a_failed_render(self) -> None:
+        with transaction.atomic():
+            with pytest.raises(ValueError, match="render failed"):
+                _render_two_levels(fails=True)
+            Group.objects.create(name="after")
+        assert _names() == ["after"]
+
+    @pytest.mark.parametrize(
+        ("close", "expected"),
+        [
+            pytest.param(Protection.keep, ["inner", "outer"], id="keep"),
+            pytest.param(Protection.undo, [], id="undo"),
+        ],
+    )
+    def test_the_outer_level_closes_the_inner_one_first(
+        self, close: Callable[[Protection], object], expected: list[str]
+    ) -> None:
+        with transaction.atomic(), render_boundaries():
+            outer, _ = _hold_two_levels()
+            close(outer)
+            assert connection.savepoint_ids == []
+        assert _names() == expected
+
+    def test_an_inner_level_that_fails_to_close_undoes_the_outer_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(*args: object) -> None:
+            raise DatabaseError
+
+        with transaction.atomic(), render_boundaries():
+            outer, _ = _hold_two_levels()
+            with monkeypatch.context() as patch:
+                patch.setattr(type(connections["default"]), "savepoint_commit", refuse)
+                with pytest.raises(DatabaseError):
+                    outer.keep()
+            assert connection.savepoint_ids == []
+        assert _names() == []
+
+    def test_a_part_takes_the_innermost_level_of_its_name(self) -> None:
+        with transaction.atomic(), render_boundaries():
+            state = current()
+            assert state is not None
+            held = state.holding()
+            first, second = held.open("same"), held.open("same")
+            assert held.claim("same", None) is second
+            second.keep()
+            assert held.claim("same", None) is first
+            assert held.claim("other", None) is None
+
+
+def test_each_protection_probes_and_an_empty_probe_opens_no_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probes: list[int] = []
+    monkeypatch.setattr(
+        protection_module, "probe_atomic_aliases", lambda: probes.append(1) or ()
+    )
+    with render_boundaries():
         protect().keep()
-        assert probes == [1]
+        assert protect().undo()
         assert savepoints._local.get().session is None
-
-    def test_inside_a_render_it_reuses_the_probe(self, probes: list[int]) -> None:
-        with render_boundaries():
-            protect().keep()
-            protect().undo()
-        assert probes == [1]
-
-    def test_atomic_false_probes_again_for_each(self, probes: list[int]) -> None:
-        with defer_errors(ATOMIC=False), render_boundaries():
-            protect().keep()
-            protect().keep()
-        assert probes == [1, 1, 1]
+    assert probes == [1, 1]

@@ -1,8 +1,8 @@
 """The care of the Django connections a thread opened, between calls and as it ends."""
 
 import logging
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 
 from django.db import DatabaseError, InterfaceError, connections
 from django.db.backends.base.base import BaseDatabaseWrapper
@@ -66,6 +66,25 @@ def _discard(conn: BaseDatabaseWrapper, discarded: set[str]) -> None:
     del connections[conn.alias]
 
 
+@contextmanager
+def wrapping(
+    conn: BaseDatabaseWrapper, wrapper: Callable[..., object]
+) -> Generator[None]:
+    """Install `wrapper` on `conn` for the block, removing that one wrapper on exit.
+
+    Django's `execute_wrapper` pops the last one, which is another once lifetimes cross.
+    """
+    conn.execute_wrappers.append(wrapper)
+    try:
+        yield
+    finally:
+        installed = conn.execute_wrappers
+        for index in range(len(installed) - 1, -1, -1):
+            if installed[index] is wrapper:
+                del installed[index]
+                break
+
+
 def checked[R](call: Callable[[], R], discarded: set[str]) -> R:
     """Run `call` between the connection checks a request runs as it starts and ends."""
     refresh_connections()
@@ -82,4 +101,5 @@ __all__ = [
     "refresh",
     "refresh_connections",
     "release_connections",
+    "wrapping",
 ]

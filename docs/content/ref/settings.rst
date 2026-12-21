@@ -678,6 +678,7 @@ An ``AtomicOverride`` with any other mode raises :exc:`~django.core.exceptions.I
 
 Under ``True`` the transaction opens eagerly, so a :func:`~django.db.transaction.on_commit` hook registered before the first query still waits for the commit, and a request that wraps no alias touches no connection.
 Under ``"writes"`` the reads before the first write run in autocommit, a request that writes nothing touches no connection, and a hook registered through ``next.transactions.on_commit`` before the first write opens the transaction and waits for its commit, while Django's own ``on_commit`` runs it at once, see :ref:`howto-run-a-page-in-a-transaction`.
+Once open, a transaction of either mode lasts until the view returns, so its row locks and its connection are held across everything that follows, a slow call to another service included, and a transaction pooler such as PgBouncer keeps a server connection assigned for all of that time.
 The aliases come from ``django.db.connections``, the source ``ATOMIC_REQUESTS`` reads, and the scope is read once and again after a settings reload or a change of the connection settings.
 
 Every view next.dj mounts for pages and form actions, zone requests included, follows this rule in place of the ``ATOMIC_REQUESTS`` wrapping, which other Django views keep, and is marked with :func:`~django.db.transaction.non_atomic_requests` on every alias.
@@ -909,7 +910,6 @@ Default value.
        "ERROR_TEMPLATE": None,
        "RAISE": False,
        "REPORTER": None,
-       "ATOMIC": "writes",
        "KINDS": "detailed",
        "DEBUG_DETAIL": True,
    }
@@ -919,7 +919,6 @@ Default value.
 ``RAISE`` re-raises each contained failure, so every boundary is off.
 ``REPORTER`` names a callable that reports a failure and returns its digest, or ``None`` for the framework log.
 
-``ATOMIC`` chooses ``"writes"``, ``True``, or ``False`` for what a failed subtree rolls back in autocommit.
 ``KINDS`` of ``"opaque"`` reads every kind with a status as ``error``, and ``DEBUG_DETAIL`` shows the traceback under ``DEBUG``.
 The keys apply to every error boundary, inline ones included, whether or not the page defers anything.
 A missing key takes its default, an unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape as :checkcode:`next.conf.E005`, which also raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first boundary.

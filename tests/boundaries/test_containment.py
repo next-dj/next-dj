@@ -12,7 +12,7 @@ from django.http.multipartparser import MultiPartParserError
 
 from next.assets import AssetCollector
 from next.assets.assets import CollectedAsset
-from next.boundaries import contain, scope
+from next.boundaries import contain
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import Boundary, BoundaryFailure, ErrorKind
 from next.diagnostics import degraded
@@ -221,17 +221,7 @@ class TestNesting:
         )
         assert ">X</div></div>" in html
 
-    def test_one_render_probes_the_aliases_once_and_numbers_its_boundaries(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        probes: list[int] = []
-
-        def probe() -> tuple[str, ...]:
-            probes.append(1)
-            return ()
-
-        monkeypatch.setattr(scope, "probe_atomic_aliases", probe)
-
+    def test_one_render_numbers_its_boundaries(self) -> None:
         def outer_render() -> str:
             first = contain(
                 Boundary("a", Addressing.COMPONENT),
@@ -249,7 +239,6 @@ class TestNesting:
             Boundary("outer", Addressing.COMPONENT), outer_render, RecordingErrorUI()
         )
         ids = [part.split('"')[0] for part in html.split('data-next-boundary="')[1:]]
-        assert len(probes) == 1
         assert [identifier.rsplit("-", 1)[1] for identifier in ids] == ["1", "2"]
         assert ids[0].rsplit("-", 1)[0] == ids[1].rsplit("-", 1)[0]
 

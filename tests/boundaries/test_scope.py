@@ -51,18 +51,9 @@ class TestMinting:
 
 
 class TestRenderBoundaries:
-    """One top-level render shares its state, its settings and its alias probe."""
+    """One top-level render shares its state, its settings and its savepoint guards."""
 
-    def test_siblings_share_one_probe_and_one_numbering(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        probes: list[int] = []
-
-        def probe() -> tuple[str, ...]:
-            probes.append(1)
-            return ()
-
-        monkeypatch.setattr(scope, "probe_atomic_aliases", probe)
+    def test_siblings_share_one_numbering(self) -> None:
         with render_boundaries():
             html = "".join(
                 contain(
@@ -73,21 +64,17 @@ class TestRenderBoundaries:
                 for name in ("a", "b", "c")
             )
         ids = [part.split('"')[0] for part in html.split('data-next-boundary="')[1:]]
-        assert len(probes) == 1
         assert [identifier.rsplit("-", 1)[1] for identifier in ids] == ["1", "2", "3"]
 
-    def test_a_render_without_a_boundary_opens_nothing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        probes: list[int] = []
-        monkeypatch.setattr(
-            scope, "probe_atomic_aliases", lambda: probes.append(1) or ()
-        )
+    def test_a_render_without_a_transaction_opens_nothing(self) -> None:
         with render_boundaries():
-            pass
-        assert probes == []
-        assert savepoints._local.get().session is None
+            contain(
+                Boundary("a", Addressing.COMPONENT), lambda: "ok", RecordingErrorUI()
+            )
+            assert savepoints._local.get().session is None
+        assert savepoints._local.get().kept == 0
 
+    @pytest.mark.django_db()
     def test_the_wrappers_stay_for_the_render_and_go_with_it(self) -> None:
         with render_boundaries():
             contain(
@@ -100,25 +87,19 @@ class TestRenderBoundaries:
         assert savepoints._local.get().session is None
         assert connection.execute_wrappers == []
 
-    def test_a_nested_entry_joins_the_open_render(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        probes: list[int] = []
-        monkeypatch.setattr(
-            scope, "probe_atomic_aliases", lambda: probes.append(1) or ()
-        )
+    @pytest.mark.django_db()
+    def test_a_nested_entry_joins_the_open_render(self) -> None:
         with render_boundaries():
-            contain(
-                Boundary("a", Addressing.COMPONENT), lambda: "ok", RecordingErrorUI()
-            )
+            outer = scope.current()
             with render_boundaries():
+                assert scope.current() is outer
                 contain(
                     Boundary("b", Addressing.COMPONENT),
                     lambda: "ok",
                     RecordingErrorUI(),
                 )
             assert savepoints._local.get().session is not None
-        assert len(probes) == 1
+        assert savepoints._local.get().session is None
 
     def test_another_thread_opens_a_render_of_its_own(self) -> None:
         seen: list[str] = []
@@ -141,7 +122,7 @@ class TestRenderBoundaries:
             )
             thread.start()
             thread.join()
-            assert savepoints._local.get().session is not None
+            assert scope.current() is not None
         assert seen[0].startswith('<div id="b-')
 
 

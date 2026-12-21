@@ -11,15 +11,13 @@ SCOPE: Final = "TRANSACTIONS"
 ALL_ALIASES: Final = "all"
 """The `ALIASES` value that names every database alias Django holds a connection for."""
 
-ATOMIC: Final = choice(("writes", True, False))
-"""The shape of an atomic mode, as `TRANSACTIONS` and `BOUNDARIES["ATOMIC"]` take it."""
-
+_ATOMIC: Final = choice(("writes", True, False))
 _METHOD_MODES: Final = alternatives((True, False, "writes", AUTO))
 
 
 def atomic_choice(value: object) -> TypeGuard[bool | Literal["writes"]]:
     """Whether `value` is an atomic mode, `True`, `False` or `"writes"`."""
-    return ATOMIC.usable(value)
+    return _ATOMIC.usable(value)
 
 
 def method_choice(value: object) -> TypeGuard[bool | Literal["writes", "auto"]]:
@@ -57,7 +55,6 @@ SHAPE: Final = Section(
 
 __all__ = [
     "ALL_ALIASES",
-    "ATOMIC",
     "SCOPE",
     "SHAPE",
     "alias_list",

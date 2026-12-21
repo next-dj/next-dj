@@ -15,7 +15,6 @@ The codes of those checks live in the codes module each manifest names in its ``
 
 #. ``setting_changed`` receiver ``reload_on_setting_changed`` connected
 #. ``request_started`` receiver ``watch_request`` connected
-#. ``connection_created`` receiver ``cover_new_connection`` connected
 #. ``settings_reloaded`` receiver ``reapply_resolver_setting`` connected
 #. ``setting_changed`` receiver ``forget_render_pipeline`` connected
 #. ``request_started`` receiver ``declare_before_request`` connected
@@ -53,7 +52,6 @@ Each signal below lists its receivers in the order they run, and each is connect
   ``route_manager.reload`` moves ``ROUTES`` before it sends ``routes_reloaded``, so every memo derived from the old routers goes with them, see :doc:`/content/howto/reload-routes-from-code`.
 - ``request_started`` runs ``watch_request`` of ``next.diagnostics``, which starts the request with no contained failure marked on its thread, then ``declare_before_request`` of ``next.forms.autodiscover``, which redoes the form walk a source move dropped before the request reaches any action.
 - ``user_logged_in`` and ``user_logged_out`` run ``clear_on_login`` and ``clear_on_logout`` of ``next.router.navigation``, which mark the request so its response tells the client router to drop what it cached for the previous identity, see :doc:`router`.
-- ``connection_created`` runs ``cover_new_connection`` of ``next.transactions.savepoints``, which puts a connection the thread opens while a lazy savepoint watches every connection under that savepoint, as the connections already open are, see :doc:`defer`.
 
 ``apply_resolver_setting()`` points the dependency-injection singleton at the class named by ``DEPENDENCY_RESOLVER``, see :doc:`settings`.
 It runs ahead of every install because the discovery steps import user modules, and a ``component.py``, a ``deps.py``, a ``permissions.py``, a ``forms.py``, or a ``signals.py`` that resolves at import time has to see the configured resolver rather than the base one.

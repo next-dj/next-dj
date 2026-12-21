@@ -164,6 +164,7 @@ The value is the earlier of the job's ``timeout`` and ``DEADLINE``, at least 50 
 The replay and the timeout wait for the first statement an execute wrapper sees, so ``cursor.callproc`` and the raw driver connection run without them.
 A job reaches a stored procedure through ``cursor.execute("CALL ...")`` instead.
 A replay runs inside a transaction, so a ``durable=True`` atomic block in code a deferred job runs raises, :checkcode:`next.defer.W010`.
+That transaction lasts from the first statement of the job to its end, a slow call to another service included, and the error boundaries of the job take their savepoints inside it.
 A pool thread that leaves its connection inside a transaction has it rolled back and closed before its next job.
 
 A stream writes its chunks after the view returned, so the jobs of a streamed page run after the view's own transaction ended.

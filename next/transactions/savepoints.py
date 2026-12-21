@@ -1,8 +1,9 @@
 """Lazy savepoints and view transactions that wait for the first statement they need."""
 
 import threading
-from collections.abc import Callable, Iterable
-from contextlib import AbstractContextManager, ExitStack
+from collections.abc import Callable, Generator, Iterable
+from contextlib import AbstractContextManager, ExitStack, contextmanager
+from functools import partial
 from types import TracebackType
 from typing import Final, Literal, Self, override
 
@@ -11,6 +12,7 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 
 from next.bridge.atomic import InheritingAtomic
 from next.caches import FORK, PerThread
+from next.connections import wrapping
 
 from .statements import StatementKind, nests, statement_kind
 
@@ -20,40 +22,60 @@ WRITES: Final = "writes"
 
 type AtomicMode = bool | Literal["writes"]
 
-_NEVER: Final = StatementKind.WRITE + 1
-
-
-def _opening_kind(atomic: AtomicMode) -> int:
-    """Return the least statement kind that opens a transaction in autocommit."""
-    if atomic is True:
-        return StatementKind.READ
-    if atomic is False:
-        return _NEVER
-    return StatementKind.WRITE
-
 
 class _Frame:
-    """One protected subtree on one connection, and the atomic block it entered there.
+    """One protected subtree, or one transaction to come, on one connection.
 
-    `broken` marks a subtree whose work its block cannot undo should the subtree fail.
+    A transaction to come opens at the first statement of kind `opens`, a subtree never.
     """
 
-    __slots__ = ("acted", "block", "broken", "depth", "inside", "opens", "view")
+    __slots__ = ("acted", "block", "broken", "depth", "inside", "opened", "opens")
 
-    def __init__(self, opens: int, depth: int, *, inside: bool, view: bool) -> None:
-        """Record the autocommit choice, the atomic depth and a view's own frame."""
-        self.opens = opens
+    def __init__(
+        self,
+        depth: int,
+        *,
+        inside: bool,
+        opens: StatementKind | None,
+        opened: Callable[[], None] | None,
+    ) -> None:
+        """Record the atomic depth, the kind that opens it and what runs as it opens."""
         self.depth = depth
         self.inside = inside
-        self.view = view
+        self.opens = opens
+        self.opened = opened
         self.acted = False
         self.broken = False
         self.block: transaction.Atomic | None = None
 
     @property
     def holds(self) -> bool:
-        """Whether the subtree entered a block, a savepoint or a transaction."""
+        """Whether the frame entered a block, a savepoint or a transaction."""
         return self.block is not None
+
+    @property
+    def awaits(self) -> bool:
+        """Whether the frame is a transaction to come still waiting in autocommit."""
+        return self.opens is not None and not self.acted and not self.inside
+
+    def due(self, kind: StatementKind) -> bool:
+        """Whether a statement of `kind` opens the transaction to come."""
+        opens = self.opens
+        return opens is not None and kind >= opens and self.awaits
+
+
+class _Opening:
+    """What one statement made the waiting frames enter, undone if it fails.
+
+    `moved` holds the subtrees the opened transaction now holds inside it.
+    """
+
+    __slots__ = ("entered", "moved")
+
+    def __init__(self) -> None:
+        """Start before any frame entered."""
+        self.entered: list[_Frame] = []
+        self.moved: list[_Frame] = []
 
 
 class _Guard:
@@ -74,7 +96,7 @@ class _Guard:
     def __call__(
         self, execute: Callable[..., object], sql: object, *rest: object
     ) -> object:
-        """Act for the waiting subtrees before the statement runs."""
+        """Act for the waiting frames before the statement runs."""
         if not self.pending or self.busy:
             return execute(sql, *rest)
         kind = statement_kind(sql)
@@ -92,14 +114,13 @@ class _Guard:
                 self._broke()
                 raise
         try:
-            result = execute(sql, *rest)
+            return execute(sql, *rest)
         except BaseException as exc:
             self._abandon(opening, exc)
             raise
-        return result
 
     def take(self) -> None:
-        """Take what the waiting subtrees need before a commit hook, as a write does."""
+        """Take what the waiting frames need before a commit hook, as a write does."""
         if self.pending and not self.busy:
             self.busy = True
             try:
@@ -108,7 +129,7 @@ class _Guard:
                 self.busy = False
 
     def push(self, frame: _Frame) -> None:
-        """Start watching one more subtree, the innermost so far."""
+        """Start watching one more frame, the innermost so far."""
         if frame.inside and not any(other.holds for other in self.frames):
             self.busy = True
             try:
@@ -121,13 +142,11 @@ class _Guard:
 
     @property
     def awaits(self) -> bool:
-        """Whether a view transaction waits here in autocommit for its first write."""
-        return any(
-            frame.view and not frame.acted and not frame.inside for frame in self.frames
-        )
+        """Whether a transaction to come waits here in autocommit."""
+        return any(frame.awaits for frame in self.frames)
 
-    def _act(self, kind: StatementKind, sql: object) -> list[_Frame] | None:
-        """Take what the waiting subtrees need, returning those opening a transaction.
+    def _act(self, kind: StatementKind, sql: object) -> _Opening | None:
+        """Take what the waiting frames need, returning what opened a transaction.
 
         Inside one a write or a foreign savepoint takes a savepoint per waiting subtree.
         """
@@ -141,18 +160,36 @@ class _Guard:
                     if frame.inside:
                         self._enter(frame)
             return None
-        if all(kind < frame.opens for frame in waiting):
+        if not any(frame.due(kind) for frame in waiting):
             return None
+        opening = _Opening()
         try:
-            for frame in waiting:
-                self._enter(frame)
+            self._begin(opening, waiting, kind)
         except BaseException as exc:
-            self._abandon(waiting, exc)
+            self._abandon(opening, exc)
             raise
-        return waiting
+        return opening
+
+    def _begin(
+        self, opening: _Opening, waiting: list[_Frame], kind: StatementKind
+    ) -> None:
+        """Open the outermost waiting frame as the transaction the others move into.
+
+        A write takes a savepoint for each of those, and a read leaves them waiting.
+        """
+        for frame in waiting:
+            enters = not opening.entered or kind is StatementKind.WRITE
+            if opening.entered:
+                frame.inside = True
+                opening.moved.append(frame)
+            if enters:
+                opening.entered.append(frame)
+                self._enter(frame)
+                if frame.opened is not None:
+                    frame.opened()
 
     def _enter(self, frame: _Frame) -> None:
-        """Enter the waiting subtree's block, unless a foreign one opened inside it.
+        """Enter the waiting frame's block, unless a foreign one opened inside it.
 
         A block above it would leave first and take its savepoint, so it never enters.
         """
@@ -163,14 +200,14 @@ class _Guard:
         self.pending -= 1
 
     def _open(self, frame: _Frame) -> None:
-        """Enter the subtree's atomic block, a transaction or a savepoint in one."""
+        """Enter the frame's atomic block, a transaction or a savepoint in one."""
         block = InheritingAtomic(self.connection)
         block.__enter__()
         frame.block = block
         frame.acted = True
 
     def _clear(self, frame: _Frame) -> bool:
-        """Whether each block opened since `frame` was pushed is one a subtree holds."""
+        """Whether each block opened since `frame` was pushed is one a frame holds."""
         held = {other.block for other in self.frames}
         return all(
             block in held for block in self.connection.atomic_blocks[frame.depth :]
@@ -184,34 +221,36 @@ class _Guard:
                     frame.broken = True
 
     def _lazy(self, frame: _Frame) -> bool:
-        """Whether `frame` waits for a write inside a subtree holding a savepoint."""
+        """Whether `frame` waits for a write inside a transaction a frame holds."""
         return (
             frame.inside
             and not frame.acted
             and any(other.holds for other in self.frames)
         )
 
-    def _abandon(self, frames: list[_Frame], exc: BaseException) -> None:
+    def _abandon(self, opening: _Opening, exc: BaseException) -> None:
         """Roll back a transaction whose first statement failed, as autocommit would.
 
-        The subtrees that acted for it exit innermost first, then wait for a statement.
+        The frames that acted for it exit innermost first, then wait for a statement.
         """
         try:
             with ExitStack() as stack:
-                for frame in frames:
+                for frame in opening.entered:
                     if frame.block is not None:
                         stack.callback(
                             frame.block.__exit__, type(exc), exc, exc.__traceback__
                         )
         finally:
-            for frame in frames:
+            for frame in opening.entered:
                 if frame.acted:
-                    frame.acted = False
+                    frame.acted = frame.broken = False
                     frame.block = None
                     self.pending += 1
+            for frame in opening.moved:
+                frame.inside = False
 
     def settle(self, frame: _Frame, *, failed: bool) -> None:
-        """Keep or undo what the subtree did here, then stop watching it.
+        """Keep or undo what the frame did here, then stop watching it.
 
         A rollback that leaves the transaction doomed did not hold, the subtree broke.
         """
@@ -234,30 +273,44 @@ class _Guard:
         )
 
 
+def _settled(
+    guard: _Guard,
+    frame: _Frame,
+    exc_type: type[BaseException] | None,
+    *_details: object,
+    failed: bool,
+) -> bool:
+    """Settle one frame, as failed once a frame settled before it raised."""
+    guard.settle(frame, failed=failed or exc_type is not None)
+    return False
+
+
 class _Watch:
     """The frames one handle pushed, one per connection it covers.
 
-    A subtree that opens no transaction still nests in a view transaction yet to open.
+    A subtree outside a transaction still nests in a transaction to come.
     """
 
-    __slots__ = ("entries", "opens", "view")
+    __slots__ = ("entries", "opened", "opens")
 
-    def __init__(self, opens: int, *, view: bool = False) -> None:
+    def __init__(
+        self,
+        opens: StatementKind | None = None,
+        opened: Callable[[], None] | None = None,
+    ) -> None:
         """Start covering no connection."""
         self.opens = opens
-        self.view = view
+        self.opened = opened
         self.entries: dict[BaseDatabaseWrapper, tuple[_Guard, _Frame]] = {}
 
     def cover(self, session: "_Session", connection: BaseDatabaseWrapper) -> None:
-        """Push a frame for `connection` unless it has one or the subtree needs none."""
-        if connection in self.entries:
-            return
+        """Push a frame for `connection` unless the subtree needs none there."""
         inside = connection.in_atomic_block
-        if not inside and self.opens == _NEVER and not session.awaits(connection):
+        if not inside and self.opens is None and not session.awaits(connection):
             return
         guard = session.guard(connection)
         depth = len(connection.atomic_blocks)
-        frame = _Frame(self.opens, depth, inside=inside, view=self.view)
+        frame = _Frame(depth, inside=inside, opens=self.opens, opened=self.opened)
         guard.push(frame)
         self.entries[connection] = (guard, frame)
 
@@ -266,8 +319,16 @@ class _Watch:
         """Whether a transaction the subtree cannot roll back failed under it."""
         return any(frame.broken for _guard, frame in self.entries.values())
 
+    @property
+    def held(self) -> bool:
+        """Whether a frame of the handle holds its block."""
+        return any(frame.holds for _guard, frame in self.entries.values())
+
     def settle(self, *, failed: bool) -> None:
-        """Keep or undo the subtree's work on each connection, the last one first."""
+        """Keep or undo the work on each connection, the last one first.
+
+        A connection whose settle raises leaves every one after it to undo its work.
+        """
         entries = tuple(self.entries.values())
         if len(entries) == 1:
             guard, frame = entries[0]
@@ -275,7 +336,7 @@ class _Watch:
             return
         with ExitStack() as stack:
             for guard, frame in entries:
-                stack.callback(guard.settle, frame, failed=failed)
+                stack.push(partial(_settled, guard, frame, failed=failed))
 
 
 class _Session:
@@ -284,13 +345,12 @@ class _Session:
     Nested handles share it, so the wrappers go on and off once per outermost handle.
     """
 
-    __slots__ = ("complete", "guards", "stack", "watches")
+    __slots__ = ("guards", "stack", "watches")
 
     def __init__(self) -> None:
         """Start with no guard installed."""
         self.guards: dict[BaseDatabaseWrapper, _Guard] = {}
         self.watches: list[_Watch] = []
-        self.complete = False
         self.stack = ExitStack()
 
     def guard(self, connection: BaseDatabaseWrapper) -> _Guard:
@@ -298,20 +358,13 @@ class _Session:
         guard = self.guards.get(connection)
         if guard is None:
             guard = self.guards[connection] = _Guard(connection)
-            self.stack.enter_context(connection.execute_wrapper(guard))
+            self.stack.enter_context(wrapping(connection, guard))
         return guard
 
     def awaits(self, connection: BaseDatabaseWrapper) -> bool:
-        """Whether a view transaction waits on `connection` for its first write."""
+        """Whether a transaction to come waits on `connection` in autocommit."""
         guard = self.guards.get(connection)
         return guard is not None and guard.awaits
-
-    def guard_every(self) -> None:
-        """Install a guard on every connection this thread holds."""
-        if not self.complete:
-            for connection in connections.all(initialized_only=True):
-                self.guard(connection)
-            self.complete = True
 
     def leave(self, watch: _Watch) -> None:
         """Forget one closed handle, removing every guard after the last one.
@@ -377,19 +430,6 @@ def keep_savepoints() -> AbstractContextManager[None]:
     return _KEPT
 
 
-def cover_new_connection(*, connection: BaseDatabaseWrapper, **_: object) -> None:
-    """Cover a connection this thread opens while a handle watches every connection."""
-    session = _local.get().session
-    if session is None or not session.complete or connection in session.guards:
-        return
-    if all(held is not connection for held in connections.all(initialized_only=True)):
-        return
-    session.guard(connection)
-    for watch in session.watches:
-        if not watch.view:
-            watch.cover(session, connection)
-
-
 def on_commit(
     func: Callable[[], object], using: str | None = None, *, robust: bool = False
 ) -> None:
@@ -405,33 +445,49 @@ def on_commit(
     transaction.on_commit(func, using=using, robust=robust)
 
 
-def awaits_write(connection: BaseDatabaseWrapper) -> bool:
-    """Whether a view transaction on this thread waits on `connection` to open."""
+def awaits_transaction(connection: BaseDatabaseWrapper) -> bool:
+    """Whether a transaction to come on this thread waits on `connection` to open."""
     session = _local.get().session
     return session is not None and session.awaits(connection)
 
 
-class LazySavepoint:
-    """Protect one subtree, nested in the atomic blocks around it as `atomic` nests.
+@contextmanager
+def unwatched(connection: BaseDatabaseWrapper) -> Generator[None]:
+    """Run the statements of the block past the guard of `connection`.
 
-    In autocommit it waits for the statement it needs, so a quiet subtree costs none.
+    The framework's own statements, as a deadline a job carries, open nothing.
+    """
+    session = _local.get().session
+    guard = None if session is None else session.guards.get(connection)
+    if guard is None or guard.busy:
+        yield
+        return
+    guard.busy = True
+    try:
+        yield
+    finally:
+        guard.busy = False
+
+
+class LazySavepoint:
+    """Protect one subtree, nested in the transaction around it as `atomic` nests.
+
+    It opens no transaction, it takes a savepoint in one open or to come on `aliases`.
     """
 
     __slots__ = ("_aliases", "_closed", "_session", "_thread", "_watch")
 
     _session: _Session
 
-    def __init__(
-        self, aliases: Iterable[str] = (), *, atomic: AtomicMode = WRITES
-    ) -> None:
-        """Hold the aliases found inside an atomic block and the autocommit choice."""
-        self._aliases = tuple(aliases)
-        self._watch = self._watching(atomic)
+    def __init__(self, aliases: Iterable[str] = ()) -> None:
+        """Hold the aliases in or awaiting a transaction the subtree nests in."""
+        self._aliases = tuple(dict.fromkeys(aliases))
+        self._watch = self._watching()
         self._closed = False
         self._thread = 0
 
     def __enter__(self) -> Self:
-        """Watch the given aliases, and every connection unless `atomic` is False."""
+        """Watch the given aliases."""
         self._thread = threading.get_ident()
         local = _local.get()
         session = local.session
@@ -440,7 +496,8 @@ class LazySavepoint:
         self._session = session
         session.watches.append(self._watch)
         try:
-            self._cover(session)
+            for alias in self._aliases:
+                self._watch.cover(session, connections[alias])
         except BaseException:
             self._close(failed=True)
             raise
@@ -463,17 +520,8 @@ class LazySavepoint:
         self._close(failed=True)
         return not self._watch.broken
 
-    def _watching(self, atomic: AtomicMode) -> _Watch:
-        return _Watch(_opening_kind(atomic))
-
-    def _cover(self, session: _Session) -> None:
-        watch = self._watch
-        for alias in self._aliases:
-            watch.cover(session, connections[alias])
-        if watch.opens != _NEVER:
-            session.guard_every()
-            for connection in tuple(session.guards):
-                watch.cover(session, connection)
+    def _watching(self) -> _Watch:
+        return _Watch()
 
     def _close(self, *, failed: bool) -> None:
         if self._closed:
@@ -489,25 +537,34 @@ class LazySavepoint:
 
 
 class LazyAtomic(LazySavepoint):
-    """Run a view in a transaction on each alias, opened before its first write there.
+    """Run in a transaction on each alias, opened before the first statement of `first`.
 
-    Reads before it run in autocommit, so a view that writes nothing opens nothing.
+    Statements before it run in autocommit, so a view that writes nothing opens nothing.
+    `opened` runs inside each transaction as it opens, ahead of the statement.
     """
 
-    __slots__ = ()
+    __slots__ = ("_first", "_opened")
 
-    def __init__(self, aliases: Iterable[str]) -> None:
+    def __init__(
+        self,
+        aliases: Iterable[str],
+        *,
+        first: StatementKind = StatementKind.WRITE,
+        opened: Callable[[], None] | None = None,
+    ) -> None:
         """Hold the aliases, the first one settling first as nested blocks settle."""
+        self._first = first
+        self._opened = opened
         super().__init__(tuple(aliases)[::-1])
 
-    @override
-    def _watching(self, atomic: AtomicMode) -> _Watch:
-        return _Watch(_opening_kind(atomic), view=True)
+    @property
+    def held(self) -> bool:
+        """Whether a transaction of the handle is open."""
+        return self._watch.held
 
     @override
-    def _cover(self, session: _Session) -> None:
-        for alias in self._aliases:
-            self._watch.cover(session, connections[alias])
+    def _watching(self) -> _Watch:
+        return _Watch(self._first, self._opened)
 
 
 __all__ = [
@@ -515,8 +572,8 @@ __all__ = [
     "AtomicMode",
     "LazyAtomic",
     "LazySavepoint",
-    "awaits_write",
-    "cover_new_connection",
+    "awaits_transaction",
     "keep_savepoints",
     "on_commit",
+    "unwatched",
 ]

@@ -1,6 +1,6 @@
 """The part the transaction policy takes in the requests a page answers.
 
-A safe request of a page that opens no alias and holds no error boundary runs bare.
+A safe request that opens a transaction on no alias runs bare.
 """
 
 from __future__ import annotations
@@ -72,9 +72,8 @@ class TransactionsParticipant:
         return None
 
     def share(self, facts: PageFacts) -> Share | None:
-        """Return the transaction a request needs, none for a bare safe one."""
-        bare = facts.safe and not facts.guarded
-        if bare and safe_aliases(facts.atomic) == ():
+        """Return the transaction a request needs, none for a safe one in autocommit."""
+        if facts.safe and safe_aliases(facts.atomic) == ():
             return None
         return Share(around=partial(_Atomic, facts.atomic))
 

@@ -150,7 +150,6 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
             "ERROR_TEMPLATE": None,
             "RAISE": False,
             "REPORTER": None,
-            "ATOMIC": "writes",
             "KINDS": "detailed",
             "DEBUG_DETAIL": True,
         },

@@ -86,7 +86,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    Send a page with a loading UI and fill a slow component in when it is ready.
 
 :doc:`contain-a-failure-with-an-error-boundary`
-   Show an error UI in place of a failed component or page body, roll back its writes, and offer a retry.
+   Show an error UI in place of a failed component or page body, know what happens to its writes, and offer a retry.
 
 :doc:`batch-lookups-with-a-loader`
    Gather the lookups of many components into one query with a ``Loader``.

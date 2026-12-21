@@ -127,7 +127,12 @@ def catching(
     """
     if not contained(exc):
         return None
-    return next((guard for guard in chain.errors if guard.level > level), None)
+    return holder(chain.errors, level)
+
+
+def holder(errors: tuple[ErrorBoundary, ...], level: int) -> ErrorBoundary | None:
+    """Return the boundary of `errors` above a callable `level` up, `None` for none."""
+    return next((guard for guard in errors if guard.level > level), None)
 
 
 _COMPILED: PageCache[Path, tuple[str, Template]] = PageCache(depends=(SETTINGS,))
@@ -156,5 +161,6 @@ __all__ = [
     "boundary_scope",
     "boundary_template",
     "catching",
+    "holder",
     "mark_failed",
 ]

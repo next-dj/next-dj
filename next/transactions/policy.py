@@ -26,7 +26,7 @@ from next.conf.transactions import (
 )
 from next.requests import RequestKind
 
-from .savepoints import WRITES, AtomicMode, LazyAtomic, awaits_write
+from .savepoints import WRITES, AtomicMode, LazyAtomic, awaits_transaction
 
 
 SAFE_METHODS: Final = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -301,12 +301,12 @@ def skip_atomic_requests[V: Callable[..., object]](view: V) -> V:
 def probe_atomic_aliases() -> tuple[str, ...]:
     """Return the aliases whose connection on this thread is inside an atomic block.
 
-    A view transaction still waiting for its first write counts, as it opens one later.
+    A transaction still waiting for its first statement counts, as it opens one later.
     """
     return tuple(
         connection.alias
         for connection in connections.all(initialized_only=True)
-        if connection.in_atomic_block or awaits_write(connection)
+        if connection.in_atomic_block or awaits_transaction(connection)
     )
 
 

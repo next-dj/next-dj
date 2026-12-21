@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from next.conf import next_framework_settings
 from next.deps.cache import render_dep_cache
-from next.deps.runner import run_segment
+from next.deps.runner import run_on_request_thread, run_segment
 from next.deps.scope import bridged_scope
 from next.intercept import intercepts
 from next.pages.boundaries import FAILURE_KEY, Caught, ErrorContext
-from next.pages.graph import blaming, groups_at
+from next.pages.graph import Phase, arun_phase, blaming, groups_at, merged, run_phase
 from next.pages.loaders import BoundaryChain, page_boundaries
 from next.pages.metadata.chain import (
     ChainEntry,
@@ -33,7 +33,7 @@ from next.seeding import (
     TEMPLATE_PATH_KEY,
 )
 
-from .containment import PageContainment
+from .containment import Levels, PageContainment
 
 
 if TYPE_CHECKING:
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
     from next.caches import PageCache
     from next.deps.providers import ContextReads
-    from next.pages.graph import Blame
+    from next.pages.graph import Blame, ContextGraph
     from next.pages.metadata.registry import PageMetadataRegistry
 
 
@@ -244,6 +244,15 @@ class ContextRender(PageContainment):
 
         return context_data
 
+    def _shape(
+        self, file_path: Path, graph: ContextGraph, reads: ContextReads | None
+    ) -> Phase:
+        """Return the phase of every step a render reading `reads` runs."""
+        selected = self._context_manager.selected(file_path, reads)
+        if selected is None:
+            selected = frozenset(range(len(graph.steps)))
+        return Phase(selected, {})
+
     def guarded_context(
         self,
         file_path: Path,
@@ -279,19 +288,39 @@ class ContextRender(PageContainment):
                 ),
             )
         with blaming() as blamed:
-            outcome = self._contained(
-                chain,
-                file_path,
-                blamed,
-                partial(
-                    self._context_manager.collect_context,
+            state = self.holding(chain)
+            if state is None:
+                outcome = self._contained(
+                    chain,
                     file_path,
-                    request,
-                    kwargs,
+                    blamed,
+                    partial(
+                        self._context_manager.collect_context,
+                        file_path,
+                        request,
+                        kwargs,
+                        dep_cache=dep_cache,
+                        reads=reads,
+                    ),
+                )
+            else:
+                graph = self._context_manager.graph(file_path)
+                run = partial(
+                    run_phase,
+                    graph,
+                    file_path,
+                    request=request,
+                    url_kwargs=kwargs,
                     dep_cache=dep_cache,
-                    reads=reads,
-                ),
-            )
+                )
+                levels = Levels(chain, file_path, graph, blamed)
+                shape = self._shape(file_path, graph, reads)
+                found = self.held_steps(state, levels, run, shape)
+                outcome = (
+                    found
+                    if isinstance(found, Caught)
+                    else merged(graph, file_path, found)
+                )
         tail, _thunk, _entry = self._tail(file_path, request, kwargs, dep_cache, None)
         shell = self._shell(chain, file_path, kwargs, tail, blamed)
         if isinstance(outcome, Caught):
@@ -313,14 +342,34 @@ class ContextRender(PageContainment):
         The processors and the metadata run once the boundaries settled, outside them.
         """
         with blaming() as blamed:
-            outcome = await self._acontained(
-                chain,
-                file_path,
-                blamed,
-                self._context_manager.acollect_context(
-                    file_path, request, url_kwargs, dep_cache=dep_cache, reads=reads
-                ),
-            )
+            state = await run_on_request_thread(partial(self.holding, chain))
+            if state is None:
+                outcome = await self._acontained(
+                    chain,
+                    file_path,
+                    blamed,
+                    self._context_manager.acollect_context(
+                        file_path, request, url_kwargs, dep_cache=dep_cache, reads=reads
+                    ),
+                )
+            else:
+                graph = self._context_manager.graph(file_path)
+                run = partial(
+                    arun_phase,
+                    graph,
+                    file_path,
+                    request=request,
+                    url_kwargs=url_kwargs,
+                    dep_cache=dep_cache,
+                )
+                levels = Levels(chain, file_path, graph, blamed)
+                shape = self._shape(file_path, graph, reads)
+                found = await self.aheld_steps(state, levels, run, shape)
+                outcome = (
+                    found
+                    if isinstance(found, Caught)
+                    else merged(graph, file_path, found)
+                )
         shell, thunk, entry = await self._ashell(
             chain,
             (file_path, request, url_kwargs, dep_cache),

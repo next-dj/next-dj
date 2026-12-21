@@ -5,6 +5,7 @@ from unittest import mock
 
 import pytest
 from django.contrib.auth.models import Group
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.test import Client, override_settings
 
@@ -611,44 +612,315 @@ async def render():
     raise ValueError("render")
 """
 
+_AUTOCOMMIT = """
+from django.contrib.auth.models import Group
+from django.db import connection
+from next.pages import context, page
+
+DECLARED
+
+
+@context("value")
+def value():
+    Group.objects.create(name="lease")
+    return "atomic" if connection.in_atomic_block else "autocommit"
+"""
+
+_LEVEL_OUTER = """
+from django.contrib.auth.models import Group
+from next.pages import context
+
+template = "<p>root</p>"
+
+
+@context("shared", inherit_context=True)
+def shared():
+    Group.objects.create(name="outer")
+    return "outer value"
+"""
+
+_LEVEL_ASYNC_OUTER = """
+from asgiref.sync import sync_to_async
+from django.contrib.auth.models import Group
+from next.pages import context
+
+template = "<p>root</p>"
+
+
+@context("shared", inherit_context=True)
+async def shared():
+    await sync_to_async(Group.objects.create)(name="outer")
+    return "outer value"
+"""
+
+_REFUSED = """
+from django.contrib.auth.models import Group
+from django.core.exceptions import PermissionDenied
+from next.pages import context
+
+
+@context("value")
+def value():
+    Group.objects.create(name="page")
+    raise PermissionDenied
+"""
+
+_ASYNC_REFUSED = """
+from asgiref.sync import sync_to_async
+from django.contrib.auth.models import Group
+from django.core.exceptions import PermissionDenied
+from next.pages import context
+
+
+@context("value")
+async def value():
+    await sync_to_async(Group.objects.create)(name="page")
+    raise PermissionDenied
+"""
+
+_ABOVE_ALL = """
+from django.contrib.auth.models import Group
+from next.pages import context
+
+template = "<p>root</p>"
+
+
+@context("shared", inherit_context=True)
+def shared():
+    Group.objects.create(name="outer")
+    raise ValueError("above")
+"""
+
+_ASYNC_ABOVE_ALL = """
+from asgiref.sync import sync_to_async
+from django.contrib.auth.models import Group
+from next.pages import context
+
+template = "<p>root</p>"
+
+
+@context("shared", inherit_context=True)
+async def shared():
+    await sync_to_async(Group.objects.create)(name="outer")
+    raise ValueError("above")
+"""
+
+_TWO_KEYS = """
+from django.contrib.auth.models import Group
+from next.pages import context
+
+
+@context("read")
+def read():
+    Group.objects.create(name="read")
+    return "read value"
+
+
+@context("unread")
+def unread():
+    Group.objects.create(name="unread")
+    return "unread value"
+"""
+
+_LEVEL_TEMPLATE = """
+from django.contrib.auth.models import Group
+from next.pages import context
+
+
+def explode():
+    raise ValueError("body")
+
+
+@context("value")
+def value():
+    Group.objects.create(name="page")
+    return explode
+"""
+
+_LEVEL_CONTEXT = """
+from django.contrib.auth.models import Group
+from next.pages import context
+
+
+@context("value")
+def value():
+    Group.objects.create(name="page")
+    raise ValueError("context")
+"""
+
+_LEVEL_ASYNC_TEMPLATE = """
+from asgiref.sync import sync_to_async
+from django.contrib.auth.models import Group
+from next.pages import context
+
+
+def explode():
+    raise ValueError("body")
+
+
+@context("value")
+async def value():
+    await sync_to_async(Group.objects.create)(name="page")
+    return explode
+"""
+
+_LEVEL_ASYNC_CONTEXT = """
+from asgiref.sync import sync_to_async
+from django.contrib.auth.models import Group
+from next.pages import context
+
+
+@context("value")
+async def value():
+    await sync_to_async(Group.objects.create)(name="page")
+    raise ValueError("context")
+"""
+
 
 @pytest.mark.django_db(transaction=True)
 class TestPageBoundaryWrites:
-    """A contained page failure undoes its writes on every path, as `ATOMIC` says."""
-
-    @pytest.mark.parametrize(
-        "source", [_WRITES_SYNC, _WRITES_ASYNC_CONTEXT, _WRITES_ASYNC_RENDER]
-    )
-    def test_the_writes_of_a_contained_failure_roll_back(
-        self, bounded, source: str
-    ) -> None:
-        write_page(bounded / "sec" / "leaf", source=source, body="{{ value }}")
-
-        response = _get(bounded, "/sec/leaf/")
-
-        assert response.status_code == 500
-        assert list(Group.objects.values_list("name", flat=True)) == []
+    """A contained page failure undoes its writes inside the request transaction alone."""
 
     @pytest.mark.parametrize(
         ("source", "name"),
         [
-            (_WRITES_SYNC, "sync"),
-            (_WRITES_ASYNC_CONTEXT, "async context"),
-            (_WRITES_ASYNC_RENDER, "async render"),
+            pytest.param(_WRITES_SYNC, "sync", id="sync"),
+            pytest.param(_WRITES_ASYNC_CONTEXT, "async context", id="async-context"),
+            pytest.param(_WRITES_ASYNC_RENDER, "async render", id="async-render"),
         ],
     )
-    def test_atomic_false_keeps_the_writes_of_autocommit(
-        self, bounded, source: str, name: str, client
+    @pytest.mark.parametrize(
+        ("transactions", "kept"),
+        [
+            pytest.param({}, True, id="autocommit"),
+            pytest.param({"SAFE": "writes"}, False, id="writes"),
+        ],
+    )
+    def test_the_writes_of_a_contained_failure_follow_the_request_transaction(
+        self,
+        bounded,
+        source: str,
+        name: str,
+        transactions: dict[str, object],
+        kept,
+        client,
     ) -> None:
         write_page(bounded / "sec" / "leaf", source=source, body="{{ value }}")
 
-        with routed(
-            bounded, COMPONENT_BACKENDS=COMPONENTS, BOUNDARIES={"ATOMIC": False}
-        ):
+        with routed(bounded, COMPONENT_BACKENDS=COMPONENTS, TRANSACTIONS=transactions):
             response = client.get("/sec/leaf/")
 
         assert response.status_code == 500
-        assert list(Group.objects.values_list("name", flat=True)) == [name]
+        names = list(Group.objects.values_list("name", flat=True))
+        assert names == ([name] if kept else [])
+
+    @pytest.mark.parametrize(
+        ("transactions", "declared"),
+        [
+            pytest.param({}, "", id="default"),
+            pytest.param(
+                {"SAFE": True}, "page.transaction(atomic=False)", id="page-opts-out"
+            ),
+        ],
+    )
+    def test_a_callable_under_a_boundary_runs_in_autocommit(
+        self, bounded, transactions: dict[str, object], declared: str
+    ) -> None:
+        source = _AUTOCOMMIT.replace("DECLARED", declared)
+        write_page(bounded / "sec" / "leaf", source=source, body="{{ value }}")
+
+        with routed(bounded, COMPONENT_BACKENDS=COMPONENTS, TRANSACTIONS=transactions):
+            response = Client().get("/sec/leaf/")
+
+        assert "autocommit" in response.content.decode()
+
+    @pytest.mark.parametrize("loading", [False, True], ids=["inline", "loading"])
+    @pytest.mark.parametrize(
+        "outer", [_LEVEL_OUTER, _LEVEL_ASYNC_OUTER], ids=["outer", "async-outer"]
+    )
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(_LEVEL_TEMPLATE, id="template-fails"),
+            pytest.param(_LEVEL_CONTEXT, id="context-fails"),
+            pytest.param(_LEVEL_ASYNC_TEMPLATE, id="async-template-fails"),
+            pytest.param(_LEVEL_ASYNC_CONTEXT, id="async-context-fails"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("transactions", "expected"),
+        [
+            pytest.param({}, ["outer", "page"], id="autocommit"),
+            pytest.param({"SAFE": "writes"}, ["outer"], id="writes"),
+            pytest.param({"SAFE": True}, ["outer"], id="true"),
+        ],
+    )
+    def test_a_failed_level_undoes_its_own_callables_alone(
+        self,
+        bounded,
+        source: str,
+        outer: str,
+        transactions: dict[str, object],
+        expected: list[str],
+        loading,
+        client,
+    ) -> None:
+        (bounded / "layout.djx").write_text("<html>{{ shared }}{% template %}</html>")
+        write_page(bounded, source=outer)
+        write_page(bounded / "sec" / "leaf", source=source, body="{{ value }}")
+        if loading:
+            (bounded / "sec" / "leaf" / "loading.djx").write_text("<p>wait</p>")
+
+        with routed(bounded, COMPONENT_BACKENDS=COMPONENTS, TRANSACTIONS=transactions):
+            response = client.get("/sec/leaf/")
+            html = (
+                b"".join(response.streaming_content)
+                if response.streaming
+                else response.content
+            ).decode()
+
+        assert html.count("outer value") == 1
+        assert "<p>sec error</p>" in html
+        assert sorted(Group.objects.values_list("name", flat=True)) == expected
+
+    @pytest.mark.parametrize(
+        ("outer", "source", "status"),
+        [
+            pytest.param(_LEVEL_OUTER, _REFUSED, 403, id="refused"),
+            pytest.param(_LEVEL_OUTER, _ASYNC_REFUSED, 403, id="async-refused"),
+            pytest.param(_ABOVE_ALL, "", 500, id="above-every-boundary"),
+            pytest.param(_ASYNC_ABOVE_ALL, "", 500, id="async-above-every-boundary"),
+        ],
+    )
+    def test_a_failure_no_boundary_holds_undoes_the_whole_request(
+        self, bounded, outer: str, source: str, status: int
+    ) -> None:
+        write_page(bounded, source=outer)
+        write_page(bounded / "sec" / "leaf", source=source, body="{{ value }}")
+
+        with routed(
+            bounded, COMPONENT_BACKENDS=COMPONENTS, TRANSACTIONS={"SAFE": True}
+        ):
+            response = Client(raise_request_exception=False).get("/sec/leaf/")
+
+        assert response.status_code == status
+        assert not Group.objects.exists()
+
+    def test_a_zone_get_runs_only_the_callables_its_zone_reads(self, bounded) -> None:
+        page_file = write_page(
+            bounded / "sec" / "leaf",
+            source=_TWO_KEYS,
+            body='{% zone "z" %}{{ read }}{% endzone %}{{ unread }}',
+        )
+
+        with (
+            override_settings(NEXT_FRAMEWORK={"TRANSACTIONS": {"SAFE": True}}),
+            transaction.atomic(),
+        ):
+            response = unified_view(page, page_file)(build_zone_request("z"))
+
+        assert "read value" in envelope_of(response).html_for_zone("z")
+        assert list(Group.objects.values_list("name", flat=True)) == ["read"]
 
 
 @pytest.fixture()

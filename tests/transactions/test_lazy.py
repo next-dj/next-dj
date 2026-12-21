@@ -1,3 +1,5 @@
+import contextlib
+
 import pytest
 from django.contrib.auth.models import Group
 from django.db import connection, connections, transaction
@@ -15,7 +17,6 @@ from tests.support.statements import fresh_default, statement_log
 
 
 LAZY = AtomicScope(("default",), atomic=WRITES)
-MODES: tuple[AtomicMode, ...] = (True, WRITES, False)
 
 
 def _names() -> list[str]:
@@ -55,9 +56,9 @@ def _hooks_then_fail(events: list[str]) -> None:
         _fail()
 
 
-def _boundary_write_then_view_fails(mode: AtomicMode) -> None:
+def _boundary_write_then_view_fails() -> None:
     with request_atomic(LAZY):
-        with LazySavepoint(probe_atomic_aliases(), atomic=mode):
+        with LazySavepoint(probe_atomic_aliases()):
             Group.objects.create(name="boundary")
         _fail()
 
@@ -129,8 +130,8 @@ class TestLazyViewTransaction:
             Group.objects.create(name="subtree")
             point.rollback()
             assert not fresh.in_atomic_block
-            assert len(fresh.execute_wrappers) == 1
-        assert _names() == []
+            assert fresh.execute_wrappers == []
+        assert _names() == ["subtree"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -193,34 +194,29 @@ class TestOnCommitByMode:
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("mode", MODES)
 class TestBoundaryInsideALazyView:
     """A boundary inside a view transaction still waiting nests in it once it opens."""
 
-    def test_a_write_only_in_the_boundary_rolls_back_with_it(
-        self, mode: AtomicMode
-    ) -> None:
+    def test_a_write_only_in_the_boundary_rolls_back_with_it(self) -> None:
         with request_atomic(LAZY):
-            with LazySavepoint(probe_atomic_aliases(), atomic=mode) as boundary:
+            with LazySavepoint(probe_atomic_aliases()) as boundary:
                 Group.objects.create(name="boundary")
                 assert boundary.rollback()
             assert connection.in_atomic_block
             Group.objects.create(name="view")
         assert _names() == ["view"]
 
-    def test_a_view_write_outlives_a_failed_boundary(self, mode: AtomicMode) -> None:
+    def test_a_view_write_outlives_a_failed_boundary(self) -> None:
         with request_atomic(LAZY):
             Group.objects.create(name="view")
-            with LazySavepoint(probe_atomic_aliases(), atomic=mode) as boundary:
+            with LazySavepoint(probe_atomic_aliases()) as boundary:
                 Group.objects.create(name="boundary")
                 assert boundary.rollback()
         assert _names() == ["view"]
 
-    def test_a_kept_boundary_write_rolls_back_with_the_view(
-        self, mode: AtomicMode
-    ) -> None:
+    def test_a_kept_boundary_write_rolls_back_with_the_view(self) -> None:
         with pytest.raises(ValueError, match="view failed"):
-            _boundary_write_then_view_fails(mode)
+            _boundary_write_then_view_fails()
         assert _names() == []
 
 
@@ -239,40 +235,55 @@ class TestPendingViewProbe:
         with LazySavepoint():
             assert probe_atomic_aliases() == ()
 
-    def test_a_reading_boundary_that_opens_on_reads_opens_the_view(self) -> None:
-        with statement_log() as log, request_atomic(LAZY):
-            with LazySavepoint(probe_atomic_aliases(), atomic=True):
-                list(Group.objects.all())
-            assert connection.in_atomic_block
-        assert log == [
-            "BEGIN",
-            "SAVEPOINT sp",
-            "SELECT",
-            "RELEASE SAVEPOINT sp",
-            "COMMIT",
-        ]
-
-    def test_a_subtree_that_opens_nothing_skips_an_alias_no_view_waits_on(self) -> None:
-        with LazySavepoint(("default",), atomic=False):
+    def test_a_subtree_skips_an_alias_no_view_waits_on(self) -> None:
+        with LazySavepoint(("default",)):
             assert connection.execute_wrappers == []
 
 
-def test_the_first_alias_settles_first_as_nested_blocks_do(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+class _RefusedError(Exception):
+    pass
+
+
+def _settling(
+    monkeypatch: pytest.MonkeyPatch, *, refused: str | None
+) -> list[tuple[str, bool]]:
     replica = {**connections.settings["default"], "NAME": "replica"}
     monkeypatch.setitem(connections.settings, "replica", replica)
-    settled: list[str] = []
+    settled: list[tuple[str, bool]] = []
     settle = savepoints._Guard.settle
 
-    def recording(guard: savepoints._Guard, *args: object, **kwargs: bool) -> None:
-        settled.append(guard.connection.alias)
-        settle(guard, *args, **kwargs)
+    def recording(guard: savepoints._Guard, frame: object, *, failed: bool) -> None:
+        alias = guard.connection.alias
+        settled.append((alias, failed))
+        settle(guard, frame, failed=failed)
+        if alias == refused:
+            raise _RefusedError(alias)
 
     monkeypatch.setattr(savepoints._Guard, "settle", recording)
+    return settled
+
+
+@pytest.mark.parametrize(
+    ("refused", "expected"),
+    [
+        pytest.param(None, [("default", False), ("replica", False)], id="kept"),
+        pytest.param(
+            "default", [("default", False), ("replica", True)], id="first-refused"
+        ),
+    ],
+)
+def test_the_aliases_settle_in_order_and_fail_after_a_refused_one(
+    monkeypatch: pytest.MonkeyPatch,
+    refused: str | None,
+    expected: list[tuple[str, bool]],
+) -> None:
+    settled = _settling(monkeypatch, refused=refused)
     try:
-        with request_atomic(AtomicScope(("default", "replica"), atomic=WRITES)):
+        with (
+            contextlib.suppress(_RefusedError),
+            request_atomic(AtomicScope(("default", "replica"), atomic=WRITES)),
+        ):
             pass
     finally:
         del connections["replica"]
-    assert settled == ["default", "replica"]
+    assert settled == expected
