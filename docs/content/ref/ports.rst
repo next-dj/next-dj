@@ -143,7 +143,8 @@ Instants are seconds on one scale that only moves forward.
 ``SystemClock`` reads ``time.monotonic``, bounds each blocking wait by an OS timeout and never calls ``wake``, and converts each instant onto the clock of the loop for ``call_at``, so production waits and timers run as they would on the standard library alone.
 ``NextFrameworkConfig.ready()`` binds it to ``clock_slot``.
 Callers go through ``current_clock()``, which answers the system clock before the app is ready, as the kernel drives coroutines without ``ready()``.
-A driver of one deferred response reads the clock once when it starts and keeps it for the response, while realtime asks for the bound clock at each use.
+A driver of one deferred response, and the access check and the attendance of one realtime connection, read the clock once when they start and keep it to the end.
+The rest of realtime asks for the bound clock at each use.
 
 ``next.testing.ManualClock`` is the clock a test moves by hand, see :ref:`ref-testing-clock`.
 Wall-clock timestamps for people and peers stay on ``time.time``, the token clock of ``next.defer.tokens`` stays on whole Unix seconds, and durations reported to signals and logs stay on ``time.perf_counter``, except the ``duration`` of ``stream_unsubscribed``, which the bound clock measures.

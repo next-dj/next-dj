@@ -116,6 +116,7 @@ class Attendance:
         connection: str | None = None,
     ) -> None:
         """Bind the members to one connection id, a fresh one when it is None."""
+        self._now = current_clock().now
         self.broker = broker
         self.connection = (
             secrets.token_urlsafe(16) if connection is None else connection
@@ -129,19 +130,19 @@ class Attendance:
         """Record the connection on every topic."""
         for topic, member in self.members.items():
             self.broker.join(topic, self.connection, member, self.ttl)
-        self._due_at = current_clock().now() + self._interval
+        self._due_at = self._now() + self._interval
 
     @property
     def due(self) -> bool:
         """Whether a heartbeat has passed since the last join or touch."""
-        return current_clock().now() >= self._due_at
+        return self._now() >= self._due_at
 
     def touch(self) -> None:
         """Push every deadline out in one round trip, joining where one was pruned."""
         topics = tuple(self.members)
         for topic in self.broker.touch_all(topics, self.connection, self.ttl):
             self.broker.join(topic, self.connection, self.members[topic], self.ttl)
-        self._due_at = current_clock().now() + self._interval
+        self._due_at = self._now() + self._interval
 
     def leave(self) -> None:
         """Forget the connection everywhere, leaving a broker failure to the TTL."""
@@ -162,7 +163,7 @@ class Attendance:
         """Record the connection on every topic through the asynchronous API."""
         for topic, member in self.members.items():
             await self.broker.ajoin(topic, self.connection, member, self.ttl)
-        self._due_at = current_clock().now() + self._interval
+        self._due_at = self._now() + self._interval
 
     async def atouch(self) -> None:
         """Push every deadline out in one asynchronous round trip."""
@@ -170,7 +171,7 @@ class Attendance:
         for topic in await self.broker.atouch_all(topics, self.connection, self.ttl):
             member = self.members[topic]
             await self.broker.ajoin(topic, self.connection, member, self.ttl)
-        self._due_at = current_clock().now() + self._interval
+        self._due_at = self._now() + self._interval
 
     async def aleave(self) -> None:
         """Forget the connection everywhere within one heartbeat, the TTL after that."""
