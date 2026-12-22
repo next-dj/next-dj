@@ -285,7 +285,7 @@ The URL subsystem fires the signals below.
 
 ``routes_reloaded``.
    Sent by the route manager class after a reload rebuilds the routes, with no keyword arguments.
-   The first load of the backends sends nothing here, as no route was read before it.
+   The first load of the backends sends it only when a backend or a receiver read the routes inside that load, as otherwise no route was read before it.
    The sender is the ``RouteManager`` class.
 
 ``intercept_registered``.

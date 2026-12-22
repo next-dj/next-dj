@@ -185,6 +185,29 @@ class TestRouteManager:
             for event in recorder.events_for(page_backend_loaded)
         ] == list(loaded)
 
+    def test_a_first_load_read_by_its_own_build_drops_what_was_read(
+        self, manager
+    ) -> None:
+        """A cache filled off the unfinished list goes once the build ends."""
+        built = Mock()
+
+        def build(klass, config) -> Mock:
+            assert manager.backends == ()
+            return built
+
+        cleared, routes = intercepts.generation, ROUTES.version
+        with (
+            patch("next.backends.instantiate_backend", side_effect=build),
+            patch("next.urls.manager.clear_url_caches") as flush,
+            capture_signals(routes_reloaded) as recorder,
+        ):
+            assert manager.backends == (built,)
+
+        flush.assert_called_once_with()
+        assert len(recorder.events_for(routes_reloaded)) == 1
+        assert intercepts.generation > cleared
+        assert ROUTES.version > routes
+
     def test_reload_clears_cache(self, manager) -> None:
         """Reload replaces cache and builds routers from default framework config."""
         manager._config_cache = ["some", "cached", "config"]

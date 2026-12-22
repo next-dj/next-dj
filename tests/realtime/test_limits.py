@@ -9,6 +9,7 @@ from next.realtime.limits import (
     TunnelLimits,
     UpstreamLimits,
 )
+from next.testing import ManualClock
 from tests.support.realtime import ServerClock
 
 
@@ -19,6 +20,17 @@ def test_bucket_spends_its_burst_then_refills_at_the_rate(clock: ServerClock) ->
     assert [bucket.take(), bucket.take()] == [True, False]
     clock.reach(100.0)
     assert [bucket.take() for _ in range(4)] == [True, True, True, False]
+
+
+def test_bucket_keeps_its_tokens_under_a_clock_bound_behind_it(
+    clock: ServerClock,
+) -> None:
+    clock.advance(100)
+    bucket = TokenBucket(1.0, 2)
+    with ManualClock() as behind:
+        assert [bucket.take() for _ in range(3)] == [True, True, False]
+        behind.advance(1)
+        assert bucket.take() is True
 
 
 def test_defaults_read_from_the_framework_settings() -> None:

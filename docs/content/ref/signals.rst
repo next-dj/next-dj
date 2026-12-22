@@ -349,7 +349,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``routes_reloaded``
      - The route manager class
      - none
-     - After ``route_manager.reload()`` rebuilds the pattern set, never on the first load.
+     - After ``route_manager.reload()`` rebuilds the pattern set, and after a first load only when that load read the routes itself.
    * - ``scripts_registered``
      - ``ScriptsRegistry``
      - ``root``, ``source``, ``scripts``

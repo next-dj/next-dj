@@ -6,7 +6,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
 
 class DurationError(ValueError):
@@ -27,13 +27,16 @@ class InvalidDirsError(ImproperlyConfigured):
 class BackendPathError(ImproperlyConfigured):
     """Raised when a backend entry names its class by anything but a dotted path."""
 
-    def __init__(self, root_name: str, config: object) -> None:
-        """Store the family root and the entry that names no path."""
+    def __init__(self, root_name: str, config: "Mapping[str, object]") -> None:
+        """Store the family root and the entry that names no path.
+
+        The other keys of an entry may hold a credential, so the message skips them.
+        """
         self.root_name = root_name
         self.config = config
         super().__init__(
             f"A {root_name} entry names its backend by a dotted path "
-            f"under BACKEND, got {config!r}."
+            f"under BACKEND, got {config.get('BACKEND')!r}."
         )
 
 

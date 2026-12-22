@@ -90,6 +90,12 @@ class TestResolveBackendClass:
         with pytest.raises(ImproperlyConfigured, match="under BACKEND"):
             resolve_backend_class({"BACKEND": ""}, base=FakeBackend)
 
+    def test_a_refused_entry_shows_only_what_stands_under_backend(self) -> None:
+        entry = {"BACKEND": 7, "OPTIONS": {"URL": "redis://:hunter2@cache"}}
+        with pytest.raises(ImproperlyConfigured, match=r"got 7\.$") as caught:
+            resolve_backend_class(entry, base=FakeBackend)
+        assert caught.value.config == entry
+
     def test_missing_backend_falls_back_to_the_default(self) -> None:
         klass = resolve_backend_class({}, base=FakeBackend, default=BETA)
         assert klass is BetaBackend

@@ -15,6 +15,7 @@ from django.core.exceptions import ImproperlyConfigured
 from redis.crc import key_slot
 
 from next.caches import FORK
+from next.conf.shapes import Shape, text
 from next.partial import Patches
 from next.realtime import BrokerConnectionError, Position, Presence, RedisBroker
 from next.realtime.hub import BrokerFeed
@@ -201,6 +202,21 @@ def test_a_refused_credential_is_never_quoted(options: object) -> None:
     with pytest.raises(ImproperlyConfigured) as caught:
         RedisBroker({"OPTIONS": options})
     assert "hunter2" not in str(caught.value)
+
+
+class _WideBroker(FakeServerBroker):
+    option_section = RedisBroker.option_section | {
+        "URL": Shape(text, "a Sentinel URL", secret=True),
+        "PREFIX": Shape(text, "a string"),
+    }
+
+
+def test_a_subclass_widens_the_url_and_the_prefix_it_takes() -> None:
+    options = {"URL": "redis+sentinel://user:hunter2@cache", "PREFIX": "{app}"}
+    assert _WideBroker.check_options(options) == []
+    broker = _WideBroker(fakeredis.FakeServer(), config={"OPTIONS": options})
+    assert [url for url, *_ in broker.requested] == [options["URL"]] * 2
+    assert broker.topic_key("seq", "a") == "{app}:seq:{a}"
 
 
 async def test_streams_of_one_loop_share_one_stream_connection() -> None:

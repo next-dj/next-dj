@@ -104,7 +104,10 @@ class RedisOptions:
 
     @classmethod
     def read(cls, options: Mapping[str, object]) -> Self:
-        """Read `options` over the defaults, their shapes enforced by the broker."""
+        """Read `options` over the defaults, their shapes enforced by the broker.
+
+        A subclass may widen `URL` and `PREFIX`, so here either is any string.
+        """
         commands: dict[str, object] = {
             "health_check_interval": pick(
                 options, "HEALTH_CHECK_INTERVAL", _interval, _DEFAULTS
@@ -117,8 +120,8 @@ class RedisOptions:
         if "SUBSCRIBE_MAX_CONNECTIONS" in options:
             streams["max_connections"] = options["SUBSCRIBE_MAX_CONNECTIONS"]
         return cls(
-            pick(options, "URL", _url, _DEFAULTS),
-            pick(options, "PREFIX", _prefix, _DEFAULTS).rstrip(":"),
+            pick(options, "URL", text, _DEFAULTS),
+            pick(options, "PREFIX", text, _DEFAULTS).rstrip(":"),
             commands,
             streams,
         )

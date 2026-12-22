@@ -53,6 +53,7 @@ class RouteManager(BackendListManager[PageBackend]):
         self._version = SERIALS.draw()
         self._config_cache: list[dict[str, Any]] | None = None
         self._building_thread: int | None = None
+        self._read_early = False
 
     @property
     def version(self) -> int:
@@ -67,8 +68,14 @@ class RouteManager(BackendListManager[PageBackend]):
 
     @override
     def _reentered(self) -> bool:
-        """Whether this thread is building the backends, which a read must not redo."""
-        return self._building_thread == threading.get_ident()
+        """Whether this thread is building the backends, which a read must not redo.
+
+        It notes the read, as a cache may keep what it saw of the unfinished list.
+        """
+        if self._building_thread != threading.get_ident():
+            return False
+        self._read_early = True
+        return True
 
     @property
     def backends(self) -> tuple[PageBackend, ...]:
@@ -115,7 +122,10 @@ class RouteManager(BackendListManager[PageBackend]):
 
     @override
     def _load(self) -> None:
-        """Build the backends for the first read, which moves no route anyone read."""
+        """Build the backends for the first read, which moves no route anyone read.
+
+        A backend or receiver that reads the routes inside the build makes it a reload.
+        """
         self._build(notify=True, moved=False)
 
     def _build(self, *, notify: bool, moved: bool) -> None:
@@ -136,8 +146,10 @@ class RouteManager(BackendListManager[PageBackend]):
 
             # One-step publish, so a mid-build read never sees a partial list.
             self._backends = built
+            moved = moved or (notify and self._read_early)
             # Moved with the clear, so a walk that sees the new token sees both.
             if moved:
+                self._read_early = False
                 intercepts.clear()
             self._bump()
             # Set before the signal, so a receiver reading `backends` stays out.

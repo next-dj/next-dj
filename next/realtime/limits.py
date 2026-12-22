@@ -281,9 +281,12 @@ class TokenBucket:
         self._since = current_clock().now()
 
     def take(self) -> bool:
-        """Spend one token, False when the bucket is empty and the frame is refused."""
+        """Spend one token, False when the bucket is empty and the frame is refused.
+
+        A clock bound since may stand behind the last instant, which takes no token.
+        """
         now = current_clock().now()
-        earned = (now - self._since) * self._rate
+        earned = max(0.0, now - self._since) * self._rate
         self._tokens = min(self._burst, self._tokens + earned)
         self._since = now
         if self._tokens < 1:
