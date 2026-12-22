@@ -412,6 +412,13 @@ def test_redis_sync_buffered_setup_messages_are_yielded_first(clients) -> None:
     assert next(messages) is None
 
 
+def test_redis_sync_read_that_ends_before_the_heartbeat_sends_no_probe(clients) -> None:
+    pubsub = _scripted_pubsub([None, _frame("a", 5)])
+    failures = RedisBroker()._failures
+    assert next(pubsub_module.messages(pubsub, [], WAIT, failures)).seq == 5
+    pubsub.ping.assert_not_called()
+
+
 async def test_redis_confirm_without_ack_raises_connection_error(
     clients, monkeypatch
 ) -> None:
@@ -449,6 +456,18 @@ async def test_redis_async_confirm_message_between_acks_is_yielded_first(
     assert await feed.receive() == ()
     await listening
     pubsub.subscribe.assert_awaited_once_with("next:topic:a", "next:topic:b")
+
+
+async def test_redis_feed_read_that_ends_before_the_heartbeat_sends_no_probe(
+    clients,
+) -> None:
+    pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
+    pubsub.get_message.side_effect = [None, _frame("a", 5)]
+    feed = _feed(RedisBroker(), pubsub, probe=WAIT)
+    feed._started.set()
+    [message] = await feed.receive()
+    assert message.seq == 5
+    pubsub.ping.assert_not_called()
 
 
 async def test_redis_feed_reads_a_stray_acknowledgement_as_a_reconnect(clients) -> None:
