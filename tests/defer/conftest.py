@@ -40,8 +40,12 @@ def _closed_as_the_test_client_closes() -> Iterator[None]:
         request_finished.connect(close_old_connections)
 
 
-@pytest.fixture()
+@pytest.fixture(autouse=True)
 def clock() -> Iterator[ManualClock]:
+    """Stand the clock still for every test, so no deadline passes unless one moves it.
+
+    On real time a pool thread that starts late loses its job to the request thread.
+    """
     with ManualClock() as held:
         yield held
 

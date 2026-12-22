@@ -3,7 +3,7 @@ import contextlib
 import contextvars
 import logging
 import threading
-from collections.abc import Callable, Coroutine, Iterator, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
 import pytest
@@ -95,12 +95,6 @@ class EarlyClock(ManualClock):
 
 class TestAsyncDriver:
     """Tests for ``Coordinator.arun`` on a server loop."""
-
-    @pytest.fixture(autouse=True)
-    def _queued_units_stay_queued(self) -> Iterator[None]:
-        """Keep the view thread from taking over pool units unless a test asks."""
-        with queue_timeout(3600):
-            yield
 
     async def test_request_lane_jobs_land_on_the_view_thread_in_one_hop(
         self, pools, monkeypatch: pytest.MonkeyPatch
@@ -476,33 +470,46 @@ class TestAsyncDriver:
         assert coordinator.totals.shed == 2
 
     async def test_a_unit_queued_past_the_queue_timeout_runs_on_the_view_thread(
-        self,
+        self, clock
     ) -> None:
         executor = HeldPool()
         coordinator = coordinator_over(executor)
-        with queue_timeout(0.01):
-            batches, view = await consume_stream(coordinator, ASGI, ident_body)
+        with queue_timeout(1):
+            consuming = asyncio.ensure_future(
+                consume_stream(coordinator, ASGI, ident_body)
+            )
+            await until_loop(lambda: 1 in clock.armed)
+            clock.advance(0.5)
+            assert len(executor.queued) == 1
+            clock.advance(0.5)
+            batches, view = await consuming
         (item,) = items_of(batches).values()
         assert html_of(item) == str(view)
         assert item.timing.lane is Lane.REQUEST
         assert executor.queued == []
 
-    async def test_a_queued_unit_waits_for_a_permit_to_be_taken_over(self) -> None:
+    async def test_a_queued_unit_waits_for_a_permit_to_be_taken_over(
+        self, clock
+    ) -> None:
         permits = RefusingPermits(1)
         assert permits.take()
         executor = HeldPool()
         coordinator = coordinator_over(executor, permits=permits)
-        with queue_timeout(0.01):
+        with queue_timeout(1):
             async with ThreadSensitiveContext():
                 session, view = await sync_to_async(
                     view_session, thread_sensitive=True
                 )(ASGI, ident_body)
                 stream = coordinator.arun(session)
                 first = asyncio.ensure_future(anext(stream))
-                await until_loop(lambda: permits.refused > 0)
+                await until_loop(lambda: 1 in clock.armed)
+                clock.advance(1)
+                await until_loop(lambda: 2 in clock.armed)
+                assert permits.refused > 0
                 assert len(executor.queued) == 1
                 assert not first.done()
                 permits.release()
+                clock.advance(1)
                 batches = [await first]
                 batches.extend([batch async for batch in stream])
         (item,) = items_of(batches).values()

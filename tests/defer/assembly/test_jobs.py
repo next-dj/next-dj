@@ -1,6 +1,5 @@
 import asyncio
 import threading
-import time
 from collections.abc import Sequence
 from contextlib import suppress
 from contextvars import copy_context
@@ -30,6 +29,7 @@ from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
 from next.diagnostics import degraded, watch_degraded
 from next.pages.responses import mark_shared_render
+from next.ports import current_clock
 from next.testing import capture_signals, of_request
 from tests.support.boundaries import make_call, make_job, open_session
 from tests.support.waits import WAIT
@@ -175,7 +175,7 @@ class TestJobScope:
 
         with (
             patch.object(RequestScope, "close", stuck),
-            deadline(time.monotonic()),
+            deadline(current_clock().now()),
             pytest.raises(TimeoutError),
         ):
             holding.__exit__(None, None, None)
@@ -197,7 +197,7 @@ class TestJobScope:
         layer = scope.layer()
         ran = threading.Event()
         layer.on_close(ran.set)
-        with deadline(time.monotonic()), suppress(TimeoutError):
+        with deadline(current_clock().now()), suppress(TimeoutError):
             holding.__exit__(None, None, None)
         assert ran.wait(WAIT)
         assert _closed(scope) is True

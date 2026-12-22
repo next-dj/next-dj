@@ -2,7 +2,6 @@ import asyncio
 import contextlib
 import contextvars
 import threading
-import time
 from collections.abc import AsyncIterator, Callable, Generator, Sequence
 from concurrent.futures import Future, wait
 from dataclasses import dataclass
@@ -107,14 +106,6 @@ def queue_job(
 def ready_body(text: str) -> Body:
     def body() -> Rendered:
         return Rendered(text, "")
-
-    return body
-
-
-def sleeping_body(seconds: float) -> Body:
-    def body() -> Rendered:
-        time.sleep(seconds)
-        return Rendered(str(threading.get_ident()), "")
 
     return body
 

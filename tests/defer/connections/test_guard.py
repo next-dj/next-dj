@@ -1,6 +1,5 @@
 import re
 import threading
-import time
 from collections.abc import Callable, Generator, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from functools import partial
@@ -25,6 +24,7 @@ from next.defer.connections import States, deadline_guard, guard, job_guard, tim
 from next.defer.connections.carriers import LOCAL_SQL, RESTORE_SQL, SESSION_SQL
 from next.defer.executors import LaneExecutor
 from next.defer.markers import Captured
+from next.ports import current_clock
 from next.transactions import AtomicScope, on_commit, request_atomic
 from next.transactions.savepoints import WRITES, LazySavepoint, keep_savepoints
 from tests.defer.connections.shared import (
@@ -651,7 +651,7 @@ class TestSessionDeadline:
     def _late(
         self, body: Callable[[], object], states: States | None = None
     ) -> list[str]:
-        return _guarded(body, states or States(), deadline=time.monotonic() - 1)
+        return _guarded(body, states or States(), deadline=current_clock().now() - 1)
 
     def test_the_timeouts_wrap_the_job_and_no_transaction_opens(
         self, timeouts: Timeouts
@@ -847,7 +847,7 @@ class TestTransactionDeadline:
     def test_the_deadline_folds_into_the_state_transaction(
         self, timeouts: Timeouts
     ) -> None:
-        log = _guarded(query, deadline=time.monotonic() - 1)
+        log = _guarded(query, deadline=current_clock().now() - 1)
         assert log == ["BEGIN", _local("50"), TENANT, "SELECT 1", "COMMIT"]
         assert [local for _, _, local in timeouts.calls] == [1, 1]
 
@@ -858,7 +858,7 @@ class TestTransactionDeadline:
             with transaction.atomic():
                 query("SELECT 1")
 
-        log = _guarded(body, deadline=time.monotonic() - 1)
+        log = _guarded(body, deadline=current_clock().now() - 1)
         assert log == ["BEGIN", _local("50"), TENANT, "SELECT 1", "COMMIT"]
 
     def test_without_a_state_nothing_opens(self, timeouts: Timeouts) -> None:
@@ -866,7 +866,7 @@ class TestTransactionDeadline:
         assert timeouts.calls == []
 
     def test_the_request_lane_sends_nothing(self, timeouts: Timeouts) -> None:
-        with _log() as log, deadline_guard(deadline=time.monotonic()):
+        with _log() as log, deadline_guard(deadline=current_clock().now()):
             query("SELECT 1")
         assert log == ["SELECT 1"]
 
@@ -882,7 +882,7 @@ class TestNoDeadline:
         with _carrier("NoDeadline"):
             assert _guarded(query) == ["BEGIN", TENANT, "SELECT 1", "COMMIT"]
             assert _guarded(query, States()) == ["SELECT 1"]
-            with _log() as log, deadline_guard(deadline=time.monotonic()):
+            with _log() as log, deadline_guard(deadline=current_clock().now()):
                 query("SELECT 1")
         assert log == ["SELECT 1"]
         assert timeouts.calls == []
@@ -901,14 +901,14 @@ class TestDeadlineOnTheRequestLane:
         return postgres_timeouts(monkeypatch)
 
     def test_the_default_wraps_the_job_in_autocommit(self, timeouts: Timeouts) -> None:
-        with _log() as log, deadline_guard(deadline=time.monotonic() - 1):
+        with _log() as log, deadline_guard(deadline=current_clock().now() - 1):
             query("SELECT 1")
         assert log == [_session("50"), "SELECT 1", _restore()]
 
     def test_a_transaction_the_request_holds_stays_bare(
         self, timeouts: Timeouts
     ) -> None:
-        with transaction.atomic(), deadline_guard(deadline=time.monotonic() - 1):
+        with transaction.atomic(), deadline_guard(deadline=current_clock().now() - 1):
             query("SELECT 1")
         assert timeouts.calls == []
 
@@ -917,7 +917,7 @@ class TestDeadlineOnTheRequestLane:
     ) -> None:
         with (
             request_atomic(AtomicScope(("default",), atomic=WRITES)),
-            deadline_guard(deadline=time.monotonic() - 1),
+            deadline_guard(deadline=current_clock().now() - 1),
         ):
             query("SELECT 1")
         assert timeouts.calls == []
@@ -927,7 +927,7 @@ class TestDeadlineOnTheRequestLane:
     ) -> None:
         with keep_savepoints():
             with (
-                deadline_guard(deadline=time.monotonic() - 1),
+                deadline_guard(deadline=current_clock().now() - 1),
                 transaction.atomic(),
                 LazySavepoint(("default",)),
             ):
@@ -941,6 +941,6 @@ class TestDeadlineOnTheRequestLane:
         assert list(Group.objects.values_list("name", flat=True)) == ["job"]
 
     def test_another_vendor_sends_nothing(self) -> None:
-        with _log() as log, deadline_guard(deadline=time.monotonic()):
+        with _log() as log, deadline_guard(deadline=current_clock().now()):
             query("SELECT 1")
         assert log == ["SELECT 1"]

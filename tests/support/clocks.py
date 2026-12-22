@@ -7,15 +7,16 @@ from tests.support.waits import WAIT, until
 
 
 def _advance(clock: ManualClock, seconds: float, armed: int) -> None:
-    until(lambda: len(clock.armed) >= armed)
+    reached = clock.now() + seconds
+    until(lambda: sum(at <= reached for at in clock.armed) >= armed)
     clock.advance(seconds)
 
 
 @contextmanager
 def advancing(clock: ManualClock, seconds: float, armed: int = 1) -> Generator[None]:
-    """Move `clock` by `seconds` from a thread of its own once `armed` waits are owed.
+    """Move `clock` by `seconds` from a thread of its own once it ends `armed` waits.
 
-    A block that waits on the clock from this thread then wakes at its instant.
+    A later wait of another thread does not count, as the move would come too early.
     """
     mover = threading.Thread(
         target=_advance, args=(clock, seconds, armed), name="advancing", daemon=True
