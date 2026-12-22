@@ -64,7 +64,7 @@ The widget is a component in a directory, and the fallbacks are files beside it.
 
 The developer writes the four files and one call.
 No URL and no view exist for the widget, because the response fills it in.
-The mode ``stream`` follows from the ``loading.djx``, and a ``timeout`` and a rollback of the widget's database writes belong to the boundary, see :doc:`loading` and :doc:`errors`.
+The mode ``stream`` follows from the ``loading.djx``, and a ``timeout`` belongs to the boundary, see :doc:`loading`.
 The same widget moves to its own request with ``component.defer("visible", props=(...))``, which adds the declared props and a token, see :doc:`loading`.
 
 Django and htmx
@@ -187,7 +187,7 @@ Side by side
      - Four files and one call, two of the files being the widget itself.
      - No.
      - Beside the component, not at the call.
-     - The ``error.djx``, with a rollback of the widget's writes.
+     - The ``error.djx``.
    * - next.dj ``visible``
      - The same, plus the declared props and the changed signature.
      - No.

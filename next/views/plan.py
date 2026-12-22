@@ -447,7 +447,6 @@ class PagePlans:
             chain=chain,
             defers=defers,
             streams=streams,
-            guarded=guarded,
             plain=plain,
             atomic=page_transaction(file_path),
             links=links is not None,

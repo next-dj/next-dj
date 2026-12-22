@@ -162,7 +162,7 @@ The participants of the framework and their points, in registry order.
    * - ``transactions``
      - every kind
      - ``around`` opens the transaction the method rule or ``page.transaction()`` gives the request, with the lazy savepoint session of the error boundaries.
-       A safe request of a page that opens no alias and holds no error boundary gets no point.
+       A safe request that opens a transaction on no alias gets no point.
    * - ``partial``
      - ``zone``, ``navigate``, ``page``
      - Claims a request naming zones and ``serve`` answers it with the envelope, straight from the template for a plain page no intercept serves.

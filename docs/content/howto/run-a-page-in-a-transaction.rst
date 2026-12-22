@@ -105,6 +105,12 @@ The page runs in autocommit until its first write or ``next.transactions.on_comm
 Django's own :func:`~django.db.transaction.on_commit` sees no transaction before the first write and runs its hook at once, so a hook that must wait for the commit before any write goes through ``next.transactions.on_commit``, which takes the same arguments.
 The reads before the first write run in autocommit, and a request that writes nothing opens no connection and issues no statement.
 Several aliases each open on their own first write and settle in the order ``True`` settles them.
+
+Once open, the transaction lasts until the view returns, so a page that writes and then calls a slow service holds its row locks and its connection during the call, and a transaction pooler keeps a server connection assigned for as long.
+A page of that kind declares ``page.transaction(atomic=False)`` and wraps the writes that belong together in :func:`~django.db.transaction.atomic`.
+PostgreSQL closes the session of a transaction left idle past ``idle_in_transaction_session_timeout``, which is off by default.
+Setting it bounds how long another client waits for the row locks.
+
 The same value works wherever a mode is chosen, ``SAFE`` and ``UNSAFE``, ``@action(atomic="writes")``, ``Meta.atomic``, and the ``AtomicOverride`` a ``RULE`` returns.
 
 .. list-table::
@@ -128,7 +134,7 @@ The same value works wherever a mode is chosen, ``SAFE`` and ``UNSAFE``, ``@acti
 A hook registered before the first write counts as a write, so it never runs before the writes that follow it and a rollback drops it.
 The classifier that spots a write reads the SQL, so a statement it does not know counts as a write, and a call through ``cursor.callproc`` opens nothing.
 An atomic block entered before the first write, one the view opens or one Django opens inside ``get_or_create``, ``update_or_create``, or ``bulk_create``, commits on its own, and only the writes after it join the view's transaction.
-A component or page boundary inside the view nests in the transaction once it opens, so a failed boundary takes back its own writes under every mode.
+A component or page boundary inside the view nests in the transaction once it opens, so a failed boundary takes back its own writes.
 
 Change the rule for the project
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -178,7 +184,7 @@ See what the page issues
 Inside the transaction, every component or page boundary protects its subtree with a savepoint, so a failed component takes back its own writes and the page goes on.
 The outermost boundary takes its savepoint as it opens, and a boundary inside it takes one right before its first write.
 An inner boundary whose first write lands inside a foreign ``atomic(savepoint=False)`` block, as ``bulk_create`` opens one, takes none and hands its rollback to the boundary above.
-In autocommit, the default for a ``GET``, a boundary issues no statement of its own, see :doc:`/content/topics/boundaries/errors`.
+In autocommit, the default for a ``GET``, a boundary issues no statement of its own and a failed one keeps its writes, see :doc:`/content/topics/boundaries/errors`.
 A query count taken under pytest-django or a ``TestCase`` sees the ``SAVEPOINT`` and ``RELEASE`` of the outermost boundary, because the test itself runs in a transaction.
 A page that must be asserted against the number of its own queries counts them in a test marked ``@pytest.mark.django_db(transaction=True)``.
 
@@ -192,25 +198,27 @@ A request whose jobs must share one transaction, with the writes the request mad
 Verification
 ------------
 
-A boundary that fails takes its writes back.
+A boundary that fails inside a transaction takes its writes back.
 This test reads ``/notes/``, a page whose ``page.py`` declares ``page.transaction(atomic=True)`` and whose template calls a ``note`` component.
 The context callable of that component creates a ``Note`` and then raises, and its ``error.djx`` renders an element with ``data-note-error``.
 
 .. code-block:: python
    :caption: tests/test_notes.py
 
+   import pytest
    from shop.models import Note
 
    from next.testing import boundary_errors
 
-   def test_a_failed_component_leaves_no_row(next_client, db) -> None:
+   @pytest.mark.django_db(transaction=True)
+   def test_a_failed_component_leaves_no_row(next_client) -> None:
        with boundary_errors("render"):
            response = next_client.get("/notes/")
        assert b"data-note-error" in response.content
        assert not Note.objects.exists()
 
-The same test passes without ``page.transaction(atomic=True)``, since a boundary opens its own transaction before its first write.
-The declaration matters for the writes outside any boundary, which the page commits or rolls back as a unit.
+Without ``page.transaction(atomic=True)`` the row stays, since a boundary opens no transaction of its own.
+The ``transaction=True`` marker keeps the test itself out of a transaction, which would otherwise give the boundary one to roll back in.
 The next test reads the invite page above, and its ``invite`` fixture saves an unclaimed ``Invite``.
 
 .. code-block:: python

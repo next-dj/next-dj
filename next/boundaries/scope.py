@@ -8,10 +8,10 @@ from contextvars import ContextVar, Token
 from typing import TYPE_CHECKING, Final, override
 
 from next.conf.boundaries import BoundarySettings, boundary_settings
-from next.transactions.policy import probe_atomic_aliases
-from next.transactions.savepoints import LazySavepoint
+from next.transactions.savepoints import keep_savepoints
 
 from .ids import current_deferral, new_response_id, wire_id
+from .protection import Held
 
 
 if TYPE_CHECKING:
@@ -20,40 +20,31 @@ if TYPE_CHECKING:
 
 
 class Render:
-    """What every boundary of one top-level render on one thread shares.
+    """What every boundary of one top-level render on one thread shares."""
 
-    The first boundary probes the aliases and keeps the wrappers on for its siblings.
-    """
-
-    __slots__ = (
-        "aliases",
-        "count",
-        "errors",
-        "failing",
-        "holder",
-        "response_id",
-        "thread",
-    )
+    __slots__ = ("count", "errors", "failing", "held", "response_id", "thread")
 
     def __init__(self) -> None:
         """Start before any boundary of the render."""
         self.thread = threading.get_ident()
         self.errors: BoundarySettings | None = None
-        self.aliases: tuple[str, ...] = ()
-        self.holder: LazySavepoint | None = None
         self.failing: set[Hashable] = set()
+        self.held: Held | None = None
         self.response_id = ""
         self.count = 0
 
+    def holding(self) -> Held:
+        """Return the protections the render holds for its template parts."""
+        held = self.held
+        if held is None:
+            held = self.held = Held()
+        return held
+
     def settings(self) -> BoundarySettings:
-        """Return the `ERRORS` values of the render, read once with the alias probe."""
+        """Return the `BOUNDARIES` values of the render, read once."""
         errors = self.errors
         if errors is None:
             errors = self.errors = boundary_settings()
-            self.aliases = probe_atomic_aliases()
-            holder = LazySavepoint(atomic=False)
-            holder.__enter__()
-            self.holder = holder
         return errors
 
     def next_id(self) -> str:
@@ -67,14 +58,8 @@ class Render:
         self.count += 1
         return wire_id(self.response_id, self.count)
 
-    def close(self) -> None:
-        """Release the handle the first boundary opened, removing the wrappers."""
-        holder = self.holder
-        if holder is not None:
-            self.holder = None
-            holder.__exit__(None, None, None)
 
-
+_KEPT: Final = keep_savepoints()
 _render: ContextVar[Render | None] = ContextVar("next_boundary_render", default=None)
 _wrapper: ContextVar[str | None] = ContextVar("next_boundary_wrapper", default=None)
 
@@ -98,7 +83,10 @@ def claim_wrapper() -> str | None:
 
 
 class Scope(AbstractContextManager[None]):
-    """The block one top-level render shares its boundary state in."""
+    """The block one top-level render shares its boundary state in.
+
+    It keeps the savepoint guards on between sibling boundaries inside a transaction.
+    """
 
     __slots__ = ("_token", "state")
 
@@ -111,6 +99,7 @@ class Scope(AbstractContextManager[None]):
     @override
     def __enter__(self) -> None:
         """Make the state the one every boundary of the block shares."""
+        _KEPT.__enter__()
         self._token = _render.set(self.state)
 
     @override
@@ -120,9 +109,14 @@ class Scope(AbstractContextManager[None]):
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        """Restore the state outside the block and release what it opened."""
+        """Restore the state, close what the render still holds, let the guards go."""
         _render.reset(self._token)
-        self.state.close()
+        held = self.state.held
+        try:
+            if held is not None:
+                held.close(failed=exc_type is not None)
+        finally:
+            _KEPT.__exit__(exc_type, exc, tb)
 
 
 _NESTED: Final[AbstractContextManager[None]] = nullcontext()
@@ -134,6 +128,16 @@ def current() -> Render | None:
     if state is not None and state.thread == threading.get_ident():
         return state
     return None
+
+
+def keep_held(key: str | None = None) -> None:
+    """Keep what the callables of the part `key` wrote, of every part without a key.
+
+    No template part takes it over then, so each part after it undoes its own work.
+    """
+    state = current()
+    if state is not None and state.held is not None:
+        state.held.keep(key)
 
 
 def render_boundaries() -> AbstractContextManager[None]:
@@ -149,6 +153,7 @@ __all__ = [
     "Scope",
     "claim_wrapper",
     "current",
+    "keep_held",
     "render_boundaries",
     "wrapping",
 ]

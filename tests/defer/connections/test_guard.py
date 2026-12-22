@@ -19,13 +19,14 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.transaction import TransactionManagementError
 from django.test.utils import CaptureQueriesContext
 
+from next.boundaries.protection import protect
 from next.bridge.tasks import StealableTask
 from next.defer.connections import States, deadline_guard, guard, job_guard, timeout_ms
 from next.defer.connections.carriers import LOCAL_SQL, RESTORE_SQL, SESSION_SQL
 from next.defer.executors import LaneExecutor
 from next.defer.markers import Captured
-from next.transactions import AtomicScope, request_atomic
-from next.transactions.savepoints import WRITES
+from next.transactions import AtomicScope, on_commit, request_atomic
+from next.transactions.savepoints import WRITES, LazySavepoint, keep_savepoints
 from tests.defer.connections.shared import (
     Broken,
     Recorder,
@@ -37,7 +38,7 @@ from tests.defer.connections.shared import (
     postgres_timeouts,
     query,
 )
-from tests.support.statements import close_driver
+from tests.support.statements import close_driver, query_missing_table
 from tests.support.waits import WAIT
 
 
@@ -56,6 +57,10 @@ def _untold(connection: BaseDatabaseWrapper) -> None:
 
 def _no_begin() -> None:
     return None
+
+
+def _begin_past_the_wrappers() -> None:
+    connection.connection.execute("BEGIN")
 
 
 @contextmanager
@@ -527,6 +532,60 @@ class TestLazyConnectionState:
             assert fresh.execute_wrappers == []
             assert not fresh.in_atomic_block
 
+    @pytest.mark.parametrize(
+        ("first", "expected"),
+        [
+            pytest.param(
+                (), ["BEGIN", TENANT, "SAVEPOINT sp", "INSERT INTO"], id="first-write"
+            ),
+            pytest.param(
+                ("read",),
+                ["BEGIN", TENANT, "SAVEPOINT sp", "SELECT", "INSERT INTO"],
+                id="first-read",
+            ),
+        ],
+    )
+    def test_a_boundary_before_the_first_statement_nests_in_the_state_transaction(
+        self, first: tuple[str, ...], expected: list[str]
+    ) -> None:
+        def job() -> None:
+            protection = protect()
+            if first:
+                list(Group.objects.all())
+            Group.objects.create(name="undone")
+            assert protection.undo()
+            Group.objects.create(name="kept")
+
+        log = _guarded(job)
+        assert [entry.split(' "')[0] for entry in log] == [
+            *expected,
+            "ROLLBACK TO SAVEPOINT sp",
+            "RELEASE SAVEPOINT sp",
+            "INSERT INTO",
+            "COMMIT",
+        ]
+        assert list(Group.objects.values_list("name", flat=True)) == ["kept"]
+
+    @pytest.mark.parametrize("nested", [False, True], ids=["outermost", "inner"])
+    @pytest.mark.parametrize("opened", [False, True], ids=["before-read", "after-read"])
+    def test_the_outermost_boundary_of_a_job_holds_a_failed_read(
+        self, *, opened: bool, nested: bool
+    ) -> None:
+        def job() -> None:
+            if opened:
+                list(Group.objects.all())
+            outermost = protect()
+            inner = protect() if nested else None
+            list(Group.objects.all())
+            with pytest.raises(DatabaseError):
+                query_missing_table()
+            assert inner is None or not inner.undo()
+            assert outermost.undo()
+            Group.objects.create(name="after")
+
+        _guarded(job)
+        assert list(Group.objects.values_list("name", flat=True)) == ["after"]
+
     def test_states_of_another_alias_leave_this_one_bare(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -539,7 +598,7 @@ class TestLazyConnectionState:
         try:
             with job_guard(states, deadline=0.0):
                 assert connection.execute_wrappers == []
-                assert len(connections["replica"].execute_wrappers) == 1
+                assert len(connections["replica"].execute_wrappers) == 2
             assert connections["replica"].execute_wrappers == []
         finally:
             del connections["replica"]
@@ -652,6 +711,47 @@ class TestSessionDeadline:
             "BEGIN",
             TENANT,
             "SELECT 1",
+            "COMMIT",
+            _restore(),
+        ]
+
+    def test_a_commit_hook_that_opens_the_state_carries_the_deadline(
+        self, timeouts: Timeouts
+    ) -> None:
+        def body() -> None:
+            on_commit(lambda: None)
+            query("SELECT 1")
+
+        assert self._late(body, _tenant()) == [
+            "BEGIN",
+            _session("50"),
+            TENANT,
+            "SELECT 1",
+            "COMMIT",
+            _restore(),
+        ]
+
+    def test_a_commit_hook_after_a_rolled_back_block_carries_the_deadline_again(
+        self, timeouts: Timeouts, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            connection, "_start_transaction_under_autocommit", _begin_past_the_wrappers
+        )
+
+        def body() -> None:
+            with pytest.raises(ValueError, match="block failed"):
+                _failing_block()
+            on_commit(lambda: None)
+            query("SELECT 2")
+
+        assert self._late(body, _tenant()) == [
+            _session("50"),
+            TENANT,
+            "SELECT 1",
+            "ROLLBACK",
+            _session("50"),
+            TENANT,
+            "SELECT 2",
             "COMMIT",
             _restore(),
         ]
@@ -821,6 +921,24 @@ class TestDeadlineOnTheRequestLane:
         ):
             query("SELECT 1")
         assert timeouts.calls == []
+
+    def test_a_boundary_inside_the_job_leaves_its_guard_to_the_ones_after(
+        self, timeouts: Timeouts
+    ) -> None:
+        with keep_savepoints():
+            with (
+                deadline_guard(deadline=time.monotonic() - 1),
+                transaction.atomic(),
+                LazySavepoint(("default",)),
+            ):
+                Group.objects.create(name="job")
+            with transaction.atomic():
+                outer = LazySavepoint(("default",))
+                with outer, LazySavepoint(("default",)) as inner:
+                    Group.objects.create(name="undone")
+                    assert inner.rollback()
+        assert connection.execute_wrappers == []
+        assert list(Group.objects.values_list("name", flat=True)) == ["job"]
 
     def test_another_vendor_sends_nothing(self) -> None:
         with _log() as log, deadline_guard(deadline=time.monotonic()):

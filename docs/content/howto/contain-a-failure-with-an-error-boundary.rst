@@ -128,10 +128,14 @@ A page assembled in one piece answers 500, or the status of the kind when it has
 Know what happens to the database
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A boundary runs its subtree inside a lazy savepoint.
-When the subtree fails, its database writes roll back, and so do the assets and the JS context values it registered.
+When a subtree fails, the assets and the JS context values it registered go with it.
+Its database writes roll back only inside a transaction, as a ``POST`` runs by default, since a boundary takes a savepoint there and opens no transaction of its own.
+A ``GET`` runs in autocommit by default, so the rows the subtree wrote before the failure stay.
+Declare ``page.transaction(atomic="writes")`` on a page whose failed parts must leave no row, see :doc:`run-a-page-in-a-transaction`.
+The jobs of a streamed page run after that transaction ended, so a job wraps the writes it must take back in :func:`~django.db.transaction.atomic`.
+
 The writes of the error UI itself stay, and so does everything outside the database, such as a cache write, a sent email, or a call to another service.
-``BOUNDARIES["ATOMIC"]`` decides when it opens in autocommit, see :doc:`/content/topics/boundaries/errors` for the rules and :doc:`run-a-page-in-a-transaction` for the statements.
+:doc:`/content/topics/boundaries/errors` holds the rules.
 
 Retry
 ~~~~~

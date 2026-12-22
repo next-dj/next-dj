@@ -64,7 +64,7 @@ A section owned by a backend other than its default may hold keys of its own, so
 The system checks :checkcode:`next.conf.E001` and :checkcode:`next.conf.E005` report the misfits, and the readers below read the same shapes, so a value a check refuses reads as its default at runtime.
 
 ``next.conf.router`` reads the ``ROUTER`` scope once into ``RouterSettings``, ``next.conf.compression`` the ``COMPRESSION`` scope into ``CompressionSettings``, ``next.conf.boundaries`` the ``BOUNDARIES`` scope into ``BoundarySettings``, ``next.conf.loader`` the ``LOADER`` scope into ``LoaderSettings``, and ``next.conf.bridge`` the ``BRIDGE`` scope into ``BridgeSettings``, each read again once the merged mapping moves.
-``next.conf.transactions`` holds the shape of ``TRANSACTIONS`` and the atomic modes ``TRANSACTIONS`` and ``BOUNDARIES`` share.
+``next.conf.transactions`` holds the shape of ``TRANSACTIONS`` and its atomic modes.
 ``router_settings()`` and ``compression_settings()`` return them, and ``router_enabled()`` answers ``ROUTER["ENABLED"]``.
 ``next.conf.defer`` reads ``DEFER`` one value at a time, ``defer_option(*path)`` answering the value at a path, and ``defer_count`` and ``defer_seconds`` the typed forms.
 A string choice of these scopes is a ``StrEnum`` that equals the string a project writes.

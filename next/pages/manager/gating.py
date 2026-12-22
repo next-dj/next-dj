@@ -11,6 +11,7 @@ from django.conf import settings
 
 from next.deps.reads import Analysis, CallableReads
 from next.deps.resolver import current_resolver
+from next.deps.runner import run_on_request_thread
 from next.deps.scope import bridged_scope
 from next.intercept import intercepts
 from next.pages.boundaries import Caught, ErrorContext
@@ -20,6 +21,7 @@ from next.pages.metadata.chain import FoldedMetadata, contained_chain
 from next.reads import Reading, Reads, opaque
 from next.seeding import METADATA_KEY
 
+from .containment import Levels
 from .render import ContextRender
 
 
@@ -135,21 +137,23 @@ class PageGating(ContextRender):
             )
         started = time.perf_counter()
         phase = Phase(plan.split.shell, {}, {} if settings.DEBUG else None)
-        work = partial(
+        run = partial(
             run_phase,
             plan.graph,
             file_path,
-            phase,
             request=request,
             url_kwargs=url_kwargs,
             dep_cache=dep_cache,
         )
         with blaming() as blamed:
-            outcome = (
-                self._contained(chain, file_path, blamed, work)
-                if chain.errors
-                else work()
-            )
+            state = self.holding(chain)
+            if state is not None:
+                levels = Levels(chain, file_path, plan.graph, blamed)
+                outcome = self.held_steps(state, levels, run, phase)
+            elif chain.errors:
+                outcome = self._contained(chain, file_path, blamed, partial(run, phase))
+            else:
+                outcome = run(phase)
         tail, _thunk, _entry = self._tail(
             file_path, request, url_kwargs, dep_cache, None
         )
@@ -174,20 +178,25 @@ class PageGating(ContextRender):
         plan = self.gating_plan(file_path, chain)
         started = time.perf_counter()
         phase = Phase(plan.split.shell, {}, {} if settings.DEBUG else None)
-        work = arun_phase(
+        run = partial(
+            arun_phase,
             plan.graph,
             file_path,
-            phase,
             request=request,
             url_kwargs=url_kwargs,
             dep_cache=dep_cache,
         )
         with blaming() as blamed:
-            outcome = (
-                await self._acontained(chain, file_path, blamed, work)
-                if chain.errors
-                else await work
-            )
+            state = None
+            if chain.errors:
+                state = await run_on_request_thread(partial(self.holding, chain))
+            if state is not None:
+                levels = Levels(chain, file_path, plan.graph, blamed)
+                outcome = await self.aheld_steps(state, levels, run, phase)
+            elif chain.errors:
+                outcome = await self._acontained(chain, file_path, blamed, run(phase))
+            else:
+                outcome = await run(phase)
         render = (file_path, request, url_kwargs, dep_cache)
         shell, thunk, entry = await self._ashell(
             chain, render, blamed, caught=isinstance(outcome, Caught)

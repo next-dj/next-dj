@@ -57,7 +57,8 @@ Error boundaries
 
 ``contain(boundary, render, error_ui)`` returns what ``render`` returns, or what ``error_ui`` renders when ``render`` raises an exception a boundary contains, and every page and component boundary goes through it.
 It is the sender of ``boundary_failed``, see :doc:`signals`.
-``NEXT_FRAMEWORK["BOUNDARIES"]`` decides whether a boundary contains at all, how it reports a failure, which kinds it shows, and how it guards the writes of its subtree, see :doc:`settings` and :doc:`transactions`.
+``NEXT_FRAMEWORK["BOUNDARIES"]`` decides whether a boundary contains at all, how it reports a failure, and which kinds it shows, see :doc:`settings`.
+The transaction around a boundary decides whether a failure takes the writes of its subtree back, see :doc:`transactions`.
 
 ``BOUNDARIES["REPORTER"]`` is the dotted path of a callable ``reporter(exc, *, name, addressing, kind, request)``, called once per contained failure.
 A non-empty string it returns is the digest the error UI shows, and the framework then logs nothing of the failure.

@@ -83,6 +83,7 @@ The suite runs with ``--cov=next`` and ``--cov-fail-under=100``, so a single unc
 The gate is identical locally and in continuous integration, which runs the suite against the installed wheel rather than the source tree.
 A ``[tool.coverage.paths]`` mapping collapses ``next/`` and ``*/site-packages/next/`` so the two runs report the same numbers.
 The ``test`` job starts a Redis service and sets ``REDIS_URL``, so ``tests/realtime/test_integration.py`` runs against a real server there, and a local run reaches it with ``REDIS_URL=redis://localhost:6379/0 make test``.
+The service image is a copy in the GitHub container registry that ``.github/workflows/mirror.yml`` refreshes on a schedule, so the matrix does not depend on the anonymous pull limits of public registries.
 
 Every system check module is measured like any other module, so each ``checks.py`` and ``checks/`` package of an area is held to the same gate.
 Coverage runs with ``branch = true``, so a branch no configuration can reach is removed rather than covered.

@@ -22,12 +22,10 @@ from next.boundaries.protection import aguarded, guarded, protect
 from next.transactions import AtomicScope, on_commit, request_atomic
 from next.transactions.policy import probe_atomic_aliases
 from next.transactions.savepoints import WRITES, LazySavepoint, keep_savepoints
-from tests.support.statements import (
-    close_driver,
-    fresh_default,
-    query_missing_table,
-    statement_log,
-)
+from tests.support.statements import fresh_default, query_missing_table, statement_log
+
+
+LAZY = AtomicScope(("default",), atomic=WRITES)
 
 
 class _Abort(BaseException):
@@ -66,7 +64,7 @@ def _create_and_raise(name: str) -> None:
 
 
 def _write_then_durable() -> None:
-    with LazySavepoint():
+    with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()):
         Group.objects.create(name="first")
         with transaction.atomic(durable=True):
             Group.objects.create(name="durable")
@@ -75,15 +73,6 @@ def _write_then_durable() -> None:
 def _durable(name: str) -> None:
     with transaction.atomic(durable=True):
         Group.objects.create(name=name)
-
-
-def _read_write_then_fail() -> None:
-    with LazySavepoint():
-        with LazySavepoint(atomic=True):
-            list(Group.objects.all())
-            Group.objects.create(name="inner")
-        msg = "outer failed"
-        raise ValueError(msg)
 
 
 def _create_then_refuse(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
@@ -100,7 +89,7 @@ def _create_with_savepoints_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _write_then_catch() -> None:
-    with LazySavepoint():
+    with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()):
         Group.objects.create(name="first")
         with pytest.raises(IntegrityError):
             Group.objects.create(name="taken")
@@ -112,7 +101,7 @@ def _bulk_create_with_and_without_pk() -> None:
 
 
 def _abort_after_a_write() -> None:
-    with LazySavepoint():
+    with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()):
         Group.objects.create(name="aborted")
         raise _Abort
 
@@ -363,15 +352,6 @@ class TestLazySavepointInsideATransaction:
             _durable("durable")
         assert _names() == []
 
-    def test_false_still_protects_a_transaction(self) -> None:
-        with (
-            transaction.atomic(),
-            LazySavepoint(probe_atomic_aliases(), atomic=False) as point,
-        ):
-            Group.objects.create(name="failed")
-            point.rollback()
-        assert _names() == []
-
     def test_the_handle_belongs_to_its_thread(self) -> None:
         refused: list[BaseException] = []
         with transaction.atomic(), LazySavepoint(("default",)) as point:
@@ -398,14 +378,14 @@ WRITES_OF = {
 }
 
 
-@pytest.fixture(params=["transaction", "autocommit"])
+@pytest.fixture(params=["transaction", "view"])
 def aliases(request: pytest.FixtureRequest) -> Iterator[tuple[str, ...]]:
-    """Yield the aliases a subtree watches, from inside a transaction or outside."""
     if request.param == "transaction":
         with transaction.atomic():
             yield probe_atomic_aliases()
     else:
-        yield probe_atomic_aliases()
+        with request_atomic(LAZY):
+            yield probe_atomic_aliases()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -433,6 +413,58 @@ class TestNestedSubtreeRollback:
                 write("inner")
             assert outer.rollback()
         assert _names() == []
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSubtreeAroundAnEarlierOne:
+    """A subtree opened after a level may render around it and close after it."""
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param(lambda: None, id="no-write"),
+            pytest.param(lambda: Group.objects.create(name="content"), id="write"),
+            pytest.param(_bulk_create_with_and_without_pk, id="bulk-write"),
+        ],
+    )
+    def test_a_failed_level_takes_back_its_writes_and_the_later_ones(
+        self, content: Callable[[], object]
+    ) -> None:
+        with transaction.atomic():
+            aliases = probe_atomic_aliases()
+            with LazySavepoint(aliases) as level:
+                Group.objects.create(name="level")
+                with LazySavepoint(aliases) as wrapper:
+                    content()
+                    assert level.rollback()
+                    assert _names() == []
+                    Group.objects.create(name="wrapper")
+                    assert wrapper.rollback()
+            assert connection.savepoint_ids == []
+            Group.objects.create(name="after")
+        assert _names() == ["after"]
+
+    def test_a_kept_level_goes_with_the_subtree_around_it(self) -> None:
+        with transaction.atomic():
+            aliases = probe_atomic_aliases()
+            level = LazySavepoint(aliases)
+            with level, LazySavepoint(aliases) as wrapper:
+                Group.objects.create(name="content")
+                level.__exit__(None, None, None)
+                assert wrapper.rollback()
+            assert connection.savepoint_ids == []
+        assert _names() == []
+
+    def test_the_subtree_left_open_holds_a_failed_read(self) -> None:
+        with transaction.atomic():
+            aliases = probe_atomic_aliases()
+            level = LazySavepoint(aliases)
+            with level, LazySavepoint(aliases) as wrapper:
+                level.__exit__(None, None, None)
+                with pytest.raises(DatabaseError):
+                    query_missing_table()
+                assert wrapper.rollback()
+            assert connection.savepoint_ids == []
 
 
 @pytest.mark.django_db(transaction=True)
@@ -524,20 +556,22 @@ class TestNestedReadsShareTheOuterSavepoint:
                 assert outer.rollback() is True
         assert _names() == []
 
-    def test_a_failure_outside_a_transaction_breaks_nothing(self) -> None:
-        with LazySavepoint() as point:
+    def test_a_failed_read_before_the_view_opens_breaks_nothing(self) -> None:
+        with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()) as point:
             with pytest.raises(DatabaseError):
                 query_missing_table()
             assert point.rollback()
 
-    def test_an_inner_failed_read_after_an_autocommit_write_goes_outward(self) -> None:
-        with LazySavepoint() as outer:
-            Group.objects.create(name="outer")
-            with LazySavepoint() as inner:
-                with pytest.raises(DatabaseError):
-                    query_missing_table()
-                assert not inner.rollback()
-            assert outer.rollback()
+    def test_an_inner_failed_read_after_a_view_write_goes_outward(self) -> None:
+        with request_atomic(LAZY):
+            aliases = probe_atomic_aliases()
+            with LazySavepoint(aliases) as outer:
+                Group.objects.create(name="outer")
+                with LazySavepoint(aliases) as inner:
+                    with pytest.raises(DatabaseError):
+                        query_missing_table()
+                    assert not inner.rollback()
+                assert outer.rollback()
         assert _names() == []
         assert connection.get_autocommit()
 
@@ -601,8 +635,8 @@ class TestUserBlocksInsideNestedSubtrees:
                     assert inner.rollback()
         assert _names() == ["outer", "taken"]
 
-    def test_a_user_block_in_autocommit_nests_after_the_inner_savepoint(self) -> None:
-        with LazySavepoint() as outer:
+    def test_a_user_block_in_a_view_nests_after_the_inner_savepoint(self) -> None:
+        with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()) as outer:
             Group.objects.create(name="outer")
             with LazySavepoint(probe_atomic_aliases()) as inner:
                 Group.objects.get_or_create(name="inner")
@@ -614,21 +648,61 @@ class TestUserBlocksInsideNestedSubtrees:
 
 
 @pytest.mark.django_db(transaction=True)
-class TestLazySavepointInAutocommit:
-    """In autocommit `atomic` decides when a transaction opens around the subtree."""
+class TestLazySavepointOutsideATransaction:
+    """In autocommit a subtree opens no transaction, so its writes stay as they ran."""
+
+    def test_a_subtree_issues_nothing_of_its_own(self) -> None:
+        with statement_log() as log, LazySavepoint(("default",)) as point:
+            list(Group.objects.all())
+            Group.objects.create(name="one")
+            Group.objects.create(name="two")
+            assert not connection.in_atomic_block
+            assert connection.execute_wrappers == []
+            assert point.rollback()
+        assert log == ["SELECT", "INSERT INTO auth_group", "INSERT INTO auth_group"]
+        assert _names() == ["one", "two"]
+
+    def test_the_probe_names_no_alias(self) -> None:
+        list(Group.objects.all())
+        assert probe_atomic_aliases() == ()
+
+    def test_a_manual_transaction_is_left_to_its_owner(self, manual: None) -> None:
+        with LazySavepoint(probe_atomic_aliases()) as point:
+            with transaction.atomic():
+                Group.objects.create(name="manual")
+            point.rollback()
+        transaction.commit()
+        assert _names() == ["manual"]
+
+
+@pytest.mark.django_db(transaction=True)
+class TestLazySavepointInAWaitingView:
+    """A subtree in a `"writes"` view nests in the transaction its first write opens."""
 
     def test_a_query_free_subtree_issues_nothing(self) -> None:
-        with statement_log() as log, LazySavepoint():
+        with (
+            statement_log() as log,
+            request_atomic(LAZY),
+            LazySavepoint(probe_atomic_aliases()),
+        ):
             pass
         assert log == []
 
-    def test_reads_open_nothing_by_default(self) -> None:
-        with statement_log() as log, LazySavepoint():
+    def test_reads_open_nothing(self) -> None:
+        with (
+            statement_log() as log,
+            request_atomic(LAZY),
+            LazySavepoint(probe_atomic_aliases()),
+        ):
             list(Group.objects.all())
         assert log == ["SELECT"]
 
     def test_a_failure_between_two_writes_leaves_nothing(self) -> None:
-        with statement_log() as log, LazySavepoint(atomic=WRITES) as point:
+        with (
+            statement_log() as log,
+            request_atomic(LAZY),
+            LazySavepoint(probe_atomic_aliases()) as point,
+        ):
             list(Group.objects.all())
             Group.objects.create(name="one")
             Group.objects.create(name="two")
@@ -636,18 +710,15 @@ class TestLazySavepointInAutocommit:
         assert log == [
             "SELECT",
             "BEGIN",
+            "SAVEPOINT sp",
             "INSERT INTO auth_group",
             "INSERT INTO auth_group",
-            "ROLLBACK",
+            "ROLLBACK TO SAVEPOINT sp",
+            "RELEASE SAVEPOINT sp",
+            "COMMIT",
         ]
         assert _names() == []
         assert connection.get_autocommit()
-
-    def test_a_clean_exit_commits(self) -> None:
-        with LazySavepoint():
-            Group.objects.create(name="kept")
-        assert _names() == ["kept"]
-        assert not connection.in_atomic_block
 
     def test_a_base_exception_rolls_back_and_unwinds(self) -> None:
         with pytest.raises(_Abort):
@@ -656,27 +727,11 @@ class TestLazySavepointInAutocommit:
         assert connection.execute_wrappers == []
         assert connection.get_autocommit()
 
-    def test_true_opens_before_the_first_read(self) -> None:
-        with statement_log() as log, LazySavepoint(atomic=True) as point:
-            list(Group.objects.all())
-            Group.objects.create(name="failed")
-            point.rollback()
-        assert log[:2] == ["BEGIN", "SELECT"]
-        assert _names() == []
-
-    def test_false_leaves_autocommit_alone(self) -> None:
-        with statement_log() as log, LazySavepoint(atomic=False) as point:
-            Group.objects.create(name="one")
-            Group.objects.create(name="two")
-            point.rollback()
-        assert log == ["INSERT INTO auth_group", "INSERT INTO auth_group"]
-        assert _names() == ["one", "two"]
-        assert connection.execute_wrappers == []
-
     def test_a_statement_that_refuses_a_transaction_opens_none(self) -> None:
         with (
             statement_log() as log,
-            LazySavepoint(atomic=True),
+            request_atomic(LAZY),
+            LazySavepoint(probe_atomic_aliases()),
             connection.cursor() as cursor,
         ):
             cursor.execute("VACUUM")
@@ -684,7 +739,11 @@ class TestLazySavepointInAutocommit:
 
     def test_a_caught_error_on_the_first_write_leaves_autocommit_usable(self) -> None:
         Group.objects.create(name="taken")
-        with statement_log() as log, LazySavepoint() as point:
+        with (
+            statement_log() as log,
+            request_atomic(LAZY),
+            LazySavepoint(probe_atomic_aliases()) as point,
+        ):
             with pytest.raises(IntegrityError):
                 Group.objects.create(name="taken")
             assert connection.get_autocommit()
@@ -693,12 +752,18 @@ class TestLazySavepointInAutocommit:
             point.rollback()
         assert log == [
             "BEGIN",
+            "SAVEPOINT sp",
+            "ROLLBACK TO SAVEPOINT sp",
+            "RELEASE SAVEPOINT sp",
             "ROLLBACK",
             "INSERT INTO auth_group",
             "SELECT",
             "BEGIN",
+            "SAVEPOINT sp",
             "INSERT INTO auth_group",
-            "ROLLBACK",
+            "ROLLBACK TO SAVEPOINT sp",
+            "RELEASE SAVEPOINT sp",
+            "COMMIT",
         ]
         assert _names() == ["taken"]
 
@@ -710,7 +775,11 @@ class TestLazySavepointInAutocommit:
         assert connection.get_autocommit()
 
     def test_a_user_block_opened_first_commits_on_its_own(self) -> None:
-        with statement_log() as log, LazySavepoint() as point:
+        with (
+            statement_log() as log,
+            request_atomic(LAZY),
+            LazySavepoint(probe_atomic_aliases()) as point,
+        ):
             with transaction.atomic():
                 Group.objects.create(name="user")
             Group.objects.create(name="subtree")
@@ -720,13 +789,16 @@ class TestLazySavepointInAutocommit:
             "INSERT INTO auth_group",
             "COMMIT",
             "BEGIN",
+            "SAVEPOINT sp",
             "INSERT INTO auth_group",
-            "ROLLBACK",
+            "ROLLBACK TO SAVEPOINT sp",
+            "RELEASE SAVEPOINT sp",
+            "COMMIT",
         ]
         assert _names() == ["user"]
 
     def test_a_user_block_inside_the_transaction_rolls_back_with_it(self) -> None:
-        with LazySavepoint() as point:
+        with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()) as point:
             Group.objects.create(name="first")
             with transaction.atomic():
                 Group.objects.create(name="user")
@@ -734,41 +806,21 @@ class TestLazySavepointInAutocommit:
         assert _names() == []
 
     def test_a_block_django_opens_first_keeps_its_commit(self) -> None:
-        with LazySavepoint() as point:
+        with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()) as point:
             Group.objects.get_or_create(name="created")
-            point.rollback()
-        assert _names() == ["created"]
-
-    def test_true_takes_get_or_create_into_the_transaction(self) -> None:
-        with statement_log() as log, LazySavepoint(atomic=True) as point:
-            Group.objects.get_or_create(name="created")
-            point.rollback()
-        assert log == [
-            "BEGIN",
-            "SELECT",
-            "SAVEPOINT sp",
-            "INSERT INTO auth_group",
-            "RELEASE SAVEPOINT sp",
-            "ROLLBACK",
-        ]
-        assert _names() == []
-
-    def test_true_leaves_a_first_update_or_create_to_its_own_block(self) -> None:
-        with LazySavepoint(atomic=True) as point:
-            Group.objects.update_or_create(name="created")
             point.rollback()
         assert _names() == ["created"]
 
     def test_a_failed_user_block_keeps_autocommit_usable(self) -> None:
         Group.objects.create(name="taken")
-        with LazySavepoint():
+        with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()):
             with pytest.raises(IntegrityError), transaction.atomic():
                 Group.objects.create(name="taken")
             Group.objects.create(name="after")
         assert _names() == ["after", "taken"]
 
     def test_a_durable_block_first_keeps_its_commit(self) -> None:
-        with LazySavepoint() as point:
+        with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()) as point:
             with transaction.atomic(durable=True):
                 Group.objects.create(name="durable")
             Group.objects.create(name="failed")
@@ -780,82 +832,80 @@ class TestLazySavepointInAutocommit:
             _write_then_durable()
         assert _names() == []
 
-    def test_a_manual_transaction_is_left_to_its_owner(self, manual: None) -> None:
-        with LazySavepoint() as point:
-            with transaction.atomic():
-                Group.objects.create(name="manual")
-            point.rollback()
-        transaction.commit()
-        assert _names() == ["manual"]
-
     def test_nested_subtrees_share_the_transaction(self) -> None:
-        with statement_log() as log, LazySavepoint():
-            Group.objects.create(name="outer")
-            with LazySavepoint() as inner:
-                Group.objects.create(name="inner")
-                inner.rollback()
-            Group.objects.create(name="after")
+        with statement_log() as log, request_atomic(LAZY):
+            aliases = probe_atomic_aliases()
+            with LazySavepoint(aliases):
+                Group.objects.create(name="outer")
+                with LazySavepoint(aliases) as inner:
+                    Group.objects.create(name="inner")
+                    inner.rollback()
+                Group.objects.create(name="after")
         assert log == [
             "BEGIN",
+            "SAVEPOINT sp",
             "INSERT INTO auth_group",
             "SAVEPOINT sp",
             "INSERT INTO auth_group",
             "ROLLBACK TO SAVEPOINT sp",
             "RELEASE SAVEPOINT sp",
             "INSERT INTO auth_group",
+            "RELEASE SAVEPOINT sp",
             "COMMIT",
         ]
         assert _names() == ["after", "outer"]
 
-    def test_an_inner_true_subtree_opens_the_outer_transaction(self) -> None:
-        with statement_log() as log, pytest.raises(ValueError, match="outer failed"):
-            _read_write_then_fail()
-        assert log == [
-            "BEGIN",
-            "SAVEPOINT sp",
-            "SELECT",
-            "INSERT INTO auth_group",
-            "RELEASE SAVEPOINT sp",
-            "ROLLBACK",
-        ]
-        assert _names() == []
-
-    def test_an_inner_subtree_rolls_back_inside_an_outer_true_one(self) -> None:
-        with statement_log() as log, LazySavepoint(atomic=True):
-            with LazySavepoint() as inner:
-                list(Group.objects.all())
+    def test_subtrees_pushed_before_the_first_write_each_take_a_savepoint(self) -> None:
+        with statement_log() as log, request_atomic(LAZY):
+            aliases = probe_atomic_aliases()
+            with LazySavepoint(aliases), LazySavepoint(aliases) as inner:
                 Group.objects.create(name="inner")
                 inner.rollback()
-            Group.objects.create(name="outer")
         assert log == [
             "BEGIN",
             "SAVEPOINT sp",
-            "SELECT",
+            "SAVEPOINT sp",
             "INSERT INTO auth_group",
             "ROLLBACK TO SAVEPOINT sp",
             "RELEASE SAVEPOINT sp",
-            "INSERT INTO auth_group",
+            "RELEASE SAVEPOINT sp",
             "COMMIT",
         ]
-        assert _names() == ["outer"]
+        assert _names() == []
 
     def test_a_failed_savepoint_while_opening_rolls_the_transaction_back(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        with LazySavepoint(), LazySavepoint():
-            monkeypatch.setattr(connections["default"], "savepoint", _refuse)
-            with pytest.raises(DatabaseError, match="refused"):
-                Group.objects.create(name="never")
-            monkeypatch.undo()
-            assert connection.get_autocommit()
-            Group.objects.create(name="after")
+        with request_atomic(LAZY):
+            aliases = probe_atomic_aliases()
+            with LazySavepoint(aliases), LazySavepoint(aliases):
+                monkeypatch.setattr(connections["default"], "savepoint", _refuse)
+                with pytest.raises(DatabaseError, match="refused"):
+                    Group.objects.create(name="never")
+                monkeypatch.undo()
+                assert connection.get_autocommit()
+                Group.objects.create(name="after")
         with transaction.atomic(durable=True):
             Group.objects.create(name="durable")
         assert _names() == ["after", "durable"]
 
+    def test_a_subtree_after_the_first_write_holds_a_failed_read(self) -> None:
+        with request_atomic(LAZY):
+            Group.objects.create(name="view")
+            with LazySavepoint(probe_atomic_aliases()) as point:
+                with pytest.raises(DatabaseError):
+                    query_missing_table()
+                assert point.rollback()
+            Group.objects.create(name="after")
+        assert _names() == ["after", "view"]
+
     def test_an_inner_subtree_inside_a_user_block(self) -> None:
-        with LazySavepoint(), transaction.atomic():
-            with LazySavepoint() as inner:
+        with (
+            request_atomic(LAZY),
+            LazySavepoint(probe_atomic_aliases()),
+            transaction.atomic(),
+        ):
+            with LazySavepoint(probe_atomic_aliases()) as inner:
                 Group.objects.create(name="inner")
                 inner.rollback()
             Group.objects.create(name="user")
@@ -866,88 +916,40 @@ class TestLazySavepointInAutocommit:
 class TestLazySavepointConnections:
     """The handles of one thread share one wrapper per connection and one receiver."""
 
-    def test_a_connection_opened_inside_the_subtree_is_covered(self) -> None:
-        with LazySavepoint() as point, fresh_default():
+    def test_a_connection_opened_inside_the_subtree_stays_bare(self) -> None:
+        with LazySavepoint(probe_atomic_aliases()) as point, fresh_default():
             fresh = connections["default"]
             Group.objects.create(name="one")
-            Group.objects.create(name="two")
-            assert fresh.in_atomic_block
+            assert not fresh.in_atomic_block
+            assert fresh.execute_wrappers == []
             point.rollback()
-            assert fresh.execute_wrappers == []
-        assert _names() == []
-        assert connection.execute_wrappers == []
+        assert _names() == ["one"]
 
-    def test_a_copy_of_a_connection_is_not_covered(self) -> None:
-        with fresh_default(), LazySavepoint():
-            fresh = connections["default"]
-            copy = fresh.copy()
-            try:
-                copy.ensure_connection()
-                assert copy.execute_wrappers == []
-            finally:
-                close_driver(copy)
-            fresh.ensure_connection()
-            assert len(fresh.execute_wrappers) == 1
-
-    def test_a_connection_another_thread_opens_is_not_covered(self) -> None:
-        seen: list[object] = []
-
-        def work() -> None:
-            other = connections["default"]
-            other.ensure_connection()
-            seen.append(list(other.execute_wrappers))
-            close_driver(other)
-
-        with LazySavepoint():
-            worker = threading.Thread(target=work)
-            worker.start()
-            worker.join()
-        assert seen == [[]]
-
-    def test_a_connection_opened_after_the_subtree_is_left_bare(self) -> None:
-        with LazySavepoint():
-            pass
+    def test_a_view_and_its_subtrees_share_one_wrapper(self) -> None:
         with fresh_default():
             fresh = connections["default"]
-            fresh.ensure_connection()
-            assert fresh.execute_wrappers == []
-
-    def test_a_connection_known_before_it_connects_keeps_one_wrapper(self) -> None:
-        with fresh_default():
-            fresh = connections["default"]
-            with LazySavepoint():
-                fresh.ensure_connection()
+            with request_atomic(LAZY):
+                with LazySavepoint(probe_atomic_aliases()):
+                    fresh.ensure_connection()
+                    assert len(fresh.execute_wrappers) == 1
                 assert len(fresh.execute_wrappers) == 1
-
-    def test_a_handle_that_watches_no_connection_ignores_new_ones(self) -> None:
-        with LazySavepoint(atomic=False), fresh_default():
-            fresh = connections["default"]
-            fresh.ensure_connection()
             assert fresh.execute_wrappers == []
-
-    def test_nested_handles_share_one_wrapper(self) -> None:
-        with LazySavepoint():
-            with LazySavepoint(), LazySavepoint(atomic=True):
-                assert len(connection.execute_wrappers) == 1
-            assert len(connection.execute_wrappers) == 1
-        assert connection.execute_wrappers == []
 
     def test_no_handle_connects_a_receiver(self) -> None:
         receivers = list(connection_created.receivers)
-        with LazySavepoint(), LazySavepoint():
+        with request_atomic(LAZY), LazySavepoint(probe_atomic_aliases()):
             assert connection_created.receivers == receivers
         assert connection_created.receivers == receivers
 
     def test_a_failed_enter_undoes_what_it_installed(self) -> None:
-        point = LazySavepoint(("default", "missing"))
-        with pytest.raises(ConnectionDoesNotExist):
-            point.__enter__()
-        assert connection.execute_wrappers == []
-        with LazySavepoint():
-            assert len(connection.execute_wrappers) == 1
+        with transaction.atomic():
+            point = LazySavepoint(("default", "missing"))
+            with pytest.raises(ConnectionDoesNotExist):
+                point.__enter__()
+            assert connection.execute_wrappers == []
 
     def test_closing_twice_is_harmless(self) -> None:
-        point = LazySavepoint(atomic=False)
+        point = LazySavepoint(("default",))
         with point:
             point.rollback()
         point.rollback()
@@ -959,11 +961,11 @@ class TestKeptSavepoints:
     """A block keeps the guards on between the handles opened inside it."""
 
     def test_sibling_handles_share_the_guards(self) -> None:
-        with keep_savepoints():
-            with LazySavepoint():
+        with transaction.atomic(), keep_savepoints():
+            with LazySavepoint(probe_atomic_aliases()):
                 assert len(connection.execute_wrappers) == 1
             assert len(connection.execute_wrappers) == 1
-            with LazySavepoint() as point:
+            with LazySavepoint(probe_atomic_aliases()) as point:
                 Group.objects.create(name="undone")
                 point.rollback()
             Group.objects.create(name="kept")
@@ -976,46 +978,33 @@ class TestKeptSavepoints:
         assert connection.execute_wrappers == []
 
     def test_nested_blocks_close_with_the_outermost(self) -> None:
-        with keep_savepoints():
-            with keep_savepoints(), LazySavepoint():
+        with transaction.atomic(), keep_savepoints():
+            with keep_savepoints(), LazySavepoint(probe_atomic_aliases()):
                 pass
             assert len(connection.execute_wrappers) == 1
         assert connection.execute_wrappers == []
 
     def test_a_handle_left_open_closes_the_session_itself(self) -> None:
-        point = LazySavepoint()
-        with keep_savepoints():
-            point.__enter__()
-        assert len(connection.execute_wrappers) == 1
-        point.__exit__(None, None, None)
-        assert connection.execute_wrappers == []
-
-    def test_a_connection_opened_between_handles_is_guarded(self) -> None:
-        with keep_savepoints():
-            with LazySavepoint():
-                pass
-            with fresh_default():
-                fresh = connections["default"]
-                fresh.ensure_connection()
-                assert len(fresh.execute_wrappers) == 1
-                with LazySavepoint() as point:
-                    Group.objects.create(name="undone")
-                    point.rollback()
-                assert _names() == []
-        assert connection.execute_wrappers == []
+        with transaction.atomic():
+            point = LazySavepoint(probe_atomic_aliases())
+            with keep_savepoints():
+                point.__enter__()
+            assert len(connection.execute_wrappers) == 1
+            point.__exit__(None, None, None)
+            assert connection.execute_wrappers == []
 
 
-SITES = ("transaction", "autocommit")
+SITES = ("transaction", "view")
 
 
 @contextmanager
 def _site(where: str) -> Iterator[None]:
-    """Run the block inside a transaction or in autocommit."""
     if where == "transaction":
         with transaction.atomic():
             yield
     else:
-        yield
+        with request_atomic(LAZY):
+            yield
 
 
 def _written(ran: list[str], name: str) -> None:
@@ -1180,7 +1169,7 @@ class TestOnCommit:
 
     def test_a_subtree_that_watches_no_connection_takes_nothing(self) -> None:
         ran: list[str] = []
-        with LazySavepoint(atomic=False):
+        with LazySavepoint(("default",)):
             on_commit(lambda: ran.append("now"), "default")
             assert not connection.in_atomic_block
         assert ran == ["now"]
@@ -1188,6 +1177,6 @@ class TestOnCommit:
     def test_a_robust_hook_keeps_django_logging_its_failure(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with LazySavepoint():
+        with LazySavepoint(("default",)):
             on_commit(_refuse, robust=True)
         assert "Error calling" in caplog.text

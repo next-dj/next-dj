@@ -11,8 +11,8 @@ from django.core.exceptions import SuspiciousOperation
 from django.http.multipartparser import MultiPartParserError
 
 from next.diagnostics import mark_degraded
-from next.transactions.policy import probe_atomic_aliases
 
+from .calls import Addressing
 from .failures import (
     Boundary,
     BoundaryFailure,
@@ -96,10 +96,17 @@ def _guard(
     if failing and _owner(boundary) in failing:
         return render()
     errors = state.settings()
-    atomic = errors.atomic
-    aliases = probe_atomic_aliases() if atomic is False else state.aliases
-    protection = Protection.open(aliases, atomic, boundary.collector)
+    protection = _claimed(state, boundary) or Protection.open(boundary.collector)
     return guarded(protection, render, _held, state, boundary, error_ui, errors)
+
+
+def _claimed(state: Render, boundary: Boundary) -> Protection | None:
+    """Return the protection the callables of a page boundary ran in, if held."""
+    held = state.held
+    if held is None or boundary.addressing is not Addressing.PAGE:
+        return None
+    source = boundary.source
+    return None if source is None else held.claim(source, boundary.collector)
 
 
 def _held(

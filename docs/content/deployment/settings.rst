@@ -214,7 +214,6 @@ Each one has a default that suits a single process, and the page :doc:`boundarie
 ``BOUNDARIES`` sets what the visitor and the error tracker see.
 
 - ``REPORTER`` receives every failure an error boundary contained, and ``KINDS`` hides the cause of a failure from the visitor when set to ``"opaque"``.
-- ``ATOMIC`` sets when a boundary in autocommit opens its transaction, and ``"writes"`` opens one at the first write.
 
 ``LOADER`` sets batching.
 
@@ -227,6 +226,7 @@ Each one has a default that suits a single process, and the page :doc:`boundarie
 ``TRANSACTIONS`` decides which requests run in a transaction.
 
 - ``SAFE`` and ``UNSAFE`` default to ``"auto"``, which wraps every alias that sets ``ATOMIC_REQUESTS`` and, for an unsafe method, each alias of ``ALIASES`` too, and a database held in a transaction keeps the jobs of that request on its thread.
+- A transaction keeps its row locks and its connection until the view returns, a call to another service included, so a transaction pooler lends one server connection for all of that time, see :ref:`deployment-pooler`.
 
 .. code-block:: python
    :caption: config/settings/prod.py

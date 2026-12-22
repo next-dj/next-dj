@@ -11,6 +11,10 @@ permissions:
 
 jobs:
   checks:
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: read
     uses: ./.github/workflows/ci.yml
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

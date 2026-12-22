@@ -107,24 +107,36 @@ Django's test client re-raises an exception ``got_request_exception`` reported d
 What a failure rolls back
 -------------------------
 
-A boundary runs its subtree inside a lazy savepoint and a mark on the asset collector.
-On a failure the database writes of the subtree roll back, and so do the assets, the collector notes, and the JS context values it registered, so the error UI is not followed by the stylesheet of a component that never rendered.
-In autocommit the savepoint issues no statement until the subtree needs one, so a subtree that touches no database costs nothing there.
+On a failure a boundary takes back the assets, the collector notes, and the JS context values its subtree registered, so the error UI is not followed by the stylesheet of a component that never rendered.
+Inside a transaction it takes back the database writes of the subtree too, and it never opens a transaction of its own.
 
 In autocommit
 ~~~~~~~~~~~~~
 
-``BOUNDARIES["ATOMIC"]`` decides what happens in autocommit, as on a ``GET`` request outside any transaction.
-``"writes"``, the default, opens a transaction right before the first write of the subtree, ``True`` opens one before its first query, and ``False`` opens none, so a write in autocommit stays.
-In autocommit a boundary opens no connection and issues no statement of its own, so a page that does no database work does none, and a read-only page issues its reads alone, with no ``BEGIN`` and no ``SAVEPOINT``.
+A ``GET`` runs in autocommit by default, so each write commits as it runs, as in any Django view.
+A failed subtree therefore keeps the rows it wrote before the failure, and a row lock ends with its statement, so a callable that writes and then calls a slow service holds neither a lock nor a transaction during the call.
+A boundary issues no statement there, so a read-only page issues its reads alone, with no ``BEGIN`` and no ``SAVEPOINT``.
+
+Writes that belong together go through :func:`~django.db.transaction.atomic` in the service that makes them.
+A page whose failed boundaries must take their writes back runs in a transaction, through ``page.transaction(atomic="writes")`` for the page or ``TRANSACTIONS["SAFE"]`` for the project, see :doc:`/content/howto/run-a-page-in-a-transaction`.
+The jobs of a streamed page run after that transaction ended, so a failed one keeps its rows unless its writes sit in an :func:`~django.db.transaction.atomic` block of their own or a ``ConnectionState`` replay holds the job in a transaction, see :doc:`async`.
 
 Inside a transaction
 ~~~~~~~~~~~~~~~~~~~~
 
-Inside a transaction the request or the code already opened, such as a ``POST`` under the default ``TRANSACTIONS`` rule, a ``GET`` with ``TRANSACTIONS["SAFE"]`` on or ``page.transaction(atomic=True)``, or a test under ``TestCase``, every mode protects the subtree with a savepoint.
+Inside a transaction the request or the code already opened, such as a ``POST`` under the default ``TRANSACTIONS`` rule, a ``GET`` with ``TRANSACTIONS["SAFE"]`` on or ``page.transaction(atomic=True)``, or a test under ``TestCase``, a savepoint protects the subtree.
+A page boundary opens its savepoint before the ``@context`` callables it guards run and releases it once the content below its directory has rendered, so a template that fails takes back what those callables wrote.
+The callables run boundary by boundary for that, the outermost first, and a failed one takes back the writes of its own boundary and of the boundaries inside it, never those of a boundary above.
+A deferred job that runs inside a transaction takes back the writes of the callables it runs.
+
+A write a layout or a context processor makes before the content below it renders falls into the savepoint of the inner boundary, so it goes with a failure there.
+A ``render()`` of ``page.py`` runs before the callables, so its writes roll back with its own failure and stay when a later part fails.
+When it fails, the callables of the directories above run for the error UI outside every page boundary, so their writes stay.
+A request for several zones runs their callables once, so what the callables wrote stays when one of the zones fails, and each zone takes back only its own writes.
+
 The outermost boundary on a connection takes its savepoint as it opens and releases it when the subtree ends.
 A boundary inside it takes its own savepoint only right before its first write, so a page boundary around a hundred components that each read costs one ``SAVEPOINT`` and ``RELEASE`` pair, and each component that writes adds one pair.
-Under a view transaction the ``"writes"`` mode already opened at the view's first write, the outermost boundary waits for its first write as well.
+In a ``"writes"`` view the outermost boundary waits as long as the transaction has not opened, and in a deferred job that replays connection state it takes its savepoint with the first statement of the replay's transaction.
 A savepoint an :func:`~django.db.transaction.atomic` block of the subtree opens counts as a write, as with the block :meth:`~django.db.models.query.QuerySet.get_or_create` wraps its insert in, so the boundary takes its savepoint before the block's and releasing the block's never destroys it.
 A foreign ``atomic(savepoint=False)`` block takes no savepoint, and Django opens one in ``bulk_create``, ``bulk_update``, a cascading delete, and the save of a multi-table inherited model, among others.
 An inner boundary whose first write lands inside such a block cannot take a savepoint there without splitting the block, so it takes none and hands its rollback to the boundary above.
@@ -133,7 +145,7 @@ In each case the boundary above that holds a savepoint rolls back to it and rend
 
 Only the inner savepoints wait for a write, because a savepoint per boundary would add a ``SAVEPOINT`` and a ``RELEASE`` round trip to every component of the page, read or not.
 The price of the shared savepoint is where a failed read surfaces.
-Inside a transaction, one a boundary above opened in autocommit included, a failed read in an inner boundary that took no savepoint shows the error UI of the nearest boundary above that holds one, and that error UI replaces the whole subtree of that boundary, inner boundaries that rendered fine included.
+Inside a transaction a failed read in an inner boundary that took no savepoint shows the error UI of the nearest boundary above that holds one, and that error UI replaces the whole subtree of that boundary, inner boundaries that rendered fine included.
 
 A Python exception, and a failure after the inner boundary took its savepoint, stay contained at the innermost boundary, unless that boundary handed its rollback above.
 While the connection is in autocommit, the default for a ``GET``, a failed read breaks nothing and the innermost boundary shows its own error UI.
@@ -150,12 +162,12 @@ What a rollback leaves
 
 The protection uses Django's public transaction API, an execute wrapper per connection, savepoints, and atomic blocks, so it covers what passes through them and nothing else.
 
-- An :func:`~django.db.transaction.on_commit` hook the subtree registered after its savepoint or transaction opened is dropped with the rollback, as a rolled back ``atomic`` block drops it, and ``next.transactions.on_commit`` extends that to a hook registered before.
+- An :func:`~django.db.transaction.on_commit` hook the subtree registered after its savepoint opened is dropped with the rollback, as a rolled back ``atomic`` block drops it, and ``next.transactions.on_commit`` extends that to a hook registered before.
 - An ``atomic(savepoint=False)`` block that runs the first write of an inner subtree leaves the subtree no savepoint of its own, so its failure propagates to the boundary above.
-- In autocommit, a write inside an atomic block the subtree opened before its first write commits with that block, not with the subtree.
+- In a ``"writes"`` view still waiting for its first write, a write inside an atomic block commits with that block, not with the subtree.
 - A ``durable=True`` atomic block opened once the subtree entered its own block raises Django's ``RuntimeError`` for a nested durable block.
   Under Django's ``TestCase`` it nests wherever it nests in the test case alone, since the subtree's block carries the test case mark of the block below it.
-- Once a write landed in the transaction the protection opened, a database error the subtree catches itself still dooms that transaction.
+- Inside a transaction, an ORM write that fails outside an ``atomic`` block of its own dooms the savepoint of its subtree, so a subtree that catches the error itself renders and still loses its writes.
 - A connection the subtree opens on another thread, or a copy of a connection, is not covered.
 - A statement is classified by its leading keyword, and one the classifier does not know counts as a write.
 - Everything outside the database stays done, a cache write, a sent email, a file, a call to another service, and a session or messages write.

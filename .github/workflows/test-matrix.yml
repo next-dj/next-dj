@@ -20,6 +20,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +39,10 @@ jobs:
 
     services:
       redis:
-        image: public.ecr.aws/docker/library/redis:8-alpine
+        image: ghcr.io/next-dj/redis:8-alpine
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
         ports:
           - 6379:6379
         options: >-

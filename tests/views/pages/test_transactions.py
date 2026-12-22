@@ -452,34 +452,25 @@ def guarded_pages(tmp_path: Path) -> Path:
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("atomic", [True, "writes", False])
 @pytest.mark.parametrize(
     "source", [_BOUNDARY_WRITE_SYNC, _BOUNDARY_WRITE_ASYNC], ids=["sync", "async"]
 )
 class TestBoundaryInsideALazyPage:
-    """A page boundary undoes its writes inside a `"writes"` page on every `ATOMIC`."""
+    """A page boundary undoes its writes inside a `"writes"` page."""
 
     def test_the_write_of_a_contained_failure_rolls_back(
-        self, guarded_pages: Path, source: str, atomic: object, client
+        self, guarded_pages: Path, source: str, client
     ) -> None:
         write_page(guarded_pages / "sec" / "leaf", source=source, body="{{ value }}")
-        boundaries = {"ATOMIC": atomic}
-        with routed(
-            guarded_pages, COMPONENT_BACKENDS=COMPONENTS, BOUNDARIES=boundaries
-        ):
+        with routed(guarded_pages, COMPONENT_BACKENDS=COMPONENTS):
             response = client.get("/sec/leaf/")
         assert response.status_code == 500
         assert b"sec error" in response.content
         assert not Group.objects.exists()
 
-    def test_the_same_holds_under_asgi(
-        self, guarded_pages: Path, source: str, atomic: object
-    ) -> None:
+    def test_the_same_holds_under_asgi(self, guarded_pages: Path, source: str) -> None:
         write_page(guarded_pages / "sec" / "leaf", source=source, body="{{ value }}")
-        boundaries = {"ATOMIC": atomic}
-        with routed(
-            guarded_pages, COMPONENT_BACKENDS=COMPONENTS, BOUNDARIES=boundaries
-        ):
+        with routed(guarded_pages, COMPONENT_BACKENDS=COMPONENTS):
             response = async_to_sync(AsyncClient().get)("/sec/leaf/")
         assert response.status_code == 500
         assert not Group.objects.exists()

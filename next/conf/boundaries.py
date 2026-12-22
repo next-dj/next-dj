@@ -2,14 +2,13 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 from next.caches import IdentityMemo
 
 from .merge import FROZEN_DEFAULTS
 from .settings import next_framework_settings
 from .shapes import Section, Shape, choice, enforce, flag, optional_text, pick
-from .transactions import ATOMIC, atomic_choice
 
 
 SCOPE: Final = "BOUNDARIES"
@@ -24,7 +23,6 @@ SHAPE: Final = Section(
         "ERROR_TEMPLATE": _TEMPLATE,
         "RAISE": _FLAG,
         "REPORTER": Shape(optional_text, "a dotted path or None"),
-        "ATOMIC": ATOMIC,
         "KINDS": choice(("detailed", _OPAQUE)),
         "DEBUG_DETAIL": _FLAG,
     }
@@ -40,7 +38,6 @@ class BoundarySettings:
     error_template: str | None
     reraise: bool
     reporter: str | None
-    atomic: bool | Literal["writes"]
     opaque: bool
     detail: bool
 
@@ -54,7 +51,6 @@ def read_settings(scope: Mapping[str, object]) -> BoundarySettings:
         error_template=pick(scope, "ERROR_TEMPLATE", optional_text, defaults),
         reraise=pick(scope, "RAISE", flag, defaults),
         reporter=pick(scope, "REPORTER", optional_text, defaults),
-        atomic=pick(scope, "ATOMIC", atomic_choice, defaults),
         opaque=scope.get("KINDS", defaults["KINDS"]) == _OPAQUE,
         detail=pick(scope, "DEBUG_DETAIL", flag, defaults),
     )

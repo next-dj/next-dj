@@ -3,16 +3,16 @@
 import math
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
-from types import TracebackType
 from typing import Final, Protocol, cast
 
 from django.db import connections, transaction
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from next.connections import wrapping
 from next.defer.executors import retire_thread
 from next.defer.markers import Captured
 from next.ports import current_clock
-from next.transactions.savepoints import awaits_write
+from next.transactions.savepoints import LazyAtomic, awaits_transaction, unwatched
 from next.transactions.statements import (
     SavepointAction,
     StatementKind,
@@ -53,11 +53,11 @@ class _Replay:
 
     It carries the deadline before the job's first data statement and replays the state
     in a transaction of its own, or in the job's open one for as long as that one lasts.
+    The transaction of its own is a lazy one, so the job's boundaries nest inside it.
     """
 
     __slots__ = (
         "armed",
-        "block",
         "borrowed",
         "busy",
         "carrier",
@@ -68,6 +68,7 @@ class _Replay:
         "opened",
         "states",
         "token",
+        "transaction",
     )
 
     def __init__(
@@ -82,7 +83,13 @@ class _Replay:
         self.states = tuple(states)
         self.carrier = carrier
         self.deadline = deadline
-        self.block: transaction.Atomic | None = None
+        self.transaction = (
+            LazyAtomic(
+                (connection.alias,), first=StatementKind.READ, opened=self.replayed
+            )
+            if states
+            else None
+        )
         self.busy = False
         self.driver: object = None
         self.token: object = None
@@ -95,7 +102,7 @@ class _Replay:
         self, execute: Callable[..., object], sql: object, *rest: object
     ) -> object:
         """Carry the deadline and replay the state before a data statement needs it."""
-        if self.busy or self.block is not None:
+        if self.busy or self._holding():
             return execute(sql, *rest)
         tied = self.armed or self.borrowed
         if tied and not self._open():
@@ -108,22 +115,19 @@ class _Replay:
         self.busy = True
         try:
             acted = self._arm()
-            opened: transaction.Atomic | None = None
-            if self.states:
-                opened, replayed = self._apply()
-                acted = acted or replayed
+            if self.states and self._borrow():
+                acted = True
             if acted:
                 self.lapsed = False
                 self.opened = []
         finally:
             self.busy = False
-        if opened is None:
-            return execute(sql, *rest)
-        try:
-            return execute(sql, *rest)
-        except BaseException as exc:
-            self._abandon(opened, exc)
-            raise
+        return execute(sql, *rest)
+
+    def _holding(self) -> bool:
+        """Whether the state transaction of its own is open."""
+        held = self.transaction
+        return held is not None and held.held
 
     def _open(self) -> bool:
         """Whether a transaction of the job still runs, an unknown one counted ended."""
@@ -172,76 +176,65 @@ class _Replay:
             return False
         if self._doomed():
             return False
-        token = carrier.arm(connection, self._remaining())
+        with unwatched(connection):
+            token = carrier.arm(connection, self._remaining())
         if fresh:
             self.driver = driver
             self.token = token
         self.armed = connection.in_atomic_block
         return self.armed
 
-    def _apply(self) -> tuple[transaction.Atomic | None, bool]:
-        """Replay in the job's open block, else open the state transaction and replay.
+    def _borrow(self) -> bool:
+        """Replay in the job's open block, telling whether it replayed there.
 
-        It returns the transaction it opened and whether it replayed in the job's own.
+        Outside one the state transaction opens as the statement reaches its guard.
         A doomed block gets nothing, its statement raising before it reaches the server.
         """
-        connection = self.connection
-        if connection.in_atomic_block:
-            if (self.borrowed and not self.lapsed) or self._doomed():
-                return None, False
-            self._replay()
-            self.borrowed = True
-            return None, True
-        block = transaction.atomic(using=connection.alias)
-        block.__enter__()
-        self.block = block
-        self.borrowed = False
+        if not self.connection.in_atomic_block:
+            return False
+        if (self.borrowed and not self.lapsed) or self._doomed():
+            return False
+        self._replay()
+        self.borrowed = True
+        return True
+
+    def replayed(self) -> None:
+        """Replay the state in the transaction of its own, as it opens.
+
+        A commit hook opens it past the wrapper, so the deadline is carried here too,
+        again when a block of the job that ended by now had carried it.
+        """
+        self.busy = True
+        self.lapsed = True
         try:
+            self._arm()
             self._replay()
-        except BaseException as exc:
-            self._abandon(block, exc)
-            raise
-        return block, False
+        finally:
+            self.busy = False
+        self.borrowed = False
 
     def _replay(self) -> None:
         connection = self.connection
-        if self.carrier is not None:
-            self.carrier.join(connection, self._remaining())
-        for backend, state in self.states:
-            backend.apply(state, connection)
+        with unwatched(connection):
+            if self.carrier is not None:
+                self.carrier.join(connection, self._remaining())
+            for backend, state in self.states:
+                backend.apply(state, connection)
 
-    def _abandon(self, block: transaction.Atomic, exc: BaseException) -> None:
-        """Roll back a state transaction whose first statement failed, like autocommit.
-
-        The next data statement opens a fresh one and replays the state again.
-        """
-        self.block = None
-        block.__exit__(type(exc), exc, exc.__traceback__)
-
-    def close(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> bool:
-        """End the state transaction as the job ends, then undo what the carrier set."""
-        block = self.block
-        self.block = None
+    def close(self) -> None:
+        """Undo what the carrier set as the job ends."""
         self.busy = True
-        try:
-            if block is not None:
-                block.__exit__(exc_type, exc_value, traceback)
-        finally:
-            carrier = self.carrier
-            driver = self.driver
-            if carrier is not None and driver is not None:
-                self._disarm(carrier, driver)
-        return False
+        carrier = self.carrier
+        driver = self.driver
+        if carrier is not None and driver is not None:
+            self._disarm(carrier, driver)
 
     def _disarm(self, carrier: DeadlineCarrier, driver: object) -> None:
         """Undo what the carrier set, unless the job closed the connection it armed."""
-        if driver is self.connection.connection:
-            carrier.disarm(self.connection, self.token)
+        connection = self.connection
+        if driver is connection.connection:
+            with unwatched(connection):
+                carrier.disarm(connection, self.token)
 
 
 def _entries(
@@ -291,14 +284,17 @@ def _wrap(
 ) -> None:
     """Push one wrapper per alias, its connection opened by the first query.
 
+    The state transaction ends first, then the carrier disarms, then the wrapper goes.
     `callproc` and the raw driver skip every execute wrapper, so they get no state.
     """
     for alias, states in entries.items():
         connection = connections[alias]
         reached = carrier if carrier.reaches(connection) else None
         replay = _Replay(connection, states, reached, deadline)
-        stack.enter_context(connection.execute_wrapper(replay))
-        stack.push(replay.close)
+        stack.enter_context(wrapping(connection, replay))
+        stack.callback(replay.close)
+        if replay.transaction is not None:
+            stack.enter_context(replay.transaction)
 
 
 @contextmanager
@@ -331,7 +327,7 @@ def deadline_guard(*, deadline: float) -> Generator[None]:
             connection = connections[alias]
             if not carrier.reaches(connection) or connection.in_atomic_block:
                 continue
-            if not awaits_write(connection):
+            if not awaits_transaction(connection):
                 entries[alias] = []
     if not entries:
         yield
