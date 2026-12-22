@@ -1,0 +1,36 @@
+name: Mirror Images
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/mirror.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: mirror-images
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  redis:
+    if: github.repository == 'next-dj/next-dj'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+    - name: Log in to the GitHub container registry
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+    - name: Copy the Redis image
+      run: >-
+        docker buildx imagetools create
+        --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+        --tag ghcr.io/next-dj/redis:8-alpine
+        docker.io/library/redis:8-alpine
