@@ -22,12 +22,9 @@ def _ready(html: str, **kwargs: object) -> Rendered:
     return Rendered(html, Delta(), **kwargs)
 
 
-def _job(
-    session: ResponseJobs, rendered: Rendered, *, deadline: float | None = None
-) -> Job:
+def _job(session: ResponseJobs, rendered: Rendered) -> Job:
     return make_job(
         session,
-        deadline=deadline,
         run=lambda: rendered,
         error_ui=lambda kind: _ready(f"error:{kind}", kind=kind),
     )
@@ -211,7 +208,6 @@ class TestPrune:
         pruned = prune(session, _wrapper(kept.id))
         assert pruned.jobs == (kept,)
         assert pruned.response_id == session.response_id
-        assert pruned.deadline == session.deadline
         assert pruned.threads is session.threads
 
 

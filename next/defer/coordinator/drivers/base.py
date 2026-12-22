@@ -293,7 +293,6 @@ class Driver(ABC):
             session.caps,
             facts,
             defer_manager.admission(),
-            deadline=session.deadline,
             coalesce=self._owner.coalesce,
             buffered=self._buffered,
         )
@@ -322,7 +321,7 @@ class Driver(ABC):
         """
         starts = sum(isinstance(command, RunPool) for command in commands)
         if starts > 1:
-            hold = Counted(self._session.scope, self._session.deadline)
+            hold = Counted(self._session.scope, self._machine.deadline)
             hold.start()
             return hold
         return None

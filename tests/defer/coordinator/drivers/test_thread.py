@@ -345,7 +345,6 @@ class TestThreadDriver:
             "k",
             named_site("child"),
             BoundaryOptions(),
-            session.deadline,
             error_ui,
             run=ready_body("child"),
             parent=parent_id,
@@ -361,7 +360,6 @@ class TestThreadDriver:
                 "k",
                 named_site("parent"),
                 BoundaryOptions(),
-                session.deadline,
                 error_ui,
                 run=parent,
             )
@@ -939,7 +937,7 @@ class TestThreadDriver:
         session = new_session()
         job = queue_job(session, ready_body("a"))
         driver = ThreadDriver(coordinator_over(executor), session)
-        unit = Unit("u", (Task(job, job.deadline),), LaneChoice(PoolVerdict.POOL))
+        unit = Unit("u", (Task(job, 5.0),), LaneChoice(PoolVerdict.POOL))
         run = driver._register(unit, Lane.POOL)
         run.work = StealableTask(noop)
         driver._shut(run)

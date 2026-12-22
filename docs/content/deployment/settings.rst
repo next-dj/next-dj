@@ -200,7 +200,7 @@ Each one has a default that suits a single process, and the page :doc:`boundarie
 
 ``DEFER`` sets time limits.
 
-- ``DEADLINE`` is the seconds every job of a response has before it settles as ``timeout``, and ``WRITE_GRACE`` the seconds past it a stream keeps writing.
+- ``DEADLINE`` is the seconds the jobs of a response have after the shell before they settle as ``timeout``, and ``WRITE_GRACE`` the seconds past it a stream keeps writing.
 - ``WRITE_TIMEOUT`` closes an ASGI stream whose client takes no write for that long.
 - ``DEADLINE_CARRIER`` passes the remaining time to PostgreSQL as its timeouts, on the session by default through ``SessionDeadline``, and ``TransactionDeadline`` keeps them local to a transaction for PgBouncer transaction pooling.
 - ``EXECUTOR["OPTIONS"]["SHUTDOWN_TIMEOUT"]`` is the grace a pool gives running jobs as the process exits.

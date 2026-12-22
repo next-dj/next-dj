@@ -3,6 +3,7 @@ import json
 import zlib
 from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import aclosing
+from dataclasses import replace
 from typing import override
 from unittest import mock
 
@@ -27,7 +28,6 @@ from next.diagnostics import reset_failure_logs
 from next.partial.backends import JsonPartialProtocolBackend
 from next.partial.envelope import Envelope, Patch
 from next.partial.sse import sse_heartbeat_seconds
-from next.ports import current_clock
 from next.testing import (
     SseEvent,
     capture_signals,
@@ -146,7 +146,6 @@ def make_stream(rf: RequestFactory) -> Callable[..., tuple[PartialStream, _Batch
         fail: bool = False,
         failed: bool = False,
         fails: int = 0,
-        deadline: float | None = None,
         envelope: Envelope | None = None,
         request: HttpRequest | None = None,
         compress: bool = True,
@@ -159,7 +158,6 @@ def make_stream(rf: RequestFactory) -> Callable[..., tuple[PartialStream, _Batch
             envelope or Envelope("v", (Patch("morph", {"zone": "z"}, "<p>wait</p>"),)),
             source,
             _Flaky(asked, held or {}, fails),
-            deadline=current_clock().now() + 10 if deadline is None else deadline,
             grant=StreamGrant(slot, reason="partial-stream"),
             compress=compress,
         )
@@ -393,7 +391,6 @@ class TestPartialStream:
                 Envelope("v", (Patch("morph", {"zone": "z"}, "<p>wait</p>"),)),
                 source,
                 Payloads(request, shell=held, collector=None),
-                deadline=session.deadline,
             )
             events = _decoded(list(stream))
             stream.close()
@@ -405,7 +402,8 @@ class TestPartialStream:
 
     def test_a_timeout_past_the_deadline_ends_with_deadline(self, make_stream) -> None:
         piece, held = _piece(ErrorKind.TIMEOUT)
-        stream, _ = make_stream((piece,), held=held, deadline=current_clock().now())
+        stream, source = make_stream((piece,), held=held)
+        source.finish = replace(source.finish, expired=True)
         events = _decoded(list(stream))
         assert (events[2][1]["s"], events[2][1]["k"]) == ("error", "timeout")
         assert events[-1] == ("end", {"code": "deadline"})

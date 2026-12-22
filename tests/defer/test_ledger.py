@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from next.boundaries.ids import IDENT, new_response_id, response_id_of, wire_id
-from next.boundaries.options import BoundaryOptions, DeferMode
+from next.boundaries.options import DeferMode
 from next.defer import Job, ServerKind
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import (
@@ -16,7 +16,6 @@ from next.defer.markers import (
     Group,
     LaneFacts,
 )
-from next.testing import ManualClock
 from tests.support.jobs import plain_job
 from tests.support.logs import logged
 from tests.support.waits import WAIT
@@ -37,14 +36,11 @@ def _caps(
 
 
 def _session(caps: Caps) -> ResponseJobs:
-    session: ResponseJobs = ResponseJobs(caps, response_id="0badcafe", deadline=100.0)
-    return session
+    return ResponseJobs(caps, response_id="0badcafe")
 
 
 def _job(session: ResponseJobs, site: BoundarySite) -> Job:
-    return plain_job(
-        session.next_id(), site=site, deadline=session.deadline, html="<li>row</li>"
-    )
+    return plain_job(session.next_id(), site=site, html="<li>row</li>")
 
 
 def _queue(session: ResponseJobs, sites: list[BoundarySite]) -> list[Job]:
@@ -57,14 +53,10 @@ def _queue(session: ResponseJobs, sites: list[BoundarySite]) -> list[Job]:
 class TestOpening:
     """Tests for ``ResponseJobs.open`` and the state a view fills in."""
 
-    def test_open_mints_a_response_id_and_counts_the_deadline_from_now(
-        self, clock: ManualClock
-    ) -> None:
+    def test_open_mints_a_response_id(self) -> None:
         caps = _caps()
-        clock.advance(7.0)
         session = ResponseJobs.open(caps)
         assert re.fullmatch(r"[0-9a-f]{8}", session.response_id)
-        assert session.deadline == 7.0 + caps.deadline
         assert session.caps is caps
 
     def test_two_ledgers_carry_different_response_ids(self) -> None:
@@ -111,21 +103,6 @@ class TestIds:
         ids = [one for into in minted for one in into]
         assert len(ids) == 1600
         assert len(set(ids)) == 1600
-
-
-class TestDeadline:
-    """Tests for ``ResponseJobs.deadline_for``."""
-
-    def test_no_timeout_takes_the_response_deadline(self) -> None:
-        assert _session(_caps()).deadline_for(BoundaryOptions(), 40.0) == 100.0
-
-    def test_a_short_timeout_wins(self) -> None:
-        options = BoundaryOptions(timeout=2.0)
-        assert _session(_caps()).deadline_for(options, 40.0) == 42.0
-
-    def test_the_response_deadline_bounds_a_long_timeout(self) -> None:
-        options = BoundaryOptions(timeout=90.0)
-        assert _session(_caps()).deadline_for(options, 40.0) == 100.0
 
 
 class TestQueue:
@@ -230,10 +207,7 @@ class TestNarrowed:
         first, _, third = _queue(session, [A, A, B])
         narrowed = session.narrowed([first, third])
         assert narrowed is not session
-        assert (narrowed.response_id, narrowed.deadline) == (
-            session.response_id,
-            session.deadline,
-        )
+        assert narrowed.response_id == session.response_id
         assert narrowed.facts is session.facts
         assert narrowed.threads is session.threads
         assert narrowed.plan().units == (first, third)

@@ -846,7 +846,8 @@ It hands a job to its request thread once the queue lags past ``QUEUE_TIMEOUT`` 
 Time limits
 ^^^^^^^^^^^
 
-``DEADLINE`` is the seconds every job of a response has from the moment the response opened, after which a job settles as ``timeout``.
+``DEADLINE`` is the seconds the jobs of a response have together, after which a job still unfinished settles as ``timeout``.
+It counts from the start of the jobs, once the shell has rendered, so a slow shell takes no time from them.
 ``WRITE_GRACE`` is the seconds past it a stream still writes settled jobs before it ends.
 ``WRITE_TIMEOUT``, above ``0``, is the seconds one write of a stream under ASGI may wait for the client before the stream closes, freeing its slot and its jobs.
 A WSGI server writes on its own thread beyond the reach of that setting.

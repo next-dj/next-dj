@@ -111,6 +111,15 @@ class RouteManager(BackendListManager[PageBackend]):
 
         It clears the URL caches and sends both signals unless `notify=False`.
         """
+        self._build(notify=notify, moved=notify)
+
+    @override
+    def _load(self) -> None:
+        """Build the backends for the first read, which moves no route anyone read."""
+        self._build(notify=True, moved=False)
+
+    def _build(self, *, notify: bool, moved: bool) -> None:
+        """Publish fresh backends, `moved` dropping what was read off the last ones."""
         with self._lock:
             self._config_cache = None
 
@@ -128,12 +137,12 @@ class RouteManager(BackendListManager[PageBackend]):
             # One-step publish, so a mid-build read never sees a partial list.
             self._backends = built
             # Moved with the clear, so a walk that sees the new token sees both.
-            if notify:
+            if moved:
                 intercepts.clear()
             self._bump()
             # Set before the signal, so a receiver reading `backends` stays out.
             self._loaded = True
-            if notify:
+            if moved:
                 clear_url_caches()
                 ROUTES.move()
                 routes_reloaded.send(sender=type(self))

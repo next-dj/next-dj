@@ -43,7 +43,7 @@ Everything else under the ``loading.djx`` is deferred, and `Honest status under 
 
    page.defer(timeout="3s", parallel=False)
 
-``timeout`` is a number of seconds or a ``"3s"`` or ``"500ms"`` literal, at most one day, after which the boundary settles as ``timeout``.
+``timeout`` is a number of seconds or a ``"3s"`` or ``"500ms"`` literal, at most one day, after which the boundary settles as ``timeout``, and it counts from the start of the jobs, once the shell has rendered.
 ``parallel=False`` keeps the job on the request thread, and the default ``True`` lets it take the pool when no request-lane rule holds, see :doc:`async`.
 A value outside its shape raises :exc:`~django.core.exceptions.ImproperlyConfigured`, and a call inside a function raises ``DeclarationOutsideModuleError`` when the module runs.
 ``manage.py check`` reports a call outside a ``page.py`` as :checkcode:`next.defer.E002` and a call no ``loading.djx`` defers as :checkcode:`next.defer.W016`.

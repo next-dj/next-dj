@@ -90,15 +90,7 @@ def queue_job(
 ) -> Job:
     job_id = session.next_id()
     options = BoundaryOptions(timeout=timeout, parallel=parallel)
-    job = Job(
-        job_id,
-        "k",
-        site or named_site(job_id),
-        options,
-        session.deadline_for(options, current_clock().now()),
-        error_ui,
-        body,
-    )
+    job = Job(job_id, "k", site or named_site(job_id), options, error_ui, body)
     session.queue(job)
     return job
 

@@ -120,12 +120,14 @@ class Totals:
 class Finish:
     """The response is over, `aborted` when the client left, `cut` past the grace.
 
-    A cut writes every settled outcome in its last batch, so it never drops one.
+    A cut writes every settled outcome in its last batch, so it never drops one, and
+    `expired` says `DEADLINE` passed before the last outcome settled.
     """
 
     aborted: bool
     cut: bool
     totals: Totals
+    expired: bool = False
 
 
 type Command = RunPool | RunRequest | Abandon | Emit | Wake | Finish
@@ -140,7 +142,7 @@ class _Phase(enum.Enum):
 class _Entry:
     job: Job
     ordinal: tuple[int, ...]
-    deadline: float
+    deadline: float = math.inf
     unit: _Unit | None = None
     end: End | None = None
     item: Outcome | None = None
@@ -182,6 +184,7 @@ class Machine:
 
     __slots__ = (
         "_admission",
+        "_buffered",
         "_capacity",
         "_caps",
         "_closed",
@@ -217,20 +220,20 @@ class Machine:
         facts: LaneFacts,
         admission: Admission,
         *,
-        deadline: float,
         coalesce: float,
         buffered: bool = False,
     ) -> None:
-        """Hold the plan, `deadline` being the instant `DEADLINE` ends.
+        """Hold the plan, no deadline running before `start`.
 
         A `buffered` consumer writes nothing before the last batch, so no grace cuts it.
         """
         self._plan = plan
-        self._cut_at = math.inf if buffered else deadline + caps.write_grace
+        self._buffered = buffered
+        self._cut_at = math.inf
         self._caps = caps
         self._facts = facts
         self._admission = admission
-        self._deadline = deadline
+        self._deadline = math.inf
         self._coalesce = coalesce
         self._capacity = Capacity(0, 0, 0, 0.0)
         self._commands: list[Command] = []
@@ -271,8 +274,16 @@ class Machine:
         """Return the counts the signals report so far."""
         return Totals(**self._counts)
 
+    @property
+    def deadline(self) -> float:
+        """Return the instant `DEADLINE` ends, infinite before `start`."""
+        return self._deadline
+
     def start(self, capacity: Capacity, now: float) -> list[Command]:
-        """Place every unit, settle the jobs over the cap and dispatch what may run."""
+        """Place every unit, settle the jobs over the cap and dispatch what may run.
+
+        The deadlines count from here, so a slow shell takes no time from the jobs.
+        """
         if self._closed:
             return []
         if self._started:
@@ -281,6 +292,11 @@ class Machine:
         self._started = True
         self._capacity = capacity
         now = self._clock(now)
+        self._deadline = now + self._caps.deadline
+        if not self._buffered:
+            self._cut_at = self._deadline + self._caps.write_grace
+        for entry in self._entries.values():
+            self._arm(entry, now)
         for unit in self._plan.units:
             grouped = isinstance(unit, Group)
             members = unit.members if isinstance(unit, Group) else (unit,)
@@ -362,6 +378,7 @@ class Machine:
             if item.rendered is not None:
                 for index, job in enumerate(item.rendered.nested):
                     child = self._add(job, (*entry.ordinal, index))
+                    self._arm(child, now)
                     self._queue((child,), grouped=False)
         return self._after(now)
 
@@ -448,11 +465,17 @@ class Machine:
         if job.id in self._entries:
             msg = f"the job {job.id} was queued twice"
             raise ProtocolError(msg)
-        entry = _Entry(job, ordinal, min(job.deadline, self._deadline))
-        self._entries[job.id] = entry
+        entry = self._entries[job.id] = _Entry(job, ordinal)
         self._live += 1
-        heapq.heappush(self._heap, (entry.deadline, ordinal, job.id))
         return entry
+
+    def _arm(self, entry: _Entry, now: float) -> None:
+        """Count the time of a job from `now`, its `timeout` within `DEADLINE`."""
+        timeout = entry.job.options.timeout
+        entry.deadline = (
+            self._deadline if timeout is None else min(self._deadline, now + timeout)
+        )
+        heapq.heappush(self._heap, (entry.deadline, entry.ordinal, entry.job.id))
 
     def _check_nested(self, entry: _Entry, rendered: Rendered) -> None:
         for job in rendered.nested:
@@ -709,7 +732,8 @@ class Machine:
         return self._out()
 
     def _finish(self, *, aborted: bool, cut: bool) -> None:
-        self._command(Finish(aborted, cut, Totals(**self._counts)))
+        expired = self._now >= self._deadline
+        self._command(Finish(aborted, cut, self.totals, expired))
         self._closed = True
 
     def _command(self, command: Command) -> None:

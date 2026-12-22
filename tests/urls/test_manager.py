@@ -12,9 +12,11 @@ from django.test import Client, RequestFactory, override_settings
 from django.urls import Resolver404, URLResolver, include, path
 
 from next import caches
-from next.caches import FRAMEWORK, PAGE_HEADROOM, PageCache, Source
+from next.backends import load_backends
+from next.caches import FRAMEWORK, PAGE_HEADROOM, ROUTES, PageCache, Source
 from next.forms import ActionRegistration, RegistryFormActionBackend
 from next.forms.manager import FormActionManager, form_action_manager
+from next.intercept import intercepts
 from next.pages import page
 from next.seo.manager import seo_manager
 from next.testing import capture_signals, override_next_settings
@@ -33,7 +35,7 @@ from next.urls.manager import (
     reload_router_settings,
 )
 from next.urls.ports import RouteAccessImpl
-from next.urls.signals import routes_reloaded
+from next.urls.signals import page_backend_loaded, routes_reloaded
 from next.views import page_view
 from tests.support import (
     NAMESPACED_URLCONF,
@@ -108,9 +110,7 @@ class TestRouteManager:
 
     def test_backends_loads_the_configured_set_on_first_read(self, manager) -> None:
         """A read before the first resolve loads, instead of reporting nothing."""
-        with patch.object(manager, "reload", wraps=manager.reload) as mock_reload:
-            loaded = manager.backends
-        mock_reload.assert_called_once()
+        loaded = manager.backends
         assert manager._loaded is True
         assert [type(backend) for backend in loaded] == [FilePageBackend]
 
@@ -132,11 +132,11 @@ class TestRouteManager:
         """An empty ``PAGE_BACKENDS`` is a loaded state, not a reason to reload."""
         with (
             override_next_settings(PAGE_BACKENDS=[]),
-            patch.object(manager, "reload", wraps=manager.reload) as mock_reload,
+            patch("next.urls.manager.load_backends", wraps=load_backends) as loads,
         ):
             assert list(manager) == []
             assert list(manager) == []
-            assert mock_reload.call_count == 1
+            assert loads.call_count == 1
 
     def test_manager_offers_neither_len_nor_indexing(self, manager) -> None:
         """Backends are read through ``backends``, iteration yields patterns."""
@@ -160,22 +160,30 @@ class TestRouteManager:
         url_patterns = list(manager)
         assert url_patterns == ["url1", "url2", "url3"]
 
-    def test_iter_triggers_reload_before_the_first_load(self, manager) -> None:
-        """Iteration on a manager that never loaded triggers the load."""
-        with patch.object(manager, "reload") as mock_reload:
-            list(manager)
-            mock_reload.assert_called_once()
-
-    def test_iter_returns_patterns_from_routers_created_by_reload(
-        self, manager
-    ) -> None:
-        """After reload, iteration returns patterns from created routers."""
-        with patch.object(manager, "reload"):
-            mock_router = Mock()
-            mock_router.generate_urls.return_value = ["url1"]
-            manager._backends = [mock_router]
-
+    def test_iter_loads_the_backends_on_first_use(self, manager) -> None:
+        """Iteration on a manager that never loaded builds the backends it yields."""
+        router = Mock()
+        router.generate_urls.return_value = ["url1"]
+        with patch("next.urls.manager.load_backends", return_value=[router]):
             assert list(manager) == ["url1"]
+        assert manager._loaded is True
+
+    def test_the_first_load_keeps_what_was_read_before_it(self, manager) -> None:
+        """No route was read off an unloaded manager, so no cache of routes goes."""
+        cleared, routes = intercepts.generation, ROUTES.version
+        with (
+            patch("next.urls.manager.clear_url_caches") as flush,
+            capture_signals(page_backend_loaded, routes_reloaded) as recorder,
+        ):
+            loaded = manager.backends
+
+        assert (intercepts.generation, ROUTES.version) == (cleared, routes)
+        assert flush.call_args_list == []
+        assert not recorder.events_for(routes_reloaded)
+        assert [
+            event.kwargs["instance"]
+            for event in recorder.events_for(page_backend_loaded)
+        ] == list(loaded)
 
     def test_reload_clears_cache(self, manager) -> None:
         """Reload replaces cache and builds routers from default framework config."""

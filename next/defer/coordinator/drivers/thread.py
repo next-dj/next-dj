@@ -52,7 +52,7 @@ class ThreadDriver(Driver):
         self._arrival: Future[None] = Future()
         self._backlog: deque[Run] = deque()
         self._stealable: deque[StealableTask[None]] = deque()
-        self._wake_at = session.deadline + session.caps.write_grace
+        self._wake_at = math.inf
         self._idle = math.inf if idle is None else idle
         self._idle_at = math.inf
 

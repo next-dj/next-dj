@@ -262,7 +262,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``page_backend_loaded``
      - The page backend class
      - ``config``, ``instance``
-     - After one ``PAGE_BACKENDS`` entry is instantiated, once per entry on every manager reload.
+     - After one ``PAGE_BACKENDS`` entry is instantiated, once per entry on the first load and on every manager reload.
        A ``reload(notify=False)`` builds the backends without sending it.
    * - ``page_rendered``
      - ``Page``
@@ -349,7 +349,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``routes_reloaded``
      - The route manager class
      - none
-     - After the route manager rebuilds its pattern set.
+     - After ``route_manager.reload()`` rebuilds the pattern set, never on the first load.
    * - ``scripts_registered``
      - ``ScriptsRegistry``
      - ``root``, ``source``, ``scripts``

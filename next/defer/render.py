@@ -17,7 +17,6 @@ from next.assets.collector import AssetCollector, BundleUrl
 from next.boundaries.failures import kind_of
 from next.boundaries.markup import note_retry
 from next.boundaries.scope import render_boundaries
-from next.bridge.deadline import deadline
 from next.caches import IdentityMemo, lock
 from next.pages.processors import context_processors, page_context
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
@@ -220,21 +219,20 @@ def _effects(request: object, build: Callable[[], Rendered]) -> Rendered:
     return replace(rendered, effects=found) if found else rendered
 
 
-def run(call: DeferredCall, capture: SiteCapture, frame: Frame, at: float) -> Rendered:
-    """Render the call from its capture under its deadline, nested calls recorded.
+def run(call: DeferredCall, capture: SiteCapture, frame: Frame) -> Rendered:
+    """Render the call from its capture, nested calls recorded.
 
     An exception the error boundary let through returns for the request thread to raise.
     """
     return _effects(
-        capture.data.get(REQUEST_KEY), functools.partial(_run, call, capture, frame, at)
+        capture.data.get(REQUEST_KEY), functools.partial(_run, call, capture, frame)
     )
 
 
-def _run(call: DeferredCall, capture: SiteCapture, frame: Frame, at: float) -> Rendered:
+def _run(call: DeferredCall, capture: SiteCapture, frame: Frame) -> Rendered:
     def build() -> tuple[tuple[str, BoundaryFailure | None], Recording, int | None]:
         _frame.set(frame)
-        with deadline(at):
-            drawn, recording = _rendered(capture, call.renderer.body)
+        drawn, recording = _rendered(capture, call.renderer.body)
         return drawn, recording, diagnostics.degraded_status()
 
     caught = diagnostics.Capture()
