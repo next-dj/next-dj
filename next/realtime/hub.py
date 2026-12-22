@@ -8,14 +8,16 @@ import logging
 from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Sequence
-from concurrent.futures import Future, wait
+from concurrent.futures import Future
 from contextlib import asynccontextmanager, suppress
 from functools import partial
 from typing import Final, NamedTuple, NoReturn, Protocol
 
 from next.bridge.workers import shared_pool
 from next.caches import FORK, lock
+from next.ports import current_clock
 
+from .deadlines import bounded, retrieved, wake
 from .errors import BrokerConnectionError
 from .limits import CLOSE_TIMEOUT
 from .messages import Message, validate_topics
@@ -63,13 +65,13 @@ class Inbox:
     A full inbox drops its oldest message, so a numbered stream shows the client a gap.
     """
 
-    __slots__ = ("_error", "_queue", "_size", "_wake")
+    __slots__ = ("_error", "_queue", "_size", "_waiter")
 
     def __init__(self, size: int) -> None:
         """Hold at most `size` messages."""
         self._size = size
         self._queue: deque[Message] = deque()
-        self._wake = asyncio.Event()
+        self._waiter: asyncio.Future[None] | None = None
         self._error: BaseException | None = None
 
     def put(self, message: Message) -> bool:
@@ -78,32 +80,25 @@ class Inbox:
         if not kept:
             self._queue.popleft()
         self._queue.append(message)
-        self._wake.set()
+        wake(self._waiter)
         return kept
 
     def fail(self, error: BaseException) -> None:
         """End the stream with `error` once the queued messages are read."""
         if self._error is None:
             self._error = error
-        self._wake.set()
+        wake(self._waiter)
 
     async def get(self, wait: float) -> Message | None:
         """Return the oldest message, None once `wait` passes without one."""
-        if not self._queue:
-            self._raise()
-            self._wake.clear()
-            try:
-                async with asyncio.timeout(wait):
-                    await self._wake.wait()
-            except TimeoutError:
-                return None
-            if not self._queue:
-                self._raise()
-        return self._queue.popleft()
-
-    def _raise(self) -> None:
+        if not self._queue and self._error is None:
+            self._waiter = asyncio.get_running_loop().create_future()
+            await bounded(self._waiter, wait)
+        if self._queue:
+            return self._queue.popleft()
         if self._error is not None:
             raise self._error
+        return None
 
 
 class _Live(NamedTuple):
@@ -150,7 +145,7 @@ class Hub:
         try:
             if fresh:
                 task = asyncio.ensure_future(self._listen(feed, fresh))
-                task.add_done_callback(_retrieved)
+                task.add_done_callback(retrieved)
                 for topic in fresh:
                     self._listening[topic] = task
             pending = {self._listening[t] for t in selected if t in self._listening}
@@ -272,12 +267,6 @@ class Hub:
             await asyncio.wait((live.reader,))
         if self._chores:
             await asyncio.gather(*self._chores, return_exceptions=True)
-
-
-def _retrieved(task: asyncio.Task[None]) -> None:
-    """Mark a listen's failure as seen, which every stream waiting on it re-raises."""
-    if not task.cancelled():
-        task.exception()
 
 
 def _broker_error(error: BaseException | None) -> BrokerConnectionError:
@@ -450,8 +439,14 @@ def _close_on(
 
 def _settle(pending: list[Future[None]]) -> None:
     """Wait up to `CLOSE_TIMEOUT` for the closes, logging each that failed or lags."""
-    finished, late = wait(pending, timeout=CLOSE_TIMEOUT)
-    for future in finished:
+    clock = current_clock()
+    until = clock.now() + CLOSE_TIMEOUT
+    late = 0
+    for future in pending:
+        clock.wait(future, until)
+        if not future.done():
+            late += 1
+            continue
         error = asyncio.CancelledError() if future.cancelled() else future.exception()
         if error is not None:
             logger.warning(
@@ -460,7 +455,7 @@ def _settle(pending: list[Future[None]]) -> None:
     if late:
         logger.warning(
             "%d realtime loop resources did not close within %s seconds.",
-            len(late),
+            late,
             CLOSE_TIMEOUT,
         )
 

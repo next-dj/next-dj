@@ -122,9 +122,17 @@ The lazy urlpatterns read the seo slot through it, so a concat built before ``Ne
 The clock
 ---------
 
-``Clock`` is the time every deadline, timer and elapsed span of the deferred runtime reads, so a deadline stamped in one area compares with the instant another area reads.
+``Clock`` is the time the deadlines, timers and elapsed spans of the deferred runtime and of realtime read, so a deadline stamped in one area compares with the instant another area reads.
 The async bridge, the deferred-job coordinator and its drivers, the request permits, the pool lane, the connection deadline guard, the batch loaders, the failure logs and the staticfiles finder all read it.
-The bounded join of a thread pool that shuts down stays on ``time.monotonic``, so a test clock never moves it.
+In realtime ``MemoryBroker``, the access rechecks, the presence schedule, the rate limits, the WebSocket deadlines and the Redis subscription rules read it.
+
+A test clock never moves the waits below.
+
+* The bounded join of a thread pool that shuts down stays on ``time.monotonic``.
+* The heartbeat of an async SSE response and the watchdog of its stalled client stay on the clock of the event loop.
+* The keys of ``RedisBroker``, its presence records and windows among them, expire by the time of the Redis server.
+* A read of a Redis subscription ends by its own socket timeout, and the subscription rules compare the clock once it did.
+
 Instants are seconds on one scale that only moves forward.
 
 * ``now()`` answers the current instant.
@@ -135,10 +143,10 @@ Instants are seconds on one scale that only moves forward.
 ``SystemClock`` reads ``time.monotonic``, bounds each blocking wait by an OS timeout and never calls ``wake``, and converts each instant onto the clock of the loop for ``call_at``, so production waits and timers run as they would on the standard library alone.
 ``NextFrameworkConfig.ready()`` binds it to ``clock_slot``.
 Callers go through ``current_clock()``, which answers the system clock before the app is ready, as the kernel drives coroutines without ``ready()``.
-A driver of one response reads the clock once when it starts and keeps it for the response.
+A driver of one deferred response reads the clock once when it starts and keeps it for the response, while realtime asks for the bound clock at each use.
 
 ``next.testing.ManualClock`` is the clock a test moves by hand, see :ref:`ref-testing-clock`.
-Wall-clock timestamps for people and peers stay on ``time.time``, the token clock of ``next.defer.tokens`` stays on whole Unix seconds, and durations reported to signals and logs stay on ``time.perf_counter``.
+Wall-clock timestamps for people and peers stay on ``time.time``, the token clock of ``next.defer.tokens`` stays on whole Unix seconds, and durations reported to signals and logs stay on ``time.perf_counter``, except the ``duration`` of ``stream_unsubscribed``, which the bound clock measures.
 
 Implementations
 ---------------

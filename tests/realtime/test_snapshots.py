@@ -1,11 +1,12 @@
 import asyncio
+import itertools
 import json
 import logging
+import math
 import os
-import time
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
-from dataclasses import fields, replace
 from types import MappingProxyType
 
 import fakeredis
@@ -22,11 +23,13 @@ from next.realtime import (
     InvalidMemberError,
     MemoryBroker,
     Message,
+    Position,
     Presence,
     TopicStream,
 )
 from next.realtime.attendance import Attendance
 from next.realtime.manager import broker_manager
+from next.realtime.redis import presence as presence_module
 from next.realtime.roster import (
     EVENT,
     PresenceSchedule,
@@ -38,19 +41,19 @@ from next.realtime.roster import (
 )
 from next.realtime.signals import message_published
 from next.realtime.socket import Handshake, TopicSocket
-from next.testing import SseEvent, SseReader, capture_signals
+from next.testing import ManualClock, SseEvent, SseReader, capture_signals
 from next.testing.realtime import MemoryPort, SocketTicket
 from tests.support.realtime import (
     FakeServerBroker,
+    InterleavedServerBroker,
     PlainBroker,
     ServerClock,
-    freeze_fakeredis,
     issue_session_ticket,
     manual_schedule,
     refresh_envelope,
     silent_schedule,
 )
-from tests.support.waits import WAIT
+from tests.support.waits import WAIT, until
 
 
 TOPIC = "room:42"
@@ -67,32 +70,23 @@ def skip_everything(message: Message) -> None:
 
 
 @pytest.fixture()
-def clock(monkeypatch: pytest.MonkeyPatch) -> ServerClock:
-    clock = ServerClock()
-    freeze_fakeredis(monkeypatch, clock)
-    return clock
+def clock(server_clock: ServerClock) -> ServerClock:
+    return server_clock
 
 
 @pytest.fixture()
-def server() -> fakeredis.FakeServer:
+def server(clock: ServerClock) -> fakeredis.FakeServer:
     return fakeredis.FakeServer()
 
 
-def _redis(server: fakeredis.FakeServer, clock: ServerClock) -> FakeServerBroker:
-    return FakeServerBroker(
-        server,
-        presence={"WINDOW": WINDOW},
-        clock=clock,
-        schedule=manual_schedule(clock),
-    )
+def _redis[B: FakeServerBroker](
+    server: fakeredis.FakeServer, broker_class: type[B] = FakeServerBroker
+) -> B:
+    return broker_class(server, presence={"WINDOW": WINDOW}, schedule=manual_schedule)
 
 
-def _memory(**presence: object) -> MemoryBroker:
-    return MemoryBroker(
-        presence={"WINDOW": WINDOW, **presence},
-        clock=lambda: 0.0,
-        schedule=manual_schedule(lambda: 0.0),
-    )
+def _memory() -> MemoryBroker:
+    return MemoryBroker(presence={"WINDOW": WINDOW}, schedule=manual_schedule)
 
 
 def _details(recorder) -> list[object]:
@@ -101,31 +95,10 @@ def _details(recorder) -> list[object]:
     ]
 
 
-def _first(stream: Iterator[Message | None]) -> Message:
-    deadline = time.monotonic() + 5
-    for item in stream:
-        if item is not None:
-            return item
-        if time.monotonic() > deadline:
-            break
-    pytest.fail("No message arrived on the subscription within five seconds.")
-
-
-def _until_idle(stream: Iterator[Message | None]) -> list[Message]:
-    received: list[Message] = []
-    for _ in range(500):
-        item = next(stream)
-        if item is None and received:
-            return received
-        if item is not None:
-            received.append(item)
-    pytest.fail("The subscription never went idle after its messages.")
-
-
 def test_snapshot_survives_the_death_of_the_process_owning_the_window(
     server, clock
 ) -> None:
-    owner, other = _redis(server, clock), _redis(server, clock)
+    owner, other = _redis(server), _redis(server)
     owner.join(TOPIC, "c3", None, 30)
     owner.presence_schedule = PresenceSchedule(lambda _topic: None, threaded=False)
     other.join(TOPIC, "c2", None, 30)
@@ -145,18 +118,18 @@ def test_snapshot_survives_the_death_of_the_process_owning_the_window(
 def test_redis_snapshot_reads_and_publishes_in_one_script(
     server, clock, monkeypatch
 ) -> None:
-    broker = _redis(server, clock)
+    broker = _redis(server)
 
     def refuse(*_args: object) -> None:
         raise AssertionError
 
     monkeypatch.setattr(broker, "publish", refuse)
     monkeypatch.setattr(broker, "broadcast", refuse)
-    with broker.subscribe([TOPIC], timeout=0.01) as stream:
+    with broker.subscribe([TOPIC], timeout=WAIT) as stream:
         broker.join(TOPIC, "a", {"id": 1}, 30)
         clock.advance(WINDOW + 0.01)
         broker.presence_schedule.run_due()
-        message = _first(stream)
+        message = next(stream)
 
     assert not message.numbered
     assert message.envelope.ops[0].extras["detail"] == {
@@ -167,8 +140,8 @@ def test_redis_snapshot_reads_and_publishes_in_one_script(
     broker.close()
 
 
-def test_redis_snapshot_publishes_without_a_change_state(server, clock) -> None:
-    broker = _redis(server, clock)
+def test_redis_snapshot_publishes_without_a_change_state(server) -> None:
+    broker = _redis(server)
     with capture_signals(message_published) as recorder:
         broker.announce_presence(TOPIC)
 
@@ -176,39 +149,89 @@ def test_redis_snapshot_publishes_without_a_change_state(server, clock) -> None:
     broker.close()
 
 
-def test_redis_keys_extend_only_once_half_their_span_is_left(server, clock) -> None:
-    broker = _redis(server, clock)
-    key = broker.topic_key("presence", TOPIC)
-    broker.join(TOPIC, "a", None, 30)
+@pytest.mark.parametrize(
+    "members",
+    [
+        pytest.param([None, None], id="unnamed"),
+        pytest.param([{"tags": [], "of": {}}, {"name": "a\nb"}, None], id="named"),
+    ],
+)
+def test_redis_announcer_and_subscriber_hold_one_equal_snapshot(
+    server, members: list[dict[str, object] | None]
+) -> None:
+    broker = _redis(server)
+    for index, member in enumerate(members):
+        broker.join(TOPIC, f"c{index}", member, 30)
+    with (
+        capture_signals(message_published) as recorder,
+        broker.subscribe([TOPIC], timeout=WAIT) as stream,
+    ):
+        broker.announce_presence(TOPIC)
+        received = next(stream)
 
-    assert broker._redis.pttl(key) == 60_000
-    clock.advance(10)
-    broker.touch(TOPIC, "a", 30)
-    assert broker._redis.pttl(key) == 50_000
-    clock.advance(25)
-    broker.touch(TOPIC, "a", 30)
-    assert broker._redis.pttl(key) == 60_000
+    [event] = recorder
+    assert received == event.kwargs["message"]
+    assert received.envelope == presence_envelope(broker.presence(TOPIC))
     broker.close()
 
 
-async def test_redis_async_scripts_are_bound_once_per_loop(server, clock) -> None:
-    broker = _redis(server, clock)
-    first = broker._loop_client().scripts
-    await broker.ajoin(TOPIC, "a", None, 30)
-    assert broker._loop_client().scripts is first
-    bound = [getattr(first, field.name) for field in fields(first)]
-    assert len(bound) == 7
-    assert len({id(script) for script in bound}) == 7
+def test_redis_snapshot_carries_the_asset_version_of_its_publisher(
+    server, monkeypatch
+) -> None:
+    broker = _redis(server)
+    with broker.subscribe([TOPIC], timeout=WAIT) as stream:
+        with monkeypatch.context() as patched:
+            patched.setattr(presence_module, "asset_version", lambda: "publisher")
+            broker.announce_presence(TOPIC)
+        assert next(stream).envelope.version == "publisher"
+    broker.close()
+
+
+def test_redis_keys_extend_only_once_half_their_span_is_left(server, clock) -> None:
+    broker = _redis(server)
+    key = broker.topic_key("presence", TOPIC)
+    broker.join(TOPIC, "a", None, 30)
+
+    assert broker.store.pttl(key) == 60_000
+    clock.advance(10)
+    broker.touch(TOPIC, "a", 30)
+    assert broker.store.pttl(key) == 50_000
+    clock.advance(25)
+    broker.touch(TOPIC, "a", 30)
+    assert broker.store.pttl(key) == 60_000
+    broker.close()
+
+
+async def test_redis_registers_a_script_once_per_client(server, monkeypatch) -> None:
+    broker = _redis(server)
+    await broker.apresence(TOPIC)
+    registered: list[str] = []
+    for client in broker.clients:
+        register = client.register_script
+
+        def spy(script: str, register=register) -> object:
+            registered.append(script)
+            return register(script)
+
+        monkeypatch.setattr(client, "register_script", spy)
+    for _ in range(3):
+        broker.join(TOPIC, "a", None, 30)
+        await broker.ajoin(TOPIC, "b", None, 30)
+        await broker.apresence(TOPIC)
+
+    assert len(registered) == 2
+    assert len(set(registered)) == 1
     await broker.aclose()
 
 
-_CALLS: dict[str, tuple[str, tuple[object, ...]]] = {
-    "publish": ("publish", (refresh_envelope(),)),
-    "join": ("join", ("a", None, 30)),
-    "touch": ("touch", ("a", 30)),
-    "leave": ("leave", ("a",)),
-    "snapshot": ("presence", ()),
-    "announce": ("announce_presence", ()),
+_CALLS: dict[str, tuple[object, ...]] = {
+    "publish": (refresh_envelope(),),
+    "replay": (Position("e1", 1),),
+    "join": ("a", None, 30),
+    "touch": ("a", 30),
+    "leave": ("a",),
+    "presence": (),
+    "announce_presence": (),
 }
 
 
@@ -222,52 +245,36 @@ _CALLS: dict[str, tuple[str, tuple[object, ...]]] = {
     ],
     ids=["readonly", "oom", "clusterdown", "tryagain"],
 )
-@pytest.mark.parametrize("script", sorted(_CALLS))
+@pytest.mark.parametrize("method", sorted(_CALLS))
 async def test_redis_reports_an_unavailable_server_as_a_broker_failure(
-    server, clock, monkeypatch, script: str, failure: Exception
+    server, method: str, failure: Exception
 ) -> None:
-    broker = _redis(server, clock)
-    method, args = _CALLS[script]
-
-    def refuse(**_kwargs: object) -> None:
-        raise failure
-
-    async def arefuse(**_kwargs: object) -> None:
-        raise failure
-
-    monkeypatch.setattr(
-        broker, "_scripts", replace(broker._scripts, **{script: refuse})
-    )
+    broker = _redis(server)
+    broker.failure = failure
     with pytest.raises(BrokerConnectionError) as caught:
-        getattr(broker, method)(TOPIC, *args)
+        getattr(broker, method)(TOPIC, *_CALLS[method])
     assert caught.value.__cause__ is failure
-    entry = broker._loop_client()
-    refusing = entry._replace(scripts=replace(entry.scripts, **{script: arefuse}))
-    monkeypatch.setattr(broker, "_loop_client", lambda: refusing)
     with pytest.raises(BrokerConnectionError) as caught:
-        await getattr(broker, f"a{method}")(TOPIC, *args)
+        await getattr(broker, f"a{method}")(TOPIC, *_CALLS[method])
     assert caught.value.__cause__ is failure
+    broker.failure = None
     await broker.aclose()
 
 
-def test_redis_leaves_a_script_error_untranslated(server, clock, monkeypatch) -> None:
-    broker = _redis(server, clock)
-    failure = redis.ResponseError("ERR user_script:1: Script attempted to access")
+def test_redis_leaves_a_script_error_untranslated(server) -> None:
+    broker = _redis(server)
+    broker.failure = redis.ResponseError("ERR user_script:1: Script attempted")
 
-    def refuse(**_kwargs: object) -> None:
-        raise failure
-
-    monkeypatch.setattr(broker, "_scripts", replace(broker._scripts, leave=refuse))
     with pytest.raises(redis.ResponseError):
         broker.leave(TOPIC, "a")
     broker.close()
 
 
-def test_redis_broadcast_reaches_subscribers_unnumbered(server, clock) -> None:
-    broker = _redis(server, clock)
-    with broker.subscribe([TOPIC], timeout=0.01) as stream:
+def test_redis_broadcast_reaches_subscribers_unnumbered(server) -> None:
+    broker = _redis(server)
+    with broker.subscribe([TOPIC], timeout=WAIT) as stream:
         sent = broker.broadcast(TOPIC, refresh_envelope())
-        received = _first(stream)
+        received = next(stream)
 
     assert received == sent
     assert not received.numbered
@@ -288,7 +295,7 @@ def test_announce_broadcasts_a_custom_broker_snapshot() -> None:
     broker.join(TOPIC, "a", None, 30)
     with (
         capture_signals(message_published) as recorder,
-        broker.subscribe([TOPIC], timeout=0.01) as stream,
+        broker.subscribe([TOPIC], timeout=WAIT) as stream,
     ):
         announce(broker, TOPIC)
         message = next(stream)
@@ -297,8 +304,7 @@ def test_announce_broadcasts_a_custom_broker_snapshot() -> None:
     assert _details(recorder) == [{"count": 1}]
 
 
-def test_failed_snapshot_is_queued_again_after_the_retry(caplog) -> None:
-    now = [0.0]
+def test_failed_snapshot_is_queued_again_after_the_retry(clock, caplog) -> None:
     attempts: list[str] = []
 
     def flaky(topic: str) -> None:
@@ -306,13 +312,13 @@ def test_failed_snapshot_is_queued_again_after_the_retry(caplog) -> None:
         if len(attempts) == 1:
             raise ConnectionError(topic)
 
-    schedule = PresenceSchedule(flaky, clock=lambda: now[0], threaded=False, retry=5)
+    schedule = PresenceSchedule(flaky, threaded=False, retry=5)
     schedule.schedule("room:1", 0)
 
     assert schedule.run_due() == 1
     assert schedule.pending() == ("room:1",)
     assert schedule.run_due() == 0
-    now[0] = 5
+    clock.advance(5)
     assert schedule.run_due() == 1
     assert schedule.pending() == ()
     assert attempts == ["room:1", "room:1"]
@@ -323,7 +329,7 @@ def test_failed_snapshot_is_not_queued_twice_or_after_close() -> None:
     def fail(topic: str) -> None:
         raise ConnectionError(topic)
 
-    schedule = PresenceSchedule(fail, clock=lambda: 0.0, threaded=False, retry=5)
+    schedule = PresenceSchedule(fail, threaded=False, retry=5)
     schedule.schedule("room:1", 0)
     schedule.schedule("room:1", 0)
 
@@ -337,12 +343,13 @@ def test_failed_snapshot_is_not_queued_twice_or_after_close() -> None:
 
 def test_rescheduling_a_topic_keeps_its_earlier_deadline() -> None:
     published: list[str] = []
-    schedule = PresenceSchedule(published.append, clock=lambda: 0.0, threaded=False)
-    schedule.schedule("room:1", 10)
-    schedule.schedule("room:1", 5)
+    with ManualClock():
+        schedule = PresenceSchedule(published.append, threaded=False)
+        schedule.schedule("room:1", 10)
+        schedule.schedule("room:1", 5)
 
-    assert schedule.pending() == ("room:1",)
-    assert schedule.run_due(5) == 1
+        assert schedule.pending() == ("room:1",)
+        assert schedule.run_due(5) == 1
     assert published == ["room:1"]
 
 
@@ -354,7 +361,7 @@ def test_closing_a_schedule_publishes_what_is_pending(caplog) -> None:
             raise ConnectionError(topic)
         published.append(topic)
 
-    schedule = PresenceSchedule(publish, clock=lambda: 0.0, threaded=False)
+    schedule = PresenceSchedule(publish, threaded=False)
     schedule.schedule("room:2", 9)
     schedule.schedule("room:1", 5)
     schedule.schedule("room:bad", 7)
@@ -367,26 +374,24 @@ def test_closing_a_schedule_publishes_what_is_pending(caplog) -> None:
 
 
 def test_fork_hook_resets_every_broker_schedule(server, clock) -> None:
+    known = set(threading.enumerate())
     memory = MemoryBroker()
     remote = FakeServerBroker(server)
     memory.presence_schedule.schedule(TOPIC, 60)
     remote.presence_schedule.schedule(TOPIC, 60)
-    schedules = (memory.presence_schedule, remote.presence_schedule)
-    held = [(schedule._condition, schedule._thread) for schedule in schedules]
+    until(lambda: len(clock.armed) == 2)
+    orphaned = set(threading.enumerate()) - known
 
     FORK.move()
 
-    for schedule in schedules:
-        assert schedule._thread is None
-        assert schedule.pending() == ()
-    assert memory.presence_schedule._condition is not held[0][0]
+    assert memory.presence_schedule.pending() == ()
+    assert remote.presence_schedule.pending() == ()
     memory.close()
     remote.close()
-    # A forked child has no parent threads, so the ones the move orphaned are woken here.
-    for condition, thread in held:
-        with condition:
-            condition.notify_all()
-        assert thread is not None
+    # A forked child has no parent threads, so the ones the move orphaned wake here.
+    clock.advance(60)
+    assert len(orphaned) == 2
+    for thread in orphaned:
         thread.join(WAIT)
         assert not thread.is_alive()
 
@@ -578,7 +583,7 @@ def test_sse_shows_members_only_to_an_identifying_stream(memory, sync_stream) ->
     naming = sync_stream(f"{_HERE}.identify")
     assert _detail(next(naming)) == {"count": 2, "members": [identify(None, TOPIC)]}
     plain = sync_stream(False)
-    memory.presence_schedule.run_due(10)
+    memory.presence_schedule.run_due(math.inf)
 
     member = [identify(None, TOPIC)]
     assert _detail(next(counting)) == {"count": 2}
@@ -607,7 +612,7 @@ async def test_asgi_snapshot_after_hello_hides_the_members_of_a_count_stream(
     snapshot = await anext(source)
     memory.presence_schedule.schedule(TOPIC, 0)
     memory.leave(TOPIC, "other")
-    memory.presence_schedule.run_due(10)
+    memory.presence_schedule.run_due(math.inf)
     live = await anext(source)
     await source.aclose()
     assert isinstance(snapshot, Message)
@@ -656,7 +661,7 @@ async def test_websocket_shows_members_only_to_an_identifying_ticket(
     tasks.append(await _ws_open(ports[1], tickets[1], broker))
     second = await _ws_detail(ports[1])
     tasks.append(await _ws_open(ports[2], tickets[2], broker))
-    broker.presence_schedule.run_due(10)
+    broker.presence_schedule.run_due(math.inf)
     live = [await _ws_detail(port) for port in ports]
     for port, task in zip(ports, tasks, strict=True):
         port.disconnect()
@@ -674,13 +679,13 @@ async def test_websocket_shows_members_only_to_an_identifying_ticket(
 
 @pytest.mark.parametrize("malformed", ["not json", "[1]"])
 def test_redis_snapshot_skips_a_malformed_member_and_keeps_the_others(
-    server, clock, malformed: str, caplog
+    server, clock: ServerClock, malformed: str, caplog
 ) -> None:
-    broker = _redis(server, clock)
+    broker = _redis(server)
     broker.join(TOPIC, "a", {"id": 1}, 30)
-    deadline = clock.now * 1000 + 30_000
-    broker._redis.zadd(broker.topic_key("attendees", TOPIC), {malformed: deadline})
-    broker._redis.zadd(broker.topic_key("order", TOPIC), {malformed: clock.now * 1000})
+    now = clock.now() * 1000
+    broker.store.zadd(broker.topic_key("attendees", TOPIC), {malformed: now + 30_000})
+    broker.store.zadd(broker.topic_key("order", TOPIC), {malformed: now})
 
     assert broker.presence(TOPIC) == Presence(2, ({"id": 1},))
     assert "Skipped a malformed presence member" in caplog.text
@@ -696,9 +701,9 @@ def test_redis_snapshot_skips_a_malformed_member_and_keeps_the_others(
     ],
 )
 def test_redis_presence_lists_members_in_arrival_order_on_a_frozen_clock(
-    server, clock, steps: list[tuple[str, int | None]], order: list[int]
+    server, steps: list[tuple[str, int | None]], order: list[int]
 ) -> None:
-    broker = _redis(server, clock)
+    broker = _redis(server)
     for connection, member in steps:
         if member is None:
             broker.leave(TOPIC, connection)
@@ -710,7 +715,7 @@ def test_redis_presence_lists_members_in_arrival_order_on_a_frozen_clock(
 
 
 def _lasting(broker: FakeServerBroker) -> dict[str, int]:
-    return {key: broker._redis.pttl(key) for key in broker._redis.scan_iter("next:*")}
+    return {key: broker.store.pttl(key) for key in broker.store.scan_iter("next:*")}
 
 
 def _expiring(broker: FakeServerBroker) -> None:
@@ -754,7 +759,7 @@ def _lapsing(broker: FakeServerBroker, clock: ServerClock) -> None:
 
 def _persisted(broker: FakeServerBroker, clock: ServerClock) -> None:
     broker.join(TOPIC, "a", None, 30)
-    broker._redis.persist(broker.topic_key("state", TOPIC))
+    broker.store.persist(broker.topic_key("state", TOPIC))
     broker.leave(TOPIC, "a")
 
 
@@ -764,7 +769,7 @@ def _persisted(broker: FakeServerBroker, clock: ServerClock) -> None:
 def test_redis_presence_keys_always_expire_and_vanish_once_the_topic_empties(
     server, clock, scenario: Callable[[FakeServerBroker, ServerClock], None]
 ) -> None:
-    broker = _redis(server, clock)
+    broker = _redis(server)
     scenario(broker, clock)
     _expiring(broker)
     clock.advance(WINDOW + 0.01)
@@ -776,36 +781,33 @@ def test_redis_presence_keys_always_expire_and_vanish_once_the_topic_empties(
     broker.close()
 
 
-@pytest.mark.parametrize("step", range(1, 7))
+@pytest.mark.parametrize("moment", ["before", "after"])
 def test_redis_snapshots_of_two_brokers_end_on_the_latest_change(
-    server, clock, monkeypatch, step: int
+    server, moment: str
 ) -> None:
-    first, second, watcher = (_redis(server, clock) for _ in range(3))
+    first = _redis(server, InterleavedServerBroker)
+    second, watcher = _redis(server), _redis(server)
     first.join(TOPIC, "a", {"id": 1}, 30)
-    calls = [0]
-    execute = first._redis.execute_command
 
-    def interleaved(*args: object, **options: object) -> object:
-        result = execute(*args, **options)
-        calls[0] += 1
-        if calls[0] == step:
-            second.join(TOPIC, "b", {"id": 2}, 30)
-            second.announce_presence(TOPIC)
-        return result
+    def intrude() -> None:
+        second.join(TOPIC, "b", {"id": 2}, 30)
+        second.announce_presence(TOPIC)
 
-    monkeypatch.setattr(first._redis, "execute_command", interleaved)
-    with watcher.subscribe([TOPIC], timeout=0.01) as stream:
+    setattr(first, moment, intrude)
+    with watcher.subscribe([TOPIC], timeout=WAIT) as stream:
         first.announce_presence(TOPIC)
-        received = _until_idle(stream)
+        last = watcher.broadcast(TOPIC, refresh_envelope())
+        received = list(itertools.takewhile(lambda message: message != last, stream))
 
     latest = received[-1].envelope.ops[0].extras["detail"]
+    assert latest["count"] == 2
     assert latest == watcher.presence(TOPIC).as_detail()
     for broker in (first, second, watcher):
         broker.close()
 
 
 def test_last_leave_under_a_dead_window_announces_once_it_closes(server, clock) -> None:
-    owner, other = _redis(server, clock), _redis(server, clock)
+    owner, other = _redis(server), _redis(server)
     owner.join(TOPIC, "a", None, 30)
     owner.leave(TOPIC, "a")
     owner.presence_schedule = PresenceSchedule(lambda _topic: None, threaded=False)
@@ -828,7 +830,7 @@ def test_last_leave_under_a_dead_window_announces_once_it_closes(server, clock) 
 def test_last_leave_under_a_live_window_announces_the_change_once(
     server, clock
 ) -> None:
-    owner, other = _redis(server, clock), _redis(server, clock)
+    owner, other = _redis(server), _redis(server)
     owner.join(TOPIC, "a", None, 30)
     other.join(TOPIC, "b", None, 30)
     owner.leave(TOPIC, "a")

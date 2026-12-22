@@ -4,9 +4,9 @@ import heapq
 import json
 import logging
 import threading
-import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Protocol, runtime_checkable
@@ -15,13 +15,14 @@ from django.core.exceptions import ImproperlyConfigured
 
 from next.bridge.tasks import contextless
 from next.bridge.workers import shared_pool
-from next.caches import FORK
+from next.caches import FORK, lock
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.scopes import scope_value
 from next.conf.shapes import int_between, positive_number
 from next.connections import checked, close_connections
 from next.partial.envelope import Envelope, Patch
 from next.partial.manager import asset_version
+from next.ports import current_clock
 
 from .errors import InvalidMemberError
 from .lifecycle import published
@@ -207,23 +208,20 @@ def decode_member(payload: object) -> Member | None:
     return decoded
 
 
-def presence_event(detail: object) -> Envelope:
-    """Build the topic envelope of a `next:presence` event carrying any detail.
+def presence_envelope(snapshot: Presence, version: str | None = None) -> Envelope:
+    """Build the topic envelope of a snapshot, at this process's version when None.
 
     The builder refuses framework event names, so the op is assembled here instead.
     """
-    op = Patch(op="event", extras={"name": EVENT, "detail": detail})
-    return Envelope(version=asset_version(), ops=(op,))
+    op = Patch(op="event", extras={"name": EVENT, "detail": snapshot.as_detail()})
+    return Envelope(version=asset_version() if version is None else version, ops=(op,))
 
 
-def presence_envelope(snapshot: Presence) -> Envelope:
-    """Build the topic envelope of a snapshot, the `next:presence` event op."""
-    return presence_event(snapshot.as_detail())
-
-
-def snapshot_message(topic: str, snapshot: Presence, published_at: float) -> Message:
+def snapshot_message(
+    topic: str, snapshot: Presence, published_at: float, version: str | None = None
+) -> Message:
     """Return the unnumbered message that carries a snapshot to live subscribers."""
-    return Message(topic, 0, presence_envelope(snapshot), published_at)
+    return Message(topic, 0, presence_envelope(snapshot, version), published_at)
 
 
 def subscriber_snapshot(
@@ -317,7 +315,6 @@ class PresenceSchedule:
         self,
         publish: Callable[[str], object],
         *,
-        clock: Callable[[], float] = time.monotonic,
         threaded: bool = True,
         retry: float = 1.0,
     ) -> None:
@@ -326,7 +323,6 @@ class PresenceSchedule:
         A failed snapshot waits `retry` seconds before its topic is tried again.
         """
         self._publish = publish
-        self._clock = clock
         self._threaded = threaded
         self._retry = retry
         self._closed = False
@@ -337,25 +333,26 @@ class PresenceSchedule:
         """Drop the pending topics, the lock and the thread, as a forked child must."""
         self._due: list[tuple[float, str]] = []
         self._queued: dict[str, float] = {}
-        self._condition = threading.Condition()
+        self._lock = lock()
+        self._waiter: Future[None] | None = None
         self._thread: threading.Thread | None = None
 
     def schedule(self, topic: str, delay: float) -> None:
         """Publish the snapshot of a topic `delay` seconds from now."""
-        with self._condition:
+        with self._lock:
             if self._closed:
                 return
-            self._push(topic, self._clock() + delay)
+            self._push(topic, current_clock().now() + delay)
             if self._threaded and self._thread is None:
                 self._thread = threading.Thread(
                     target=self._run, name="next-realtime-presence", daemon=True
                 )
                 contextless(self._thread.start)
-            self._condition.notify()
+            self._wake()
 
     def pending(self) -> tuple[str, ...]:
         """Return the topics waiting for their window to close, soonest first."""
-        with self._condition:
+        with self._lock:
             return tuple(
                 topic
                 for due, topic in sorted(self._due)
@@ -367,9 +364,9 @@ class PresenceSchedule:
 
         A failed topic is logged and queued again, so one topic cannot stop the others.
         """
-        moment = self._clock() if now is None else now
+        moment = current_clock().now() if now is None else now
         ripe: list[str] = []
-        with self._condition:
+        with self._lock:
             while self._due and self._due[0][0] <= moment:
                 due, topic = heapq.heappop(self._due)
                 if self._queued.get(topic) != due:
@@ -386,11 +383,17 @@ class PresenceSchedule:
 
     def _again(self, topic: str) -> None:
         """Queue a failed topic `retry` seconds out unless it is pending already."""
-        with self._condition:
+        with self._lock:
             if self._closed or topic in self._queued:
                 return
-            self._push(topic, self._clock() + self._retry)
-            self._condition.notify()
+            self._push(topic, current_clock().now() + self._retry)
+            self._wake()
+
+    def _wake(self) -> None:
+        """Let the waiting thread read the queue again, called under the lock."""
+        waiter, self._waiter = self._waiter, None
+        if waiter is not None:
+            waiter.set_result(None)
 
     def _push(self, topic: str, due: float) -> None:
         """Queue a topic once, keeping the earliest deadline requested."""
@@ -424,7 +427,7 @@ class PresenceSchedule:
 
     def _drain(self) -> tuple[tuple[str, ...], threading.Thread | None]:
         """Refuse new topics, wake the thread and return it with the pending topics."""
-        with self._condition:
+        with self._lock:
             self._closed = True
             ripe = tuple(
                 topic
@@ -433,7 +436,7 @@ class PresenceSchedule:
             )
             self._due.clear()
             self._queued.clear()
-            self._condition.notify_all()
+            self._wake()
             return ripe, self._thread
 
     def _run(self) -> None:
@@ -450,15 +453,17 @@ class PresenceSchedule:
 
     def _await_due(self) -> bool:
         """Wait for the soonest window to close, false once idle or closed."""
-        with self._condition:
-            while True:
+        while True:
+            clock = current_clock()
+            with self._lock:
                 if self._closed or not self._due:
                     self._thread = None
                     return False
-                wait = self._due[0][0] - self._clock()
-                if wait <= 0:
+                until = self._due[0][0]
+                if until <= clock.now():
                     return True
-                self._condition.wait(wait)
+                waiter = self._waiter = Future()
+            clock.wait(waiter, until)
 
 
 type Scheduler = Callable[[Callable[[str], object]], PresenceSchedule]
@@ -474,17 +479,12 @@ class PresenceWindow(ABC):
     presence_schedule: PresenceSchedule
 
     def keep_presence(
-        self,
-        limits: Mapping[str, object] | None,
-        schedule: Scheduler | None,
-        clock: Callable[[], float],
+        self, limits: Mapping[str, object] | None, schedule: Scheduler | None
     ) -> None:
         """Read the limits and build the schedule that calls `announce_presence`."""
         self.presence_limits = presence_limits(limits)
         if schedule is None:
-            schedule = partial(
-                PresenceSchedule, clock=clock, retry=self.presence_limits.window
-            )
+            schedule = partial(PresenceSchedule, retry=self.presence_limits.window)
         self.presence_schedule = schedule(self.announce_presence)
 
     def schedule_presence(self, topic: str) -> None:

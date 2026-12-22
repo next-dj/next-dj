@@ -1,8 +1,7 @@
 """Per-connection limits of a WebSocket, its ping interval and its upstream frames."""
 
 import math
-import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Self, TypeGuard
 
@@ -12,6 +11,7 @@ from next.bridge.workers import default_size
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.scopes import scope_setting, scope_value
 from next.conf.shapes import int_between, positive_number
+from next.ports import current_clock
 
 from .frames import MAX_INBOUND_BYTES
 
@@ -269,25 +269,22 @@ class SocketLimits:
 
 
 class TokenBucket:
-    """Admit frames at a steady rate with room for a burst, on the socket's clock."""
+    """Admit frames at a steady rate with room for a burst."""
 
-    __slots__ = ("_burst", "_clock", "_rate", "_since", "_tokens")
+    __slots__ = ("_burst", "_rate", "_since", "_tokens")
 
-    def __init__(
-        self, rate: float, burst: int, *, clock: Callable[[], float] = time.monotonic
-    ) -> None:
+    def __init__(self, rate: float, burst: int) -> None:
         """Start full, so a fresh connection may spend its whole burst at once."""
         self._rate = rate
         self._burst = float(burst)
-        self._clock = clock
         self._tokens = float(burst)
-        self._since = clock()
+        self._since = current_clock().now()
 
     def take(self) -> bool:
         """Spend one token, False when the bucket is empty and the frame is refused."""
-        now = self._clock()
-        elapsed = max(0.0, now - self._since)
-        self._tokens = min(self._burst, self._tokens + elapsed * self._rate)
+        now = current_clock().now()
+        earned = (now - self._since) * self._rate
+        self._tokens = min(self._burst, self._tokens + earned)
         self._since = now
         if self._tokens < 1:
             return False

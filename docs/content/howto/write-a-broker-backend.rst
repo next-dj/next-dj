@@ -29,8 +29,9 @@ For the async side it either implements ``open_feed(probe)`` or overrides ``asub
 ``open_feed`` returns a ``BrokerFeed`` of ``next.realtime.hub``, one multiplexed subscription that the hub of each event loop reads for every stream on that loop, listening to a topic only while a stream reads it.
 The hub decodes each message once and hands it to a bounded queue per stream, ``QUEUE_SIZE`` long, where a full queue drops its oldest message and sends ``message_dropped``.
 The constructor receives the whole ``BROKER`` entry and exposes its ``OPTIONS`` as ``self.options``, and ``manage.py check`` hands them to the ``check_options`` classmethod of the backend.
-``check_options(options)`` receives the ``OPTIONS`` mapping and returns a list of Django system check messages, empty by default.
-A third-party broker overrides it to report a bad or missing option as an error before the first request.
+``check_options(options)`` receives the ``OPTIONS`` mapping and returns a list of Django system check messages, one for each option outside its shape in ``option_section``, where ``QUEUE_SIZE`` is declared.
+The constructor refuses the same values, so a server that runs no checks never starts on them.
+A third-party broker adds its keys to ``option_section``, and overrides ``check_options`` with a call to ``super()`` for what a shape cannot express, such as a missing option.
 ``check_deployment(options)`` takes the same mapping under ``manage.py check --deploy`` alone and returns the warnings for a setting that works in development but not in production, empty by default.
 One instance serves the process, so every method runs from many threads and event loops at once.
 
@@ -111,7 +112,7 @@ Store that string as the identity of the member, because connections with an equ
 ``decode_member`` reads it back and skips a malformed row.
 
 ``PresenceWindow`` is the mixin the shipped brokers share.
-``keep_presence(limits, schedule, clock)`` reads ``REALTIME['PRESENCE']`` into ``self.presence_limits`` when ``limits`` is ``None`` and builds ``self.presence_schedule``, the ``PresenceSchedule`` that calls ``announce_presence(topic)`` on a daemon thread once a window closes.
+``keep_presence(limits, schedule)`` reads ``REALTIME['PRESENCE']`` into ``self.presence_limits`` when ``limits`` is ``None`` and builds ``self.presence_schedule``, the ``PresenceSchedule`` that calls ``announce_presence(topic)`` on a daemon thread once a window closes.
 ``schedule`` is ``None`` for that default, or a callable that receives the hook and returns a schedule, which is how a test runs windows by hand.
 ``announce_presence`` is the abstract hook that every presence broker implements, and ``announce(broker, topic)`` is its usual body, reading the current snapshot and sending it through ``broker.broadcast``.
 ``aannounce_presence`` is its asynchronous twin, which runs ``announce_presence`` on ``next.bridge.workers.shared_pool`` by default, and a broker with an asynchronous client overrides it and awaits ``presence_schedule.aclose(self.aannounce_presence)`` in ``aclose``.
@@ -157,7 +158,7 @@ When more than one process announces, read the snapshot, record its version, and
            schedule: Scheduler | None = None,
        ) -> None:
            super().__init__(config)
-           self.keep_presence(None, schedule, time.monotonic)
+           self.keep_presence(None, schedule)
 
        def join(self, topic, connection, member, ttl) -> None:
            limits = self.presence_limits
@@ -247,10 +248,19 @@ The subclass below reaches the primary through Sentinel and names its keys witho
    from redis.asyncio.sentinel import Sentinel as AsyncSentinel
    from redis.sentinel import Sentinel
 
+   from next.conf.shapes import Shape, text
    from next.realtime import RedisBroker
+
+   def addresses(value: object) -> bool:
+       return isinstance(value, list | tuple) and all(len(pair) == 2 for pair in value)
 
    class SentinelBroker(RedisBroker):
        """Reach the Redis primary through Sentinel under the untagged key names."""
+
+       option_section = RedisBroker.option_section | {
+           "SENTINELS": Shape(addresses, "a list of host and port pairs"),
+           "SERVICE": Shape(text, "the name of a monitored primary"),
+       }
 
        def create_client(
            self, url: str, options: Mapping[str, object], *, asynchronous: bool
@@ -267,7 +277,7 @@ The subclass below reaches the primary through Sentinel and names its keys witho
            return f"{prefix}:{kind}:{topic}"
 
 The default ``topic_key`` returns ``<PREFIX>:seq:{<topic>}`` and ``<PREFIX>:log:{<topic>}``.
-The braces are a Redis Cluster hash tag that keeps the keys of a topic in one slot, since the publish script and the replay transaction touch them together.
+The braces are a Redis Cluster hash tag that keeps the keys of a topic in one slot, since the publish script and the replay script touch them together.
 The override drops the tag.
 That suits a single primary behind Sentinel and breaks the script on Cluster.
 An override for Cluster keeps ``{<topic>}`` in every key and returns a distinct key per ``kind``.
@@ -303,8 +313,9 @@ Register the backend
        },
    }
 
-``RedisBroker.check_options`` validates the keys ``RedisBroker`` reads and reports no unknown key for a subclass.
-A missing ``SENTINELS`` or ``SERVICE`` therefore raises ``KeyError`` when the broker is created, unless the subclass overrides ``check_options`` to report it.
+``option_section`` adds the two keys to the ones ``RedisBroker`` reads, so ``manage.py check`` and the constructor refuse a wrong value of either, and a mistyped key is reported as :checkcode:`next.conf.E001`.
+A subclass that leaves the attribute alone has only the keys of ``RedisBroker`` checked and none reported as unknown.
+A missing ``SENTINELS`` or ``SERVICE`` raises ``KeyError`` when the broker is created, unless the subclass overrides ``check_options`` to report it.
 A publisher outside Django passes ``replay={"SIZE": 100, "TTL": 300}`` to the constructor, which then reads no replay setting.
 
 .. _howto-write-a-broker-backend-tests:

@@ -1,5 +1,4 @@
 import asyncio
-import json
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, ExitStack
 
@@ -7,7 +6,7 @@ import pytest
 
 from next.realtime.backends import MemoryBroker
 from next.realtime.messages import Message
-from next.realtime.redis.pubsub import decode_message
+from next.realtime.redis.codec import decode_message, encode_body
 from tests.benchmarks.factories import medium_envelope, small_envelope
 
 
@@ -121,6 +120,6 @@ class TestBenchDecodeMessage:
     @pytest.mark.benchmark(group="realtime.fanout")
     def test_decode(self, envelope_factory, benchmark) -> None:
         sent = Message("room:1", 3, envelope_factory(), 1.5, "0123456789abcdef")
-        payload = json.dumps(sent.as_dict())
+        payload = f"{sent.seq}\n{sent.epoch}\n{encode_body(sent)}"
         message = benchmark(decode_message, payload)
         assert message == sent

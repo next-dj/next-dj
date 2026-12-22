@@ -1,7 +1,9 @@
 import asyncio
 import threading
 import time
-from contextlib import ExitStack
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
+from queue import SimpleQueue
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
@@ -21,7 +23,7 @@ from tests.support.realtime import (
     anext_item,
     refresh_envelope,
 )
-from tests.support.waits import until_loop
+from tests.support.waits import WAIT, until, until_loop
 
 
 def test_memory_publish_per_topic_numbers_sequences_and_epochs() -> None:
@@ -49,6 +51,39 @@ def test_memory_sync_subscriber_overflow_keeps_newest_messages() -> None:
         for _ in range(3):
             backend.publish("poll:1", refresh_envelope())
         assert [next(messages).seq for _ in range(2)] == [2, 3]
+
+
+@contextmanager
+def _once_read_waits(clock: ServerClock, act: Callable[[], object]) -> Generator[None]:
+    def run() -> None:
+        until(lambda: bool(clock.armed))
+        act()
+
+    actor = threading.Thread(target=run, daemon=True)
+    actor.start()
+    try:
+        yield
+    finally:
+        actor.join(WAIT)
+
+
+def test_memory_publication_wakes_a_waiting_sync_subscriber(clock: ServerClock) -> None:
+    backend = MemoryBroker()
+    with (
+        backend.subscribe(["poll:1"], timeout=15) as messages,
+        _once_read_waits(clock, lambda: backend.publish("poll:1", refresh_envelope())),
+    ):
+        assert next(messages).seq == 1
+
+
+def test_memory_close_wakes_a_waiting_sync_subscriber(clock: ServerClock) -> None:
+    backend = MemoryBroker()
+    with (
+        backend.subscribe(["poll:1"], timeout=15) as messages,
+        _once_read_waits(clock, backend.close),
+        pytest.raises(BrokerConnectionError, match="memory broker closed"),
+    ):
+        next(messages)
 
 
 def test_memory_fanout_thirty_bounded_subscribers_keep_newest() -> None:
@@ -120,10 +155,13 @@ async def test_memory_async_subscriber_thread_publish_is_delivered_in_order() ->
     await until_loop(lambda: backend._subscribers == {})
 
 
-async def test_memory_async_subscriber_idle_yields_none() -> None:
+async def test_memory_async_subscriber_idle_yields_none(clock: ServerClock) -> None:
     backend = MemoryBroker()
-    async with backend.asubscribe(["poll:1"], timeout=0.001) as messages:
-        assert await anext(messages) is None
+    async with backend.asubscribe(["poll:1"], timeout=15) as messages:
+        reading = asyncio.ensure_future(anext(messages))
+        await until_loop(lambda: clock.armed == (15,))
+        clock.advance(15)
+        assert await reading is None
 
 
 async def test_ingress_repeated_enqueue_coalesces_wakeups() -> None:
@@ -131,9 +169,13 @@ async def test_ingress_repeated_enqueue_coalesces_wakeups() -> None:
     message = MemoryBroker().publish("poll:1", refresh_envelope())
     assert ingress.enqueue(message) is _Queued.KEPT
     assert ingress.enqueue(message) is _Queued.KEPT
-    assert await ingress.drain(1) == (message, message)
-    ingress.wake.set()
-    assert await ingress.drain(0.001) == ()
+    assert await ingress.drain() == (message, message)
+    ingress.ready.set()
+    reading = asyncio.ensure_future(ingress.drain())
+    await asyncio.sleep(0)
+    assert not reading.done()
+    ingress.enqueue(message)
+    assert await reading == (message,)
 
 
 def test_ingress_of_a_closed_loop_is_dropped_on_publish() -> None:
@@ -154,19 +196,45 @@ async def test_ingress_that_falls_a_queue_behind_fails_its_feed() -> None:
     ingress.enqueue(message)
     ingress.enqueue(message)
     ingress.enqueue(message)
-    assert await ingress.drain(1) == (message,)
+    assert await ingress.drain() == (message,)
     with pytest.raises(BrokerConnectionError, match="fell a whole queue"):
-        await ingress.drain(1)
+        await ingress.drain()
 
 
 async def test_ingress_closed_while_idle_wakes_its_reader() -> None:
     ingress = _Ingress(asyncio.get_running_loop(), 1)
-    reading = asyncio.ensure_future(ingress.drain(5))
+    reading = asyncio.ensure_future(ingress.drain())
     await asyncio.sleep(0)
     ingress.close("gone")
     ingress.close("again")
     with pytest.raises(BrokerConnectionError, match="gone"):
         await reading
+
+
+class _JustRead(SimpleQueue):
+    """A queue the reader takes one message from right after the publisher sized it."""
+
+    def qsize(self) -> int:
+        """Return the size from before the read."""
+        return super().qsize() + 1
+
+
+def test_a_message_the_reader_took_first_is_not_reported_as_dropped() -> None:
+    subscriber = _SyncSubscriber(1)
+    subscriber.queue = _JustRead()
+    message = MemoryBroker().publish("poll:1", refresh_envelope())
+    assert subscriber.enqueue(message) is _Queued.KEPT
+    assert subscriber.take(WAIT) == message
+
+
+def test_a_drop_that_races_a_read_is_reported() -> None:
+    subscriber = _SyncSubscriber(2)
+    subscriber.queue = _JustRead()
+    broker = MemoryBroker()
+    first, second = (broker.publish("poll:1", refresh_envelope()) for _ in range(2))
+    subscriber.queue.put(first)
+    assert subscriber.enqueue(second) is _Queued.DROPPED
+    assert subscriber.take(WAIT) == second
 
 
 def test_memory_unregister_unknown_topic_is_noop() -> None:
@@ -268,16 +336,10 @@ async def test_backend_default_close_hooks_keep_broker_usable() -> None:
         assert next(messages) == published
 
 
-def test_memory_broker_times_expiry_on_a_monotonic_clock() -> None:
-    broker = MemoryBroker()
-    assert broker.clock is time.monotonic
-    assert broker.presence_schedule._clock is time.monotonic
-    broker.close()
-
-
-def test_memory_broker_stamps_the_wall_clock_whatever_clock_it_times_on() -> None:
-    clock = ServerClock(5.0)
-    broker = MemoryBroker(clock=clock, replay={"SIZE": 10, "TTL": 5})
+def test_memory_broker_stamps_the_wall_clock_whatever_clock_it_times_on(
+    clock: ServerClock,
+) -> None:
+    broker = MemoryBroker(replay={"SIZE": 10, "TTL": 5})
     before = time.time()
     first = broker.publish("poll:1", refresh_envelope())
     clock.advance(4.9)

@@ -358,7 +358,8 @@ A ``BROKER`` that is no mapping is reported as :checkcode:`next.realtime.E001`, 
      - The same bound as for ``MemoryBroker``, enforced by the same :checkcode:`next.realtime.E044`.
    * - ``next.realtime.RedisBroker``
      - ``URL``, ``"redis://localhost:6379/0"``
-     - The Redis connection URL, a non-empty string, and :checkcode:`next.realtime.E035` reports any other value.
+     - The Redis connection URL, a ``redis://``, ``rediss://``, or ``unix://`` one, and :checkcode:`next.realtime.E035` reports any other value without quoting it.
+       A ``/``, ``#``, or ``?`` in its password is percent-encoded.
    * - ``next.realtime.RedisBroker``
      - ``PREFIX``, ``"next"``
      - The prefix of every counter key, replay log key, and Pub/Sub channel.

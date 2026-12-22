@@ -89,7 +89,7 @@ To go back to the dev server after a build, set the origin again, the build outp
 VITE_DEV_ORIGIN=http://localhost:5173 uv run python manage.py runserver
 ```
 
-The `runserver` command is a single-process toy in both modes. Without uvicorn it serves WSGI, where each open stream occupies a worker while waiting for a broker message. A multi-worker deployment needs a shared backend such as `RedisBroker`. `TopicStream` selects the broker's sync or async subscription from the request type and emits a heartbeat frame every `NEXT_FRAMEWORK["REALTIME"]["HEARTBEAT"]` seconds, 25 by default. Keep that interval below the idle timeout of any proxy in front of the stream.
+The `runserver` command is a single-process toy in both modes. Without uvicorn it serves WSGI, where each open stream occupies a worker while waiting for a broker message. A multi-worker deployment needs a shared backend such as `RedisBroker`. `TopicStream` selects the broker's sync or async subscription from the request type and emits a heartbeat frame every `HEARTBEAT_SECONDS` of the `SSE` options of the partial backend, while the WebSocket pings every `NEXT_FRAMEWORK["REALTIME"]["HEARTBEAT"]` seconds. Keep both intervals below the idle timeout of any proxy in front of the stream.
 
 The heartbeat also paces access. On both transports the stream rechecks the session and `polls.realtime.can_subscribe_topic`, an importable authorizer that allows a topic only while its poll exists, at most once per heartbeat. Delete a poll in the admin and every open stream for it ends with a `next-end` frame at that recheck, so the tab detaches the stream instead of reconnecting.
 

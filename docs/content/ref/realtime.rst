@@ -62,8 +62,9 @@ A project that never touches realtime gets no warning, and a single-process depl
 It overrides the defaults ``health_check_interval`` and ``socket_keepalive``, while ``decode_responses`` is always ``True``.
 ``OPTIONS.SUBSCRIBE_MAX_CONNECTIONS`` caps the subscription pool, a client of its own that streams hold connections of, apart from the command pool that publishing uses.
 A subclass that overrides ``RedisBroker.create_client(url, options, *, asynchronous)`` reaches Redis through Sentinel or Cluster, and the broker calls it once for each pool.
-A pool that raises ``redis.exceptions.MaxConnectionsError`` logs a warning on the ``next.realtime.redis.broker`` logger, and the warning of the subscription pool names ``SUBSCRIBE_MAX_CONNECTIONS``.
-The ``next.realtime.redis.broker`` and ``next.realtime.redis.pubsub`` loggers are children of ``next.realtime.redis``, so one handler on the parent catches both.
+A pool that raises ``redis.exceptions.MaxConnectionsError`` logs a warning on the ``next.realtime.redis.clients`` logger, and the warning of the subscription pool names ``SUBSCRIBE_MAX_CONNECTIONS``.
+A payload on a topic channel that the broker cannot decode logs a warning on the ``next.realtime.redis.codec`` logger and is skipped.
+Both loggers are children of ``next.realtime.redis``, so one handler on the parent catches both.
 A ``BlockingConnectionPool`` raises a plain ``ConnectionError`` on timeout instead, so its exhaustion ends the stream with ``BrokerConnectionError`` and logs no warning.
 Every ``RedisBroker`` operation raises ``BrokerConnectionError`` for a connection or timeout error and for the replies of a server that cannot serve now, ``READONLY``, ``OOM``, ``CLUSTERDOWN``, and ``TRYAGAIN``, so a stream ends as it does on a lost connection and the client retries.
 Any other error reply, such as a failing script, stays a ``redis.exceptions.ResponseError``.
@@ -245,7 +246,11 @@ A publication the broker refuses sends ``publish_failed``, and the next publicat
 ``Message.from_dict`` rejects wrong wire types with ``TypeError`` or ``ValueError``, so a backend that reads from an untrusted channel logs and skips such a payload.
 ``manage.py check`` reports a class that is not an importable concrete ``BrokerBackend`` subclass as :checkcode:`next.realtime.E008` and passes the ``OPTIONS`` mapping to the ``BrokerBackend.check_options`` classmethod of the configured class.
 ``check_options`` returns the system check messages for the options a backend reads.
-The base implementation checks ``QUEUE_SIZE``, so an override adds its messages to those of ``super().check_options(options)``.
+It walks ``option_section``, the ``Section`` of ``next.conf.shapes`` that names each option with its predicate and the words a report expects, and the constructor refuses the same values with ``ImproperlyConfigured``.
+A subclass adds its own keys with ``option_section = BrokerBackend.option_section | {"SERVERS": Shape(texts, "a list of host names")}``, and a class that sets the attribute has its unknown keys reported as :checkcode:`next.conf.E001`.
+``option_reports`` maps an option to its check code and hint, and an option without an entry is reported as :checkcode:`next.conf.E005`.
+A ``Shape`` with ``secret=True`` keeps the string out of every report.
+An override of ``check_options`` adds its messages to those of ``super().check_options(options)``.
 ``manage.py check --deploy`` passes the same mapping to the ``check_deployment`` classmethod through ``check_broker_deployment``, which returns the warnings a production deployment needs and none by default.
 The skeleton keeps no replay log, so with a nonzero ``REPLAY['SIZE']`` the check warns with :checkcode:`next.realtime.W003`.
 :doc:`/content/howto/write-a-broker-backend` adds the log and walks through a ``RedisBroker`` subclass.
@@ -276,7 +281,7 @@ A publication on a topic whose log has already expired starts a new log, as ``PE
 An idle log therefore holds its memory for two ``TTL`` periods at most while the broker keeps publishing.
 A topic idle for ``TTL`` seconds reports the position ``("", 0)``, and its next publication opens a new epoch at ``seq`` ``1``.
 A live client adopts the first message of that new epoch without a resync, while a client that reconnects with a cursor that no longer matches the position resyncs its zones.
-Its ``clock`` keyword, ``time.monotonic`` by default, times the expiry and the presence windows, so a test passes a fake one, while ``published_at`` stays the ``time.time`` of the publication as on Redis.
+The bound clock times the expiry and the presence windows, so a test binds a ``ManualClock``, see :ref:`ref-ports-clock`, while ``published_at`` stays the ``time.time`` of the publication as on Redis.
 ``RedisBroker`` writes the log in the same Lua script that numbers and publishes a message, so the steps are atomic, and the script publishes only after the log write.
 The log is a list trimmed to ``SIZE`` entries whose expiry each publication pushes out by ``TTL``, the sequence key expires with it, and the script deletes the log when the topic starts a new epoch.
 With ``SIZE`` set to ``0`` the script never touches the log key.
@@ -509,7 +514,7 @@ A broker keeps the coalescing itself with the helpers of ``next.realtime.roster`
    * - ``encode_member()`` and ``decode_member()``
      - Convert a member mapping to and from its stored form.
 
-:doc:`/content/howto/write-a-broker-backend` builds one on top of ``RedisBroker``.
+:doc:`/content/howto/write-a-broker-backend` builds one on a project store.
 
 .. autoclass:: next.realtime.roster.PresenceWindow
    :members:
@@ -579,6 +584,12 @@ Public API
 
 .. autoclass:: next.realtime.RedisBroker
    :members:
+
+``RedisBroker`` inherits its presence methods from ``RedisPresence``.
+
+.. autoclass:: next.realtime.redis.presence.RedisPresence
+   :members:
+   :exclude-members: topic_key
 
 .. autoclass:: next.realtime.ReplayingBroker
    :members:
@@ -1245,7 +1256,7 @@ It reads frames from an async iterable and writes through a ``SocketPort``, whos
 A gateway on another server loads the ``Handshake`` of the connection cookies with ``await Handshake.from_cookies(cookies)``, which ``WebSocketApp.authenticate`` uses too, and runs ``TopicSocket(port, handshake).serve(frames)``.
 The mapping comes from ``django.http.parse_cookie`` on the ``cookie`` header, and the method returns ``None`` for an empty mapping or a binding that finds no live credential.
 A gateway that tunnels form actions passes ``tunnel=`` as well, a ``DjangoTunnel`` or its own ``Tunnel``.
-A gateway that takes the identity from elsewhere builds ``Handshake(credential, user, expires_at)`` itself, with ``expires_at`` on the ``time.monotonic()`` clock or ``None``.
+A gateway that takes the identity from elsewhere builds ``Handshake(credential, user, expires_at)`` itself, with ``expires_at`` an instant of ``next.ports.current_clock()`` or ``None``.
 ``expires_at`` is the moment of a forced session recheck, not of a close.
 The ``Handshake.credential`` has to be the credential the ticket was issued under, and ``Handshake.subject`` is derived from it.
 ``TopicSocket.catch_up(subscription, positions)`` and ``TopicSocket.tick`` are the hooks a subclass overrides, the first between the position read and ``hello`` and the second on each idle heartbeat.

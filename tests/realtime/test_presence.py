@@ -1,6 +1,5 @@
 import asyncio
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 
 import fakeredis
 import pytest
@@ -19,7 +18,6 @@ from tests.support.logs import messages
 from tests.support.realtime import (
     FakeServerBroker,
     ServerClock,
-    freeze_fakeredis,
     manual_schedule,
     refresh_envelope,
 )
@@ -81,10 +79,8 @@ class _Api:
 
 
 @pytest.fixture()
-def clock(monkeypatch: pytest.MonkeyPatch) -> ServerClock:
-    clock = ServerClock()
-    freeze_fakeredis(monkeypatch, clock)
-    return clock
+def clock(server_clock: ServerClock) -> ServerClock:
+    return server_clock
 
 
 @pytest.fixture(params=["memory", "redis"])
@@ -97,6 +93,19 @@ def mode(request: pytest.FixtureRequest) -> str:
     return request.param
 
 
+def _broker(
+    kind: str,
+    server: fakeredis.FakeServer | None = None,
+    limits: Mapping[str, object] | None = None,
+) -> MemoryBroker | FakeServerBroker:
+    presence = {"WINDOW": WINDOW} if limits is None else limits
+    if kind == "memory":
+        return MemoryBroker(presence=presence, schedule=manual_schedule)
+    return FakeServerBroker(
+        server or fakeredis.FakeServer(), presence=presence, schedule=manual_schedule
+    )
+
+
 @pytest.fixture()
 def build(kind: str, mode: str, clock: ServerClock) -> Iterator[Callable[..., _Api]]:
     server = fakeredis.FakeServer()
@@ -104,14 +113,7 @@ def build(kind: str, mode: str, clock: ServerClock) -> Iterator[Callable[..., _A
 
     def make(**presence: object) -> _Api:
         limits = {"WINDOW": WINDOW, **presence}
-        broker: MemoryBroker | FakeServerBroker
-        schedule = manual_schedule(clock)
-        if kind == "memory":
-            broker = MemoryBroker(clock=clock, presence=limits, schedule=schedule)
-        else:
-            broker = FakeServerBroker(
-                server, presence=limits, clock=clock, schedule=schedule
-            )
+        broker = _broker(kind, server, limits)
         api = _Api(broker, asynchronous=mode == "async")
         apis.append(api)
         return api
@@ -440,11 +442,9 @@ def test_connection_that_changes_member_moves_between_attendees(build) -> None:
 def test_a_change_exactly_at_the_window_end_claims_the_next_window(
     clock: ServerClock,
 ) -> None:
-    broker = MemoryBroker(
-        clock=clock, presence={"WINDOW": WINDOW}, schedule=manual_schedule(clock)
-    )
+    broker = MemoryBroker(presence={"WINDOW": WINDOW}, schedule=manual_schedule)
     broker.join(TOPIC, "a", None, 30)
-    first_end = clock() + WINDOW
+    first_end = clock.now() + WINDOW
     assert broker._windows[TOPIC] == first_end
 
     clock.advance(WINDOW - 0.25)
@@ -455,10 +455,8 @@ def test_a_change_exactly_at_the_window_end_claims_the_next_window(
     assert broker._windows[TOPIC] == first_end + WINDOW
 
 
-def _lose_the_schedule(api: _Api, clock: ServerClock) -> None:
-    api.broker.presence_schedule = PresenceSchedule(
-        api.broker.announce_presence, clock=clock, threaded=False
-    )
+def _lose_the_schedule(api: _Api) -> None:
+    api.broker.presence_schedule = manual_schedule(api.broker.announce_presence)
 
 
 def test_touch_after_a_lost_window_claims_the_unannounced_change(
@@ -466,7 +464,7 @@ def test_touch_after_a_lost_window_claims_the_unannounced_change(
 ) -> None:
     api = build()
     api.join(TOPIC, "a", None)
-    _lose_the_schedule(api, clock)
+    _lose_the_schedule(api)
     clock.advance(PAST_WINDOW)
 
     assert api.touch(TOPIC, "a")
@@ -482,12 +480,12 @@ def test_unchanged_join_and_leave_claim_an_unannounced_change(
 ) -> None:
     api = build()
     api.join(TOPIC, "a", None)
-    _lose_the_schedule(api, clock)
+    _lose_the_schedule(api)
     clock.advance(PAST_WINDOW)
     api.join(TOPIC, "a", None)
 
     assert api.pending() == (TOPIC,)
-    _lose_the_schedule(api, clock)
+    _lose_the_schedule(api)
     clock.advance(PAST_WINDOW)
     api.leave(TOPIC, "missing")
     assert api.pending() == (TOPIC,)
@@ -590,21 +588,12 @@ def _on_a_loop() -> bool:
     return True
 
 
-def _broker(kind: str, clock: ServerClock) -> MemoryBroker | FakeServerBroker:
-    limits = {"WINDOW": WINDOW}
-    schedule = manual_schedule(clock)
-    if kind == "memory":
-        return MemoryBroker(clock=clock, presence=limits, schedule=schedule)
-    return FakeServerBroker(
-        fakeredis.FakeServer(), presence=limits, clock=clock, schedule=schedule
-    )
-
-
+@pytest.mark.usefixtures("clock")
 @pytest.mark.parametrize("kind", ["memory", "redis"])
 async def test_aclose_announces_the_pending_snapshot_through_the_async_send(
-    kind: str, clock: ServerClock
+    kind: str,
 ) -> None:
-    broker = _broker(kind, clock)
+    broker = _broker(kind)
     calls: list[tuple[str, object]] = []
 
     async def areceiver(sender: object, topic: str, **kwargs: object) -> None:
@@ -630,7 +619,7 @@ async def test_aclose_announces_the_pending_snapshot_through_the_async_send(
 async def test_aclose_skips_a_pending_topic_already_announced(
     kind: str, clock: ServerClock, snapshots
 ) -> None:
-    broker = _broker(kind, clock)
+    broker = _broker(kind)
     await broker.ajoin(TOPIC, "a", None, 30)
     clock.advance(PAST_WINDOW)
     broker.presence_schedule.run_due()
@@ -664,7 +653,7 @@ async def test_aclose_logs_a_snapshot_that_fails_and_goes_on(
 class _SyncOnlyWindow(PresenceWindow):
     def __init__(self) -> None:
         self.announced: list[tuple[str, bool]] = []
-        self.keep_presence(None, None, time.monotonic)
+        self.keep_presence(None, None)
 
     def announce_presence(self, topic: str) -> None:
         self.announced.append((topic, _on_a_loop()))

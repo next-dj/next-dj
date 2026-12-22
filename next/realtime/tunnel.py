@@ -38,6 +38,7 @@ from next.forms.transport import (
     dispatches_actions,
 )
 
+from .deadlines import unfinished
 from .frames import Refusal, Reply, Request
 from .limits import TunnelLimits
 
@@ -86,7 +87,7 @@ async def drain() -> None:
         return
     limits = TunnelLimits.configured()
     if limits is not None:
-        await asyncio.wait(set(_LIVE), timeout=limits.timeout)
+        await unfinished(_LIVE, limits.timeout)
 
 
 def scope_headers(scope: WebSocketScope, name: bytes) -> list[str]:
@@ -431,7 +432,7 @@ class DjangoTunnel:
 
     async def _release(self, task: "asyncio.Task[None]") -> None:
         """Give a disconnected app `grace` seconds, then leave it to finish alone."""
-        await asyncio.wait({task}, timeout=self.grace)
+        await unfinished((task,), self.grace)
 
     def _settle(self, task: "asyncio.Task[None]") -> None:
         """Free the slot of a finished app and retrieve its outcome for asyncio."""

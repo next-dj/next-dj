@@ -40,7 +40,7 @@ E_REALTIME_REPLAY_SIZE_INVALID: Final = CheckCode("next.realtime.E013")
 """`NEXT_FRAMEWORK['REALTIME']['REPLAY']['SIZE']` is not an integer from `0` to `10000`.
 
 A boolean, a float, a negative number, and anything above `10000` all fail it, and `0`
-turns the replay log off. The cap bounds the whole-log read of every replay.
+turns the replay log off. The cap bounds the tail of the log one replay may read.
 """
 
 E_REALTIME_REPLAY_TTL_INVALID: Final = CheckCode("next.realtime.E014")
@@ -61,7 +61,7 @@ E_REALTIME_REDIS_PREFIX_INVALID: Final = CheckCode("next.realtime.E016")
 """The `PREFIX` option of `RedisBroker` lacks a non-colon character or holds `{` or `}`.
 
 A value that is not a string fails too. A brace moves the Redis Cluster hash tag off the
-topic name, so the two keys of a topic no longer share a slot.
+topic name, so the keys one script touches no longer share a slot.
 """
 
 E_REALTIME_PRESENCE_NOT_A_MAPPING: Final = CheckCode("next.realtime.E017")
@@ -161,9 +161,10 @@ The value must be the dotted path of such a class.
 """
 
 E_REALTIME_REDIS_URL_INVALID: Final = CheckCode("next.realtime.E035")
-"""The `URL` option of `RedisBroker` is not a non-empty string.
+"""The `URL` option of `RedisBroker` is no `redis://`, `rediss://` or `unix://` URL.
 
-The check reports what the broker would raise as `ImproperlyConfigured` when built.
+A port that is not a number from 1 to 65535 fails too, which is how a `/` or a `#` left
+unescaped in the password reads. The report never quotes the value, as it may hold one.
 """
 
 E_REALTIME_REDIS_SUBSCRIBE_MAX_INVALID: Final = CheckCode("next.realtime.E036")

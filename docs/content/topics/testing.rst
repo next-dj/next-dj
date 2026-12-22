@@ -869,6 +869,22 @@ Testing realtime
 ``issue_socket_ticket`` issues a ticket through the configured binding, and ``override_websocket_mount()`` hands back the process-wide ``ws`` flag that building the socket application sets.
 The full SSE and WebSocket examples live in the Realtime section of :ref:`ref-testing`.
 
+A replay log, a presence record, an access recheck, and a socket deadline expire by the bound clock, so a test moves a ``ManualClock`` rather than waiting.
+Bind the clock before the broker or the socket is built, since both keep instants of the clock they were built under.
+A ``RedisBroker`` expires its keys by the time of the Redis server instead, see :ref:`ref-ports-clock` for the waits no test clock moves.
+
+.. code-block:: python
+   :caption: rooms/tests/test_presence.py
+
+   from next.testing import ManualClock, memory_broker
+
+   def test_a_silent_tab_leaves_the_room() -> None:
+       with ManualClock() as clock, memory_broker() as broker:
+           broker.join("room:42", "tab", None, 30)
+           assert broker.presence("room:42").count == 1
+           clock.advance(30)
+           assert broker.presence("room:42").count == 0
+
 WebSocket handshakes, access rechecks, session reads, ``identify``, and transforms run on the ``REALTIME["WORKER_POOL"]`` threads, each with database connections of its own.
 Those connections never see the rows of a test transaction that has not committed, so a test of a signed-in stream runs under ``django_db(transaction=True)`` or in a ``TransactionTestCase``.
 

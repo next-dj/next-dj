@@ -81,6 +81,12 @@ class TestShown:
     def test_a_scalar_by_its_repr_else_by_its_type(self, value, named) -> None:
         assert shown(value) == named
 
+    @pytest.mark.parametrize(
+        ("value", "named"), [("pw", "a str"), (3, "3"), (None, "None"), ([1], "a list")]
+    )
+    def test_a_secret_string_by_its_type(self, value, named) -> None:
+        assert shown(value, secret=True) == named
+
 
 class TestAlternatives:
     @pytest.mark.parametrize(
@@ -238,6 +244,23 @@ class TestRequire:
         assert raised.value.problems == (
             f"NEXT_FRAMEWORK['K'] must be a string, got {found}.",
         )
+
+    def test_a_secret_value_is_never_quoted(self) -> None:
+        with pytest.raises(SettingShapeError) as raised:
+            require("K", "hunter2", flag, "a bool", secret=True)
+        assert raised.value.problems == ("K must be a bool, got a str.",)
+
+
+class TestSection:
+    def test_added_keys_join_the_known_ones(self) -> None:
+        base = Section({"A": Shape(flag, "a bool")}, default="B")
+        merged = base | {"C": Shape(flag, "a bool", secret=True)}
+        assert merged.default == "B"
+        assert misfits({"A": 1, "C": "hunter2"}, merged) == [
+            Misfit(("A",), "a bool", "1"),
+            Misfit(("C",), "a bool", "a str"),
+        ]
+        assert set(base.keys) == {"A"}
 
 
 def test_owned_sections_are_walked_below_a_backend() -> None:

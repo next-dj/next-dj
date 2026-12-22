@@ -1,11 +1,9 @@
 import asyncio
 import json
 import threading
-import time
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import fields
-from functools import partial
 from unittest.mock import patch
 
 import pytest
@@ -15,18 +13,23 @@ from django.contrib.auth.models import AnonymousUser
 from django.dispatch import Signal
 from django.test import override_settings
 
-from next.realtime import Upstream, checks, handlers, socket as socket_module
+from next.realtime import Upstream, checks, handlers
 from next.realtime.access import AccessCheck, SocketAccessCheck, TopicAuthorizer
 from next.realtime.backends import MemoryBroker
 from next.realtime.frames import Close
 from next.realtime.handlers import HandlerRegistry, on
 from next.realtime.pool import handler_pool
 from next.realtime.signals import upstream_received, upstream_rejected
-from next.realtime.socket import Handshake, SocketClock, TopicSocket
+from next.realtime.socket import Handshake, TopicSocket
 from next.realtime.tickets import TicketClaims
 from next.testing import SignalRecorder, capture_signals
 from next.testing.realtime import MemoryPort, SocketTicket
-from tests.support.realtime import ServerClock, issue_session_ticket, signed_in_session
+from tests.support.realtime import (
+    ScriptedBroker,
+    ServerClock,
+    issue_session_ticket,
+    signed_in_session,
+)
 from tests.support.waits import until_loop
 
 
@@ -97,18 +100,11 @@ def _socket(
     ticket: SocketTicket,
     *,
     recheck: bool = False,
-    clock: Callable[[], float] = time.monotonic,
     socket_class: type[TopicSocket] = TopicSocket,
 ) -> TopicSocket:
     handshake = Handshake(ticket.credential, AnonymousUser(), None)
     chosen = _Rechecking if recheck else socket_class
-    return chosen(
-        port,
-        handshake,
-        broker=MemoryBroker(),
-        heartbeat=60,
-        clock=SocketClock(monotonic=clock),
-    )
+    return chosen(port, handshake, broker=MemoryBroker(), heartbeat=60)
 
 
 async def _frame(port: MemoryPort) -> dict[str, object]:
@@ -121,12 +117,9 @@ async def _open(
     ticket: SocketTicket,
     *,
     recheck: bool = False,
-    clock: Callable[[], float] = time.monotonic,
     socket_class: type[TopicSocket] = TopicSocket,
 ) -> tuple[TopicSocket, asyncio.Task[None]]:
-    socket = _socket(
-        port, ticket, recheck=recheck, clock=clock, socket_class=socket_class
-    )
+    socket = _socket(port, ticket, recheck=recheck, socket_class=socket_class)
     task = asyncio.create_task(socket.serve(port.inbound()))
     port.push_json(ticket.subscribe_frame())
     assert (await _frame(port))["type"] == "hello"
@@ -370,11 +363,11 @@ async def test_admitted_frame_resets_the_strikes(
     limits = {"REALTIME": {"UPSTREAM": {"RATE": 1, "BURST": 1}}}
     with override_settings(NEXT_FRAMEWORK=limits):
         port = MemoryPort()
-        _, task = await _open(port, ticket, clock=clock)
+        _, task = await _open(port, ticket)
         received = []
         for index, wait in enumerate(refill):
             if wait:
-                clock.now += 1
+                clock.advance(1)
             port.push_json(_up("typing", id=str(index)))
             received.append((await _frame(port))["ok"])
         await _close(port, task)
@@ -424,7 +417,9 @@ async def test_subclass_routes_events_through_handle(ticket: SocketTicket) -> No
 
 
 @pytest.mark.django_db(transaction=True)
-async def test_slow_handler_times_out_on_its_own_pool(ticket: SocketTicket) -> None:
+async def test_slow_handler_times_out_on_its_own_pool(
+    clock: ServerClock, ticket: SocketTicket
+) -> None:
     entered = threading.Event()
     release = threading.Event()
     threads: list[str] = []
@@ -437,19 +432,17 @@ async def test_slow_handler_times_out_on_its_own_pool(ticket: SocketTicket) -> N
 
     limits = {"REALTIME": {"UPSTREAM": {"TIMEOUT": 30}, "HANDLER_POOL": {"SIZE": 8}}}
     with override_settings(NEXT_FRAMEWORK=limits):
-        loop = asyncio.get_running_loop()
-        clock = _LoopClock(loop)
         port = MemoryPort()
-        with patch.object(loop, "time", clock):
-            _, task = await _open(port, ticket)
-            for index in range(3):
-                port.push_json(_up("slow", id=str(index)))
-            assert await asyncio.to_thread(entered.wait, 5)
-            clock.offset += 31
-            acks = [await _frame(port) for _ in range(3)]
-            release.set()
-            await until_loop(lambda: handler_pool.busy == 0)
-            await _close(port, task)
+        _, task = await _open(port, ticket)
+        for index in range(3):
+            port.push_json(_up("slow", id=str(index)))
+        assert await asyncio.to_thread(entered.wait, 5)
+        await until_loop(lambda: clock.armed.count(30) == 3)
+        clock.advance(30)
+        acks = [await _frame(port) for _ in range(3)]
+        release.set()
+        await until_loop(lambda: handler_pool.busy == 0)
+        await _close(port, task)
     assert sorted(ack["id"] for ack in acks) == ["0", "1", "2"]
     assert {ack["error"] for ack in acks} == {"timeout"}
     assert threads
@@ -534,7 +527,7 @@ _FAST = {"RATE": 1000, "BURST": 1000}
 
 @pytest.mark.django_db(transaction=True)
 async def test_a_timed_out_sync_handler_keeps_its_slot_until_it_returns(
-    tickets: list[SocketTicket],
+    clock: ServerClock, tickets: list[SocketTicket]
 ) -> None:
     limits = {
         "REALTIME": {
@@ -543,25 +536,22 @@ async def test_a_timed_out_sync_handler_keeps_its_slot_until_it_returns(
         }
     }
     with override_settings(NEXT_FRAMEWORK=limits), _blocking() as (entered, release):
-        loop = asyncio.get_running_loop()
-        clock = _LoopClock(loop)
-        with patch.object(loop, "time", clock):
-            port, task, other, other_task = await _open_pair(*tickets)
-            port.push_json(_up("block", id="1"))
-            assert await asyncio.to_thread(entered.wait, 5)
-            clock.offset += 31
-            assert await _frame(port) == _ack("1", "timeout")
-            for index, name in enumerate(["cursor", "typing", "cursor"], start=2):
-                port.push_json(_up(name, id=str(index)))
-                assert await _frame(port) == _ack(str(index), "limit")
-            other.push_json(_up("typing", id="1"))
-            assert await _frame(other) == _ack("1")
-            release.set()
-            await until_loop(lambda: handler_pool.busy == 0)
-            port.push_json(_up("cursor", id="5"))
-            assert await _frame(port) == _ack("5")
-            await _close(port, task)
-            await _close(other, other_task)
+        port, task, other, other_task = await _open_pair(*tickets)
+        port.push_json(_up("block", id="1"))
+        assert await asyncio.to_thread(entered.wait, 5)
+        clock.advance(30)
+        assert await _frame(port) == _ack("1", "timeout")
+        for index, name in enumerate(["cursor", "typing", "cursor"], start=2):
+            port.push_json(_up(name, id=str(index)))
+            assert await _frame(port) == _ack(str(index), "limit")
+        other.push_json(_up("typing", id="1"))
+        assert await _frame(other) == _ack("1")
+        release.set()
+        await until_loop(lambda: handler_pool.busy == 0)
+        port.push_json(_up("cursor", id="5"))
+        assert await _frame(port) == _ack("5")
+        await _close(port, task)
+        await _close(other, other_task)
         assert port.close_code is None
 
 
@@ -759,17 +749,10 @@ async def test_event_past_the_concurrency_is_reported_as_limit(
     assert _rejections(recorder) == ["limit"]
 
 
-class _LoopClock:
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._real = loop.time
-        self.offset = 0.0
-
-    def __call__(self) -> float:
-        return self._real() + self.offset
-
-
 @pytest.mark.django_db(transaction=True)
-async def test_timed_out_event_is_reported_as_timeout(ticket: SocketTicket) -> None:
+async def test_timed_out_event_is_reported_as_timeout(
+    clock: ServerClock, ticket: SocketTicket
+) -> None:
     @on("room:{room}", "stall")
     async def stall(upstream: Upstream) -> None:
         _GATE["started"].set()
@@ -781,16 +764,13 @@ async def test_timed_out_event_is_reported_as_timeout(ticket: SocketTicket) -> N
         capture_signals(upstream_rejected) as recorder,
     ):
         _GATE["started"], _GATE["open"] = asyncio.Event(), asyncio.Event()
-        loop = asyncio.get_running_loop()
-        clock = _LoopClock(loop)
         port = MemoryPort()
-        with patch.object(loop, "time", clock):
-            _, task = await _open(port, ticket)
-            port.push_json(_up("stall", id="1"))
-            await _GATE["started"].wait()
-            clock.offset += 31
-            assert (await _frame(port))["error"] == "timeout"
-            await _close(port, task)
+        _, task = await _open(port, ticket)
+        port.push_json(_up("stall", id="1"))
+        await _GATE["started"].wait()
+        clock.advance(30)
+        assert (await _frame(port))["error"] == "timeout"
+        await _close(port, task)
     assert _rejections(recorder) == ["timeout"]
 
 
@@ -920,22 +900,19 @@ async def test_handler_sees_the_user_the_last_recheck_loaded(
     def perm(upstream: Upstream) -> None:
         allowed.append(upstream.user.has_perm("auth.view_user"))
 
-    with patch.object(
-        socket_module, "SocketAccessCheck", partial(SocketAccessCheck, clock=clock)
-    ):
-        port = MemoryPort()
-        handshake = Handshake(ticket.credential, user, None)
-        socket = TopicSocket(port, handshake, broker=MemoryBroker(), heartbeat=60)
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        assert (await _frame(port))["type"] == "hello"
-        port.push_json(_up("perm", id="1"))
-        assert (await _frame(port))["ok"] is True
-        await sync_to_async(user.user_permissions.clear)()
-        port.push_json(_up("perm", id="2"))
-        assert (await _frame(port))["ok"] is True
-        clock.now = 60
-        port.push_json(_up("perm", id="3"))
-        assert (await _frame(port))["ok"] is True
-        await _close(port, task)
+    port = MemoryPort()
+    handshake = Handshake(ticket.credential, user, None)
+    socket = TopicSocket(port, handshake, broker=ScriptedBroker(), heartbeat=60)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(ticket.subscribe_frame())
+    assert (await _frame(port))["type"] == "hello"
+    port.push_json(_up("perm", id="1"))
+    assert (await _frame(port))["ok"] is True
+    await sync_to_async(user.user_permissions.clear)()
+    port.push_json(_up("perm", id="2"))
+    assert (await _frame(port))["ok"] is True
+    clock.advance(60)
+    port.push_json(_up("perm", id="3"))
+    assert (await _frame(port))["ok"] is True
+    await _close(port, task)
     assert allowed == [True, True, False]

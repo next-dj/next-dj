@@ -15,6 +15,7 @@ from django.test import override_settings
 from django.urls import URLPattern, include, path
 from django.views import View
 
+from next.conf.shapes import Shape, texts
 from next.identity import TicketBinding
 from next.realtime import (
     MemoryBroker,
@@ -35,12 +36,41 @@ from next.realtime.manager import broker_config
 from next.realtime.replay import MAX_SIZE, MAX_TTL
 from next.realtime.transports import active_transports
 from next.realtime.views import TicketIntrospectionView
-from tests.support.cases.realtime import INVALID_CONNECTION_LIMITS
+from tests.support.cases.realtime import INVALID_CONNECTION_LIMITS, INVALID_REDIS_URLS
 from tests.support.checks import written
 
 
 class CustomBroker(MemoryBroker):
     pass
+
+
+class DeclaringBroker(MemoryBroker):
+    option_section = MemoryBroker.option_section | {
+        "SERVERS": Shape(texts, "a list of host names")
+    }
+
+
+@pytest.mark.parametrize(
+    ("options", "ids"),
+    [
+        ({"SERVERS": ["broker.internal"]}, []),
+        ({"SERVERS": "broker.internal"}, ["next.conf.E005"]),
+        ({"QUEUE_SIZE": 0, "SERVERS": 1}, ["next.realtime.E044", "next.conf.E005"]),
+        ({"SERVER": []}, ["next.conf.E001"]),
+    ],
+)
+def test_a_broker_that_declares_its_options_has_them_checked(
+    options: dict[str, object], ids: list[str]
+) -> None:
+    assert [error.id for error in DeclaringBroker.check_options(options)] == ids
+
+
+def test_a_broker_names_every_option_it_refuses_at_once() -> None:
+    options = {"QUEUE_SIZE": 0, "SERVERS": 1}
+    with pytest.raises(ImproperlyConfigured) as caught:
+        DeclaringBroker({"OPTIONS": options})
+    assert "'QUEUE_SIZE'" in str(caught.value)
+    assert "'SERVERS'" in str(caught.value)
 
 
 def test_check_custom_broker_own_options_report_nothing() -> None:
@@ -445,13 +475,22 @@ def test_check_accepts_a_redis_prefix(prefix: object) -> None:
     assert _ids(NEXT_FRAMEWORK=_redis(PREFIX=prefix)) == set()
 
 
-@pytest.mark.parametrize("url", ["", None, 6379])
+@pytest.mark.parametrize("url", INVALID_REDIS_URLS)
 def test_check_rejects_a_redis_url_the_broker_refuses(url: object) -> None:
     assert _ids(NEXT_FRAMEWORK=_redis(URL=url)) == {"next.realtime.E035"}
 
 
-def test_check_accepts_a_redis_url() -> None:
-    assert _ids(NEXT_FRAMEWORK=_redis(URL="redis://cache:6379/1")) == set()
+@pytest.mark.parametrize(
+    "url",
+    [
+        "redis://cache:6379/1",
+        "REDISS://user:p%2Fw@cache:6380?db=2",
+        "redis://[::1]:6379/0",
+        "unix://:pw@/run/redis.sock?db=1",
+    ],
+)
+def test_check_accepts_a_redis_url(url: str) -> None:
+    assert _ids(NEXT_FRAMEWORK=_redis(URL=url)) == set()
 
 
 @pytest.mark.parametrize("transports", [("sse",), ("ws", "sse")])

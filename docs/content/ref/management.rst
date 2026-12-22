@@ -219,7 +219,7 @@ A refused topic, payload, cursor or broker raises ``ConsoleError`` from ``next.r
    * - ``publish``
      - Refuses a ``MemoryBroker``, whose topics no running server can see, and otherwise publishes the zone refreshes, or one event whose detail ``--data`` gives as a JSON object, through ``next.realtime.publish`` without waiting for a transaction, and prints the topic and the ``<epoch>:<seq>`` position the broker assigned.
        ``--refresh`` and ``--event`` exclude each other, ``--data`` needs ``--event``, and a reserved event name or a payload ``publish()`` refuses is an error.
-       The JSON form is the published message as the broker stores it.
+       The JSON form is the ``as_dict()`` mapping of the published ``Message``.
    * - ``positions``
      - Prints the latest ``<epoch>:<seq>`` of each topic in one batched read, ``-`` for a topic never published.
        The JSON form maps each topic to its ``epoch`` and ``seq``, or to ``null``.

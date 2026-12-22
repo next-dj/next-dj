@@ -14,6 +14,18 @@ from tests.support.realtime import ROOM_AUTHORIZER_REF
 
 
 INVALID_CONNECTION_LIMITS: tuple[object, ...] = (0, -1, True, 2.5, "10", None)
+INVALID_REDIS_URLS: tuple[object, ...] = (
+    "",
+    None,
+    6379,
+    "localhost:6379",
+    "redis:cache",
+    "http://cache",
+    "redis://cache:0",
+    "redis://cache:70000",
+    "redis://user:pass/word@cache:6379/0",
+    "redis://user:pass#word@cache:6379/0",
+)
 
 
 @dataclass(frozen=True, slots=True)

@@ -19,6 +19,7 @@ from next.partial.envelope import Envelope
 from next.partial.headers import partial_intent
 from next.partial.patches import Patches
 
+from .deadlines import retrieved
 from .errors import TopicPayloadError
 from .frames import SharedFrame, shared_patches, skip
 from .messages import Message
@@ -156,7 +157,7 @@ class Outbox:
             frame = held.frame
         elif message.seq and view.transform is not None:
             frame = asyncio.ensure_future(_encoded(message, view, server_time))
-            frame.add_done_callback(_retrieved)
+            frame.add_done_callback(retrieved)
             self._frames[key] = _Held(message, frame)
         else:
             frame = _plain(message, view, server_time())
@@ -164,12 +165,6 @@ class Outbox:
         if isinstance(frame, SharedFrame):
             return frame
         return await asyncio.shield(frame)
-
-
-def _retrieved(task: "asyncio.Task[SharedFrame]") -> None:
-    """Mark a failed encoding as seen, as every subscriber awaiting it re-raises it."""
-    if not task.cancelled():
-        task.exception()
 
 
 async def _encoded(

@@ -1,25 +1,9 @@
-"""The Lua scripts the Redis broker runs and their handles bound to one client."""
+"""The Lua scripts the Redis broker runs."""
 
-from collections.abc import Awaitable
-from dataclasses import dataclass
-from typing import Final, Protocol, Self
+from typing import Final
 
 
-class LuaScript[R](Protocol):
-    """A registered script, called with its keys and arguments."""
-
-    def __call__(self, *, keys: list[str], args: list[str], client: object = None) -> R:
-        """Run the script through its SHA, queued on `client` when it is a pipeline."""
-
-
-class ScriptClient[R](Protocol):
-    """A sync or async Redis client that registers scripts for later calls."""
-
-    def register_script(self, script: str) -> LuaScript[R]:
-        """Return a handle that runs `script`."""
-
-
-PUBLISH: Final = """
+PUBLISH: Final = r"""
 local seq = redis.call('HINCRBY', KEYS[1], 'seq', 1)
 local epoch = redis.call('HGET', KEYS[1], 'epoch')
 local size = tonumber(ARGV[4])
@@ -32,8 +16,7 @@ if seq == 1 or not epoch then
 elseif tonumber(ARGV[6]) > 0 then
   seq = redis.call('HINCRBY', KEYS[1], 'seq', ARGV[6])
 end
-local payload = '{"seq":' .. seq .. ',"epoch":"' .. epoch .. '",'
-  .. string.sub(ARGV[2], 2)
+local payload = seq .. '\n' .. epoch .. '\n' .. ARGV[2]
 if size > 0 then
   redis.call('LPUSH', KEYS[2], payload)
   redis.call('LTRIM', KEYS[2], 0, size - 1)
@@ -312,61 +295,14 @@ if state[1] and state[1] == state[2] then
 end
 """
     + _LIST
-    + """
+    + r"""
 if state[1] then
   redis.call('HSET', KEYS[4], 'published', state[1])
 end
-local detail = '{"count":' .. result[1]
-if #result > 1 then
-  detail = detail .. ',"members":[' .. table.concat(result, ',', 2) .. ']'
-end
-redis.call('PUBLISH', ARGV[2], ARGV[3] .. detail .. '}' .. ARGV[4])
+redis.call('PUBLISH', ARGV[2], ARGV[3] .. table.concat(result, '\n'))
 return result
 """
 )
 
 
-@dataclass(frozen=True, slots=True)
-class Scripts[R]:
-    """Every script of the broker bound to one client, sync or async alike."""
-
-    publish: LuaScript[R]
-    replay: LuaScript[R]
-    join: LuaScript[R]
-    touch: LuaScript[R]
-    leave: LuaScript[R]
-    snapshot: LuaScript[R]
-    announce: LuaScript[R]
-
-    @classmethod
-    def bind(cls, client: ScriptClient[R]) -> Self:
-        """Register each script on `client`, which loads it on first call."""
-        return cls(
-            client.register_script(PUBLISH),
-            client.register_script(REPLAY),
-            client.register_script(JOIN),
-            client.register_script(TOUCH),
-            client.register_script(LEAVE),
-            client.register_script(SNAPSHOT),
-            client.register_script(ANNOUNCE),
-        )
-
-
-type SyncScripts = Scripts[object]
-type AsyncScripts = Scripts[Awaitable[object]]
-
-
-__all__ = [
-    "ANNOUNCE",
-    "JOIN",
-    "LEAVE",
-    "PUBLISH",
-    "REPLAY",
-    "SNAPSHOT",
-    "TOUCH",
-    "AsyncScripts",
-    "LuaScript",
-    "ScriptClient",
-    "Scripts",
-    "SyncScripts",
-]
+__all__ = ["ANNOUNCE", "JOIN", "LEAVE", "PUBLISH", "REPLAY", "SNAPSHOT", "TOUCH"]

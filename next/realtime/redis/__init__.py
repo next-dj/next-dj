@@ -1,4 +1,4 @@
-"""Redis broker for realtime topics, split into its Lua scripts, Pub/Sub and broker."""
+"""Redis broker for realtime topics, its subscription rules apart from the clients."""
 
 from .broker import RedisBroker
 

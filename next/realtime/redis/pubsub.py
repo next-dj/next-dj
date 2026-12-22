@@ -1,27 +1,21 @@
-"""Redis Pub/Sub subscriptions, confirmed before use and probed while they idle."""
+"""The connections of a Redis subscription, read as its rules decide."""
 
 import asyncio
-import json
-import logging
-import time
-from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import AbstractContextManager
-from typing import Any, Protocol, override
+from typing import Final, Protocol, override
 
+from next.ports import current_clock
+from next.realtime.deadlines import retrieved, wake
 from next.realtime.errors import BrokerConnectionError
 from next.realtime.hub import BrokerFeed
 from next.realtime.messages import Message
 
+from .machine import Action, Ask, Confirmed, Cue, Deliver, Event, Lose, Subscription
 
-logger = logging.getLogger(__name__)
 
-_SUBSCRIBE_TIMEOUT = 5.0
-_LIVENESS = "next-realtime-liveness"
-_UNCONFIRMED = "Redis did not confirm the subscription in time."
-_CLOSED = "The Redis feed closed before Redis confirmed the subscription."
-
-type Event = Mapping[str, Any]
+_LIVENESS: Final = "next-realtime-liveness"
+_CLOSED: Final = "The Redis feed closed before Redis confirmed the subscription."
 
 
 class PubSub(Protocol):
@@ -59,124 +53,59 @@ class AsyncPubSub(Protocol):
         """Release the subscription connection."""
 
 
-def decode_message(payload: object) -> Message | None:
-    """Decode one published payload, logging and skipping a malformed one."""
-    try:
-        decoded = json.loads(payload) if isinstance(payload, str | bytes) else None
-        message = Message.from_dict(decoded) if isinstance(decoded, dict) else None
-    except (TypeError, ValueError):
-        message = None
-    if message is None:
-        logger.warning("Skipped a malformed realtime message from Redis.")
-    return message
+class Reader:
+    """The subscription of one blocking stream, read on the thread that serves it."""
 
+    def __init__(
+        self, pubsub: PubSub, *, probe: float, failures: AbstractContextManager[None]
+    ) -> None:
+        """Wrap a fresh Pub/Sub connection, pinged after `probe` idle seconds."""
+        self._pubsub = pubsub
+        self._failures = failures
+        self._rules = Subscription(probe)
 
-def event_message(event: Event) -> Message | None:
-    """Decode a published frame and treat a fresh acknowledgement as reconnect."""
-    kind = event.get("type")
-    if kind == "subscribe":
-        msg = "Redis reconnected a subscription, so messages may have been lost."
-        raise BrokerConnectionError(msg)
-    if kind != "message":
-        return None
-    return decode_message(event.get("data"))
+    def subscribe(self, channels: Sequence[str]) -> Iterator[Message | None]:
+        """Return the messages of `channels` once Redis acknowledged every one.
 
+        A message published during setup is kept, so the stream yields it first.
+        """
+        ask = self._rules.expect(channels)
+        with self._failures:
+            self._pubsub.subscribe(*channels)
+        self._rules.sent(ask, current_clock().now())
+        early: list[Message] = []
+        while not isinstance(action := self._step(), Confirmed):
+            if isinstance(action, Deliver):
+                early.append(action.message)
+        return self._messages(early)
 
-class Confirmation:
-    """Tick off the acknowledgements of new channels before a shared deadline.
+    def _messages(self, early: list[Message]) -> Iterator[Message | None]:
+        """Yield the early messages, then live ones and a None for each ping."""
+        yield from early
+        while True:
+            action = self._step()
+            if isinstance(action, Deliver):
+                yield action.message
+            elif action is Cue.PROBE:
+                with self._failures:
+                    self._pubsub.ping(_LIVENESS)
+                yield None
 
-    A message published during setup is kept, so the stream yields it first.
-    """
-
-    def __init__(self, channels: Iterable[str]) -> None:
-        """Wait for every channel, the deadline starting now."""
-        self.waiting = set(channels)
-        self.buffered: list[Message] = []
-        self._deadline = time.monotonic() + _SUBSCRIBE_TIMEOUT
-
-    def remaining(self) -> float:
-        """Return the seconds left to wait, failing once the deadline passed."""
-        left = self._deadline - time.monotonic()
-        if left <= 0:
-            raise BrokerConnectionError(_UNCONFIRMED)
-        return left
-
-    def feed(self, event: Event | None) -> None:
-        """Tick off one acknowledgement or keep a message that arrived meanwhile."""
-        if event is None:
-            return
-        if event.get("type") == "subscribe":
-            self.waiting.discard(event.get("channel", ""))
-            return
-        message = event_message(event)
-        if message is not None:
-            self.buffered.append(message)
-
-
-def confirm(pubsub: PubSub, channels: Iterable[str]) -> list[Message]:
-    """Consume every subscribe acknowledgement, keeping the messages seen meanwhile."""
-    confirmation = Confirmation(channels)
-    while confirmation.waiting:
-        confirmation.feed(pubsub.get_message(timeout=confirmation.remaining()))
-    return confirmation.buffered
-
-
-class Watch:
-    """Track the heartbeat deadline and the liveness probe of one subscription."""
-
-    def __init__(self, timeout: float) -> None:
-        """Start the heartbeat deadline `timeout` seconds from now."""
-        self.timeout = timeout
-        self.deadline = time.monotonic() + timeout
-        self.probing = False
-
-    def remaining(self) -> float:
-        """Return the seconds left before the next heartbeat is due."""
-        return self.deadline - time.monotonic()
-
-    def expire(self) -> None:
-        """Start a liveness probe, failing when the previous one went unanswered."""
-        if self.probing:
-            msg = "Redis stopped answering on a subscription connection."
-            raise BrokerConnectionError(msg)
-        self.probing = True
-        self.deadline = time.monotonic() + self.timeout
-
-    def answered(self, *, delivered: bool) -> None:
-        """Record a frame from Redis and restart the heartbeat after a message."""
-        self.probing = False
-        if delivered:
-            self.deadline = time.monotonic() + self.timeout
-
-
-def messages(
-    pubsub: PubSub,
-    buffered: list[Message],
-    wait_seconds: float,
-    failures: AbstractContextManager[None],
-) -> Iterator[Message | None]:
-    """Yield the buffered messages, then live ones and a None for each heartbeat."""
-    yield from buffered
-    watch = Watch(wait_seconds)
-    while True:
-        with failures:
-            event = pubsub.get_message(timeout=max(watch.remaining(), 0.0))
-        if event is not None:
-            message = event_message(event)
-            watch.answered(delivered=message is not None)
-            if message is not None:
-                yield message
-        elif watch.remaining() <= 0:
-            watch.expire()
-            with failures:
-                pubsub.ping(_LIVENESS)
-            yield None
+    def _step(self) -> Action:
+        """Read once and return what the rules make of it, raising once lost."""
+        clock = current_clock()
+        with self._failures:
+            event = self._pubsub.get_message(timeout=self._rules.wait(clock.now()))
+        action = self._rules.feed(event, clock.now())
+        if isinstance(action, Lose):
+            raise BrokerConnectionError(action.reason)
+        return action
 
 
 class RedisFeed(BrokerFeed):
     """The hub feed of one loop, a single Pub/Sub connection over all its topics.
 
-    Commands go out in order under one lock, a stray acknowledgement means reconnect.
+    Commands go out in order under one lock, so their acknowledgements come in order.
     """
 
     def __init__(
@@ -187,47 +116,44 @@ class RedisFeed(BrokerFeed):
         probe: float,
         failures: AbstractContextManager[None],
     ) -> None:
-        """Wrap a fresh Pub/Sub connection, probed after `probe` idle seconds."""
+        """Wrap a fresh Pub/Sub connection, pinged after `probe` idle seconds."""
         self._pubsub = pubsub
         self._channel = channel
         self._failures = failures
-        self._watch = Watch(probe)
+        self._rules = Subscription(probe)
         self._sending = asyncio.Lock()
         self._started = asyncio.Event()
         self._closed = False
-        self._confirming: dict[str, deque[asyncio.Future[None]]] = {}
+        self._confirming: dict[Ask, asyncio.Future[None]] = {}
 
     @override
     async def listen(self, topics: Sequence[str]) -> None:
-        """Subscribe the topic channels and wait for every acknowledgement.
-
-        Each way out settles the acknowledgements, so none fails later unread.
-        """
+        """Subscribe the topic channels and wait for every acknowledgement."""
         channels = [self._channel(topic) for topic in topics]
-        loop = asyncio.get_running_loop()
-        waiting: list[asyncio.Future[None]] = []
-        for channel in channels:
-            confirmed = loop.create_future()
-            self._confirming.setdefault(channel, deque()).append(confirmed)
-            waiting.append(confirmed)
+        async with self._sending:
+            if self._closed:
+                raise BrokerConnectionError(_CLOSED)
+            ask = self._rules.expect(channels)
+            confirmed = asyncio.get_running_loop().create_future()
+            confirmed.add_done_callback(retrieved)
+            self._confirming[ask] = confirmed
+            with self._failures:
+                await self._pubsub.subscribe(*channels)
+            due = self._rules.sent(ask, current_clock().now())
+        self._started.set()
+        timer = current_clock().call_at(
+            asyncio.get_running_loop(), due, self._overdue, due
+        )
         try:
-            async with self._sending:
-                if self._closed:
-                    raise BrokerConnectionError(_CLOSED)
-                with self._failures:
-                    await self._pubsub.subscribe(*channels)
-            self._started.set()
-            await self._confirmed(waiting)
+            await confirmed
         finally:
-            _settle(waiting)
+            timer.cancel()
 
-    async def _confirmed(self, waiting: Sequence[asyncio.Future[None]]) -> None:
-        """Wait for the acknowledgements, failing once `_SUBSCRIBE_TIMEOUT` passed."""
-        try:
-            async with asyncio.timeout(_SUBSCRIBE_TIMEOUT):
-                await asyncio.gather(*waiting)
-        except TimeoutError as exc:
-            raise BrokerConnectionError(_UNCONFIRMED) from exc
+    def _overdue(self, due: float) -> None:
+        """Lose the feed at the instant `due`, though a long read is still open."""
+        lost = self._rules.check(due)
+        if lost is not None:
+            self._fail(BrokerConnectionError(lost.reason))
 
     @override
     async def unlisten(self, topics: Sequence[str]) -> None:
@@ -241,41 +167,41 @@ class RedisFeed(BrokerFeed):
 
     @override
     async def receive(self) -> Sequence[Message]:
-        """Return the next message, none at a probe, once a first subscribe went out."""
+        """Return the next message, none at a ping, once a first subscribe went out."""
         await self._started.wait()
-        watch = self._watch
+        try:
+            return await self._next()
+        except BrokerConnectionError as error:
+            self._fail(error)
+            raise
+
+    async def _next(self) -> Sequence[Message]:
+        """Read until the rules answer with a message or a ping, raising once lost."""
         while True:
+            clock = current_clock()
             with self._failures:
                 event = await self._pubsub.get_message(
-                    timeout=max(watch.remaining(), 0.0)
+                    timeout=self._rules.wait(clock.now())
                 )
-            if event is None:
-                if watch.remaining() <= 0:
-                    watch.expire()
+            action = self._rules.feed(event, clock.now())
+            match action:
+                case Deliver(message):
+                    return (message,)
+                case Lose(reason):
+                    raise BrokerConnectionError(reason)
+                case Confirmed(ask):
+                    wake(self._confirming.pop(ask, None))
+                case Cue.PROBE:
                     with self._failures:
                         await self._pubsub.ping(_LIVENESS)
                     return ()
-                continue
-            if event.get("type") == "subscribe":
-                self._confirm(event.get("channel", ""))
-                watch.answered(delivered=False)
-                continue
-            message = event_message(event)
-            watch.answered(delivered=message is not None)
-            if message is not None:
-                return (message,)
 
-    def _confirm(self, channel: str) -> None:
-        """Resolve the oldest subscribe of a channel, failing on an unasked one."""
-        waiting = self._confirming.get(channel)
-        if not waiting:
-            msg = "Redis reconnected a subscription, so messages may have been lost."
-            raise BrokerConnectionError(msg)
-        confirmed = waiting.popleft()
-        if not waiting:
-            del self._confirming[channel]
-        if not confirmed.done():
-            confirmed.set_result(None)
+    def _fail(self, error: BrokerConnectionError) -> None:
+        """Fail every subscribe that still waits for its acknowledgements."""
+        for confirmed in self._confirming.values():
+            if not confirmed.done():
+                confirmed.set_exception(error)
+        self._confirming.clear()
 
     @override
     async def aclose(self) -> None:
@@ -284,32 +210,9 @@ class RedisFeed(BrokerFeed):
         The release waits for a command in flight, which may still be opening it.
         """
         self._closed = True
-        closed = BrokerConnectionError(_CLOSED)
-        for waiting in self._confirming.values():
-            for confirmed in waiting:
-                if not confirmed.done():
-                    confirmed.set_exception(closed)
-        self._confirming.clear()
+        self._fail(BrokerConnectionError(_CLOSED))
         async with self._sending:
             await self._pubsub.aclose()
 
 
-def _settle(waiting: Sequence[asyncio.Future[None]]) -> None:
-    """Cancel the acknowledgements still pending and mark the failed ones as read."""
-    for confirmed in waiting:
-        if not confirmed.cancel() and not confirmed.cancelled():
-            confirmed.exception()
-
-
-__all__ = [
-    "AsyncPubSub",
-    "Confirmation",
-    "Event",
-    "PubSub",
-    "RedisFeed",
-    "Watch",
-    "confirm",
-    "decode_message",
-    "event_message",
-    "messages",
-]
+__all__ = ["AsyncPubSub", "PubSub", "Reader", "RedisFeed"]
