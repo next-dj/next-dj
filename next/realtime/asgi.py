@@ -34,6 +34,7 @@ from django.utils.http import is_same_domain
 from next.caches import SETTINGS, memo
 
 from . import frames
+from .deadlines import unfinished
 from .deployment import tunnel_origin_messages, websocket_deployment_messages
 from .frames import Close
 from .limits import ConnectionLimits, SocketLimits, TokenBucket, heartbeat_seconds
@@ -367,11 +368,10 @@ class WebSocketApp:
         for socket in serving:
             socket.going_away(self._retry())
         grace = 2 * heartbeat_seconds()
-        _done, stuck = await asyncio.wait(serving.values(), timeout=grace)
+        stuck = await unfinished(serving.values(), grace)
         for task in stuck:
             task.cancel()
-        if stuck:
-            await asyncio.wait(stuck, timeout=grace)
+        await unfinished(stuck, grace)
 
 
 async def _settled(serving: "asyncio.Task[None]") -> None:

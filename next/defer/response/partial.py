@@ -21,7 +21,6 @@ from next.partial.stream import (
     StreamHello,
     StreamPatch,
 )
-from next.ports import current_clock
 
 from .lifetime import Lifetime, StreamGrant
 from .pump import aend, apump, astart, end, on_request_thread, pump, start, watched
@@ -81,13 +80,12 @@ def frame(event: str, data: Mapping[str, object]) -> bytes:
 class _Events(Writer):
     """The `patch` frames of one partial stream and its `end` frame."""
 
-    __slots__ = ("deadline", "payloads")
+    __slots__ = ("payloads",)
 
-    def __init__(self, life: Lifetime, payloads: Payloads, deadline: float) -> None:
-        """Write a batch whole, ending at `deadline` for a timed-out boundary."""
+    def __init__(self, life: Lifetime, payloads: Payloads) -> None:
+        """Write a batch whole."""
         super().__init__(life, split=False)
         self.payloads = payloads
-        self.deadline = deadline
 
     @override
     def frame(self, piece: Piece) -> bytes:
@@ -97,9 +95,10 @@ class _Events(Writer):
     def end(self) -> bytes:
         """Return the `end` frame, a failure of the stream or its jobs named first."""
         life = self.life
+        finish = life.batches.finish
         if life.broken:
             code = FAILED
-        elif life.timed_out and current_clock().now() >= self.deadline:
+        elif life.timed_out and finish is not None and finish.expired:
             code = DEADLINE
         else:
             code = COMPLETE
@@ -124,7 +123,6 @@ class PartialStream(EventWriter[bytes]):
         batches: Batches,
         payloads: Payloads,
         *,
-        deadline: float,
         grant: StreamGrant | None = None,
         compress: bool = True,
     ) -> None:
@@ -136,7 +134,7 @@ class PartialStream(EventWriter[bytes]):
         life = Lifetime(
             request, batches, grant or StreamGrant(), sender=PartialStream, partial=True
         )
-        self._events = _Events(life, payloads, deadline)
+        self._events = _Events(life, payloads)
         self._complete = False
         self._encoding: StreamEncoding | None = None
         self._body: Iterator[bytes] | AsyncIterator[bytes] | None = None

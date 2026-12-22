@@ -2,7 +2,6 @@ import asyncio
 import contextlib
 import contextvars
 import threading
-import time
 from collections.abc import AsyncIterator, Callable, Generator, Sequence
 from concurrent.futures import Future, wait
 from dataclasses import dataclass
@@ -91,15 +90,7 @@ def queue_job(
 ) -> Job:
     job_id = session.next_id()
     options = BoundaryOptions(timeout=timeout, parallel=parallel)
-    job = Job(
-        job_id,
-        "k",
-        site or named_site(job_id),
-        options,
-        session.deadline_for(options, current_clock().now()),
-        error_ui,
-        body,
-    )
+    job = Job(job_id, "k", site or named_site(job_id), options, error_ui, body)
     session.queue(job)
     return job
 
@@ -107,14 +98,6 @@ def queue_job(
 def ready_body(text: str) -> Body:
     def body() -> Rendered:
         return Rendered(text, "")
-
-    return body
-
-
-def sleeping_body(seconds: float) -> Body:
-    def body() -> Rendered:
-        time.sleep(seconds)
-        return Rendered(str(threading.get_ident()), "")
 
     return body
 

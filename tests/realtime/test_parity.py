@@ -1,18 +1,11 @@
 from contextlib import AbstractAsyncContextManager
-from functools import partial
 
 import pytest
 from asgiref.sync import sync_to_async
 
 from next.partial import Patches
-from next.realtime import (
-    BrokerBackend,
-    Position,
-    apublish,
-    socket as socket_module,
-    topics as topics_module,
-)
-from next.realtime.access import Access, AccessCheck, SocketAccessCheck
+from next.realtime import BrokerBackend, Position, apublish
+from next.realtime.access import Access, AccessCheck
 from next.realtime.frames import Close
 from next.realtime.manager import broker_manager
 from next.realtime.messages import Message
@@ -64,18 +57,9 @@ def _grant_the_room() -> None:
     _GRANTS["room"] = True
 
 
-@pytest.fixture()
-def access_clock(monkeypatch: pytest.MonkeyPatch, clock: ServerClock) -> ServerClock:
-    monkeypatch.setattr(
-        socket_module, "SocketAccessCheck", partial(SocketAccessCheck, clock=clock)
-    )
-    monkeypatch.setattr(topics_module, "AccessCheck", partial(AccessCheck, clock=clock))
-    return clock
-
-
 @pytest.mark.usefixtures("memory_broker")
 async def test_revoked_grant_says_hello_skip_and_end(
-    wire: WireOpener, access_clock: ServerClock
+    wire: WireOpener, clock: ServerClock
 ) -> None:
     opening = await sync_to_async(wire)(
         authorizer_ref=f"{_HERE}.toggled_authorizer",
@@ -86,7 +70,7 @@ async def test_revoked_grant_says_hello_skip_and_end(
         await apublish(ROOM_TOPIC, refresh_envelope())
         skipped = await client.receive()
         _GRANTS["room"] = False
-        access_clock.advance(10_000)
+        clock.advance(10_000)
         await apublish(ROOM_TOPIC, refresh_envelope())
         ended = await client.receive()
         closed = await client.ends()

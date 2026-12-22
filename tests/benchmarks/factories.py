@@ -20,6 +20,7 @@ from next.partial.headers import (
     STREAM_ACCEPT,
 )
 from next.realtime import Message
+from next.testing import ManualClock
 from tests.support import bound_dependency
 
 
@@ -296,15 +297,16 @@ def run_without_loop[T](coro: Coroutine[object, object, T]) -> T:
     raise RuntimeError(msg)
 
 
-class SteppingClock:
+class SteppingClock(ManualClock):
     """A clock that advances by a fixed step on every reading."""
 
     def __init__(self, step: float) -> None:
-        """Start at zero and move ``step`` seconds forward per call."""
-        self._now = 0.0
+        """Start at zero and move ``step`` seconds forward per reading."""
+        super().__init__()
+        self._stepped = 0.0
         self._step = step
 
-    def __call__(self) -> float:
+    def now(self) -> float:
         """Return the advanced time."""
-        self._now += self._step
-        return self._now
+        self._stepped += self._step
+        return self._stepped

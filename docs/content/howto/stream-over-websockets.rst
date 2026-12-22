@@ -360,7 +360,7 @@ A process that lists ``ws`` without mounting the socket logs one warning on the 
 It returns ``None`` for no cookies or once the credential is gone.
 ``TopicSocket`` verifies the ticket from the ``sub`` frame against the handshake's ``credential`` itself, so the gateway never handles tickets.
 A gateway that takes the identity from elsewhere builds ``Handshake(credential, user, expires_at)`` directly.
-The credential is the one the ticket was issued under, and ``expires_at`` is on the ``time.monotonic()`` clock or ``None``.
+The credential is the one the ticket was issued under, and ``expires_at`` is an instant of ``next.ports.current_clock()`` or ``None``, see :ref:`ref-ports-clock`.
 The handshake derives its opaque ``subject`` from the credential, and that digest is all a handler sees.
 At ``expires_at`` the socket rechecks the credential and stays open when HTTP requests have renewed it.
 

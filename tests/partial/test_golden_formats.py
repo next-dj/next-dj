@@ -1,4 +1,3 @@
-import math
 import os
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator
 from pathlib import Path
@@ -55,9 +54,7 @@ class _Listed:
 
 
 def _session() -> ResponseJobs:
-    return ResponseJobs(
-        Caps.from_settings(), response_id=_RESPONSE_ID, deadline=math.inf
-    )
+    return ResponseJobs(Caps.from_settings(), response_id=_RESPONSE_ID)
 
 
 def _job(
@@ -139,7 +136,6 @@ def _stream_boundary(rf: RequestFactory) -> str:
         envelope,
         _Listed((Piece(job, Rendered("<p>filled</p>", Delta())),)),
         Payloads(request, shell=wrappers(wrapper, _RESPONSE_ID), collector=None),
-        deadline=math.inf,
     )
     try:
         return b"".join(stream).decode()

@@ -4,9 +4,9 @@ import enum
 import math
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, Final, TypeGuard
+from typing import Any, Final, Self, TypeGuard
 
 from next.errors import SettingShapeError
 
@@ -46,10 +46,14 @@ def non_negative_number(value: object, ceiling: float) -> TypeGuard[float]:
 
 @dataclass(frozen=True, slots=True)
 class Shape:
-    """What one key accepts, the predicate and the words a report names it by."""
+    """What one key accepts, the predicate and the words a report names it by.
+
+    A `secret` key may hold a credential, so a report never quotes its string.
+    """
 
     usable: Usable
     expected: str
+    secret: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +67,10 @@ class Section:
     default: str | None = None
     below: tuple[tuple[str, str], ...] = ()
     other: Shape | None = None
+
+    def __or__(self, keys: Mapping[str, "Shape | Section"]) -> Self:
+        """Return the section with `keys` added, as a dict merges."""
+        return replace(self, keys={**self.keys, **keys})
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,11 +87,13 @@ class Misfit:
     allowed: tuple[str, ...] = ()
 
 
-def shown(value: object) -> str:
+def shown(value: object, *, secret: bool = False) -> str:
     """Return how a report names a misfit value, a scalar by its repr.
 
     A merged value is frozen, so a list or a dict is named by the type the user wrote.
     """
+    if secret and isinstance(value, str):
+        return "a str"
     if value is None or isinstance(value, int | float | str):
         return repr(value)
     kind = next((base for base in (list, dict) if isinstance(value, base)), type(value))
@@ -152,7 +162,8 @@ def _walk(
         where = (*path, key)
         if isinstance(shape, Shape):
             if not shape.usable(value):
-                found.append(Misfit(where, shape.expected, shown(value)))
+                named = shown(value, secret=shape.secret)
+                found.append(Misfit(where, shape.expected, named))
         elif not isinstance(value, Mapping):
             other = shape.other
             if other is None:
@@ -206,7 +217,12 @@ def enforce(
 
 
 def require[T](
-    where: str, value: object, usable: Callable[[object], TypeGuard[T]], expected: str
+    where: str,
+    value: object,
+    usable: Callable[[object], TypeGuard[T]],
+    expected: str,
+    *,
+    secret: bool = False,
 ) -> T:
     """Return `value` when `usable` passes it, raising `SettingShapeError` otherwise.
 
@@ -214,7 +230,8 @@ def require[T](
     """
     if usable(value):
         return value
-    raise SettingShapeError((f"{where} must be {expected}, got {shown(value)}.",))
+    found = shown(value, secret=secret)
+    raise SettingShapeError((f"{where} must be {expected}, got {found}.",))
 
 
 def pick[T](

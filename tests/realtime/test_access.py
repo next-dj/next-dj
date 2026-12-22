@@ -73,13 +73,12 @@ def test_access_check_throttles_the_authorizer_to_one_call_per_interval(
         session_key=None,
         user=AnonymousUser(),
         interval=10,
-        clock=clock,
     )
     assert check.check() is Access.GRANTED
-    clock.now = 9.9
+    clock.reach(9.9)
     assert check.check() is Access.GRANTED
     assert calls == ["a", "b"]
-    clock.now = 10.0
+    clock.reach(10.0)
     assert check.check() is Access.GRANTED
     assert calls == ["a", "b", "a", "b"]
 
@@ -103,7 +102,6 @@ async def test_concurrent_async_rechecks_share_one_evaluation(
         session_key=None,
         user=AnonymousUser(),
         interval=10,
-        clock=clock,
     )
 
     first = asyncio.create_task(check.acheck())
@@ -135,15 +133,10 @@ def test_access_check_denied_topic_is_not_asked_again(clock: ServerClock) -> Non
         return False
 
     check = AccessCheck(
-        ("a",),
-        authorizer=authorizer,
-        session_key=None,
-        user=None,
-        interval=1,
-        clock=clock,
+        ("a",), authorizer=authorizer, session_key=None, user=None, interval=1
     )
     assert check.check() is Access.TOPIC_DENIED
-    clock.now = 100
+    clock.reach(100)
     assert check.check() is Access.TOPIC_DENIED
     assert calls == ["a"]
 
@@ -167,21 +160,20 @@ def test_access_check_rechecks_at_the_deadline_and_follows_a_renewed_session(
         session_key=session.session_key,
         user=user,
         interval=10_000,
-        clock=clock,
     )
     assert check.check() is Access.GRANTED
-    clock.now = 5
+    clock.reach(5)
     assert check.check() is Access.GRANTED
     assert calls == ["a"]
     rows.update(expire_date=timezone.now() + timedelta(seconds=1000))
-    clock.now = 10
+    clock.reach(10)
     assert check.check() is Access.GRANTED
     assert calls == ["a", "a"]
-    clock.now = 500
+    clock.reach(500)
     assert check.check() is Access.GRANTED
     assert calls == ["a", "a"]
     rows.update(expire_date=timezone.now() - timedelta(seconds=1))
-    clock.now = 1010
+    clock.reach(1010)
     assert check.check() is Access.SESSION_REVOKED
 
 
@@ -197,13 +189,12 @@ def test_access_check_revokes_an_anonymous_session_expired_after_open(
         session_key=session.session_key,
         user=AnonymousUser(),
         interval=1,
-        clock=clock,
     )
     assert check.check() is Access.GRANTED
     Session.objects.filter(session_key=session.session_key).update(
         expire_date=timezone.now() - timedelta(seconds=1)
     )
-    clock.now = 2
+    clock.reach(2)
     assert check.check() is Access.SESSION_REVOKED
 
 
@@ -326,12 +317,11 @@ def test_access_check_unbinds_a_stale_anonymous_cookie_at_open(
         user=AnonymousUser(),
         interval=1,
         expires_at=0.5,
-        clock=clock,
     )
     assert check.check() is Access.GRANTED
     assert check._session_key is None
     assert check._expires_at is None
-    clock.now = 2
+    clock.reach(2)
     assert check.check() is Access.GRANTED
     assert all(not getattr(user, "is_authenticated", True) for user in seen)
 
@@ -348,11 +338,10 @@ def test_access_check_revokes_an_anonymous_session_lost_after_open(
         session_key=session.session_key,
         user=AnonymousUser(),
         interval=1,
-        clock=clock,
     )
     assert check.check() is Access.GRANTED
     session.delete()
-    clock.now = 2
+    clock.reach(2)
     assert check.check() is Access.SESSION_REVOKED
 
 
@@ -609,16 +598,11 @@ def test_access_check_keeps_a_logged_in_session_of_every_engine_granted(
         return True
 
     check = AccessCheck(
-        ("a",),
-        authorizer=authorizer,
-        session_key=key,
-        user=user,
-        interval=1,
-        clock=clock,
+        ("a",), authorizer=authorizer, session_key=key, user=user, interval=1
     )
     check.bind()
     for now in (0, 2, 4):
-        clock.now = now
+        clock.reach(now)
         verdict = check.check() if mode == "sync" else asyncio.run(check.acheck())
         assert verdict is Access.GRANTED
     assert seen == [user.pk] * 3
@@ -630,13 +614,11 @@ def test_access_check_revokes_a_changed_password_under_every_engine(
 ) -> None:
     user, session = signed_in_session()
     key = session.session_key
-    check = AccessCheck(
-        ("a",), authorizer=None, session_key=key, user=user, interval=1, clock=clock
-    )
+    check = AccessCheck(("a",), authorizer=None, session_key=key, user=user, interval=1)
     assert check.check() is Access.GRANTED
     user.set_password("changed")
     user.save(update_fields=["password"])
-    clock.now = 2
+    clock.reach(2)
     assert check.check() is Access.SESSION_REVOKED
 
 
@@ -660,8 +642,8 @@ def _gone(key: str) -> None:
     del key
 
 
-def _read(key: str, reload, clock: ServerClock, *, force: bool = False) -> _Request:
-    return _Request((AccessCheck, key), reload, 10, clock, force)
+def _read(key: str, reload, *, force: bool = False) -> _Request:
+    return _Request((AccessCheck, key), reload, 10, force)
 
 
 async def test_liveness_shares_one_read_per_subject_until_a_heartbeat_passes(
@@ -674,14 +656,14 @@ async def test_liveness_shares_one_read_per_subject_until_a_heartbeat_passes(
         return "user", 30.0
 
     cache = Liveness()
-    assert cache.load(_read("k", reload, clock)) == ("user", clock() + 30)
-    assert cache.load(_read("k", reload, clock)) == ("user", clock() + 30)
-    assert cache.load(_read("k", reload, clock, force=True))[0] == "user"
+    assert cache.load(_read("k", reload)) == ("user", clock.now() + 30)
+    assert cache.load(_read("k", reload)) == ("user", clock.now() + 30)
+    assert cache.load(_read("k", reload, force=True))[0] == "user"
     clock.advance(10)
-    assert (await cache.aload(_read("k", reload, clock)))[0] == "user"
+    assert (await cache.aload(_read("k", reload)))[0] == "user"
     assert reads == ["k", "k", "k"]
     cache.clear()
-    assert cache.load(_read("k", _gone, clock)) is None
+    assert cache.load(_read("k", _gone)) is None
 
 
 async def test_liveness_joins_a_read_in_flight(clock: ServerClock) -> None:
@@ -693,9 +675,9 @@ async def test_liveness_joins_a_read_in_flight(clock: ServerClock) -> None:
         release.wait(5)
 
     cache = Liveness()
-    first = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
+    first = asyncio.ensure_future(cache.aload(_read("k", reload)))
     assert await asyncio.to_thread(entered.wait, 5)
-    second = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
+    second = asyncio.ensure_future(cache.aload(_read("k", reload)))
     release.set()
     assert [await first, await second] == [None, None]
 
@@ -712,8 +694,8 @@ def test_a_failed_liveness_read_is_retried_by_the_next_caller(
 
     cache = Liveness()
     with pytest.raises(ConnectionError):
-        cache.load(_read("k", reload, clock))
-    assert cache.load(_read("k", reload, clock)) is None
+        cache.load(_read("k", reload))
+    assert cache.load(_read("k", reload)) is None
     assert calls == ["k", "k"]
 
 
@@ -724,8 +706,7 @@ def test_a_check_reports_when_it_falls_due(clock: ServerClock) -> None:
         session_key=None,
         user=AnonymousUser(),
         interval=10,
-        expires_at=clock() + 4,
-        clock=clock,
+        expires_at=clock.now() + 4,
     )
     assert check.due
     assert check.due_in() == 0
@@ -750,8 +731,8 @@ async def test_a_cancelled_caller_leaves_the_shared_read_to_the_others(
     pool = _HeldPool()
     monkeypatch.setattr(access_module, "worker_pool", pool)
     cache = Liveness()
-    first = asyncio.ensure_future(cache.aload(_read("k", _gone, clock)))
-    second = asyncio.ensure_future(cache.aload(_read("k", _gone, clock)))
+    first = asyncio.ensure_future(cache.aload(_read("k", _gone)))
+    second = asyncio.ensure_future(cache.aload(_read("k", _gone)))
     await asyncio.sleep(0)
     first.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -768,12 +749,12 @@ async def test_a_read_cancelled_on_the_pool_is_read_again(
     pool = _HeldPool()
     monkeypatch.setattr(access_module, "worker_pool", pool)
     cache = Liveness()
-    waiting = asyncio.ensure_future(cache.aload(_read("k", _gone, clock)))
+    waiting = asyncio.ensure_future(cache.aload(_read("k", _gone)))
     await asyncio.sleep(0)
     pool.answers[0].cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiting
-    retry = asyncio.ensure_future(cache.aload(_read("k", _gone, clock)))
+    retry = asyncio.ensure_future(cache.aload(_read("k", _gone)))
     await asyncio.sleep(0)
     pool.answers[1].set_result(None)
     assert await retry is None
@@ -790,4 +771,4 @@ def test_a_failed_read_the_cache_already_dropped_is_left_alone(
         raise ConnectionError(key)
 
     with pytest.raises(ConnectionError):
-        cache.load(_read("k", reload, clock))
+        cache.load(_read("k", reload))

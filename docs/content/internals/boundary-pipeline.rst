@@ -254,6 +254,7 @@ Each response also holds at most ``PER_REQUEST`` units on the pool at once, so o
 The machine reads the verdict again whenever a pool slot frees, so a queued unit can move to the request lane later.
 
 Every job has the earlier of its own ``timeout`` and the response ``DEADLINE``.
+``Machine.start`` sets both, so neither runs while the shell renders, and the ``timeout`` of a nested job counts from the moment the machine queues it.
 A task that has not started when its deadline passes is skipped by the runner and settles as ``timeout`` with no run.
 A task that is running when it passes settles as ``timeout`` in the machine at once, and the machine counts it as late.
 Sync code cannot be interrupted, so the task keeps its thread until it returns, and its result is then dropped.

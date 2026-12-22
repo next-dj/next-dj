@@ -191,7 +191,6 @@ class Job:
     key: str
     site: BoundarySite
     options: BoundaryOptions
-    deadline: float
     error_ui: Callable[[ErrorKind], Rendered]
     run: Callable[[], Rendered]
     parent: str | None = None
@@ -207,10 +206,6 @@ class Job:
     def addressing(self) -> Addressing:
         """Return whether the job renders a page body or a component call."""
         return self.site.addressing
-
-    def remaining(self, now: float) -> float:
-        """Return the seconds left at the instant `now`, at least zero."""
-        return max(0.0, self.deadline - now)
 
 
 @dataclass(frozen=True, slots=True)

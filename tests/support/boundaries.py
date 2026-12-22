@@ -7,7 +7,6 @@ from next.boundaries.failures import BoundaryFailure, ErrorKind
 from next.boundaries.options import BoundaryOptions, DeferMode
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Caps, Delta, Job, Piece, Rendered
-from next.ports import current_clock
 from next.testing import override_next_settings
 
 
@@ -95,7 +94,6 @@ def make_job(
     site: BoundarySite = COMPONENT_SITE,
     key: str = "k",
     options: BoundaryOptions | None = None,
-    deadline: float | None = None,
     parent: str | None = None,
     depth: int | None = None,
     run: Callable[[], Rendered] | None = None,
@@ -103,7 +101,7 @@ def make_job(
 ) -> Job:
     """Build a job with the next id of `session`, rendering `html` unless a body is given.
 
-    The deadline is the session's, and the depth follows whether a parent is named.
+    The depth follows whether a parent is named.
     """
 
     def ready() -> Rendered:
@@ -114,7 +112,6 @@ def make_job(
         key=key,
         site=site,
         options=BoundaryOptions() if options is None else options,
-        deadline=session.deadline if deadline is None else deadline,
         error_ui=error_ui,
         run=ready if run is None else run,
         parent=parent,
@@ -152,7 +149,6 @@ def piece_at(ident: str, rendered: Rendered, *, parent: str | None = None) -> Pi
         key="k",
         site=COMPONENT_SITE,
         options=BoundaryOptions(),
-        deadline=float("inf"),
         error_ui=failed,
         run=lambda: rendered,
         parent=parent,
@@ -162,8 +158,8 @@ def piece_at(ident: str, rendered: Rendered, *, parent: str | None = None) -> Pi
 
 
 def _run_inline(job: Job, expired: frozenset[str]) -> Iterator[Piece]:
-    """Run `job` here, then its nested jobs, a job out of time settling as `timeout`."""
-    if job.id in expired or current_clock().now() >= job.deadline:
+    """Run `job` here, then its nested jobs, one over the cap settling as `timeout`."""
+    if job.id in expired:
         yield Piece(job, job.error_ui(ErrorKind.TIMEOUT))
         return
     rendered = job.run()

@@ -1,5 +1,6 @@
 import re
 import zlib
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -25,6 +26,7 @@ from next.defer.policy import (
 from next.defer.response import Chunks
 from next.pages.metadata.resolve import self_path
 from next.testing import (
+    ManualClock,
     NextClient,
     aread_stream,
     boundary_errors,
@@ -127,6 +129,36 @@ def pages(tmp_path: Path, fresh_deferred_components: DeferredComponents) -> Path
     (root / "layout.djx").write_text(_LAYOUT)
     write_component(root, "slow", module=_SLOW, css=True)
     return root
+
+
+_LATE_SHELL = """
+from next.pages import context
+from next.ports import current_clock
+
+
+class Late:
+    def __str__(self) -> str:
+        current_clock().advance(60)
+        return "drawn"
+
+
+@context("late")
+def late() -> Late:
+    return Late()
+"""
+
+
+@pytest.fixture(params=["", " timeout='2s'"], ids=["deadline", "timeout"])
+def late_shell(request: pytest.FixtureRequest, pages: Path) -> Iterator[None]:
+    """Write `/late/`, whose shell takes a minute of the clock after its boundary."""
+    write_page(
+        pages,
+        "late",
+        _LATE_SHELL,
+        body=f"<main>{{% component 'slow'{request.param} %}}{{{{ late }}}}</main>",
+    )
+    with ManualClock(), routed(pages, COMPONENT_BACKENDS=COMPONENTS):
+        yield
 
 
 @pytest.fixture()
@@ -312,6 +344,18 @@ class TestStreamedPage:
         ):
             (chunk,) = NextClient().get_stream("/late/").chunks
         assert (chunk.state, chunk.kind) == ("error", "timeout")
+
+    @pytest.mark.usefixtures("late_shell")
+    def test_a_slow_shell_takes_no_time_from_a_job(self) -> None:
+        page = NextClient().get_stream("/late/")
+        assert "drawn" in page.shell
+        assert [chunk.state for chunk in page.chunks] == ["ready"]
+
+    @pytest.mark.usefixtures("late_shell")
+    async def test_a_slow_shell_takes_no_time_from_a_job_under_asgi(self) -> None:
+        page = await aread_stream(AsyncClient(), "/late/")
+        assert "drawn" in page.shell
+        assert [chunk.state for chunk in page.chunks] == ["ready"]
 
     @pytest.mark.parametrize(
         ("error", "kind"),

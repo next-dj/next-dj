@@ -44,9 +44,7 @@ def _render() -> Rendered:
     return Rendered("<p>ready</p>", "assets")
 
 
-_job = partial(
-    plain_job, "b-00000000-0", key="1a2b3c4d", site=SITE, deadline=100.0, delta="assets"
-)
+_job = partial(plain_job, "b-00000000-0", key="1a2b3c4d", site=SITE, delta="assets")
 
 
 class TestLaneChoice:
@@ -129,13 +127,7 @@ class TestJob:
 
     def test_a_page_job_reads_its_addressing(self) -> None:
         job = Job(
-            "b-00000000-1",
-            "1a2b3c4d",
-            PAGE,
-            BoundaryOptions(),
-            100.0,
-            _error_ui,
-            _render,
+            "b-00000000-1", "1a2b3c4d", PAGE, BoundaryOptions(), _error_ui, _render
         )
         assert job.addressing is Addressing.PAGE
 
@@ -151,12 +143,6 @@ class TestJob:
     def test_a_nested_job_names_its_parent(self) -> None:
         job = _job(parent="b-00000000-0", depth=2)
         assert (job.parent, job.depth) == ("b-00000000-0", 2)
-
-    def test_remaining_counts_down_to_zero(self) -> None:
-        job = _job()
-        assert job.remaining(99.5) == 0.5
-        assert job.remaining(100.0) == 0.0
-        assert job.remaining(250.0) == 0.0
 
     def test_the_error_ui_renders_a_kind(self) -> None:
         assert _job().error_ui(ErrorKind.OVERLOADED).kind is ErrorKind.OVERLOADED

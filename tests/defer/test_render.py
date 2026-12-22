@@ -152,7 +152,7 @@ class TestRun:
 
     def test_the_body_renders_inside_the_frame(self) -> None:
         frame = _framed()
-        rendered = run(_call(_Renderer()), _capture(), frame, frame.session.deadline)
+        rendered = run(_call(_Renderer()), _capture(), frame)
         assert rendered.html == "V:0:None"
         assert rendered.kind is None
         assert rendered.failure is None
@@ -162,7 +162,7 @@ class TestRun:
     def test_an_escaping_exception_returns_for_the_request_thread(self) -> None:
         error = Http404("gone")
         frame = _framed()
-        rendered = run(_call(_Renderer(body_error=error)), _capture(), frame, 0.0)
+        rendered = run(_call(_Renderer(body_error=error)), _capture(), frame)
         assert rendered.intended is error
         assert rendered.kind is ErrorKind.NOT_FOUND
         assert rendered.html == ""
@@ -170,9 +170,7 @@ class TestRun:
     def test_a_failure_the_error_ui_showed_is_kept(self) -> None:
         shown = BoundaryFailure(ErrorKind.ERROR, "d0", None, retry=True)
         frame = _framed()
-        rendered = run(
-            _call(_Renderer(shown=shown)), _capture(), frame, frame.session.deadline
-        )
+        rendered = run(_call(_Renderer(shown=shown)), _capture(), frame)
         assert rendered.failure is shown
         assert rendered.kind is ErrorKind.ERROR
 
@@ -190,7 +188,7 @@ class TestRun:
         )
         frame = _framed()
         with patch("next.defer.render.context_processors", return_value=[stamp]):
-            rendered = run(_call(_Renderer()), capture, frame, frame.session.deadline)
+            rendered = run(_call(_Renderer()), capture, frame)
         assert rendered.html == "V:0:page"
 
     def test_the_call_site_values_sit_over_the_processors(self, rf) -> None:
@@ -204,7 +202,7 @@ class TestRun:
         )
         frame = _framed()
         with patch("next.defer.render.context_processors", return_value=[stamp]):
-            rendered = run(_call(_Renderer()), capture, frame, frame.session.deadline)
+            rendered = run(_call(_Renderer()), capture, frame)
         assert rendered.html == "V:0:call-site"
 
     def test_the_processors_run_once_for_every_job_of_a_request(self, rf) -> None:
@@ -219,23 +217,13 @@ class TestRun:
         frame = _framed()
         with patch("next.defer.render.context_processors", return_value=[counted]):
             htmls = [
-                run(
-                    _call(renderer),
-                    _capture(request=request),
-                    frame,
-                    frame.session.deadline,
-                ).html
+                run(_call(renderer), _capture(request=request), frame).html
                 for _ in range(3)
             ]
             shown = error_ui(
                 _call(renderer), _capture(request=request), ErrorKind.ERROR
             )
-            other = run(
-                _call(renderer),
-                _capture(request=rf.get("/")),
-                frame,
-                frame.session.deadline,
-            )
+            other = run(_call(renderer), _capture(request=rf.get("/")), frame)
         assert htmls == ["V:0:page"] * 3
         assert shown.html == "E:error"
         assert other.html == "V:0:page"
@@ -249,12 +237,7 @@ class TestRun:
         request = rf.get("/")
         request.session = SessionStore()
         frame = _framed()
-        rendered = run(
-            _call(_Renderer(write=True)),
-            _capture(request=request),
-            frame,
-            frame.session.deadline,
-        )
+        rendered = run(_call(_Renderer(write=True)), _capture(request=request), frame)
         assert rendered.effects.session_modified is True
 
 
@@ -294,7 +277,7 @@ class TestStatus:
     def test_a_job_without_a_status_carries_none(self) -> None:
         frame = _framed()
 
-        rendered = run(_call(_Renderer()), _capture(), frame, frame.session.deadline)
+        rendered = run(_call(_Renderer()), _capture(), frame)
 
         assert rendered.status is None
 
@@ -302,9 +285,7 @@ class TestStatus:
         frame = _framed()
         watch_degraded()
 
-        rendered = run(
-            _call(_StatusRenderer()), _capture(), frame, frame.session.deadline
-        )
+        rendered = run(_call(_StatusRenderer()), _capture(), frame)
 
         assert degraded_status() is None
         assert rendered.status == 500
@@ -350,9 +331,7 @@ class TestRetryNeedsTheDeferBundle:
         with patch.object(
             render_module, "retry_token", return_value=' data-next-token="t"'
         ):
-            rendered = run(
-                _call(_Renderer(shown=shown)), capture, frame, frame.session.deadline
-            )
+            rendered = run(_call(_Renderer(shown=shown)), capture, frame)
         assert rendered.retry == ' data-next-token="t"'
         assert rendered.delta.steps == NEED
 

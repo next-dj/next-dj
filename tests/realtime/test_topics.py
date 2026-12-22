@@ -834,7 +834,7 @@ async def test_async_topic_stream_denial_closes_before_subscribing(
 
 
 async def test_async_topic_stream_revokes_on_a_message_and_runs_transform_off_loop(
-    memory_broker: MemoryBroker, streams: LiveStreams
+    memory_broker: MemoryBroker, streams: LiveStreams, clock: ServerClock
 ) -> None:
     allowed = [True]
     threads: list[bool] = []
@@ -854,8 +854,6 @@ async def test_async_topic_stream_revokes_on_a_message_and_runs_transform_off_lo
         authorize=authorize,
         heartbeat_seconds=0.001,
     )
-    clock = ServerClock(0.0)
-    stream._access._clock = clock
     source = stream._async_messages(memory_broker)
     assert isinstance(await anext(source), StreamHello)
     await apublish("poll:1", Patches(None).refresh(zone="results"))
@@ -863,9 +861,8 @@ async def test_async_topic_stream_revokes_on_a_message_and_runs_transform_off_lo
     assert item.envelope.ops[0].extras["name"] == "poll:update"
     allowed[0] = False
     clock.advance(0.01)
-    rest = [item async for item in source]
-    assert rest[-1] == StreamEnd("auth")
-    assert set(rest[:-1]) <= {None}
+    await apublish("poll:1", Patches(None).refresh(zone="results"))
+    assert [item async for item in source] == [StreamEnd("auth")]
     assert streams.live(of=stream) == 0
     assert threads == [False]
 

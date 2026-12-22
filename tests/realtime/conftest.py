@@ -17,6 +17,7 @@ from tests.support.realtime import (
     LiveStreams,
     ServerClock,
     WireOpener,
+    freeze_fakeredis,
     issue_session_ticket,
 )
 
@@ -42,9 +43,18 @@ def streams() -> Iterator[LiveStreams]:
 
 
 @pytest.fixture()
-def clock() -> ServerClock:
-    """Hand a test the clock it moves by hand, starting at zero."""
-    return ServerClock(0.0)
+def clock() -> Iterator[ServerClock]:
+    """Bind the framework clock a test moves by hand, starting at zero."""
+    with ServerClock(0.0) as clock:
+        yield clock
+
+
+@pytest.fixture()
+def server_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[ServerClock]:
+    """Bind one clock for the framework and the fakeredis servers, at a Unix time."""
+    with ServerClock() as clock:
+        freeze_fakeredis(monkeypatch, clock)
+        yield clock
 
 
 @pytest.fixture()

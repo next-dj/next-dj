@@ -1,10 +1,8 @@
 """The attendance that keeps one connection counted on its topics."""
 
-import asyncio
 import logging
 import math
 import secrets
-import time
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -20,7 +18,9 @@ from typing import cast
 
 from next.caches import WeakCache
 from next.introspect import signature_of
+from next.ports import current_clock
 
+from .deadlines import within
 from .errors import BrokerConnectionError
 from .pool import worker_pool
 from .roster import Member, PresenceBroker, presence_broker
@@ -114,9 +114,9 @@ class Attendance:
         *,
         heartbeat: float,
         connection: str | None = None,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """Bind the members to one connection id, a fresh one when it is None."""
+        self._now = current_clock().now
         self.broker = broker
         self.connection = (
             secrets.token_urlsafe(16) if connection is None else connection
@@ -124,26 +124,25 @@ class Attendance:
         self.members = dict(members)
         self.ttl = self.ttl_heartbeats * heartbeat
         self._interval = heartbeat
-        self._clock = clock
         self._due_at = math.inf
 
     def join(self) -> None:
         """Record the connection on every topic."""
         for topic, member in self.members.items():
             self.broker.join(topic, self.connection, member, self.ttl)
-        self._due_at = self._clock() + self._interval
+        self._due_at = self._now() + self._interval
 
     @property
     def due(self) -> bool:
         """Whether a heartbeat has passed since the last join or touch."""
-        return self._clock() >= self._due_at
+        return self._now() >= self._due_at
 
     def touch(self) -> None:
         """Push every deadline out in one round trip, joining where one was pruned."""
         topics = tuple(self.members)
         for topic in self.broker.touch_all(topics, self.connection, self.ttl):
             self.broker.join(topic, self.connection, self.members[topic], self.ttl)
-        self._due_at = self._clock() + self._interval
+        self._due_at = self._now() + self._interval
 
     def leave(self) -> None:
         """Forget the connection everywhere, leaving a broker failure to the TTL."""
@@ -164,7 +163,7 @@ class Attendance:
         """Record the connection on every topic through the asynchronous API."""
         for topic, member in self.members.items():
             await self.broker.ajoin(topic, self.connection, member, self.ttl)
-        self._due_at = self._clock() + self._interval
+        self._due_at = self._now() + self._interval
 
     async def atouch(self) -> None:
         """Push every deadline out in one asynchronous round trip."""
@@ -172,12 +171,12 @@ class Attendance:
         for topic in await self.broker.atouch_all(topics, self.connection, self.ttl):
             member = self.members[topic]
             await self.broker.ajoin(topic, self.connection, member, self.ttl)
-        self._due_at = self._clock() + self._interval
+        self._due_at = self._now() + self._interval
 
     async def aleave(self) -> None:
         """Forget the connection everywhere within one heartbeat, the TTL after that."""
         try:
-            async with asyncio.timeout(self._interval):
+            async with within(self._interval):
                 for topic in self.members:
                     try:
                         await self.broker.aleave(topic, self.connection)

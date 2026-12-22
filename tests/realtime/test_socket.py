@@ -2,9 +2,7 @@ import asyncio
 import json
 import logging
 import threading
-import time
-from collections.abc import Callable, Mapping, Sequence
-from functools import partial
+from collections.abc import Mapping, Sequence
 from unittest.mock import Mock
 
 import pytest
@@ -16,13 +14,13 @@ from django.test import override_settings
 from next.partial import JsonPartialProtocolBackend, Patches, StreamMeta
 from next.partial.manager import partial_backend_manager
 from next.realtime import frames, socket as socket_module
-from next.realtime.access import Access, SocketAccessCheck
+from next.realtime.access import Access
 from next.realtime.backends import MemoryBroker
 from next.realtime.errors import BrokerConnectionError
 from next.realtime.frames import Close, Reply, Request
 from next.realtime.manager import current_broker
 from next.realtime.messages import Message, Position
-from next.realtime.socket import Handshake, SocketClock, TopicSocket, _Writer
+from next.realtime.socket import Handshake, TopicSocket, _Writer
 from next.realtime.tunnel import TunnelHints
 from next.testing.realtime import MemoryPort, SocketTicket
 from tests.support.cases.realtime import (
@@ -106,15 +104,6 @@ def _reset_module_state():
     _TRANSFORM_RELEASE.clear()
     yield
     _TRANSFORM_RELEASE.set()
-
-
-@pytest.fixture()
-def access_clock(monkeypatch: pytest.MonkeyPatch, clock: ServerClock) -> ServerClock:
-    """Drive the access recheck interval by hand instead of waiting for it."""
-    monkeypatch.setattr(
-        socket_module, "SocketAccessCheck", partial(SocketAccessCheck, clock=clock)
-    )
-    return clock
 
 
 @pytest.fixture()
@@ -261,7 +250,6 @@ def _socket(
     *,
     heartbeat: float | None = 60,
     socket_class: type[TopicSocket] = TopicSocket,
-    monotonic: Callable[[], float] = time.monotonic,
     **handshake: object,
 ) -> TopicSocket:
     return socket_class(
@@ -269,7 +257,7 @@ def _socket(
         _handshake(ticket, **handshake),
         broker=broker,
         heartbeat=heartbeat,
-        clock=SocketClock(wall=lambda: _SERVER_SECONDS, monotonic=monotonic),
+        server_clock=lambda: _SERVER_SECONDS,
     )
 
 
@@ -647,14 +635,14 @@ async def test_denied_topic_closes_before_subscribing_to_the_broker(
 
 @pytest.mark.django_db(transaction=True)
 async def test_topic_revoked_while_subscribed_closes_topic_denied(
-    access_clock: ServerClock, streams: LiveStreams, toggled_ticket: SocketTicket
+    clock: ServerClock, streams: LiveStreams, toggled_ticket: SocketTicket
 ) -> None:
     broker = MemoryBroker()
     port = MemoryPort()
     socket = _socket(port, toggled_ticket, broker)
     task, _ = await _open(socket, port, toggled_ticket)
     _GRANTS["topic"] = False
-    access_clock.now = 60
+    clock.advance(60)
     await broker.apublish("room:42", _envelope())
     assert await _frame(port) == {"type": "error", "code": "auth"}
     await _finish(task)
@@ -664,14 +652,14 @@ async def test_topic_revoked_while_subscribed_closes_topic_denied(
 
 @pytest.mark.django_db(transaction=True)
 async def test_heartbeat_rechecks_access_before_its_ping(
-    access_clock: ServerClock, session_ticket: SocketTicket, streams: LiveStreams
+    clock: ServerClock, session_ticket: SocketTicket, streams: LiveStreams
 ) -> None:
     broker = ScriptedBroker()
     port = MemoryPort()
     socket = _socket(port, session_ticket, broker, socket_class=RecordingSocket)
     task, _ = await _open(socket, port, session_ticket)
     await sync_to_async(session_ticket.session.cycle_key)()
-    access_clock.now = 60
+    clock.advance(60)
     broker.feed.put_nowait(None)
     assert await _frame(port) == {"type": "error", "code": "auth"}
     await _finish(task)
@@ -710,7 +698,7 @@ def _revoke(user: object, revocation: str) -> None:
     ],
 )
 async def test_user_revoked_while_subscribed_closes_before_delivery(
-    access_clock: ServerClock,
+    clock: ServerClock,
     revocation: str,
     code: Close,
     streams: LiveStreams,
@@ -722,7 +710,7 @@ async def test_user_revoked_while_subscribed_closes_before_delivery(
     socket = _socket(port, ticket, broker, user=user)
     task, _ = await _open(socket, port, ticket)
     await sync_to_async(_revoke)(user, revocation)
-    access_clock.now = 60
+    clock.advance(60)
     await broker.apublish("room:42", _envelope())
     assert await _frame(port) == {"type": "error", "code": "auth"}
     await _finish(task)
@@ -1008,16 +996,6 @@ async def test_peer_gone_mid_send_drops_without_close(
     assert streams.live(of=socket) == 0
 
 
-def _monotonic(*readings: float) -> Callable[[], float]:
-    """Build a monotonic clock that returns `readings`, repeating the last one."""
-    queue = list(readings)
-
-    def monotonic() -> float:
-        return queue.pop(0) if len(queue) > 1 else queue[0]
-
-    return monotonic
-
-
 @pytest.mark.django_db(transaction=True)
 async def test_watchdog_drops_a_client_that_stopped_reading(
     caplog: pytest.LogCaptureFixture,
@@ -1028,12 +1006,12 @@ async def test_watchdog_drops_a_client_that_stopped_reading(
     caplog.set_level(logging.INFO, logger=socket_module.__name__)
     broker = MemoryBroker()
     port = GatedPort()
-    socket = _socket(port, session_ticket, broker, heartbeat=0.001, monotonic=clock)
+    socket = _socket(port, session_ticket, broker, heartbeat=1)
     task = asyncio.create_task(socket.serve(port.inbound()))
     port.push_json(session_ticket.subscribe_frame())
     async with asyncio.timeout(5):
         await port.entered.wait()
-    clock.advance(10)
+    clock.advance(2)
     await _finish(task)
     assert port.entered.is_set()
     assert port.sent == []
@@ -1044,7 +1022,7 @@ async def test_watchdog_drops_a_client_that_stopped_reading(
 
 async def test_writer_serializes_concurrent_sends() -> None:
     port = GatedPort()
-    writer = _Writer(port, time.monotonic)
+    writer = _Writer(port)
     first = asyncio.create_task(writer.send("a"))
     second = asyncio.create_task(writer.send("b"))
     closing = asyncio.create_task(writer.close(Close.GOING_AWAY))
@@ -1056,14 +1034,17 @@ async def test_writer_serializes_concurrent_sends() -> None:
     assert port.sent == ["a", "b"]
 
 
-async def test_writer_tracks_a_send_in_flight() -> None:
+async def test_writer_tracks_a_send_in_flight(clock: ServerClock) -> None:
     port = GatedPort()
-    writer = _Writer(port, _monotonic(5.0, 5.5, 7.0))
+    writer = _Writer(port)
     assert not writer.stalled(1)
+    clock.reach(5)
     sending = asyncio.create_task(writer.send("a"))
     await port.entered.wait()
-    assert writer.sending_since == 5.0
+    assert writer.sending_since == 5
+    clock.reach(6)
     assert not writer.stalled(1)
+    clock.reach(6.5)
     assert writer.stalled(1)
     port.gate.set()
     await sending
@@ -1076,7 +1057,7 @@ async def test_writer_close_ignores_a_peer_that_left() -> None:
         async def close(self, code: int) -> None:
             raise ConnectionResetError
 
-    await _Writer(BrokenPort(), time.monotonic).close(Close.INTERNAL)
+    await _Writer(BrokenPort()).close(Close.INTERNAL)
 
 
 @pytest.mark.django_db(transaction=True)

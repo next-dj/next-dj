@@ -1,8 +1,7 @@
 import asyncio
-import contextlib
 import json
 import logging
-from unittest.mock import patch
+import math
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
@@ -14,7 +13,7 @@ from next.realtime.frames import Close
 from next.realtime.manager import broker_manager
 from next.realtime.messages import Message
 from next.realtime.roster import EVENT
-from next.realtime.socket import Handshake, SocketClock, TopicSocket
+from next.realtime.socket import Handshake, TopicSocket
 from next.testing.realtime import (
     MemoryPort,
     SocketTicket,
@@ -52,7 +51,7 @@ def identify_visitor(user: object, topic: str, subject: str) -> dict[str, object
 
 
 def _broker() -> MemoryBroker:
-    return MemoryBroker(schedule=manual_schedule(lambda: 0.0))
+    return MemoryBroker(schedule=manual_schedule)
 
 
 def _socket(
@@ -185,7 +184,7 @@ async def test_snapshot_reaches_the_other_subscriber_past_its_hello(
     assert _presence_detail(await _frame(early))["count"] == 1
     _, late_task, _ = await _open(late, second, broker)
     assert _presence_detail(await _frame(late)) == detail
-    assert broker.presence_schedule.run_due(10) == 1
+    assert broker.presence_schedule.run_due(math.inf) == 1
     frame = await _frame(early)
     assert _presence_detail(frame) == detail
     assert {"seq", "epoch"}.isdisjoint(frame["data"])
@@ -254,14 +253,8 @@ class StalledPort(MemoryPort):
         await asyncio.Event().wait()
 
 
-class _Lasting(Attendance):
-    """Outlive the test however late it runs, so only the liveness watch drops it."""
-
-    ttl_heartbeats = 60_000
-
-
-class _LongLived(_Lasting):
-    """Tell the test once the join of the lasting record landed."""
+class _Joining(Attendance):
+    """Tell the test once the join of the record landed."""
 
     def __init__(self, broker, members, *, joined: asyncio.Event, **options) -> None:
         """Keep the event the join sets."""
@@ -280,7 +273,7 @@ class _PatientSocket(TopicSocket):
         self.joined = joined
 
     async def attend(self, broker, claims):
-        return _LongLived(
+        return _Joining(
             broker,
             dict.fromkeys(claims.topics),
             heartbeat=self._heartbeat,
@@ -297,53 +290,28 @@ async def test_watchdog_drop_leaves_the_roster(
     port = StalledPort()
     handshake = Handshake(presence_ticket.credential, AnonymousUser(), None)
     joined = asyncio.Event()
-    socket = _PatientSocket(
-        port,
-        handshake,
-        broker=broker,
-        heartbeat=0.001,
-        clock=SocketClock(monotonic=clock),
-        joined=joined,
-    )
+    socket = _PatientSocket(port, handshake, broker=broker, heartbeat=1, joined=joined)
     task = asyncio.create_task(socket.serve(port.inbound()))
     port.push_json(presence_ticket.subscribe_frame())
     async with asyncio.timeout(5):
         await joined.wait()
         await port.entered.wait()
     assert broker.presence(_TOPIC).count == 1
-    clock.advance(10)
+    clock.advance(2)
     await _finish(task)
     assert port.close_code is None
     assert broker.presence(_TOPIC).count == 0
     assert "dropped a client that stopped reading" in caplog.text
 
 
-_LIVENESS_HEARTBEAT = 0.05
+_HEARTBEAT = 10
+_SOCKET_WAITS = 3
 
 
-class _LastingSocket(TopicSocket):
-    async def attend(self, broker, claims) -> Attendance | None:
-        attendance = await super().attend(broker, claims)
-        assert attendance is not None
-        return _Lasting(
-            attendance.broker,
-            attendance.members,
-            heartbeat=self._heartbeat,
-            connection=attendance.connection,
-        )
-
-
-def _live_socket(
-    port: MemoryPort, ticket: SocketTicket, broker: BrokerBackend, clock: ServerClock
-) -> TopicSocket:
-    handshake = Handshake(ticket.credential, AnonymousUser(), None)
-    return _LastingSocket(
-        port,
-        handshake,
-        broker=broker,
-        heartbeat=_LIVENESS_HEARTBEAT,
-        clock=SocketClock(monotonic=clock),
-    )
+async def _elapse(clock: ServerClock, seconds: float) -> None:
+    """Advance once the watch, the upkeep and the subscription all wait again."""
+    await until_loop(lambda: len(clock.armed) == _SOCKET_WAITS)
+    clock.advance(seconds)
 
 
 async def _ping(port: MemoryPort) -> None:
@@ -352,21 +320,43 @@ async def _ping(port: MemoryPort) -> None:
             pass
 
 
+async def _pong(port: MemoryPort, socket: TopicSocket) -> None:
+    port.push_json({"type": "pong"})
+    await until_loop(lambda: socket._pinged_at is None)
+
+
+def _patched(port: MemoryPort) -> int:
+    return sum(json.loads(text)["type"] == "patches" for text in port.sent)
+
+
+async def _trickle(
+    clock: ServerClock, port: MemoryPort, broker: BrokerBackend, count: int
+) -> None:
+    """Deliver a message every half heartbeat, so the subscription is never idle."""
+    for _ in range(count):
+        await _elapse(clock, _HEARTBEAT / 2)
+        before = _patched(port)
+        await broker.apublish(_TOPIC, refresh_envelope())
+        await until_loop(lambda before=before: _patched(port) == before + 1)
+
+
 async def test_peer_silent_two_heartbeats_past_a_ping_is_dropped_from_the_roster(
     caplog: pytest.LogCaptureFixture, clock: ServerClock, presence_ticket: SocketTicket
 ) -> None:
     caplog.set_level(logging.INFO, logger=socket_module.__name__)
     broker = _broker()
     port = MemoryPort()
-    socket = _live_socket(port, presence_ticket, broker, clock)
+    socket = _socket(port, presence_ticket, broker, heartbeat=_HEARTBEAT)
     task = asyncio.create_task(socket.serve(port.inbound()))
     port.push_json(presence_ticket.subscribe_frame())
+    await _elapse(clock, _HEARTBEAT)
     await _ping(port)
-    clock.now = 2 * _LIVENESS_HEARTBEAT
-    await asyncio.sleep(4 * _LIVENESS_HEARTBEAT)
+    await _elapse(clock, _HEARTBEAT)
+    await _elapse(clock, _HEARTBEAT)
+    await _elapse(clock, _HEARTBEAT / 2)
     assert not task.done()
     assert broker.presence(_TOPIC).count == 1
-    clock.now += 0.001
+    clock.advance(_HEARTBEAT / 2)
     await _finish(task)
     assert port.close_code is None
     assert broker.presence(_TOPIC).count == 0
@@ -378,23 +368,17 @@ async def test_peer_answering_every_ping_stays_in_the_roster(
 ) -> None:
     broker = _broker()
     port = MemoryPort()
-    socket = _live_socket(port, presence_ticket, broker, clock)
+    socket = _socket(port, presence_ticket, broker, heartbeat=_HEARTBEAT)
     task = asyncio.create_task(socket.serve(port.inbound()))
     port.push_json(presence_ticket.subscribe_frame())
     for _ in range(6):
+        await _elapse(clock, _HEARTBEAT)
         await _ping(port)
-        port.push_json({"type": "pong"})
-        clock.now += _LIVENESS_HEARTBEAT
+        await _pong(port, socket)
     assert not task.done()
     assert broker.presence(_TOPIC).count == 1
     port.disconnect()
     await _finish(task)
-
-
-async def _trickle(broker: BrokerBackend) -> None:
-    while True:
-        await broker.apublish(_TOPIC, refresh_envelope())
-        await asyncio.sleep(_LIVENESS_HEARTBEAT / 5)
 
 
 async def test_silent_peer_on_a_trickling_topic_is_pinged_and_dropped(
@@ -403,20 +387,15 @@ async def test_silent_peer_on_a_trickling_topic_is_pinged_and_dropped(
     caplog.set_level(logging.INFO, logger=socket_module.__name__)
     broker = _broker()
     port = MemoryPort()
-    socket = _live_socket(port, presence_ticket, broker, clock)
+    socket = _socket(port, presence_ticket, broker, heartbeat=_HEARTBEAT)
     task = asyncio.create_task(socket.serve(port.inbound()))
     port.push_json(presence_ticket.subscribe_frame())
-    assert (await _frame(port))["type"] == "hello"
-    trickle = asyncio.create_task(_trickle(broker))
+    await _trickle(clock, port, broker, 4)
     await _ping(port)
-    clock.now = 2 * _LIVENESS_HEARTBEAT
-    await asyncio.sleep(4 * _LIVENESS_HEARTBEAT)
+    await _trickle(clock, port, broker, 5)
     assert not task.done()
-    clock.now += 0.001
+    await _elapse(clock, _HEARTBEAT / 2)
     await _finish(task)
-    trickle.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await trickle
     assert port.close_code is None
     assert broker.presence(_TOPIC).count == 0
     assert "dropped a client that stopped answering" in caplog.text
@@ -427,73 +406,40 @@ async def test_ponging_peer_on_a_trickling_topic_stays(
 ) -> None:
     broker = _broker()
     port = MemoryPort()
-    socket = _live_socket(port, presence_ticket, broker, clock)
+    socket = _socket(port, presence_ticket, broker, heartbeat=_HEARTBEAT)
     task = asyncio.create_task(socket.serve(port.inbound()))
     port.push_json(presence_ticket.subscribe_frame())
-    trickle = asyncio.create_task(_trickle(broker))
     for _ in range(4):
+        await _trickle(clock, port, broker, 4)
         await _ping(port)
-        port.push_json({"type": "pong"})
-        clock.now += 3 * _LIVENESS_HEARTBEAT
+        await _pong(port, socket)
     assert not task.done()
     assert broker.presence(_TOPIC).count == 1
-    trickle.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await trickle
     port.disconnect()
     await _finish(task)
-
-
-class _ClockedAttendanceSocket(TopicSocket):
-    """Keep the presence record fresh on a test clock instead of the monotonic one."""
-
-    def __init__(
-        self, port: MemoryPort, handshake: Handshake, *, broker, clock: ServerClock
-    ) -> None:
-        """Serve on a heartbeat long enough that the liveness watch never pings."""
-        super().__init__(port, handshake, broker=broker, heartbeat=_IDLE_HEARTBEAT)
-        self.attendance_clock = clock
-
-    async def attend(self, broker, claims) -> Attendance | None:
-        attendance = await super().attend(broker, claims)
-        assert attendance is not None
-        return Attendance(
-            attendance.broker,
-            attendance.members,
-            heartbeat=_IDLE_HEARTBEAT,
-            connection=attendance.connection,
-            clock=self.attendance_clock,
-        )
-
-
-_IDLE_HEARTBEAT = 60.0
 
 
 async def test_the_upkeep_timer_touches_the_record_without_a_frame(
     clock: ServerClock, presence_ticket: SocketTicket
 ) -> None:
-    loop = asyncio.get_running_loop()
-    real, start = loop.time, clock()
-    broker = ScriptedBroker(clock=clock, schedule=manual_schedule(clock))
+    broker = ScriptedBroker(schedule=manual_schedule)
     port = MemoryPort()
-    handshake = Handshake(presence_ticket.credential, AnonymousUser(), None)
-    socket = _ClockedAttendanceSocket(port, handshake, broker=broker, clock=clock)
-    with patch.object(loop, "time", lambda: real() + clock() - start):
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(presence_ticket.subscribe_frame())
-        assert (await _frame(port))["type"] == "hello"
-        (record,) = broker._rosters[_TOPIC].anonymous.values()
-        assert _presence_detail(await _frame(port)) == {"count": 1}
-        clock.advance(_IDLE_HEARTBEAT)
-        await until_loop(
-            lambda: (
-                broker._rosters[_TOPIC].anonymous[socket.connection_id]
-                == record + _IDLE_HEARTBEAT
-            )
+    socket = _socket(port, presence_ticket, broker, heartbeat=_HEARTBEAT)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(presence_ticket.subscribe_frame())
+    assert (await _frame(port))["type"] == "hello"
+    (record,) = broker._rosters[_TOPIC].anonymous.values()
+    assert _presence_detail(await _frame(port)) == {"count": 1}
+    clock.advance(_HEARTBEAT)
+    await until_loop(
+        lambda: (
+            broker._rosters[_TOPIC].anonymous[socket.connection_id]
+            == record + _HEARTBEAT
         )
-        assert json.loads(port.sent[-1])["type"] != "ping"
-        port.disconnect()
-        await _finish(task)
+    )
+    assert json.loads(port.sent[-1])["type"] != "ping"
+    port.disconnect()
+    await _finish(task)
 
 
 async def test_presence_on_a_broker_without_it_closes_internal(

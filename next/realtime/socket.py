@@ -11,12 +11,14 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, Final, NoReturn, Protocol, Self
 
 from next.partial.manager import partial_backend_manager
+from next.ports import current_clock
 
 from . import frames
 from .access import Access, AccessCheck, SocketAccessCheck
 from .attendance import Attendance, Identifier, aattend, aattending
 from .backends import BrokerBackend
 from .binding import opaque_subject, ticket_binding
+from .deadlines import pause, within
 from .errors import BrokerConnectionError, InvalidTicketError
 from .frames import (
     Close,
@@ -116,22 +118,10 @@ class Handshake:
         if live is None:
             return None
         user, left = live
-        expires_at = None if left is None else time.monotonic() + left
+        expires_at = None if left is None else current_clock().now() + left
         return cls(credential, user, expires_at)
 
 
-@dataclass(frozen=True, slots=True)
-class SocketClock:
-    """The wall clock that stamps frames and the monotonic one that times liveness.
-
-    Liveness and rate limits read the monotonic one, so an NTP jump drops no peer.
-    """
-
-    wall: Callable[[], float] = time.time
-    monotonic: Callable[[], float] = time.monotonic
-
-
-_SYSTEM_CLOCK: Final = SocketClock()
 _MIN_UPKEEP: Final = 0.1
 """The shortest pause between rechecks, so a session read as expired cannot spin."""
 
@@ -147,18 +137,17 @@ class _ClosedError(Exception):
 class _Writer:
     """The single path to the port, so concurrent frames never interleave a send."""
 
-    __slots__ = ("_lock", "_monotonic", "_port", "sending_since")
+    __slots__ = ("_lock", "_port", "sending_since")
 
-    def __init__(self, port: SocketPort, monotonic: Callable[[], float]) -> None:
+    def __init__(self, port: SocketPort) -> None:
         self._port = port
-        self._monotonic = monotonic
         self._lock = asyncio.Lock()
         self.sending_since: float | None = None
 
     async def send(self, text: str) -> None:
         """Send under the lock, dropping the connection when the peer is gone."""
         async with self._lock:
-            self.sending_since = self._monotonic()
+            self.sending_since = current_clock().now()
             try:
                 await self._port.send(text)
             except OSError as exc:
@@ -169,7 +158,7 @@ class _Writer:
     def stalled(self, limit: float) -> bool:
         """Whether a send has been blocked by the peer for longer than `limit`."""
         since = self.sending_since
-        return since is not None and self._monotonic() - since > limit
+        return since is not None and current_clock().now() - since > limit
 
     async def close(self, code: int) -> None:
         """Close once the senders are done, ignoring a peer that already left."""
@@ -194,29 +183,28 @@ class TopicSocket:
         *,
         broker: BrokerBackend | None = None,
         heartbeat: float | None = None,
-        clock: SocketClock = _SYSTEM_CLOCK,
+        server_clock: Callable[[], float] | None = None,
         tunnel: Tunnel | None = None,
         limits: SocketLimits | None = None,
     ) -> None:
         """Bind the connection to its port and session without touching the network.
 
-        Without `limits` the settings are read here, `WebSocketApp` reads them once.
+        `server_clock` stamps the wall time of the frames and times nothing.
         """
         self.handshake = handshake
         self.connection_id = secrets.token_urlsafe(16)
         self.cursor: Mapping[str, Position | int] = MappingProxyType({})
-        self._writer = _Writer(port, clock.monotonic)
+        self._writer = _Writer(port)
         self._broker = broker
         self._heartbeat = heartbeat if heartbeat is not None else heartbeat_seconds()
-        self._clock = clock.wall
-        self._monotonic = clock.monotonic
+        self._server_clock = server_clock if server_clock is not None else time.time
         self._transform: TopicTransform | None = None
         self._identify: Identifier | None = None
         self._view: View | None = None
         self._limits = limits if limits is not None else SocketLimits.configured()
         self._tunnel = tunnel if self._limits.tunnel is not None else None
         upstream = self._limits.upstream
-        self._bucket = TokenBucket(upstream.rate, upstream.burst, clock=clock.monotonic)
+        self._bucket = TokenBucket(upstream.rate, upstream.burst)
         self._strikes = 0
         self._events = 0
         self._threads = handler_pool.share()
@@ -227,6 +215,8 @@ class TopicSocket:
         self._reports: set[asyncio.Task[None]] = set()
         self._ready = asyncio.Event()
         self._leaving = asyncio.Event()
+        self._refusing = asyncio.Lock()
+        self._refused = False
         self._retry = 0
         self._lifecycle = StreamLifecycle(self, "ws")
 
@@ -316,7 +306,7 @@ class TopicSocket:
         stream = aiter(inbound)
         self._heard = True
         try:
-            async with asyncio.timeout(frames.SUB_TIMEOUT):
+            async with within(frames.SUB_TIMEOUT):
                 first = await anext(stream, None)
         except TimeoutError:
             await self._fail(Close.PROTOCOL)
@@ -528,7 +518,7 @@ class TopicSocket:
                     await self._granted()
                     if item is None:
                         if self._pinged_at is None:
-                            self._pinged_at = self._monotonic()
+                            self._pinged_at = current_clock().now()
                         await self.tick()
                     else:
                         await self._writer.send(await self._frame_for(item))
@@ -580,7 +570,7 @@ class TopicSocket:
         for topic in topics:
             snapshot = await attendance.broker.apresence(topic)
             message = subscriber_snapshot(
-                topic, snapshot, identified=identified, now=self._clock()
+                topic, snapshot, identified=identified, now=self._server_clock()
             )
             backend = partial_backend_manager.get()
             await self._writer.send(
@@ -653,7 +643,7 @@ class TopicSocket:
         Both run here, apart from delivery, so neither ever holds back a frame.
         """
         while True:
-            await asyncio.sleep(max(self._access.due_in(), _MIN_UPKEEP))
+            await pause(max(self._access.due_in(), _MIN_UPKEEP))
             await self._grant()
             if attendance is not None and attendance.due:
                 await attendance.atouch()
@@ -670,12 +660,12 @@ class TopicSocket:
         A peer silent for a whole heartbeat gets a ping however busy the topic is.
         """
         while True:
-            await asyncio.sleep(self._heartbeat)
+            await pause(self._heartbeat)
             if self._writer.stalled(self._heartbeat):
                 logger.info("Realtime WebSocket dropped a client that stopped reading")
                 raise _ClosedError(None)
             pinged = self._pinged_at
-            now = self._monotonic()
+            now = current_clock().now()
             if pinged is not None and now - pinged > 2 * self._heartbeat:
                 logger.info(
                     "Realtime WebSocket dropped a client that stopped answering"
@@ -687,14 +677,19 @@ class TopicSocket:
             self._heard = False
 
     async def _fail(self, code: Close) -> NoReturn:
-        """Send the error frame a close code carries, then close with it."""
+        """Send the error frame a close code carries, then close with it.
+
+        The tasks that notice one revocation together tell the client about it once.
+        """
         reason = _REASONS.get(code)
-        if reason is not None:
-            await self._writer.send(frames.error(reason))
+        async with self._refusing:
+            if reason is not None and not self._refused:
+                self._refused = True
+                await self._writer.send(frames.error(reason))
         raise _ClosedError(code)
 
     def _now(self) -> int:
-        return int(self._clock() * 1000)
+        return int(self._server_clock() * 1000)
 
 
 async def _bounded[T, E](
@@ -704,19 +699,16 @@ async def _bounded[T, E](
 
     Only an expired deadline is a timeout, a `TimeoutError` the handler raised fails.
     """
-    deadline = asyncio.timeout(limit)
     try:
-        async with deadline:
-            return await call
+        async with within(limit):
+            try:
+                return await call
+            except Exception:
+                logger.exception("Realtime %s failed", what)
+                return failed
     except TimeoutError:
-        if not deadline.expired():
-            logger.exception("Realtime %s failed", what)
-            return failed
         logger.warning("Realtime %s timed out", what)
         return timed_out
-    except Exception:
-        logger.exception("Realtime %s failed", what)
-        return failed
 
 
-__all__ = ["Handshake", "SocketClock", "SocketPort", "TopicSocket"]
+__all__ = ["Handshake", "SocketPort", "TopicSocket"]

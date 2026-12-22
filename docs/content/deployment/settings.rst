@@ -147,7 +147,7 @@ Realtime
 Set ``BROKER`` to ``RedisBroker``, because the default ``MemoryBroker`` reaches subscribers of one process only.
 Until it does, ``manage.py check --deploy`` reports :checkcode:`next.realtime.W007` for a project that uses realtime.
 The ``max_connections`` and ``SUBSCRIBE_MAX_CONNECTIONS`` values are placeholders.
-The subscription pool needs one connection per open stream of the process, and the command pool one per Redis call the process runs at once, see :doc:`/content/howto/fan-out-across-processes-with-redis` and :ref:`deployment-capacity`.
+The subscription pool needs one connection per event loop and one per blocking stream of the process, and the command pool one per Redis call the process runs at once, see :doc:`/content/howto/fan-out-across-processes-with-redis` and :ref:`deployment-capacity`.
 
 Heartbeats, the gateway token, and the transports are covered in :doc:`checklist` and :doc:`/content/ref/realtime`.
 
@@ -200,7 +200,7 @@ Each one has a default that suits a single process, and the page :doc:`boundarie
 
 ``DEFER`` sets time limits.
 
-- ``DEADLINE`` is the seconds every job of a response has before it settles as ``timeout``, and ``WRITE_GRACE`` the seconds past it a stream keeps writing.
+- ``DEADLINE`` is the seconds the jobs of a response have after the shell before they settle as ``timeout``, and ``WRITE_GRACE`` the seconds past it a stream keeps writing.
 - ``WRITE_TIMEOUT`` closes an ASGI stream whose client takes no write for that long.
 - ``DEADLINE_CARRIER`` passes the remaining time to PostgreSQL as its timeouts, on the session by default through ``SessionDeadline``, and ``TransactionDeadline`` keeps them local to a transaction for PgBouncer transaction pooling.
 - ``EXECUTOR["OPTIONS"]["SHUTDOWN_TIMEOUT"]`` is the grace a pool gives running jobs as the process exits.

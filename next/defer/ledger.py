@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Final, Self
 from next.boundaries.ids import new_response_id, wire_id
 from next.caches import lock
 from next.diagnostics import FailureLog
-from next.ports import current_clock
 
 from .markers import Group, JobPlan
 
@@ -16,7 +15,6 @@ from .markers import Group, JobPlan
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from next.boundaries.options import BoundaryOptions
     from next.bridge.context import ContextSnapshot
     from next.deps.scope import RequestScope
 
@@ -50,7 +48,6 @@ class ResponseJobs:
         "_units",
         "caps",
         "connections",
-        "deadline",
         "facts",
         "response_id",
         "scope",
@@ -58,11 +55,10 @@ class ResponseJobs:
         "threads",
     )
 
-    def __init__(self, caps: Caps, *, response_id: str, deadline: float) -> None:
-        """Hold no job yet, `deadline` being the instant `DEADLINE` ends."""
+    def __init__(self, caps: Caps, *, response_id: str) -> None:
+        """Hold no job yet, their time counting only from the start of the machine."""
         self.caps = caps
         self.response_id = response_id
-        self.deadline = deadline
         self.facts: LaneFacts | None = None
         self.threads: tuple[Captured, ...] = ()
         self.connections: tuple[Captured, ...] = ()
@@ -80,12 +76,8 @@ class ResponseJobs:
 
     @classmethod
     def open(cls, caps: Caps) -> Self:
-        """Return a ledger with a fresh response id, its deadline counted from now."""
-        return cls(
-            caps,
-            response_id=new_response_id(),
-            deadline=current_clock().now() + caps.deadline,
-        )
+        """Return a ledger with a fresh response id."""
+        return cls(caps, response_id=new_response_id())
 
     @property
     def jobs(self) -> tuple[Job, ...]:
@@ -98,12 +90,6 @@ class ResponseJobs:
             number = self._count
             self._count += 1
         return wire_id(self.response_id, number)
-
-    def deadline_for(self, options: BoundaryOptions, now: float) -> float:
-        """Return when a job queued at `now` settles as `timeout`, the earlier bound."""
-        if options.timeout is None:
-            return self.deadline
-        return min(self.deadline, now + options.timeout)
 
     def instances(self, site: BoundarySite) -> int:
         """Return how many jobs of `site` were queued so far."""
@@ -153,9 +139,7 @@ class ResponseJobs:
 
     def narrowed(self, jobs: Iterable[Job]) -> Self:
         """Return a ledger of the same response id and facts, `jobs` queued afresh."""
-        narrowed = type(self)(
-            self.caps, response_id=self.response_id, deadline=self.deadline
-        )
+        narrowed = type(self)(self.caps, response_id=self.response_id)
         narrowed.facts = self.facts
         narrowed.threads = self.threads
         narrowed.connections = self.connections

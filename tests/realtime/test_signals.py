@@ -384,15 +384,16 @@ class TestSyncStream:
         assert closed.kwargs["connection"] is stream
 
     def test_a_revoked_grant_ends_as_revoked(
-        self, broker: MemoryBroker, record: Callable[[object], SignalRecorder]
+        self,
+        broker: MemoryBroker,
+        record: Callable[[object], SignalRecorder],
+        clock: ServerClock,
     ) -> None:
         request = RequestFactory().get("/stream/")
         stream = TopicStream(
             request, "room:1", authorize=_room_authorizer, heartbeat_seconds=0.001
         )
         recorder = record(stream)
-        clock = ServerClock(0.0)
-        stream._access._clock = clock
         with SseReader(stream) as events:
             assert next(events).event == "next-hello"
             _GRANTS["room"] = False
@@ -479,7 +480,10 @@ class TestAsyncStream:
         assert _reasons(recorder) == ["client"]
 
     async def test_a_revoked_grant_ends_as_revoked(
-        self, broker: MemoryBroker, record: Callable[[object], SignalRecorder]
+        self,
+        broker: MemoryBroker,
+        record: Callable[[object], SignalRecorder],
+        clock: ServerClock,
     ) -> None:
         stream = TopicStream(
             AsyncRequestFactory().get("/"),
@@ -488,8 +492,6 @@ class TestAsyncStream:
             heartbeat_seconds=0.001,
         )
         recorder = record(stream)
-        clock = ServerClock(0.0)
-        stream._access._clock = clock
         source = stream._async_messages(broker)
         assert type(await anext(source)).__name__ == "StreamHello"
         _GRANTS["room"] = False

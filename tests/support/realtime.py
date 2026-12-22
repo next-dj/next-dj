@@ -1,5 +1,4 @@
 import asyncio
-import time
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -33,7 +32,7 @@ from next.realtime.messages import Message, Position
 from next.realtime.redis import RedisBroker
 from next.realtime.roster import PresenceSchedule, Scheduler
 from next.realtime.signals import stream_subscribed, stream_unsubscribed
-from next.testing import SignalRecorder
+from next.testing import ManualClock, SignalRecorder
 from next.testing.realtime import (
     SocketTicket,
     SseEvent,
@@ -52,9 +51,8 @@ def allow_room_topic(_user: object, topic: str) -> bool:
     return topic.startswith("room:")
 
 
-def manual_schedule(clock: Callable[[], float]) -> Scheduler:
-    """Build presence schedules a test runs by hand on its own clock."""
-    return partial(PresenceSchedule, clock=clock, threaded=False)
+manual_schedule: Scheduler = partial(PresenceSchedule, threaded=False)
+"""Build a presence schedule without a thread, whose windows a test closes by hand."""
 
 
 def silent_schedule(announce: Callable[[str], object]) -> PresenceSchedule:
@@ -197,14 +195,10 @@ class ScriptedBroker(MemoryBroker):
     """A memory broker whose subscription yields what the test feeds it."""
 
     def __init__(
-        self,
-        calls: list[str] | None = None,
-        *,
-        clock: Callable[[], float] = time.time,
-        schedule: Scheduler | None = None,
+        self, calls: list[str] | None = None, *, schedule: Scheduler | None = None
     ) -> None:
         """Start with an empty feed and an optional shared call log."""
-        super().__init__(clock=clock, schedule=schedule)
+        super().__init__(schedule=schedule)
         self.calls = calls if calls is not None else []
         self.timeouts: list[float] = []
         self.feed: asyncio.Queue[Message | None] = asyncio.Queue()
@@ -240,30 +234,78 @@ class FakeServerBroker(RedisBroker):
     def __init__(self, server: fakeredis.FakeServer, **kwargs: object) -> None:
         """Keep the server before the base class builds the sync client."""
         self.server = server
+        self.store = fakeredis.FakeRedis(server=server, decode_responses=True)
+        self.clients: list[fakeredis.FakeRedis | fakeredis.aioredis.FakeRedis] = []
+        self.requested: list[tuple[str, dict[str, object], bool]] = []
+        self.commands: list[tuple[object, ...]] = []
+        self.failure: Exception | None = None
         super().__init__(**kwargs)
 
     def create_client(self, url, options, *, asynchronous):
+        self.requested.append((url, options, asynchronous))
         factory = fakeredis.aioredis.FakeRedis if asynchronous else fakeredis.FakeRedis
-        return factory(server=self.server, decode_responses=True)
+        limit = {k: v for k, v in options.items() if k == "max_connections"}
+        client = factory(server=self.server, decode_responses=True, **limit)
+        execute = client.execute_command
+
+        def guarded(*args: object, **kwargs: object) -> object:
+            self.commands.append(args)
+            if self.failure is not None:
+                raise self.failure
+            return execute(*args, **kwargs)
+
+        client.execute_command = guarded
+        self.clients.append(client)
+        return client
 
 
-class ServerClock:
-    """A wall clock a test moves by hand, for brokers and the fakeredis server alike."""
+class Interleaving(RedisBroker):
+    """A broker that lets another one in right before or after a script it runs."""
 
-    def __init__(self, now: float = 1_700_000_000.0) -> None:
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Run undisturbed until a test sets one of the two callbacks."""
+        self.before: Callable[[], None] | None = None
+        self.after: Callable[[], None] | None = None
+        super().__init__(*args, **kwargs)
+
+    def create_client(self, url, options, *, asynchronous):
+        client = super().create_client(url, options, asynchronous=asynchronous)
+        execute = client.execute_command
+
+        def interleaved(*args: object, **kwargs: object) -> object:
+            if args[0] != "EVALSHA":
+                return execute(*args, **kwargs)
+            if self.before is not None:
+                self.before, before = None, self.before
+                before()
+            result = execute(*args, **kwargs)
+            if self.after is not None:
+                self.after, after = None, self.after
+                after()
+            return result
+
+        client.execute_command = interleaved
+        return client
+
+
+class InterleavedServerBroker(Interleaving, FakeServerBroker):
+    """An interleaved broker on one fakeredis server."""
+
+
+class ServerClock(ManualClock):
+    """The framework clock a fakeredis server tells its own time by as well."""
+
+    def __init__(self, start: float = 1_700_000_000.0) -> None:
         """Start at a fixed Unix time."""
-        self.now = now
-
-    def __call__(self) -> float:
-        return self.now
+        super().__init__(start)
 
     def time(self) -> float:
         """Answer as `time.time` does for the fakeredis modules that read it."""
-        return self.now
+        return self.now()
 
-    def advance(self, seconds: float) -> None:
-        """Move the clock forward."""
-        self.now += seconds
+    def reach(self, instant: float) -> None:
+        """Move the clock ahead to `instant`."""
+        self.advance(instant - self.now())
 
 
 def freeze_fakeredis(monkeypatch: pytest.MonkeyPatch, clock: ServerClock) -> None:

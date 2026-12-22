@@ -169,7 +169,9 @@ Middleware
    A middleware that buffers a stream holds every chunk until the end, which is why the ``gzip`` row exists, and ``manage.py check`` warns about Django's ``GZipMiddleware`` as :checkcode:`next.defer.W001`.
 
 A job past its deadline settles as ``timeout``.
-Each job has the earlier of its own ``timeout`` and ``DEFER["DEADLINE"]``, ten seconds after the response opened, and synchronous code cannot be interrupted, so the late result of a sync job is dropped when it returns.
+Each job has the earlier of its own ``timeout`` and ``DEFER["DEADLINE"]``, ten seconds by default.
+Both count from the start of the jobs, once the shell has rendered, and the ``timeout`` of a boundary inside another one counts from the moment its parent has rendered.
+Synchronous code cannot be interrupted, so the late result of a sync job is dropped when it returns.
 ``next.defer.remaining()`` answers the seconds a job has left, for code that can stop early.
 
 A page whose boundaries all timed out still answers 200, so the degradation shows in the logs and the signals rather than in the status.

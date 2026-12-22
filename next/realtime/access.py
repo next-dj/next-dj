@@ -6,7 +6,6 @@ Both transports share it, so a revoked session or topic closes SSE and WS alike.
 import asyncio
 import enum
 import math
-import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from functools import partial
@@ -14,6 +13,7 @@ from typing import NamedTuple, override
 
 from next.caches import FORK, FRAMEWORK, BoundedCache, lock
 from next.identity import LiveIdentity
+from next.ports import current_clock
 
 from .binding import ticket_binding
 from .pool import worker_pool
@@ -79,7 +79,7 @@ class Liveness:
 
         A forced read still joins one in flight, which started after the caller asked.
         """
-        now = read.clock()
+        now = current_clock().now()
         with self._lock:
             held = self._reads.get(read.key)
             if held is not None and (
@@ -119,7 +119,6 @@ class _Request(NamedTuple):
     key: tuple[type, str]
     reload: _Reload
     ttl: float
-    clock: Callable[[], float]
     force: bool
 
 
@@ -143,9 +142,9 @@ class AccessCheck:
         user: object,
         interval: float,
         expires_at: float | None = None,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Remember the grant baseline taken when the connection opened."""
+        """Remember the grant baseline and the clock the connection opened with."""
+        self._now = current_clock().now
         self._topics = tuple(topics)
         self._authorizer = authorizer
         self._session_key = session_key
@@ -153,7 +152,6 @@ class AccessCheck:
         self._current = user
         self._interval = interval
         self._expires_at = expires_at
-        self._clock = clock
         self._due_at = -math.inf
         self._verdict = Access.GRANTED
         self._bound = False
@@ -180,7 +178,7 @@ class AccessCheck:
         deadline = self._due_at
         if self._expires_at is not None:
             deadline = min(deadline, self._expires_at)
-        return max(0.0, deadline - self._clock())
+        return max(0.0, deadline - self._now())
 
     def bind(self) -> None:
         """Revoke once the session is gone, since a handshake already found it live."""
@@ -215,23 +213,21 @@ class AccessCheck:
     def _request(self, key: str) -> _Request:
         """Ask for a fresh read when the session's own deadline made the check due."""
         deadline = self._expires_at
-        force = deadline is not None and self._clock() >= deadline
-        return _Request(
-            (type(self), key), self.reload, self._interval, self._clock, force
-        )
+        force = deadline is not None and self._now() >= deadline
+        return _Request((type(self), key), self.reload, self._interval, force)
 
     def _due(self) -> bool:
         """Whether to evaluate again, at the interval or at the session's deadline."""
         if self._verdict is not Access.GRANTED:
             return False
-        now = self._clock()
+        now = self._now()
         deadline = self._expires_at
         return now >= self._due_at or (deadline is not None and now >= deadline)
 
     def _record(self, verdict: Access) -> Access:
         """Store the verdict and schedule the next evaluation."""
         self._verdict = verdict
-        self._due_at = self._clock() + self._interval
+        self._due_at = self._now() + self._interval
         return verdict
 
     def _judge(self, live: Live) -> Access:

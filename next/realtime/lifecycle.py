@@ -2,9 +2,10 @@
 
 import asyncio
 import logging
-import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
+
+from next.ports import current_clock
 
 from . import signals
 from .messages import Message
@@ -124,7 +125,7 @@ class StreamLifecycle:
         ):
             return False
         self._topics = tuple(topics)
-        self._opened_at = time.monotonic()
+        self._opened_at = current_clock().now()
         return stream_subscribed.has_listeners(sender)
 
     def _identity(self) -> dict[str, object]:
@@ -140,7 +141,7 @@ class StreamLifecycle:
             return None
         return {
             **self._identity(),
-            "duration": time.monotonic() - opened_at,
+            "duration": current_clock().now() - opened_at,
             "reason": self.reason or reason,
         }
 

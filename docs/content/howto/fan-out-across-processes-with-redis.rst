@@ -43,7 +43,7 @@ Run ``manage.py check`` in each deployment environment before serving requests.
 The check validates the configured backend and its options.
 It reports a missing Redis library as :checkcode:`next.realtime.E003` and a negative, infinite, or non-numeric ``HEALTH_CHECK_INTERVAL`` as :checkcode:`next.realtime.E010`.
 It reports a ``CLIENT`` option that is not a mapping of keyword names, or that turns ``decode_responses`` off, as :checkcode:`next.realtime.E011`.
-It reports an empty or non-string ``URL`` as :checkcode:`next.realtime.E035`.
+It reports a ``URL`` without a Redis scheme or with an unusable port as :checkcode:`next.realtime.E035`, which is also how an unescaped ``/`` or ``#`` in the password shows.
 It reports a ``SUBSCRIBE_MAX_CONNECTIONS`` that is not a positive integer as :checkcode:`next.realtime.E036`, and a ``QUEUE_SIZE`` that is not a positive integer as :checkcode:`next.realtime.E044`.
 
 .. _howto-realtime-several-workers:

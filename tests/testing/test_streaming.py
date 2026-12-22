@@ -427,7 +427,7 @@ class TestGatedStream:
 
     def _read(self, root: Path, url: str, **gate: object) -> tuple[StreamedPage, bool]:
         with (
-            routed(root, COMPONENT_BACKENDS=COMPONENTS, DEFER={"DEADLINE": 2}),
+            routed(root, COMPONENT_BACKENDS=COMPONENTS),
             boundary_gate(**gate, after_shell=True) as held,
         ):
             page = read_stream(Client(), url)
@@ -459,7 +459,7 @@ class TestGatedStream:
         self, gated_pages: Path
     ) -> None:
         with (
-            routed(gated_pages, COMPONENT_BACKENDS=COMPONENTS, DEFER={"DEADLINE": 2}),
+            routed(gated_pages, COMPONENT_BACKENDS=COMPONENTS),
             boundary_gate(component="card", after_shell=True),
         ):
             page = await aread_stream(AsyncClient(), "/one/")

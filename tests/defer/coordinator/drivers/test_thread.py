@@ -69,7 +69,6 @@ from tests.defer.coordinator.drivers.doubles import (
     ready_body,
     recorded_fetch,
     scoped_session,
-    sleeping_body,
     timings_of,
     waking_body,
 )
@@ -346,7 +345,6 @@ class TestThreadDriver:
             "k",
             named_site("child"),
             BoundaryOptions(),
-            session.deadline,
             error_ui,
             run=ready_body("child"),
             parent=parent_id,
@@ -362,7 +360,6 @@ class TestThreadDriver:
                 "k",
                 named_site("parent"),
                 BoundaryOptions(),
-                session.deadline,
                 error_ui,
                 run=parent,
             )
@@ -371,36 +368,36 @@ class TestThreadDriver:
         assert ids_of(batches) == [[parent_id], [child.id]]
 
     def test_a_quiet_wait_yields_idle_batches_that_acknowledge_nothing(
-        self, pools
+        self, pools, clock
     ) -> None:
         started = threading.Event()
         release = threading.Event()
         session = new_session()
         fast = queue_job(session, ready_body("fast"))
         held = queue_job(session, gated_body(started, release))
-        coordinator = coordinator_over(pools())
-        emits: list[Emit] = []
-        quiet: list[tuple[int, int]] = []
+        stream = coordinator_over(pools()).run(session, idle=2)
         with mock.patch.object(
             Machine, "written", autospec=True, side_effect=Machine.written
         ) as written:
-            for batch in coordinator.run(session, idle=0.02):
-                if isinstance(batch, Emit):
-                    emits.append(batch)
-                    continue
-                assert batch is IDLE
-                quiet.append((len(emits), written.call_count))
-                if emits and started.is_set():
-                    release.set()
+            first = next(stream)
+            for _ in range(2):
+                with advancing(clock, 2):
+                    assert next(stream) is IDLE
+                assert written.call_count == 1
+            release.set()
+            emits = [first, *stream]
         assert ids_of(emits) == [[fast.id], [held.id]]
-        assert written.call_count == len(emits)
-        assert (1, 1) in quiet
-        assert all(written_before == seen for seen, written_before in quiet)
+        assert written.call_count == 2
         assert IDLE.items == ()
 
-    def test_without_idle_no_idle_batch_is_yielded(self, pools) -> None:
+    def test_without_idle_no_idle_batch_is_yielded(self, pools, clock) -> None:
+        def body() -> Rendered:
+            clock.advance(2)
+            time.sleep(QUIET)
+            return Rendered("late", "")
+
         session = new_session()
-        queue_job(session, sleeping_body(QUIET))
+        queue_job(session, body)
         batches = list(coordinator_over(pools()).run(session))
         assert IDLE not in batches
         assert len(batches) == 1
@@ -940,7 +937,7 @@ class TestThreadDriver:
         session = new_session()
         job = queue_job(session, ready_body("a"))
         driver = ThreadDriver(coordinator_over(executor), session)
-        unit = Unit("u", (Task(job, job.deadline),), LaneChoice(PoolVerdict.POOL))
+        unit = Unit("u", (Task(job, 5.0),), LaneChoice(PoolVerdict.POOL))
         run = driver._register(unit, Lane.POOL)
         run.work = StealableTask(noop)
         driver._shut(run)

@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Iterator
 
 import fakeredis
 import fakeredis.aioredis
@@ -61,7 +62,7 @@ class _Harness:
         replay = {"SIZE": size, "TTL": ttl}
         with override_settings(NEXT_FRAMEWORK={"REALTIME": {"REPLAY": replay}}):
             if self.kind == "memory":
-                return MemoryBroker(clock=self.clock)
+                return MemoryBroker()
             return RedisBroker()
 
     def restarted(
@@ -69,7 +70,7 @@ class _Harness:
     ) -> MemoryBroker | RedisBroker:
         """Lose the topic counter the way a process or Redis restart does."""
         if self.kind == "memory":
-            return MemoryBroker(clock=self.clock)
+            return MemoryBroker()
         self.redis.delete("next:seq:{poll:1}")
         return broker
 
@@ -83,9 +84,13 @@ class _Harness:
     params=[("memory", False), ("memory", True), ("redis", False), ("redis", True)],
     ids=["memory-sync", "memory-async", "redis-sync", "redis-async"],
 )
-def harness(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+def harness(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[_Harness]:
     kind, asynchronous = request.param
-    return _Harness(kind, monkeypatch, asynchronous=asynchronous)
+    built = _Harness(kind, monkeypatch, asynchronous=asynchronous)
+    with built.clock:
+        yield built
 
 
 def _publish(broker: BrokerBackend, count: int, topic: str = "poll:1") -> list[Message]:
@@ -224,7 +229,7 @@ def test_position_without_a_log_still_expires(harness: _Harness) -> None:
 def test_memory_position_idle_for_exactly_the_ttl_is_never_published(
     clock: ServerClock,
 ) -> None:
-    broker = MemoryBroker(clock=clock, replay={"SIZE": 0, "TTL": 5})
+    broker = MemoryBroker(replay={"SIZE": 0, "TTL": 5})
     published = broker.publish("poll:1", refresh_envelope())
     clock.advance(4.999)
     assert broker.positions(["poll:1"]) == {
@@ -235,7 +240,7 @@ def test_memory_position_idle_for_exactly_the_ttl_is_never_published(
 
 
 def test_memory_publish_sweeps_the_idle_positions(clock: ServerClock) -> None:
-    broker = MemoryBroker(clock=clock, replay={"SIZE": 0, "TTL": 5})
+    broker = MemoryBroker(replay={"SIZE": 0, "TTL": 5})
     for index in range(100):
         broker.publish(f"card:{index}", refresh_envelope())
     clock.advance(5)
@@ -255,7 +260,7 @@ def test_redis_sequence_key_carries_the_replay_ttl(
 def test_memory_publish_sweeps_the_expired_logs_once_per_ttl(
     clock: ServerClock,
 ) -> None:
-    broker = MemoryBroker(clock=clock, replay={"SIZE": 3, "TTL": 300})
+    broker = MemoryBroker(replay={"SIZE": 3, "TTL": 300})
     broker.publish("poll:a", refresh_envelope())
     clock.advance(100)
     broker.publish("poll:b", refresh_envelope())
@@ -276,7 +281,7 @@ def test_memory_publish_sweeps_the_expired_logs_once_per_ttl(
 def test_memory_publish_between_sweeps_still_restarts_an_expired_log(
     clock: ServerClock,
 ) -> None:
-    broker = MemoryBroker(clock=clock, replay={"SIZE": 10, "TTL": 5})
+    broker = MemoryBroker(replay={"SIZE": 10, "TTL": 5})
     first = broker.publish("poll:a", refresh_envelope())
     clock.advance(4)
     broker.publish("poll:a", refresh_envelope())
@@ -291,7 +296,7 @@ def test_memory_publish_between_sweeps_still_restarts_an_expired_log(
 
 
 def test_log_restarts_after_a_pause_of_exactly_the_ttl(clock: ServerClock) -> None:
-    broker = MemoryBroker(clock=clock, replay={"SIZE": 10, "TTL": 5})
+    broker = MemoryBroker(replay={"SIZE": 10, "TTL": 5})
     first = broker.publish("poll:1", refresh_envelope())
     clock.advance(4.99)
     assert _seqs(broker.replay("poll:1", Position(first.epoch, 0))) == [1]
@@ -303,7 +308,7 @@ def test_log_restarts_after_a_pause_of_exactly_the_ttl(clock: ServerClock) -> No
 
 
 def test_memory_replay_past_the_log_is_incomplete_at_once(clock: ServerClock) -> None:
-    broker = MemoryBroker(clock=clock, replay={"SIZE": 2, "TTL": 60})
+    broker = MemoryBroker(replay={"SIZE": 2, "TTL": 60})
     first, *_ = [broker.publish("poll:1", refresh_envelope()) for _ in range(4)]
     assert broker.replay("poll:1", Position(first.epoch, 1)) == INCOMPLETE
     assert _seqs(broker.replay("poll:1", Position(first.epoch, 2))) == [3, 4]

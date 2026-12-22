@@ -1,4 +1,6 @@
+import math
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from functools import partial
 from typing import Final
 
@@ -85,10 +87,9 @@ def _machine(
 ) -> Machine:
     return Machine(
         units if isinstance(units, JobPlan) else JobPlan(tuple(units)),
-        caps or _caps(),
+        replace(caps or _caps(), deadline=deadline),
         facts,
         admission or _Admission(),
-        deadline=deadline,
         coalesce=coalesce,
         buffered=buffered,
     )
@@ -132,20 +133,20 @@ class TestPoolFairness:
         assert _emitted(later) == [["j0"]]
 
     def test_a_unit_carries_its_placement_and_the_earlier_deadline(self) -> None:
-        machine = _machine([_job("j0", deadline=20.0)], deadline=8.0)
+        machine = _machine([_job("j0", timeout=20.0)], deadline=8.0)
         (command,) = [c for c in machine.start(CAPACITY, 0.0) if isinstance(c, RunPool)]
         assert command.unit.placement == LaneChoice(PoolVerdict.POOL)
         assert [task.deadline for task in command.unit.tasks] == [8.0]
 
     def test_a_job_past_its_deadline_in_the_queue_never_runs(self) -> None:
         machine = _machine(
-            [_job("j0"), _job("j1", deadline=0.5)], caps=_caps(per_request=1)
+            [_job("j0"), _job("j1", timeout=0.5)], caps=_caps(per_request=1)
         )
         machine.start(CAPACITY, 0.0)
         (emit,) = _emits(machine.tick(0.5))
         assert emit.items == (
             Outcome(
-                _job("j1", deadline=0.5),
+                _job("j1", timeout=0.5),
                 timing=Timing(placement=LaneChoice(PoolVerdict.POOL)),
                 settled=ErrorKind.TIMEOUT,
             ),
@@ -211,7 +212,7 @@ class TestRequestLane:
         assert command.unit.placement == LaneChoice(PoolVerdict.POOL)
 
     def test_a_request_job_past_its_deadline_before_it_starts_never_runs(self) -> None:
-        machine = _machine([_job("j0"), _job("j1", deadline=0.5)], facts=ATOMIC_WSGI)
+        machine = _machine([_job("j0"), _job("j1", timeout=0.5)], facts=ATOMIC_WSGI)
         machine.start(CAPACITY, 0.0)
         (emit,) = _emits(machine.tick(0.5))
         assert [(item.id, item.kind) for item in emit.items] == [
@@ -420,14 +421,14 @@ class TestDeadlines:
 
     def test_a_running_unit_past_its_deadline_is_late(self) -> None:
         machine = _machine(
-            [_job("j0", deadline=1.0), _job("j1")], caps=_caps(per_request=1)
+            [_job("j0", timeout=1.0), _job("j1")], caps=_caps(per_request=1)
         )
         machine.start(CAPACITY, 0.0)
         commands = machine.tick(1.0)
         (emit,) = _emits(commands)
         (item,) = emit.items
         assert item == Outcome(
-            _job("j0", deadline=1.0),
+            _job("j0", timeout=1.0),
             timing=Timing(Lane.POOL, LaneChoice(PoolVerdict.POOL)),
             settled=ErrorKind.TIMEOUT,
         )
@@ -436,7 +437,7 @@ class TestDeadlines:
         assert _pool(machine.finished("j0", _ok(), Timing(), 1.5)) == ["j1"]
 
     def test_a_result_reported_past_the_deadline_is_dropped(self) -> None:
-        machine = _machine([_job("j0", deadline=1.0)])
+        machine = _machine([_job("j0", timeout=1.0)])
         machine.start(CAPACITY, 0.0)
         (emit,) = _emits(machine.finished("j0", _ok(), Timing(), 1.2))
         assert emit.items[0].rendered is None
@@ -455,7 +456,10 @@ class TestDeadlines:
             ("j1", ErrorKind.TIMEOUT)
         ]
         assert finish == Finish(
-            aborted=False, cut=True, totals=Totals(late=1, timeouts=1, flushed=1)
+            aborted=False,
+            cut=True,
+            totals=Totals(late=1, timeouts=1, flushed=1),
+            expired=True,
         )
         assert machine.written(6.5) == []
 
@@ -463,10 +467,12 @@ class TestDeadlines:
         machine = _machine([_job("j0")], deadline=4.0)
         machine.start(CAPACITY, 0.0)
         machine.finished("j0", _ok(), Timing(), 1.0)
-        assert machine.tick(6.0) == [Finish(aborted=False, cut=True, totals=Totals())]
+        assert machine.tick(6.0) == [
+            Finish(aborted=False, cut=True, totals=Totals(), expired=True)
+        ]
 
     def test_a_result_returned_in_time_counts_however_late_it_arrives(self) -> None:
-        machine = _machine([_job("j0", deadline=1.0)], deadline=4.0)
+        machine = _machine([_job("j0", timeout=1.0)], deadline=4.0)
         machine.start(CAPACITY, 0.0)
         commands = machine.finished("j0", _ok(), Timing(), 7.0, ended=0.5)
         (emit,) = _emits(commands)
@@ -476,7 +482,7 @@ class TestDeadlines:
         assert finish.totals == Totals(flushed=1)
 
     def test_a_result_returned_past_its_deadline_settles_as_a_timeout(self) -> None:
-        machine = _machine([_job("j0", deadline=1.0)])
+        machine = _machine([_job("j0", timeout=1.0)])
         machine.start(CAPACITY, 0.0)
         (emit,) = _emits(machine.finished("j0", _ok(), Timing(), 1.2, ended=1.1))
         assert emit.items[0].kind is ErrorKind.TIMEOUT
@@ -490,8 +496,25 @@ class TestDeadlines:
         assert _emitted(commands) == [["j1"]]
         finish = _finish(machine.written(9.5))
         assert finish == Finish(
-            aborted=False, cut=False, totals=Totals(late=1, timeouts=1)
+            aborted=False, cut=False, totals=Totals(late=1, timeouts=1), expired=True
         )
+
+    def test_the_time_of_every_job_counts_from_the_start(self) -> None:
+        machine = _machine([_job("j0", timeout=1.0), _job("j1")], deadline=4.0)
+        assert machine.deadline == math.inf
+        (first, second, wake) = machine.start(CAPACITY, 50.0)
+        assert [task.deadline for task in first.unit.tasks] == [51.0]
+        assert [task.deadline for task in second.unit.tasks] == [54.0]
+        assert wake == Wake(51.0)
+        assert machine.deadline == 54.0
+
+    def test_the_timeout_of_a_nested_job_counts_from_its_queueing(self) -> None:
+        child = _job("j0.0", parent="j0", timeout=1.0)
+        machine = _machine([_job("j0")])
+        machine.start(CAPACITY, 0.0)
+        machine.finished("j0", _ok(child), Timing(), 2.0)
+        (command, _) = machine.written(3.0)
+        assert [task.deadline for task in command.unit.tasks] == [4.0]
 
     @pytest.mark.parametrize(
         "event",
@@ -538,9 +561,9 @@ class TestGroups:
 
     def test_members_time_out_midway_and_write_as_one_batch(self) -> None:
         members = (
-            _job("m0", deadline=1.0),
-            _job("m1", deadline=2.0),
-            _job("m2", deadline=3.0),
+            _job("m0", timeout=1.0),
+            _job("m1", timeout=2.0),
+            _job("m2", timeout=3.0),
         )
         machine = _machine([Group(SITE, members)])
         (command,) = [c for c in machine.start(CAPACITY, 0.0) if isinstance(c, RunPool)]
@@ -556,7 +579,7 @@ class TestGroups:
         ]
 
     def test_a_member_past_its_deadline_before_dispatch_is_left_out(self) -> None:
-        group = Group(SITE, (_job("m0", deadline=0.5), _job("m1")))
+        group = Group(SITE, (_job("m0", timeout=0.5), _job("m1")))
         machine = _machine([_job("j0"), group], caps=_caps(per_request=1))
         machine.start(CAPACITY, 0.0)
         machine.tick(0.5)
@@ -815,7 +838,7 @@ class _RandomDriver:
         units: list[Job | Group] = []
         for index in range(rng.randint(1, 6)):
             members = tuple(
-                self._add(_job(f"u{index}m{member}", deadline=rng.uniform(0.5, 12.0)))
+                self._add(_job(f"u{index}m{member}", timeout=rng.uniform(0.5, 12.0)))
                 for member in range(rng.choice((1, 1, 2, 3)))
             )
             units.append(members[0] if len(members) == 1 else Group(SITE, members))
@@ -885,7 +908,7 @@ class _RandomDriver:
         if pick < 0.5 and job.depth < self.caps.depth:
             child = _job(
                 f"{job.id}.n",
-                deadline=self.rng.uniform(0.5, 12.0),
+                timeout=self.rng.uniform(0.5, 12.0),
                 parent=job.id,
                 depth=job.depth + 1,
             )

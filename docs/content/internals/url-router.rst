@@ -243,6 +243,8 @@ Reload mechanics
 6. Emits the ``routes_reloaded`` signal.
 
 ``notify=False`` suppresses the per-entry ``page_backend_loaded``, the intercept clear, the URL-cache clear, and ``routes_reloaded``.
+The first read of a manager that never loaded builds the backends and sends ``page_backend_loaded``, and it skips the intercept clear, the URL-cache clear, and ``routes_reloaded``, since nobody has read a route yet.
+A backend constructor or a ``page_backend_loaded`` receiver that reads the routes inside that build turns it into a full reload, so no cache keeps the unfinished list it saw.
 The version bump and the rebuild itself always happen, which is what lets a receiver of ``routes_reloaded`` reload the backends without re-entering its own signal.
 The next request observes the new patterns without a process restart.
 Long lived processes such as websocket subscribers listen for the signal to refresh cached URL references.

@@ -157,7 +157,14 @@ class BackendListManager[T](ABC):
             return
         with self._lock:
             if not self._loaded:
-                self.reload()
+                self._load()
+
+    def _load(self) -> None:
+        """Build the backends for the first read, a reload by default.
+
+        A manager whose reload tells of a change overrides it, as a read changes none.
+        """
+        self.reload()
 
     def _reentered(self) -> bool:
         """Whether this thread is inside a load of this manager, never by default."""

@@ -17,7 +17,6 @@ from next.realtime import (
     PresenceBroker,
     TopicStream,
     apresence,
-    attendance as attendance_module,
     presence,
 )
 from next.realtime.attendance import Attendance
@@ -39,7 +38,7 @@ from tests.support.realtime import (
     silent_schedule,
 )
 from tests.support.starts import Request, held, spied_starts
-from tests.support.waits import WAIT
+from tests.support.waits import WAIT, until_loop
 
 
 def _identify(user: object, topic: str) -> dict[str, object]:
@@ -48,7 +47,7 @@ def _identify(user: object, topic: str) -> dict[str, object]:
 
 @pytest.fixture()
 def memory(clock: ServerClock) -> MemoryBroker:
-    return MemoryBroker(clock=clock, schedule=manual_schedule(clock))
+    return MemoryBroker(schedule=manual_schedule)
 
 
 @pytest.fixture()
@@ -79,7 +78,7 @@ def test_memory_changes_inside_one_window_schedule_one_snapshot(
     memory.leave("room:1", "a")
 
     assert memory.presence_schedule.pending() == ("room:1",)
-    clock.now += 1
+    clock.advance(1)
     with memory.subscribe(["room:1"], timeout=0.01) as stream:
         assert memory.presence_schedule.run_due() == 1
         message = next(stream)
@@ -93,17 +92,17 @@ def test_memory_touch_refuses_an_expired_record_and_prunes_it(
 ) -> None:
     memory.join("room:1", "a", None, 3)
     memory.join("room:1", "b", None, 30)
-    clock.now += 2
+    clock.advance(2)
     assert memory.touch("room:1", "a", 3)
-    clock.now += 4
+    clock.advance(4)
 
     assert memory.presence("room:1").count == 1
     assert not memory.touch("room:1", "a", 3)
     assert memory.presence("room:1").count == 1
 
 
-def test_memory_presence_caps_members_but_keeps_the_count(clock: ServerClock) -> None:
-    broker = MemoryBroker(clock=clock, presence={"SIZE": 2})
+def test_memory_presence_caps_members_but_keeps_the_count() -> None:
+    broker = MemoryBroker(presence={"SIZE": 2})
     for index in range(5):
         broker.join("room:1", f"c{index}", {"index": index}, 30)
 
@@ -129,7 +128,7 @@ def test_redis_window_lock_lets_only_the_first_change_schedule(redis_broker) -> 
     redis_broker.join("room:1", "b", None, 30)
 
     assert redis_broker.presence_schedule.pending() == ("room:1",)
-    assert redis_broker._redis.pttl("next:window:{room:1}") > 0
+    assert redis_broker.store.pttl("next:window:{room:1}") > 0
 
 
 async def test_redis_async_api_matches_the_sync_one(redis_broker) -> None:
@@ -236,7 +235,7 @@ def test_schedule_logs_a_failed_publication_and_keeps_going(caplog) -> None:
     def fail(topic: str) -> None:
         raise ConnectionError(topic)
 
-    schedule = PresenceSchedule(fail, clock=lambda: 0.0, threaded=False)
+    schedule = PresenceSchedule(fail, threaded=False)
     schedule.schedule("room:1", 0)
 
     assert schedule.run_due() == 1
@@ -244,9 +243,9 @@ def test_schedule_logs_a_failed_publication_and_keeps_going(caplog) -> None:
 
 
 def test_attendance_rejoins_when_a_touch_finds_no_record(memory, clock) -> None:
-    attendance = Attendance(memory, {"room:1": None}, heartbeat=1, clock=clock)
+    attendance = Attendance(memory, {"room:1": None}, heartbeat=1)
     attendance.join()
-    clock.now += 5
+    clock.advance(5)
     attendance.touch()
 
     assert memory.presence("room:1").count == 1
@@ -349,13 +348,13 @@ def test_closed_schedule_ignores_a_new_window() -> None:
 
 
 def test_sync_refresh_touches_once_a_heartbeat_has_passed(memory, clock) -> None:
-    attendance = Attendance(memory, {"room:1": None}, heartbeat=1, clock=clock)
+    attendance = Attendance(memory, {"room:1": None}, heartbeat=1)
     attendance.join()
     (joined,) = memory._rosters["room:1"].anonymous.values()
 
     def items():
         yield "early"
-        clock.now += 2
+        clock.advance(2)
         yield "late"
 
     assert list(attendance.refreshed(items())) == ["early", "late"]
@@ -364,14 +363,14 @@ def test_sync_refresh_touches_once_a_heartbeat_has_passed(memory, clock) -> None
 
 
 async def test_async_refresh_touches_once_a_heartbeat_has_passed(memory, clock) -> None:
-    attendance = Attendance(memory, {"room:1": None}, heartbeat=1, clock=clock)
+    attendance = Attendance(memory, {"room:1": None}, heartbeat=1)
 
     async def items():
         yield "early"
-        clock.now += 2
+        clock.advance(2)
         yield "late"
 
-    joined_at = clock.now
+    joined_at = clock.now()
     await attendance.ajoin()
     assert [item async for item in attendance.arefreshed(items())] == ["early", "late"]
     (touched,) = memory._rosters["room:1"].anonymous.values()
@@ -387,13 +386,13 @@ def test_sync_refresh_touches_exactly_when_a_heartbeat_is_due(memory, clock) -> 
         return real_touch(topic, connection, ttl)
 
     memory.touch = touch
-    attendance = Attendance(memory, {"room:1": None}, heartbeat=1, clock=clock)
+    attendance = Attendance(memory, {"room:1": None}, heartbeat=1)
     attendance.join()
 
     def items():
-        clock.now += 0.5
+        clock.advance(0.5)
         yield "early"
-        clock.now += 0.5
+        clock.advance(0.5)
         yield "due"
 
     refreshed = attendance.refreshed(items())
@@ -404,22 +403,22 @@ def test_sync_refresh_touches_exactly_when_a_heartbeat_is_due(memory, clock) -> 
 
 
 def test_record_lasts_three_heartbeats(memory, clock) -> None:
-    attendance = Attendance(memory, {"room:1": None}, heartbeat=10, clock=clock)
+    attendance = Attendance(memory, {"room:1": None}, heartbeat=10)
     attendance.join()
-    joined = clock.now
+    joined = clock.now()
 
     assert attendance.ttl == 30
     assert list(memory._rosters["room:1"].anonymous.values()) == [joined + 30]
-    clock.now = joined + 20.01
+    clock.reach(joined + 20.01)
     assert memory.presence("room:1").count == 1
-    clock.now = joined + 30.01
+    clock.reach(joined + 30.01)
     assert memory.presence("room:1").count == 0
 
 
 async def test_async_touch_rejoins_a_pruned_record(memory, clock) -> None:
-    attendance = Attendance(memory, {"room:1": None}, heartbeat=1, clock=clock)
+    attendance = Attendance(memory, {"room:1": None}, heartbeat=1)
     await attendance.ajoin()
-    clock.now += 5
+    clock.advance(5)
     await attendance.atouch()
     assert memory.presence("room:1").count == 1
 
@@ -428,7 +427,7 @@ def test_memory_touch_and_leave_on_a_topic_without_records(memory, clock) -> Non
     assert not memory.touch("room:1", "a", 3)
     memory.leave("room:1", "a")
     memory.join("room:1", "a", None, 3)
-    clock.now += 5
+    clock.advance(5)
 
     assert not memory.touch("room:1", "a", 3)
     assert "room:1" in memory._rosters
@@ -441,9 +440,9 @@ def test_memory_touch_and_leave_on_a_topic_without_records(memory, clock) -> Non
 
 def test_memory_leave_after_the_window_claims_a_new_snapshot(memory, clock) -> None:
     memory.join("room:1", "a", None, 30)
-    clock.now += 1
+    clock.advance(1)
     memory.presence_schedule.run_due()
-    clock.now += 1
+    clock.advance(1)
     memory.leave("room:1", "a")
 
     assert memory.presence_schedule.pending() == ("room:1",)
@@ -454,36 +453,21 @@ class _HangingBroker(MemoryBroker):
         await asyncio.sleep(60)
 
 
-async def test_async_leave_gives_up_after_one_heartbeat(caplog) -> None:
-    broker = _HangingBroker(clock=lambda: 0.0, schedule=silent_schedule)
-    attendance = Attendance(broker, {"room:1": None}, heartbeat=0.01)
+async def test_async_leave_gives_up_after_one_heartbeat(
+    caplog, clock: ServerClock
+) -> None:
+    broker = _HangingBroker(schedule=silent_schedule)
+    attendance = Attendance(broker, {"room:1": None}, heartbeat=15)
     attendance.join()
     with caplog.at_level(logging.WARNING, logger="next.realtime.attendance"):
-        await attendance.aleave()
+        leaving = asyncio.ensure_future(attendance.aleave())
+        await until_loop(lambda: clock.armed == (15,))
+        clock.advance(15)
+        async with asyncio.timeout(WAIT):
+            await leaving
 
     assert "did not confirm a leave in time" in caplog.text
     assert broker.presence("room:1").count == 1
-
-
-async def test_async_leave_waits_at_most_one_heartbeat(
-    caplog, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    delays: list[float | None] = []
-    real_timeout = asyncio.timeout
-
-    def timeout(delay: float | None):
-        delays.append(delay)
-        return real_timeout(0)
-
-    monkeypatch.setattr(attendance_module.asyncio, "timeout", timeout)
-    broker = _HangingBroker(clock=lambda: 0.0, schedule=silent_schedule)
-    attendance = Attendance(broker, {"room:1": None}, heartbeat=0.25)
-    attendance.join()
-    with caplog.at_level(logging.WARNING, logger="next.realtime.attendance"):
-        await attendance.aleave()
-
-    assert delays == [0.25]
-    assert "did not confirm a leave in time" in caplog.text
 
 
 class _LongAttendance(Attendance):
@@ -505,7 +489,7 @@ def test_stream_attend_hook_keeps_its_own_attendance(
     stream = _LongStream(request, "room:1", presence=True, heartbeat_seconds=5)
     assert next(SseReader(stream)).event == "next-hello"
 
-    assert list(memory._rosters["room:1"].anonymous.values()) == [clock.now + 50]
+    assert list(memory._rosters["room:1"].anonymous.values()) == [clock.now() + 50]
     stream.close()
     assert memory.presence("room:1").count == 0
 
@@ -521,9 +505,9 @@ class _Recording(MemoryBroker):
 
 
 def test_broker_announce_hook_receives_every_closed_window(clock: ServerClock) -> None:
-    broker = _Recording(clock=clock, schedule=manual_schedule(clock))
+    broker = _Recording(schedule=manual_schedule)
     broker.join("room:1", "a", None, 30)
-    clock.now += 2
+    clock.advance(2)
 
     assert broker.presence_schedule.run_due() == 1
     assert broker.announced == ["room:1"]

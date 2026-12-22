@@ -131,7 +131,6 @@ class PartialRender:
                 envelope,
                 StreamSource(session, request),
                 payloads,
-                deadline=session.deadline,
                 grant=grant(self, self.delivered, boundaries(session), page_path),
                 compress=compress,
             )
@@ -149,11 +148,7 @@ def _joined(sessions: list[ResponseJobs]) -> ResponseJobs:
     first, *rest = sessions
     if not rest:
         return first
-    joined = ResponseJobs(
-        first.caps,
-        response_id=first.response_id,
-        deadline=min(session.deadline for session in sessions),
-    )
+    joined = ResponseJobs(first.caps, response_id=first.response_id)
     for session in sessions:
         for job in session.jobs:
             joined.queue(job)
