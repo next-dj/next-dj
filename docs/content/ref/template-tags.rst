@@ -17,7 +17,8 @@ Forms
 
    Renders a form bound to a registered action.
    The first argument is the action name, a quoted string or a context variable that resolves to a string.
-   Injects the ``csrfmiddlewaretoken`` CSRF field unless the page defers its token, see :doc:`/content/security/csrf-and-forms`, and the ``_next_form_origin`` field carrying the URL of the rendering page, query string included, when an origin is available.
+   Injects the ``csrfmiddlewaretoken`` CSRF field unless the page defers its token, see :doc:`/content/security/csrf-and-forms`.
+   It always injects the ``_next_form_origin`` field, which carries the URL of the rendering page, query string included.
    The query string rides along so a redirect back to the origin lands on the same filtered, searched, or paginated view the visitor submitted from.
    The block body has access to the bound or unbound form through ``{{ form }}``.
 
@@ -33,6 +34,7 @@ Forms
       * - ``action`` with the dispatch URL.
       * - ``method="post"``.
       * - ``data-next-action`` with the action UID when the registry meta is available.
+      * - ``data-next-transport`` for an action that opts in to the WebSocket.
       * - The ``data-next-*`` attributes compiled from the partial params.
       * - ``enctype="multipart/form-data"`` when the form is multipart.
       * - The attributes passed to the tag.
@@ -49,7 +51,8 @@ Forms
    ``key`` distinguishes one instance of a repeated form, rendered in a loop, so a partial morph lands on the submitted instance rather than the first.
    See :doc:`/content/topics/partial-rendering/scenarios`.
 
-   Captured URL parameters travel inside the origin path, the dispatcher recovers them by resolving ``_next_form_origin`` against the URLconf.
+   Captured URL parameters travel inside the origin path.
+   The dispatcher recovers them by resolving ``_next_form_origin`` against the URLconf.
 
    The tag requires ``request`` in the template context for the CSRF token.
    It also uses ``current_page_module_path`` when present to scope the action lookup to the origin page, which is how the file router renders it.
@@ -373,8 +376,9 @@ Page boundaries
 ---------------
 
 Composition writes internal tags, among them ``{% next:boundary %}`` and ``{% next:failed %}``, at the slot of a directory that holds a ``loading.djx`` or an ``error.djx``.
-They install as builtins under a ``next:`` name, so no page template loads or spells them.
-They compile to ``PageBoundaryNode``, ``LayoutSlotNode``, ``FailedNode``, and ``EndNode`` of ``next.pages.nodes``.
+It writes ``{% next:slot %}`` around what a layout wraps while the client router is on, and ``{% next:body %}`` in place of the body a page ``render()`` returns.
+The internal tags install as builtins under a ``next:`` name, so no page template loads or spells them.
+They compile to ``PageBoundaryNode``, ``LayoutSlotNode``, ``BodyNode``, ``FailedNode``, and ``EndNode`` of ``next.pages.nodes``.
 See :doc:`/content/topics/boundaries/loading`.
 
 .. _ref-template-tags-backend:
@@ -405,7 +409,7 @@ An entry that sets ``loaders`` lists only those classes, and ``next.djx.CachedLo
 ``manage.py check`` reports :checkcode:`next.apps.E006` for a loader that compiles outside the dialect and names the classes to list.
 
 .. automodule:: next.djx
-   :members: Backend, Template, Lexer, DebugLexer, Parser, DialectLoader, FilesystemLoader, AppDirectoriesLoader, CachedLoader, backend, engine, pattern_of, tag_pattern
+   :members: Backend, Template, Lexer, DebugLexer, DialectLoader, FilesystemLoader, AppDirectoriesLoader, CachedLoader, backend, engine, pattern_of, tag_pattern
 
 See also
 --------

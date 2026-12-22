@@ -22,7 +22,8 @@ E_PAGE_PARAMETER_DIRECTORY_SERVES_NOTHING: Final = CheckCode("next.pages.E003")
 """A routed parameter directory serves no page at any depth the router walks.
 
 A page is a `page.py` with a body, a broken one that routes to show its error, or a lone
-`template.djx`, so a `layout.djx` or a `page.py` without a body does not count.
+`template.djx`, so a `layout.djx` or a `page.py` without a body does not count. A
+directory with no visible file outside `__pycache__` at any depth counts as absent.
 """
 
 E_PAGE_FUNCTIONS_WALK_FAILED: Final = CheckCode("next.pages.E004")
@@ -576,9 +577,11 @@ Declaring it in the parent `page.py` or a routed directory inside the group clea
 W_ROUTE_GROUP_POINTLESS: Final = CheckCode("next.pages.W024")
 """A route group holds a single routed directory and nothing else.
 
-The group has no layout, page, components or other file. It leaves the URL, so it
-changes nothing for the pages below it. Moving the directory up a level and dropping the
-group, or giving the group the `layout.djx` or `page.py` its pages share, clears it.
+The group has no layout, page, components or other visible file. It leaves the URL, so
+it changes nothing for the pages below it. A directory with no visible file outside
+`__pycache__` at any depth counts as absent, and a lone intercept draws no warning.
+Moving the directory up a level, or giving the group the `layout.djx` or `page.py` its
+pages share, clears it.
 """
 
 W_INTERCEPT_LAYOUT_INERT: Final = CheckCode("next.pages.W026")

@@ -165,7 +165,10 @@ rules of its host. The check carries `deploy=True` and the `seo` tag.
 """
 
 W_SITEMAP_BELOW_TREE_TOP: Final = CheckCode("next.seo.W016")
-"""A `sitemap.py` sits below the top of its page tree, where no sitemap reads it."""
+"""A `sitemap.py` sits below the top of its page tree, where no sitemap reads it.
+
+Only a directory the router enters counts, so one in a private `_name/` is silent.
+"""
 
 W_ROBOTS_DISALLOWS_NOINDEX_PAGES: Final = CheckCode("next.seo.W017")
 """A `Disallow` of the robots module covers a page that renders noindex.

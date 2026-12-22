@@ -30,6 +30,7 @@ It answers the concrete classes of ``next.urls`` rather than an abstraction over
 They read ``route_access_slot`` instead, at watch time and at check time.
 ``url_parser`` answers the parser the file router routes bracket segments through, for a caller that has a route string and no router to ask.
 ``page_kwargs`` answers the URL kwargs a page at a trail takes, or ``None`` when the router refuses the trail, which the intercept checks use to compare a target with an intercept.
+``publish_intercepts`` publishes the intercepts of every page tree the live routers route, which ``next.intercept`` calls to fill its table.
 
 ``Assets`` is the asset-manager surface one page render calls, a collector, page and component asset discovery, and placeholder injection.
 ``next.assets`` reads page trees and page modules and so imports ``next.pages``, so the render path reads ``assets_slot`` rather than importing the asset manager back.
@@ -75,7 +76,8 @@ It is a ranked list as well, ``page_passes``, keyed by ``name`` and run by ``pri
 
 ``ActionOwners`` answers the ``page.py`` of every directory whose files declare an ``@action``, the file whose rule such an action answers to.
 The forms area imports ``next.pages``, so the body-source check :checkcode:`next.pages.E005` reads ``action_owners_slot`` rather than importing ``next.forms`` back, and a ``page.py`` with no body that serves an action passes.
-The intercept check :checkcode:`next.partial.E013` reads the same slot, so a replaced binding moves both checks together, while :checkcode:`next.forms.E022` and :checkcode:`next.forms.W012` live in the forms area and read its registry directly.
+The intercept check :checkcode:`next.partial.E013` and the ``render()`` refusal check :checkcode:`next.pages.E060` read the same slot, so a replaced binding moves these checks together.
+:checkcode:`next.forms.E022` and :checkcode:`next.forms.W012` live in the forms area and read its registry directly.
 
 ``FormRoutes`` answers the URL patterns of every form backend.
 The forms area imports ``next.pages``, which loads the URL checks, so those checks read ``form_routes_slot`` rather than importing ``next.forms.manager`` back.
@@ -84,6 +86,7 @@ The forms area imports ``next.pages``, which loads the URL checks, so those chec
 ``next.defer`` sits above the template tags and the render paths, so a component call and a render reach the assembled-inline sink through ``deferrals_slot`` rather than importing it.
 ``queue`` queues a job into the session of the response a ``deferring`` block opened and answers the loading wrapper, and outside such a block it renders the call in place.
 ``inline`` renders the call in place inside its settled wrapper.
+``retry`` answers the token attributes a failed plain call retries with, or an empty string.
 ``assembled`` runs one render inside a ``deferring`` block, runs the jobs the render queued in parallel, and answers the render with every outcome spliced into its wrapper, the assets of each job merged into the collector before injection.
 Callers go through ``render_deferred``, which renders plainly when no sink is bound.
 A page render, a zone GET, a form re-render, a ``Patches`` context, and a ``next.testing`` render all reach it, while a page view opens its own block with the sink that asks the delivery policy.
@@ -120,7 +123,8 @@ The clock
 ---------
 
 ``Clock`` is the time every deadline, timer and elapsed span of the deferred runtime reads, so a deadline stamped in one area compares with the instant another area reads.
-The async bridge, the deferred-job coordinator and its drivers, the request permits, the pool lane, the connection deadline guard, the batch loaders, the failure logs and the staticfiles finder all read it, and none of them reads ``time.monotonic`` directly.
+The async bridge, the deferred-job coordinator and its drivers, the request permits, the pool lane, the connection deadline guard, the batch loaders, the failure logs and the staticfiles finder all read it.
+The bounded join of a thread pool that shuts down stays on ``time.monotonic``, so a test clock never moves it.
 Instants are seconds on one scale that only moves forward.
 
 * ``now()`` answers the current instant.
@@ -139,9 +143,9 @@ Wall-clock timestamps for people and peers stay on ``time.time``, the token cloc
 Implementations
 ---------------
 
-Each area binds its own implementation, one class per port, holding nothing but the delegation to the area's real entry points.
-
-Every implementation lives in the ``ports`` module of its area, save ``Clock``, which ``next.ports.SystemClock`` answers, ``FormRoutes``, which the form action manager answers itself, ``DeferralSink``, which ``next.defer.assembly.inline_sink`` answers, ``PageViews``, which ``next.views.page_view`` answers, ``PendingAnswer``, which ``next.partial.patches.unchanged`` answers, ``ServedPage``, which ``next.partial.intercept.InterceptServing`` answers, ``TemplatePass``, which ``next.views.containers.mark_containers`` answers, ``ServerLoad``, which ``next.defer.manager.defer_manager`` answers, ``RouterStamp``, which ``next.router.navigation.stamp`` answers, and ``ZoneMarking``, which ``next.router.navigation.action_marking`` answers.
+Each area binds its own implementation.
+An implementation in the ``ports`` module of an area is a class that holds nothing but the delegation to the area's entry points.
+Any other is a class, a function, or an object that another module already holds.
 
 .. list-table::
    :header-rows: 1

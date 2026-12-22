@@ -56,6 +56,17 @@ POINTLESS_GROUP_CASES: tuple[PointlessGroupCase, ...] = (
     PointlessGroupCase(
         "a_bytecode_cache_is_no_child", ("(g)/__pycache__/x.pyc", "(g)/x/page.py"), True
     ),
+    PointlessGroupCase(
+        "a_removed_sibling_is_no_child",
+        ("(g)/x/page.py", "(g)/y/__pycache__/page.pyc"),
+        True,
+    ),
+    PointlessGroupCase(
+        "a_removed_component_is_no_contribution",
+        ("(g)/x/page.py", "(g)/_components/card/__pycache__/component.pyc"),
+        True,
+    ),
+    PointlessGroupCase("a_removed_lone_child", ("(g)/y/__pycache__/page.pyc",), False),
     PointlessGroupCase("a_layout", ("(g)/layout.djx", "(g)/x/page.py"), False),
     PointlessGroupCase("a_page", ("(g)/page.py", "(g)/x/page.py"), False),
     PointlessGroupCase("a_template", ("(g)/template.djx", "(g)/x/page.py"), False),

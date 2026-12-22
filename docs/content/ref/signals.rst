@@ -21,7 +21,6 @@ A receiver that raises behaves differently by signal, and :ref:`topics-signals` 
 
 Most of the catalog is built with ``use_caching=True``, which makes Django key the receiver lookup on a weak reference to the sender.
 Code that sends one of those signals itself has to pass a weak-referenceable sender, so ``None``, a string, and an instance of a slots class without ``__weakref__`` all raise ``TypeError``.
-The realtime signals ``message_published``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed`` accept a sender without ``__weakref__``, because their receiver cache skips such a sender and looks its receivers up again.
 Some signals stay uncached and accept any sender.
 ``provider_registered`` and ``settings_reloaded`` fire rarely enough that the weak-key bookkeeping buys nothing, and ``upstream_received`` keeps no cache.
 
@@ -186,7 +185,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``defer_backend_loaded``
      - The deferred-execution backend class
      - ``config``, ``instance``
-     - After one ``DEFER`` backend is built from its ``EXECUTOR``, ``ADMISSION``, ``DELIVERY``, ``SERVER`` or ``TOKENS`` entry, on its first use and again after a settings reload drops it.
+     - After one ``DEFER`` backend is built from its ``EXECUTOR``, ``ADMISSION``, ``DELIVERY``, ``SERVER``, ``TOKENS``, or ``DEADLINE_CARRIER`` entry, on its first use and again after a settings reload drops it.
        ``config`` is that entry with its defaults filled in, ``BACKEND`` and ``OPTIONS`` included.
    * - ``field_validated``
      - The active partial protocol backend class
@@ -232,7 +231,9 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``message_dropped``
      - The realtime broker class
      - ``topic``, ``message``, ``count``
-     - When a full stream queue on the hub of an event loop drops its oldest message to make room, ``count`` the queues that dropped it.
+     - When a message reaches full stream queues and each of them drops its oldest message to make room.
+       ``message`` is the new message, and ``count`` is the number of queues that dropped one for it.
+       The hub of each event loop reports its own queues, and ``MemoryBroker`` reports the queues of its blocking streams.
    * - ``message_published``
      - The realtime broker class
      - ``topic``, ``message``, ``ephemeral``
@@ -459,7 +460,8 @@ The pair brackets the life of one ``TopicStream`` response or one ``TopicSocket`
 A stream sends ``stream_unsubscribed`` at most once, and only if it opened while a receiver listened to ``stream_subscribed`` or ``stream_unsubscribed``.
 A receiver of ``stream_unsubscribed`` alone therefore hears every stream that opened after it connected.
 
-A receiver connected while a stream is open never sees that stream close, and a counter it keeps never drops below zero when it listens to both signals from the start.
+A receiver connected while a stream is open sees that stream close only when another receiver listened to either signal as the stream opened.
+A counter never drops below zero when its receivers listen to both signals from the start.
 A stream refused before it subscribes, by a failed ticket or a denied topic, sends neither signal.
 Nothing is sent or timed while no receiver listens.
 
@@ -487,7 +489,7 @@ Nothing is sent or timed while no receiver listens.
      - The broker connection or the transport failed, or a stage raised.
    * - ``server``
      - The broker subscription ended on its own.
-     - The broker subscription ended, or the socket closed for a protocol violation, a rate limit, or an oversized frame.
+     - The broker subscription ended, the server shut down, or the socket closed for a protocol violation, a rate limit, or an oversized frame.
 
 The receiver below keeps the number of live streams per transport in each process.
 Connect it from ``AppConfig.ready`` by importing the module there.
@@ -521,7 +523,8 @@ Connect it from ``AppConfig.ready`` by importing the module there.
            logger.warning("stream on %s failed after %.1fs", topics, duration)
 
 A receiver of a WebSocket or of an async stream runs on the event loop when it is async, and a synchronous one runs on a worker thread, so a receiver shared by both guards its state with a lock as above.
-A receiver that raises an ``Exception`` does not end the stream, because both signals go out with ``send_robust``, as do ``message_published``, ``upstream_received``, and ``upstream_rejected``.
+A receiver that raises an ``Exception`` does not end the stream, because both signals go out with ``send_robust``.
+Every other realtime signal except ``broker_backend_loaded`` goes out the same way.
 The error is logged at ``ERROR`` on the ``next.realtime.signals`` logger with the transport and the topics, and Django logs it on ``django.dispatch`` as well.
 A ``CancelledError`` from a receiver is not swallowed.
 
@@ -594,6 +597,12 @@ Dependencies
 ~~~~~~~~~~~~
 
 .. automodule:: next.deps.signals
+   :members:
+
+Permissions
+~~~~~~~~~~~
+
+.. automodule:: next.permissions.signals
    :members:
 
 Server

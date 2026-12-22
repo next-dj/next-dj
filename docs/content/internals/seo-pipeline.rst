@@ -209,7 +209,7 @@ The URL slot
 
 ``next.seo`` imports ``next.urls`` for the route manager and the reverse helper, so ``next.urls.manager`` cannot import the routes back.
 ``SeoRoutes`` in ``next.ports`` declares ``patterns``, ``SeoRoutesImpl`` in ``next.seo.ports`` implements it over the manager, and ``NextFrameworkConfig.ready()`` binds the implementation into ``seo_routes_slot``.
-``_LazyUrlPatterns`` concatenates the router patterns, the form-action patterns, the ``/_next/csrf/`` route, and the slot's patterns, and its ``version_token`` is the triple of the router version, the form-action version, and the version of ``SEO_ROUTES``.
+``_LazyUrlPatterns`` concatenates the ``/_next/csrf/`` and ``/_next/routes/<digest>/`` endpoints, the form-action patterns, the page patterns, and the slot's patterns, and its ``version_token`` is the triple of the router version, the form-action version, and the version of ``SEO_ROUTES``.
 ``SEO_ROUTES`` of ``next.urls.manager`` is moved by ``NextFrameworkConfig.ready()`` right after it binds the slot and by the seo manager on every reset, so a resolve reads the token as a plain attribute and the port carries no version.
 
 ``patterns`` answers only the routes whose source exists, so an empty answer leaves a project's own pattern below ``include("next.urls")`` in charge of that address.

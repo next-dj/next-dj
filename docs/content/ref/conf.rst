@@ -49,7 +49,7 @@ Scopes
 The nested scopes ``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, and ``CONSENT`` are read through ``next.conf.scopes`` alone.
 ``scope_value(name, key)`` answers one key of a scope, the entry of ``DEFAULTS`` where the project leaves the key out.
 ``DEFAULTS`` holds every key of every scope, so the defaults live in one place and a consumer never spells a fallback of its own.
-``AUTO`` of ``next.conf.defaults`` is the one ``"auto"`` constant the defaults of ``SITE["INDEXABLE"]``, ``CSRF_DELIVERY``, and ``CONSENT["SERVER_RENDER"]`` hold and the site and consent areas compare against.
+``AUTO`` of ``next.conf.defaults`` is the one ``"auto"`` constant the defaults of ``SITE["INDEXABLE"]``, ``CSRF_DELIVERY``, ``CONSENT["SERVER_RENDER"]``, ``TRANSACTIONS["SAFE"]``, and ``TRANSACTIONS["UNSAFE"]`` hold and the site, consent, and transactions areas compare against.
 
 .. automodule:: next.conf.scopes
    :members:
@@ -60,8 +60,12 @@ Scope shapes and typed readers
 ``next.conf.shapes`` is the one machinery that describes the shape of a nested scope.
 A ``Shape`` holds the predicate a key must pass and the words an error names the key by, and a ``Section`` is a nested mapping of shapes.
 A section owned by a backend other than its default may hold keys of its own, so the walk names no unknown key there, and still checks every key the framework reads.
-``misfits(scope, section, defaults)`` walks a scope against its section and answers a ``Misfit`` for every value outside its shape and every key the section does not know, and ``pick(scope, key, usable, defaults)`` reads one value, its default when the predicate refuses it.
-The system checks :checkcode:`next.conf.E001` and :checkcode:`next.conf.E005` report the misfits, and the readers below read the same shapes, so a value a check refuses reads as its default at runtime.
+
+``misfits(scope, section, defaults)`` walks a scope against its section and answers a ``Misfit`` for every value outside its shape and every key the section does not know.
+``pick(scope, key, usable, defaults)`` reads one value, answers its default when the scope leaves the key out, and raises ``SettingShapeError`` for a value the predicate refuses.
+The system checks :checkcode:`next.conf.E001` and :checkcode:`next.conf.E005` report the misfits.
+The readers below walk the same shapes at their first read and raise ``SettingShapeError`` for a value outside its shape.
+A key the section does not know raises nothing there.
 
 ``next.conf.router`` reads the ``ROUTER`` scope once into ``RouterSettings``, ``next.conf.compression`` the ``COMPRESSION`` scope into ``CompressionSettings``, ``next.conf.boundaries`` the ``BOUNDARIES`` scope into ``BoundarySettings``, ``next.conf.loader`` the ``LOADER`` scope into ``LoaderSettings``, and ``next.conf.bridge`` the ``BRIDGE`` scope into ``BridgeSettings``, each read again once the merged mapping moves.
 ``next.conf.transactions`` holds the shape of ``TRANSACTIONS`` and its atomic modes.

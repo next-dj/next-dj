@@ -23,6 +23,7 @@ The codes of those checks live in the codes module each manifest names in its ``
 #. ``user_logged_in`` receiver ``clear_on_login`` connected
 #. ``user_logged_out`` receiver ``clear_on_logout`` connected
 #. ``autoreload_started`` receiver ``watch_next_filesystem`` connected
+#. ``clock_slot.set(SystemClock())``
 #. ``apply_resolver_setting()``
 #. ``page_scan_slot.set(PageScanImpl())``
 #. ``assets_slot.set(AssetsImpl())``
@@ -31,6 +32,7 @@ The codes of those checks live in the codes module each manifest names in its ``
 #. ``form_routes_slot.set(form_action_manager)``
 #. ``route_access_slot.set(RouteAccessImpl())``
 #. ``pending_answer_slot.set(unchanged)``
+#. ``served_page_slot.set(InterceptServing())``
 #. ``seo_routes_slot.set(SeoRoutesImpl())``
 #. ``SEO_ROUTES.move()``
 #. ``deferrals_slot.set(inline_sink)``
@@ -57,7 +59,9 @@ Each signal below lists its receivers in the order they run, and each is connect
 It runs ahead of every install because the discovery steps import user modules, and a ``component.py``, a ``deps.py``, a ``permissions.py``, a ``forms.py``, or a ``signals.py`` that resolves at import time has to see the configured resolver rather than the base one.
 
 ``autodiscover.install()`` imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` submodules of every installed app outside Django and next.dj, finishing one module name across all apps before it starts the next.
-It runs ahead of ``components.install()``, so a ``component.py`` imported in the last step finds every provider and named dependency registered.
+It then declares the form actions of every routed ``page.py`` and every ``component.py``, unless ``LAZY_COMPONENT_MODULES`` is true.
+That declaration comes after the submodules, so a ``component.py`` it imports finds every provider and named dependency registered.
+
 The ``deps``, ``permissions``, ``realtime``, and ``signals`` sweeps always run, the way Django's admin imports every ``admin.py``, and ``FORM_AUTODISCOVER`` turns off the ``forms`` one, see :doc:`settings`.
 The walk covers project and third-party apps, and skips every app whose name is ``django``, ``next``, or starts with ``django.`` or ``next.``.
 The ``realtime`` sweep imports the modules that ``REALTIME["HANDLERS"]`` selects.
@@ -94,9 +98,9 @@ Components installer
 .. automodule:: next.apps.components
    :members:
 
-``install()`` loads the component backends and populates their registries.
-Unless ``LAZY_COMPONENT_MODULES`` is true it also imports every discovered ``component.py``.
-The autodiscovery installer declares the form actions of every routed ``page.py`` and ``component.py`` at the same point, and leaves that to the first request when the flag is true.
+``install()`` runs the discovery of every component backend.
+Unless ``LAZY_COMPONENT_MODULES`` is true, the autodiscovery installer has already loaded the backends and imported every discovered ``component.py`` while it declared the form actions, so ``install()`` finds them in place.
+When the flag is true, ``install()`` populates the registries without importing a ``component.py``, and the first request declares the actions.
 See :doc:`/content/internals/component-pipeline` for the discovery and load sequence.
 
 See also

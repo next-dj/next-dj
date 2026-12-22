@@ -14,7 +14,10 @@ Scripts
 -------
 
 ``Script`` is one third-party script and ``Strategy`` the moment it loads.
-A script runs in the order its ``scripts.py`` declares it, and ``ALLOWED_ATTRS`` with any ``data-*`` name is what ``attrs`` may carry.
+The scripts are written in the order their ``scripts.py`` declares them.
+The ``BLOCKING`` scripts run in that order among themselves, and so do the ``DEFER`` ones.
+An ``ASYNC`` script, the default, runs as soon as it arrives.
+``ALLOWED_ATTRS`` with any ``data-*`` name is what ``attrs`` may carry.
 ``ScriptsSourceImportError`` names a ``scripts.py`` that failed to import.
 
 .. automodule:: next.scripts.markers
@@ -26,7 +29,9 @@ A script runs in the order its ``scripts.py`` declares it, and ``ALLOWED_ATTRS``
 The manager
 ~~~~~~~~~~~
 
-``scripts_manager`` loads every tree's ``scripts.py`` once, walking the routed page trees of the route manager, and again when its mtime moves under ``DEBUG``, and ``render`` answers the head tags and the reserved payload entries of one render.
+``scripts_manager`` walks the routed page trees of the route manager and loads the ``scripts.py`` of each tree once.
+Under ``DEBUG`` it loads a file again when its mtime moves.
+Its ``render`` answers the head tags and the reserved payload entries of one render.
 The source loads through ``load_tree_source`` of ``next.utils``, the loader the SEO sources share.
 A ``ScriptsManager`` built without a registry keeps one of its own.
 ``forget_scripts`` drops every discovered tree, attached to the ``FRAMEWORK`` and ``ROUTES`` sources of ``next.caches``, so ``next.testing.reset_framework`` drops them for a test.
@@ -64,7 +69,7 @@ The runtime keeps the choice only in its consent cookie, so a backend that reads
 ``CookieConsentBackend`` reads the ``2:<a>|<b>:<seconds>`` cookie the runtime writes.
 Its ``cookie()`` answers the name, age, and flags the runtime writes the cookie with, which is the ``cookie`` entry its ``client_config()`` adds.
 Under a backend that adds no ``cookie`` entry, the runtime keeps its cookie of the choice under the default name and age.
-A backend that raises or answers anything but a ``Consent`` reads as ``UNDECIDED``, see :ref:`topics-failure-containment`.
+A backend that raises or answers anything but a ``Consent`` reads as ``UNDECIDED``, and under ``DEBUG`` or ``STRICT_LOADING`` the failure raises instead, see :ref:`topics-failure-containment`.
 
 .. automodule:: next.consent.backends
    :members:

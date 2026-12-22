@@ -8,7 +8,8 @@ Module summary
 
 Further members of ``window.Next`` serve third-party scripts, consent, and navigation, beside the partial surface :doc:`client` records.
 ``Next.navigation`` lives in the core bundle, ``next.min.js``.
-``Next.consent`` and ``Next.scripts`` live in the scripts chunk, ``next.scripts.min.js``, which the runtime fetches only when the init payload carries ``$scripts`` or ``$consent``, or when page code calls ``Next.ready("scripts")``.
+``Next.consent`` and ``Next.scripts`` live in the scripts chunk, ``next.scripts.min.js``.
+The runtime fetches it when the init payload carries ``$scripts`` or ``$consent``, when a router navigation brings the scripts or the consent of its page, or when page code calls ``Next.ready("scripts")``.
 Both stay ``undefined`` until the chunk loads, and nothing answers for them before it does.
 
 Public API
@@ -81,7 +82,7 @@ Next.scripts
      - ``ScriptStatus | undefined``
      - ``rendered`` for a tag the server wrote, then ``pending``, ``loading``, ``loaded``, ``error``, or ``blocked`` for a manifest entry, and ``undefined`` for an unknown name.
 
-The runtime inserts a manifest entry once its strategy fires and its category is granted, the ``init`` body first and the ``src`` after it, each carrying the entry's nonce or the bootstrap nonce.
+The runtime inserts a manifest entry once its strategy fires and its category is granted, the ``init`` body first and the ``src`` after it, each carrying the nonce the page loaded with.
 Entries arrive in the order ``scripts.py`` declares them, and a ``BLOCKING`` or ``DEFER`` entry keeps that order among the entries inserted with it.
 
 Next.navigation
@@ -143,12 +144,13 @@ The init payload carries the keys of the table below that this surface reads, be
      - ``{protocol, transports, content_type}``, the stream protocol advertised by the server and the selected partial response content type used by registered stream parse hooks.
        The key is left out while ``sse`` is the only transport and the partial content type is the stock one, and the runtime then assumes those defaults, see :doc:`/content/topics/realtime`.
    * - ``$scripts``
-     - The manifest, one ``{name, src?, init?, strategy, category, attrs, nonce?}`` per script the server did not write, in declaration order.
+     - The manifest, one ``{name, src?, init?, strategy, category, attrs}`` per script the server did not write, in declaration order.
        The runtime drops an ``attrs`` name outside the set :doc:`/content/topics/scripts/declaring` lists.
    * - ``$consent``
      - ``{categories, decided, granted, cookie?}`` and whatever else the backend's ``client_config()`` adds, where ``cookie`` comes from ``CookieConsentBackend``.
 
-A partial response carries neither ``$scripts`` nor ``$consent``, so the chunk loads from the full page alone.
+A zone or action response carries neither ``$scripts`` nor ``$consent``.
+A navigation of the client router carries them in the ``scripts`` and ``consent`` fields of its envelope, see :doc:`router`.
 A project key of one of these names is dropped from the automatic payload, the same as ``$csrf``, and a system check reports it.
 
 Exported types

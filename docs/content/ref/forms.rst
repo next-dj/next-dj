@@ -47,10 +47,12 @@ Advanced.
 
 Framework machinery.
    The wiring lives on the owning submodules and is not re-exported at the package level.
-   ``FormActionDispatch`` lives in ``next.forms.dispatch``, whose ``build``, ``permissions``, ``responses``, and ``wizard`` submodules carry the pipeline bodies.
+   ``FormActionDispatch`` lives in ``next.forms.dispatch``, whose ``effects``, ``permissions``, ``responses``, and ``wizard`` submodules carry the pipeline bodies.
+   ``next.forms.build`` holds the form construction that rendering and dispatch share.
    ``FormActionManager``, the ``form_action_manager`` instance, ``build_form_namespace_for_action``, ``resolve_component_anchor``, and ``resolve_page_anchor`` live in ``next.forms.manager``.
    ``resolve_page_anchor`` answers the anchor a page template looks an action name up under, the page itself, or for an intercepting page the page and then its target, with the meta registered there.
-   ``ActionMeta``, ``file_to_dotted_module``, ``scope_key_for``, ``build_action_guard``, ``record_possible_collision``, and ``declaring_files`` live in ``next.forms.backends``.
+   ``ActionMeta``, ``build_action_guard``, ``record_possible_collision``, and ``declaring_files`` live in ``next.forms.backends``.
+   ``file_to_dotted_module`` and ``scope_key_for`` live in ``next.forms.uid``.
    ``wire_errors``, ``error_message_count``, and ``error_field_names`` live in ``next.forms.formsets`` and name the errors of a form or a formset the way the signals and the partial form meta report them.
    The ``wizard_backend_manager`` instance lives in ``next.forms.wizard``.
    ``FormProvider`` and ``CleanedDataProvider`` live in ``next.forms.markers``.
@@ -59,7 +61,8 @@ Framework machinery.
    ``FormNode``, the node ``{% form %}`` compiles to, and ``anchor_lookup_from_context`` live in ``next.forms.nodes``, which is where the partial checks reach the node without importing the tag library.
    ``RegistrationDiagnostics`` and the ``registration_diagnostics`` instance live in ``next.forms.registration``.
    ``next.forms.transport`` holds the ``Transport`` alias, the ``TRANSPORTS`` it admits, the ``data-next-transport`` and ``X-Next-Transport`` names, and the tunnel refusals ``http_only`` and ``rotation_refused`` the dispatch answers with.
-   The forms system checks live in ``next.forms.checks``, a package of one-word submodules, ``actions``, ``config``, ``csrf``, ``widgets``, and ``wizards`` for the checks themselves and ``sources`` for the registration readers they share.
+   ``next.forms.idempotency`` holds ``submission_key``, which reads the ``X-Next-Idempotency-Key`` of a submission, and ``run_once``, which runs a keyed submission once and replays its answer to each resend, see :ref:`topics-forms-actions-idempotency`.
+   The forms system checks live in ``next.forms.checks``, a package of one-word submodules, ``actions``, ``config``, ``csrf``, ``idempotency``, ``tags``, ``widgets``, and ``wizards`` for the checks themselves and ``sources`` for the registration readers they share.
    The framework application config imports the package at startup, and the forms package re-exports it, so ``next.forms.checks`` names the same package either way.
    ``next.forms.ports`` holds ``ActionOwnersImpl``, which binds the ``action_owners`` reader of ``sources`` to the ``ActionOwners`` port of :doc:`ports`.
    ``FormActionNotFoundError``, ``SessionRotationError``, and ``UnregisteredComponentError`` live in ``next.forms.errors`` and are re-exported at the package level.
@@ -115,7 +118,7 @@ The access keys are read along the class hierarchy key by key, so an own ``Meta`
      - :ref:`topics-forms-actions-guards`
    * - ``success_url``
      - A path, a lazy object, or a zero-argument callable
-     - ``None``, the origin page
+     - ``None``, the return page
      - With ``Meta``
      - :ref:`topics-forms-actions-success`
    * - ``success_message``
@@ -169,9 +172,11 @@ Autodiscover
 
 .. autofunction:: next.forms.declare_every_action
 
-``NextFrameworkConfig.ready`` calls it once the app modules are imported unless ``LAZY_COMPONENT_MODULES`` is true, and a ``request_started`` receiver calls it again before the first request after the routes or the framework settings move, so every action is declared before any request reaches a backend, see :doc:`/content/topics/forms/backends`.
+``NextFrameworkConfig.ready`` calls ``declare_every_action`` once the app modules are imported unless ``LAZY_COMPONENT_MODULES`` is true.
+A ``request_started`` receiver repeats the walk before the first request after the routes or the framework settings move, so every action is declared before any request reaches a backend, see :doc:`/content/topics/forms/backends`.
 
-The helper imports the ``forms`` module of each app outside Django and next.dj, so re-runs are no-ops while Python caches the imported modules.
+``autodiscover_forms`` imports the ``forms`` module of each app outside Django and next.dj, so re-runs are no-ops while Python caches the imported modules.
+It imports nothing while ``FORM_AUTODISCOVER`` is false, see :doc:`settings`.
 A test that registers an action for one block wraps it in :func:`next.testing.override_form_action`, which restores the registries and the registration diagnostics on exit, see :doc:`/content/ref/testing`.
 
 Decorator
@@ -182,8 +187,11 @@ Decorator
 ``atomic=`` decides whether the action runs inside a request transaction and wins over ``TRANSACTIONS``, see :doc:`settings`.
 ``True`` and ``False`` turn the transaction on or off on ``TRANSACTIONS["ALIASES"]``, ``"writes"`` opens it right before the first write, and an ``AtomicOverride`` of ``next.transactions`` names its own ``aliases``, ``"all"`` or a list of database aliases.
 Without it a ``POST`` runs inside a transaction by the default rule, with or without ``ATOMIC_REQUESTS``.
-The dispatch view is marked with :func:`~django.db.transaction.non_atomic_requests` on every alias, runs the access checks of the action before it opens the transaction, and closes it once the response object exists, so a refused request opens none, an exception rolls back, and a returned response commits whatever its status.
-The checks on the bound row run inside the transaction, and their refusal sends ``form_access_denied`` once it has rolled back.
+The dispatch view is marked with :func:`~django.db.transaction.non_atomic_requests` on every alias and runs the access checks of the action before it opens the transaction, so a refused request opens none.
+The transaction commits once the handler returns, whatever the status of a returned response, and an exception rolls it back.
+The response is shaped after the commit, so it renders what was saved.
+The checks on the bound row run inside the transaction, and ``form_access_denied`` is sent once it has closed.
+A check that denies or raises rolls the transaction back, while a ``has_object_permission`` that returns a response commits it.
 A tunneled action refused for rotating the session rolls its transaction back.
 Any other ``atomic=`` value, or an ``AtomicOverride`` holding a value of the wrong shape, applies nothing and is reported as :checkcode:`next.transactions.E001`.
 A ``Form``, ``ModelForm``, or ``FormWizard`` registered through its own ``Meta`` declares the same choice as ``Meta.atomic``, read once at registration into the ``atomic`` field of its ``ActionRegistration`` and checked by the same rule.
@@ -298,7 +306,8 @@ See :ref:`topics-forms-field-components-files` for the component contract.
 .. autoclass:: next.forms.ComponentFileWidget
    :members:
 
-``bind_component_widgets`` puts one render frame on every ``ComponentWidget`` of a form before rendering, holding the template path of the page, the path of its page module, the live request, and the asset collector, plus the field errors when they are asked for.
+``bind_component_widgets`` puts one render frame on every ``ComponentWidget`` of a form before rendering, plus the field errors when they are asked for.
+The frame holds the template path of the page, the path of its page module, the anchor its actions are looked up under, the live request, and the asset collector.
 The ``{% form %}`` tag calls it, so application code needs it only when rendering a component-widget form outside the tag.
 It accepts a form or a formset and binds every member form of a formset, which is how formset rendering through ``{% form %}`` carries component widgets.
 It returns the frame it bound, and the ``{% form %}`` tag publishes that frame around the body of the tag, so the widgets of ``formset.empty_form``, which the formset builds on access and therefore after the bind, render under the same anchors.
@@ -323,7 +332,7 @@ Dispatch
 ``FormActionDispatch`` is the only public member of ``next.forms.dispatch`` and is imported from that package directly.
 It runs the POST pipeline and is the sender of ``action_dispatched``, ``form_validation_failed``, and ``form_access_denied``, while the pipeline bodies live in the submodules of the package.
 ``wizard_step_submitted`` and ``wizard_completed`` carry the wizard class instead, which is the identity their receivers filter on.
-``ActionOutcome`` and ``ActionOutcomeKind`` are the public members of ``next.forms.dispatch.responses`` and are re-exported from ``next.forms``.
+``ActionOutcome`` and ``ActionOutcomeKind`` live in ``next.forms.dispatch.responses`` and are re-exported from ``next.forms``.
 ``ActionOutcome`` is the frozen keyword-only dataclass a backend's ``shape_response`` hook receives, with ``ActionOutcomeKind`` as its ``kind`` discriminator.
 On ``INVALID`` outcomes the ``page_path`` and ``origin`` fields carry the resolved identity of the origin page.
 The ``page_path`` field holds the source location of its ``page.py`` and the ``origin`` field holds the validated origin URL path.
@@ -347,10 +356,10 @@ Manager
 All of them import from ``next.forms.manager``.
 ``FormActionManager.require_action_meta`` returns the resolved ``ActionMeta`` or raises ``FormActionNotFoundError`` with close-match suggestions, for callers that cannot proceed without the meta.
 ``reload`` rebuilds the backends from the current ``NEXT_FRAMEWORK`` and registers every action declared through the manager or the decorators on the new first backend, in declaration order.
-``reset`` drops the backends so the next access reloads them, and the manager calls it on every change to ``NEXT_FRAMEWORK``, so an override and its exit each rebuild the configuration in force.
+``reset`` runs on every change to ``NEXT_FRAMEWORK`` and drops the backends only when the ``FORM_ACTION_BACKENDS`` entries differ from the loaded ones, so the next access rebuilds them.
 An action registered directly on a backend instance stays with that instance and does not survive a rebuild.
 ``snapshot_actions`` returns an ``ActionsSnapshot`` of the declared actions and the token of every loaded backend, which ``restore_actions`` puts back.
-``version`` is the cache token the lazy urlpatterns concat keys on, bumped by every registration, registry clear, reload, and reset.
+``version`` is the cache token the lazy urlpatterns concat keys on, moved by every registration through the manager, registry clear, restore, and reload, and by a reset that drops the backends.
 
 .. automodule:: next.forms.manager
    :members:
@@ -363,25 +372,33 @@ It carries the action ``name``, the ``file_path`` of the file that owns the acti
 The target is one of ``handler``, ``form_class``, or ``wizard_class``, which lets a single ``register_action`` call serve the ``@action`` decorator, a class-bound form, and a ``FormWizard``.
 ``claims_name_binding`` defaults to ``False``, which keeps a bare name bound to the registration that claimed it first.
 Setting it rebinds the name to this registration, which is what a test override needs to displace an action that is already registered.
+
 ``snapshot`` and ``restore`` round-trip an opaque state token so a caller can register extra actions and roll the backend back afterwards.
+
 ``ActionGuard`` is the frozen access-requirement record built from ``Meta.login_required`` and ``Meta.permission_required`` or the matching ``@action`` keywords.
 It is stored in the ``guard`` field of ``ActionMeta`` and enforced by the dispatch pipeline before the form is built, so custom backends see the declared requirements without extra wiring.
 ``public`` records ``Meta.public`` or ``@action(public=True)`` in the ``public`` field of ``ActionMeta``, which :checkcode:`next.forms.W018` and :checkcode:`next.forms.W019` read and which lifts the default login of the owner of the action at dispatch.
 ``ActionMeta`` is a frozen dataclass, read-only once a registry holds it, and ``declares_access`` tells whether the action states who may post, through a guard or as public.
+
 ``iter_actions`` yields every stored ``ActionMeta``, which is how the forms system checks inspect any configured backend.
 ``FormActionManager`` instantiates one backend per ``FORM_ACTION_BACKENDS`` entry, passing the whole config dict to the backend constructor.
 ``scope_key_for`` derives the key the action uid and wizard storage hash from a declaration file path and a scope, tree-relative for a page inside an installed app or ``BASE_DIR``.
 A file outside both keeps its absolute path.
+
 ``build_action_guard`` builds an ``ActionGuard`` from the declared ``login_required`` and ``permission_required`` values, or ``None`` when both are unset.
 ``record_possible_collision`` files a name collision into the registration diagnostics when a name is re-registered with a distinct handler, feeding the :checkcode:`next.forms.E001` check.
 It takes the declaring file of each handler as ``old_file`` and ``new_file`` and tells handlers apart by file and qualname, so a page module that runs under a second module name, as when a test imports it by its dotted path, is no collision.
 ``declaring_files`` lists the files whose registered action carries a given name across the configured backends.
-``ActionMeta``, ``file_to_dotted_module``, ``scope_key_for``, ``build_action_guard``, ``record_possible_collision``, and ``declaring_files`` all import from ``next.forms.backends`` directly.
+``ActionMeta``, ``build_action_guard``, ``record_possible_collision``, and ``declaring_files`` all import from ``next.forms.backends`` directly.
+``file_to_dotted_module`` and ``scope_key_for`` import from ``next.forms.uid``.
+
 A custom backend stores ``transport`` in the same field of ``ActionMeta``, because the dispatch and the ``{% form %}`` tag read the transport from there, ``"http"`` by default.
 ``csrf_enforced(view)`` wraps a dispatch view in :func:`~django.views.decorators.csrf.csrf_protect` and marks it, so :checkcode:`next.forms.E030` sees the route guarded, and the bundled backend wraps its own view in it.
+
 ``ResponseShaper`` is the strategy a backend asks before its default envelope, re-exported from ``next.forms``.
 ``shape`` answers one outcome, and ``validate`` answers a submission that asks only to validate some fields, which the pipeline asks after both permission layers pass.
 A ``None`` from either leaves the request to the default pipeline, ``FormActionDispatch.shape_response`` for ``shape`` and the full submission for ``validate``.
+
 ``FormActionBackend.shaper`` holds the instance of the class the entry's ``OPTIONS["SHAPER"]`` names, resolved once on first use, and the default ``next.partial.FormShaper`` answers partial requests with patch envelopes.
 ``next.forms`` never imports ``next.partial``, the dotted path is the only link between them.
 A backend that overrides ``shape_response`` keeps partial shaping by calling ``super().shape_response`` or ``self.shaper.shape``, which :checkcode:`next.partial.W002` checks.

@@ -20,6 +20,7 @@ from next.utils import (
     is_within,
     page_roots_shape_error,
     resolved_tree,
+    routed_directories,
     template_edits_watched,
     walk_page_tree,
 )
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 
     from next.grammar import InterceptPage
     from next.urls import PageBackend, RouteManager
+    from next.utils import PageDir
 
 
 logger = logging.getLogger(__name__)
@@ -573,25 +575,46 @@ def get_pages_directories_for_watch() -> list[Path]:
     return [root for root, _key in get_page_root_keys_for_watch()]
 
 
+def _skip_names_for_watch(backend: PageBackend) -> frozenset[str]:
+    """Return the names the walk of `backend` refuses, none when it fails to say."""
+    names: frozenset[str] = _reads.read(
+        backend,
+        "skipped directory names",
+        backend.skip_dir_names,
+        valid=lambda names: isinstance(names, frozenset),
+        default=frozenset(),
+    )
+    folder = components_folder_name_for_watch(backend)
+    return names if folder is None else names | {folder}
+
+
+def routed_directories_for_watch(
+    backend: PageBackend,
+) -> Iterator[tuple[Path, Path, PageDir]]:
+    """Yield each tree of `backend` with every directory it routes and its listing."""
+    skip_names = _skip_names_for_watch(backend)
+    for root in page_root_paths_for_watch(backend):
+        for directory, listing in routed_directories(root, skip_names):
+            yield root, directory, listing
+
+
 def _djx_paths_for_watch(file_name: str) -> set[Path]:
-    """Return every `file_name` under the page trees, each resolved once."""
-    found: set[Path] = set()
-    for pages_path in get_pages_directories_for_watch():
-        try:
-            for path in pages_path.rglob(file_name):
-                found.add(path.resolve())
-        except OSError as e:
-            logger.debug("Cannot rglob %s under %s: %s", file_name, pages_path, e)
-    return found
+    """Return every `file_name` in the routed directories, each resolved once."""
+    return {
+        (directory / file_name).resolve()
+        for backend in iter_page_backends_for_watch()
+        for _root, directory, listing in routed_directories_for_watch(backend)
+        if file_name in listing.files
+    }
 
 
 def get_layout_djx_paths_for_watch() -> set[Path]:
-    """Return every `layout.djx` path under page trees."""
+    """Return every `layout.djx` path in the directories the routers enter."""
     return _djx_paths_for_watch(LAYOUT_TEMPLATE)
 
 
 def get_template_djx_paths_for_watch() -> set[Path]:
-    """Return every `template.djx` path under page trees."""
+    """Return every `template.djx` path in the directories the routers enter."""
     return _djx_paths_for_watch("template.djx")
 
 
@@ -635,5 +658,6 @@ __all__ = [
     "page_tree_skip_names",
     "read_page_roots",
     "reset_route_manager_cache",
+    "routed_directories_for_watch",
     "routed_page_trees",
 ]

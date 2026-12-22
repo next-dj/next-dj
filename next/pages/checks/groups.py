@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Final
 from next.checks import NEXT, register
 from next.grammar import is_intercept_name, is_route_group, parse_intercept
 from next.pages.codes import E_PARENTHESISED_NAME_UNREADABLE, W_ROUTE_GROUP_POINTLESS
-from next.utils import list_page_dir, routes_into
+from next.utils import routes_into
 
-from .walk import tree_walk
+from .walk import tree_listing, tree_walk
 
 
 if TYPE_CHECKING:
@@ -28,7 +28,6 @@ _INTERCEPT_HINT: Final = (
     "Spell an intercept as one marker then the segment it targets, like (.)photo, "
     "(..)photo or (...)photo, the marker kinds never mixed."
 )
-_CACHE_DIR: Final = "__pycache__"
 
 
 def _is_parenthesised(name: str) -> bool:
@@ -78,13 +77,10 @@ def _lone_child(directory: TreeDirectory) -> Path | None:
 
     A file of any kind counts as a contribution, only a hidden one is passed over.
     """
-    listing = list_page_dir(directory.path)
-    if any(not name.startswith(".") for name in listing.files):
+    listing = tree_listing(directory.path)
+    if listing.files or len(listing.children) != 1:
         return None
-    children = [child for child in listing.children if child.name != _CACHE_DIR]
-    if len(children) != 1:
-        return None
-    child = children[0]
+    child = listing.children[0]
     if not routes_into(child.name, directory.skip_names):
         return None
     return None if is_intercept_name(child.name) else child

@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import ast
-import os
 import reprlib
 from collections.abc import Callable
 from dataclasses import fields
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from django.conf import settings
@@ -32,7 +30,7 @@ from next.seo.registry import sitemap_items_registry
 from next.seo.robots import is_sitemap_url
 from next.seo.sitemaps import MAX_LIMIT, SitemapOptions
 from next.site.config import site_config
-from next.utils import WEB_SCHEMES
+from next.utils import WEB_SCHEMES, routed_directories
 
 from .roots import (
     declared_robots,
@@ -46,6 +44,7 @@ from .roots import (
 if TYPE_CHECKING:
     import types
     from collections.abc import Iterator
+    from pathlib import Path
 
 
 def imports_future_annotations(file_path: Path) -> bool:
@@ -269,11 +268,10 @@ def check_sitemap_items_files(*args: object, **kwargs: object) -> list[CheckMess
 
 
 def _sitemaps_below(root: SeoRoot) -> Iterator[Path]:
-    """Yield every `sitemap.py` below the top of the tree."""
-    for dirpath, dirnames, filenames in os.walk(root.path):
-        dirnames[:] = sorted(name for name in dirnames if name not in root.skip_names)
-        if Path(dirpath) != root.path and SITEMAP_MODULE in filenames:
-            yield Path(dirpath) / SITEMAP_MODULE
+    """Yield every `sitemap.py` in a routed directory below the top of the tree."""
+    for directory, listing in routed_directories(root.path, root.skip_names):
+        if directory != root.path and SITEMAP_MODULE in listing.files:
+            yield directory / SITEMAP_MODULE
 
 
 @register(Tags.urls, NEXT, SEO)

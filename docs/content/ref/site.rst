@@ -18,7 +18,7 @@ It keeps the answer on the request, and without a declared ``URL`` and without a
 A callable ``URL`` is called once per request.
 Under ``DEBUG`` or ``STRICT_LOADING`` a callable that raises fails with its own exception and one that answers no origin with ``ImproperlyConfigured``, otherwise both are contained as :ref:`topics-failure-containment` states.
 ``site_url_failed(request)`` then answers true, so ``/sitemap.xml`` and ``/robots.txt`` answer 503.
-``url_origin(value)`` is the validation the runtime and ``check_site_settings`` share, an ``http`` or ``https`` URL with a host and no path, query, or fragment, and ``url_rule(value)`` reads a setting value the same way for both.
+``url_origin(value)`` is the validation the runtime and ``check_site_settings`` share, an ``http`` or ``https`` URL with a host and no credentials, path, query, or fragment, and ``url_rule(value)`` reads a setting value the same way for both.
 
 ``site_indexable(request=None)`` answers whether search engines may index the site for the request, ``"auto"`` reading ``DEBUG`` on every call, a bool standing as it is, and a callable receiving the request or ``None``, one that raises answering false outside ``DEBUG`` and ``STRICT_LOADING``, where it raises.
 ``debug_closed()`` answers whether only ``DEBUG`` closes the site under ``"auto"``, the case where the sitemap and the robots file are still served under ``noindex`` for a preview, and ``site_closed_to_crawlers(request)`` whether the SEO routes withhold the sitemap and its ``Sitemap:`` line.

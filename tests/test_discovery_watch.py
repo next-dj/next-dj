@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -14,20 +15,24 @@ from next.discovery import (
     iter_page_backends_for_watch,
     iter_pages_roots_with_components_folder_names,
 )
-from next.urls import route_manager
+from next.urls import PageBackend, route_manager
 from next.urls.ports import RouteAccessImpl
 from next.utils import resolved_tree
 from tests.support import (
     MalformedRootsRouter,
     OddComponentsNameRouter,
+    OddSkipNamesRouter,
     RaisingComponentsRouter,
     RaisingRootsRouter,
+    RaisingSkipNamesRouter,
     RootPagesRouter,
+    SkippingRouter,
     app_snapshot,
     file_router_config_entry,
     importable_dir,
 )
 from tests.support.cases.watch import WATCHED_BACKENDS_CASES, WatchedBackendsCase
+from tests.support.checks import fill
 
 
 # The promise every watcher diagnostic ends on, which a reload then keeps.
@@ -60,74 +65,61 @@ def _watched(entry: dict[str, object]) -> list[Path]:
         return get_pages_directories_for_watch()
 
 
-class TestGetLayoutDjxPathsForWatch:
-    """Tests for get_layout_djx_paths_for_watch()."""
+@pytest.mark.parametrize(
+    ("read", "name"),
+    [
+        (get_layout_djx_paths_for_watch, "layout.djx"),
+        (get_template_djx_paths_for_watch, "template.djx"),
+    ],
+    ids=["layout", "template"],
+)
+class TestDjxPathsForWatch:
+    """A template is found in every directory the routers enter and in no other."""
 
-    def test_returns_layout_djx_paths_under_pages_dirs(self, tmp_path) -> None:
-        """Returns resolved paths of all layout.djx under given pages dirs."""
-        (tmp_path / "a").mkdir()
-        (tmp_path / "a" / "layout.djx").write_text("<div>a</div>")
-        (tmp_path / "a" / "b").mkdir()
-        (tmp_path / "a" / "b" / "layout.djx").write_text("<div>b</div>")
-        with patch("next.discovery.get_pages_directories_for_watch") as mock_watch:
-            mock_watch.return_value = [tmp_path]
-            result = get_layout_djx_paths_for_watch()
-        assert len(result) == 2
-        parent_names = {p.parent.name for p in result}
-        assert parent_names == {"a", "b"}
-        assert all(p.name == "layout.djx" for p in result)
-
-    def test_returns_empty_when_no_layout_djx(self, tmp_path) -> None:
-        """Returns empty set when no layout.djx under pages dirs."""
-        with patch("next.discovery.get_pages_directories_for_watch") as mock_watch:
-            mock_watch.return_value = [tmp_path]
-            result = get_layout_djx_paths_for_watch()
-        assert result == set()
-
-    def test_swallows_oserror_on_rglob_layout(self, tmp_path) -> None:
-        """When rglob raises OSError (e.g. permission), log and return partial result."""
+    def _found(self, read: Callable[[], set[Path]], router: PageBackend) -> set[Path]:
         with (
-            patch("next.discovery.get_pages_directories_for_watch") as mock_watch,
-            patch.object(Path, "rglob", side_effect=OSError(13, "Permission denied")),
+            patch.object(RouteAccessImpl, "create_backend", return_value=router),
+            override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": [{"BACKEND": "x.Y"}]}),
         ):
-            mock_watch.return_value = [tmp_path]
-            result = get_layout_djx_paths_for_watch()
-        assert result == set()
+            return read()
 
+    def test_the_directories_the_router_refuses_stay_out(
+        self, root: Path, read, name: str
+    ) -> None:
+        kept = ("", "a", "a/b", "(group)", "(.)a", ".well-known")
+        refused = ("_drafts", "_drafts/old", "api", "api/v1", "widgets/card")
+        fill(root, [f"{trail}/{name}".lstrip("/") for trail in (*kept, *refused)])
+        router = SkippingRouter([root], frozenset({"api"}))
 
-class TestGetTemplateDjxPathsForWatch:
-    """Tests for get_template_djx_paths_for_watch()."""
+        with patch.object(router, "components_folder_name", return_value="widgets"):
+            found = self._found(read, router)
 
-    def test_returns_template_djx_paths_under_pages_dirs(self, tmp_path) -> None:
-        """Returns resolved paths of all template.djx under given pages dirs."""
-        (tmp_path / "x").mkdir()
-        (tmp_path / "x" / "template.djx").write_text("x")
-        (tmp_path / "x" / "y").mkdir()
-        (tmp_path / "x" / "y" / "template.djx").write_text("y")
-        with patch("next.discovery.get_pages_directories_for_watch") as mock_watch:
-            mock_watch.return_value = [tmp_path]
-            result = get_template_djx_paths_for_watch()
-        assert len(result) == 2
-        assert all(p.name == "template.djx" for p in result)
-        parent_names = {p.parent.name for p in result}
-        assert parent_names == {"x", "y"}
+        assert found == {(root / trail / name).resolve() for trail in kept}
 
-    def test_returns_empty_when_no_template_djx(self, tmp_path) -> None:
-        """Returns empty set when no template.djx under pages dirs."""
-        with patch("next.discovery.get_pages_directories_for_watch") as mock_watch:
-            mock_watch.return_value = [tmp_path]
-            result = get_template_djx_paths_for_watch()
-        assert result == set()
+    def test_a_linked_directory_is_entered(self, root: Path, read, name: str) -> None:
+        shared = root.parent / "shared"
+        fill(shared, (name,))
+        (root / "linked").symlink_to(shared)
 
-    def test_swallows_oserror_on_rglob_template(self, tmp_path) -> None:
-        """When rglob raises OSError (e.g. permission), log and return partial result."""
-        with (
-            patch("next.discovery.get_pages_directories_for_watch") as mock_watch,
-            patch.object(Path, "rglob", side_effect=OSError(13, "Permission denied")),
-        ):
-            mock_watch.return_value = [tmp_path]
-            result = get_template_djx_paths_for_watch()
-        assert result == set()
+        found = self._found(read, RootPagesRouter([root]))
+
+        assert found == {(shared / name).resolve()}
+
+    def test_a_missing_tree_holds_nothing(self, tmp_path, read, name: str) -> None:
+        assert self._found(read, RootPagesRouter([tmp_path / name])) == set()
+
+    @pytest.mark.parametrize("router", [RaisingSkipNamesRouter, OddSkipNamesRouter])
+    def test_a_router_failing_to_name_what_it_skips_is_reported_once(
+        self, root: Path, caplog, router: type[RootPagesRouter], read, name: str
+    ) -> None:
+        fill(root, (f"api/{name}", f"_drafts/{name}"))
+
+        with caplog.at_level(logging.ERROR, logger="next.discovery"):
+            found = self._found(lambda: read() | read(), router([root]))
+
+        assert found == {(root / "api" / name).resolve()}
+        [report] = [r for r in caplog.records if r.name == "next.discovery"]
+        assert "skipped directory names" in report.getMessage()
 
 
 class TestIterPageBackendsForWatch:

@@ -43,7 +43,7 @@ from tests.support import (
     patch_checks_route_manager_with_routers,
 )
 from tests.support.access import PAGE_HEAD
-from tests.support.checks import written
+from tests.support.checks import fill, written
 
 
 class TestRequestInContextCheck:
@@ -1319,7 +1319,7 @@ class TestRealFilePageBackend:
     ) -> None:
         """The structure check names a parameter directory once per directory."""
         app_pages = tmp_path / "shop_app" / "pages"
-        (app_pages / "items" / "[id]").mkdir(parents=True)
+        fill(app_pages, ("items/[id]/notes.txt",))
         (tmp_path / "shop_app" / "__init__.py").write_text("")
         router = file_router(app_dirs=True, dirs=[app_pages / "items"])
 
@@ -1416,7 +1416,7 @@ class TestSkippedDirectoriesLeaveThePageChecks:
         self, tmp_path
     ) -> None:
         """A parameter directory below a refused name raises no structural report."""
-        (tmp_path / "drafts" / "[id]").mkdir(parents=True)
+        fill(tmp_path, ("drafts/[id]/notes.txt",))
 
         with patch_checks_route_manager_with_routers(
             routers=[SkippingRouter([tmp_path], frozenset({"drafts"}))]
@@ -1773,13 +1773,6 @@ class TestBracketDirectoryNamesDjangoRefuses:
             assert self._messages(tmp_path, "[four_digit_year:year]") == []
 
 
-def _touch(root: Path, files: tuple[str, ...]) -> None:
-    for name in files:
-        target = root / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("")
-
-
 class TestParameterDirectoryServesAPage:
     """A parameter directory answers for itself through a page at any routed depth."""
 
@@ -1795,7 +1788,7 @@ class TestParameterDirectoryServesAPage:
         ],
     )
     def test_no_report(self, tmp_path: Path, files: tuple[str, ...]) -> None:
-        _touch(tmp_path, files)
+        fill(tmp_path, files)
 
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]
@@ -1821,7 +1814,7 @@ class TestParameterDirectoryServesAPage:
     def test_report(
         self, tmp_path: Path, files: tuple[str, ...], reported: str
     ) -> None:
-        _touch(tmp_path, files)
+        fill(tmp_path, files)
 
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]

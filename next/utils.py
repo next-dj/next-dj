@@ -379,6 +379,9 @@ PAGE_FILES: Final = frozenset({"page.py", "template.djx"})
 LAYOUT_TEMPLATE: Final = "layout.djx"
 """The template that wraps every page of its directory and the directories below."""
 
+BYTECODE_DIR: Final = "__pycache__"
+"""The directory the interpreter keeps bytecode in, never part of a project tree."""
+
 
 def walk_page_tree(
     tree_root: Path,
@@ -429,19 +432,25 @@ class PageDir(NamedTuple):
     children: tuple[Path, ...]
 
 
-def list_page_dir(directory: Path) -> PageDir:
-    """List `directory` once, its subdirectories in `_route_rank` order."""
+def is_directory(entry: os.DirEntry[str]) -> bool:
+    """Return whether `entry` is a directory, a link that does not resolve being none.
+
+    `DirEntry.is_dir` raises on a link loop, which would end the walk of a whole tree.
+    """
     try:
-        with os.scandir(directory) as scan:
-            entries = list(scan)
-    except OSError as e:
-        logger.debug("Cannot list directory %s: %s", directory, e)
-        return PageDir(frozenset(), ())
+        return entry.is_dir()
+    except OSError:
+        return False
+
+
+def read_page_dir(directory: Path) -> PageDir:
+    """List `directory` once, its subdirectories in `_route_rank` order."""
+    with os.scandir(directory) as scan:
+        entries = list(scan)
     files: set[str] = set()
     children: list[Path] = []
     for entry in entries:
-        # `is_dir` reads the type the listing returned, so only a symlink costs a stat.
-        if entry.is_dir():
+        if is_directory(entry):
             children.append(Path(entry.path))
         else:
             files.add(entry.name)
@@ -449,9 +458,32 @@ def list_page_dir(directory: Path) -> PageDir:
     return PageDir(frozenset(files), tuple(children))
 
 
+def list_page_dir(directory: Path) -> PageDir:
+    """List `directory` once, empty when it does not list."""
+    try:
+        return read_page_dir(directory)
+    except OSError as e:
+        logger.debug("Cannot list directory %s: %s", directory, e)
+        return PageDir(frozenset(), ())
+
+
 def routes_into(name: str, skip_dir_names: frozenset[str]) -> bool:
     """Return whether the router descends into a directory named `name`."""
     return not name.startswith("_") and name not in skip_dir_names
+
+
+def routed_directories(
+    tree_root: Path, skip_dir_names: frozenset[str]
+) -> Iterator[tuple[Path, PageDir]]:
+    """Yield `tree_root` and every directory below it the router enters, each listed.
+
+    A search for a file of the page trees reads it, so none enters a private folder.
+    """
+    listing = list_page_dir(tree_root)
+    yield tree_root, listing
+    for child in listing.children:
+        if routes_into(child.name, skip_dir_names):
+            yield from routed_directories(child, skip_dir_names)
 
 
 class _ChildKind(Enum):

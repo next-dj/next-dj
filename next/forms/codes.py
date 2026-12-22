@@ -207,11 +207,13 @@ no page, or opens none for a `public(inherit=True)`, or whose `inherit_context=T
 context reaches no page, else a `layout.djx` that wraps no page, else nothing that
 routes. A page is a `page.py` with a body, a broken one, or a lone `template.djx`, and a
 private `_name/` directory or the `COMPONENTS_DIR` folder is neither content nor a
-branch of its own. One message names the outermost such directory, the tree root when
-the whole tree is empty, unless the root holds the `layout.djx` of a `DIRS` tree, which
-wraps the pages of every tree. A branch holding a file or a directory that
-`next.pages.E003`, `next.pages.E005`, `next.pages.E006`, or `next.forms.E022` already
-reports is left to that error and draws no warning here.
+branch of its own. A directory with no visible file outside `__pycache__` at any depth
+counts as absent, so what a removed page leaves draws no warning. One message names the
+outermost such directory, the tree root when no page sits in the whole tree, unless the
+root holds the `layout.djx` of a `DIRS` tree, which wraps the pages of every tree. A
+branch holding a file or a directory that `next.pages.E003`, `next.pages.E005`,
+`next.pages.E006`, or `next.forms.E022` already reports is left to that error and draws
+no warning here.
 """
 
 W_FORMS_TUNNELED_COOKIE_MESSAGES: Final = CheckCode("next.forms.W014")

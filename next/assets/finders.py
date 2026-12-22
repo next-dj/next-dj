@@ -25,7 +25,7 @@ from next.discovery import (
 )
 from next.ports import current_clock
 from next.stamps import all_fresh, stamp_of
-from next.utils import template_edits_watched
+from next.utils import BYTECODE_DIR, is_directory, template_edits_watched
 
 from .assets import StaticNamespace, default_kinds
 from .discovery import (
@@ -210,15 +210,16 @@ def _scan_roots() -> _ScanRoots:
     )
 
 
-_BYTECODE_CACHE_DIR = "__pycache__"
-
-
 def _stat_directory(directory: Path) -> os.stat_result | None:
     """Return the stat of `directory`, or `None` when it does not stat."""
     try:
         return directory.stat()
     except OSError:
         return None
+
+
+def _stamp(info: os.stat_result | None) -> int | None:
+    return None if info is None else stamp_of(info.st_mtime_ns)
 
 
 def _child_directories(directory: Path) -> list[Path]:
@@ -231,28 +232,27 @@ def _child_directories(directory: Path) -> list[Path]:
             return [
                 Path(entry.path)
                 for entry in entries
-                if entry.is_dir()
-                and entry.name != _BYTECODE_CACHE_DIR
-                and not entry.name.startswith(".")
+                if entry.name != BYTECODE_DIR and is_directory(entry)
             ]
     except OSError:
         return []
 
 
 def _scan_directories(roots: _ScanRoots) -> tuple[tuple[Path, int | None], ...]:
-    """Snapshot the mtime of every directory the trees of `roots` hold.
+    """Snapshot the mtime of every directory a scan of `roots` reads.
 
+    A component tree is read one level deep, since a component sits right in its root.
     A missing directory records as `None`, so one appearing later rebuilds the scan.
     """
     out: dict[Path, int | None] = {}
     seen: set[tuple[int, int]] = set()
-    stack = [*(root for root, _key in roots.pages), *roots.components]
+    stack = [root for root, _key in roots.pages]
     while stack:
         directory = stack.pop()
         if directory in out:
             continue
         info = _stat_directory(directory)
-        out[directory] = None if info is None else stamp_of(info.st_mtime_ns)
+        out[directory] = _stamp(info)
         if info is None:
             continue
         key = (info.st_dev, info.st_ino)
@@ -260,6 +260,10 @@ def _scan_directories(roots: _ScanRoots) -> tuple[tuple[Path, int | None], ...]:
             continue
         seen.add(key)
         stack.extend(_child_directories(directory))
+    for root in roots.components:
+        for directory in (root, *_child_directories(root)):
+            if directory not in out:
+                out[directory] = _stamp(_stat_directory(directory))
     return tuple(out.items())
 
 

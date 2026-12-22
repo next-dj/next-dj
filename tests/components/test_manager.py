@@ -51,9 +51,11 @@ from tests.support import (
     failing_watch_components_entry,
     next_framework_settings_stand_in as _stand_in,
     rewrite_in_tick,
+    routed,
     touch_later,
     watching_components_entry,
 )
+from tests.support.checks import fill
 from tests.support.logs import count_logged
 
 
@@ -1498,67 +1500,17 @@ class TestGetComponentPathsForWatch:
             assert get_component_paths_for_watch() == set()
         next_framework_settings.reload()
 
-    def test_glob_oserror_swallowed_for_pages_scan(self, tmp_path: Path) -> None:
-        """OSError from ``Path.glob`` while finding component dirs is handled."""
-        pages_root = tmp_path / "pages"
-        pages_root.mkdir()
-        with (
-            override_settings(
-                NEXT_FRAMEWORK={
-                    "PAGE_BACKENDS": [
-                        {
-                            "BACKEND": "next.urls.FilePageBackend",
-                            "PAGES_DIR": "pages",
-                            "APP_DIRS": False,
-                            "DIRS": [str(pages_root)],
-                            "OPTIONS": {},
-                        }
-                    ],
-                    "COMPONENT_BACKENDS": [
-                        {
-                            "BACKEND": "next.components.FileComponentsBackend",
-                            "DIRS": [],
-                            "COMPONENTS_DIR": "_components",
-                        }
-                    ],
-                }
-            ),
-            patch.object(Path, "glob", side_effect=OSError("glob fail")),
-        ):
-            assert get_component_paths_for_watch() == set()
-        next_framework_settings.reload()
+    def test_a_folder_the_router_never_reaches_is_left_alone(self, root: Path) -> None:
+        """A component in a private folder is registered by no router."""
+        folders = ("_components/card", "shop/_components/card")
+        unreached = ("_drafts/_components/card", "_components/card/_components/part")
+        fill(root, [f"{folder}/component.djx" for folder in (*folders, *unreached)])
+        with routed(root):
+            paths = get_component_paths_for_watch()
 
-    def test_relative_to_valueerror_skips_component_dir(self, tmp_path: Path) -> None:
-        """When ``relative_to`` fails, that ``_components`` folder is skipped."""
-        pages_root = tmp_path / "pages"
-        comp_dir = pages_root / "_components" / "w"
-        comp_dir.mkdir(parents=True)
-        (comp_dir / "component.djx").write_text("x")
-        with (
-            override_settings(
-                NEXT_FRAMEWORK={
-                    "PAGE_BACKENDS": [
-                        {
-                            "BACKEND": "next.urls.FilePageBackend",
-                            "PAGES_DIR": "pages",
-                            "APP_DIRS": False,
-                            "DIRS": [str(pages_root)],
-                            "OPTIONS": {},
-                        }
-                    ],
-                    "COMPONENT_BACKENDS": [
-                        {
-                            "BACKEND": "next.components.FileComponentsBackend",
-                            "DIRS": [],
-                            "COMPONENTS_DIR": "_components",
-                        }
-                    ],
-                }
-            ),
-            patch.object(Path, "relative_to", side_effect=ValueError("outside")),
-        ):
-            assert get_component_paths_for_watch() == set()
-        next_framework_settings.reload()
+        assert paths == {
+            (root / folder / "component.djx").resolve() for folder in folders
+        }
 
     def test_swallows_component_backend_resolution_error(self) -> None:
         """An entry whose ``BACKEND`` does not import is logged and skipped."""

@@ -52,6 +52,14 @@ An inner boundary whose first write runs inside a foreign ``atomic(savepoint=Fal
 Django opens such a block in ``bulk_create``, ``bulk_update``, a cascading delete, and the save of a multi-table inherited model, among others.
 An ORM write that fails outside an ``atomic`` block of its own dooms the block of its subtree, so a subtree that catches the error still loses its writes.
 
+Checks
+------
+
+:checkcode:`next.transactions.E001` reports a ``page.transaction()`` outside a ``page.py`` or an action ``atomic`` value that applies nothing.
+:checkcode:`next.transactions.W001` reports an alias whose ``ATOMIC_REQUESTS`` a ``TRANSACTIONS`` choice overrides.
+:checkcode:`next.transactions.W002` reports an alias of ``TRANSACTIONS["ALIASES"]`` that ``DATABASES`` does not declare.
+See :doc:`system-checks` for the full condition of each.
+
 See also
 --------
 

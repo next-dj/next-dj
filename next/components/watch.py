@@ -10,7 +10,7 @@ from next.diagnostics import BackendReadLog
 from next.discovery import (
     components_folder_name_for_watch,
     iter_page_backends_for_watch,
-    page_root_paths_for_watch,
+    routed_directories_for_watch,
 )
 
 from .info import paths_from_component_info
@@ -53,26 +53,6 @@ def component_watch_roots() -> list[Path]:
     ]
 
 
-def _infos_under_one_pages_root(
-    scanner: ComponentScanner, comp_name: str, root: Path
-) -> list[ComponentInfo]:
-    """Gather the components under one pages tree root."""
-    result: list[ComponentInfo] = []
-    try:
-        for path in root.glob(f"**/{comp_name}"):
-            if not path.is_dir():
-                continue
-            try:
-                rel_parent = path.parent.relative_to(root)
-            except ValueError:
-                continue
-            scope_relative = "/".join(rel_parent.parts) if rel_parent.parts else ""
-            result.extend(scanner.scan_directory(path, root, scope_relative))
-    except OSError as e:
-        logger.debug("Cannot scan %s for component dirs %s: %s", root, comp_name, e)
-    return result
-
-
 def _infos_under_page_trees(scanner: ComponentScanner) -> list[ComponentInfo]:
     """Collect the components of page backends without mutating registries."""
     result: list[ComponentInfo] = []
@@ -80,8 +60,11 @@ def _infos_under_page_trees(scanner: ComponentScanner) -> list[ComponentInfo]:
         comp_name = components_folder_name_for_watch(backend)
         if comp_name is None:
             continue
-        for root in page_root_paths_for_watch(backend):
-            result += _infos_under_one_pages_root(scanner, comp_name, root)
+        for root, directory, listing in routed_directories_for_watch(backend):
+            folder = directory / comp_name
+            if folder in listing.children:
+                scope_relative = "/".join(directory.relative_to(root).parts)
+                result += scanner.scan_directory(folder, root, scope_relative)
     return result
 
 

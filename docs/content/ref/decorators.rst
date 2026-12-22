@@ -6,7 +6,8 @@ Decorators and markers
 Module summary
 --------------
 
-This page lists every public decorator and dependency marker that the framework exposes.
+This page lists the decorators of pages, components, and form actions, the dependency markers, and the provider base classes.
+Other decorators are documented with their area, such as ``@no_compress`` in :doc:`compression` and ``@sitemap.items`` in :doc:`seo`.
 Each entry includes a short usage hint plus a pointer to the topic guide that covers the broader pattern.
 
 Decorators

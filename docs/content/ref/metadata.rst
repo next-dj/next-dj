@@ -67,7 +67,9 @@ Input dicts
 -----------
 
 ``MetadataDict`` is what a ``page.py`` declares and a ``@page.metadata`` callable returns, and ``SiteMetadataDict`` is what ``DEFAULTS`` declares, the same keys less ``breadcrumb`` and with the title limited to ``template`` and ``default``.
-Every value of a nested block may be wrapped in ``Replace``, ``Text`` is a string or a lazy translation, and ``Url`` is a string or a lazy URL from :func:`~django.urls.reverse_lazy` or ``page_reverse_lazy``.
+``Replace`` wraps the value of a top-level key, or of one key inside a block that merges key by key, see :doc:`/content/topics/seo/merge`.
+A value inside ``title``, ``viewport``, ``icons``, or an item of a list takes no ``Replace``, so the whole key is wrapped instead.
+``Text`` is a string or a lazy translation, and ``Url`` is a string or a lazy URL from :func:`~django.urls.reverse_lazy` or ``page_reverse_lazy``.
 A lazy URL stays unforced in the merge and is forced and checked for its scheme on every render, so a static ``metadata`` dict names a route before the URLconf loads.
 A forced URL on a scheme outside http and https leaves out the tag carrying it, and a whole hreflang set when it is one of the alternates.
 ``RobotsDict`` takes the directives of ``GooglebotDict`` and a ``googlebot`` key, a string or a ``GooglebotDict``, so the Googlebot directives nest one level and no deeper.
@@ -109,7 +111,7 @@ It answers the head markup as a ``SafeString``.
 ``HtmlMetadataRenderer`` renders one section per name in ``sections`` through the ``render_<name>`` hook, so a subclass reorders or extends ``sections`` and overrides single hooks.
 
 .. code-block:: python
-   :caption: site/metadata.py
+   :caption: config/metadata.py
 
    from collections.abc import Iterable
 
@@ -124,7 +126,7 @@ It answers the head markup as a ``SafeString``.
        def render_generator(self, resolved: ResolvedMetadata) -> Iterable[SafeString]:
            return (format_html('<meta name="generator" content="{}">', "Acme CMS"),)
 
-``NEXT_FRAMEWORK["METADATA"]["RENDERER"] = "site.metadata.SiteRenderer"`` installs it, and the framework builds it without arguments once and again on every ``settings_reloaded``.
+``NEXT_FRAMEWORK["METADATA"]["RENDERER"] = "config.metadata.SiteRenderer"`` installs it, and the framework builds it without arguments once and again on every ``settings_reloaded``.
 A path that does not import or names no concrete subclass raises :exc:`~django.core.exceptions.ImproperlyConfigured` on every render, and :checkcode:`next.pages.E056` reports the path before the first render.
 A class whose constructor raises leaves the page on ``HtmlMetadataRenderer``, every page is then sent with ``Cache-Control: private, no-store``, and a build under ``DEBUG`` or ``STRICT_LOADING`` raises instead of falling back.
 A ``render`` that raises leaves the head empty, see :ref:`topics-failure-containment`.

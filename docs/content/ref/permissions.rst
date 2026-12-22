@@ -88,7 +88,8 @@ Errors
 ------
 
 ``PermissionAlreadyRegisteredError`` carries the permission ``name`` that was registered twice.
-``DeclarationOutsideModuleError`` is a ``RuntimeError`` raised when ``login_required()``, ``permission_required()`` or ``public()`` runs inside a function rather than at the top level of the module it binds to, such as in ``render()`` or in a helper a page calls, and it carries that ``source`` file.
+``DeclarationOutsideModuleError`` is a ``RuntimeError`` raised when a declaration call runs inside a function rather than at the top level of the module it binds to, such as in ``render()`` or in a helper a page calls, and it carries that ``source`` file.
+The access calls raise it, and so do the other declarations of a ``page.py`` or a ``component.py``, such as ``page.compress()`` and ``component.defer()``.
 
 ``UnknownAccessObjectError`` is a ``LookupError`` raised when the ``obj=`` of a component names no prop and no context the component produces, and it carries the context ``name`` and the ``endpoint`` file.
 An ``obj=DObject[Model]`` of a ``page.py`` whose route lacks the kwarg raises ``UnboundObjectError`` from ``next.deps`` instead, see :checkcode:`next.deps.E007`.

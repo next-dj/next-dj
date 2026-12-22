@@ -10,7 +10,8 @@ from django.core.checks.registry import registry
 import next.checks as checks_package
 from next.apps import checks as apps_checks
 from next.apps.areas import CHECK_MODULES
-from next.checks import NEXT
+from next.checks import NEXT, SEO
+from next.pages.checks import metadata as metadata_checks
 
 
 _NEXT_ROOT = pathlib.Path(inspect.getfile(checks_package)).parent.parent
@@ -97,6 +98,12 @@ class TestCatalog:
         reached = registry.get_checks(include_deployment_checks=True)
         assert check in reached
         assert NEXT in check.tags
+
+    def test_every_page_metadata_check_carries_the_seo_tag(self) -> None:
+        package = f"{metadata_checks.__name__}."
+        checks = [c for c in _DEFINED if c.__module__.startswith(package)]
+        assert checks
+        assert [_qualified(check) for check in checks if SEO not in check.tags] == []
 
     def test_every_registered_framework_check_is_catalogued(self) -> None:
         stray = sorted(

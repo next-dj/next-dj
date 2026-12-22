@@ -277,13 +277,13 @@ class TestSitemapsBelowRoot:
 
     @pytest.mark.parametrize(
         ("directory", "warned"),
-        [("", []), ("blog", ["next.seo.W016"])],
-        ids=["top", "below"],
+        [("", []), ("blog", ["next.seo.W016"]), ("_drafts", [])],
+        ids=["top", "below", "private"],
     )
-    def test_only_a_sitemap_below_the_top_warns(
+    def test_only_a_sitemap_of_a_routed_directory_below_the_top_warns(
         self, tmp_path, directory, warned
     ) -> None:
-        root = write_tree(tmp_path / "pages", pages=("", "blog"))
+        root = write_tree(tmp_path / "pages", pages=("", "blog", "_drafts"))
         file_path = root / directory / "sitemap.py"
         file_path.write_text("")
         with routed(root):

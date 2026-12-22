@@ -161,10 +161,7 @@ def _seam[T](
     shipped: BackendRoot[T],
     base_path: str,
 ) -> T:
-    """Build the backend a seam path names, read from `router_settings()`.
-
-    A misfit value reads there as its default, which names the shipped class.
-    """
+    """Build the backend a seam path names, read from `router_settings()`."""
     if dotted == FROZEN_DEFAULTS[SCOPE][key]:
         return shipped()
     return resolve_setting_class(

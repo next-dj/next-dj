@@ -178,7 +178,7 @@ Extension points
 
 - Subclass ``ComponentsBackend`` to serve components from another source.
 - Name a ``ComponentTemplateLoader`` subclass under ``COMPONENT_TEMPLATE_LOADER`` to decide where a component body is read from and how long a compiled template is reused.
-  The manager builds one instance of it around the shared module loader, so the loader is the seam between a backend's records and the template engine.
+  The manager builds one instance of it without arguments, so the loader is the seam between a backend's records and the template engine.
 - Define a ``render`` function in ``component.py`` for a non standard render path, for example a JSX bridge.
 - Subscribe to ``components_registered`` to keep caches in sync with the registry.
 

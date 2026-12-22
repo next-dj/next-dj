@@ -90,6 +90,13 @@ class TestNextClient:
         assert plugin.next_client.__wrapped__() is not plugin.next_client.__wrapped__()
 
 
+def test_every_fixture_of_the_plugin_is_public() -> None:
+    kind = type(plugin.next_client)
+    fixtures = {name for name, value in vars(plugin).items() if isinstance(value, kind)}
+    assert "manual_clock" in fixtures
+    assert fixtures <= set(plugin.__all__)
+
+
 def test_the_manual_clock_fixture_binds_its_clock_for_the_test() -> None:
     before = current_clock()
     fixture = plugin.manual_clock.__wrapped__()

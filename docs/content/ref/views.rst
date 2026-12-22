@@ -49,8 +49,6 @@ A partial request carries ``X-Next-Request: 1``, a header no cross-site form can
 A reload renders its component against a GET visit of the page URL whose query and body carry no token field, so nothing the component renders echoes it.
 The gate of ``next.defer`` answers any other page request whose URL carries the field with a 307 redirect to ``?<query>`` less the field, a relative ``Location`` that keeps the path, the host, the method and the body, so no page reads the field and the address bar loses it.
 ``note_purpose`` records on ``request.next`` why the view renders, as ``purpose``, and how much of the page a router prefetch asks for, as ``depth``, see :ref:`ref-request-next`.
-``purpose`` is ``document``, ``navigate``, ``prefetch``, or ``speculation`` for a browser prefetch.
-``depth`` is ``PrefetchDepth.SHELL`` for a router prefetch that asks for the shell, ``PrefetchDepth.FULL`` for one sent at the press of a link, and ``None`` for any other request.
 :ref:`topics-router-prefetch-visits` says why ``depth`` is no visit counter.
 
 ``route_request`` answers a ``RequestKind`` of ``next.requests``, the one vocabulary of request kinds every layer shares, ``page``, ``zone``, ``boundary``, or ``navigate``, and form action dispatch adds ``action``.
@@ -75,7 +73,7 @@ The request namespace
 
 ``request.next`` tells a view or a template why next.dj renders the page.
 ``request.next.purpose`` is the reason, a ``Purpose`` that reads ``document`` for a plain page load, ``navigate`` for a client router navigation, ``prefetch`` for a router prefetch, and ``speculation`` for a browser prefetch.
-``request.next.depth`` is how much of the page a router prefetch asks for, ``PrefetchDepth.SHELL`` or ``PrefetchDepth.FULL``, and it is ``None`` on every other request.
+``request.next.depth`` is how much of the page a router prefetch asks for, ``PrefetchDepth.SHELL`` or, for one sent at the press of a link, ``PrefetchDepth.FULL``, and it is ``None`` on every other request.
 ``purpose`` is never ``None``, and a namespace ``note_purpose`` never marked answers ``Purpose.DOCUMENT``, the one of a form action and of the page it re-renders included.
 Every page view creates the namespace before the page code runs.
 A request no next.dj code wrote to, such as the one of a plain Django view or of a login view while the router is off, carries no ``request.next`` at all, and reading the attribute there raises ``AttributeError``.
@@ -137,7 +135,8 @@ The plan of a page
 ------------------
 
 A view decides once per page which optional request features that page can use, and holds the answer as one ``PagePlan``.
-It analyses the template, then asks every participant for its points in each kind of request and method, and holds them as ready tuples.
+It analyses the template when it builds the plan.
+Every participant is asked for its points in a kind of request and method on the first request that needs them, and the plan then holds them.
 A safe request for a page whose plan is ``plain`` renders straight, with no deferral block, no error boundary scope, and no async drive, inside only the blocks its points name, so a page no participant takes part in runs the bare render.
 
 .. autoclass:: next.views.plan.PagePlan
@@ -153,14 +152,19 @@ A safe request for a page whose plan is ``plain`` renders straight, with no defe
      - The active-link backend, whether the templates of the page can open a container it marks, and whether each container of the page template marks its own output, so the document pass is skipped.
    * - ``plain``
      - No deferral, boundary, or async callable.
-   * - ``safe``, ``unsafe``
-     - The ``Points`` of each kind by the safety of the method, read with ``points(kind, safe=...)``.
+   * - ``held``
+     - The ``Points`` of each kind by the safety of the method, filled and read through ``points(kind, safe=...)``.
    * - ``defers``, ``guarded``
-     - A ``loading.djx`` or an ``error.djx`` in the layout chain, and for a page that is not inert any component of the project that defers or carries an ``error.djx``.
+     - A ``loading.djx`` or an ``error.djx`` in the layout chain, or, for a page that is not inert, a component its template reaches that defers or carries an ``error.djx``.
+       Any component of the project counts when the calls cannot be followed, as under ``LAZY_COMPONENT_MODULES``, past a tag of unknown output, or through a ``render()`` of a component or of the page.
    * - ``streams``
-     - Whether any component of the project defers, so the payload of the page says a partial may stream.
+     - Whether the layout chain holds a ``loading.djx`` or any component of the project defers, so the payload of the page says a partial may stream.
    * - ``awaits``
      - An async context or metadata callable of the page.
+   * - ``layers``
+     - Whether the page template or a component it reaches spells ``data-next-layer``, which also holds when the calls cannot be followed.
+   * - ``facts``
+     - The ``PageFacts`` every participant is asked with.
 
 A template is inert while every node in it is text, a variable without ``safe``, a branching or looping tag of Django, ``{% zone %}`` without a loading skeleton, ``{% has_perm %}``, or one of the layout and asset tags.
 A component call, an ``{% include %}``, and any other tag open the template, and so does a ``render()`` body, which is compiled per request.
@@ -168,9 +172,10 @@ The active-link pass is skipped only for an inert template that holds no variabl
 Such a template writes nothing but its own source, so the search made once, when the plan is built, answers for every render.
 Any variable may carry markup marked safe, so a template that holds one is searched for a container after each render, unless the compiled containers of ``fragments`` mark it, see :doc:`/content/topics/router/active-links`.
 
-The plan is rebuilt when the compiled template or the merged ``ROUTER`` mapping changes.
+The plan is rebuilt when the compiled template changes, or the boundary chain of a page with a ``render()`` body.
 It is rebuilt when ``lifecycle.version`` moves, which a registration and every settings change cause.
-A ``page.py`` load, a page declaration, a context or metadata registration, and a change of the deferring or guarded component counts rebuild it as well.
+A ``page.py`` load, a page declaration, a context or metadata registration, a deferral declaration, and a new ``version`` of a component backend rebuild it as well.
+Under ``DEBUG`` an edit of a component template the page reaches rebuilds it too.
 ``blind()`` answers the plan of a page read without its template, open to whatever it may do, which a boundary reload, an async ``render()``, and a module broken at build use.
 
 .. autoclass:: next.views.plan.PagePlans
@@ -196,5 +201,5 @@ See also
 .. seealso::
 
    :doc:`urls` for the router that mounts the views.
-   :doc:`defer` for ``AtomicOverride`` and the transaction helpers.
+   :doc:`transactions` for ``AtomicOverride`` and the transaction helpers.
    :doc:`pages` for ``page.transaction()`` and the response policy.

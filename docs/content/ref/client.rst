@@ -22,7 +22,7 @@ The core bundle loads on every page, and the lazy chunks below load only for a p
    * - ``scripts``
      - Consent and third-party scripts, fetched only for a page that needs them, see :doc:`client-extras`.
    * - ``stream``
-     - The shared stream state and the SSE transport, fetched once a scan finds a ``data-next-stream`` container.
+     - The shared stream state and the SSE transport, fetched once a scan finds a ``data-next-stream`` container or page code calls ``Next.partial.stream.on()``.
    * - ``ws``
      - The WebSocket transport, its upstream events, and the request tunnel, fetched only when the server enables WebSockets for a stream.
    * - ``csrf``
@@ -52,7 +52,8 @@ The server renders a script tag for each one a page needs, right after the runti
    * - ``boundaries``
      - The reader of a streamed page or partial response, and the fetch of client-trip boundaries, the ``data-next-fetch`` and ``data-next-retry`` controls, the token expiry reload, and the second fetch of an ``incomplete`` boundary.
        Declared under the one need ``boundaries`` by a streamed page, by a page whose partial responses may stream, and by a page with a client-trip boundary or an error UI that offers a retry, so a boundary a stream fails or leaves incomplete is retried by the same bundle.
-       Once it loads, ``Next.partial.fetch`` also takes a boundary wrapper element and fetches that boundary.
+       Once it loads, ``Next.partial.fetch`` also takes an element, and fetches the boundary of a wrapper or reloads the zone of a zone element.
+       Without the bundle such a call resolves as ``dropped``.
        The fills that wait apply as envelopes sized to an 8 ms budget, the cost of the last batch deciding how many fit, and the rest waits for ``scheduler.yield()`` where the browser has it and for the next animation frame otherwise, so a burst of fills from a cache hit never blocks input for one long task.
        A stream whose hello frame names another wire protocol is refused and the page reloads once.
    * - ``reload``
@@ -194,7 +195,7 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        A listener that cares about interactions filters on ``"zone"`` and ``"action"``, since the other kinds are router traffic.
        The runtime fires it before the request leaves, and the event is not cancelable, so a listener observes rather than vetoes.
    * - ``partial:before-apply``
-     - ``BeforeApply``, ``{envelope, boundaries, hold}``, the parsed envelope with a mutable op list, the boundary wrappers its ops touch, and ``hold()``.
+     - ``BeforeApply``, ``{envelope, response?, boundaries, hold}``, the parsed envelope with a mutable op list, the ``Response`` it arrived in when there is one, the boundary wrappers its ops touch, and ``hold()``.
        ``hold()`` returns a release function, and the ops of this envelope and of every later one wait until each hold taken is released, so an exit animation of a boundary finishes first.
        The veto lives on the document event of the same name, not here.
    * - ``partial:applied``
@@ -220,7 +221,8 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
    * - ``partial:layer-dismissed``
      - ``{reason}``, one of ``escape``, ``backdrop``, ``popstate``, ``navigate`` for a layer a router navigation closes, ``parent`` for a layer above one that closes, ``dismissed``, the ``returnValue`` of a ``<form method="dialog">`` close or the value of a ``data-next-dismiss`` control, ``dialog`` when either is empty, or the text a server dismiss carried.
    * - ``partial:submit-start``
-     - ``{form, submitter}``, as the runtime takes over the submit of a ``data-next-action`` form and marks it pending, ``submitter`` being the button that submitted it or ``null``.
+     - ``{form, submitter}``, as the runtime takes over the submit of a ``data-next-action`` form, or ``Next.partial.submit(form)`` sends one, and marks it pending.
+       ``submitter`` is the button that submitted it, or ``null``.
    * - ``partial:submit-end``
      - ``{form, submitter, status}``, once that request settled and the marks came off, ``status`` being the ``status`` of its ``Outcome``.
    * - ``next:stream-state``
@@ -311,7 +313,7 @@ A cancelable event is the only kind whose ``preventDefault()`` changes what the 
    * - ``partial:submit-start``, ``partial:submit-end``
      - The document
      - No
-     - The triggers, around the request of an intercepted action form submit.
+     - The triggers, around the request of an intercepted action form submit or of a form given to ``Next.partial.submit()``.
 
 ``next:navigated``, ``next:consent``, ``next:script-loaded``, and ``next:script-error`` fire on the document as well, as the channel rule of `Runtime events`_ states, see :doc:`client-extras`.
 
@@ -357,12 +359,14 @@ The partial surface
    * - ``submit(target: HTMLFormElement | SubmitAction)``
      - ``Promise<Outcome>``
      - Send a form, or an action without one, through the same pipeline as a declarative submit and resolve with its `Outcome`_.
-       A form posts to its ``action`` with its fields, zone, key, and ``data-next-transport``, locked on its ``data-next-action`` uid, or on its URL without one.
+       A form posts to its ``action`` with its fields, zone, key, and ``data-next-transport``.
+       Its lock is its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``.
        A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
        The body gains ``_next_form_origin`` with the page of ``from``, or the current path and query without it, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.
        ``from`` is the element the action is fired from, and a ``from`` inside a modal layer stamps the owner page and the ``X-Next-Origin`` host the way a ``<form>`` in that layer does, so the reply resolves its zones against the owner page and a redirect back returns the user to the host, see :doc:`/content/ref/forms`.
        A submit while the lock is held waits for it, and the waiting submits run one by one in the order they were made, so three quick creates send three requests.
-       A ``SubmitAction`` locks on its ``key``, or on its ``action`` without one, so moves of two cards keyed by card id neither wait for nor replace each other.
+       A ``SubmitAction`` locks on its ``action`` and its ``key`` together, so moves of two cards keyed by card id neither wait for nor replace each other.
+       Two different actions under one ``key`` do not wait for each other either.
        With a ``key`` the newest waiting submit wins and the older one resolves as ``dropped``, so only the last move of a card is sent after the one in flight.
        The ``key`` also travels as the request key, so a ``form`` op of the reply prefers the repeated form whose ``data-next-key`` matches it.
        With ``navigate: false`` a redirect reply leaves the page in place and resolves ``ok`` with its target in ``location``, over ``fetch`` and the WebSocket tunnel alike.
@@ -401,12 +405,6 @@ The partial surface
    * - ``ready()``
      - ``void``
      - Seed the asset registry from the document, run the mount callbacks over it, then arm the triggers.
-   * - ``_current()``
-     - ``NavigationState``
-     - The current URL, path, and title, the value ``Next.navigation.current()`` returns, a bootstrap seam.
-   * - ``_release(current: boolean)``
-     - ``void``
-     - Record whether the server speaks the release of this runtime, reloading the page once when it does not, a bootstrap seam.
    * - ``_configure(adapters: PartialAdapters)``
      - ``void``
      - Swap the platform seams and rebuild the sub-modules, a harness seam the shipped bundle leaves out.
@@ -459,6 +457,10 @@ WireRequest fields
        ``true`` queues it behind the lock, and ``"latest"`` queues it and drops the older waiters.
    * - ``navigate``
      - ``false`` keeps the page on a redirect and resolves its URL in ``location``.
+   * - ``background``
+     - Marks a request no visitor started, such as a poll.
+       It sets no ``aria-busy`` and is dropped while its queue holds another request.
+       After a ``429`` or a ``503`` from its origin it waits out the ``Retry-After``, or a growing delay when the answer names none.
    * - ``boundaries``
      - The boundary wrappers the request reloads, which the runtime marks busy while it runs and names in ``partial:settled``.
 
@@ -513,7 +515,9 @@ A declarative submit still drops a second submit of a busy form, so a double cli
 
 ``defineOp`` and ``parseHook`` are the extension points, and the rest of the surface drives machinery that already exists.
 ``defineOp`` widens the verb vocabulary.
-A handler receives the raw ``CustomPatch`` and an ``ApplyContext`` of ``dispatch``, ``mergeContext``, ``root``, and ``dev``, and a second registration under one name replaces the first.
+A handler receives the raw ``CustomPatch``, an ``ApplyContext`` of ``dispatch``, ``mergeContext``, ``root``, and ``dev``, and the array of elements the envelope touched.
+An element the handler pushes to that array gets the mount pass and appears in the ``nodes`` of ``partial:applied``.
+A second registration under one name replaces the first.
 A name the server has not registered through ``register_patch_op`` never reaches the client, and a built-in name never reaches the registry because the verb switch claims it first.
 
 .. code-block:: javascript
@@ -559,6 +563,7 @@ The router
      - ``Promise<void>``
      - Navigate to ``url`` as a click would, resolving once the navigation settled.
        ``replace`` replaces the history entry, ``scroll: false`` keeps the scroll position, and a URL the router does not take over loads hard.
+       Under the ``pages`` scope a call made before the route table has loaded loads hard as well, while a click waits for the table.
    * - ``prefetch(url)``
      - ``Promise<void>``
      - Prefetch ``url`` into the cache a navigation applies, loading the ``intent`` bundle first when needed, whatever ``ROUTER["PREFETCH"]`` says, see :doc:`/content/topics/router/prefetch`.
@@ -595,7 +600,9 @@ Every router event fires on the document as a ``CustomEvent`` and on the ``Next.
      - Once the navigation settled, ``status`` being ``complete``, ``error``, ``hard``, or ``superseded``, and once at boot with ``initial: true``.
    * - ``router:error``
      - ``{url, status}`` or ``{url, error}``
-     - With ``status`` when the server answers the navigation with a 4xx or 5xx status, which the router lands in place without loading the address again.
+     - With ``status`` when the server answers the navigation with a 4xx or 5xx status.
+       An error envelope, stream, or HTML page lands in place without loading the address again, and a ``409`` loads the address hard.
+       Any other error answer leaves the current page on screen.
        With ``error`` when the request throws, outlives the request deadline of ``Next.partial.fetch``, or the envelope fails to apply, before the hard load.
 
 Router attributes
@@ -691,11 +698,15 @@ Every change of a connection's state fires ``next:stream-state`` with ``url``, `
 The first ``connecting`` of a connection names the configured transport.
 A connection is ``connecting`` while it opens and again while a dropped socket or ``EventSource`` waits to reconnect, ``open`` once the transport is up, and ``closed`` when it is paused, removed, or ended.
 A page loaded in a hidden tab starts paused and opens its connections on the first show.
+
 A paused or removed WebSocket reports ``closed`` at once but stays open until the tunneled requests and acknowledged ``up`` frames sent on it before then get their replies, each within its own timeout.
 While it drains, it answers the server ping and ignores every other frame except those replies.
+
 A ``next-end`` frame, sent when the topic authorizer denies a grant, is terminal, so the connection closes for good, its ``next:stream-state`` detail also carries the frame's ``code``, and ``partial:error`` of kind ``network`` fires with that code as its ``error``.
 Only an SSE stream carries ``next-end``.
 A WebSocket has no end frame, and a denied grant there closes the socket with ``4403`` after an ``error`` frame, which sends that stream URL to SSE for the life of the page, where the authorizer answers with ``next-end``.
+A ``hello`` frame that names another wire protocol closes the connection with the ``code`` ``protocol`` and reloads the page once.
+
 A ``next:stream-gap`` event with ``topic``, ``from``, and ``to`` fires for every gap or epoch change that triggers a zone resync.
 A change between two non-empty epochs resets the cursor and resyncs, while a change from the empty epoch of a never-published topic is contiguous at ``seq`` ``1`` and a gap above it.
 A topic idle past the replay TTL starts a new epoch at ``seq`` ``1``, and a connection whose ``hello`` already landed and that has no resync in flight adopts that epoch without a resync, since the broker delivered every message live.
@@ -705,7 +716,7 @@ WebSocket negotiation
 ^^^^^^^^^^^^^^^^^^^^^
 
 With WebSockets enabled, the client first sends the stream URL a GET with ``X-Next-Transport: ws`` and ``Accept: application/json``.
-It opens the socket only for a ``200`` reply whose content type is ``application/json``.
+It opens the socket only for a ``2xx`` reply whose content type is ``application/json``.
 A ``401``, ``403``, or ``406`` reply, any other content type, no reply within five seconds, or three failed attempts in a row sends that connection to SSE until a resume reopens it, and a ``4403`` close sends its stream URL to SSE for the life of the page.
 A grant whose ``protocol`` is not ``2``, whose ``ticket`` is empty, or whose ``url`` leaves the page origin sends the connection to SSE the same way.
 
@@ -713,7 +724,8 @@ The server sends an ``error`` frame before a ``4400``, ``4401``, ``4403``, or ``
 A ``4401`` close drops the connection once and negotiates again for a fresh ticket, since two negotiations on a first visit can issue different anonymous identities and the browser keeps the cookie of the last.
 A second ``4401`` with no ``hello`` between the two sends the connection to SSE until a resume reopens it, and each ``hello`` earns one such retry.
 The retry does not count as a failed attempt.
-Any other close, such as ``1013`` when the server's broker subscription ends, ``1011``, ``4400``, or ``4429``, counts as a failed attempt and reconnects with backoff.
+A ``1001`` or ``1013`` close that follows a ``going_away`` or ``busy`` error frame reconnects after the ``retry`` delay of that frame, at most 60 seconds, and does not count as a failed attempt.
+Any other close, such as a ``1013`` without that frame when the server's broker subscription ends, ``1011``, ``4400``, or ``4429``, counts as a failed attempt and reconnects with backoff.
 
 The failure count resets only after a socket stayed open for one heartbeat past its ``hello``, so a server that drops every socket right after ``hello`` still ends on SSE.
 A socket that sends no ``hello`` within five seconds of opening is closed as a transient failure.
@@ -887,12 +899,12 @@ The remaining names carry both authors, written by a template tag parameter, on 
        The layer stack reads it back as the double-click guard, and the morph engine leaves both attributes alone while the element is busy.
    * - ``data-next-pending``
      - The runtime
-     - Nothing in the runtime reads it.
+     - The fetch layer, which keeps ``aria-busy`` on a form that still carries it once a request releases the form.
        The triggers write it on a ``data-next-action`` form and on the button that submitted it while the submission is in flight, beside ``aria-busy="true"`` on the form, see :ref:`topics-forms-templates-submission-state`.
    * - ``data-next-dialog``
      - The runtime
-     - Nothing in the runtime reads it.
-       It marks every layer ``<dialog>`` as the styling hook of the modal shell.
+     - The triggers, which look up the layer a request is sent from, and the layer stack, which looks up the layer a ``data-next-close`` zone closes.
+       It also marks every layer ``<dialog>`` as the styling hook of the modal shell.
    * - ``data-next-toasts``
      - Hand-written on the page's own tray, or the runtime on the ``<div aria-live="polite">`` it appends to the body
      - The layer stack, which puts every toast into the first tray it finds top layer down and builds its own only when the page renders none.
@@ -928,6 +940,7 @@ A page reads ``data-next-state`` and ``data-next-error`` from a stylesheet, and 
    * - ``data-next-error-digest``, ``data-next-boundary-source``, ``data-next-error-detail``
      - The server, under ``DEBUG``
      - The digest of the failure, the ``error.djx`` that rendered, and the traceback where no ``<details>`` element may stand.
+       The runtime also writes ``data-next-error-detail``, with the reason the server refused a token.
    * - ``data-next-boundary-key``
      - The server
      - The key of the call site, the same across responses, which a zone reload matches a stashed loading UI by.
@@ -1119,6 +1132,8 @@ None of these modules is reachable from application code, so the names serve rea
      - The slot markers of the layout chain and the bounds a navigation target resolves to, shipped in the router bundle.
    * - ``router.ts``
      - The client router, its link and form takeover, the navigation request, the commit, the progress marks and bar, and the loading of the intent bundle, shipped in the router bundle.
+   * - ``routes.ts``
+     - The route table of the ``pages`` scope, which decides whether a page of the server answers a URL, shipped in the router bundle.
    * - ``history.ts``
      - The history snapshots, the scroll restore, the scroll after a push, the memo of URLs that answered no envelope, and the memo of shared pages fetched as plain documents, shipped in the router bundle.
    * - ``swap.ts``
