@@ -167,7 +167,7 @@ def assembled(
 
 
 def _shared(render: Render) -> str:
-    """Run `render` with one boundary state, so its wrappers share a single probe."""
+    """Run `render` with one boundary state, so its wrappers share one numbering."""
     with render_boundaries():
         return render()
 

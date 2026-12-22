@@ -54,6 +54,11 @@ class _Frame:
         return self.block is not None
 
     @property
+    def nests(self) -> bool:
+        """Whether the frame holds a savepoint inside a transaction."""
+        return self.inside and self.block is not None
+
+    @property
     def awaits(self) -> bool:
         """Whether the frame is a transaction to come still waiting in autocommit."""
         return self.opens is not None and not self.acted and not self.inside
@@ -130,15 +135,19 @@ class _Guard:
 
     def push(self, frame: _Frame) -> None:
         """Start watching one more frame, the innermost so far."""
-        if frame.inside and not any(other.holds for other in self.frames):
-            self.busy = True
-            try:
-                self._open(frame)
-            finally:
-                self.busy = False
+        if frame.inside and not any(other.nests for other in self.frames):
+            self._hold(frame)
         else:
             self.pending += 1
         self.frames.append(frame)
+
+    def _hold(self, frame: _Frame) -> None:
+        """Take the savepoint of the outermost subtree at once, past the guard."""
+        self.busy = True
+        try:
+            self._open(frame)
+        finally:
+            self.busy = False
 
     @property
     def awaits(self) -> bool:
@@ -175,10 +184,10 @@ class _Guard:
     ) -> None:
         """Open the outermost waiting frame as the transaction the others move into.
 
-        A write takes a savepoint for each of those, and a read leaves them waiting.
+        The first of those takes a savepoint at once, and a write takes one for each.
         """
         for frame in waiting:
-            enters = not opening.entered or kind is StatementKind.WRITE
+            enters = not opening.moved or kind is StatementKind.WRITE
             if opening.entered:
                 frame.inside = True
                 opening.moved.append(frame)
@@ -221,12 +230,8 @@ class _Guard:
                     frame.broken = True
 
     def _lazy(self, frame: _Frame) -> bool:
-        """Whether `frame` waits for a write inside a transaction a frame holds."""
-        return (
-            frame.inside
-            and not frame.acted
-            and any(other.holds for other in self.frames)
-        )
+        """Whether `frame` waits for a write inside a transaction."""
+        return frame.inside and not frame.acted
 
     def _abandon(self, opening: _Opening, exc: BaseException) -> None:
         """Roll back a transaction whose first statement failed, as autocommit would.
@@ -257,14 +262,49 @@ class _Guard:
         if self._lazy(frame) and self._doomed():
             frame.broken = True
         block = frame.block
+        around = self.frames[self.frames.index(frame) + 1 :]
         try:
             if block is not None:
+                if failed:
+                    self._unwind(around)
                 block.__exit__(Exception if failed else None, None, None)
                 frame.broken = frame.broken or (failed and self._doomed())
         finally:
             self.frames.remove(frame)
             if not frame.acted:
                 self.pending -= 1
+        if around:
+            self._outlive(around)
+
+    def _unwind(self, around: list[_Frame]) -> None:
+        """Undo the blocks subtrees opened after a failed one took, so they wait again.
+
+        A component drawn around a page boundary opens after its level and closes later.
+        """
+        for frame in reversed(around):
+            block, frame.block = frame.block, None
+            if block is not None:
+                block.__exit__(Exception, None, None)
+            frame.broken = False
+            if frame.acted:
+                frame.acted = False
+                self.pending += 1
+
+    def _outlive(self, around: list[_Frame]) -> None:
+        """Let the first subtree left open hold a savepoint once none around it does."""
+        connection = self.connection
+        depth = len(connection.atomic_blocks)
+        for frame in around:
+            frame.depth = min(frame.depth, depth)
+        waiting = next((frame for frame in around if self._lazy(frame)), None)
+        if (
+            waiting is not None
+            and connection.in_atomic_block
+            and not self._doomed()
+            and not any(frame.nests for frame in self.frames)
+        ):
+            self._hold(waiting)
+            self.pending -= 1
 
     def _doomed(self) -> bool:
         connection = self.connection
@@ -479,7 +519,7 @@ class LazySavepoint:
 
     _session: _Session
 
-    def __init__(self, aliases: Iterable[str] = ()) -> None:
+    def __init__(self, aliases: Iterable[str]) -> None:
         """Hold the aliases in or awaiting a transaction the subtree nests in."""
         self._aliases = tuple(dict.fromkeys(aliases))
         self._watch = self._watching()

@@ -130,6 +130,16 @@ def current() -> Render | None:
     return None
 
 
+def keep_held(key: str | None = None) -> None:
+    """Keep what the callables of the part `key` wrote, of every part without a key.
+
+    No template part takes it over then, so each part after it undoes its own work.
+    """
+    state = current()
+    if state is not None and state.held is not None:
+        state.held.keep(key)
+
+
 def render_boundaries() -> AbstractContextManager[None]:
     """Return the block every boundary of one top-level render shares its state in.
 
@@ -143,6 +153,7 @@ __all__ = [
     "Scope",
     "claim_wrapper",
     "current",
+    "keep_held",
     "render_boundaries",
     "wrapping",
 ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -10,7 +11,7 @@ from next.boundaries.protection import aguarded, guarded, protect
 from next.boundaries.scope import current
 from next.deps.runner import run_on_request_thread
 from next.pages.boundaries import Caught, catching, holder
-from next.pages.graph import Phase, blaming
+from next.pages.graph import Phase, blaming, merged
 from next.transactions.policy import probe_atomic_aliases
 
 
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 
     from next.boundaries.protection import Protection
     from next.boundaries.scope import Render
+    from next.pages.context import ContextResult
     from next.pages.graph import Blame, ContextGraph
     from next.pages.loaders import BoundaryChain, ErrorBoundary
     from next.pages.registry import PageContextRegistry
@@ -33,12 +35,17 @@ class Levels(NamedTuple):
     graph: ContextGraph
     blamed: Blame
 
+    def merged(self, found: dict[int, object] | Caught) -> ContextResult | Caught:
+        """Return the context the results of the run merge into, a failure as it is."""
+        if isinstance(found, Caught):
+            return found
+        return merged(self.graph, self.file_path, found)
+
 
 class PageContainment:
     """Run a part of a page render inside the page boundaries of its chain.
 
-    Inside a transaction each boundary level opens its savepoint before its callables
-    run, and its template part takes the savepoint over.
+    Inside a transaction a boundary level shares one savepoint with its template part.
     """
 
     _context_manager: PageContextRegistry
@@ -97,18 +104,37 @@ class PageContainment:
     ) -> tuple[tuple[ErrorBoundary | None, frozenset[int]], ...]:
         """Split the steps by the boundary that holds their failure, outermost first.
 
-        Every boundary of the chain comes in, one that holds no step too.
+        No step moves ahead of an earlier one, as an intercept runs its target first.
         """
         inherited = self._context_manager.inherited_levels(levels.file_path)
         errors = levels.chain.errors
-        bands: dict[ErrorBoundary | None, set[int]] = {
-            guard: set() for guard in (None, *reversed(errors))
-        }
+        guards = (None, *reversed(errors))
+        bands: tuple[set[int], ...] = tuple(set() for _ in guards)
+        reached = 0
         for index, step in enumerate(levels.graph.steps):
             group = step.group
             level = inherited[group] if 0 <= group < len(inherited) else -1
-            bands[holder(errors, level)].add(index)
-        return tuple((guard, frozenset(steps)) for guard, steps in bands.items())
+            reached = max(reached, guards.index(holder(errors, level)))
+            bands[reached].add(index)
+        return tuple(zip(guards, map(frozenset, bands), strict=True))
+
+    def _settled(
+        self,
+        exc: Exception,
+        levels: Levels,
+        opened: list[tuple[ErrorBoundary, Protection]],
+    ) -> Caught | None:
+        """Undo `opened` outward until one holds, and return the boundary showing `exc`.
+
+        A level whose undo did not hold leaves the failure to the one around it.
+        """
+        undone = next((guard for guard, held in reversed(opened) if held.undo()), None)
+        if undone is None:
+            return None
+        caught = self._caught(exc, levels.chain, levels.file_path, levels.blamed)
+        if caught is None or caught.boundary.level >= undone.level:
+            return caught
+        return replace(caught, boundary=undone)
 
     def held_steps(
         self,
@@ -123,18 +149,16 @@ class PageContainment:
         """
         held = state.holding()
         results: dict[int, object] = {}
-        level: Protection | None = None
+        opened: list[tuple[ErrorBoundary, Protection]] = []
         try:
             for guard, steps in self._levelled(levels):
                 if guard is not None:
-                    level = held.open(shown_source(guard.source))
+                    opened.append((guard, held.open(shown_source(guard.source))))
                 chosen = steps & shape.selected
                 if chosen:
                     results.update(run(Phase(chosen, dict(results), shape.timings)))
         except Exception as exc:
-            if level is None or not level.undo():
-                raise
-            caught = self._caught(exc, levels.chain, levels.file_path, levels.blamed)
+            caught = self._settled(exc, levels, opened)
             if caught is None:
                 raise
             return caught
@@ -150,20 +174,20 @@ class PageContainment:
         """Await what `held_steps` runs, each savepoint opened on the request thread."""
         held = state.holding()
         results: dict[int, object] = {}
-        level: Protection | None = None
+        opened: list[tuple[ErrorBoundary, Protection]] = []
         try:
             for guard, steps in self._levelled(levels):
                 if guard is not None:
                     source = shown_source(guard.source)
                     level = await run_on_request_thread(partial(held.open, source))
+                    opened.append((guard, level))
                 chosen = steps & shape.selected
                 if chosen:
                     phase = Phase(chosen, dict(results), shape.timings)
                     results.update(await run(phase))
         except Exception as exc:
-            if level is None or not await run_on_request_thread(level.undo):
-                raise
-            caught = self._caught(exc, levels.chain, levels.file_path, levels.blamed)
+            settle = partial(self._settled, exc, levels, opened)
+            caught = await run_on_request_thread(settle)
             if caught is None:
                 raise
             return caught

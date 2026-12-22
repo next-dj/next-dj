@@ -112,7 +112,6 @@ class PageFacts:
     chain: BoundaryChain | None
     defers: bool
     streams: bool
-    guarded: bool
     plain: bool
     atomic: AtomicOverride | None
     links: bool

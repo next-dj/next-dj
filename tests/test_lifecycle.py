@@ -35,7 +35,6 @@ _FACTS = PageFacts(
     chain=None,
     defers=False,
     streams=False,
-    guarded=False,
     plain=True,
     atomic=None,
     links=False,

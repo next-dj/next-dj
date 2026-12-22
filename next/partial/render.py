@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Final, override
 from django.template import Context as DjangoTemplateContext
 
 from next.assets.collector import default_placeholders
+from next.boundaries.scope import keep_held
 from next.caches import PageCache
 from next.conf.settings import fail_loudly
 from next.deps.providers import READS_EVERY, ContextReads
@@ -285,7 +286,8 @@ def _rendered_zones(
 ) -> ZoneRenderResult:
     """Render each zone body, inside the page boundaries enclosing it.
 
-    No `chain` stands for a plain page, which has no boundary and defers nothing.
+    No `chain` stands for a plain page, which has no boundary and defers nothing. The
+    zones of a batch share the callables, so none of them undoes what those wrote.
     """
     collector = seed_collector(page_path, context_data)
     django_context = DjangoTemplateContext(context_data)
@@ -293,6 +295,8 @@ def _rendered_zones(
     listening = zone_rendered.has_listeners(ZoneRenderResult)
     deferred = chain is not None and defers(chain)
     errors = chain is not None and bool(chain.errors)
+    if errors and len(infos) > 1:
+        keep_held()
     html: dict[str, str] = {}
     bodies: dict[str, str] = {}
     durations: dict[str, float] = {}

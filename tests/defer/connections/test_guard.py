@@ -25,7 +25,7 @@ from next.defer.connections import States, deadline_guard, guard, job_guard, tim
 from next.defer.connections.carriers import LOCAL_SQL, RESTORE_SQL, SESSION_SQL
 from next.defer.executors import LaneExecutor
 from next.defer.markers import Captured
-from next.transactions import AtomicScope, request_atomic
+from next.transactions import AtomicScope, on_commit, request_atomic
 from next.transactions.savepoints import WRITES, LazySavepoint, keep_savepoints
 from tests.defer.connections.shared import (
     Broken,
@@ -57,6 +57,10 @@ def _untold(connection: BaseDatabaseWrapper) -> None:
 
 def _no_begin() -> None:
     return None
+
+
+def _begin_past_the_wrappers() -> None:
+    connection.connection.execute("BEGIN")
 
 
 @contextmanager
@@ -536,7 +540,7 @@ class TestLazyConnectionState:
             ),
             pytest.param(
                 ("read",),
-                ["BEGIN", TENANT, "SELECT", "SAVEPOINT sp", "INSERT INTO"],
+                ["BEGIN", TENANT, "SAVEPOINT sp", "SELECT", "INSERT INTO"],
                 id="first-read",
             ),
         ],
@@ -562,15 +566,25 @@ class TestLazyConnectionState:
         ]
         assert list(Group.objects.values_list("name", flat=True)) == ["kept"]
 
-    def test_a_failed_read_under_a_lazy_boundary_is_not_contained_there(self) -> None:
+    @pytest.mark.parametrize("nested", [False, True], ids=["outermost", "inner"])
+    @pytest.mark.parametrize("opened", [False, True], ids=["before-read", "after-read"])
+    def test_the_outermost_boundary_of_a_job_holds_a_failed_read(
+        self, *, opened: bool, nested: bool
+    ) -> None:
         def job() -> None:
-            protection = protect()
+            if opened:
+                list(Group.objects.all())
+            outermost = protect()
+            inner = protect() if nested else None
             list(Group.objects.all())
             with pytest.raises(DatabaseError):
                 query_missing_table()
-            assert not protection.undo()
+            assert inner is None or not inner.undo()
+            assert outermost.undo()
+            Group.objects.create(name="after")
 
         _guarded(job)
+        assert list(Group.objects.values_list("name", flat=True)) == ["after"]
 
     def test_states_of_another_alias_leave_this_one_bare(
         self, monkeypatch: pytest.MonkeyPatch
@@ -697,6 +711,47 @@ class TestSessionDeadline:
             "BEGIN",
             TENANT,
             "SELECT 1",
+            "COMMIT",
+            _restore(),
+        ]
+
+    def test_a_commit_hook_that_opens_the_state_carries_the_deadline(
+        self, timeouts: Timeouts
+    ) -> None:
+        def body() -> None:
+            on_commit(lambda: None)
+            query("SELECT 1")
+
+        assert self._late(body, _tenant()) == [
+            "BEGIN",
+            _session("50"),
+            TENANT,
+            "SELECT 1",
+            "COMMIT",
+            _restore(),
+        ]
+
+    def test_a_commit_hook_after_a_rolled_back_block_carries_the_deadline_again(
+        self, timeouts: Timeouts, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            connection, "_start_transaction_under_autocommit", _begin_past_the_wrappers
+        )
+
+        def body() -> None:
+            with pytest.raises(ValueError, match="block failed"):
+                _failing_block()
+            on_commit(lambda: None)
+            query("SELECT 2")
+
+        assert self._late(body, _tenant()) == [
+            _session("50"),
+            TENANT,
+            "SELECT 1",
+            "ROLLBACK",
+            _session("50"),
+            TENANT,
+            "SELECT 2",
             "COMMIT",
             _restore(),
         ]

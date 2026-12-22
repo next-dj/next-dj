@@ -128,6 +128,7 @@ def value():
 """
 
 _FAILING_RENDER = "def render():\n    raise ValueError('render')\n"
+_FAILING_ASYNC_RENDER = "async def render():\n    raise ValueError('render')\n"
 _SEC_ERROR = "<p>sec {{ error.kind }}</p>"
 _BROKEN_ERROR = '{% include "next-missing.djx" %}'
 _ROOT_ERROR = "<p>root {{ error.kind }}</p>"
@@ -178,9 +179,7 @@ class TestPageErrorBoundaries:
             pytest.param(_EXPLODING, "{{ boom }}", id="template"),
             pytest.param(_FAILING_CONTEXT, "{{ value }}", id="context"),
             pytest.param(_FAILING_RENDER, None, id="render"),
-            pytest.param(
-                _FAILING_RENDER.replace("def ", "async def "), None, id="async-render"
-            ),
+            pytest.param(_FAILING_ASYNC_RENDER, None, id="async-render"),
             pytest.param(_FAILING_ASYNC_CONTEXT, None, id="async-context"),
         ],
     )
@@ -737,6 +736,22 @@ def value():
     return explode
 """
 
+_LEVEL_WRITING_TEMPLATE = """
+from django.contrib.auth.models import Group
+from next.pages import context
+
+
+def explode():
+    Group.objects.create(name="body")
+    raise ValueError("body")
+
+
+@context("value")
+def value():
+    Group.objects.create(name="page")
+    return explode
+"""
+
 _LEVEL_CONTEXT = """
 from django.contrib.auth.models import Group
 from next.pages import context
@@ -774,6 +789,78 @@ from next.pages import context
 async def value():
     await sync_to_async(Group.objects.create)(name="page")
     raise ValueError("context")
+"""
+
+_FAILED_READ = """
+from next.pages import context
+from tests.support.statements import query_missing_table
+
+
+@context("value")
+def value():
+    query_missing_table()
+"""
+
+_ASYNC_FAILED_READ = """
+from asgiref.sync import sync_to_async
+from next.pages import context
+from tests.support.statements import query_missing_table
+
+
+@context("value")
+async def value():
+    await sync_to_async(query_missing_table)()
+"""
+
+_LEVEL_MIDDLE = """
+from django.contrib.auth.models import Group
+from next.pages import context
+
+template = "<p>sec</p>"
+
+
+@context("middle", inherit_context=True)
+def middle():
+    Group.objects.create(name="middle")
+    return "middle value"
+"""
+
+_LEVEL_FAILING_MIDDLE = """
+from django.contrib.auth.models import Group
+from next.pages import context
+
+template = "<p>sec</p>"
+
+
+@context("middle", inherit_context=True)
+def middle():
+    Group.objects.create(name="middle")
+    raise ValueError("middle")
+"""
+
+_SHELL_WRITE = """
+from django.contrib.auth.models import Group
+from next.pages import context, page
+
+
+def explode():
+    raise ValueError("loading")
+
+
+@context("value")
+def value():
+    Group.objects.create(name="page")
+    return "page value"
+
+
+@context("boom", guard=True)
+def boom():
+    return explode
+
+
+@page.metadata
+def meta_title(value: str) -> dict[str, str]:
+    return {"title": value}
 """
 
 
@@ -882,6 +969,159 @@ class TestPageBoundaryWrites:
         assert html.count("outer value") == 1
         assert "<p>sec error</p>" in html
         assert sorted(Group.objects.values_list("name", flat=True)) == expected
+
+    @pytest.mark.parametrize("atomic", ["writes", True], ids=["writes", "true"])
+    def test_a_level_inside_a_guarded_component_takes_back_its_writes(
+        self, bounded, atomic: object, client
+    ) -> None:
+        write_component(
+            bounded,
+            "panel",
+            body="<div>{{ children }}</div>",
+            loading=None,
+            error="<p>panel error</p>",
+        )
+        (bounded / "layout.djx").write_text(
+            '<html>{% #component "panel" %}{% template %}{% /component %}</html>'
+        )
+        write_page(
+            bounded / "sec" / "leaf", source=_LEVEL_WRITING_TEMPLATE, body="{{ value }}"
+        )
+
+        with routed(
+            bounded, COMPONENT_BACKENDS=COMPONENTS, TRANSACTIONS={"SAFE": atomic}
+        ):
+            response = client.get("/sec/leaf/")
+
+        html = response.content.decode()
+        assert "<p>sec error</p>" in html
+        assert "panel error" not in html
+        assert not Group.objects.exists()
+
+    @pytest.mark.parametrize("atomic", ["writes", True], ids=["writes", "true"])
+    @pytest.mark.parametrize(
+        ("middle", "source", "shown", "expected"),
+        [
+            pytest.param(
+                _LEVEL_MIDDLE, _LEVEL_CONTEXT, "sec", ["middle", "outer"], id="inner"
+            ),
+            pytest.param(
+                _LEVEL_MIDDLE,
+                _LEVEL_ASYNC_CONTEXT,
+                "sec",
+                ["middle", "outer"],
+                id="async-inner",
+            ),
+            pytest.param(
+                _LEVEL_FAILING_MIDDLE, _LEVEL_TEMPLATE, "root", ["outer"], id="middle"
+            ),
+            pytest.param(
+                _LEVEL_FAILING_MIDDLE,
+                _LEVEL_ASYNC_TEMPLATE,
+                "root",
+                ["outer"],
+                id="async-middle",
+            ),
+        ],
+    )
+    def test_a_level_above_the_failed_one_keeps_its_writes(
+        self,
+        bounded,
+        atomic: object,
+        middle: str,
+        source: str,
+        shown: str,
+        expected: list[str],
+        client,
+    ) -> None:
+        write_page(bounded, source=_LEVEL_OUTER)
+        write_page(bounded / "sec", source=middle)
+        write_page(bounded / "sec" / "leaf", source=source, body="{{ value }}")
+
+        with routed(
+            bounded, COMPONENT_BACKENDS=COMPONENTS, TRANSACTIONS={"SAFE": atomic}
+        ):
+            response = client.get("/sec/leaf/")
+
+        assert f"<p>{shown} error</p>" in response.content.decode()
+        assert sorted(Group.objects.values_list("name", flat=True)) == expected
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(_FAILED_READ, id="sync"),
+            pytest.param(_ASYNC_FAILED_READ, id="async"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("transactions", "shown"),
+        [
+            pytest.param({}, "sec", id="autocommit"),
+            pytest.param({"SAFE": "writes"}, "root", id="writes"),
+            pytest.param({"SAFE": True}, "root", id="true"),
+        ],
+    )
+    def test_a_failed_read_goes_to_the_boundary_holding_a_savepoint(
+        self, bounded, source: str, transactions: dict[str, object], shown: str, client
+    ) -> None:
+        write_page(bounded, source=_LEVEL_OUTER)
+        write_page(bounded / "sec" / "leaf", source=source, body="{{ value }}")
+
+        with routed(bounded, COMPONENT_BACKENDS=COMPONENTS, TRANSACTIONS=transactions):
+            response = client.get("/sec/leaf/")
+
+        assert response.status_code == 500
+        assert f"<p>{shown} error</p>" in response.content.decode()
+        assert list(Group.objects.values_list("name", flat=True)) == ["outer"]
+
+    def test_a_failed_loading_ui_keeps_the_writes_of_the_shell(
+        self, bounded, client
+    ) -> None:
+        sec = bounded / "sec"
+        write_page(sec / "leaf", source=_SHELL_WRITE, body="{{ value }}")
+        (sec / "loading.djx").write_text("{{ boom }}")
+
+        with routed(
+            bounded, COMPONENT_BACKENDS=COMPONENTS, TRANSACTIONS={"SAFE": True}
+        ):
+            response = client.get("/sec/leaf/")
+            html = (
+                b"".join(response.streaming_content)
+                if response.streaming
+                else response.content
+            ).decode()
+
+        assert "page value" in html
+        assert list(Group.objects.values_list("name", flat=True)) == ["page"]
+
+    @pytest.mark.parametrize(
+        ("zones", "expected"),
+        [
+            pytest.param("bad", [], id="alone"),
+            pytest.param("bad,good", ["page"], id="failed-first"),
+            pytest.param("good,bad", ["page"], id="failed-last"),
+        ],
+    )
+    def test_a_failed_zone_of_a_batch_keeps_the_writes_its_siblings_share(
+        self, bounded, zones: str, expected: list[str]
+    ) -> None:
+        page_file = write_page(
+            bounded / "sec" / "leaf",
+            source=_LEVEL_TEMPLATE,
+            body=(
+                '{% zone "bad" %}{{ value }}{% endzone %}'
+                '{% zone "good" %}{% if value %}fine{% endif %}{% endzone %}'
+            ),
+        )
+
+        with (
+            override_settings(NEXT_FRAMEWORK={"TRANSACTIONS": {"SAFE": True}}),
+            transaction.atomic(),
+        ):
+            response = unified_view(page, page_file)(build_zone_request(zones))
+
+        assert "<p>sec error</p>" in envelope_of(response).html_for_zone("bad")
+        assert list(Group.objects.values_list("name", flat=True)) == expected
 
     @pytest.mark.parametrize(
         ("outer", "source", "status"),
@@ -1012,9 +1252,7 @@ class TestZoneBoundaries:
 
         assert "<p>root error</p>" in envelope_of(response).html_for_zone("z")
 
-    @pytest.mark.parametrize(
-        "source", [_FAILING_RENDER, _FAILING_RENDER.replace("def ", "async def ")]
-    )
+    @pytest.mark.parametrize("source", [_FAILING_RENDER, _FAILING_ASYNC_RENDER])
     def test_a_failing_render_of_a_zone_request_keeps_its_failure(
         self, zoned, source: str
     ) -> None:

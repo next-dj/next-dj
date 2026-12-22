@@ -187,7 +187,7 @@ Side by side
      - Four files and one call, two of the files being the widget itself.
      - No.
      - Beside the component, not at the call.
-     - The ``error.djx``, with a rollback of the widget's writes inside a transaction.
+     - The ``error.djx``.
    * - next.dj ``visible``
      - The same, plus the declared props and the changed signature.
      - No.

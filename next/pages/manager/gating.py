@@ -187,7 +187,9 @@ class PageGating(ContextRender):
             dep_cache=dep_cache,
         )
         with blaming() as blamed:
-            state = await run_on_request_thread(partial(self.holding, chain))
+            state = None
+            if chain.errors:
+                state = await run_on_request_thread(partial(self.holding, chain))
             if state is not None:
                 levels = Levels(chain, file_path, plan.graph, blamed)
                 outcome = await self.aheld_steps(state, levels, run, phase)

@@ -23,7 +23,7 @@ from next.boundaries.failures import (
     unrun_error,
 )
 from next.boundaries.protection import guarded, protect
-from next.boundaries.scope import claim_wrapper
+from next.boundaries.scope import claim_wrapper, keep_held
 from next.boundaries.stash import loading_content
 from next.permissions.nodes import rendered_under, rendering_guards
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY, TEMPLATE_PATH_KEY
@@ -196,7 +196,12 @@ class PageJob:
             )
 
     def loading(self, context: Context) -> tuple[str, BoundaryFailure | None]:
-        """Render the `loading.djx` over the shell context, its own failure settled."""
+        """Render the `loading.djx` over the shell context, its own failure settled.
+
+        The content renders over the shell callables, so their writes are kept first.
+        """
+        if self._source is not None:
+            keep_held(shown_source(self._source))
         loading = self._loading
         data = cast("dict[str, object]", context.flatten())
         data[TEMPLATE_PATH_KEY] = str(loading)

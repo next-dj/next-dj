@@ -129,9 +129,11 @@ Know what happens to the database
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 When a subtree fails, the assets and the JS context values it registered go with it.
-Its database writes roll back inside a transaction alone, as a ``POST`` runs by default, since a boundary takes a savepoint there and opens no transaction of its own.
+Its database writes roll back only inside a transaction, as a ``POST`` runs by default, since a boundary takes a savepoint there and opens no transaction of its own.
 A ``GET`` runs in autocommit by default, so the rows the subtree wrote before the failure stay.
 Declare ``page.transaction(atomic="writes")`` on a page whose failed parts must leave no row, see :doc:`run-a-page-in-a-transaction`.
+The jobs of a streamed page run after that transaction ended, so a job wraps the writes it must take back in :func:`~django.db.transaction.atomic`.
+
 The writes of the error UI itself stay, and so does everything outside the database, such as a cache write, a sent email, or a call to another service.
 :doc:`/content/topics/boundaries/errors` holds the rules.
 

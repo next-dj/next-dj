@@ -122,6 +122,13 @@ class Held:
                 return protection
         return None
 
+    def keep(self, key: str | None = None) -> None:
+        """Keep the part `key` names and the ones inside it, or every part held."""
+        for held, protection in self._open:
+            if key is None or held == key:
+                protection.keep()
+                return
+
     def leave(self, closing: Protection, *, failed: bool) -> None:
         """Forget `closing` and close the protection held right inside it, if any."""
         index = next(i for i, (_, held) in enumerate(self._open) if held is closing)

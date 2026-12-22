@@ -13,7 +13,7 @@ from next.deps.runner import run_on_request_thread, run_segment
 from next.deps.scope import bridged_scope
 from next.intercept import intercepts
 from next.pages.boundaries import FAILURE_KEY, Caught, ErrorContext
-from next.pages.graph import Phase, arun_phase, blaming, groups_at, merged, run_phase
+from next.pages.graph import Phase, arun_phase, blaming, groups_at, run_phase
 from next.pages.loaders import BoundaryChain, page_boundaries
 from next.pages.metadata.chain import (
     ChainEntry,
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
     from next.caches import PageCache
     from next.deps.providers import ContextReads
-    from next.pages.graph import Blame, ContextGraph
+    from next.pages.graph import Blame
     from next.pages.metadata.registry import PageMetadataRegistry
 
 
@@ -244,14 +244,19 @@ class ContextRender(PageContainment):
 
         return context_data
 
-    def _shape(
-        self, file_path: Path, graph: ContextGraph, reads: ContextReads | None
-    ) -> Phase:
-        """Return the phase of every step a render reading `reads` runs."""
+    def _levels(
+        self,
+        chain: BoundaryChain,
+        file_path: Path,
+        blamed: Blame,
+        reads: ContextReads | None,
+    ) -> tuple[Levels, Phase]:
+        """Return the levels of a page and the phase of the steps `reads` selects."""
+        graph = self._context_manager.graph(file_path)
         selected = self._context_manager.selected(file_path, reads)
         if selected is None:
             selected = frozenset(range(len(graph.steps)))
-        return Phase(selected, {})
+        return Levels(chain, file_path, graph, blamed), Phase(selected, {})
 
     def guarded_context(
         self,
@@ -304,23 +309,16 @@ class ContextRender(PageContainment):
                     ),
                 )
             else:
-                graph = self._context_manager.graph(file_path)
+                levels, shape = self._levels(chain, file_path, blamed, reads)
                 run = partial(
                     run_phase,
-                    graph,
+                    levels.graph,
                     file_path,
                     request=request,
                     url_kwargs=kwargs,
                     dep_cache=dep_cache,
                 )
-                levels = Levels(chain, file_path, graph, blamed)
-                shape = self._shape(file_path, graph, reads)
-                found = self.held_steps(state, levels, run, shape)
-                outcome = (
-                    found
-                    if isinstance(found, Caught)
-                    else merged(graph, file_path, found)
-                )
+                outcome = levels.merged(self.held_steps(state, levels, run, shape))
         tail, _thunk, _entry = self._tail(file_path, request, kwargs, dep_cache, None)
         shell = self._shell(chain, file_path, kwargs, tail, blamed)
         if isinstance(outcome, Caught):
@@ -339,7 +337,7 @@ class ContextRender(PageContainment):
     ) -> dict[str, object] | Caught:
         """Build what `guarded_context` builds, awaiting the async page callables.
 
-        The processors and the metadata run once the boundaries settled, outside them.
+        The processors and the metadata follow, their failure held by no page boundary.
         """
         with blaming() as blamed:
             state = await run_on_request_thread(partial(self.holding, chain))
@@ -353,23 +351,17 @@ class ContextRender(PageContainment):
                     ),
                 )
             else:
-                graph = self._context_manager.graph(file_path)
+                levels, shape = self._levels(chain, file_path, blamed, reads)
                 run = partial(
                     arun_phase,
-                    graph,
+                    levels.graph,
                     file_path,
                     request=request,
                     url_kwargs=url_kwargs,
                     dep_cache=dep_cache,
                 )
-                levels = Levels(chain, file_path, graph, blamed)
-                shape = self._shape(file_path, graph, reads)
                 found = await self.aheld_steps(state, levels, run, shape)
-                outcome = (
-                    found
-                    if isinstance(found, Caught)
-                    else merged(graph, file_path, found)
-                )
+                outcome = levels.merged(found)
         shell, thunk, entry = await self._ashell(
             chain,
             (file_path, request, url_kwargs, dep_cache),

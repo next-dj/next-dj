@@ -348,6 +348,7 @@ A ``render``, an ``@context`` callable, and an ``@page.metadata`` callable may b
 The view stays a sync Django view under WSGI and ASGI alike, and it drives the async part of the render on an event loop while the request thread serves every synchronous call that part makes.
 An async ``@context`` callable therefore awaits native async I/O directly, and the Django async ORM, such as ``aget``, runs on the request thread inside the transaction of the request.
 Two async callables that do not read each other run concurrently.
+Inside a transaction, on a page with an ``error.djx`` in its chain, only the callables of one boundary overlap, since each boundary opens its savepoint before its callables run, see :doc:`/content/topics/boundaries/errors`.
 
 .. code-block:: python
    :caption: weather/pages/page.py

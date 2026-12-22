@@ -105,9 +105,12 @@ The page runs in autocommit until its first write or ``next.transactions.on_comm
 Django's own :func:`~django.db.transaction.on_commit` sees no transaction before the first write and runs its hook at once, so a hook that must wait for the commit before any write goes through ``next.transactions.on_commit``, which takes the same arguments.
 The reads before the first write run in autocommit, and a request that writes nothing opens no connection and issues no statement.
 Several aliases each open on their own first write and settle in the order ``True`` settles them.
+
 Once open, the transaction lasts until the view returns, so a page that writes and then calls a slow service holds its row locks and its connection during the call, and a transaction pooler keeps a server connection assigned for as long.
-Such a page stays in autocommit and wraps the writes that belong together in :func:`~django.db.transaction.atomic`.
-PostgreSQL ends a transaction left idle past ``idle_in_transaction_session_timeout``, which bounds the wait for every client.
+A page of that kind declares ``page.transaction(atomic=False)`` and wraps the writes that belong together in :func:`~django.db.transaction.atomic`.
+PostgreSQL closes the session of a transaction left idle past ``idle_in_transaction_session_timeout``, which is off by default.
+Setting it bounds how long another client waits for the row locks.
+
 The same value works wherever a mode is chosen, ``SAFE`` and ``UNSAFE``, ``@action(atomic="writes")``, ``Meta.atomic``, and the ``AtomicOverride`` a ``RULE`` returns.
 
 .. list-table::

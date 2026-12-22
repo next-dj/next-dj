@@ -42,7 +42,7 @@ The codes of those checks live in the codes module each manifest names in its ``
 #. ``autodiscover.install()``
 #. ``components.install()``
 
-Every framework receiver of ``setting_changed``, ``settings_reloaded``, ``request_started``, ``user_logged_in``, ``user_logged_out``, ``connection_created``, and ``autoreload_started`` is connected in the connect steps and none at import time.
+Every framework receiver of ``setting_changed``, ``settings_reloaded``, ``request_started``, ``user_logged_in``, ``user_logged_out``, and ``autoreload_started`` is connected in the connect steps and none at import time.
 Each signal below lists its receivers in the order they run, and each is connected with ``dispatch_uid`` set to its module and qualified name, so a second ``ready`` call connects nothing twice.
 
 - ``setting_changed`` runs ``reload_on_setting_changed`` of ``next.conf.settings`` first, which moves the ``SETTINGS`` source of ``next.caches`` or, for ``NEXT_FRAMEWORK``, rebuilds the merged mapping, moves ``SETTINGS`` and ``FRAMEWORK`` and sends ``settings_reloaded``, then the receivers that act on Django settings, ``forget_render_pipeline`` and ``reload_app_routers``.

@@ -7,7 +7,7 @@ Module summary
 --------------
 
 ``next.transactions`` is the package of the transaction rule of next.dj views and the lazy savepoint an error boundary guards its subtree with.
-The ``TRANSACTIONS`` and ``BOUNDARIES`` scopes are in :doc:`settings`, and :doc:`/content/howto/run-a-page-in-a-transaction` walks through a page in a transaction.
+The ``TRANSACTIONS`` scope is in :doc:`settings`, and :doc:`/content/howto/run-a-page-in-a-transaction` walks through a page in a transaction.
 
 Public API
 ----------
@@ -40,7 +40,7 @@ Boundary savepoints
 
 Inside a transaction an error boundary guards its subtree with a :func:`~django.db.transaction.atomic` block, and in autocommit it opens none.
 The outermost boundary on a connection enters that block as the boundary opens, and a boundary inside it enters its own before its first write.
-In a ``"writes"`` view the outermost boundary waits for its first write too.
+In a ``"writes"`` view whose transaction has not opened yet, the outermost boundary waits for the first write too.
 Django nests that block like any other, so a rollback of the subtree drops the :func:`~django.db.transaction.on_commit` hooks registered after the block opened, as a rolled back ``atomic`` block does.
 The block has caveats that follow from the transaction a request is in.
 
@@ -50,7 +50,7 @@ Under Django's ``TestCase`` the subtree's block carries the test case mark of th
 A hook registered with Django's ``on_commit`` before the subtree's block opened belongs to the transaction around the subtree, or runs at once in a view still waiting to open one, while ``next.transactions.on_commit`` enters the subtree's block first, so its hook goes with the subtree.
 An inner boundary whose first write runs inside a foreign ``atomic(savepoint=False)`` block takes no savepoint of its own and hands its rollback to the boundary above.
 Django opens such a block in ``bulk_create``, ``bulk_update``, a cascading delete, and the save of a multi-table inherited model, among others.
-An ORM write that fails dooms the block of its subtree, so a subtree that catches the error still loses its writes.
+An ORM write that fails outside an ``atomic`` block of its own dooms the block of its subtree, so a subtree that catches the error still loses its writes.
 
 See also
 --------

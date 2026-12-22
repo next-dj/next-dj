@@ -200,7 +200,7 @@ A feature that acts on a page request ships a participant in ``lifecycle.py``, a
    Returns the ``Share`` of points the feature takes in a request ``facts`` describes, or ``None``.
 
 ``gate`` runs once per kind and ``share`` once per page, kind, and method, so neither costs a request anything.
-``share`` reads the ``PageFacts`` the plan analysed, whether the render may defer, may meet an error boundary, renders straight, marks its links, and spells a layer link, and returns only the points the page needs.
+``share`` reads the ``PageFacts`` the plan analysed, whether the render may defer, renders straight, marks its links, and spells a layer link, and returns only the points the page needs.
 A share that returns ``None`` for a plain page keeps that page on the bare render, so a feature has no reason to check its own applicability on the request.
 :ref:`internals-request-lifecycle-participants` lists the steps and the participants of the framework.
 

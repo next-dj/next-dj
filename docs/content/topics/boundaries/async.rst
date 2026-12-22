@@ -21,6 +21,7 @@ The bridge is ``next.bridge``, the async runtime of the kernel, so an async page
 
 Within one render the callables form a graph by the keys they read.
 Async callables that do not read each other run concurrently, and a sync callable runs on the request thread when its inputs are ready.
+Inside a transaction, on a page with an ``error.djx`` in its chain, only the callables of one boundary overlap, since each boundary opens its savepoint before its callables run, see :doc:`errors`.
 A sync callable that reads the key of an async one waits for it on the request thread, so nothing after it overlaps the async work, which :checkcode:`next.pages.W029` reports.
 A sync resolve that meets an async dependency runs it through the same bridge, and ``DEBUG`` logs each such site once.
 An async generator is refused wherever an async callable is allowed, and an ``@action`` handler and a form hook stay sync, see :ref:`topics-pages-sync-callables`.

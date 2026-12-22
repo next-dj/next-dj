@@ -14,7 +14,7 @@ from next.boundaries import contain, protection as protection_module
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import Boundary, BoundaryFailure, ErrorKind
 from next.boundaries.protection import Protection, protect
-from next.boundaries.scope import current, render_boundaries
+from next.boundaries.scope import current, keep_held, render_boundaries
 from next.testing import capture_signals
 from next.transactions import savepoints
 from tests.support.boundaries import RecordingErrorUI, raising
@@ -518,6 +518,30 @@ class TestHeldLevels:
                     outer.keep()
             assert connection.savepoint_ids == []
         assert _names() == []
+
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [
+            pytest.param(None, ["inner", "outer"], id="every-level"),
+            pytest.param("outer", ["inner", "outer"], id="outer"),
+            pytest.param("inner", ["inner"], id="inner"),
+            pytest.param("missing", [], id="missing"),
+        ],
+    )
+    def test_a_kept_level_leaves_no_part_to_undo_it(
+        self, key: str | None, expected: list[str]
+    ) -> None:
+        with transaction.atomic(), render_boundaries():
+            _hold_two_levels()
+            keep_held(key)
+            held = current().holding()
+            assert [
+                name for name in ("inner", "outer") if held.claim(name, None) is None
+            ] == expected
+
+    def test_nothing_is_kept_outside_a_render(self) -> None:
+        keep_held()
+        assert current() is None
 
     def test_a_part_takes_the_innermost_level_of_its_name(self) -> None:
         with transaction.atomic(), render_boundaries():

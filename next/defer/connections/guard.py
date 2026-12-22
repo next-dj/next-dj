@@ -199,9 +199,15 @@ class _Replay:
         return True
 
     def replayed(self) -> None:
-        """Replay the state in the transaction of its own, as it opens."""
+        """Replay the state in the transaction of its own, as it opens.
+
+        A commit hook opens it past the wrapper, so the deadline is carried here too,
+        again when a block of the job that ended by now had carried it.
+        """
         self.busy = True
+        self.lapsed = True
         try:
+            self._arm()
             self._replay()
         finally:
             self.busy = False

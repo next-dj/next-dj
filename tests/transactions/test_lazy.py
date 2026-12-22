@@ -125,7 +125,8 @@ class TestLazyViewTransaction:
         assert _names() == ["created"]
 
     def test_a_connection_a_subtree_meets_later_stays_out_of_the_view(self) -> None:
-        with request_atomic(LAZY), LazySavepoint() as point, fresh_default():
+        subtree = LazySavepoint(("default",))
+        with request_atomic(LAZY), subtree as point, fresh_default():
             fresh = connections["default"]
             Group.objects.create(name="subtree")
             point.rollback()
@@ -232,7 +233,7 @@ class TestPendingViewProbe:
         assert probe_atomic_aliases() == ()
 
     def test_a_waiting_subtree_is_no_view_transaction(self) -> None:
-        with LazySavepoint():
+        with LazySavepoint(("default",)):
             assert probe_atomic_aliases() == ()
 
     def test_a_subtree_skips_an_alias_no_view_waits_on(self) -> None:

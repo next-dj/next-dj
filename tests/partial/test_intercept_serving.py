@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -109,6 +110,50 @@ class TestOneContextPerZoneGet:
             NextClient().get_zones("/photo/3/", "peek")
 
         assert "side_probe" not in CONTEXT_CALLS
+
+
+_PHOTO = (
+    "from next.pages import context\n\n\n"
+    '@context("photo"{inherits})\n'
+    "{color}def photo() -> str:\n"
+    "    {body}\n"
+)
+
+
+@pytest.mark.parametrize("color", ["", "async "], ids=["sync", "async"])
+class TestCarriedPageUnderBoundaries:
+    """A page between the marker and an intercept runs after the target everywhere."""
+
+    def _get(self, root: Path, color: str, carried: str, atomic: object) -> str:
+        source = partial(_PHOTO.format, color=color)
+        write_page(
+            root, "photo/[int:pk]", source(inherits="", body='return "target"'), body=""
+        )
+        write_page(
+            root,
+            "(.)photo",
+            source(inherits=", inherit_context=True", body=carried),
+            body="",
+        )
+        write_page(
+            root,
+            "(.)photo/[int:pk]",
+            PAGE_HEAD,
+            body='{% zone "peek" %}{{ photo }}{% endzone %}',
+        )
+        (root / "error.djx").write_text("<p>root</p>")
+        (root / "(.)photo" / "[int:pk]" / "error.djx").write_text("<p>own</p>")
+        with routed(root, TRANSACTIONS={"SAFE": atomic}):
+            response = NextClient().get_zones("/photo/3/", "peek")
+        return envelope_of(response).html_for_zone("peek")
+
+    @pytest.mark.parametrize("atomic", [False, True], ids=["bare", "transaction"])
+    def test_the_target_keeps_the_key_it_shares(
+        self, root: Path, color: str, *, atomic: bool
+    ) -> None:
+        html = self._get(root, color, 'return "carried"', atomic)
+
+        assert html == '<div data-next-zone="peek">target</div>'
 
 
 class TestDenialAnnounced:

@@ -416,6 +416,58 @@ class TestNestedSubtreeRollback:
 
 
 @pytest.mark.django_db(transaction=True)
+class TestSubtreeAroundAnEarlierOne:
+    """A subtree opened after a level may render around it and close after it."""
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param(lambda: None, id="no-write"),
+            pytest.param(lambda: Group.objects.create(name="content"), id="write"),
+            pytest.param(_bulk_create_with_and_without_pk, id="bulk-write"),
+        ],
+    )
+    def test_a_failed_level_takes_back_its_writes_and_the_later_ones(
+        self, content: Callable[[], object]
+    ) -> None:
+        with transaction.atomic():
+            aliases = probe_atomic_aliases()
+            with LazySavepoint(aliases) as level:
+                Group.objects.create(name="level")
+                with LazySavepoint(aliases) as wrapper:
+                    content()
+                    assert level.rollback()
+                    assert _names() == []
+                    Group.objects.create(name="wrapper")
+                    assert wrapper.rollback()
+            assert connection.savepoint_ids == []
+            Group.objects.create(name="after")
+        assert _names() == ["after"]
+
+    def test_a_kept_level_goes_with_the_subtree_around_it(self) -> None:
+        with transaction.atomic():
+            aliases = probe_atomic_aliases()
+            level = LazySavepoint(aliases)
+            with level, LazySavepoint(aliases) as wrapper:
+                Group.objects.create(name="content")
+                level.__exit__(None, None, None)
+                assert wrapper.rollback()
+            assert connection.savepoint_ids == []
+        assert _names() == []
+
+    def test_the_subtree_left_open_holds_a_failed_read(self) -> None:
+        with transaction.atomic():
+            aliases = probe_atomic_aliases()
+            level = LazySavepoint(aliases)
+            with level, LazySavepoint(aliases) as wrapper:
+                level.__exit__(None, None, None)
+                with pytest.raises(DatabaseError):
+                    query_missing_table()
+                assert wrapper.rollback()
+            assert connection.savepoint_ids == []
+
+
+@pytest.mark.django_db(transaction=True)
 class TestNestedReadsShareTheOuterSavepoint:
     """Inside a transaction an inner subtree takes a savepoint before its first write."""
 
@@ -837,6 +889,16 @@ class TestLazySavepointInAWaitingView:
             Group.objects.create(name="durable")
         assert _names() == ["after", "durable"]
 
+    def test_a_subtree_after_the_first_write_holds_a_failed_read(self) -> None:
+        with request_atomic(LAZY):
+            Group.objects.create(name="view")
+            with LazySavepoint(probe_atomic_aliases()) as point:
+                with pytest.raises(DatabaseError):
+                    query_missing_table()
+                assert point.rollback()
+            Group.objects.create(name="after")
+        assert _names() == ["after", "view"]
+
     def test_an_inner_subtree_inside_a_user_block(self) -> None:
         with (
             request_atomic(LAZY),
@@ -887,7 +949,7 @@ class TestLazySavepointConnections:
             assert connection.execute_wrappers == []
 
     def test_closing_twice_is_harmless(self) -> None:
-        point = LazySavepoint()
+        point = LazySavepoint(("default",))
         with point:
             point.rollback()
         point.rollback()
@@ -1107,7 +1169,7 @@ class TestOnCommit:
 
     def test_a_subtree_that_watches_no_connection_takes_nothing(self) -> None:
         ran: list[str] = []
-        with LazySavepoint():
+        with LazySavepoint(("default",)):
             on_commit(lambda: ran.append("now"), "default")
             assert not connection.in_atomic_block
         assert ran == ["now"]
@@ -1115,6 +1177,6 @@ class TestOnCommit:
     def test_a_robust_hook_keeps_django_logging_its_failure(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with LazySavepoint():
+        with LazySavepoint(("default",)):
             on_commit(_refuse, robust=True)
         assert "Error calling" in caplog.text
