@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from next.checks import NEXT, register
+from django.core.checks import Tags
+
+from next.checks import NEXT, SEO, register
 from next.grammar import is_route_group
 from next.pages.codes import W_METADATA_BREADCRUMB_GROUP
 from next.pages.loaders import in_page_tree
@@ -26,7 +28,7 @@ def declares_crumb(segment: Segment | None) -> bool:
     return label is not None and label is not False
 
 
-@register(NEXT)
+@register(Tags.templates, NEXT, SEO)
 def check_route_group_breadcrumbs(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:

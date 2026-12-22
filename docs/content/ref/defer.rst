@@ -229,7 +229,8 @@ Seal and storage hooks
 ``overflow`` answers the reference of claims whose inline token outgrew ``MAX_BYTES``, as ``SpillStorage`` does with the cache.
 ``protects`` of a seal is false for one a client can forge, which :checkcode:`next.defer.E001` refuses while ``DEBUG`` is off.
 
-A storage on a cache turns a failed cache call into a refusal, so a mint renders that boundary without a token and a reload answers ``409`` with ``storage_down``.
+A storage on a cache turns a failed cache call into a refusal, so a ``load``, ``visible``, or ``manual`` boundary renders as a ``stream`` one without a token, and an error UI offers no retry.
+A reload answers ``409`` with ``X-Next-Reload: token_expired``, and under ``DEBUG`` the ``X-Next-Token-Rejected`` header names ``storage_down``.
 ``next.testing.NoSeal`` seals nothing, so a test reads the claims of its tokens.
 
 .. autoclass:: next.defer.BoundaryClaims
@@ -284,7 +285,7 @@ Signals
 
 ``boundary_failed`` lives in ``next.boundaries``, and the other boundary signals in ``next.defer``, all re-exported from ``next.signals``, see :doc:`signals`.
 Those are ``boundary_job_started``, ``boundary_job_finished``, ``boundary_jobs_cut``, ``boundary_jobs_hung``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, and ``page_stream_declined``.
-``defer_backend_loaded`` is sent once per ``DEFER`` backend the manager builds, from ``EXECUTOR``, ``ADMISSION``, ``DELIVERY``, ``SERVER``, or ``TOKENS``.
+``defer_backend_loaded`` is sent once per ``DEFER`` backend the manager builds, from ``EXECUTOR``, ``ADMISSION``, ``DELIVERY``, ``SERVER``, ``TOKENS``, or ``DEADLINE_CARRIER``.
 ``boundary_job_started``, ``boundary_job_finished``, ``boundary_settled``, and ``boundary_state_written`` are sent by the ``Job`` of one deferred boundary, and ``page_stream_opened`` and ``page_stream_closed`` of a partial response by its ``PartialStream``.
 
 .. autoclass:: next.defer.Job

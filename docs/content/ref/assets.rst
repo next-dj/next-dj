@@ -139,14 +139,14 @@ Staticfiles finder
 ``NextStaticFilesFinder`` is the Django staticfiles finder for co-located assets.
 It maps assets such as ``template.css``, ``layout.js``, ``component.css``, and any registered stems to their source files under the ``next/`` staticfiles namespace.
 The ``layout`` and ``template`` files of a page tree are named after the key of the tree, see :ref:`topics-assets-name-resolution-colocated`.
-Discovery on a request takes its layouts from the cut ``layout_chain`` of the page, while the finder walks every ``layout.djx`` under the roots, so a layout above every root serves no asset on either side, which :checkcode:`next.assets.W015` reports.
+Discovery on a request takes its layouts from the cut ``layout_chain`` of the page, while the finder walks every ``layout.djx`` in the directories the routers enter, so a layout above every root serves no asset on either side, which :checkcode:`next.assets.W015` reports.
 The finder visits page-tree and component sources in a stable order, keeps the first file when two share a name, and logs a warning for the other.
 ``scan_colocated_assets`` returns that mapping with the collisions as a ``ColocatedScan``, and ``manage.py check`` reads it for :checkcode:`next.assets.E012`.
 It surfaces every such asset to ``collectstatic`` for production output, to ``manage.py findstatic``, and to the staticfiles view that serves files directly while ``DEBUG`` is true.
 Asset URLs themselves come from ``staticfiles_storage.url``, not from the finder.
 
 Staticfiles asks the finder once per referenced asset, so the mapping is held rather than walked again for every lookup.
-It is rebuilt when a stem or kind registration changes which filenames count, when the page or component trees the routers report change, and, while ``DEBUG`` is true, when the mtime of any directory inside those trees moves.
+It is rebuilt when a stem or kind registration changes which filenames count, when the framework settings reload, when the page or component trees the routers report change, and, while ``DEBUG`` is true, when the mtime of any directory of a page tree, of a component root, or of a folder directly in one moves.
 That last check is what picks up an asset added at runtime, and it is skipped when ``DEBUG`` is false, where only a reconfiguration moves what the walk finds.
 The client runtime bundles are not part of that mapping.
 They are app static files of the ``next`` application under ``next/static/next/``, a directory that holds no Python module, so Django's ``AppDirectoriesFinder`` serves them as ``next/next.min.js`` and its chunks.

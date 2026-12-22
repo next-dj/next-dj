@@ -108,7 +108,7 @@ It covers underscore-free methods that one ``next`` area calls on another, which
    ``next.pages.metadata`` for the metadata dicts, value objects, renderer, and ``ld`` nodes.
 
 :doc:`seo`
-   ``next.seo`` for the sitemap and robots files served from the page roots and the sitemap backends.
+   ``next.seo`` for the sitemap of the page roots and the sitemap backends, and for the robots file of the module ``SEO["ROBOTS"]`` names.
 
 :doc:`site`
    ``next.site`` for the site origin and indexability.

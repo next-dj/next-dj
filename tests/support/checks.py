@@ -11,7 +11,7 @@ from tests.support.trees import routed
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
     from django.core.checks import CheckMessage
 
@@ -44,6 +44,16 @@ def write_files(root: Path, files: Mapping[str, str]) -> None:
     """Write each `files` entry under `root`, creating the directories it needs."""
     for relative, source in files.items():
         write_file(root / relative, source)
+
+
+def fill(root: Path, entries: Iterable[str]) -> None:
+    """Create `root` with an empty file per entry, a directory for one ending in `/`."""
+    root.mkdir(parents=True, exist_ok=True)
+    for entry in entries:
+        if entry.endswith("/"):
+            (root / entry).mkdir(parents=True)
+        else:
+            write_file(root / entry, "")
 
 
 @contextmanager

@@ -87,7 +87,7 @@ Cut and digest
    :members: normalise, digest, source_stable
 
 The default normalisation leaves out every top-level zone but one that wraps the slot, the ``{% metadata %}`` head tags, and the placeholders the asset injector fills.
-It also drops every ``nonce`` attribute and empties the ``value`` that follows ``name="csrfmiddlewaretoken"`` inside the same tag.
+It also drops every ``nonce`` attribute and the marks of the active links, and empties the ``value`` that follows ``name="csrfmiddlewaretoken"`` inside the same tag.
 Every other per-render value stays in the digest and makes the layout diverge, see :doc:`/content/topics/router/layouts`.
 The digest is a blake2b digest of 8 bytes, written as 16 hex characters, and the root layout carries two in a row, the part up to the end of its ``<body>`` start tag and the rest.
 
@@ -196,6 +196,8 @@ A navigation is a ``GET`` of the page URL with these request headers.
        A value that is no same-site path is ignored.
    * - ``X-Next-Version``
      - The asset version the browser holds, answered ``409`` when it differs from the server's.
+   * - ``X-Next-Protocol``
+     - The wire protocol the runtime speaks, answered ``409`` when it differs from the server's.
    * - ``Accept``
      - ``text/event-stream`` first when the browser can read a streamed navigation.
 
@@ -221,7 +223,8 @@ A slot morph targets ``{"slot": id}``, a body morph ``{"body": true}``, and a ha
    * - ``200`` envelope
      - A navigation or a prefetch the page rendered.
    * - ``200`` ``visit`` envelope
-     - A page that declares ``navigate=False``, a path that opens with ``//``, or a ``render()`` that returns a response of its own other than a redirect.
+     - A page that declares ``navigate=False``, a path that opens with ``//``, or a ``render()`` that returns a response of its own other than a redirect or an error.
+       A rendered page gets one too when its root layout or the head of that layout differs from the one on screen, or when the swap would drop a script the page runs.
        A redirect past a login, a logout, a changed session key, a ``router_clear`` call, or a rotated CSRF token gets one too, the cookies of the redirect included.
    * - ``200`` ``layer.open`` envelope
      - A navigation to a page an intercept targets from a page below the host of that intercept, under ``ROUTER["INTERCEPT"] = "links"``.
@@ -232,11 +235,14 @@ A slot morph targets ``{"slot": id}``, a body morph ``{"body": true}``, and a ha
    * - ``403``
      - ``Sec-Fetch-Site`` names anything but ``same-origin``.
    * - ``409``
-     - ``X-Next-Version`` names another asset version.
+     - ``X-Next-Version`` names another asset version, or ``X-Next-Protocol`` another wire protocol.
    * - ``429``
      - A prefetch ``ROUTER["SHED"]`` sheds, by default while the pool queue of deferred boundaries lags past ``DEFER["EXECUTOR"]["QUEUE_TIMEOUT"]``, with ``Retry-After`` in whole seconds.
    * - ``3xx``
      - Any other redirect the page or its access rules answered with, which the browser fetch follows.
+   * - ``4xx`` or ``5xx`` envelope
+     - An error the page or its access rules answered with, the error page replacing the body under the status it carries.
+       An error response that streams, or one with an inline script the swap would not run, is sent as it is.
 
 Every answer is sent ``private, no-store`` and carries ``Vary`` over the partial headers, ``X-Next-Navigate``, ``X-Next-Layouts``, and ``X-Next-Prefetch`` included.
 Under ``DEBUG`` a rendered navigation names its cut in the ``X-Next-Navigate`` response header.
@@ -253,12 +259,14 @@ The init script carries ``data-next-init`` whatever ``init_template`` spells, so
 
 ``$router``
    The settings the browser reads.
-   ``routes``, ``scope``, ``exclude``, ``foreign``, ``prefetch``, ``prefetch_delay``, ``prefetch_ttl``, ``prefetch_shell_ttl``, ``prefetch_entries``, ``press``, ``snapshots``, ``progress``, ``progress_delay``, ``transitions``, and ``intercept`` copy the ``ROUTER`` keys of the same name.
+   ``scope``, ``exclude``, ``foreign``, ``prefetch``, ``prefetch_delay``, ``prefetch_ttl``, ``prefetch_shell_ttl``, ``prefetch_entries``, ``press``, ``snapshots``, ``progress``, ``progress_delay``, ``transitions``, and ``intercept`` copy the ``ROUTER`` keys of the same name.
    The string choices are the values of ``RouterScope``, ``PrefetchMode``, ``PressMode``, ``ForeignMode``, and ``InterceptMode`` of ``next.conf.router``.
+
    ``exclude`` lists the derived prefixes of ``STATIC_URL``, ``MEDIA_URL``, and the admin site first.
    ``routes`` stands in place of ``scope`` under the ``pages`` scope and holds the URL of the route table of the visitor, ``null`` while the URLconf does not include ``next.urls``.
    The integers ``prefetch_ttl``, ``prefetch_shell_ttl``, and the other second counts are written without a fraction when they are whole.
    The most layouts a navigation declares, ``32``, is ``next.router.markers.MAX_LAYOUTS``, which the runtime reads from its generated protocol module.
+
    ``links`` lists the active-link containers and ``homes`` the home paths, both ``null`` while active links are off.
    ``boundaries`` and ``intent`` hold the URLs of the boundaries and the intent bundles when the page resolves them.
    ``type`` names the content type of a partial backend whose answers are not the stock one, and ``snapshot`` is ``false`` for a page that refuses snapshots.
@@ -302,7 +310,7 @@ The table carries a route exactly when it can, and otherwise errs toward a docum
 - A converter of its own and a ``re_path()`` regex are carried when they use only syntax Python and JavaScript read alike, namely literals, ``.``, classes of ASCII characters and ranges, groups, alternation and quantifiers.
   ``\d``, ``\w``, ``\s``, and ``\b`` are not carried, and neither are lookarounds, backreferences, inline flags, and characters outside ASCII.
   Python reads the classes over Unicode and JavaScript over ASCII.
-- A ``re_path()`` regex has to open with ``^``, unless it ends an endpoint with ``$``, because Django otherwise finds it anywhere in the path.
+- A ``re_path()`` regex has to open with ``^`` or ``\A``, unless it ends an endpoint with ``$``, because Django otherwise finds it anywhere in the path.
 - The prefix of an include is carried when its match can end in one place only, a literal, a language prefix, or a ``path()`` route whose ``str``, ``int``, ``slug`` or ``uuid`` converters each stand before a literal character their pattern does not match, as in ``<int:id>/``.
   Django does not go back into a prefix whose include holds no match, while a regex would.
 - A route with more than two repeats that cross a slash, such as three ``path`` converters, or with more than two repeats within one segment, is not carried, so no table row backtracks for long on a long link.

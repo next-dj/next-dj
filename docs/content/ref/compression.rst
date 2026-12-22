@@ -7,7 +7,8 @@ Module summary
 --------------
 
 ``next.compression`` encodes responses in the content coding a client accepts, zstd, brotli or gzip, negotiated per request from ``Accept-Encoding``.
-Its runtime imports no other area package, only Django, the standard library, and the shared layers ``next.caches``, ``next.conf``, ``next.checks``, ``next.errors``, and ``next.utils``, while its system checks read the page declarations of ``next.pages``.
+Its runtime imports ``next.bridge``, whose worker threads compress a large body, and otherwise only Django, the standard library, and shared modules such as ``next.caches`` and ``next.conf``.
+Its system checks read the page declarations of ``next.pages``.
 ``NEXT_FRAMEWORK["COMPRESSION"]`` configures it, see :doc:`settings`.
 
 Codecs
@@ -16,9 +17,12 @@ Codecs
 Each codec is a ``CompressionBackend``, which names its content-coding token in ``coding`` and reports whether its library imports through ``available()``.
 ``create(level, window, *, pad=0)`` builds one streaming ``Compressor`` per stream, and ``compress_once(data, level, *, pad=0)`` compresses a buffered body in one call.
 ``levels`` and ``windows`` hold the inclusive ranges the ``LEVEL`` and ``WINDOW`` options of a ``BACKENDS`` entry may take, ``windows`` being ``None`` for a fixed window.
+``level`` and ``window`` hold the values an entry without those options takes.
+``resets`` tells whether a stream of the codec can drop its window between writes, ``True`` by default and ``False`` on ``BrotliBackend``.
 
 ``pad`` is the most random bytes the codec adds in a field its decoders skip, and ``extra`` names the package extra that installs its library, ``None`` for a codec of the standard library.
 A ``Compressor`` takes ``compress(data)``, ``flush()``, which makes everything written so far decodable by the client, and ``finish()``, which ends the stream.
+``reset()`` flushes the same way and drops the window, and the base method raises ``NotImplementedError``.
 A codec whose library is missing stays unavailable rather than failing the import, and ``create`` then raises ``CodecUnavailableError``.
 
 .. list-table::

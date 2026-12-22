@@ -18,7 +18,8 @@ Resolver
    :members:
 
 ``current_resolver()`` returns the resolver in force, the one pages, form actions, and component renderers resolve through.
-``DEPENDENCY_RESOLVER`` builds that object at startup and again on every settings reload, so a caller reads it at each use and keeps no reference across a swap.
+Startup puts that object in force, and a settings reload builds a new one only when ``DEPENDENCY_RESOLVER`` names another class than the one in force.
+A caller reads it at each use and keeps no reference across a swap.
 Import it as ``from next.deps import current_resolver`` when you need to call ``current_resolver().resolve_dependencies`` from a custom provider or a test helper.
 
 ``DEPENDENCY_RESOLVER`` selects the class the singleton takes on, and it accepts any ``DependencyResolver`` subclass.
@@ -39,7 +40,8 @@ The parameter a provider receives arrives with its type hint already resolved, s
 The hint keeps the extras of an ``Annotated[...]`` annotation, so a provider may match on the metadata a caller attached.
 
 ``compile_resolve`` is the optional hook that folds the work of ``resolve`` into a call the plan makes with the context alone.
-The compiler asks it once, and only about a parameter ``static_can_handle`` claimed with ``True``, so whatever the answer reads off the signature is paid per plan rather than per resolve.
+The compiler asks it once per plan for a parameter that ``static_can_handle`` claims with ``True`` or leaves open with ``None``, so whatever the answer reads off the signature is paid per plan rather than per resolve.
+The call compiled for an open parameter runs only when ``can_handle`` claims it.
 The hook returns either ``None`` or a ``next.deps.ParameterFiller``, a callable that takes the ``ResolutionContext`` and returns the parameter value, and an answer that is neither raises a ``TypeError`` naming the provider while the plan compiles.
 Returning ``None``, which is what the base class answers, leaves the parameter on the plain ``resolve`` path, and so does leaving the hook undefined altogether.
 The hook belongs to ``CompilingParameterProvider`` rather than to ``ParameterProvider``, so a provider written against the mandatory contract alone still passes an ``isinstance`` check against it.
@@ -89,7 +91,10 @@ Plan
    :exclude-members: ParameterFiller, ParameterPlan, InjectionPlan
 
 ``ParameterFiller`` is a callable taking the ``ResolutionContext`` and returning one parameter value.
-``ParameterPlan`` pairs a parameter name with the providers the signature could not rule out, its marker, and the ``inspect.Parameter`` itself, and ``InjectionPlan`` is the tuple of those the resolver replays.
+``ParameterPlan`` is a tuple of the parameter name, the candidates, the fallback value, the ``inspect.Parameter``, and the filler of the provider that claims the parameter for good.
+Each candidate pairs a provider that left the parameter open with the filler it compiled.
+When no provider claims the parameter for good, the last filler is ``None`` for a parameter with a default and otherwise a call that raises ``UnansweredParameterError``.
+``InjectionPlan`` is the tuple of the parameter plans the resolver replays.
 They are type aliases rather than classes, so they carry no members of their own.
 
 Registry
@@ -100,7 +105,7 @@ Registry
 
 ``provider_registry`` is the ordered list of provider classes that register themselves, and ``version`` is a read-only number drawn from the process-wide ``SERIALS`` source on every registration.
 A class registering under an address another class already holds replaces it in place, so a dev reload of the module declaring a provider adds no duplicate.
-The address pairs the class name with the file its body was compiled from, because every ``page.py`` is loaded under one module name and two page files declaring the same provider name are two providers, not one.
+The address joins the module and the qualified name of the class with the file its body was compiled from, because every ``page.py`` is loaded under one module name and two page files declaring the same provider name are two providers, not one.
 A resolver compares that version before it replays a plan, so a provider class imported after the first resolve joins the auto-registered instances on the next one and the plans compiled without it recompile.
 Registering a provider also sends ``provider_registered``.
 

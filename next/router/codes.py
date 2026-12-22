@@ -51,10 +51,12 @@ runs only with the nonce of its response, so it never runs after a client naviga
 """
 
 W_ROUTER_PAGE_NO_STORE: Final = CheckCode("next.router.W003")
-"""A `page.py` declares a static `cache` with `no_store` while the router is on.
+"""A routed `page.py` declares a static `cache` with `no_store` while the router is on.
 
 `ROUTER['ENABLED']` is on and `cache = False` counts too. The browser keeps no
-back-forward copy of such a page, so a Back to it always loads again.
+back-forward copy of such a page, so a Back to it always loads again. A `page.py` that
+serves no URL draws no warning, be it an intercept, without a body, or in a directory
+the router skips.
 """
 
 W_ROUTER_LAYOUT_READS_PAGE_CONTEXT: Final = CheckCode("next.router.W004")

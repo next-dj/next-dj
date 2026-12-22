@@ -54,7 +54,7 @@ An area adds a module when it owns the concern, not to complete a template.
 
 ``dispatch.py``, ``markers.py``, ``providers.py``, ``signals.py``, ``checks.py``
    Appear when the area dispatches actions, declares frozen dataclass markers, provides dependencies, emits signals, or validates configuration.
-   ``checks.py`` becomes a package of one-word submodules once one file stops holding the area's checks, as it has in ``pages``, ``forms``, ``partial``, and ``seo``, and either form is named by the ``checks`` field of the area manifest, which ``tests/checks/test_catalog.py`` enforces.
+   ``checks.py`` becomes a package of one-word submodules once one file stops holding the area's checks, as it has in ``pages``, ``forms``, ``partial``, ``router``, ``seo``, and ``defer``, and either form is named by the ``checks`` field of the area manifest, which ``tests/checks/test_catalog.py`` enforces.
 
 The number of submodules differs widely between areas, so no area serves as a size template for another.
 
@@ -132,7 +132,8 @@ The fields, all optional but the name.
    The area's checks module, which joins ``NextFrameworkConfig.check_modules``, its codes module, which joins ``CODE_MODULES`` of ``next.apps.areas``, and its signals module, whose every signal ``next.signals`` re-exports.
 
 The order of ``MANIFESTS`` is significant.
-A signal reaches the receivers of an earlier area first, so ``conf`` comes first, the flat root modules second with the failure-log reset at their head, and the app's own reinstalls last.
+A signal reaches the receivers of an earlier area first, so ``conf`` comes first and the flat root modules second.
+The manifest of ``next.apps`` names only its codes and comes last.
 Participants register in the same order, so the order of the protocol and feature areas is the order their blocks open in.
 ``next.signals`` stays a static list of re-exports, and ``tests/apps/test_areas.py`` fails once it and the manifests disagree.
 
@@ -168,13 +169,13 @@ The rules of the module are these.
   The reference page renders it, and a constant without one fails the documentation build.
   Its one paragraph after the summary may run longer than other docstrings, since it is the whole reference entry, while a catalogue of keys or an example belongs in the settings reference.
 - A single backtick span in the docstring renders as code.
-- A new code takes the number past the last one of its level, and so does a code whose condition changes.
+- A new code takes the number past the last one of its level, and a code whose condition is refined keeps its number.
   A code that stops being emitted leaves the module, and its id is never reused, so a level keeps the gaps it leaves.
 - A code is declared in the area whose checks emit it, and exactly one module imports it, so a condition two modules report goes through a shared helper that takes the code as an argument, as the helpers of ``next.checks.common`` do.
 
 A check message is built only through a declared code, as ``E_TRANSACTION_DECLARES_NOTHING.emit(message, hint=hint, obj=obj)``.
 No ``Error(...)`` or ``Warning(...)`` call with an ``id`` argument stays under ``next/`` outside ``next/checks/codes.py``.
-An id quoted inside a message, a hint, or a docstring stays a plain literal string, except the id of the message itself, which its text takes from the ``.id`` of the constant, so a renumbered code never leaves a hint naming the old one.
+An id quoted inside a message, a hint, or a docstring stays a plain literal string, except the id of the message itself, which its text takes from the ``.id`` of the constant, so a message always names the code it carries.
 
 ``tests/checks/test_ids.py`` enforces the scheme over the whole tree.
 

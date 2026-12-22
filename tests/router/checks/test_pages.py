@@ -1,47 +1,60 @@
 from collections.abc import Iterator
 from pathlib import Path
-from unittest import mock
 
 import pytest
 
 from next.pages.declarations import page_declarations
 from next.pages.loaders import load_python_module_memo
-from next.router.checks import (
-    check_no_store_pages,
-    check_router_declarations,
-    pages as router_checks,
-)
-from next.testing import override_next_settings
-from tests.support.checks import write_file
+from next.router.checks import check_no_store_pages, check_router_declarations
+from tests.support import routed, write_page
+from tests.support.checks import located, run_check, write_file
 
 
-@pytest.fixture()
-def router_on() -> Iterator[None]:
-    with override_next_settings(ROUTER={"ENABLED": True}):
-        yield
+_ROUTER_ON = {"ENABLED": True}
+_NO_STORE = 'template = "ok"\ncache = False\n'
 
 
-@pytest.mark.usefixtures("router_on")
 class TestNoStorePages:
     """`next.router.W003` names a page whose cache forbids every store."""
 
-    def test_no_store(self, tmp_path: Path) -> None:
-        stored = write_file(tmp_path / "a" / "page.py", "cache = False\n")
-        cached = write_file(tmp_path / "b" / "page.py", "cache = 60\n")
-        plain = write_file(tmp_path / "c" / "page.py", "x = 1\n")
-        with mock.patch.object(
-            router_checks, "_page_modules", return_value=iter([stored, cached, plain])
-        ):
-            (message,) = check_no_store_pages()
-        assert message.id == "next.router.W003"
-        assert str(stored) in message.msg
+    def test_no_store(self, root: Path) -> None:
+        write_page(root, "a", _NO_STORE)
+        write_page(root, "b", 'template = "ok"\ncache = 60\n')
+        write_page(root, "c")
 
-    def test_the_pages_of_the_trees(self, tmp_path: Path) -> None:
-        write_file(tmp_path / "a" / "page.py", "x = 1\n")
-        with mock.patch.object(
-            router_checks, "get_pages_directories_for_watch", return_value=[tmp_path]
-        ):
-            assert list(router_checks._page_modules()) == [tmp_path / "a" / "page.py"]
+        messages = run_check(check_no_store_pages, root, ROUTER=_ROUTER_ON)
+
+        assert located(messages, root) == [("next.router.W003", "a/page.py")]
+
+    def test_a_page_the_router_skips_is_neither_run_nor_named(
+        self, root: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        write_page(root, "_drafts", "raise RuntimeError\n")
+        write_page(root, "_drafts/old", _NO_STORE)
+
+        assert run_check(check_no_store_pages, root, ROUTER=_ROUTER_ON) == []
+        assert caplog.records == []
+
+    @pytest.mark.parametrize(
+        ("trail", "source"),
+        [("(.)a", _NO_STORE), ("guard", "cache = False\n")],
+        ids=["intercept", "no-body"],
+    )
+    def test_a_page_that_serves_no_url_is_silent(
+        self, root: Path, trail: str, source: str
+    ) -> None:
+        write_page(root, "a")
+        write_page(root, trail, source)
+
+        assert run_check(check_no_store_pages, root, ROUTER=_ROUTER_ON) == []
+
+    def test_a_page_of_a_nested_tree_is_named_once(self, root: Path) -> None:
+        write_page(root, "inner/a", _NO_STORE)
+
+        with routed(root, root / "inner", ROUTER=_ROUTER_ON):
+            messages = check_no_store_pages()
+
+        assert located(messages, root) == [("next.router.W003", "inner/a/page.py")]
 
 
 class TestDeclarations:

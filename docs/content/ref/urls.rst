@@ -80,7 +80,7 @@ A subdirectory other than ``PAGES_DIR`` routes only through a ``pages()`` includ
 Manager
 ~~~~~~~
 
-``urlpatterns`` is a one-element sequence holding the resolver named by ``URL_RESOLVER``, which ships as ``TrieURLResolver`` and wraps a lazy sequence of the CSRF, form-action, page, and SEO patterns, in that order.
+``urlpatterns`` is a one-element sequence holding the resolver named by ``URL_RESOLVER``, which ships as ``TrieURLResolver`` and wraps a lazy sequence of the CSRF, route table, form-action, page, and SEO patterns, in that order.
 :func:`~django.urls.include` therefore receives one resolver, and the pattern collection is deferred to the first URL resolution instead of running while the root URLconf imports.
 It is a ``Sequence`` rather than a ``list``, so a root URLconf hands it to ``include()`` and never concatenates or appends to it.
 Code that reads ``next.urls.urlpatterns`` directly observes that one element, not the individual page patterns.
@@ -88,9 +88,9 @@ Code that reads ``next.urls.urlpatterns`` directly observes that one element, no
 The wrapped sequence caches the concatenated pattern list against a version token made of the counter owned by ``RouteManager``, the counter owned by the form-action manager, and the version of the ``SEO_ROUTES`` source of ``next.urls.manager`` for the SEO routes spliced in through a port.
 ``route_manager.reload()`` bumps the router counter, registering or clearing form actions through ``form_action_manager`` bumps the forms counter, and binding the SEO routes port in ``NextFrameworkConfig.ready()`` or resetting the SEO sources moves the SEO source version, so the next access rebuilds the list exactly when something changed.
 The spliced source is the SEO routes of :doc:`seo`, read through the ``SeoRoutes`` port of :doc:`ports`, each present only while its source exists, the sitemap routes while a backend serves a sitemap and the robots route while ``NEXT_FRAMEWORK["SEO"]["ROBOTS"]`` names a module.
-The pattern set also carries ``/_next/csrf/``, named ``next:csrf``, the token endpoint of :doc:`csrf`, mounted whatever the sources.
+The pattern set also carries ``/_next/csrf/``, named ``next:csrf``, the token endpoint of :doc:`csrf`, and ``/_next/routes/<digest>/``, named ``next:routes``, the endpoint of :ref:`ref-router-route-table`, both mounted whatever the sources.
 ``SEO_ROUTES`` is a source of ``next.caches`` whose ``version`` is a plain attribute, so the token is read without a call across the port, and its ``move()`` drops the SEO memos attached to it.
-A sequence read before ``NextFrameworkConfig.ready()`` binds the port leaves the seo routes out and caches nothing, so an application that resolves or reverses a URL from an earlier ``ready()`` still gets the page routes.
+A sequence read before ``NextFrameworkConfig.ready()`` binds the port leaves the SEO routes out and caches nothing, so an application that resolves or reverses a URL from an earlier ``ready()`` still gets the page routes.
 
 The counters are read after the pattern build, because expanding page modules can register form actions mid-build, so the cache stays valid for the post-registration state.
 A registration that bypasses the manager and writes into a backend directly is not tracked by the counters and does not appear in the cached list.
@@ -103,7 +103,7 @@ Reverse-name population iterates the wrapped sequence with ``reversed()``, which
 ``RouteManager`` owns the active backend list, and the ``route_manager`` singleton exposes ``reload()`` to rebuild it.
 ``reload()`` loads the list through the shared backend loader, which logs and skips an entry whose ``BACKEND`` path does not resolve into the family and an entry whose backend answers ``ImproperlyConfigured``, a malformed file-router entry among them.
 Any other exception from a custom backend propagates and stops startup, because a constructor that refuses the entry is a bug in that backend rather than a misconfigured site.
-``reload(notify=False)`` rebuilds the backends without sending ``page_backend_loaded`` or ``routes_reloaded`` and without clearing the intercept table or the Django URL caches, for a caller that reloads from inside a receiver of that signal.
+``reload(notify=False)`` rebuilds the backends without sending ``page_backend_loaded`` or ``routes_reloaded`` and without clearing the intercept table or the Django URL caches, for a caller that reloads from inside a receiver of one of those signals.
 
 ``backends`` returns the loaded list as a tuple and builds it from ``PAGE_BACKENDS`` on the first read, so a caller that asks before the first resolve reads the configured routers instead of an empty tuple.
 The build runs under a reentrant lock, so under a threaded server a read racing the first load waits for it rather than resolving against a list that is not there yet, while a backend consulting the manager while it is constructed still reads the pre-rebuild list.
@@ -205,7 +205,7 @@ They are exported from ``next.urls`` for introspection and for authors writing c
    * - Provider
      - What it supplies
    * - ``HttpRequestProvider``
-     - Supplies the ``HttpRequest`` object for any parameter annotated ``HttpRequest`` or ``HttpRequest | None``, and for a parameter named ``request`` with no annotation.
+     - Supplies the ``HttpRequest`` object for any parameter annotated ``HttpRequest`` or ``HttpRequest | None``, and for a parameter named ``request`` with no annotation or annotated ``object``, ``Any``, or a string.
        An annotation naming one concrete subclass is claimed only when the request in flight is an instance of it, so it falls back to the parameter default under a server that produces another.
        The bare ``HttpRequest`` annotation names no subclass and takes whatever the context carries, which is what lets a unit test hand the handler a stand-in.
    * - ``UrlByAnnotationProvider``
@@ -314,7 +314,7 @@ Checks
       * - :checkcode:`next.urls.E002`
         - An entry carries no ``BACKEND`` key.
       * - :checkcode:`next.urls.E003`
-        - ``BACKEND`` names a path that is neither registered nor importable as a ``PageBackend`` subclass.
+        - ``BACKEND`` names a path that does not import a ``PageBackend`` subclass.
       * - :checkcode:`next.urls.E010`
         - A ``FilePageBackend`` entry carries no ``PAGES_DIR``.
       * - :checkcode:`next.urls.E012`
@@ -347,7 +347,7 @@ Checks
    Fails with :checkcode:`next.urls.E007` when two file routes convert to exactly the same Django path string.
    Routes are compared from the URLconf root, the prefixes of ``pages()`` includes too, so two trees placed onto one URL conflict as well.
    Fails with :checkcode:`next.urls.E013` when a route repeats a captured parameter name, listing every conflicting name.
-   Fails with :checkcode:`next.urls.E021` when a page captures a name the ``pages()`` prefix of its tree captures already, naming the page and the prefix.
+   Fails with :checkcode:`next.urls.E021` when a page captures a name that an include around its tree, the one of ``next.urls`` among them, already passes as a captured or an extra kwarg.
    Fails with :checkcode:`next.urls.E015` for any other refusal the parser raises for a bracket segment, so a page the router left unrouted for a name the route compiler would reject is named at check time.
    Reports :checkcode:`next.urls.E008` when pattern collection from a router raises.
 
@@ -356,7 +356,8 @@ Checks
    ``check_url_patterns`` leaves that refusal to this check, so it surfaces once.
 
 ``check_reverse_name_collisions``.
-   Fails with :checkcode:`next.urls.E014` when two distinct routes collapse to the same reverse URL name within one namespace.
+   Fails with :checkcode:`next.urls.E014` when distinct routes with the same captured parameters collapse to one reverse URL name within one namespace.
+   Routes of one name that capture different parameters are not reported, since ``reverse()`` tells them apart by the arguments.
    It reuses the same pattern collection but leaves collection errors to ``check_url_patterns``, so :checkcode:`next.urls.E008` surfaces only once.
 
 ``check_framework_routes_reachable``.
@@ -382,7 +383,7 @@ The ``version`` of ``InterceptTable`` moves on every clear and every publish tha
 Ports
 -----
 
-``next.urls.ports`` holds ``RouteAccessImpl``, which binds router construction, manager construction, and the URL pattern parser to the ``RouteAccess`` port of :doc:`ports`.
+``next.urls.ports`` holds ``RouteAccessImpl``, which binds router construction, manager construction, the URL pattern parser, the URL kwargs of a page, and the publishing of the intercepts to the ``RouteAccess`` port of :doc:`ports`.
 The page watcher and the system checks need routers while ``next.urls`` itself imports ``next.pages``, so they read the port rather than importing back across that edge.
 
 See also

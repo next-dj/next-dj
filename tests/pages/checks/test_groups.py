@@ -13,7 +13,7 @@ from tests.support.cases.groupnames import (
     DirectoryNameCase,
     PointlessGroupCase,
 )
-from tests.support.checks import located, run_check
+from tests.support.checks import fill, located, run_check
 
 
 class TestParenthesisedDirectoryNames:
@@ -67,10 +67,7 @@ class TestPointlessRouteGroups:
     def test_a_group_is_flagged_or_silent(
         self, root: Path, case: PointlessGroupCase
     ) -> None:
-        for relative in case.files:
-            file = root / relative
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text("")
+        fill(root, case.files)
 
         messages = run_check(check_pointless_route_groups, root)
 

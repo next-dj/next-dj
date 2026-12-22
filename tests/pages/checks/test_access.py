@@ -38,6 +38,7 @@ from tests.support.access import (
     sign_in,
     write_guard,
 )
+from tests.support.checks import write_file
 
 
 _LOGIN_INHERIT = "page.login_required(inherit=True)\n"
@@ -250,7 +251,7 @@ class TestEmptyBranches:
 
     def test_a_deep_empty_branch_warns_at_its_top(self, root) -> None:
         write_page(root, "", page_source())
-        (root / "a" / "b" / "c" / "d" / "e" / "g" / "h").mkdir(parents=True)
+        write_file(root / "a/b/c/d/e/g/h/notes.txt", "")
 
         [(_id, directory, message)] = _branches(root)
 
@@ -327,7 +328,7 @@ class TestEmptyBranches:
         [
             lambda root: write_guard(root / "a" / "b"),
             lambda root: write_guard(root / "a" / "b", "page.login_required()\n"),
-            lambda root: (root / "a" / "[slug]").mkdir(parents=True),
+            lambda root: write_file(root / "a" / "[slug]" / "notes.txt", ""),
         ],
         ids=["no-body", "own-declaration", "parameter"],
     )
@@ -337,6 +338,13 @@ class TestEmptyBranches:
         make(root)
 
         assert _branches(root) == []
+
+    def test_a_removed_parameter_page_names_no_branch(self, root) -> None:
+        write_page(root, "", page_source())
+        write_guard(root / "a", _LOGIN_INHERIT)
+        write_file(root / "a" / "[slug]" / "__pycache__" / "page.pyc", "")
+
+        assert _branch_dirs(root) == ["pages/a"]
 
     @pytest.mark.parametrize(
         "source", [_LOGIN_INHERIT, _INHERIT_CONTEXT], ids=["access", "context"]
@@ -375,14 +383,14 @@ class TestEmptyBranches:
 
     def test_each_empty_sibling_warns(self, root) -> None:
         write_page(root, "", page_source())
-        (root / "a").mkdir()
-        (root / "b").mkdir()
+        write_file(root / "a" / "notes.txt", "")
+        write_file(root / "b" / "notes.txt", "")
         write_page(root, "c", page_source())
 
         assert _branch_dirs(root) == ["pages/a", "pages/b"]
 
     def test_a_tree_without_a_page_warns_at_its_root(self, root) -> None:
-        (root / "a" / "b").mkdir(parents=True)
+        write_file(root / "a" / "b" / "notes.txt", "")
         guard = write_guard(root, _LOGIN_INHERIT)
 
         [(_id, directory, message)] = _branches(root)
@@ -393,21 +401,21 @@ class TestEmptyBranches:
     @pytest.mark.parametrize("trail", ["", "a"], ids=["root", "nested"])
     def test_a_branch_beside_a_reported_one_still_warns(self, root, trail) -> None:
         write_page(root, "c", page_source())
-        (root / trail / "[slug]").mkdir(parents=True)
+        write_file(root / trail / "[slug]" / "notes.txt", "")
         write_guard(root / trail / "admin", _LOGIN_INHERIT)
 
         assert _branch_dirs(root) == [str(Path("pages", trail, "admin"))]
 
     def test_a_pageless_param_takes_its_empty_subtree(self, root) -> None:
         write_page(root, "c", page_source())
-        (root / "a" / "[slug]" / "edit").mkdir(parents=True)
+        write_file(root / "a" / "[slug]" / "edit" / "notes.txt", "")
 
         assert _branch_dirs(root) == []
 
     def test_a_faulty_guard_takes_its_empty_subtree(self, root) -> None:
         write_page(root, "c", page_source())
         write_guard(root / "a")
-        (root / "a" / "sub").mkdir()
+        write_file(root / "a" / "sub" / "notes.txt", "")
 
         assert _branch_dirs(root) == []
 
@@ -419,7 +427,7 @@ class TestEmptyBranches:
     def test_a_shared_root_layout_keeps_its_tree(self, root) -> None:
         write_page(root, "a", page_source())
         shell = root.parent / "shell"
-        (shell / "empty").mkdir(parents=True)
+        write_file(shell / "empty" / "notes.txt", "")
         (shell / "layout.djx").write_text("<main>{% template %}</main>")
 
         assert _branch_dirs(root, shell) == ["shell/empty"]
@@ -438,7 +446,7 @@ class TestEmptyBranches:
 
     def test_a_tree_reached_twice_warns_once(self, root) -> None:
         write_page(root, "", page_source())
-        (root / "a").mkdir()
+        write_file(root / "a" / "notes.txt", "")
 
         assert _branch_dirs(root, root) == ["pages/a"]
 

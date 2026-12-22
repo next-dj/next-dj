@@ -31,7 +31,9 @@ from next.pages.codes import (
     E_PAGE_STRUCTURE_WALK_FAILED,
     W_PAGE_TREE_UNROUTED,
 )
-from next.utils import list_page_dir, routes_into, walk_page_tree
+from next.utils import routes_into, walk_page_tree
+
+from .walk import tree_listing
 
 
 if TYPE_CHECKING:
@@ -257,7 +259,7 @@ def _iter_routed_directories(
 
     A refused name takes its subtree with it, so only routable directories are named.
     """
-    for item in list_page_dir(pages_path).children:
+    for item in tree_listing(pages_path).children:
         if routes_into(item.name, skip_dir_names):
             yield item
             yield from _iter_routed_directories(item, skip_dir_names)
@@ -267,9 +269,6 @@ def _check_pages_directory(
     pages_path: Path, context: str, seen: set[Path], skip_dir_names: frozenset[str]
 ) -> list[CheckMessage]:
     """Check a specific pages directory for issues, skipping directories in `seen`."""
-    if not pages_path.exists():
-        return []
-
     directories = [
         item
         for item in _iter_routed_directories(pages_path, skip_dir_names)

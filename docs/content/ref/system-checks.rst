@@ -83,8 +83,8 @@ Run ``uv run python manage.py check --tag next`` to execute only the framework c
 Checks that also concern templates or URL patterns keep their :doc:`Django tags <django:ref/checks>` (``templates``, ``urls``) alongside ``next``, so filtering by those tags still reaches them.
 
 A tagged run reports what a full run reports, and ``--tag next --deploy`` adds the deployment checks to it.
-The ``seo`` tag, the importable constant ``next.checks.SEO``, marks every ``next.seo`` check, every page metadata check, and the site checks.
-``manage.py check --tag seo`` runs the metadata, crawler-document, and site checks alone, and ``manage.py check --deploy --tag seo`` adds the deployment checks that carry the tag.
+The ``seo`` tag, the importable constant ``next.checks.SEO``, marks every ``next.seo`` check, every page metadata check, the site checks, and :checkcode:`next.urls.E006` for a router that fails to start.
+``manage.py check --tag seo`` runs those checks alone, and ``manage.py check --deploy --tag seo`` adds the deployment checks that carry the tag.
 Every check that reads registrations discovers the files declaring them itself, rather than relying on a URL check having expanded the router first.
 
 ``next.testing.reset_framework`` drops every per-run check cache so the next run rebuilds from the current sources.
@@ -111,7 +111,7 @@ Silencing answers a deliberate shape the check cannot recognise as intended, and
 Where a check offers a declared opt-out, the opt-out is the narrower answer, because it clears one object and leaves the check running for the rest of the project.
 :checkcode:`next.forms.W017` reports that two static wizard steps declare the same field name and that ``get_all_cleaned_data()`` keeps only the last value.
 A wizard that repeats a field on purpose names it in ``Meta.shared_fields``, and the check passes that field for that wizard alone, while a ``SILENCED_SYSTEM_CHECKS`` entry would mute the warning for every wizard of the project.
-The :repo:`audit-forms <tree/main/examples/audit-forms>` example repeats one acknowledgement field across the three steps of its wizard this way.
+The :repo:`audit-forms <tree/main/examples/audit-forms>` example repeats one acknowledgement field across the steps of its wizard this way.
 
 A silenced check stays visible in the run.
 ``manage.py check`` counts the messages it dropped and closes with that number, so the setting hides the text of a message and never the fact that the project runs against the advice of a check.
@@ -161,16 +161,23 @@ Pages
 
 The package splits by subject, one submodule per group of codes.
 
-- ``access`` covers the access a ``page.py`` declares, a ``public()`` beside a requirement of the same file, a declaration made from any other module, and the declaring ``page.py`` files without a page below them.
+- ``access`` covers a ``public()`` beside a requirement of the same ``page.py``, an access declaration bound to a file that is neither a ``page.py`` of a page tree nor a ``component.py``, and a ``render()`` that refuses a visitor while its page hosts a form action or a zone and declares no guard step (:checkcode:`next.pages.E060`).
 - ``contexts`` covers the ``@context`` callables of a routed ``page.py``.
 - ``layouts`` covers the page-body placeholder and the root marker of a ``layout.djx``.
 - ``groups`` covers the parenthesised directory names and the route groups they spell.
+- ``gating`` covers what a layout, a loading UI, or the metadata reads from a deferred callable (:checkcode:`next.pages.W028`), and the status a callable without ``guard=True`` raises once a boundary defers or reloads it (:checkcode:`next.pages.W033`).
 - ``intercepts`` covers the intercepting routes, whose zone checks live in ``next.partial.checks.intercepts``.
 - ``loaders`` covers the ``TEMPLATE_LOADERS`` entries.
 - ``metadata`` covers the ``METADATA`` settings scope and the metadata of every routed ``page.py``, split further under `Metadata and responses`_ below.
 - ``modules`` covers what a ``page.py`` declares.
 - ``processors`` covers the context processors a render runs.
+- ``responses`` covers the response declarations of every routed ``page.py`` and the CSRF delivery, see `Metadata and responses`_ below.
 - ``structure`` covers the shape of a tree on disk.
+
+Every check of a directory name or of what a directory holds reads the tree through ``walk``, which lists each directory once per run.
+A directory with no visible file outside ``__pycache__`` at any depth counts as absent there, so a removed ``(1x)/`` or ``[id]/`` draws no code even while its bytecode stays on disk.
+A hidden file such as ``.gitkeep`` is no content either, and a directory that cannot be listed counts as present.
+A symbolic link to a directory counts as content of the directory that holds it, whatever its target holds.
 
 ``composed`` carries no check and holds the one walk of the composed page templates that :checkcode:`next.pages.W007` and the partial checks share, a ``RunMemo`` that ``forget_run_memos`` drops.
 
@@ -181,7 +188,7 @@ Metadata and responses
 ~~~~~~~~~~~~~~~~~~~~~~
 
 The ``metadata`` package of ``next.pages.checks`` reports a declaration the framework cannot render as intended, on every ``manage.py check``.
-``scope`` owns the ``METADATA`` settings scope, ``titles`` parses every title template under every language, ``shape`` what each routed ``page.py`` declares and folds to, ``head`` the links, icons, names, and viewport, ``ld`` the JSON-LD graph, and ``templates`` whether a composed page renders ``{% metadata %}``.
+``scope`` owns the ``METADATA`` settings scope, ``titles`` parses every title template under every language, ``shape`` what each routed ``page.py`` declares and folds to, ``head`` the links, icons, names, and viewport, ``crumbs`` the breadcrumb a ``page.py`` of a route group declares, ``ld`` the JSON-LD graph, and ``templates`` whether a composed page renders ``{% metadata %}``.
 ``pages`` and ``links`` carry no check and hold the page pass and the URL predicates the checking submodules share.
 Every check reads the static fold, the settings tier, and the ``metadata`` dicts of the chain, so a ``@page.metadata`` callable is validated for its shape and never called.
 
@@ -247,7 +254,7 @@ Components
 Forms
 ~~~~~
 
-The package splits into ``actions`` for the registered form classes and ``@action`` handlers, ``config`` for the ``NEXT_FRAMEWORK`` keys the subsystem reads, ``csrf`` for how a form receives its token on a page a shared cache may hold and for an action route no CSRF check guards (:checkcode:`next.forms.E030`), ``idempotency`` for the cache ``FORM_IDEMPOTENCY`` names (:checkcode:`next.forms.E031`, :checkcode:`next.forms.W020`), ``widgets`` for the ``ComponentWidget`` a field carries, and ``wizards`` for the ``FormWizard`` subclasses.
+The package splits into ``actions`` for the registered form classes and ``@action`` handlers, ``config`` for the ``NEXT_FRAMEWORK`` keys the subsystem reads, ``csrf`` for how a form receives its token on a page a shared cache may hold and for an action route no CSRF check guards (:checkcode:`next.forms.E030`), ``idempotency`` for the cache ``FORM_IDEMPOTENCY`` names (:checkcode:`next.forms.E031`, :checkcode:`next.forms.W020`), ``tags`` for the action names the ``{% form %}`` tags of a template spell (:checkcode:`next.forms.E027`), ``widgets`` for the ``ComponentWidget`` a field carries, and ``wizards`` for the ``FormWizard`` subclasses.
 ``sources`` carries no check and holds the page-tree pass every reader shares, because a page-scoped registration exists only once its ``page.py`` has run.
 
 .. automodule:: next.forms.checks
@@ -310,8 +317,8 @@ Router
 ~~~~~~
 
 ``next.router.checks`` is a package whose submodules split by subject.
-``settings`` validates the keys and the seam paths of ``ROUTER`` and its ``SPECULATION`` value, ``layouts`` the layout placeholders the slot markers wrap and the page keys a layout reads, ``paths`` the root layouts that read the request path, ``prefixes`` the ``EXCLUDE`` prefixes no route serves, ``scripts`` the inline scripts of page templates, and ``pages`` the pages that forbid every store and the ``page.router()`` calls that apply nothing.
-The layout, script, and store checks run while the router is on.
+``settings`` validates the keys and the seam paths of ``ROUTER`` and its ``SPECULATION`` value, ``layouts`` the layout placeholders the slot markers wrap and the page keys a layout reads, ``paths`` the root layouts that read the request path, ``prefixes`` the ``EXCLUDE`` prefixes no route serves, ``scope`` the routes that are no page under a ``SCOPE`` of ``"all"`` and the pages the route table cannot own under ``"pages"``, ``scripts`` the inline scripts of page templates, and ``pages`` the pages that forbid every store and the ``page.router()`` calls that apply nothing.
+The layout, path, prefix, scope, script, and store checks run while the router is on.
 
 .. automodule:: next.router.checks
    :members:
@@ -381,7 +388,7 @@ Check code reference
 An id reads ``next.<area>.<level letter><number>``, as in :checkcode:`next.assets.W016`.
 The area is the label of the next.dj area whose checks emit the code, the letter is ``E`` for an error or ``W`` for a warning, and the number has three digits.
 Each area numbers its errors and its warnings from ``001`` apart from one another.
-A condition that changes takes a new number past the last one of its level, and the id of a removed code is never reused, so a code a project silenced keeps naming the condition it named.
+A code keeps its number when its condition is refined, and the id of a removed code is never reused.
 One code stands for one condition, so silencing it through ``SILENCED_SYSTEM_CHECKS`` never takes an unrelated failure down with it.
 
 Every code is declared once, as a ``CheckCode`` constant in ``next/<area>/codes.py``, with the condition written as the docstring under the constant.

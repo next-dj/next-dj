@@ -44,10 +44,10 @@ A compound name such as ``dispatch_build.py`` is not used, so a split turns the 
 The single exception is ``next/templatetags/next_static.py``, whose name Django dictates.
 
 The recurring per-area module names are fixed, so a reader finds the same concern under the same name in every area.
-``registry.py`` holds the ordered registrations, ``manager.py`` the façade over the backends, ``backends.py`` the settings-driven contract, ``markers.py`` the frozen dataclasses, ``providers.py`` the dependency providers, ``signals.py`` the area signals, ``checks.py`` the system checks, ``dispatch.py`` the action pipeline, ``ports.py`` the area's implementation of the cross-area protocols, and ``errors.py`` the area's public exceptions.
+``registry.py`` holds the ordered registrations, ``manager.py`` the façade over the backends, ``backends.py`` the settings-driven contract, ``markers.py`` the frozen dataclasses, ``providers.py`` the dependency providers, ``signals.py`` the area signals, ``checks.py`` the system checks, ``codes.py`` the check codes, ``manifest.py`` the startup wiring, ``lifecycle.py`` the participants of the page request, ``dispatch.py`` the action pipeline, ``ports.py`` the area's implementation of the cross-area protocols, and ``errors.py`` the area's public exceptions.
 
 Machinery shared across areas lives in a flat module at the root of ``next/`` rather than in a package, and never in a package whose name starts with an underscore.
-``backends.py``, ``caches.py``, ``csrf.py``, ``diagnostics.py``, ``discovery.py``, ``djx.py``, ``errors.py``, ``grammar.py``, ``html.py``, ``identity.py``, ``intercept.py``, ``interpolation.py``, ``introspect.py``, ``lifecycle.py``, ``manifest.py``, ``marks.py``, ``middleware.py``, ``paths.py``, ``ports.py``, ``requests.py``, ``seeding.py``, ``signals.py``, ``stamps.py``, ``templates.py``, ``utils.py``, and ``wire.py`` are those modules, and :ref:`internals-subsystem-dependencies` places each one in its layer.
+``backends.py``, ``caches.py``, ``connections.py``, ``csrf.py``, ``diagnostics.py``, ``discovery.py``, ``djx.py``, ``errors.py``, ``grammar.py``, ``html.py``, ``identity.py``, ``intercept.py``, ``interpolation.py``, ``introspect.py``, ``lifecycle.py``, ``manifest.py``, ``marks.py``, ``middleware.py``, ``paths.py``, ``ports.py``, ``reads.py``, ``requests.py``, ``seeding.py``, ``signals.py``, ``stamps.py``, ``streams.py``, ``templates.py``, ``utils.py``, and ``wire.py`` are those modules, and :ref:`internals-subsystem-dependencies` places each one in its layer.
 ``next/ports.py`` holds the narrow Protocol ports that let one area call another without importing it, each one reached through a slot that ``AppConfig.ready()`` binds once at startup.
 The protocol and the slot live there, the implementation lives in the ``ports.py`` of the area that owns it, so ``next/urls/ports.py`` supplies the route access and ``next/assets/ports.py`` the assets.
 
@@ -56,6 +56,7 @@ Annotations
 
 Modules that participate in dependency resolution never use ``from __future__ import annotations``.
 This applies to ``page.py``, ``component.py``, every action handler, every ``get_initial`` and ``get_form_kwargs`` callable, and every ``deps.py`` that registers a named dependency.
+It also applies to every ``sitemap.py`` and to the module ``SEO["ROBOTS"]`` names, where :checkcode:`next.seo.E016` reports the import.
 The DI resolver resolves the hints of a callable once through ``typing.get_type_hints``, and a stringified generic it cannot evaluate stays a string that ``typing.get_origin`` reads as ``None``.
 The provider contracts in ``next/deps/providers.py`` are exempt, because the resolver never introspects their annotations, so that module keeps the future import to defer its ``TYPE_CHECKING`` imports.
 
@@ -71,7 +72,7 @@ System checks
 
 Every check lives next to the subsystem it validates.
 An id reads ``next.<area>.<level letter><number>``, such as :checkcode:`next.assets.W016`.
-Each area numbers its errors and its warnings from 001, a changed condition takes a new number, and the id of a removed check is never reused.
+Each area numbers its errors and its warnings from ``001``, a refined condition keeps its number, and the id of a removed check is never reused.
 A new check function lands in the area's checks and registers with ``@register`` when that module is imported.
 A new area's checks module is named by the ``checks`` field of the area manifest, and ``tests/checks/test_catalog.py`` fails until it is.
 The area's checks are one module while one file holds them, and a package of one-word submodules once it does not, as in ``next/forms/checks/``, ``next/partial/checks/``, ``next/seo/checks/``, and ``next/pages/checks/``, the largest of them.

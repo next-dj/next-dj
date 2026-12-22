@@ -6,7 +6,7 @@ The router's walk drops a malformed or unresolved intercept, so the checks walk 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from next.checks.common import RunMemo
 from next.discovery import (
@@ -22,7 +22,14 @@ from next.grammar import (
     parse_intercept,
     resolve_intercept,
 )
-from next.utils import PAGE_FILES, is_within, list_page_dir, routes_into
+from next.utils import (
+    BYTECODE_DIR,
+    PAGE_FILES,
+    PageDir,
+    is_within,
+    read_page_dir,
+    routes_into,
+)
 
 
 if TYPE_CHECKING:
@@ -30,6 +37,104 @@ if TYPE_CHECKING:
 
     from next.urls import RouteManager
     from next.utils import PageRoot
+
+
+_NOTHING: Final = PageDir(frozenset(), ())
+
+
+def _is_visible(name: str) -> bool:
+    return not name.startswith(".")
+
+
+def _read_content(directory: Path) -> PageDir | None:
+    """List what counts in `directory`, `None` when it is there but does not list."""
+    try:
+        files, children = read_page_dir(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return _NOTHING
+    except OSError:
+        return None
+    return PageDir(
+        frozenset(filter(_is_visible, files)),
+        tuple(child for child in children if child.name != BYTECODE_DIR),
+    )
+
+
+class _TreeReader:
+    """Read each directory of the page trees once a run, telling content from leftovers.
+
+    Hidden files and bytecode are no content, so a removed page leaves nothing behind.
+    """
+
+    __slots__ = ("_contents", "_held")
+
+    def __init__(self) -> None:
+        """Start with no directory read."""
+        self._contents: dict[Path, PageDir | None] = {}
+        self._held: dict[Path, bool] = {}
+
+    def _content(self, directory: Path) -> PageDir | None:
+        if directory not in self._contents:
+            self._contents[directory] = _read_content(directory)
+        return self._contents[directory]
+
+    def holds_files(self, directory: Path) -> bool:
+        """Return whether a visible file or a link to a directory sits at any depth.
+
+        A link is content unfollowed, so a link to a parent directory ends the search.
+        """
+        held = self._held.get(directory)
+        if held is None:
+            content = self._content(directory)
+            held = (
+                content is None
+                or bool(content.files)
+                or any(
+                    child.is_symlink() or self.holds_files(child)
+                    for child in content.children
+                )
+            )
+            self._held[directory] = held
+        return held
+
+    def listing(self, directory: Path) -> PageDir:
+        """List `directory` without its leftovers, a link to a leftover being a file.
+
+        A clone lacks the leftover, so there the link points nowhere.
+        """
+        files, children = self._content(directory) or _NOTHING
+        kept: list[Path] = []
+        dangling: set[str] = set()
+        for child in children:
+            if self.holds_files(child):
+                kept.append(child)
+            elif child.is_symlink() and _is_visible(child.name):
+                dangling.add(child.name)
+        return PageDir(files | dangling, tuple(kept))
+
+
+_readers: RunMemo[_TreeReader] = RunMemo()
+
+
+def _reader() -> _TreeReader:
+    route_manager, _errors = get_route_manager()
+    return _readers.get(route_manager, _TreeReader)
+
+
+def holds_files(directory: Path) -> bool:
+    """Return whether `directory` holds a file at any depth, hidden and bytecode aside.
+
+    A directory that does not list counts, so a permission problem is never hidden.
+    """
+    return _reader().holds_files(directory)
+
+
+def tree_listing(directory: Path) -> PageDir:
+    """List the visible files of `directory` and the subdirectories that hold files.
+
+    The page checks read a tree through it, so a removed page leaves nothing to report.
+    """
+    return _reader().listing(directory)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +223,7 @@ class _Walker:
         within: InterceptScope | None,
     ) -> None:
         """Record each routed child of `directory`, entering those the router enters."""
-        for child in list_page_dir(directory).children:
+        for child in tree_listing(directory).children:
             name = child.name
             if not routes_into(name, self.skip_names):
                 continue
@@ -151,7 +256,7 @@ class _Walker:
         scope: InterceptScope | None,
     ) -> None:
         """Record the intercept page of `directory`, then walk the level below it."""
-        if scope is not None and not list_page_dir(directory).files.isdisjoint(
+        if scope is not None and not tree_listing(directory).files.isdisjoint(
             PAGE_FILES
         ):
             self.intercepts.append(
@@ -194,4 +299,12 @@ def tree_walk() -> TreeWalk:
     return _walks.get(route_manager, lambda: _walk(route_manager))
 
 
-__all__ = ["InterceptScope", "TreeDirectory", "TreeIntercept", "TreeWalk", "tree_walk"]
+__all__ = [
+    "InterceptScope",
+    "TreeDirectory",
+    "TreeIntercept",
+    "TreeWalk",
+    "holds_files",
+    "tree_listing",
+    "tree_walk",
+]

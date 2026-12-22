@@ -14,9 +14,10 @@ from next.pages.loaders import PAGE_MODULE, shared_layouts
 from next.pages.manager import page
 from next.permissions.access import declarations
 from next.permissions.markers import OPEN
-from next.utils import LAYOUT_TEMPLATE, PAGE_FILES, list_page_dir, routes_into
+from next.utils import LAYOUT_TEMPLATE, PAGE_FILES, routes_into
 
 from .modules import faulty, load_page
+from .walk import holds_files, tree_listing
 
 
 if TYPE_CHECKING:
@@ -72,7 +73,7 @@ def _survey(
 
     A pageless `[param]` is `next.pages.E003` and a `faulty` page.py has its own error.
     """
-    listing = list_page_dir(directory)
+    listing = tree_listing(directory)
     page_file = directory / PAGE_MODULE
     filled = directory in action_dirs
     own_error = directory.name.startswith("[") and directory.name.endswith("]")
@@ -135,7 +136,7 @@ def empty_branches(action_dirs: Collection[Path]) -> Iterator[EmptyBranch]:
     for router in route_manager.backends:
         skip_dir_names = page_tree_skip_names(router)
         for root in get_page_roots(router):
-            if not root.path.is_dir():
+            if not holds_files(root.path):
                 continue
             for branch in _tree_branches(root.path, skip_dir_names, action_dirs):
                 if first_visit(branch.directory, seen):

@@ -127,9 +127,9 @@ Change or remove a code
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 An id names one condition for good, so an entry a project silenced never takes another condition down.
-A condition that changes takes a new number past the last one of its level, and its old constant leaves the module.
+A code keeps its number when its condition is refined, and a condition of its own takes the number past the last one of its level.
 A condition that stops being checked takes its constant out of the module, and no later code reuses its number, so the numbering of a level keeps its gaps.
-A project that silenced the old id keeps an entry that matches nothing.
+A project that silenced the removed id keeps an entry that matches nothing.
 
 Silence a code
 ~~~~~~~~~~~~~~

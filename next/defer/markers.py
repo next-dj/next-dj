@@ -389,7 +389,7 @@ class Caps:
 
 
 def _read_caps() -> Caps:
-    """Read the caps of the merged `DEFER` mapping, a misfit read as its default."""
+    """Read the caps of the merged `DEFER` mapping, refusing a misfit."""
     return Caps(
         deadline=defer_seconds("DEADLINE"),
         write_grace=defer_seconds("WRITE_GRACE"),

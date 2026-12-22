@@ -52,24 +52,30 @@ A view answers a refusal with a redirect to the login page for an anonymous user
 For an intercepting page ``PageAccess.target`` names the target ``page.py``, ``None`` for any other page, and the ``rule`` adds the requirements of the chain of the intercepting page to the rule of the target, the target alone deciding the default login, see :ref:`topics-access-intercepts`.
 The stamps of such a rule cover the chains of both pages, and ``PageAccess.table`` holds the version of the intercept table it was last checked against, so a new table keeps the rule while the page serves over the same target.
 The joined ``rule`` holds the requirements in the order the chain declared them and ``sources`` naming the files of the requirements, or the file that opened a public rule.
+
 ``enforce(rule, broken, request, url_kwargs, dep_cache, *, undeclared, gate)`` checks one rule.
 ``Page.admits(file_path, request, url_kwargs, dep_cache, *, visit_url, guards, lifted)`` is the one answer every entry of a page asks, the page view and a zone GET, an action POST, a zone morph, a wizard step, and a boundary reload.
 It refuses a broken chain, enforces the rule, and runs the guard steps of the page, against a GET visit of ``visit_url`` when the caller names one and against the request itself otherwise, ``guards=False`` asks the rule alone, and ``lifted=True`` asks no default login, which a public action passes for its owner.
 It runs the guard steps with the steps they read and nothing else, so a context callable no guard step reads runs in the render alone.
 It then loads the row of each ``DObject`` parameter of the callables it did not run, without calling their bodies, and a row the scope cannot see refuses with 404.
+
 ``plan_admission(graph)`` of ``next.pages.gating`` plans that work as a ``Guards`` of the step indexes it runs and the rows it loads, a step whose key a row reads as its parent running whole.
 A response a guard step returns, a redirect or any other, comes back as the answer of the admission, the way the login redirect of the rule does, and it leaves no grant.
-It announces nothing and returns ``ADMITTED`` of ``next.pages.access``, or a ``PageRefusal`` with the ``file_path``, the ``status``, the ``reason``, and the ``answer``, the response or the error the refusal stands for.
+``Page.admits`` announces nothing and returns ``ADMITTED`` of ``next.pages.access``, or a ``PageRefusal`` with the ``file_path``, the ``status``, the ``reason``, and the ``answer``, the response or the error the refusal stands for.
+
 ``Page.announce(request, refusal)`` sends ``page_access_denied`` for a refusal whose response the caller shapes itself, as the action dispatch does.
 ``Page.refusal_response(request, refusal)`` turns a ``PageRefusal`` into the response a transport sends, announcing it the same way.
 Every refusal is announced once a request, see :doc:`signals`.
+
 An admission keeps a ``Grant`` of ``next.pages.grants`` on ``request.next`` for the page, its URL kwargs, and the user, so the same request asks a page once.
 The grant holds the verdict for the whole request, and what the guard steps returned and the rows a visit loaded only until an action handler runs, so a context render before a handler takes those values and one after it calls every step again.
 ``Page.guarded(file_path)`` tells whether the admission of a page runs a guard step or loads a ``DObject`` row.
 ``Page.personal(file_path)`` tells whether a page answers each visitor by who they are, through a requirement, the default login, a guard step, or a row, so the framework never offers it to a shared cache, see :checkcode:`next.pages.E059`.
+
 An ``AccessGate`` carries the ``lookup`` builder and the ``next_url`` a login returns to.
 ``url_lookup(request, url_kwargs, dep_cache)`` builds the ``lookup`` of a page, which loads the row an ``obj=DObject[Model]`` names from the same cache a ``DObject`` parameter reads.
 ``default_login(rule)`` tells whether the default login asks a login of a rule, true only for a rule without requirements that is not public while ``LOGIN_REQUIRED`` or ``LoginRequiredMiddleware`` turns it on, and ``anonymous_admitted(access)`` tells whether an anonymous request passes the rule of a page, which the sitemap reads to leave closed pages out.
+
 ``routed(file_path)`` tells whether a ``page.py`` serves a URL, the same answer the router gives, and ``routed_pages(pages)`` keeps only such files of a walk of ``(trail, page_file)`` pairs, so the URL checks and the SEO discovery treat no file without a body as a route.
 Both read ``has_body(file_path, module)`` of ``next.pages.loaders``, the one criterion of a body, a ``render`` function, a ``template`` string, or a registered loader match, where a ``layout.djx`` counts for none.
 
@@ -86,18 +92,18 @@ The form actions the page declares do not read it and take their own choice thro
 The last call of a module wins, and an edited ``page.py`` that drops the call stops applying it once the module loads again.
 A mode other than ``True``, ``False``, or ``"writes"``, or an ``aliases`` value of another shape, raises :exc:`~django.core.exceptions.ImproperlyConfigured` when the module runs, naming the file and the values it takes, a call inside a function raises ``DeclarationOutsideModuleError``, and a call outside a ``page.py`` is reported by :checkcode:`next.transactions.E001`.
 
+Every page view is marked with :func:`~django.db.transaction.non_atomic_requests` on every alias, so ``ATOMIC_REQUESTS`` never wraps it, settles the access check of the page before it opens its transaction, and closes the transaction once the response object exists.
+An exception leaving the view rolls the transaction back, and a returned response commits it whatever its status.
+
+.. automodule:: next.pages.transactions
+   :members:
+
 Boundary declaration
 ~~~~~~~~~~~~~~~~~~~~
 
 ``page.defer(*, timeout=None, parallel=True)`` at the top of a ``page.py`` bounds the job of the page boundary a ``loading.djx`` above the page declares, and ``parallel=False`` keeps that job on the request thread.
 The last call of a module wins, a value outside its shape or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported by :checkcode:`next.defer.E002`.
 See :doc:`defer` and :doc:`/content/topics/boundaries/loading`.
-
-Every page view is marked with :func:`~django.db.transaction.non_atomic_requests` on every alias, so ``ATOMIC_REQUESTS`` never wraps it, settles the access check of the page before it opens its transaction, and closes the transaction once the response object exists.
-An exception leaving the view rolls the transaction back, and a returned response commits it whatever its status.
-
-.. automodule:: next.pages.transactions
-   :members:
 
 Router declaration
 ~~~~~~~~~~~~~~~~~~
@@ -356,11 +362,13 @@ Response policy
 ``CacheDict`` is the dict form of ``cache``, ``HeadersDict`` the mapping ``headers`` takes, and ``CacheControl`` the normalised directives a ``SitemapBackend.cache_control()`` returns, all exported from ``next.pages``.
 A shared ``cache`` applies to a ``GET`` or a ``HEAD`` alone and is sent with ``private`` when the response depends on the visitor, through a cookie, a session read, a CSRF token, a consent read, a CSP nonce, or an ``Authorization`` header on the request.
 ``headers`` may not name a caching header, ``Cache-Control``, ``CDN-Cache-Control``, ``Surrogate-Control``, ``Cloudflare-CDN-Cache-Control``, ``Expires``, ``Age``, or ``Vary``, which ``cache`` owns, nor ``X-Frame-Options``, which ``frame_ancestors`` lifts.
+It may not name a CSP header, which the CSP middleware sets, or a header the framework sets itself, such as ``Set-Cookie`` or ``X-Robots-Tag``.
 ``frame_ancestors`` lists the sites that may frame the page, and ``next.pages.frames`` exempts its responses from ``XFrameOptionsMiddleware`` and hands the ``frame-ancestors`` directive to the CSP middleware the project runs, see :ref:`topics-pages-framing`.
 The view stamps a shared ``cache`` in its private form and leaves a ``SharedOffer`` on the request, which ``settle_shared_cache(request, response)`` grants on the final response or leaves private, so a cookie a middleware sets after the view, the session and CSRF cookies among them, keeps the response private.
 ``unshare(request)`` takes the offer back for a response nothing may share, as a streamed page does.
 A zone response carries the ``headers`` of its page and ``private, no-store``.
 A callable ``cache`` runs once ``render()`` has resolved the body, skipped when the response ``render()`` returns is no success or names its own ``Cache-Control``, and one that raises or answers a wrong shape sends the page with ``private, no-store``.
+Under ``DEBUG`` or ``STRICT_LOADING`` the error of the callable is raised instead, and a wrong shape raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
 See :doc:`/content/topics/caching` for the rules.
 
 .. autoclass:: next.pages.CacheDict
@@ -423,12 +431,14 @@ They run through ``uv run python manage.py check``.
 The package splits by subject into ``access``, ``branches``, ``composed``, ``contexts``, ``gating``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``responses``, ``structure``, and ``walk``, and importing the package registers every one of them.
 ``gating`` owns :checkcode:`next.pages.W028` and :checkcode:`next.pages.W033`, the checks of what a deferred boundary reads and raises, and ``reads`` registers no check but finds the names a template or the chrome of a layout reads for the checks that need them.
 ``metadata`` is a package of its own, ``scope``, ``titles``, ``crumbs``, ``shape``, ``head``, ``ld``, ``links``, ``pages``, and ``templates``, and ``responses`` owns the ``cache``, ``headers``, ``CSRF_DELIVERY``, and ``CSRF_USE_SESSIONS`` checks, see :doc:`system-checks` for the codes each one owns.
-``access`` owns the checks of the access declarations, :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041`, while :checkcode:`next.deps.E007` for an ``obj=DObject[Model]`` lives with the ``DObject`` checks in ``next.deps.checks``.
+``access`` owns the checks of the access declarations, :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041`, and :checkcode:`next.pages.E060` for a ``render()`` that refuses a visitor on a page without a guard step, while :checkcode:`next.deps.E007` for an ``obj=DObject[Model]`` lives with the ``DObject`` checks in ``next.deps.checks``.
 Its ``passes_down(file_path)`` tells whether a ``page.py`` passes access with ``inherit=True`` or context with ``inherit_context=True`` to the pages below, and ``declares_for_itself(file_path)`` whether it declares access only a page of its own would take.
 ``modules`` builds on them with ``load_page(file_path)``, one load of a ``page.py`` and whether it routes, which every body check reads instead of loading the file again.
 Its ``faulty(file_path, loaded)`` tells whether :checkcode:`next.pages.E005`, :checkcode:`next.pages.E006`, or :checkcode:`next.forms.E022` names a ``page.py``, so :checkcode:`next.forms.W012` leaves to that error the branch it names and still reports every other empty branch around it.
 :checkcode:`next.pages.E005`, :checkcode:`next.forms.E022`, and :checkcode:`next.forms.W012` read the directories that declare actions through the one ``ActionOwners`` port of :doc:`ports`.
 ``branches`` finds the directories with no page and no action for :checkcode:`next.forms.W012`, which ``next.forms.checks.actions`` registers, since only the forms area knows the actions.
+``walk`` owns ``tree_listing(directory)``, through which the checks of directory names and contents list a page tree, and ``holds_files(directory)``, which tells a directory with a visible file from what a removed page leaves behind.
+Both answer from one reading of each directory per run.
 
 See :doc:`system-checks` for each check identifier, its condition, and the full autodoc of ``next.pages.checks``.
 

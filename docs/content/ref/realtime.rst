@@ -84,7 +84,7 @@ Any other error reply, such as a failing script, stays a ``redis.exceptions.Resp
      - Further kinds name the attendance keys, see `Presence`_.
 
 The braces are a Redis Cluster hash tag that puts the keys of a topic in one slot.
-The publish script, the replay transaction, and the presence scripts touch those keys together.
+The publish script, the replay script, and the presence scripts touch those keys together.
 An override keeps that property and returns a distinct key for each ``kind``.
 ``PREFIX`` therefore needs a non-colon character and no ``{`` or ``}``, because a brace in it would move the hash tag off the topic name.
 The broker raises ``ImproperlyConfigured`` for any other value, which ``manage.py check`` reports earlier as :checkcode:`next.realtime.E016`.
@@ -106,8 +106,10 @@ One instance serves the whole process, so every method is called from many reque
    * - ``validate_publication(topic, envelope)``
      - Checks the topic name and the envelope type and returns the envelope.
        A publish implementation calls it before it numbers anything.
-   * - ``publish(topic, envelope)`` and ``apublish(topic, envelope)``
+   * - ``publish(topic, envelope, *, gap=0)`` and ``apublish(topic, envelope, *, gap=0)``
      - Assign the next ``seq`` of the topic, fan the message out, and return the ``Message`` with its ``seq`` and ``epoch``.
+       ``gap`` is the count of numbers to skip first, one for each earlier publication the broker refused.
+       The framework passes it on every call, so an implementation has to accept it.
    * - ``subscribe(topics, *, timeout)``
      - Return a context manager that yields an iterator of ``Message`` or ``None``.
        The subscription is live when the context is entered, so a publication after that point reaches the iterator.
@@ -235,13 +237,15 @@ The storage calls are left to the project, and ``self.store`` stands for whateve
 
        def close(self) -> None:
            self.store.close()
+           super().close()
 
 ``listen`` returns only after the queue confirms the subscription, which is what makes the subscription live on entry.
 The skeleton overrides ``asubscribe`` with a subscription of its own per stream, and a broker that implements ``open_feed`` instead lets the default ``asubscribe`` share one ``BrokerFeed`` per event loop through the hub, see :doc:`/content/howto/write-a-broker-backend`.
 A publication the broker refuses sends ``publish_failed``, and the next publication on the topic passes ``gap`` so its ``seq`` skips the lost ones.
 ``Message.from_dict`` rejects wrong wire types with ``TypeError`` or ``ValueError``, so a backend that reads from an untrusted channel logs and skips such a payload.
 ``manage.py check`` reports a class that is not an importable concrete ``BrokerBackend`` subclass as :checkcode:`next.realtime.E008` and passes the ``OPTIONS`` mapping to the ``BrokerBackend.check_options`` classmethod of the configured class.
-``check_options`` returns the system check messages for the options a backend reads, and the base implementation returns none.
+``check_options`` returns the system check messages for the options a backend reads.
+The base implementation checks ``QUEUE_SIZE``, so an override adds its messages to those of ``super().check_options(options)``.
 ``manage.py check --deploy`` passes the same mapping to the ``check_deployment`` classmethod through ``check_broker_deployment``, which returns the warnings a production deployment needs and none by default.
 The skeleton keeps no replay log, so with a nonzero ``REPLAY['SIZE']`` the check warns with :checkcode:`next.realtime.W003`.
 :doc:`/content/howto/write-a-broker-backend` adds the log and walks through a ``RedisBroker`` subclass.
@@ -259,8 +263,8 @@ The replay log
 The defaults are ``100`` and ``300``.
 ``SIZE`` set to ``0`` turns the log off.
 ``SIZE`` is capped at ``10000`` messages, and ``TTL`` is capped at ``31536000`` seconds, one year.
-A replay reads and copies the whole log of a topic.
-That is ``LRANGE`` over every entry on Redis and a copy under the broker lock in memory, so the size cap bounds that read and the memory a topic holds.
+A replay reads only the messages the cursor missed.
+That is an ``LRANGE`` over the missed tail on Redis and a copy of it under the broker lock in memory, so the size cap bounds that read and the memory a topic holds.
 A broker reads the window once when it is created, so a settings reload rebuilds the broker with the new values.
 A ``replay`` keyword on the constructor of a shipped broker takes the same mapping and wins over the setting, so a process without Django settings can build a broker.
 A window that is not a mapping, carries another key, or holds an invalid value raises ``ImproperlyConfigured`` when the broker is created.
@@ -276,7 +280,7 @@ Its ``clock`` keyword, ``time.monotonic`` by default, times the expiry and the p
 ``RedisBroker`` writes the log in the same Lua script that numbers and publishes a message, so the steps are atomic, and the script publishes only after the log write.
 The log is a list trimmed to ``SIZE`` entries whose expiry each publication pushes out by ``TTL``, the sequence key expires with it, and the script deletes the log when the topic starts a new epoch.
 With ``SIZE`` set to ``0`` the script never touches the log key.
-``replay`` reads the counter and the log in one ``MULTI`` transaction.
+``replay`` reads the counter and the missed tail of the log in one Lua script.
 
 The resume order
 ~~~~~~~~~~~~~~~~
@@ -637,7 +641,7 @@ Handshake
 
 A page opens a ``TopicStream`` through its guarded GET, and a client that asks for ``X-Next-Transport: ws`` receives a JSON ticket instead of a stream.
 The body is ``{"protocol": 2, "transport": "ws", "ticket": ..., "topics": [...], "url": ..., "expires_in": ...}``, where ``url`` is ``REALTIME['WS_PATH']`` under the script prefix of the request and ``expires_in`` is ``TICKET_MAX_AGE``.
-The ticket binds the session, the topics, and the transform and authorizer references of the stream.
+The ticket binds the session, the topics, the transform and authorizer references of the stream, and its presence mode or ``identify`` reference.
 The constructor always returns a ``TopicStream``, and for a ``ws`` request Django calls its ``render()`` and serves the JSON reply that returns, as it does for a ``TemplateResponse``.
 Code that builds a ``TopicStream`` outside a request handler calls ``render()`` itself to get the reply.
 Headers the page pipeline set on the stream carry onto the reply.
@@ -651,7 +655,7 @@ The connection then runs in this order.
    Without a live session it sends ``{"type": "error", "code": "auth"}`` and closes with ``4401``.
 #. The client sends a ``sub`` frame within five seconds.
    A first frame that is not a valid ``sub``, or a silence past the deadline, ends in ``{"type": "error", "code": "protocol"}`` and ``4400``.
-#. The server verifies the ticket against the credential of the handshake and imports the transform and authorizer it names.
+#. The server verifies the ticket against the credential of the handshake and imports the transform, the authorizer, and the ``identify`` callable it names.
    A ticket that is forged, expired, bound to another session, or names a callable that no longer imports ends in an ``auth`` error and ``4401``.
 #. The server checks the session and the authorizer for every topic.
    A revoked session ends in an ``auth`` error and ``4401``, and a denied topic ends in an ``auth`` error and ``4403``.
@@ -660,7 +664,8 @@ The connection then runs in this order.
 
 From then on the server sends ``patches`` and ``skip`` frames as messages arrive, and a ``ping`` once a whole heartbeat passes with nothing to send or with no frame from the client, however busy the topic.
 Any frame from the client answers the ping, and a peer that sent nothing for more than two heartbeats after an unanswered ping is dropped without a close frame, leaves presence, and fires ``stream_unsubscribed`` with the reason ``client``.
-The same access check repeats when a message or a heartbeat arrives after the heartbeat interval has elapsed, and a failure closes the socket as in the fifth step.
+The server repeats the session and authorizer check on a timer, once per heartbeat interval and at the deadline of the session.
+A failure closes the socket with ``4401`` or ``4403``, as it does at the handshake.
 
 Client frames
 ~~~~~~~~~~~~~
@@ -994,7 +999,7 @@ A refusal has ``status`` ``0``, an ``error`` code, and ``retry``.
      - The method is not ``POST``.
    * - ``path``
      - ``true``
-     - The path is not ASCII up to 2048 characters starting with a single ``/`` and free of spaces, quotes, ``#``, and ``\``, or it falls outside the ``root_path`` of the socket.
+     - The path is not ASCII up to 2048 characters starting with a single ``/`` and free of spaces, double quotes, ``#``, and ``\``, or it falls outside the ``root_path`` of the socket.
    * - ``headers``
      - ``true``
      - A header breaks the rules above.
@@ -1170,7 +1175,7 @@ A binding class is built once per dotted path and shared by every connection, so
 ``SignedCookieBinding`` binds a signed-in user as ``user:<auth hash>:<pk>`` and an anonymous visitor as ``visitor:<id>``.
 The visitor id lives in the signed ``next_visitor`` cookie.
 The negotiation reply sets and renews it with the path, domain, ``Secure``, ``SameSite``, and lifetime of the session cookie, and always ``HttpOnly``.
-``issue`` leaves the visitor id on ``request.META``, and ``respond`` writes the cookie from there, so a custom view calls ``ticket_binding().respond(request, response)`` on its reply.
+``issue`` leaves the visitor id on the request, and ``respond`` writes the cookie from there, so a custom view calls ``ticket_binding().respond(request, response)`` on its reply.
 A view that forgets the call sets no cookie, and the handshake closes with ``4401``.
 A signed-in negotiation makes ``respond`` delete the ``next_visitor`` cookie.
 A visitor that never negotiated while signed in survives a login and a logout.
@@ -1225,7 +1230,8 @@ A broker that fails to close is logged and reported as ``lifespan.shutdown.faile
 Creating a ``WebSocketApp`` marks the process as serving ``ws``, which switches the default ``TRANSPORTS`` to ``["ws", "sse"]``.
 It also logs the session warnings of ``manage.py check`` as ``WARNING`` records on the ``next.realtime.asgi`` logger, and :checkcode:`next.realtime.W005` when the tunnel is on and an explicit ``origins`` entry is one the CSRF check would refuse.
 An explicit ``TRANSPORTS`` that lists ``ws`` in a process that creates no ``WebSocketApp`` logs one warning on the ``next.realtime.transports`` logger at the first ticket negotiation.
-It reads ``UPSTREAM`` and ``TUNNEL`` once, so a bad value raises ``ImproperlyConfigured`` when the application is built rather than on every connection, and ``WebSocketApp.limits`` holds the result.
+A ``WebSocketApp`` reads ``UPSTREAM``, ``TUNNEL``, and ``CONNECTIONS`` once, so a bad value raises ``ImproperlyConfigured`` when the application is built rather than on every connection.
+``WebSocketApp.limits`` holds the first two, and ``WebSocketApp.connections`` holds the ``CONNECTIONS`` limits.
 ``WebSocketApp.limits`` is a ``SocketLimits`` of an ``UpstreamLimits`` and an optional ``TunnelLimits``, which is ``None`` while the tunnel is disabled.
 
 The extension points of a ``WebSocketApp`` subclass are the methods below.
@@ -1309,7 +1315,7 @@ Signals
 
 ``broker_backend_loaded`` fires when the lazy manager creates the configured backend, after the manager lock is released.
 ``message_published`` fires after the broker accepts a publication, with ``ephemeral`` true for an unnumbered presence snapshot.
-``message_dropped`` fires when full stream queues drop their oldest message, with the message and the ``count`` of queues that dropped it.
+``message_dropped`` fires when full stream queues drop their oldest message for a new one, with the new message and the ``count`` of queues that dropped one.
 ``publish_failed`` fires when the broker refuses a publication, with the ``error`` and ``deferred`` true for one that waited for the commit of its transaction.
 ``upstream_received`` fires before an upstream handler runs, with the ``Upstream`` it gets.
 ``upstream_rejected`` fires for every ``up`` frame that is not delivered, with the ``error`` of its ack as ``reason``.
@@ -1335,7 +1341,8 @@ A deployment warning, run only by ``manage.py check --deploy``, flags a ``Memory
 A ``WebSocketApp`` logs the session warnings itself when it is created, since ``manage.py check`` never sees a mounted socket.
 An error flags a routed ticket introspection endpoint that has no ``GATEWAY_TOKEN``.
 The checks run against the defaults when ``NEXT_FRAMEWORK`` has no ``REALTIME`` key.
-Errors flag invalid ``UPSTREAM`` and ``TUNNEL`` limits and upstream handlers that can never match.
+Errors flag invalid ``HANDLERS``, ``UPSTREAM``, ``TUNNEL``, ``HANDLER_POOL``, ``WORKER_POOL``, and ``CONNECTIONS`` values.
+Errors also flag an upstream handler that can never match and different handlers registered for the same topic pattern and event name.
 See :doc:`system-checks` for the ids :checkcode:`next.realtime.E001` to :checkcode:`next.realtime.E047` and :checkcode:`next.realtime.W001` to :checkcode:`next.realtime.W007`.
 
 See also

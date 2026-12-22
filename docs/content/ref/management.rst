@@ -18,7 +18,8 @@ Every command runs the system checks first like any Django command, so ``--skip-
 routes
 ------
 
-``manage.py routes`` prints one row per routed page, in resolution order, with the columns below, ``Intercept`` only when an intercepting page is listed.
+``manage.py routes`` prints one row per routed page, in resolution order, with the columns below.
+``Loading`` and ``Error`` appear only when a listed page has a boundary file in its layout chain, and ``Intercept`` only when an intercepting page is listed.
 
 .. list-table::
    :header-rows: 1
@@ -34,11 +35,15 @@ routes
      - The ``page.py``, or the ``template.djx`` of a virtual page, relative to ``BASE_DIR`` when it lies under it.
    * - ``Access``
      - The access rule of the page, spelled as in `permissions`_.
+   * - ``Loading``
+     - The nearest ``loading.djx`` of the chain, or ``-`` for none.
+   * - ``Error``
+     - The nearest ``error.djx`` of the chain, or ``-`` for none.
    * - ``Intercept``
      - The zones an intercepting page serves, joined by ``, `` in declaration order, or ``-`` when it serves none.
        A zone the target declares or a layout above the intercept declares is no zone the intercept serves.
        A ``page.py`` with no body that only carries rules to the intercepts below it is no row.
-       The column appears only when the table lists at least one intercepting page, and a routed row leaves it blank.
+       A routed row leaves the column blank.
 
 .. code-block:: text
    :caption: manage.py routes
@@ -101,7 +106,7 @@ permissions
      - A permission ``add_perm`` registers, named in the ``Meta`` guard of an action whose ``form_class`` binds a form, and asked of the bound form.
      - The file declaring the action.
    * - ``public``
-     - A rule a ``public()`` opened, in the ``page.py`` of the page or with ``inherit=True`` above it, or a view of the framework open to everyone, the CSRF token endpoint and the robots and sitemap views.
+     - A rule a ``public()`` opened, in the ``page.py`` of the page or with ``inherit=True`` above it, or a view of the framework open to everyone, the CSRF token endpoint, the route table endpoint, and the robots and sitemap views.
      - ``public (file)`` naming the opening ``page.py``, or ``public (module.view)`` for a view.
    * - ``no login``
      - A view outside the page trees that :func:`~django.contrib.auth.decorators.login_not_required` marks, so the login middleware lets it through.
@@ -163,7 +168,7 @@ They show without the middleware too, as ``?`` for a view that decides access in
 The ``/_next/form/<str:uid>/`` endpoint is open to the middleware, yet it reads ``per action``, since the dispatcher applies the rule of each action its ``action`` row shows.
 The dispatch view carries a ``next_access_kind`` attribute naming the kind of rows that decide it, which is how the table tells it from a view that asks no login.
 
-``manage.py permissions <url>`` narrows the table to the page the URL resolves to, the intercepting pages over it, the actions declared in its directory, and the declaring components its composed template renders, nested ones included.
+``manage.py permissions <url>`` narrows the table to the page the URL resolves to, the intercepting pages over it, the actions declared in its directory or beside those intercepting pages, and the declaring components its composed template renders, nested ones included.
 A URL that resolves to a view outside the page trees prints the row of that view alone, and a URL that resolves to nothing is a ``CommandError``.
 The rule of an action is its owner rule and its ``Meta`` guard, the same rule the dispatcher enforces, since the rules of the posted origin page and of an intercepting page serving the POST join only per request, see :doc:`/content/security/actions`.
 The owner rule of an action declared beside an intercepting page is the joined rule its ``intercept`` row shows.
@@ -172,6 +177,7 @@ showmetadata
 ------------
 
 ``manage.py showmetadata <path>`` resolves a URL path to its page and prints, for every key the static metadata sets, the source that sets it, ``DEFAULTS`` or a ``page.py``.
+The source of a ``site_name`` that ``DEFAULTS`` leaves out and ``SITE["NAME"]`` sets is ``NEXT_FRAMEWORK['SITE']['NAME']``.
 Each ``@page.metadata`` callable of the page follows under ``*``, since a callable answers only per request.
 
 .. code-block:: text

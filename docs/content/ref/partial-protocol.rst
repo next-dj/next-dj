@@ -14,8 +14,10 @@ For the narrative behind any entry, read the scenario that uses it in :doc:`/con
 Envelope fields
 ---------------
 
-Every partial response is one JSON envelope, and the top-level keys below are its whole surface.
+A partial response carries one JSON envelope with the top-level keys below.
 A protocol backend that authors its own wire format carries the same fields under whatever names it chooses.
+A navigation envelope adds the fields :doc:`router` lists.
+A streamed response carries the envelope in its first ``patch`` frame, see :ref:`ref-partial-protocol-stream-frames`.
 
 .. list-table::
    :header-rows: 1
@@ -80,6 +82,30 @@ A live connection with no resync in flight adopts a new epoch that starts at ``s
 An epoch change means the broker counter started again, so the client resets that topic's cursor to the new position.
 A reconnect replays only what the broker's bounded log still holds, see :doc:`/content/topics/realtime`.
 A zone GET restores current state through the page's guards and the subscriber's cookies.
+
+.. _ref-partial-protocol-stream-frames:
+
+Streamed partial responses
+--------------------------
+
+A partial ``GET`` that accepts ``text/event-stream`` answers an event stream when the delivery policy streams the deferred boundaries of its render, see :ref:`topics-boundaries-streaming`.
+The frames are compact JSON in this fixed schema whatever protocol backend is installed.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - Event
+     - Data
+   * - ``hello``
+     - ``protocol: 2`` and ``streamed: true``.
+   * - ``patch``
+     - The first frame holds the envelope under ``e``, with the loading UI in place.
+       Each later frame settles one boundary and holds its id under ``z``, its state under ``s``, ``ready`` or ``error``, and its envelope under ``e``.
+       ``k`` names the ``ErrorKind`` of a failure and ``p`` the id of the parent boundary, each present only when there is one.
+       Under ``DEBUG`` a later frame adds its timing under ``d`` and the digest of a failure under ``g``.
+   * - ``end``
+     - ``code``, which is ``complete``, ``deadline`` when unfinished boundaries settled as timeouts, or ``error`` when the stream itself failed.
 
 Patch verbs
 -----------
@@ -190,10 +216,12 @@ Pass ``request`` whenever one exists, so the asset URLs of the envelope stay sco
    A handler escapes untrusted text before it passes it as ``html``, or renders the markup through a template that escapes.
    Only ``toast`` sets its text as ``textContent``.
 
-A target carries exactly one address key, and the client resolves ``zone``, then ``form``, then ``field``, then ``css``.
+A target carries exactly one address key, and the client resolves ``zone``, then ``boundary``, then ``form``, then ``field``, then ``css``.
 ``zone`` names a ``data-next-zone`` wrapper and ``form`` names an action uid.
+``boundary`` names the wrapper of a deferred boundary by its id, the target of a settled or reloaded boundary.
 ``field`` is a ``[uid, name]`` pair addressing one named input of a form by its uid.
 ``css`` is a raw selector, the escape hatch a bare layer shell relies on.
+The ``slot`` and ``body`` targets of a navigation are in :doc:`router`.
 Every builder verb that takes a target mapping accepts a field target as written.
 
 .. code-block:: python
@@ -264,7 +292,7 @@ Asset manifest
 --------------
 
 The ``assets`` key of an envelope lists the co-located assets the rendered targets registered.
-Each entry carries ``kind`` and ``url`` always, plus ``inline`` and ``load`` when they apply.
+Each entry carries ``kind`` and ``url`` always, plus ``inline``, ``load``, and ``scope`` when they apply.
 A reference a zone body registers, through ``{% use_style %}``, ``{% use_script %}``, or a module-level list, is resolved by the same backend on both paths, so the ``url`` of an entry is the URL a full render prints for that asset.
 ``Patches.add_asset(kind, url, *, inline=None)`` is the route by which a handler authors an entry of its own, and the ``url`` it takes passes that same resolution, so a logical name reaches the manifest as the URL a full render would have written, see :doc:`/content/topics/assets/name-resolution`.
 
@@ -289,6 +317,10 @@ A reference a zone body registers, through ``{% use_style %}``, ``{% use_script 
      - ``link``, ``script``, or ``module``
      - The insertion verb, derived from the renderer registered for the kind.
        Absent when that renderer is a custom backend method, and absent on an inline body whose kind does not wrap it in the element the verb builds.
+   * - ``scope``
+     - ``page``
+     - The owner of a stylesheet, written on a ``link`` entry while ``ROUTER["ENABLED"]`` is on.
+       The client router retires such a stylesheet once a page drops it.
 
 The runtime inserts an asset by its verb rather than by its kind, so a custom kind registered with one of the built-in renderers loads like the built-in kind that shares it.
 The verb of an entry resolves through the steps that follow.
@@ -327,6 +359,7 @@ A target off that origin is refused before any request leaves, with a ``partial:
    * - ``Accept``
      - Every intercepted request
      - ``application/vnd.next.patches+json, text/html;q=0.9``, the switch at the content-negotiation level.
+       On a page whose partial responses may stream, a ``GET`` other than a layer prefetch sends ``text/event-stream, application/json;q=0.9`` once the stream reader is loaded.
    * - ``X-Next-Zone``
      - Zone GET, poll, refresh, filter, and a zoned form submission
      - The zones to render, comma-joined for a batch.
@@ -360,6 +393,8 @@ A target off that origin is refused before any request leaves, with a ``partial:
    * - CSRF header
      - Every unsafe method once the runtime holds a token
      - The name comes from ``CSRF_HEADER_NAME``, the token from the ``$csrf`` init payload, from ``/_next/csrf/`` when the payload defers it, and from any later rotation meta, and the cookie is never read.
+
+The headers of a client router navigation are in :doc:`router`, and the ``X-Next-Boundary`` header of a boundary reload is in :doc:`defer`.
 
 An inline-validation POST sends ``X-Next-Zone`` only when its form carries ``data-next-target``, and otherwise the server answers with the extract default.
 A batch renders every declared name it carries and drops the rest, so one stale name never poisons a sweep.
@@ -395,6 +430,8 @@ Server to client.
    * - ``X-Next-Transport``
      - A tunneled request, and a reply of an action declared ``transport="any"``
      - ``http`` on a ``421`` refusal of an action that answers over HTTP only, ``any`` on the reply of an opted-in action, and ``session`` on a ``421`` for an action that rotated or flushed the session, see :ref:`topics-forms-actions-transport`.
+
+The ``X-Next-Router`` directives are in :doc:`router`, and the ``X-Next-Reload`` answers of a boundary reload are in :ref:`topics-boundaries-loading`.
 
 .. _topics-partial-rendering-reference-vary:
 
@@ -496,7 +533,7 @@ Infinite lists
 --------------
 
 ``{% more zone="<zone>" next=<expr> %}label{% empty %}end{% endmore %}`` renders the sentinel of an infinite list as a zone named ``<zone>-more``.
-The zone holds a real ``<a>`` whose ``href`` is the query string of the request with the paging parameter set to the token of the next batch and ``restore`` removed, so the link works without the runtime.
+The zone holds a real ``<a>`` whose ``href`` is the query string of the request with the paging parameter set to the token of the next batch and ``_restore`` removed, so the link works without the runtime.
 When the list has no next batch, the zone holds the ``{% empty %}`` branch in a ``<div>`` instead.
 Both carry ``data-next-key="<zone>-more"``, so an ``append`` merge swaps one for the other.
 The ``<zone>-more`` zone is declared like any ``{% zone %}`` of the template, so a zone request names it beside the list zone.
@@ -546,7 +583,7 @@ Any other value is a template bug, so the tag raises ``TemplateSyntaxError`` at 
    * - ``param``
      - ``"page"``
      - The query parameter that carries a raw token.
-       ``restore`` is refused.
+       ``_restore`` is refused.
        A ``Window`` names its own parameter, so a ``param=`` that differs from it raises ``TemplateSyntaxError`` at render under ``DEBUG`` or ``STRICT_LOADING`` and yields to the window otherwise.
        A parameter other than ``page`` is written as ``data-next-param``.
    * - ``prune``
@@ -623,7 +660,7 @@ The template loops over the window and passes it to both tags.
 
 Both read one row past the window to learn whether a next batch follows, so neither counts the rows.
 ``count=True`` reads the total into ``window.count`` with one more query, for a header that shows it.
-``param`` is a slug other than ``restore`` and ``per_page`` an integer from 1, and a pager built with anything else raises ``ValueError``.
+``param`` is a slug other than ``_restore`` and ``per_page`` an integer from 1, and a pager built with anything else raises ``ValueError``.
 A ``Paging`` annotation that names no pager, or more than one, raises ``TypeError`` when the callable is first resolved.
 A render without a request reads the first window.
 
@@ -728,10 +765,7 @@ A restored window that starts below the top of the list is grown back by the ``p
 Signed and shortened tokens
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A token is unpadded base64url of compact JSON that holds a direction and the values of the ordering columns of one row.
-It is neither signed nor encrypted.
-A visitor can therefore read those values and write a position of their own, which moves the window within the rows the queryset already serves and reaches no other row.
-Each value is converted and validated by its model field before it reaches the query, and a token the pager cannot read falls back to the first batch instead of raising.
+The token described under `Pagers`_ is neither signed nor encrypted.
 
 ``encode()`` and ``decode()`` are the methods to override when that default does not fit.
 ``encode(values, *, reverse)`` receives the column values of a row and the direction, and returns the token.
@@ -1042,6 +1076,7 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` node events fire on
 See :ref:`ref-client` for every event and its payload.
 
 ``partial:error`` is a discriminated union on ``kind``, and each cause carries only its own fields, so a listener branches on ``kind`` before reading them.
+Any kind may also carry ``zones``, the zones its request addressed.
 An ``AbortError`` never reaches this event.
 
 .. list-table::
@@ -1051,8 +1086,10 @@ An ``AbortError`` never reaches this event.
    * - Kind
      - Cause
    * - ``{kind: "network", error, url?}``
-     - A fetch reject, a response body whose read fails after the headers arrived, a header name the browser refuses, a dropped stream connection, a ``next-end`` denial, whose code is the ``error``, a zone that still answers a non-envelope after the leave guard already navigated, a target off the page's origin refused unsent, or a request past its deadline, whose ``error`` is a ``TimeoutError``.
-       ``url`` is present only on those last two.
+     - A fetch reject, a response body whose read fails after the headers arrived, a header name the browser refuses, a dropped stream connection, a ``next-end`` denial, whose code is the ``error``, a zone that still answers a non-envelope after the leave guard already navigated, or a target off the page's origin refused unsent.
+       ``url`` is present only on a refused target.
+   * - ``{kind: "timeout", url, error}``
+     - An HTTP request that outlived its deadline and was aborted, so a mutation may have committed.
    * - ``{kind: "http", status, body}``
      - A 5xx, a mutating reply that is not an envelope, or a 4xx a safe GET got without an envelope before the runtime navigates.
    * - ``{kind: "parse", body, error}``
@@ -1060,12 +1097,15 @@ An ``AbortError`` never reaches this event.
    * - ``{kind: "op", op, error, target?}``
      - A thrown or unknown verb mid-apply, where ``op`` names the verb and ``target`` is the human-readable address of the patch, present only when the op carried a recognised target.
    * - ``{kind: "asset", error, url?}``
-     - A stylesheet that failed to load, a version mismatch surviving a reload, a reload target off the page's origin, or a runtime chunk that failed to load, where ``url`` is present on all but the first.
+     - A stylesheet that failed to load, a runtime of another release or a version mismatch surviving a reload, a reload target off the page's origin, or a runtime chunk or a route table that failed to load.
+       ``url`` is absent for a stylesheet and for a runtime of another release.
    * - ``{kind: "csrf", error, url?}``
      - A deferred CSRF token the runtime could not fetch, where ``url`` names the mutation that never left.
    * - ``{kind: "undelivered", url, reason}``
      - A mutation the WebSocket tunnel ran or may have run whose reply never reached the page, where ``reason`` is the refusal code, ``closed`` for a dropped socket, or ``timeout`` for a wait that ran out.
        The page re-reads its state rather than resending, and on ``http_only`` the runtime reloads it once the listeners ran, see :ref:`topics-realtime-tunnel`.
+   * - ``{kind: "incomplete", boundaries}``
+     - A streamed partial response that ended without filling some boundaries, whose ids ``boundaries`` lists.
 
 .. _ref-partial-protocol-dev:
 

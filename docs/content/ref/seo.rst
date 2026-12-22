@@ -55,11 +55,12 @@ Routes
 Every route answers ``GET`` and ``HEAD`` alone and a miss as a plain-text 404 that skips the project's 404 page.
 Project code that raises inside a route answers 503 with ``Retry-After``, a robots module that fails to import included, while a broken ``sitemap.py`` answers 404.
 A site closed to search answers ``/sitemap.xml`` with 404 and ``/robots.txt`` with the declared groups, and every response carries ``X-Robots-Tag: noindex, nofollow``.
+A site that only ``DEBUG`` closes still serves its sitemap, under the same header, see :doc:`site`.
 
 Errors
 ~~~~~~
 
-``SitemapTrailError`` is an ``@sitemap.items`` route the tree does not serve, ``SitemapEntryError`` a ``SitemapEntry`` value outside the protocol, ``RobotsRuleError`` a ``RobotsRule`` value that would break the file, and ``SeoSourceImportError`` a source that failed to import.
+``SitemapTrailError`` is an ``@sitemap.items`` route the tree does not serve, ``SitemapEntryError`` a ``SitemapEntry`` value outside the protocol, ``RobotsRuleError`` a ``RobotsRule`` value that would break the file, and ``SeoSourceImportError`` a ``sitemap.py`` that failed to import.
 These errors are exported from ``next.seo``.
 A build with neither a request nor a site URL raises ``SiteOriginError`` of :doc:`site`.
 

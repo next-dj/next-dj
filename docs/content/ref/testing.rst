@@ -95,7 +95,8 @@ Client
 ~~~~~~
 
 ``NextClient`` extends Django's test client with form-action shortcuts and ``get_zones`` for end to end HTTP tests.
-``AsyncNextClient`` extends :class:`~django.test.AsyncClient` the same way, holding and re-raising contained failures, with awaitable ``post_action``, ``get_zones``, and ``get_stream``, the last reading through ``aread_stream``, and ``get_action_url``.
+``AsyncNextClient`` extends :class:`~django.test.AsyncClient` with the same shortcuts, and holds and re-raises contained failures the same way.
+Every shortcut is awaited except ``get_action_url``, and ``get_stream`` reads through ``aread_stream``.
 The module also ships ``envelope_of`` and ``PartialEnvelope`` for decoding patch responses.
 ``PartialEnvelope`` wraps a raw mapping, or envelope objects through ``PartialEnvelope.from_envelope(envelope)`` or the keyword form ``PartialEnvelope(envelope=envelope)``, and exposes ``version``, ``ops``, and ``assets``, plus ``op_verbs``, ``targets``, ``zone_targets``, ``form_targets``, ``form_meta``, ``toasts``, and ``html_for_zone`` for asserting on the server contract without parsing HTML.
 For a view built from objects, ``data`` serializes once and returns the same mapping on every read.
@@ -135,6 +136,7 @@ It must come from a test client, since the reload reuses the URL of the request 
 The request is the one the runtime sends, the source URL with its query, ``X-Next-Request``, the wrapper id in ``X-Next-Zone``, and the token in the place the wrapper's ``data-next-carrier`` names.
 Both return a ``ReloadedBoundary``, the boundary as the reload settled it, and a missing boundary raises ``LookupError``.
 Its ``id`` is the wire id of the wrapper, ``state`` is ``ready`` or ``error``, ``kind`` the ``ErrorKind`` of a failure or ``None``, ``html`` the content that fills the wrapper, ``retry`` the token a failed reload offers to try again with or ``None``, and ``envelope`` and ``response`` what carried it.
+``NextClient.boundary_token(url, name, **props)`` mints the token the page at ``url`` gives the component ``name``, bound to the session and the user of the client, and sends no request.
 ``NextClient.reload_boundary(url, token)`` sends a token as the runtime does, in the configured carrier, and returns the response as is, so a test sends a token another client minted and reads the refusal.
 A ``PartialEnvelope`` keeps the ``response`` that carried it, ``None`` for a view built by hand, so ``envelope_of``, ``get_boundary``, and ``follow_boundary`` answers chain into the next ``follow_boundary``.
 A lookup by id or key opens no token, and a lookup by name opens one without settling its binding, so it reads neither the session nor the user, and a ``django_assert_num_queries`` block around the call counts only what the reload does.
@@ -582,6 +584,9 @@ A test that checks state between the shell and the chunks reads ``streaming_cont
 
 .. automodule:: next.testing.boundaries
    :members: RecordedFailure, ComponentGate, HeldFailures, boundary_errors, boundary_gate, gated, parallel_boundaries, recorded_failures
+
+.. automodule:: next.testing.streaming
+   :members:
 
 .. automodule:: next.testing.tokens
    :members:

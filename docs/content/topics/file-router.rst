@@ -180,9 +180,10 @@ Virtual routes are useful for marketing pages, static content, and quick mockups
 A virtual route can still receive layout wrapping from any ancestor ``layout.djx``.
 
 A directory routes nothing until a page sits in it or below it, a ``page.py`` with a body or a ``template.djx``.
-``manage.py check`` warns with :checkcode:`next.forms.W012` about the outermost directory with no page and no action at any depth, one message for ``pages/a/`` however deep its empty subdirectories go.
+``manage.py check`` warns with :checkcode:`next.forms.W012` about the outermost directory with no page and no action at any depth, one message for ``pages/a/`` however many pageless directories sit below it.
 The message names what the branch holds in vain, a ``layout.djx`` that wraps no page or a ``page.py`` without a body whose ``inherit=True`` access guards no page, or opens none for ``public(inherit=True)``, or whose ``inherit_context=True`` context reaches no page.
 A private ``_name/`` directory and the ``COMPONENTS_DIR`` folder hold no pages, so they leave the branch empty.
+A directory with no visible file outside ``__pycache__`` at any depth counts as absent for the page checks, so the bytecode a removed page leaves behind reports nothing.
 
 Every view the router generates, virtual routes included, carries a ``next_page_path`` attribute naming the page source.
 The form dispatcher reads it when it resolves a posted origin back to the page that should re-render after a validation failure, see :doc:`/content/topics/forms/validation-rerender`.
@@ -244,7 +245,7 @@ A third shape covers the project that has neither, and it is described last.
 
 App directories.
    When ``APP_DIRS`` is ``True`` the router scans each installed application for a directory named ``PAGES_DIR``.
-   ``PAGES_DIR`` is required on every ``FilePageBackend`` entry, and the :checkcode:`next.urls.E010` system check fails when the key is missing.
+   ``PAGES_DIR`` and ``APP_DIRS`` are required on every ``FilePageBackend`` entry, and :checkcode:`next.urls.E010` and :checkcode:`next.urls.E011` report a missing one.
    A backend that is not a file router carries only ``BACKEND``, and any other key on that entry reports :checkcode:`next.conf.E001`.
    In the tutorial it is set to ``pages``, so the router scans ``notes/pages/``.
    Applications are resolved through Django's application registry, so an ``INSTALLED_APPS`` entry written as an ``AppConfig`` path such as ``notes.apps.NotesConfig`` scans the same ``notes/pages/`` directory as the plain ``notes`` entry, and both are reported as ``App 'notes'``.
@@ -504,7 +505,7 @@ A static logical name keeps the group.
 Two groups can each hold a ``layout.css`` without a collision, see :doc:`/content/topics/assets/name-resolution`.
 
 ``manage.py check`` reports :checkcode:`next.pages.W024` for a group that holds one routed directory and nothing else, since the group changes nothing.
-An empty group reports :checkcode:`next.forms.W012`, as any empty directory does.
+A group that holds files but no page and no action reports :checkcode:`next.forms.W012`, as any such directory does.
 :doc:`/content/ref/system-checks` lists every code.
 
 .. _topics-file-router-intercepts:

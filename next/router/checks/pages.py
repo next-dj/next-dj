@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from itertools import chain
 from typing import TYPE_CHECKING, Final
 
 from next.checks import NEXT, register
 from next.checks.common import DeclaringCall, misplaced_errors
 from next.conf.router import router_enabled
-from next.discovery import get_pages_directories_for_watch
+from next.pages.checks.intercepts import routed_trails
 from next.pages.loaders import PAGE_MODULE, load_python_module_memo
 from next.pages.responses import cache_control
 from next.router.codes import E_ROUTER_OUTSIDE_PAGE, W_ROUTER_PAGE_NO_STORE
@@ -15,25 +16,18 @@ from next.router.declarations import router_declaration
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
-
     from django.core.checks import CheckMessage
-
-
-def _page_modules() -> Iterator[Path]:
-    """Yield every `page.py` of the page trees."""
-    for root in get_pages_directories_for_watch():
-        yield from sorted(root.rglob(PAGE_MODULE))
 
 
 @register(NEXT)
 def check_no_store_pages(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a page whose cache forbids every store (`next.router.W003`)."""
+    """Warn about a routed page whose cache forbids any store (`next.router.W003`)."""
     if not router_enabled():
         return []
     warnings: list[CheckMessage] = []
-    for file_path in _page_modules():
+    trees = routed_trails().values()
+    # A tree nested in another names its pages twice.
+    for file_path in dict.fromkeys(chain(*(trails.values() for trails in trees))):
         module = load_python_module_memo(file_path)
         control = cache_control(getattr(module, "cache", None))
         if control is not None and not control.stores:

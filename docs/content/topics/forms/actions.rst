@@ -854,7 +854,7 @@ A resend of a stored key gets that response back and runs nothing, no handler, n
 A resend that arrives while the first run is still under way answers 409 with a ``Retry-After`` header, and a server error or a raised exception frees the key, so the next resend runs the action again.
 
 A key holds 1 to 128 characters from ``[A-Za-z0-9-]``, and any other value answers 400.
-The key is held per session, or per user without a session, so a request without the header, or without a session or a signed-in user, runs as it always did.
+The key is held per session, or per user without a session, so a request without the header, or without a session or a signed-in user, runs the action on every resend.
 A hand-written client therefore either posts no key or sends a fresh key per submission and the same key on each of its resends.
 ``NEXT_FRAMEWORK["FORM_IDEMPOTENCY"]`` names the cache under ``CACHE_ALIAS``, how long an outcome is kept under ``TIMEOUT``, and the ``Retry-After`` seconds under ``RETRY_AFTER``, see :ref:`ref-settings`.
 The cache holds the answers a user received, so :ref:`security-actions-idempotency-store` states which cache to trust with them.

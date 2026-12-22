@@ -37,6 +37,7 @@ Options
 .. autoexception:: next.boundaries.BoundaryOptionError
 
 ``BoundaryOptions.parse`` raises ``BoundaryOptionError`` for an option outside its shape, and a misfit ``timeout`` carries the :exc:`~next.errors.DurationError` of ``parse_duration`` as its cause.
+A ``timeout`` of zero is refused without a cause, and ``None`` leaves the boundary unbounded.
 ``RESERVED_OPTIONS`` holds ``defer``, ``timeout``, ``reload``, and ``delay``, the keywords a component never takes as a prop.
 A component tag reads ``defer`` and ``timeout`` as boundary options, and ``reload`` and ``delay`` belong to ``{% zone %}`` alone, so a component tag that writes either is a template syntax error.
 A duration option takes a number of seconds or a ``"2s"`` or ``"500ms"`` literal up to ``MAX_DURATION`` of ``next.conf.durations``, one day in seconds.

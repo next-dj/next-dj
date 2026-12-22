@@ -48,14 +48,15 @@ Partial rendering uses a single protocol backend, so only the first entry runs.
 A singular ``*_BACKEND`` key holds the one engine for a concern.
 A subsystem prefix (``PAGE_``, ``COMPONENT_``, ``ASSET_``, ``FORM_``, ``URL_``, ``TEMPLATE_``, ``JS_``, ``PARTIAL_``) groups related keys.
 ``NEXT_JS_OPTIONS`` stands outside the prefix scheme and configures the bundled client runtime.
-``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, ``CONSENT``, ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``BRIDGE``, ``DEFER``, ``COMPRESSION``, and ``ROUTER`` stand outside it as the scopes of one concern each, and ``CSRF_DELIVERY``, ``CSP_NONCE``, and ``DEV_SERVER`` as single values.
+``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, ``CONSENT``, ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``BRIDGE``, ``DEFER``, ``COMPRESSION``, and ``ROUTER`` stand outside it as the scopes of one concern each.
+Every other key without one of these prefixes, such as ``CSRF_DELIVERY`` or ``LOGIN_REQUIRED``, holds a single value.
 
 .. _ref-settings-merge:
 
 How values merge
 ----------------
 
-Two rules decide every value.
+These rules decide every value.
 
 - ``NEXT_FRAMEWORK`` replaces a top-level key whole and keeps the default of a top-level key it leaves out.
 - The reader of a scope such as ``ROUTER`` fills each sub-key the project leaves out with its default.
@@ -128,8 +129,8 @@ A ``FilePageBackend`` entry may leave out ``OPTIONS``, which then reads as the e
 
 ``DIRS`` accepts directory paths and skip names.
 An absolute or project-relative path that resolves to an existing directory is added as an extra page root.
-A plain string that does not resolve to a directory is treated as a skip name.
-The router will not enter any directory with that name during the file walk.
+A bare name that does not resolve to a directory is a skip name, and the router enters no directory with that name during the file walk.
+An entry spelled as a path that names no directory is neither a page root nor a skip name, and :checkcode:`next.urls.E024` reports it.
 
 See :doc:`/content/topics/file-router` for the full semantics including examples.
 
@@ -248,7 +249,7 @@ The first request of a key for one session or user runs the action and stores it
 A resend gets that stored response back and runs nothing, no handler, no signal, and no flash.
 A resend that arrives while the first run is still under way answers 409 with ``Retry-After`` of ``RETRY_AFTER`` seconds.
 A server error or a raised exception frees the key, so a resend runs the action again.
-A request without the header, or without a session or a signed-in user to hold the key under, runs as it always did.
+A request without the header, or without a session or a signed-in user to hold the key under, runs the action on every resend.
 
 ``TIMEOUT`` and ``RETRY_AFTER`` are whole seconds from 1, and a value off its shape draws :checkcode:`next.conf.E005`.
 ``manage.py check`` reports a ``CACHE_ALIAS`` that ``CACHES`` does not configure as :checkcode:`next.forms.E031`, and one that names a ``DummyCache``, which keeps no key, as :checkcode:`next.forms.W020`.
@@ -282,8 +283,8 @@ Default value.
 
 The ``OPTIONS`` keys tune the active backend.
 ``VERSION`` is the source of the ``X-Next-Version`` stamp, and its value selects a mode.
-``None`` derives the version from the staticfiles manifest when the active storage hashes its files, and falls back to the stable string ``"0"`` when it does not, so a project needs no setting to get a hash out of a manifest storage.
-The sentinel ``"manifest"`` takes the same runtime path and adds a declared requirement, which ``manage.py check`` enforces by reporting :checkcode:`next.partial.W003` when the storage writes no manifest.
+``None`` takes ``ASSET_VERSION`` when the project sets it, then the hash of the staticfiles manifest when the active storage hashes its files, and the stable string ``"0"`` when neither is there.
+The sentinel ``"manifest"`` skips ``ASSET_VERSION`` and reads the manifest alone, with the same ``"0"`` fallback, and ``manage.py check`` reports :checkcode:`next.partial.W003` when the storage writes no manifest.
 Any other string pins a release tag by hand.
 
 The resolved string is memoised for the life of the configuration, so a manifest replaced under a running process keeps serving the version resolved before it until a settings reload or a restart.
@@ -339,6 +340,7 @@ Default value.
 A key the project leaves out takes its default, and a value outside the shape of its key raises :exc:`~django.core.exceptions.ImproperlyConfigured` at its first read, so a server that runs no system checks refuses it too, while the check named for the key reports it earlier.
 
 ``BROKER.BACKEND`` names a ``BrokerBackend`` subclass, and ``BROKER.OPTIONS`` belongs to that backend, a mapping or ``None`` for none.
+A ``BROKER`` that is no mapping is reported as :checkcode:`next.realtime.E001`, an unusable ``BACKEND`` as :checkcode:`next.realtime.E008`, and any other ``OPTIONS`` value as :checkcode:`next.realtime.E037`.
 
 .. list-table:: Broker options per shipped backend
    :header-rows: 1
@@ -364,7 +366,7 @@ A key the project leaves out takes its default, and a value outside the shape of
    * - ``next.realtime.RedisBroker``
      - ``HEALTH_CHECK_INTERVAL``, ``10.0``
      - Seconds a Redis connection may stay idle before the client pings it before its next command.
-       Zero turns this client-side check off.
+       Zero turns this client-side check off, and :checkcode:`next.realtime.E010` reports a negative, infinite, or non-numeric value.
        Subscriptions run their own liveness ping regardless, see :doc:`/content/howto/fan-out-across-processes-with-redis`.
    * - ``next.realtime.RedisBroker``
      - ``CLIENT``, ``{}``
@@ -387,6 +389,7 @@ A custom backend validates its own ``OPTIONS`` keys in its ``check_options`` cla
 A process that serves pages without mounting the socket, such as a WSGI worker next to a separate ASGI deployment, needs an explicit ``["ws", "sse"]`` to offer it.
 An explicit list that names ``ws`` offers it whether or not the process mounts the socket, so the first negotiation in a process without one logs a warning on the ``next.realtime.transports`` logger, once per process.
 Set it to ``["sse"]`` to disable WebSocket negotiation.
+Any value other than ``None`` or a non-empty list or tuple of distinct transports is reported as :checkcode:`next.realtime.E038`.
 
 ``TICKET_MAX_AGE`` is the lifetime of a WebSocket ticket in seconds and accepts values from 1 to 600, which :checkcode:`next.realtime.E039` enforces.
 
@@ -404,6 +407,7 @@ A subclass changes ``cookie_name`` or ``salt``, and a project binding implements
 Any other value is reported as :checkcode:`next.realtime.E043`.
 
 ``WS_PATH`` sets the same-origin WebSocket route and defaults to ``/_next/ws/``, and it is the only place the route is configured.
+It takes an absolute path without a query or a fragment, and :checkcode:`next.realtime.E040` reports any other value.
 
 ``GATEWAY_TOKEN`` is the bearer secret of the ticket introspection endpoint, which stays off until a URLconf includes it.
 It defaults to ``None``, and a routed endpoint with no token refuses every caller and is reported as :checkcode:`next.realtime.E042`.
@@ -520,7 +524,7 @@ The default ``TrieURLResolver`` resolves a static route through a dictionary loo
 Set the key to ``"django.urls.resolvers.URLResolver"`` to opt out of the trie and run every resolution through Django's plain linear scan.
 
 A custom value must name a :class:`~django.urls.URLResolver` subclass whose constructor accepts the same pattern and pattern-sequence pair.
-A path that fails to import, or one that names anything other than a ``URLResolver`` subclass, raises :exc:`~django.core.exceptions.ImproperlyConfigured` at startup.
+A path that fails to import, or one that names anything other than a ``URLResolver`` subclass, raises :exc:`~django.core.exceptions.ImproperlyConfigured` when the first read of the URL patterns builds the resolver.
 The key is read through ``next.backends.resolve_setting_class``, documented in :doc:`backends`, which is also what raises those errors.
 The resolver is rebuilt on settings reload, so ``override_settings`` swaps it without a restart.
 
@@ -998,7 +1002,9 @@ Codec backends
 ^^^^^^^^^^^^^^
 
 ``BACKENDS`` lists the codecs the process loads, each a dict with the dotted path of a ``CompressionBackend`` class in ``BACKEND`` and an optional ``OPTIONS``.
-Unlike the other backend families, an entry whose path does not import or names a class outside the family is skipped with a logged warning, and raises :exc:`~django.core.exceptions.ImproperlyConfigured` only under ``DEBUG`` or ``STRICT_LOADING``.
+An entry whose path does not import or names a class outside the family is skipped with a logged warning.
+Under ``DEBUG`` or ``STRICT_LOADING`` the same entry raises :exc:`~django.core.exceptions.ImproperlyConfigured` instead.
+
 The first entry of a coding answers it.
 ``OPTIONS`` takes optional integer keys, and any other key is reported as :checkcode:`next.conf.E005`.
 ``LEVEL`` is the compression level, and ``WINDOW`` the stream window as a base-2 logarithm.
@@ -1246,8 +1252,11 @@ Dotted path to the loader class that reads and compiles component template bodie
 
 Default value ``"next.components.CachedComponentTemplateLoader"``.
 
-The class is instantiated once with the shared module loader and handed to both render strategies, so one instance answers every component read in the process.
-The default ``CachedComponentTemplateLoader`` keeps a compiled ``Template`` per component and revalidates it against the modification time of the file the body came from, which costs a warm render one ``stat`` instead of a read plus a parse.
+The class is instantiated once without arguments and handed to both render strategies, so one instance answers every component read in the process.
+
+The default ``CachedComponentTemplateLoader`` keeps a compiled ``Template`` per component.
+Under ``DEBUG`` it revalidates that template against the modification time of the file the body came from, which costs a warm render one ``stat`` instead of a read plus a parse.
+Outside ``DEBUG`` it reuses the template without checking the file, so an edited body needs a restart.
 Set the key to ``"next.components.ComponentTemplateLoader"`` to drop that cache and read and parse the body on every render.
 Both shipped classes produce the same HTML for the same sources, so the choice is a cost, not a behaviour.
 
@@ -1263,7 +1272,7 @@ See :doc:`components` for the loader API.
 LAZY_COMPONENT_MODULES
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Controls bulk import of ``component.py`` modules in configured component roots during ``next.apps.components.install``.
+Controls the bulk import of ``component.py`` modules in configured component roots at startup, which ``next.apps.autodiscover.install`` runs while it declares the form actions.
 When ``True``, each ``component.py`` is imported on demand the first time ``get_component`` resolves it, and ``AppConfig.ready`` imports no routed ``page.py`` either.
 Components discovered through ``_components`` directories beside page files are imported by the file router as it walks the page tree, regardless of this flag.
 With the flag on, the actions of pages and components are declared before the first request instead, by a ``request_started`` receiver that imports every routed ``page.py`` and every ``component.py`` once.
@@ -1383,6 +1392,7 @@ The value is normalised once per settings reload.
 
 A ``DEFAULTS`` that is no mapping raises :exc:`~django.core.exceptions.ImproperlyConfigured` at its first read and is :checkcode:`next.pages.E055`.
 A key or a value the schema refuses renders every page under ``noindex`` with the site name alone, and ``manage.py check`` reports it.
+Under ``DEBUG`` or ``STRICT_LOADING`` it raises instead.
 A ``Replace`` or ``RESET`` there has no effect.
 See :doc:`/content/topics/seo/metadata` for the declaration forms and :doc:`/content/topics/seo/merge` for the merge.
 

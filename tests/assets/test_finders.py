@@ -270,23 +270,32 @@ class TestScanDirectorySnapshot:
         link.symlink_to(real)
 
         walked = [
-            path for path, _ in _scan_directories(_ScanRoots(((real, None),), (link,)))
+            path
+            for path, _ in _scan_directories(
+                _ScanRoots(((real, None), (link, None)), ())
+            )
         ]
 
         assert walked == [link, link / "inner", real]
 
-    def test_a_bytecode_cache_and_a_dot_directory_stay_out(
-        self, tmp_path: Path
-    ) -> None:
-        (tmp_path / "__pycache__").mkdir()
-        (tmp_path / ".git").mkdir()
-        (tmp_path / "about").mkdir()
+    def test_a_component_tree_is_recorded_one_level_deep(self, tmp_path: Path) -> None:
+        """A component sits right in its root, so nothing below its folder is read."""
+        (tmp_path / "card" / "parts").mkdir(parents=True)
+        (tmp_path / ".venv" / "lib").mkdir(parents=True)
 
-        walked = [
+        walked = {path for path, _ in _scan_directories(_ScanRoots((), (tmp_path,)))}
+
+        assert walked == {tmp_path, tmp_path / "card", tmp_path / ".venv"}
+
+    def test_a_bytecode_cache_alone_stays_out(self, tmp_path: Path) -> None:
+        for name in ("__pycache__", ".well-known", "about"):
+            (tmp_path / name).mkdir()
+
+        walked = {
             path for path, _ in _scan_directories(_ScanRoots(((tmp_path, None),), ()))
-        ]
+        }
 
-        assert walked == [tmp_path, tmp_path / "about"]
+        assert walked == {tmp_path, tmp_path / ".well-known", tmp_path / "about"}
 
 
 class TestFinderFreshness:
@@ -327,6 +336,27 @@ class TestFinderFreshness:
             clock.advance(SCAN_SETTLE_SECONDS)
 
             assert finder.find("next/site/about.js") == str(asset.resolve())
+
+    def test_an_asset_that_appeared_in_a_dot_directory_is_found(
+        self, pages_tree: Path
+    ) -> None:
+        template = pages_tree / ".well-known" / "template.djx"
+        template.parent.mkdir()
+        template.write_text("")
+        with (
+            patched_watch_sources(pages=[pages_tree], templates={template}),
+            override_settings(DEBUG=True),
+            ManualClock() as clock,
+        ):
+            finder = NextStaticFilesFinder()
+            assert finder.find("next/site/.well-known.js") == []
+
+            asset = template.with_name("template.js")
+            asset.write_text("//")
+            self._move_mtime(asset.parent)
+            clock.advance(SCAN_SETTLE_SECONDS)
+
+            assert finder.find("next/site/.well-known.js") == str(asset.resolve())
 
     def test_a_lookup_inside_the_settle_window_walks_no_tree(
         self, watched_tree: Path

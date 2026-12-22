@@ -88,6 +88,7 @@ def rendered_boundary_errors() -> Iterator[None]:
 
 
 __all__ = [
+    "manual_clock",
     "next_cache_isolation",
     "next_client",
     "next_pages",

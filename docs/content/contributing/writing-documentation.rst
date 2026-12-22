@@ -101,7 +101,7 @@ Checklist for settings and system checks.
    Read the code path that implements it (start from ``next/conf/defaults.py`` for settings).
    Write or update the canonical description in ``ref/settings.rst`` or ``ref/system-checks.rst``, then make every other mention a sentence-level cross-reference or a ``.. seealso::`` pointer.
    This prevents the divergence where ``ref/`` and ``deployment/`` describe the same flag with different meanings.
-   A contributor who adds, changes, or retires a ``next.*.checks`` error or warning id writes the condition as the docstring under its ``CheckCode`` constant in the ``codes.py`` of the area, which ``ref/system-checks.rst`` renders, gives a changed condition a new number, and never reuses the number of a removed code, as :doc:`/content/ref/system-checks` states.
+   A contributor who adds, changes, or retires a ``next.*.checks`` error or warning id writes the condition as the docstring under its ``CheckCode`` constant in the ``codes.py`` of the area, which ``ref/system-checks.rst`` renders, keeps the number of a refined condition, and never reuses the number of a removed code, as :doc:`/content/ref/system-checks` states.
 
 Version numbers and compatibility notes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
