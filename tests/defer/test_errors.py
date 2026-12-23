@@ -77,9 +77,11 @@ class TestBoundaryTokenError:
         assert error.detail.startswith(f"{reason}, ")
         assert error.detail not in str(error)
 
-    def test_a_bad_signature_names_the_settings_that_hold_the_keys(self) -> None:
+    def test_a_bad_signature_names_a_new_session_before_the_keys(self) -> None:
         detail = BoundaryTokenError(TokenRejection.SIGNATURE).detail
-        assert "neither SECRET_KEY nor SECRET_KEY_FALLBACKS verifies it" in detail
+        usual, _, rare = detail.partition(", or ")
+        assert usual.startswith("signature, a login, a logout or a session change")
+        assert rare.startswith("neither SECRET_KEY nor SECRET_KEY_FALLBACKS verifies")
 
 
 class TestBoundaryPropsError:

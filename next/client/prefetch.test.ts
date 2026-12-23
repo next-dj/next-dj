@@ -35,9 +35,13 @@ let settings: Settings;
 let cleared: Mock<() => void>;
 let plains: string[];
 let going: string;
+let epoch: number;
+let redirects: (RequestRedirect | undefined)[];
 
 beforeEach(() => {
   listening = new AbortController();
+  epoch = 0;
+  redirects = [];
   asked = [];
   replies = [];
   plains = [];
@@ -47,6 +51,7 @@ beforeEach(() => {
   cleared = vi.fn<() => void>();
   applied = [];
   vi.stubGlobal("fetch", (_input: string, init: RequestInit) => {
+    redirects.push(init.redirect);
     const reply = replies.shift() ?? shell();
     return reply instanceof Response ? Promise.resolve(reply) : reply(init.signal!);
   });
@@ -93,18 +98,20 @@ function host(): HistoryHost {
     },
     settings: () => settings,
     chain: () => chain,
-    ask: (href, signal, extra) => {
+    ask: (href, signal, extra, redirect) => {
       asked.push({ href, signal, extra });
       return kernel.exchange(href, {
         signal,
         kind: "prefetch",
         headers: extra!,
         speculative: true,
+        redirect,
       });
     },
     owned: (url) => url.origin === location.origin && !url.pathname.startsWith("/x/"),
     plain: (path) => plains.includes(path),
     going: () => going,
+    epoch: () => epoch,
     flush: cleared,
   });
 }
@@ -890,6 +897,32 @@ describe("viewport", () => {
     expect(seen.stopped).toEqual([byId("v")]);
   });
 
+  it("keeps the queue of the links in view over a mutation that stays", async () => {
+    settings = { prefetch: "viewport", prefetch_delay: 0.02 };
+    document.body.innerHTML = ["a", "b", "c", "d"]
+      .map((id) => `<a id="${id}" href="/${id}/">${id}</a>`)
+      .join("");
+    held();
+    held();
+    const seen = observer();
+    const prefetch = make(seen);
+    for (const id of ["a", "b", "c", "d"]) seen.show(byId(id));
+    const wished = prefetch.prefetch(at("/e/"));
+    const queued = prefetch.prefetch(at("/f/"));
+    expect(hrefs()).toEqual(["/a/", "/b/", "/e/"]);
+    epoch = NaN;
+    prefetch.drop();
+    await Promise.all([wished, queued]);
+    expect(asked.map((call) => call.signal.aborted)).toEqual([true, true, true]);
+    await wait(0);
+    expect(asked).toHaveLength(3);
+    epoch = 1;
+    prefetch.drop(true);
+    await wait(0);
+    expect(hrefs()).toEqual(["/a/", "/b/", "/e/", "/c/", "/d/"]);
+    expect(prefetch.take(at("/c/"))).toBeDefined();
+  });
+
   it("asks for no more links in view than the cache holds", async () => {
     settings = { prefetch: "viewport", prefetch_entries: 2 };
     document.body.innerHTML =
@@ -1583,6 +1616,105 @@ describe("the press", () => {
     await prefetch.prefetch(at("/b/#part"));
     await prefetch.prefetch(at("/c/"));
     expect(hrefs()).toEqual(["/c/"]);
+  });
+});
+
+describe("a mutation in flight", () => {
+  const LINK = '<a id="l" href="/b/">B</a>';
+  const full = (): Response => shell({ ...SHELL, complete: true });
+
+  function press(): void {
+    document
+      .getElementById("l")!
+      .dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }),
+      );
+  }
+
+  it("asks for no page while it lasts, a public prefetch settling at once", async () => {
+    document.body.innerHTML = LINK;
+    const prefetch = make();
+    epoch = NaN;
+    press();
+    fire(document.getElementById("l")!, "pointerover");
+    await prefetch.prefetch(at("/c/"));
+    await wait(40);
+    expect(asked).toEqual([]);
+    epoch = 1;
+    await prefetch.prefetch(at("/c/"));
+    expect(hrefs()).toEqual(["/c/"]);
+  });
+
+  it("drops the hover that waits out its delay as it starts", async () => {
+    document.body.innerHTML = LINK;
+    const prefetch = make();
+    fire(document.getElementById("l")!, "pointerover");
+    epoch = 1;
+    prefetch.drop();
+    await wait(40);
+    expect(asked).toEqual([]);
+    fire(document.getElementById("l")!, "pointerover", { clientX: 1 });
+    await wait(40);
+    expect(hrefs()).toEqual(["/b/"]);
+  });
+
+  it.each([
+    ["during", NaN],
+    ["before", 0],
+  ])("keeps no answer asked %s it", async (_name, started) => {
+    const prefetch = make();
+    let answer: (response: Response) => void = () => undefined;
+    replies = [() => new Promise((done) => (answer = done))];
+    const flying = prefetch.prefetch(at("/a/"));
+    epoch = started;
+    answer(shell());
+    if (started === 0) epoch = 1;
+    await flying;
+    expect(prefetch.take(at("/a/"))).toBeUndefined();
+  });
+
+  it("keeps no answer of a released press it started after", async () => {
+    document.body.innerHTML = LINK;
+    replies = [full()];
+    const prefetch = make();
+    press();
+    await wait(0);
+    fire(document, "pointercancel");
+    epoch = 1;
+    await wait(0);
+    expect(asked[0]!.signal.aborted).toBe(true);
+    expect(prefetch.take(at("/b/"))).toBeUndefined();
+  });
+});
+
+describe("the redirect of a prefetched page", () => {
+  it("is followed by a press alone, whose answer the click may take", async () => {
+    document.body.innerHTML =
+      '<a id="l" href="/b/">B</a><a id="m" href="/m/" data-next-layer="z">M</a>';
+    const prefetch = make();
+    await prefetch.prefetch(at("/a/"));
+    fire(document.getElementById("m")!, "pointerover");
+    await wait(40);
+    document
+      .getElementById("l")!
+      .dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }),
+      );
+    expect(redirects).toEqual(["manual", "manual", undefined]);
+  });
+});
+
+describe("the page on screen", () => {
+  it("is never prefetched through a link to itself or to a place on it", async () => {
+    document.body.innerHTML =
+      '<a id="l" href="">x</a><a id="m" href="#top">y</a><a id="n" href="#">z</a>';
+    const prefetch = make();
+    for (const id of ["l", "m", "n"]) {
+      fire(document.getElementById(id)!, "pointerover", { clientX: id.charCodeAt(0) });
+      await wait(40);
+    }
+    await prefetch.prefetch(location.href);
+    expect(asked).toEqual([]);
   });
 });
 

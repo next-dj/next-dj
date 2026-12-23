@@ -6,7 +6,7 @@ import logging
 from typing import TYPE_CHECKING, Final, Self
 
 from next.boundaries.ids import new_response_id, wire_id
-from next.caches import lock
+from next.caches import brief_lock
 from next.diagnostics import FailureLog
 
 from .markers import Group, JobPlan
@@ -64,7 +64,7 @@ class ResponseJobs:
         self.connections: tuple[Captured, ...] = ()
         self.snapshot: ContextSnapshot | None = None
         self.scope: RequestScope | None = None
-        self._lock = lock()
+        self._lock = brief_lock()
         self._count = 0
         self._instances = 0
         self._jobs: list[Job] = []

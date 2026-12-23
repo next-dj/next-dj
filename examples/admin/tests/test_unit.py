@@ -106,6 +106,15 @@ class TestActivityScope:
         assert not AdminActivityLog.objects.visible_to(editor).exists()
         assert not AdminActivityLog.objects.visible_to(AnonymousUser()).exists()
 
+    def test_the_totals_put_the_most_frequent_action_first(self) -> None:
+        for action in ("delete", "change", "add", "change"):
+            AdminActivityLog.objects.create(action=action, response_status=302)
+        assert list(AdminActivityLog.objects.by_action()) == [
+            {"action": "change", "entries": 2},
+            {"action": "add", "entries": 1},
+            {"action": "delete", "entries": 1},
+        ]
+
 
 class TestRegisteredRules:
     def test_the_admin_opens_to_staff_and_the_superuser(

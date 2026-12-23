@@ -2,11 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BeforeApply } from "./apply";
 import { createLayers } from "./layers";
 import type { DialogAdapter, Layers, LayersFactory, PopStateAdapter } from "./layers";
-import { createNavigation } from "./navigation";
 import { markBusy } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
-import { unloaded } from "./test-doubles";
+import { navigationOf, unloaded } from "./test-doubles";
 
 type Chunk = ReturnType<typeof unloaded<LayersFactory>>;
 
@@ -26,7 +25,7 @@ afterEach(() => {
 });
 
 function build(chunk: Chunk = unloaded<LayersFactory>("layers")) {
-  const navigation = createNavigation({ dispatch: () => undefined });
+  const navigation = navigationOf();
   const fired: string[] = [];
   const popped = vi.fn();
   const navigate = vi.fn<(href: string) => void>();

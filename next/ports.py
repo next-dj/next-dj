@@ -350,7 +350,7 @@ class ServerLoad(Protocol):
 
 
 class RouterStamp(Protocol):
-    """Sets the client router directives, a login or logout among them, on a response.
+    """Tells the runtime on an action response that a login or a logout ended a session.
 
     `next.router` sits above `next.forms`, so a form or action response reaches it here.
     """
@@ -358,7 +358,7 @@ class RouterStamp(Protocol):
     def __call__(
         self, response: HttpResponseBase, request: HttpRequest, /
     ) -> HttpResponseBase:
-        """Return `response` carrying the `X-Next-Router` directives of `request`."""
+        """Return `response`, with `X-Next-Router: clear` when `request` clears."""
 
 
 class ZoneMarking(Protocol):
@@ -558,7 +558,7 @@ def current_clock() -> Clock:
 
 
 def stamp_router(response: HttpResponseBase, request: HttpRequest) -> HttpResponseBase:
-    """Set the client router directives through the bound stamp, none when unbound."""
+    """Set the `clear` of `request` through the bound stamp, nothing when unbound."""
     stamp = router_stamp_slot.peek()
     return response if stamp is None else stamp(response, request)
 

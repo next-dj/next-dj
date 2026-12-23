@@ -110,7 +110,7 @@ export function createForms(deps: FormsDeps): Forms {
     if (shown === target.origin + target.pathname && rewrite(form, url))
       history.replace(url);
     // The wire stamps X-Next-Zone from request.zone, triggers pass intent, not headers.
-    void deps.fetch({ url, zone });
+    void deps.fetch({ url, zone, turn: "zone" });
   }
 
   // Inline validation on blur. The FormData drops file fields so a multipart form

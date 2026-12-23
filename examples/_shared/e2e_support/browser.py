@@ -4,13 +4,21 @@ import pathlib
 import re
 import tempfile
 import uuid
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import pytest
-from playwright.sync_api import ConsoleMessage, Error, Page, Request, Response, Route
+from playwright.sync_api import (
+    ConsoleMessage,
+    Error,
+    Locator,
+    Page,
+    Request,
+    Response,
+    Route,
+)
 
 from e2e_support.server import (
     DrainedServers,
@@ -347,6 +355,23 @@ def assert_same_document(page: Page) -> None:
         pytest.fail("the page reloaded, the marked document is gone")
 
 
+def history_entries(page: Page) -> list[str]:
+    """Return the path and query of every history entry of the tab, oldest first."""
+    return page.evaluate(
+        "() => navigation.entries().map((entry) => new URL(entry.url))"
+        ".map((url) => url.pathname + url.search)"
+    )
+
+
+def centre(element: Locator) -> tuple[float, float]:
+    """Return where to click an element by mouse, as a locator waits out a page load."""
+    element.scroll_into_view_if_needed()
+    box = element.bounding_box()
+    if box is None:
+        pytest.fail("the element to click is not on screen")
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
 def applied_count(page: Page) -> int:
     """Return how many patch applications the bridge has recorded so far."""
     return page.evaluate(
@@ -383,6 +408,37 @@ def wait_for_presence(page: Page, timeout: int = 10_000) -> None:
         ".some((entry) => entry.name === 'next:presence')",
         timeout=timeout,
     )
+
+
+@dataclass
+class HeldRequests:
+    """Requests a test keeps from the server until it releases them."""
+
+    when: Callable[[Request], bool]
+    routes: list[Route] = field(default_factory=list)
+    released: bool = False
+
+    def hold(self, route: Route) -> None:
+        """Keep a matching request, and pass on any other or a late one."""
+        if self.released or not self.when(route.request):
+            route.fallback()
+        else:
+            self.routes.append(route)
+
+    def release(self) -> None:
+        """Send the kept requests, and every later one as it comes."""
+        self.released = True
+        for route in self.routes:
+            route.fallback()
+
+
+def hold_requests(
+    page: Page, url: str, when: Callable[[Request], bool] = lambda _request: True
+) -> HeldRequests:
+    """Keep the requests to that URL which `when` picks from reaching the server."""
+    held = HeldRequests(when)
+    page.route(url, held.hold)
+    return held
 
 
 def _requested(page: Page) -> list[str]:

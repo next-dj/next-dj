@@ -198,6 +198,9 @@ Pass ``request`` whenever one exists, so the asset URLs of the envelope stay sco
        A same-site URL whose scheme differs from the scheme of the request stays whole, so an ``https`` target never lands on ``http``.
        Without the runtime, ``response()`` answers with a 303 to that target unless a ``fallback`` names another one.
        ``external=True`` skips same-host validation and takes an ``http`` or ``https`` URL that names its host alone, raising ``UnsafeHrefError`` otherwise, see :ref:`security-overview`.
+       ``refused: true`` marks the redirect the server sent in place of an action that never ran or did not run to its end, such as a login redirect.
+       The framework alone sets it.
+       The runtime follows such a ``visit`` once no action of the visitor is open, and not at all when a later action has moved the page or the answer of a logout action in the same tab leads it, see :ref:`topics-router-browser-leads`.
      - none
    * - ``meta``
      - ``meta()``, ``title()``
@@ -489,14 +492,21 @@ Status codes
    * - 200 with an envelope
      - Patches, including an invalid form.
        A validation error is state, not an HTTP failure.
+       A redirect a handler or an ``on_invalid`` hook returns, or one that denies an action, arrives this way too, as a ``visit``, with the cookies of the redirect and every header that does not describe its body.
+       The step redirect a wizard falls back to and a ``307`` or ``308`` of a handler or a hook to the origin of the request stay redirects, which the fetch follows.
+       A ``visit`` is a ``GET``, so a ``307`` or ``308`` keeps its method and its body only as a redirect, and one to another origin becomes a ``visit`` without the body, since no fetch of the runtime reaches it.
    * - 200 without an envelope
-     - The fetch followed a redirect, a guard bounce or a login wall.
-       The runtime performs a full navigation to ``response.url`` under the leave guard.
+     - The request reached a page, most often through a redirect, a guard bounce or a login wall.
+       The runtime performs a full navigation to ``response.url``.
+       For a safe method that navigation runs under the loop guard and waits for the actions of the visitor, and for a redirected mutation it takes the turn of that mutation, see :ref:`topics-router-browser-leads`.
+       A mutation that was not redirected stays in place and fires ``partial:error`` of kind ``http``.
    * - 204
      - A success with no patch to apply, for example a wizard advance with no redirect target.
        The runtime applies nothing.
    * - 303
      - A mutation succeeded with no runtime on the page, the plain ``POST`` then ``303`` then ``GET`` cycle.
+   * - Any redirect of a boundary reload
+     - The runtime does not follow it, so the boundary token stays with the page, and loads the page again under the loop guard.
    * - 400
      - An intent that did not validate, such as a zone no name in the batch declares, a bad origin, or a zone named on a dynamic page body.
    * - 403 without an envelope
@@ -509,8 +519,10 @@ Status codes
    * - 409
      - A version mismatch on a safe method, with an empty body.
        The runtime fully visits the URL the request was made against, which is the page that owns the zone rather than whatever the address bar holds.
+       The visit waits for the actions of the visitor, and a router navigation that lands in the meantime drops it.
        A mutation always runs.
-       The version mismatch then travels in the envelope version, and the client answers it with one full navigation under the leave guard.
+       The version mismatch then travels in the envelope version, and the client applies none of the envelope and reloads the page once under the loop guard, as background work.
+       An envelope that holds a ``visit`` performs that ``visit`` alone, since the page it opens brings the new version along.
    * - 421
      - A tunneled request to an action that answers over HTTP only, or one that rotated or flushed the session.
        For the first nothing ran, and the client repeats the request over ``fetch``.
@@ -519,13 +531,16 @@ Status codes
      - No envelope.
        The runtime swaps nothing and fires ``partial:error``.
 
-A safe-method zone GET that answers with a non-envelope navigates under the leave guard, the one the version-mismatch reload, the release reload and the reload of a refused boundary share.
-The guard records the cause of each leave in ``sessionStorage``, the address for a non-envelope and the expected version for a mismatch, and the page that leave produces reads it as it boots.
+A page load no action of the visitor asked for runs under the loop guard, so a page never reloads itself without end.
+It covers a zone GET that answers with a non-envelope, a ``visit`` in the answer of a zone GET, an inline validation, or a background mutation, a refused action, a version mismatch, another release, and a refused boundary.
+A ``visit`` a stream sends runs outside the guard, so a server may move an unattended screen from page to page.
+
+The guard records the cause of each load in ``sessionStorage``, the address for a non-envelope or a ``visit`` and the expected version for a mismatch, and the page that load produces reads it as it boots.
 A component deferred with ``load`` asks again on the freshly loaded page, so an expired session, a WAF stub, or a maintenance page that keeps answering non-envelope would otherwise loop the navigation.
-The same cause on the page its leave produced degrades to a ``partial:error`` of kind ``network`` for a non-envelope and of kind ``asset`` for a version, and leaves the page in place.
+The same cause on the page its load produced degrades to a ``partial:error`` of kind ``network`` for a non-envelope or a ``visit`` and of kind ``asset`` for a version, and leaves the page in place.
 A refused cause is handed to the next page as well, so a fault that lasts costs one navigation, while a page the cause spares hands on nothing.
 An unrelated cause navigates unless two forced loads in a row produced the page, so a chain between pages, or to an address that changes on every answer, stops after two hops.
-An address that answers a correct envelope again may be left for once more, and a browser whose ``sessionStorage`` keeps nothing never leaves on its own.
+An address that answers a correct envelope again may be left for once more, and a browser whose ``sessionStorage`` keeps nothing makes none of the guarded loads.
 
 .. _topics-partial-rendering-reference-more:
 
@@ -1086,7 +1101,7 @@ An ``AbortError`` never reaches this event.
    * - Kind
      - Cause
    * - ``{kind: "network", error, url?}``
-     - A fetch reject, a response body whose read fails after the headers arrived, a header name the browser refuses, a dropped stream connection, a ``next-end`` denial, whose code is the ``error``, a zone that still answers a non-envelope after the leave guard already navigated, or a target off the page's origin refused unsent.
+     - A fetch reject, a response body whose read fails after the headers arrived, a header name the browser refuses, a dropped stream connection, a ``next-end`` denial, whose code is the ``error``, a zone that still answers a non-envelope, or a background answer or a refused action that still leads to the same page, after the loop guard let one load through, or a target off the page's origin refused unsent.
        ``url`` is present only on a refused target.
    * - ``{kind: "timeout", url, error}``
      - An HTTP request that outlived its deadline and was aborted, so a mutation may have committed.
@@ -1097,8 +1112,8 @@ An ``AbortError`` never reaches this event.
    * - ``{kind: "op", op, error, target?}``
      - A thrown or unknown verb mid-apply, where ``op`` names the verb and ``target`` is the human-readable address of the patch, present only when the op carried a recognised target.
    * - ``{kind: "asset", error, url?}``
-     - A stylesheet that failed to load, a runtime of another release or a version mismatch surviving a reload, a reload target off the page's origin, or a runtime chunk or a route table that failed to load.
-       ``url`` is absent for a stylesheet and for a runtime of another release.
+     - A stylesheet that failed to load, a runtime of another release or a version mismatch surviving a reload, or a runtime chunk or a route table that failed to load.
+       ``url`` is present only for a chunk and for the route table.
    * - ``{kind: "csrf", error, url?}``
      - A deferred CSRF token the runtime could not fetch, where ``url`` names the mutation that never left.
    * - ``{kind: "undelivered", url, reason}``

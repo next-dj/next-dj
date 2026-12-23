@@ -45,7 +45,7 @@ from next.ports import (
     stamp_router,
     zone_marking_slot,
 )
-from next.router.navigation import action_marking, stamp
+from next.router.navigation import action_marking, stamp_action
 from next.seo.ports import SeoRoutesImpl
 from next.testing import ManualClock
 from next.urls.manager import _LazyUrlPatterns
@@ -133,8 +133,8 @@ class TestAppComposition:
     def test_the_deferrals_slot_holds_the_assembled_inline_sink(self) -> None:
         assert deferrals_slot.get() is inline_sink
 
-    def test_the_router_stamp_slot_holds_the_router_stamp(self) -> None:
-        assert router_stamp_slot.get() is stamp
+    def test_the_router_stamp_slot_holds_the_action_stamp(self) -> None:
+        assert router_stamp_slot.get() is stamp_action
 
     def test_the_zone_marking_slot_holds_the_action_marking(self) -> None:
         assert zone_marking_slot.get() is action_marking
@@ -153,7 +153,7 @@ class TestAppComposition:
 
 
 class TestStampRouter:
-    """`stamp_router` sets the router directives through the bound stamp, bound or not."""
+    """`stamp_router` answers through the bound stamp, or keeps the response as is."""
 
     def test_a_bound_stamp_receives_the_response(self) -> None:
         slot: PortSlot[object] = PortSlot("router stamp port")

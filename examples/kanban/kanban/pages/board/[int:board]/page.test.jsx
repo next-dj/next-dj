@@ -499,6 +499,36 @@ describe("Board", () => {
     expect(document.querySelector("[data-kanban-card-pending]")).toBeNull();
   });
 
+  it("keeps a created card through the rollback of a later move", async () => {
+    render(<Board />);
+    submitNewCard(2, "Write docs");
+    await runtime.answer("ok", { location: "http://localhost/board/1/?created=77" });
+    dropOn(2);
+    await runtime.answer("error");
+    expect(cardIn(1, 10)).toBeTruthy();
+    expect(cardIn(2, 77)).toHaveTextContent("Write docs");
+  });
+
+  it("counts a created card the server already delivered once in a rollback", async () => {
+    render(<Board />);
+    submitNewCard(2, "Write docs");
+    const columns = structuredClone(mockBoard.columns);
+    columns[1].cards = [{ id: 77, title: "Write docs", position: 0 }];
+    runtime.emit("context-updated", serverBoard(columns));
+    await runtime.answer("ok", { location: "http://localhost/board/1/?created=77" });
+    dropOn(2);
+    await runtime.answer("error");
+    expect(document.querySelectorAll("[data-kanban-card='77']")).toHaveLength(1);
+  });
+
+  it("rolls back a create the server refused with a login to visit", async () => {
+    render(<Board />);
+    submitNewCard(2, "Write docs");
+    await runtime.answer("error", { location: "http://localhost/sign-in/" });
+    expect(screen.queryByText("Write docs")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(/rolled back/);
+  });
+
   it("rolls back the new card when the server rejects it", async () => {
     render(<Board />);
     submitNewCard(2, "Over the limit");

@@ -1,0 +1,10 @@
+<ul aria-label="Entries per action" class="flex flex-wrap gap-3 text-sm">
+  {% for total in totals %}
+    <li class="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
+      <span class="rounded-full bg-muted px-2 py-0.5 text-xs">{{ total.action }}</span>
+      <span data-action-total="{{ total.action }}" class="font-semibold tabular-nums">{{ total.entries }}</span>
+    </li>
+  {% empty %}
+    <li class="text-muted-foreground">Nothing to count yet.</li>
+  {% endfor %}
+</ul>

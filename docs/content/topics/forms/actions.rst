@@ -166,8 +166,8 @@ The default implementation on ``BaseModelForm`` calls ``self.save()`` then follo
 See `Success feedback`_ for the ``success_url`` contract.
 
 The return value follows the same contract as a handler function, checked in a fixed order.
-Any :class:`~django.http.HttpResponseBase` instance passes through unchanged, and that check runs first, so an ``HttpResponse``, a :class:`~django.http.StreamingHttpResponse`, a :class:`~django.http.FileResponse`, and every rich response type the framework ships reach the client untouched.
-A streamed or file response stays untouched on a partial request too, where only a redirect and ``None`` turn into a patch envelope.
+Any :class:`~django.http.HttpResponseBase` instance is taken as the answer, and that check runs first, so an ``HttpResponse``, a :class:`~django.http.StreamingHttpResponse`, a :class:`~django.http.FileResponse`, and every rich response type the framework ships reach the client as returned.
+Under the client runtime a redirect and ``None`` turn into a patch envelope, and a streamed or file response stays untouched there too.
 A string becomes the body of an HTTP 200 response, never a redirect target.
 ``None`` triggers a re-render of the origin page with HTTP 200.
 A model instance with a ``get_absolute_url`` method redirects to that URL, the ``CreateView``-style idiom for a handler that saves and shows the result.
@@ -199,7 +199,8 @@ It runs for a form that fails validation, for a refusal raised from a handler, `
 ``self`` is the bound form with its errors.
 The hook resolves through the injector like ``on_valid``, with ``request`` by its name, URL kwargs by name, and the dependency cache the dispatch shares, and an ``async def`` one raises ``AsyncCallableError`` when its class registers.
 The dispatcher calls it once the action transaction has closed and before the backend shapes the response, so a write the hook makes commits on its own.
-A response passes through unchanged, a string becomes the body of an HTTP 200 response, and a model instance with a ``get_absolute_url`` method redirects to that URL.
+A response answers the request, a string becomes the body of an HTTP 200 response, and a model instance with a ``get_absolute_url`` method redirects to that URL.
+Under the client runtime a redirect of the hook arrives as a ``visit``, like the redirect of a handler.
 ``None``, the default, leaves the answer to the ``ResponseShaper`` of the backend and the default re-render, see :doc:`validation-rerender`.
 Any other return value raises ``TypeError``.
 The hook lives on ``next.forms.Form`` and ``next.forms.ModelForm``, so a plain ``django.forms.Form``, a wizard step among them, always takes the default answer.
@@ -595,6 +596,8 @@ The login of the static guard runs before the pages admit the request, since it 
 Both run ahead of ``get_initial``, form binding, and the handler, so a request the static guard denies builds no form and runs no handler.
 An anonymous user is redirected to ``LOGIN_URL`` with ``next`` set to the return page, the host of the layer for a POST fired inside one and the posted origin page otherwise, see :doc:`/content/ref/forms`.
 A refusal of the owner page or the origin page sends its login to the same return page.
+Under the client runtime a redirect of the static guard, of a page rule, of a guard step, or of a permission hook arrives as a ``visit`` marked ``refused``, which waits for the other actions of the visitor, see :ref:`topics-router-browser-leads`.
+A login redirect the handler returns itself carries no such mark and counts as the answer of the action.
 An authenticated user missing a permission gets :exc:`~django.core.exceptions.PermissionDenied`, which Django renders as HTTP 403.
 A missing or unresolvable ``_next_form_origin`` answers 400 and a POST whose serving page lies outside the directory of a guarded page answers 403, both before the guard runs, see :doc:`/content/security/actions`.
 
@@ -710,7 +713,8 @@ The hooks share one return contract.
 - ``None`` or ``True`` allows and the pipeline continues.
 - ``False`` denies with HTTP 403.
 - Raising :exc:`~django.core.exceptions.PermissionDenied` denies with HTTP 403.
-- Returning an ``HttpResponse``, including a redirect, short-circuits and that response is returned verbatim.
+- Returning an ``HttpResponse``, including a redirect, short-circuits and that response answers the request.
+  Under the client runtime a redirect arrives as a ``visit``, see :doc:`/content/security/actions`.
 - Any other return type raises ``TypeError``, so a misconfigured gate fails loudly.
 
 The ``HttpResponse`` return is how an anonymous visitor is sent to a login page or a paywall instead of receiving a bare 403, a decision the static ``login_required`` redirect cannot express per request.

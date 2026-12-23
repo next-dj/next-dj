@@ -1092,7 +1092,6 @@ describe("createSse", () => {
           headers: { "content-type": CONTENT_TYPE },
         });
       },
-      navigate: () => undefined,
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: createCsrf({ mint: chunkModules.csrf }),
@@ -1114,7 +1113,6 @@ describe("createSse", () => {
     sse.scan(document);
     const wire = new PlainWire({
       fetch: () => Promise.reject(new Error("no HTTP fallback")),
-      navigate: () => undefined,
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: createCsrf({ mint: chunkModules.csrf }),

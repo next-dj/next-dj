@@ -5,6 +5,7 @@ import type { PartialSurface } from "./partial";
 import { createPrefetch } from "./prefetch";
 import { createDefer } from "./defer";
 import { createHistory } from "./history";
+import type { BeforeApply } from "./apply";
 import type { DialogAdapter } from "./layers";
 import { ACCEPT, CONTENT_TYPE, MAX_LAYOUTS, STREAM_ACCEPT } from "./protocol";
 import { createReader } from "./reader";
@@ -31,6 +32,7 @@ interface Host extends RouterHost {
   watching: number;
   states: Entry[];
   assigned: string[];
+  jumped: string[];
   listens: number;
   stops: number;
 }
@@ -166,6 +168,11 @@ function fakeHost(): Host {
     },
     states: [],
     assigned: [],
+    jumped: [],
+    jump(href) {
+      host.jumped.push(href);
+      location.hash = new URL(href).hash;
+    },
     listens: 0,
     stops: 0,
     listen(handler) {
@@ -182,9 +189,6 @@ function fakeHost(): Host {
     replace(entry, href) {
       host.states.push(entry);
       history.replaceState(entry, "", href);
-    },
-    assign(href) {
-      host.assigned.push(href);
     },
   };
   return host;
@@ -239,8 +243,12 @@ function setup(options: Options = {}) {
   });
   surface = runtime.partial;
   kernel = runtime.kernel;
-  surface._configure({ reload, ...(options.dialog ? { dialog: options.dialog } : {}) });
   const host = fakeHost();
+  surface._configure({
+    reload,
+    navigate: (href) => host.assigned.push(href),
+    ...(options.dialog ? { dialog: options.dialog } : {}),
+  });
   const events: string[] = [];
   const ends: Detail[] = [];
   for (const name of ["before", "start", "before-swap", "commit", "end", "error"])
@@ -314,6 +322,13 @@ function submit(form: Element, submitter: HTMLElement | null = null): boolean {
   return event.defaultPrevented;
 }
 
+// One layer open until it is closed.
+function openLayer() {
+  let size = 1;
+  vi.spyOn(surface.layers, "size").mockImplementation(() => size);
+  return vi.spyOn(surface.layers, "close").mockImplementation(() => void (size -= 1));
+}
+
 function heading(): string | null {
   return document.querySelector("main h1")?.textContent ?? null;
 }
@@ -368,6 +383,7 @@ describe("link ownership", () => {
       {},
     ],
     ["a fragment of this page", '<a id="l" href="#top">x</a>', {}],
+    ["the top of this page", '<a id="l" href="#">x</a>', {}],
     ["an excluded prefix", '<a id="l" href="/static/app.css">x</a>', {}],
     ["another scheme", '<a id="l" href="mailto:a@b.c">x</a>', {}],
     ["another origin", '<a id="l" href="https://elsewhere.example/b/">x</a>', {}],
@@ -383,6 +399,15 @@ describe("link ownership", () => {
     expect(click(document.getElementById("l")!, init)).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
     expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("asks for the page itself through a link with an empty href", async () => {
+    setup({ page: '<a id="l" href="">x</a>' });
+    serve();
+    const done = settled();
+    expect(click(document.getElementById("l")!)).toBe(true);
+    await done;
+    expect(calls.map(({ url }) => url)).toEqual([location.origin + "/"]);
   });
 
   it("ignores a click that reaches no element", () => {
@@ -738,12 +763,11 @@ describe("links the partial runtime handles", () => {
     "leaves %s to the boundary bundle bound after it",
     async (_name, page, reloads) => {
       const events = own(page, false);
-      const reloaded = vi.fn<() => void>();
-      createDefer(kernel, { signal: listening.signal }, reloaded);
+      createDefer(kernel, { signal: listening.signal });
       serve(answer({ version: "v1", ops: [] }));
       expect(click(link())).toBe(true);
       await wait(10);
-      expect(reloaded).toHaveBeenCalledTimes(reloads);
+      expect(reload).toHaveBeenCalledTimes(reloads);
       expect(routed()).toBe(false);
       expect(events).not.toContain("start");
     },
@@ -1668,11 +1692,7 @@ describe("the visit pipeline", () => {
   it("closes the open layers and replaces their entry instead of pushing", async () => {
     const { router } = setup();
     serve(answer(envelope()));
-    vi.spyOn(surface.layers, "size")
-      .mockReturnValueOnce(1)
-      .mockReturnValueOnce(1)
-      .mockReturnValue(0);
-    const close = vi.spyOn(surface.layers, "close").mockImplementation(() => undefined);
+    const close = openLayer();
     const length = history.length;
     await router.visit("/b/");
     expect(close).toHaveBeenCalledTimes(1);
@@ -1762,25 +1782,27 @@ describe("the history seam", () => {
     expect(keeper.leave).toHaveBeenCalledWith(expect.any(String), undefined);
   });
 
-  it("flushes on a request that may change state and on a clearing response", () => {
+  it("flushes as a mutation starts and ends, and on a clearing response", async () => {
     const keeper = stubKeeper();
     const { router } = setup({ keeper });
-    const request = (method: string): boolean =>
-      document.dispatchEvent(
-        new CustomEvent("partial:before-request", { detail: { method } }),
-      );
-    request("GET");
+    const patches = (): Response => answer({ version: "", ops: [] });
+    serve(patches(), patches(), patches());
+    await surface.fetch({ url: "/p/", zone: "flash" });
+    await surface.fetch({ url: "/p/", method: "POST", abortable: true });
     expect(keeper.flush).not.toHaveBeenCalled();
-    request("POST");
+    const sent = surface.fetch({ url: "/p/", method: "POST" });
     expect(keeper.flush).toHaveBeenCalledTimes(1);
+    await sent;
+    expect(keeper.flush).toHaveBeenCalledTimes(2);
     const cleared = new Response("", { headers: { "X-Next-Router": "clear" } });
     surface.apply({ version: "", ops: [] }, { response: new Response("") });
     surface.apply({ version: "", ops: [] });
-    expect(keeper.flush).toHaveBeenCalledTimes(1);
-    surface.apply({ version: "", ops: [] }, { response: cleared });
     expect(keeper.flush).toHaveBeenCalledTimes(2);
-    router.flush();
+    surface.apply({ version: "", ops: [] }, { response: cleared });
     expect(keeper.flush).toHaveBeenCalledTimes(3);
+    router.flush();
+    expect(keeper.flush).toHaveBeenCalledTimes(4);
+    expect(keeper.drop.mock.calls).toEqual([[undefined], [true], [undefined], [true]]);
   });
 
   it("loads the intent chunk and the reader on idle through the runtime's loader", () => {
@@ -2392,6 +2414,976 @@ describe("focus, announcement and progress", () => {
   });
 });
 
+describe("a visit and a mutation", () => {
+  const MUTATION = { url: "/act/", method: "POST" };
+  const CLEAR = { "X-Next-Router": "clear" };
+  const at = (path: string): string => `${location.origin}${path}`;
+  const urls = (): string[] => calls.map(({ url }) => url);
+  const visits = (href: string): Detail => ({ op: "visit", href });
+
+  function patches(
+    ops: Detail[] = [],
+    headers: Record<string, string> = {},
+    extra: Detail = {},
+  ): Response {
+    return answer({ version: "", ops, ...extra }, headers);
+  }
+
+  // The answers in the order the requests leave, each one released by the case.
+  function holding(count: number, options: Options = {}) {
+    const answers = Array.from({ length: count }, held);
+    serve(...answers.map(([reply]) => reply));
+    const made = setup(options);
+    const release = async (index: number, response: Response): Promise<void> => {
+      answers[index]![1](response);
+      await wait(0);
+    };
+    return { ...made, release };
+  }
+
+  const crumbs = envelope("<main><h1>B</h1></main>");
+
+  it("asks for the visit again once the mutation left the page in place", async () => {
+    const h = holding(3);
+    const first = h.router.visit("/b/", { replace: true });
+    const sent = surface.fetch(MUTATION);
+    await first;
+    expect(calls[0]!.signal!.aborted).toBe(true);
+    expect(h.ends.at(-1)).toMatchObject({ status: "superseded" });
+    await h.release(1, patches());
+    await expect(sent).resolves.toMatchObject({ status: "ok" });
+    const length = history.length;
+    await h.release(2, answer(crumbs));
+    expect(urls()).toEqual([at("/b/"), at("/act/"), at("/b/")]);
+    expect(heading()).toBe("B");
+    expect(history.length).toBe(length);
+    expect(h.events.filter((name) => name === "before")).toHaveLength(1);
+    expect(h.events.filter((name) => name === "start")).toHaveLength(2);
+    expect(h.ends.at(-1)).toMatchObject({ status: "complete" });
+    expect(h.host.assigned).toEqual([]);
+  });
+
+  it.each<[string, () => Response]>([
+    [
+      "an invalid form",
+      () =>
+        patches([], {}, { form: { uid: "u", valid: false, errors: { a: ["no"] } } }),
+    ],
+    ["a server error", () => new Response("boom", { status: 500 })],
+  ])("leaves the visitor on the page with %s", async (_name, reply) => {
+    const h = holding(2);
+    void h.router.visit("/b/");
+    void surface.fetch(MUTATION);
+    await h.release(1, reply());
+    await wait(0);
+    expect(urls()).toEqual([at("/b/"), at("/act/")]);
+    expect(heading()).toBe("Home");
+    expect(document.documentElement.hasAttribute("data-next-navigating")).toBe(false);
+    expect(kernel.once("")).toBe(true);
+  });
+
+  it("leaves for the mutation that asks to, the visit forgotten", async () => {
+    const h = holding(2);
+    void h.router.visit("/b/");
+    void surface.fetch(MUTATION);
+    await h.release(1, patches([visits("/done/")]));
+    expect(h.host.assigned).toEqual([at("/done/")]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("asks again when the mutation was told to stay where it is", async () => {
+    const h = holding(3);
+    void h.router.visit("/b/");
+    void surface.fetch({ ...MUTATION, navigate: false });
+    await h.release(1, patches([visits("/done/")]));
+    await h.release(2, answer(crumbs));
+    expect(heading()).toBe("B");
+    expect(h.host.assigned).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a refused mutation",
+      { op: "visit", href: "/login/", refused: true },
+      ["/login/"],
+    ],
+    ["one that moved the page", { op: "url", href: "/moved/" }, []],
+  ])("never asks again after %s", async (_name, op, assigned) => {
+    const h = holding(2);
+    void h.router.visit("/b/");
+    void surface.fetch(MUTATION);
+    await h.release(1, patches([op]));
+    expect(calls).toHaveLength(2);
+    expect(h.host.assigned).toEqual(assigned.map(at));
+  });
+
+  it("is stopped once, whatever mutations follow", async () => {
+    const h = holding(4);
+    void h.router.visit("/b/");
+    void surface.fetch(MUTATION);
+    await h.release(1, patches());
+    void surface.fetch({ ...MUTATION, url: "/next/" });
+    expect(calls[2]!.signal!.aborted).toBe(false);
+    await h.release(3, patches());
+    expect(calls[2]!.signal!.aborted).toBe(false);
+    await h.release(2, answer(crumbs));
+    expect(heading()).toBe("B");
+    expect(urls()).toEqual(["/b/", "/act/", "/b/", "/next/"].map(at));
+    expect(h.seams.going()).toBe("");
+  });
+
+  it("is stopped by a form sent after an older one has ended", async () => {
+    const h = holding(4);
+    void surface.fetch(MUTATION);
+    void h.router.visit("/b/");
+    await h.release(0, patches());
+    void surface.fetch({ ...MUTATION, url: "/next/" });
+    expect(calls[2]!.signal!.aborted).toBe(true);
+    await h.release(
+      3,
+      patches([], {}, { form: { uid: "u", valid: false, errors: {} } }),
+    );
+    expect([calls.length, heading()]).toEqual([4, "Home"]);
+    expect(h.seams.going()).toBe("");
+  });
+
+  it("gives way to a visit asked while the mutation was in flight", async () => {
+    const h = holding(4);
+    void h.router.visit("/b/");
+    void surface.fetch(MUTATION);
+    void h.router.visit("/c/");
+    await h.release(1, patches());
+    await h.release(3, answer(envelope("<main><h1>C</h1></main>", "/c/")));
+    expect(heading()).toBe("C");
+    expect(urls()).toEqual([at("/b/"), at("/act/"), at("/c/"), at("/c/")]);
+  });
+
+  describe("a page asked for beside a mutation", () => {
+    const page = (): Response => answer(envelope("<main><h1>Page</h1></main>"));
+
+    it("is asked for again once that wrote before it came", async () => {
+      const h = holding(3);
+      void surface.fetch(MUTATION);
+      void h.router.visit("/b/");
+      await h.release(0, patches());
+      expect(calls[1]!.signal!.aborted).toBe(true);
+      expect(heading()).toBe("Home");
+      const { length } = history;
+      await h.release(2, page());
+      expect([heading(), history.length]).toEqual(["Page", length + 1]);
+      expect(urls()).toEqual([at("/act/"), at("/b/"), at("/b/")]);
+      expect(h.events.filter((name) => name === "before")).toHaveLength(1);
+      expect(h.seams.going()).toBe("");
+    });
+
+    it("is asked for again once, after the last mutation it was asked beside", async () => {
+      const h = holding(4);
+      void surface.fetch(MUTATION);
+      void surface.fetch({ ...MUTATION, url: "/next/" });
+      void h.router.visit("/b/");
+      await h.release(0, patches());
+      expect(calls).toHaveLength(3);
+      await h.release(1, patches());
+      await h.release(3, page());
+      expect([calls.length, heading()]).toEqual([4, "Page"]);
+    });
+
+    it.each<[string, () => Response]>([
+      [
+        "was invalid",
+        () => patches([], {}, { form: { uid: "u", valid: false, errors: {} } }),
+      ],
+      ["asked to leave", () => patches([visits("/done/")])],
+    ])("goes on once the mutation %s", async (_name, reply) => {
+      const h = holding(2);
+      void surface.fetch(MUTATION);
+      void h.router.visit("/b/");
+      await h.release(0, reply());
+      expect(calls[1]!.signal!.aborted).toBe(false);
+      await h.release(1, page());
+      expect([calls.length, heading()]).toEqual([2, "Page"]);
+      expect(h.seams.going()).toBe("");
+      expect(h.host.assigned).toEqual([]);
+    });
+
+    it("goes on past a mutation its lock dropped", async () => {
+      const h = holding(3);
+      const locked = { ...MUTATION, uid: "u" };
+      void surface.fetch(locked);
+      const twin = surface.fetch(locked);
+      void h.router.visit("/b/");
+      await expect(twin).resolves.toMatchObject({ status: "dropped" });
+      await h.release(1, page());
+      expect([calls.length, heading()]).toEqual([2, "Page"]);
+    });
+
+    it("stays as it is once it is on screen", async () => {
+      const h = holding(2);
+      void surface.fetch(MUTATION);
+      void h.router.visit("/b/");
+      await h.release(1, page());
+      await h.release(0, patches());
+      expect([calls.length, heading()]).toEqual([2, "Page"]);
+      expect(h.seams.going()).toBe("");
+    });
+
+    it("keeps its address and shows no layer of a form it overtook", async () => {
+      const open = vi.fn(() => Promise.resolve());
+      const h = holding(2);
+      vi.spyOn(surface.layers, "open").mockImplementation(open);
+      void surface.fetch(MUTATION);
+      void h.router.visit("/b/");
+      await h.release(1, page());
+      const ops = [{ op: "url", href: "/step/2/" }, { op: "layer.open" }];
+      await h.release(0, patches(ops));
+      expect([location.pathname, heading()]).toEqual(["/b/", "Page"]);
+      expect(open).not.toHaveBeenCalled();
+    });
+  });
+
+  it("lands nothing over what a later action put on the page it was to replace", async () => {
+    const h = holding(1);
+    void h.router.visit("/b/");
+    const layer = kernel.act();
+    layer.land();
+    layer.end();
+    await h.release(0, answer(crumbs));
+    expect([heading(), h.host.assigned]).toEqual(["Home", []]);
+    expect(h.seams.going()).toBe("");
+  });
+
+  it("goes as a document over the one on its way, asked once by the page", async () => {
+    const h = holding(1);
+    void surface.fetch(MUTATION);
+    await h.release(0, patches([visits("/done/")]));
+    expect(click(document.getElementById("b")!)).toBe(true);
+    await wait(0);
+    expect(h.host.assigned).toEqual([at("/done/"), at("/b/")]);
+    expect(h.events.filter((name) => name === "before")).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    expect(h.seams.going()).toBe("");
+  });
+
+  it("goes on through a mutation in the background and through a validation", async () => {
+    const h = holding(3);
+    void h.router.visit("/b/");
+    void surface.fetch({ ...MUTATION, background: true });
+    void surface.fetch({ ...MUTATION, abortable: true });
+    expect(calls[0]!.signal!.aborted).toBe(false);
+    await h.release(0, answer(crumbs));
+    expect(heading()).toBe("B");
+  });
+
+  it("asks again for a visit set aside while it waited for the reader", async () => {
+    const load = vi.fn<Load>(() => new Promise(() => undefined));
+    const h = holding(3, { kernel: { load } });
+    void h.router.visit("/b/");
+    await h.release(
+      0,
+      new Response("", { headers: { "content-type": "text/event-stream" } }),
+    );
+    void surface.fetch(MUTATION);
+    await h.release(1, patches());
+    await h.release(2, answer(crumbs));
+    expect(heading()).toBe("B");
+  });
+
+  describe("while the route table is on its way", () => {
+    const ROUTES = "/_next/routes/abc/";
+    const PAGES = { ...SETTINGS, scope: undefined, routes: ROUTES };
+    const table = (): Response =>
+      new Response(JSON.stringify({ base: "/", slash: true, routes: ["+b/$"] }), {
+        headers: { "content-type": "application/json" },
+      });
+    const questions = (events: string[]): number =>
+      events.filter((name) => name === "before").length;
+    const link = (): Element => document.getElementById("b")!;
+
+    function refusing(): void {
+      document.addEventListener("router:before", (event) => event.preventDefault(), {
+        signal: listening.signal,
+      });
+    }
+
+    it("sets the visit aside and decides it again, asking the page once", async () => {
+      const h = holding(3, { router: PAGES });
+      expect(click(link())).toBe(true);
+      void surface.fetch(MUTATION);
+      await h.release(1, patches());
+      expect(urls()).toEqual([at(ROUTES), at("/act/")]);
+      expect(questions(h.events)).toBe(0);
+      await h.release(0, table());
+      await h.release(2, answer(crumbs));
+      expect(urls()).toEqual([at(ROUTES), at("/act/"), at("/b/")]);
+      expect(heading()).toBe("B");
+      expect(questions(h.events)).toBe(1);
+    });
+
+    it("asks the page once for a visit whose question sends a form", async () => {
+      const h = holding(4, { router: PAGES });
+      document.addEventListener("router:before", () => void surface.fetch(MUTATION), {
+        signal: listening.signal,
+      });
+      click(link());
+      await h.release(0, table());
+      expect(urls()).toEqual([at(ROUTES), at("/act/"), at("/b/")]);
+      await h.release(1, patches());
+      await h.release(3, answer(crumbs));
+      expect(heading()).toBe("B");
+      expect(questions(h.events)).toBe(1);
+      expect(calls).toHaveLength(4);
+    });
+
+    it.each([
+      ["waits for the click that took the place of one", false, []],
+      ["goes once the page refused the click that took its place", true, ["/done/"]],
+    ])("an older leave %s", async (_name, vetoed, assigned) => {
+      const h = holding(3, { router: PAGES });
+      if (vetoed) refusing();
+      void surface.fetch(MUTATION);
+      click(link());
+      await h.release(1, patches([visits("/done/")]));
+      click(link());
+      await wait(0);
+      expect(h.host.assigned).toEqual([]);
+      await h.release(0, table());
+      if (!vetoed) await h.release(2, answer(crumbs));
+      expect(h.host.assigned).toEqual(assigned.map(at));
+      expect(heading()).toBe(vetoed ? "Home" : "B");
+    });
+
+    it("keeps an older leave waiting for the visit the page asks instead", async () => {
+      const h = holding(3, { router: PAGES });
+      document.addEventListener(
+        "router:before",
+        (event) => {
+          event.preventDefault();
+          void h.router.visit("/b/?instead");
+        },
+        { once: true, signal: listening.signal },
+      );
+      void surface.fetch(MUTATION);
+      click(link());
+      await h.release(1, patches([visits("/done/")]));
+      click(link());
+      await h.release(0, table());
+      expect(h.host.assigned).toEqual([]);
+      await h.release(2, answer(crumbs));
+      expect(h.host.assigned).toEqual([]);
+      expect(heading()).toBe("B");
+    });
+
+    it("lets the page refuse a visit a mutation set aside", async () => {
+      const h = holding(2, { router: PAGES });
+      refusing();
+      click(link());
+      void surface.fetch(MUTATION);
+      await h.release(1, patches());
+      await h.release(0, table());
+      expect(urls()).toEqual([at(ROUTES), at("/act/")]);
+      expect(h.seams.going()).toBe("");
+      expect(kernel.once("")).toBe(true);
+    });
+
+    it("forgets a visit the page refused, whatever a mutation answers later", async () => {
+      const h = holding(3, { router: PAGES });
+      refusing();
+      click(link());
+      await h.release(0, table());
+      expect(h.seams.going()).toBe("");
+      void surface.fetch(MUTATION);
+      await h.release(1, patches());
+      void surface.fetch({ ...MUTATION, url: "/out/" });
+      await h.release(2, patches([], CLEAR));
+      expect(urls()).toEqual([at(ROUTES), at("/act/"), at("/out/")]);
+      expect(h.host.assigned).toEqual([]);
+    });
+
+    it.each([
+      ["asks it as a document once the page let it through", false, ["/b/"]],
+      ["drops it once the page refused it", true, ["/login/"]],
+    ])("%s when the session ends meanwhile", async (_name, vetoed, assigned) => {
+      const h = holding(2, { router: PAGES });
+      if (vetoed) refusing();
+      void surface.fetch(MUTATION);
+      click(link());
+      await h.release(1, patches([visits("/login/")], CLEAR));
+      await h.release(0, table());
+      expect(h.host.assigned).toEqual(assigned.map(at));
+      expect(calls).toHaveLength(2);
+      expect(questions(h.events)).toBe(1);
+      expect(h.seams.going()).toBe("");
+    });
+  });
+
+  it.each<[string, () => Response]>([
+    [
+      "an invalid form",
+      () => patches([], {}, { form: { uid: "u", valid: false, errors: {} } }),
+    ],
+    ["a server error", () => new Response("boom", { status: 500 })],
+  ])("asks again for the page Back moved to, even after %s", async (_name, reply) => {
+    const h = holding(4, { keeper: { pop: vi.fn(() => undefined) } });
+    const home = history.state as Entry;
+    void h.router.visit("/b/");
+    await h.release(0, answer(crumbs));
+    pop(home);
+    await wait(0);
+    void surface.fetch(MUTATION);
+    await h.release(2, reply());
+    await h.release(3, answer(envelope("<main><h1>Fresh</h1></main>", "/")));
+    expect(urls()).toEqual([at("/b/"), at("/"), at("/act/"), at("/")]);
+    expect(heading()).toBe("Fresh");
+  });
+
+  it("leaves Back behind for a mutation that asks to leave", async () => {
+    const h = holding(3, { keeper: { pop: vi.fn(() => undefined) } });
+    const home = history.state as Entry;
+    void h.router.visit("/b/");
+    await h.release(0, answer(crumbs));
+    pop(home);
+    await wait(0);
+    void surface.fetch(MUTATION);
+    await h.release(2, patches([visits("/done/")]));
+    expect(calls).toHaveLength(3);
+    expect(h.host.assigned).toEqual([at("/done/")]);
+  });
+
+  it("asks again after a mutation its lock dropped, as nothing changed", async () => {
+    const h = holding(4);
+    const locked = { ...MUTATION, uid: "u" };
+    void surface.fetch(locked);
+    void h.router.visit("/b/");
+    await expect(surface.fetch(locked)).resolves.toMatchObject({ status: "dropped" });
+    await wait(0);
+    await h.release(2, answer(crumbs));
+    expect(urls()).toEqual([at("/act/"), at("/b/"), at("/b/")]);
+    expect(heading()).toBe("B");
+  });
+
+  it("asks again after a queued mutation a later one replaced", async () => {
+    const h = holding(4);
+    const submit = () => surface.submit({ action: "/act/", key: "k" });
+    void submit();
+    void h.router.visit("/b/");
+    const queued = submit();
+    void submit();
+    await expect(queued).resolves.toMatchObject({ status: "dropped" });
+    await h.release(0, patches());
+    expect(urls()).toEqual([at("/act/"), at("/b/"), at("/act/")]);
+    await h.release(2, patches());
+    await h.release(3, answer(crumbs));
+    expect(heading()).toBe("B");
+  });
+
+  it("waits for no mutation that starts once the first it waits for ended", async () => {
+    const h = holding(5);
+    void h.router.visit("/b/");
+    void surface.fetch(MUTATION);
+    void surface.fetch({ ...MUTATION, url: "/next/" });
+    await h.release(1, patches());
+    void surface.fetch({ ...MUTATION, url: "/later/" });
+    await h.release(2, patches());
+    expect(urls().at(-1)).toBe(at("/b/"));
+    await h.release(4, answer(crumbs));
+    expect(heading()).toBe("B");
+  });
+
+  it("keeps the message of either mutation that stopped a visit", async () => {
+    const h = holding(3);
+    void h.router.visit("/b/");
+    void surface.fetch(MUTATION);
+    void surface.fetch({ ...MUTATION, url: "/next/" });
+    await h.release(
+      1,
+      patches([], {}, { form: { uid: "u", valid: false, errors: {} } }),
+    );
+    await h.release(2, patches());
+    expect(calls).toHaveLength(3);
+    expect(h.seams.going()).toBe("");
+  });
+
+  it("asks again once for two mutations of one moment", async () => {
+    const h = holding(4);
+    void h.router.visit("/b/");
+    void surface.fetch(MUTATION);
+    void surface.fetch({ ...MUTATION, url: "/next/" });
+    await h.release(1, patches());
+    expect(calls).toHaveLength(3);
+    await h.release(2, patches());
+    const length = history.length;
+    await h.release(3, answer(crumbs));
+    expect(urls()).toEqual([at("/b/"), at("/act/"), at("/next/"), at("/b/")]);
+    expect(heading()).toBe("B");
+    expect(history.length).toBe(length + 1);
+  });
+
+  it("counts a layer it opened as a move of the page", async () => {
+    const h = holding(3, { router: { ...SETTINGS, intercept: "links" } });
+    const open = vi.spyOn(surface.layers, "open").mockResolvedValue();
+    void surface.fetch(MUTATION);
+    void h.router.visit("/b/");
+    await h.release(
+      1,
+      answer({ version: "", ops: [{ op: "layer.open", href: "/b/", zone: "z" }] }),
+    );
+    expect(open).toHaveBeenCalledTimes(1);
+    await h.release(0, patches([visits("/done/")]));
+    expect(h.host.assigned).toEqual([]);
+  });
+
+  it("replaces the entry of the layers it closed through every request for it", async () => {
+    const h = holding(3);
+    const close = openLayer();
+    void h.router.visit("/b/");
+    expect(close).toHaveBeenCalledTimes(1);
+    void surface.fetch(MUTATION);
+    await h.release(1, patches());
+    const { length } = history;
+    await h.release(2, answer(crumbs));
+    expect(heading()).toBe("B");
+    expect(history.length).toBe(length);
+  });
+
+  it("drops the leave of a mutation once a later visit is on screen", async () => {
+    const h = holding(2);
+    void surface.fetch(MUTATION);
+    void h.router.visit("/b/");
+    await h.release(1, answer(crumbs));
+    await h.release(0, patches([visits("/done/")]));
+    expect(heading()).toBe("B");
+    expect([h.host.assigned, reload.mock.calls]).toEqual([[], []]);
+  });
+
+  describe("a leave of an older mutation that waits for a visit", () => {
+    const DONE = [visits("/done/")];
+    const page = (name: string): Response =>
+      answer(envelope(`<main><h1>${name}</h1></main>`, `/${name.toLowerCase()}/`));
+    const leaving = (): boolean =>
+      document.documentElement.hasAttribute("data-next-navigating");
+
+    it.each([
+      ["the same link", "/b/", "B"],
+      ["another link", "/c/", "C"],
+    ])(
+      "waits for the one a click on %s put in its place",
+      async (_name, href, name) => {
+        const h = holding(3);
+        void surface.fetch(MUTATION);
+        void h.router.visit("/b/");
+        await h.release(0, patches(DONE));
+        void h.router.visit(href);
+        await wait(0);
+        expect(h.host.assigned).toEqual([]);
+        await h.release(2, page(name));
+        expect(heading()).toBe(name);
+        expect(h.host.assigned).toEqual([]);
+        expect(kernel.once("")).toBe(true);
+      },
+    );
+
+    it("goes on once the last visit in that place ends nowhere", async () => {
+      const h = holding(5);
+      void surface.fetch(MUTATION);
+      void h.router.visit("/b/");
+      await h.release(0, patches(DONE));
+      void h.router.visit("/c/");
+      void h.router.visit("/d/");
+      void surface.fetch({ ...MUTATION, url: "/next/" });
+      await wait(0);
+      expect(h.host.assigned).toEqual([]);
+      await h.release(4, new Response("boom", { status: 500 }));
+      expect(h.host.assigned).toEqual([at("/done/")]);
+    });
+
+    it.each([
+      ["a snapshot", true, 2],
+      ["no snapshot", undefined, 3],
+    ])("is dropped for Back to a page with %s", async (_name, restored, asked) => {
+      const h = holding(4, { keeper: { pop: vi.fn(() => restored) } });
+      const home = history.state as Entry;
+      void h.router.visit("/b/");
+      await h.release(0, page("B"));
+      void surface.fetch(MUTATION);
+      void h.router.visit("/c/");
+      await h.release(1, patches(DONE));
+      pop(home);
+      await wait(0);
+      expect(h.host.assigned).toEqual([]);
+      if (!restored) await h.release(3, answer(envelope("<main></main>", "/")));
+      expect(h.host.assigned).toEqual([]);
+      expect(calls).toHaveLength(asked + 1);
+      expect(kernel.once("")).toBe(true);
+    });
+
+    it("waits for the visit on its way when the page refuses the next one", async () => {
+      const h = holding(2);
+      void surface.fetch(MUTATION);
+      void h.router.visit("/b/");
+      await h.release(0, patches(DONE));
+      document.addEventListener("router:before", (event) => event.preventDefault(), {
+        signal: listening.signal,
+      });
+      void h.router.visit("/c/");
+      await wait(0);
+      expect(h.host.assigned).toEqual([]);
+      await h.release(1, page("B"));
+      expect(heading()).toBe("B");
+      expect(h.host.assigned).toEqual([]);
+    });
+
+    it.each<[string, () => Response, string]>([
+      ["lands", () => page("B"), "B"],
+      ["fails", () => new Response("boom", { status: 500 }), "Home"],
+    ])(
+      "shows the page on its way past an older visit that %s",
+      async (_name, reply, name) => {
+        const h = holding(5);
+        void h.router.visit("/b/");
+        void surface.fetch(MUTATION);
+        await h.release(1, patches());
+        void surface.fetch(MUTATION);
+        void surface.fetch({ ...MUTATION, url: "/next/" });
+        await h.release(3, patches(DONE));
+        await h.release(2, reply());
+        expect(heading()).toBe(name);
+        expect([h.host.assigned, leaving()]).toEqual([[], true]);
+        await h.release(4, patches());
+        expect([h.host.assigned, leaving()]).toEqual([[at("/done/")], false]);
+      },
+    );
+
+    it("shows the page on its way until it goes, whatever visit it ended", async () => {
+      const h = holding(3);
+      void h.router.visit("/b/");
+      void surface.fetch(MUTATION);
+      void surface.fetch({ ...MUTATION, url: "/next/" });
+      await h.release(1, patches(DONE));
+      await wait(0);
+      expect([h.host.assigned, leaving()]).toEqual([[], true]);
+      await h.release(2, patches());
+      expect([h.host.assigned, leaving()]).toEqual([[at("/done/")], false]);
+    });
+  });
+
+  it("asks again for a visit let through although its link left the page", async () => {
+    const h = holding(3, {
+      router: { ...SETTINGS, scope: "opt_in" },
+      page:
+        '<div data-next-router id="region"><a id="in" href="/b/">B</a></div>' +
+        "<!--nx:s L1 S1--><main><h1>Home</h1></main><!--/nx:s L1 S1-->",
+    });
+    expect(click(document.getElementById("in")!)).toBe(true);
+    void surface.fetch(MUTATION);
+    document.getElementById("in")!.remove();
+    await h.release(1, patches());
+    await h.release(2, answer(crumbs));
+    expect(h.host.assigned).toEqual([]);
+    expect(heading()).toBe("B");
+  });
+
+  it("loads the page again once a mutation that ended its session answers late", async () => {
+    const h = holding(2);
+    void surface.fetch(MUTATION);
+    void h.router.visit("/b/");
+    await h.release(1, answer(crumbs));
+    await h.release(0, patches([visits("/login/")], CLEAR));
+    expect(h.host.assigned).toEqual([]);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a visit as a document once the session it was asked in ended", async () => {
+    const h = holding(2);
+    void surface.fetch(MUTATION);
+    void h.router.visit("/b/#part");
+    await h.release(0, patches([visits("/login/")], CLEAR));
+    expect(calls[1]!.signal!.aborted).toBe(true);
+    expect(h.host.assigned).toEqual([at("/b/#part")]);
+    expect(h.ends.at(-1)).toMatchObject({ status: "superseded" });
+  });
+
+  it("keeps that document over a mutation refused for the session that ended", async () => {
+    const h = holding(3);
+    void surface.fetch(MUTATION);
+    void h.router.visit("/b/");
+    await h.release(0, patches([visits("/login/")], CLEAR));
+    void surface.fetch({ ...MUTATION, url: "/save/" });
+    await h.release(2, patches([{ op: "visit", href: "/login/", refused: true }]));
+    expect(h.host.assigned).toEqual([at("/b/")]);
+  });
+
+  it("drops the leave of a mutation once Back put an earlier page on screen", async () => {
+    const h = holding(2, { keeper: { pop: vi.fn(() => true) } });
+    const home = history.state as Entry;
+    void h.router.visit("/b/");
+    await h.release(0, answer(crumbs));
+    void surface.fetch(MUTATION);
+    pop(home);
+    await wait(0);
+    await h.release(1, patches([visits("/done/")]));
+    expect(h.host.assigned).toEqual([]);
+  });
+
+  it("counts mutations and cleared sessions, equal to nothing amid a mutation", async () => {
+    const h = holding(1);
+    expect(h.seams.epoch()).toBe(0);
+    void surface.fetch(MUTATION);
+    expect(h.seams.epoch()).toBeNaN();
+    await h.release(0, patches());
+    expect(h.seams.epoch()).toBe(1);
+    h.seams.flush();
+    expect(h.seams.epoch()).toBe(2);
+  });
+
+  it.each([
+    ["during", true],
+    ["before", false],
+  ])("keeps no snapshot of a page asked %s a mutation", async (_name, during) => {
+    const keeper = { ...stubKeeper(), take: undefined };
+    const { release, router } = holding(3, { keeper: keeper as never });
+    const [act, page] = during ? [0, 1] : [1, 0];
+    const mutate = () => surface.fetch({ ...MUTATION, background: true });
+    if (during) void mutate();
+    void router.visit("/b/");
+    if (!during) void mutate();
+    await release(act, patches());
+    await release(page, answer(crumbs));
+    expect(heading()).toBe("B");
+    void router.visit("/c/");
+    await release(2, answer(envelope("<main><h1>C</h1></main>", "/c/")));
+    expect(keeper.leave).toHaveBeenLastCalledWith(expect.any(String), undefined);
+  });
+
+  it("goes on reading a page that streams while a mutation answers", async () => {
+    let send: (text: string) => void = () => undefined;
+    let finish = (): void => undefined;
+    const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      start(controller) {
+        send = (text) => controller.enqueue(new TextEncoder().encode(text));
+        finish = () => controller.close();
+      },
+    });
+    const { router, ends } = setup();
+    createReader({ ...kernel, onReady: () => undefined });
+    serve(
+      new Response(body, { headers: { "content-type": "text/event-stream" } }),
+      patches(),
+    );
+    const visit = router.visit("/b/");
+    send(`event: patch\ndata: ${JSON.stringify({ e: crumbs })}\n\n`);
+    await vi.waitFor(() => expect(heading()).toBe("B"));
+    await surface.fetch(MUTATION);
+    expect(calls[0]!.signal!.aborted).toBe(false);
+    finish();
+    await visit;
+    expect(ends.at(-1)).toMatchObject({ status: "complete" });
+    expect(calls).toHaveLength(2);
+  });
+
+  describe("a page whose shell is on screen", () => {
+    // The shell of /b/ landed, its whole page the first request of the case.
+    async function shelled(count: number, options: Options = {}) {
+      const raw = envelope("<main><h1>Shell</h1></main>");
+      const hit = { raw, response: answer(raw) };
+      const h = holding(count, { keeper: stubKeeper(hit), ...options });
+      void h.router.visit("/b/");
+      await wait(0);
+      expect(heading()).toBe("Shell");
+      return h;
+    }
+
+    it.each<[string, () => Response, string]>([
+      ["stayed", () => patches(), "/b/"],
+      [
+        "failed",
+        () => patches([], {}, { form: { uid: "u", valid: false, errors: {} } }),
+        "/b/",
+      ],
+      [
+        "moved the page",
+        () => patches([{ op: "url", href: "/b/?q", action: "replace" }]),
+        "/b/?q",
+      ],
+    ])("is asked for whole again once a mutation %s", async (_name, reply, href) => {
+      const h = await shelled(3);
+      void surface.fetch(MUTATION);
+      expect(calls[0]!.signal!.aborted).toBe(true);
+      await h.release(1, reply());
+      expect(urls()).toEqual([at("/b/"), at("/act/"), at(href)]);
+      await h.release(2, answer(envelope("<main><h1>Whole</h1></main>", href)));
+      expect(heading()).toBe("Whole");
+      expect(location.pathname + location.search).toBe(href);
+      expect(h.host.assigned).toEqual([]);
+    });
+
+    it("is no page yet while its styles load, so the visit is asked for again", async () => {
+      const raw = envelope("<main><h1>Shell</h1></main>");
+      const hit = { raw, response: answer(raw) };
+      const keeper = stubKeeper();
+      keeper.take.mockReturnValueOnce(hit);
+      const h = holding(3, { keeper });
+      let free = (): void => undefined;
+      document.addEventListener(
+        "partial:before-apply",
+        (event) => (free = (event as CustomEvent<BeforeApply>).detail.hold()),
+        { once: true },
+      );
+      void h.router.visit("/b/");
+      void surface.fetch(MUTATION);
+      free();
+      await h.release(1, patches());
+      expect([heading(), urls().at(-1)]).toEqual(["Home", at("/b/")]);
+      const { length } = history;
+      await h.release(2, answer(crumbs));
+      expect([heading(), location.pathname]).toEqual(["B", "/b/"]);
+      expect(history.length).toBe(length + 1);
+    });
+
+    it("leaves the next attempt to bring the page once a mutation stopped it", async () => {
+      const h = holding(3);
+      void h.router.visit("/b/");
+      const text = (): Promise<string> => {
+        void surface.fetch(MUTATION);
+        return Promise.resolve(JSON.stringify(crumbs));
+      };
+      await h.release(0, Object.assign(answer(crumbs), { text }));
+      await h.release(1, patches());
+      await h.release(2, answer(crumbs));
+      expect(heading()).toBe("B");
+      expect(h.seams.going()).toBe("");
+    });
+
+    it("fills under a layer opened from it, the bar left to the layer", async () => {
+      const h = await shelled(1);
+      const close = vi.spyOn(surface.layers, "close");
+      vi.spyOn(surface.layers, "size").mockReturnValue(1);
+      const state = { next: 1, kind: "layer", key: "k" };
+      history.pushState(state, "", "/pick/");
+      kernel.act().land();
+      await h.release(0, answer(crumbs));
+      expect(heading()).toBe("B");
+      expect([location.pathname, history.state]).toEqual(["/pick/", state]);
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it("loads as a document when only a new body would fill it under a layer", async () => {
+      const h = await shelled(1);
+      vi.spyOn(surface.layers, "size").mockReturnValue(1);
+      await h.release(0, answer(bodied("<p>all</p>", "/b/")));
+      expect(heading()).toBe("Shell");
+      expect(h.host.assigned).toEqual([at("/b/")]);
+    });
+
+    it("keeps what the visitor typed since it landed", async () => {
+      const raw = envelope('<main><h1>Shell</h1><input name="q"></main>');
+      const h = await shelled(1, {
+        keeper: stubKeeper({ raw, response: answer(raw) }),
+      });
+      const field = document.querySelector("input")!;
+      field.value = "typed";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      await h.release(
+        0,
+        answer(envelope('<main><h1>Whole</h1><input name="q" value="s"></main>')),
+      );
+      expect([heading(), document.querySelector("input")!.value]).toEqual([
+        "Whole",
+        "typed",
+      ]);
+    });
+
+    it("is asked for by the page under the layer a mutation opened", async () => {
+      const h = await shelled(3);
+      const close = vi.spyOn(surface.layers, "close");
+      void surface.fetch(MUTATION);
+      vi.spyOn(surface.layers, "size").mockReturnValue(1);
+      vi.spyOn(surface.layers, "urlFor").mockReturnValue("/b/");
+      history.pushState(null, "", "/pick/");
+      await h.release(1, patches());
+      expect(urls().at(-1)).toBe(at("/b/"));
+      await h.release(2, answer(crumbs));
+      expect([heading(), location.pathname]).toEqual(["B", "/pick/"]);
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it("loads as a document once what asked to leave was a download", async () => {
+      const h = await shelled(2);
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const sent = surface.fetch(MUTATION);
+      void h.release(1, patches([visits("/file.csv")]));
+      await sent;
+      expect([h.host.assigned, reload.mock.calls]).toEqual([[at("/file.csv")], []]);
+      vi.advanceTimersByTime(30_000);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(calls).toHaveLength(2);
+    });
+
+    it("loads as a document when its whole page is lost past a later move", async () => {
+      const h = await shelled(1);
+      const later = kernel.act();
+      later.land();
+      later.end();
+      await h.release(
+        0,
+        new Response("{", { headers: { "content-type": CONTENT_TYPE } }),
+      );
+      expect(h.host.assigned).toEqual([at("/b/")]);
+    });
+
+    it("loads as a document once its whole page outlives the deadline", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const raw = envelope("<main><h1>Shell</h1></main>");
+      const hit = { raw, response: answer(raw) };
+      const h = holding(1, { keeper: stubKeeper(hit), context: { $timeout: 1000 } });
+      void h.router.visit("/b/");
+      await vi.advanceTimersByTimeAsync(999);
+      expect([heading(), h.host.assigned]).toEqual(["Shell", []]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.host.assigned).toEqual([at("/b/")]);
+    });
+
+    it("loads as a document once a poll tells that the session ended", async () => {
+      const h = await shelled(1);
+      surface.apply(
+        { version: "", ops: [] },
+        { response: new Response(null, { headers: CLEAR }) },
+      );
+      await wait(0);
+      expect(calls[0]!.signal!.aborted).toBe(true);
+      expect(h.host.assigned).toEqual([at("/b/")]);
+    });
+  });
+
+  it("goes on as a document when its session ends while its styles load", async () => {
+    const h = holding(1);
+    void h.router.visit("/b/");
+    let free = (): void => undefined;
+    document.addEventListener(
+      "partial:before-apply",
+      (event) => (free = (event as CustomEvent<BeforeApply>).detail.hold()),
+      { once: true },
+    );
+    await h.release(0, answer(crumbs));
+    surface.apply(
+      { version: "", ops: [] },
+      { response: new Response(null, { headers: CLEAR }) },
+    );
+    free();
+    await wait(0);
+    expect(heading()).toBe("Home");
+    expect(h.host.assigned).toEqual([at("/b/")]);
+  });
+
+  it("ends the turn of a visit a listener refused", async () => {
+    const h = holding(0);
+    document.addEventListener("router:before", (event) => event.preventDefault(), {
+      signal: listening.signal,
+    });
+    await h.router.visit("/b/");
+    expect(kernel.once("")).toBe(true);
+  });
+});
+
 describe("the router API", () => {
   it("visits an owned URL through the router and loads any other hard", async () => {
     const { router, host } = setup();
@@ -2399,12 +3391,22 @@ describe("the router API", () => {
     await router.visit("/other");
     expect(calls).toHaveLength(1);
     await router.visit("/static/x.css");
-    await router.visit("#top");
     await router.visit("javascript:alert(1)");
-    expect(host.assigned).toEqual([
-      `${location.origin}/static/x.css`,
-      `${location.origin}/other#top`,
-    ]);
+    expect(host.assigned).toEqual([`${location.origin}/static/x.css`]);
+  });
+
+  it("moves to a place on the page itself without a load or a request", async () => {
+    const { router, host } = setup();
+    const fetch = serve();
+    await router.visit("#top");
+    expect(location.hash).toBe("#top");
+    await router.visit("#top");
+    await router.visit("#");
+    expect(host.jumped).toEqual(
+      ["#top", "#top", "#"].map((hash) => `${location.origin}/${hash}`),
+    );
+    expect(host.assigned).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("replaces the entry of a visit that asks to", async () => {
@@ -3110,7 +4112,7 @@ describe("foreign answers", () => {
   it("keeps the fifty URLs remembered last", async () => {
     const paths = Array.from({ length: 51 }, (_, index) => `/f${index}/`);
     sessionStorage.setItem("nx:foreign", JSON.stringify(paths.slice(0, 50)));
-    const { router } = setup();
+    const { router } = setup({ kernel: { leaving: () => false } });
     serve(html(), html());
     await router.visit("/f0/");
     expect(calls).toHaveLength(0);

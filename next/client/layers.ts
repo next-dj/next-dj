@@ -100,6 +100,7 @@ export interface LayerDeps {
     zone: string;
     queue?: string;
     headers?: Record<string, string>;
+    turn?: "page" | undefined;
     send?: SendAdapter | undefined;
   }) => Promise<unknown>;
   // The hand-over of a prefetched layer body, undefined until the prefetch serves it.
@@ -361,6 +362,8 @@ export function createLayers(deps: LayerDeps): Layers {
           zone: seed.zone,
           queue: layer.key,
           headers: { [HEADER_ZONE]: seed.zone, [HEADER_ORIGIN]: host },
+          // A layer the server or page code opened is no action of the visitor.
+          turn: opener ? "page" : undefined,
           send,
         });
         if (sharesOwner) layer.committed = true;

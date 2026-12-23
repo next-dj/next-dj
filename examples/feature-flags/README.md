@@ -236,7 +236,7 @@ def flag_service() -> FlagService:
 
 `FlagService.is_enabled(name)` reads through `get_cached_flag`, so the gate check shares the same LocMemCache layer as everything else. The hook declares only what it reads, here a single `Depends("flag_service")` parameter. It could equally take `request` or a captured URL kwarg.
 
-The return contract mirrors a Django permission check. `None` or `True` allows. `False` or a raised `PermissionDenied` denies with `403`. Returning an `HttpResponse` short-circuits the dispatch with that response verbatim, which is the seam for redirecting to an upgrade page instead of a bare `403`. Any other return type raises `TypeError`.
+The return contract mirrors a Django permission check. `None` or `True` allows. `False` or a raised `PermissionDenied` denies with `403`. Returning an `HttpResponse` ends the dispatch before the handler runs, which is the seam for redirecting to an upgrade page instead of a bare `403`. A form the runtime sent gets such a redirect as a `visit` operation marked `refused`, so the page leaves for the target and the outcome of the submit still reads `error`. Without the runtime the redirect stays a redirect, and a response that redirects nowhere goes out as the hook built it. Any other return type raises `TypeError`.
 
 A denial emits `next.signals.form_access_denied` with `action_name`, `uid`, `request`, `layer` (`"view"` here), and `reason` (`"raised"` for the `PermissionDenied` path). The `_count_access_denied` receiver in [`flags/signals.py`](flags/signals.py) bumps a counter, and the `/admin/metrics/` page surfaces it as a stat card next to the render counters.
 
@@ -331,6 +331,6 @@ The framework imports `flags.deps` and `flags.signals` from its own `ready()`, a
 - [next/deps/providers.py](../../next/deps/providers.py): `RegisteredParameterProvider` base and auto-registration.
 - [next/pages/signals.py](../../next/pages/signals.py): `page_rendered` payload documentation.
 - [next/forms/manager.py](../../next/forms/manager.py): form-action registration, dispatch, and the CSRF + form-class contract.
-- [next/forms/dispatch/permissions.py](../../next/forms/dispatch/permissions.py): where `check_permissions` runs in the dispatch sequence and how its return is normalised into an allow / `403` / verbatim response.
+- [next/forms/dispatch/permissions.py](../../next/forms/dispatch/permissions.py): where `check_permissions` runs in the dispatch sequence and how its return is normalised into an allow, a `403` or the response of the hook.
 - [next/pages/metadata/](../../next/pages/metadata/): the metadata chain that folds the panel dicts of section 11.
 - [next/signals.py](../../next/signals.py): aggregate re-export covering every signal the framework emits, including `page_rendered` and `form_access_denied`.

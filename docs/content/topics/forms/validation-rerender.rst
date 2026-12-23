@@ -89,7 +89,8 @@ One response funnel
 
 Every outcome of the pipeline leaves through one funnel.
 The active backend's ``shape_response`` turns the dispatch outcome, a handler return value or a wizard advance or an invalid form, into the response sent to the client.
-An invalid form whose ``on_invalid`` hook returns a value answers with that value and skips the funnel, see :ref:`topics-forms-actions-on-invalid`.
+An invalid form whose ``on_invalid`` hook returns a value answers with that value, see :ref:`topics-forms-actions-on-invalid`.
+A redirect of the hook goes through the funnel like the redirect of a handler, and any other value skips it.
 For an invalid form the default envelope asks the backend's ``render_invalid_page`` to produce the re-rendered page HTML.
 A custom backend overrides that one method to change how validation errors render, without touching the rest of the pipeline.
 The keyword ``uid`` names the dispatched action, so an action a ``component.py`` declares re-renders the whole page that rendered the component, with the bound form inside it.

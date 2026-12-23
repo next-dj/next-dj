@@ -37,7 +37,7 @@ def _clear_reason(request: HttpRequest) -> str | None:
 def router_clear(request: HttpRequest, reason: str = "policy") -> None:
     """Tell the client router to flush every prefetch and snapshot on this response.
 
-    While the router is on, login, logout and a session key cycle send it on their own.
+    A login, a logout and a session key cycle send it on their own.
     """
     if _clear_reason(request) is not None:
         return
@@ -48,33 +48,35 @@ def router_clear(request: HttpRequest, reason: str = "policy") -> None:
 
 def clear_on_login(*, request: HttpRequest, **kwargs: object) -> None:
     """Mark the request a user logged in on, as `user_logged_in` reports it."""
-    if router_enabled():
-        router_clear(request, "login")
+    router_clear(request, "login")
 
 
 def clear_on_logout(*, request: HttpRequest, **kwargs: object) -> None:
     """Mark the request a user logged out on, as `user_logged_out` reports it."""
-    if router_enabled():
-        router_clear(request, "logout")
+    router_clear(request, "logout")
 
 
-def _cycled(request: HttpRequest) -> bool:
-    """Whether the session of `request` changed its key during the request.
+def _cycled(request: HttpRequest, session: object) -> bool:
+    """Whether `session` changed its key during `request`.
 
     A signed-cookie session names its data, so its key moves on every write.
     """
-    session = getattr(request, "session", None)
-    if session is None or issubclass(store_class(session), SignedStore):
-        return False
     sent = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
-    return sent is not None and getattr(session, "session_key", None) != sent
+    if sent is None or getattr(session, "session_key", None) == sent:
+        return False
+    return not issubclass(store_class(session), SignedStore)
 
 
 def clearing(request: HttpRequest) -> bool:
     """Whether the response to `request` clears the router, a cycled session too."""
-    if _clear_reason(request) is None and _cycled(request):
-        router_clear(request, "session")
-    return _clear_reason(request) is not None
+    held = held_next(request)
+    if held is not None and held.router_clear is not None:
+        return True
+    session = getattr(request, "session", None)
+    if session is None or not _cycled(request, session):
+        return False
+    router_clear(request, "session")
+    return True
 
 
 def directives(request: HttpRequest, *, snapshot: bool = True) -> tuple[str, ...]:
@@ -99,6 +101,16 @@ def stamp(
     return response
 
 
+def stamp_action(response: HttpResponseBase, request: HttpRequest) -> HttpResponseBase:
+    """Set the `clear` of `request` on the response of an action, the router on or off.
+
+    The runtime reads the end of a session from it, and a form works without the router.
+    """
+    if clearing(request):
+        response[ROUTER] = CLEAR
+    return response
+
+
 __all__ = [
     "CLEAR",
     "NO_SNAPSHOT",
@@ -108,4 +120,5 @@ __all__ = [
     "directives",
     "router_clear",
     "stamp",
+    "stamp_action",
 ]

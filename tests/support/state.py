@@ -18,6 +18,7 @@ class Rule(StrEnum):
     COUNTER = "counter"
     LOCAL = "local"
     LOCK = "lock"
+    BRIEF = "brief"
 
 
 _ADVICE: dict[Rule, str] = {
@@ -55,12 +56,18 @@ _ADVICE: dict[Rule, str] = {
     ),
     Rule.LOCK: (
         "a raw lock of `threading`, which a forked child inherits held. Take "
+        "`lock()` or `rlock()` from next.caches, which a fork renews, or `brief_lock()` "
+        "for an owner that ends with one request."
+    ),
+    Rule.BRIEF: (
+        "a brief lock of a module or a class, which a forked child inherits held. Take "
         "`lock()` or `rlock()` from next.caches, which a fork renews."
     ),
 }
 
 _FUNCTOOLS = frozenset({"cache", "lru_cache"})
 _LOCKS = frozenset({"Lock", "RLock"})
+_BRIEF = frozenset({"brief_lock", "brief_rlock"})
 _CACHES = frozenset(
     {
         "BoundedCache",
@@ -367,6 +374,8 @@ class _Module:
                 else None
             )
         called = _called(value)
+        if called in _BRIEF:
+            return Rule.BRIEF
         if called in _CACHES:
             declared = any(keyword.arg == "depends" for keyword in value.keywords)
             return None if declared else Rule.UNDECLARED

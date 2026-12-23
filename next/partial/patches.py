@@ -6,7 +6,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload, override
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from django.contrib import messages
@@ -1112,8 +1112,22 @@ class Patches:
         return None
 
 
-def redirected(request: HttpRequest, location: str, *, base: str = "") -> Patches:
-    """Return the visit a handler-authored redirect asks for, external off the site.
+class _RefusedVisit(Patches):
+    """A builder of the visit a denied action answers, a word no handler can write."""
+
+    @override
+    def redirect(self, href: str, *, external: bool = False) -> Patches:
+        """Queue the visit marked `refused`, so the client ranks it below any action."""
+        super().redirect(href, external=external)
+        visit = self._ops.pop()
+        self._ops.append(replace(visit, extras={**visit.extras, "refused": True}))
+        return self
+
+
+def redirected(
+    request: HttpRequest, location: str, *, base: str = "", refused: bool = False
+) -> Patches:
+    """Return the visit a server-side redirect asks for, external off the site.
 
     A relative `Location` resolves against `base`, else the posted origin or the URL.
     """
@@ -1124,7 +1138,7 @@ def redirected(request: HttpRequest, location: str, *, base: str = "") -> Patche
     if not _anchored(parts):
         page = base or posted_origin_path(request) or _request_base(request)
         location = _local_url(page, location)
-    patches = Patches(request)
+    patches = _RefusedVisit(request) if refused else Patches(request)
     try:
         return patches.redirect(location)
     except CrossSiteHrefError:

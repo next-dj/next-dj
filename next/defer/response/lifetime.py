@@ -15,7 +15,7 @@ from django.core.handlers.asgi import ASGIRequest
 from django.db import connections
 
 from next.boundaries.failures import ErrorKind
-from next.caches import lock
+from next.caches import brief_lock
 from next.defer.coordinator import Totals
 from next.defer.markers import Delivery
 from next.defer.signals import page_stream_closed, page_stream_opened
@@ -127,7 +127,7 @@ class Lifetime:
         self.sender = sender
         self.partial = partial
         self.opened = time.monotonic()
-        self.lock = lock()
+        self.lock = brief_lock()
         self.started = False
         self.ended = False
         self.logged = False

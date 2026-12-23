@@ -16,6 +16,14 @@ class AdminActivityLogQuerySet(models.QuerySet):
         """Return the newest `limit` entries with their users, newest first."""
         return self.select_related("user")[:limit]
 
+    def by_action(self) -> "AdminActivityLogQuerySet":
+        """Return each action with its number of entries, the most frequent first."""
+        return (
+            self.values("action")
+            .annotate(entries=models.Count("pk"))
+            .order_by("-entries", "action")
+        )
+
 
 class AdminActivityLog(models.Model):
     """One row per `action_dispatched` for any `admin:*` action."""

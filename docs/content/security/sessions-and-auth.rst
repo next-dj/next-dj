@@ -24,7 +24,8 @@ The framework reads the user itself in the access rule of the page tree and in t
 A ``login_required()`` or ``permission_required()`` that a ``page.py`` declares tests ``request.user.is_authenticated`` and ``user.has_perm`` before the page, its actions, and its zones run, and it redirects an anonymous visitor to ``LOGIN_URL`` with the full path as ``next``, see :ref:`topics-permissions-tree`.
 The same declaration in a ``component.py`` hides the component from a refused user, which renders it as an empty string with no redirect.
 ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` or a listed ``LoginRequiredMiddleware`` asks the same login of every page, action, and zone that declares nothing, see :ref:`topics-access-default-login`.
-``Meta.login_required`` and ``Meta.permission_required`` test ``request.user.is_authenticated`` and ``user.has_perms`` before any POST data reaches a handler, and an anonymous caller gets a 302 to ``LOGIN_URL`` carrying the validated origin path as ``next``, see :ref:`topics-forms-actions-guards`.
+``Meta.login_required`` and ``Meta.permission_required`` test ``request.user.is_authenticated`` and ``user.has_perms`` before any POST data reaches a handler, and an anonymous caller is sent to ``LOGIN_URL`` with the validated origin path as ``next``, see :ref:`topics-forms-actions-guards`.
+Without the client runtime that answer is a 302, and under the runtime it is a ``visit`` marked ``refused``, see :doc:`/content/ref/partial-protocol`.
 ``manage.py check`` reports :checkcode:`next.forms.W008` when an action declares ``permission_required`` while ``django.contrib.auth`` is out of ``INSTALLED_APPS``, because the guard cannot resolve a permission without it.
 
 Beyond those checks the framework runs project code that reads the user on its behalf.

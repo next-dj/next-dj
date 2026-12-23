@@ -29,7 +29,7 @@ from next.bridge.hops import (
 from next.bridge.loop import running_loop
 from next.bridge.request import wait
 from next.bridge.tasks import StealableTask
-from next.caches import FORK, PerThread, lock, pure_cache
+from next.caches import FORK, PerThread, brief_lock, pure_cache
 from next.conf.loader import loader_settings
 from next.introspect import (
     callable_name,
@@ -400,7 +400,7 @@ class _Hub:
         self._drivers: set[asyncio.Task[None]] = set()
         self.calls: set[asyncio.Future[Any]] = set()
         self._admitting: set[Future[_Entry]] = set()
-        self._lock = lock()
+        self._lock = brief_lock()
         self._serial = count()
         self.jobs = _JobCount(loop, self.flush)
 
@@ -908,7 +908,7 @@ class _Loaders:
         self.hub: _Hub | None = None
         self._captured: ContextSnapshot | None = None
         self._jobs: set[CountedJob] = set()
-        self._lock = lock()
+        self._lock = brief_lock()
 
     def adopt(self, captured: ContextSnapshot) -> None:
         """Run the batches started from now on in the context of `captured`."""

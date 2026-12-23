@@ -13,9 +13,11 @@ import {
   manualVisibility,
   chunkModules,
   landed,
+  memorySession,
   resolved,
   unloaded,
 } from "./test-doubles";
+import { REQUEST_TIMEOUT_MS } from "./protocol";
 
 // Every surface a test builds, reset after it so no stale listener takes its submit.
 const built: PartialSurface[] = [];
@@ -1187,11 +1189,11 @@ describe("createPartial surface", () => {
 
   it("asserts the payload version on the first request and reloads for a release", async () => {
     const own = makeSurface({ $version: "v7" }).partial;
-    const navigated: string[] = [];
+    const reload = vi.fn();
     const calls: RequestInit[] = [];
     own._configure({
       document,
-      navigate: (url) => void navigated.push(url),
+      reload,
       fetch: async (_url, init) => {
         calls.push(init);
         return patchesResponse('{"version":"v8","ops":[],"assets":[],"form":null}');
@@ -1200,35 +1202,35 @@ describe("createPartial surface", () => {
     own.ready();
     await own.fetch({ url: "/", zone: "z" });
     expect(new Headers(calls[0]!.headers).get("X-Next-Version")).toBe("v7");
-    expect(navigated).toEqual([location.href]);
+    expect(reload).toHaveBeenCalledTimes(1);
     kernelOf(own).release(false);
-    expect(navigated).toHaveLength(2);
+    expect(reload).toHaveBeenCalledTimes(1);
+    const passed = performance.now() + REQUEST_TIMEOUT_MS;
+    vi.spyOn(performance, "now").mockReturnValue(passed);
+    kernelOf(own).release(false);
+    expect(reload).toHaveBeenCalledTimes(2);
     kernelOf(own).release(true);
+    expect(reload).toHaveBeenCalledTimes(2);
     own._reset();
   });
 
   it("reloads once when a live stream's server speaks another protocol", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     const source = mockSource();
-    const navigated: string[] = [];
-    const store = new Map<string, string>();
+    const reload = vi.fn();
     partial._configure({
       document,
       source: source.adapter,
       visibility: manualVisibility(),
-      navigate: (url) => void navigated.push(url),
-      session: {
-        get: (key) => store.get(key) ?? null,
-        set: (key, value) => void store.set(key, value),
-        remove: (key) => void store.delete(key),
-      },
+      reload,
+      session: memorySession(),
     });
     partial.stream.scan(document);
     source.opened[0]!.control(
       "next-hello",
       JSON.stringify({ protocol: 9, topics: {} }),
     );
-    expect(navigated).toEqual([location.href]);
+    expect(reload).toHaveBeenCalledTimes(1);
     expect(source.opened[0]!.closed).toBe(true);
   });
 
@@ -2055,7 +2057,11 @@ describe("Next.partial.submit", () => {
       location: `${location.origin}/board/?created=9`,
     });
     expect(navigate).not.toHaveBeenCalled();
-    await expect(create()).resolves.toEqual({ status: "ok", applied: false });
+    await expect(create()).resolves.toEqual({
+      status: "ok",
+      applied: false,
+      location: `${location.origin}/board/?created=9`,
+    });
     expect(navigate).toHaveBeenCalledWith(`${location.origin}/board/?created=9`);
   });
 
@@ -2946,35 +2952,70 @@ describe("the router seams of the surface", () => {
       url: resolved("/list/?page=2"),
       zone: "list",
       headers: { "X-Next-Merge": "append" },
+      turn: "zone",
     });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("guards the leave of a chunk and the fallback of the wire as one", async () => {
-    const store = new Map<string, string>();
-    const session = {
-      get: (key: string) => store.get(key) ?? null,
-      set: (key: string, value: string) => void store.set(key, value),
-      remove: (key: string) => void store.delete(key),
-    };
+    const session = memorySession();
     window.history.replaceState(null, "", "/x/");
     const reload = vi.fn();
     const first = makeSurface().partial;
-    first._configure({ session });
-    expect(kernelOf(first).leave(location.href, reload)).toBe(true);
+    first._configure({ session, reload });
+    expect(kernelOf(first).once(location.href)).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
     const navigate = vi.fn();
+    const looped = vi.fn();
     const reloaded = makeSurface();
     reloaded.partial._configure({
       session,
       navigate,
+      reload,
       fetch: () => Promise.resolve(new Response("", { status: 409 })),
     });
     const outcome = await reloaded.partial.fetch({ url: "/x/", zone: "z" });
     expect(outcome.status).toBe("error");
     expect(navigate).not.toHaveBeenCalled();
-    expect(kernelOf(reloaded.partial).leave(location.href, reload)).toBe(false);
+    kernelOf(reloaded.partial).once(location.href, undefined, looped);
+    expect(looped).toHaveBeenCalledTimes(1);
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a stream move the page as often as it likes, after the actions open", () => {
+    const loads: string[] = [];
+    const later = vi.spyOn(performance, "now");
+    const { partial } = makeSurface();
+    partial._configure({
+      session: memorySession(),
+      navigate: (url) => loads.push(url),
+    });
+    const act = kernelOf(partial).act();
+    const visit = (href: string): unknown =>
+      partial.apply({ version: "", ops: [{ op: "visit", href }] });
+    visit("/screen/");
+    expect(loads).toEqual([]);
+    act.end();
+    for (const href of ["/screen/", "/screen/", "/next/"]) {
+      later.mockReturnValue(performance.now() + REQUEST_TIMEOUT_MS);
+      visit(href);
+    }
+    const screen = `${location.origin}/screen/`;
+    expect(loads).toEqual([screen, screen, screen, `${location.origin}/next/`]);
+  });
+
+  it("submits in the background without a turn of its own", async () => {
+    const { partial } = makeSurface();
+    partial._configure({ fetch: () => Promise.resolve(patchesResponse()) });
+    const mutation = vi.fn(() => () => undefined);
+    kernelOf(partial).serve("mutation", mutation);
+    const action = "/_next/form/save/";
+    await partial.submit({ action, background: true });
+    await partial.submit({ action });
+    expect(mutation.mock.calls).toEqual([
+      [undefined],
+      [expect.objectContaining({ leads: expect.any(Function) })],
+    ]);
   });
 
   it("amends the address for a chunk without announcing a page view", () => {

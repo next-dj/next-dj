@@ -15,7 +15,7 @@ from django.core.exceptions import (
     SuspiciousOperation,
 )
 from django.core.signals import got_request_exception
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.http.multipartparser import MultiPartParserError
 from django.middleware.locale import LocaleMiddleware
 from django.template import Template
@@ -46,6 +46,7 @@ from next.utils import (
     missing_dirs_trees,
     page_roots_shape_error,
     redirect_or_fallback,
+    redirects,
     resolve_base_dir,
     template_edits_watched,
     walk_page_tree,
@@ -964,6 +965,21 @@ class TestRedirectOrFallback:
 
     def test_disallowed_scheme_redirects_to_the_fallback(self) -> None:
         assert redirect_or_fallback("javascript:alert(1)", "/safe/").url == "/safe/"
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "expected"),
+    [
+        pytest.param(302, {"Location": "/x/"}, True, id="found"),
+        pytest.param(308, {"Location": "/x/"}, True, id="permanent"),
+        pytest.param(302, {}, False, id="no-location"),
+        pytest.param(201, {"Location": "/x/"}, False, id="created"),
+    ],
+)
+def test_a_redirect_is_a_3xx_with_a_location(
+    status: int, headers: dict[str, str], *, expected: bool
+) -> None:
+    assert redirects(HttpResponse(status=status, headers=headers)) is expected
 
 
 class TestChildNodelists:

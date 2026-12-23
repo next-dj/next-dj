@@ -60,11 +60,47 @@ describe("the seams over the location", () => {
     vi.stubGlobal("confirm", confirm);
     defaultNavigate()("/next/");
     defaultReload()();
-    defaultRouterHost().assign("/hard/");
-    expect(location.assign.mock.calls).toEqual([["/next/"], ["/hard/"]]);
+    expect(location.assign.mock.calls).toEqual([["/next/"]]);
     expect(location.reload).toHaveBeenCalledTimes(1);
     expect(defaultConfirm()("Sure?")).toBe(true);
     expect(confirm).toHaveBeenCalledWith("Sure?");
+  });
+
+  // A browser moves the address of a fragment navigation at once and loads nothing.
+  it.each([
+    ["a place on the page", "https://x.test/list/?q=1#row", 1],
+    ["the place the page is on", "https://x.test/list/?q=1#top", 1],
+    ["the top of the page", "https://x.test/list/?q=1#", 1],
+    ["the address of the page itself", "https://x.test/list/?q=1", 0],
+    ["a place on another page", "https://x.test/other/#row", 0],
+  ])("loads a document for %s", (_name, url, reloads) => {
+    const page = "https://x.test/list/?q=1";
+    const location = {
+      href: `${page}#top`,
+      assign: vi.fn((to: string) => {
+        if (to.startsWith(`${page}#`)) location.href = to;
+      }),
+      reload: vi.fn(),
+    };
+    vi.stubGlobal("location", location);
+    defaultNavigate()(url);
+    expect(location.assign).toHaveBeenCalledExactlyOnceWith(url);
+    expect(location.reload).toHaveBeenCalledTimes(reloads);
+  });
+});
+
+describe("the router's move on the page", () => {
+  it("asks the browser for the place each time, never loading a document", () => {
+    const location = { href: "https://x.test/", assign: vi.fn(), reload: vi.fn() };
+    vi.stubGlobal("location", location);
+    const host = defaultRouterHost();
+    for (const hash of ["#x", "#x", "#"]) host.jump(`https://x.test/${hash}`);
+    expect(location.assign.mock.calls).toEqual([
+      ["https://x.test/#x"],
+      ["https://x.test/#x"],
+      ["https://x.test/#"],
+    ]);
+    expect(location.reload).not.toHaveBeenCalled();
   });
 });
 
@@ -125,13 +161,13 @@ describe("the history seam", () => {
 });
 
 describe("the session seam", () => {
-  it("reads, writes and removes a key of the session store", () => {
+  it("reads and writes a key of the session store", () => {
     const session = defaultSession();
     expect(session.get("k")).toBeNull();
     session.set("k", "v");
     expect(sessionStorage.getItem("k")).toBe("v");
     expect(session.get("k")).toBe("v");
-    session.remove("k");
+    sessionStorage.removeItem("k");
     expect(session.get("k")).toBeNull();
   });
 
@@ -142,11 +178,9 @@ describe("the session seam", () => {
     const storage = Object.getPrototypeOf(sessionStorage) as Storage;
     vi.spyOn(storage, "getItem").mockImplementation(refuse);
     vi.spyOn(storage, "setItem").mockImplementation(refuse);
-    vi.spyOn(storage, "removeItem").mockImplementation(refuse);
     const session = defaultSession();
     expect(session.get("k")).toBeNull();
     expect(() => session.set("k", "v")).not.toThrow();
-    expect(() => session.remove("k")).not.toThrow();
   });
 });
 

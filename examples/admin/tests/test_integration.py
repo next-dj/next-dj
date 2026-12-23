@@ -1804,6 +1804,45 @@ class TestActivityLog:
         assert "library.tag" in body
 
 
+class TestActivityTotals:
+    """The totals of the whole log load on their own request once the page painted."""
+
+    URL = "/admin/activity/"
+
+    def test_the_full_render_holds_the_loading_ui_and_counts_nothing(
+        self, admin_client
+    ):
+        log_entry("Dracula")
+        body = admin_client.get(self.URL).content.decode()
+        assert 'data-next-defer="load"' in body
+        assert "Counting the entries" in body
+        assert "data-action-total=" not in body
+        assert "Dracula" in body
+
+    def test_the_block_carries_the_entries_of_each_action(self, admin_client):
+        log_entry("Dracula")
+        log_entry("Carmilla")
+        AdminActivityLog.objects.create(action="add", response_status=302)
+        block = admin_client.get_boundary(self.URL, "action_totals")
+        assert block.state == "ready"
+        totals = re.findall(r'data-action-total="(\w+)"[^>]*>(\d+)<', block.html)
+        assert totals == [("change", "2"), ("add", "1")]
+
+    def test_an_empty_log_says_so(self, admin_client):
+        block = admin_client.get_boundary(self.URL, "action_totals")
+        assert block.state == "ready"
+        assert "Nothing to count yet." in block.html
+
+    def test_a_block_asked_after_the_sign_out_redirects_to_the_login(
+        self, admin_client
+    ):
+        token = admin_client.boundary_token(self.URL, "action_totals")
+        admin_client.logout()
+        r = admin_client.reload_boundary(self.URL, token)
+        assert r.status_code == 302
+        assert r["Location"] == f"/admin/login/?next={self.URL}"
+
+
 ROUTE_COLUMNS = ("url", "name", "file", "access", "intercept")
 
 

@@ -28,7 +28,6 @@ import {
   HEADER_IDEMPOTENCY,
   HEADER_MERGE,
   HEADER_ORIGIN,
-  currentUrl,
   fire,
   isBusy,
   matching,
@@ -73,6 +72,7 @@ export interface TriggerRequest {
   layer?: Element | null;
   transport?: WireTransport;
   background?: boolean;
+  turn?: "zone" | undefined;
 }
 
 /** A form submit, its url resolved as the browser would, as spelled if unparsable. */
@@ -85,11 +85,10 @@ export type PageRequest = TriggerRequest & { zone: string };
 export interface TriggerDeps {
   // The partial fetch, named by zone and merge intent, never selectors.
   fetch: (request: TriggerRequest) => void | Promise<{ status: string }>;
-  // The send of a pagination link, which a pager may own. Absent, fetch sends it.
-  page?: (link: Element, request: PageRequest) => Sent;
-  // Whether the lock of a mutation is taken, so a press on a form still in flight is
-  // dropped before it marks anything. Absent, every press is sent.
-  locked?: (request: TriggerRequest) => boolean;
+  // The send of a pagination link, which a pager may own.
+  page: (link: Element, request: PageRequest) => Sent;
+  // Whether a mutation is locked, so a press on its form in flight marks nothing.
+  locked: (request: TriggerRequest) => boolean;
   // Abort the in-flight request on a queue, so a submit cancels its own validation.
   abort: (key: string) => void;
   document?: Document;
@@ -101,11 +100,10 @@ export interface TriggerDeps {
   poll: LazyModule<PollFactory>;
   // The inline validation and filter forms, exported by the forms chunk.
   forms?: LazyModule<FormsFactory> | undefined;
-  // The owning page of an element. Absent, poll GETs read the address bar.
-  pageUrl?: (el: Element) => string;
-  // The host page of the layer an element sits in, answered by the layer stack. Absent,
-  // a submit inside a layer stamps no origin, the same as one outside.
-  layerHost?: (el: Element) => string | undefined;
+  // The owning page of an element.
+  pageUrl: (el: Element) => string;
+  // The host page of the layer an element sits in, undefined outside every layer.
+  layerHost: (el: Element) => string | undefined;
   // The confirm gate. Absent, the default calls window.confirm.
   confirm?: ConfirmAdapter;
   // The address-bar seam a filter submit syncs through, shared with the url verb.
@@ -115,9 +113,9 @@ export interface TriggerDeps {
   rewrite?: (el: Element, href: string) => boolean;
   // The dev channel that warns on a hand-written value outside its closed set, read
   // through a call so it arrives without rebuilding the listeners and timers.
-  diagnostics?: () => Diagnostics | undefined;
+  diagnostics: () => Diagnostics | undefined;
   // The runtime event channel the submit start and end go out on.
-  dispatch?: (event: string, detail: Record<string, unknown>) => void;
+  dispatch: (event: string, detail: Record<string, unknown>) => void;
 }
 
 /** The triggers handle, installed once and scanned per apply. */
@@ -162,8 +160,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const observer = deps.observer ?? defaultObserver();
   const confirm = deps.confirm ?? defaultConfirm();
   const visibility = deps.visibility ?? defaultVisibility();
-  const diagnostics = deps.diagnostics ?? ((): undefined => undefined);
-  const dispatch = deps.dispatch ?? ((): undefined => undefined);
+  const { diagnostics, dispatch, layerHost, pageUrl } = deps;
   // The sends in flight per form, whose pending marks stay until the last one settles.
   const submitting = new WeakMap<HTMLFormElement, { count: number }>();
   // Sentinels already armed, so a re-inserted element fires no second GET.
@@ -177,13 +174,6 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   let listened: Document | undefined;
   let detachForms: (() => void) | undefined;
 
-  function here(): string {
-    return currentUrl(doc);
-  }
-
-  const pageUrl = deps.pageUrl ?? (() => here());
-  const layerHost = deps.layerHost ?? ((): undefined => undefined);
-
   function adopt(factory: FormsFactory): void {
     forms ??= factory({ ...deps, document: doc, clock });
     if (listened && !detachForms) detachForms = forms.install(listened);
@@ -193,15 +183,15 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   if (landed) adopt(landed);
 
   // A pagination link or sentinel GETs the next page with a merge intent.
-  function paginate(el: Element, zone: string): Sent {
+  function paginate(el: Element, zone: string, turn?: "zone"): Sent {
     const href = el.getAttribute("href");
     if (href === null || href === "") return;
     // Resolved as the link is read, since a pager may push before a retry sends it.
     const url = linkUrl(href, doc);
     if (url === undefined) return;
     const merge = String(el.getAttribute(ATTR_MERGE));
-    const request = { url, zone, headers: { [HEADER_MERGE]: merge } };
-    return deps.page ? deps.page(el, request) : deps.fetch(request);
+    const request = { url, zone, headers: { [HEADER_MERGE]: merge }, turn };
+    return deps.page(el, request);
   }
 
   // Bound in the bubble phase, so a submit the form's own handlers cancelled stays so.
@@ -223,7 +213,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     if (url === undefined) return;
     event.preventDefault();
     const request = { ...submitted, url };
-    if (!deps.locked?.(request))
+    if (!deps.locked(request))
       void pending<{ status: string } | void>(form, submitter ?? null, () =>
         deps.fetch(request),
       );
@@ -326,7 +316,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const zone = link.getAttribute(ATTR_TARGET);
     if (zone !== null && zone !== "") {
       event.preventDefault();
-      void paginate(link, zone);
+      void paginate(link, zone, "zone");
     }
   }
 

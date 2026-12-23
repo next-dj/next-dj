@@ -31,6 +31,7 @@ interface NextStatic {
       document?: Document;
       fetch?: (input: string, init: RequestInit) => Promise<Response>;
       navigate?: (url: string) => void;
+      reload?: () => void;
       source?: { open(url: string): { close(): void } };
     }): void;
     stream: { scan(root: ParentNode): void };
@@ -353,7 +354,7 @@ describe("window.Next", () => {
 });
 
 describe("the release handshake", () => {
-  // Where the leave guard in assets.ts hands the causes of a page to the next one.
+  // Where leave.ts hands the causes of a page to the next one.
   const LEFT = "next:left";
 
   afterEach(() => {
@@ -362,50 +363,50 @@ describe("the release handshake", () => {
   });
 
   it("boots on a payload naming the protocol of this runtime", () => {
-    const navigate = vi.fn();
+    const reload = vi.fn();
     sessionStorage.setItem(LEFT, "1\nrelease");
-    win.Next.partial._configure({ navigate });
+    win.Next.partial._configure({ reload });
     win.Next._init({ $protocol: 2 });
-    expect(sessionStorage.getItem(LEFT)).toBeNull();
-    expect(navigate).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(LEFT)).toBe("");
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("reloads for a payload of a server speaking another protocol", () => {
-    const navigate = vi.fn();
-    win.Next.partial._configure({ navigate });
+    const reload = vi.fn();
+    win.Next.partial._configure({ reload });
     win.Next._init({ $protocol: 3 });
-    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem(LEFT)).toBe("1\nrelease");
   });
 
   it("reports instead of reloading on the page that reload produced", () => {
-    const navigate = vi.fn();
+    const reload = vi.fn();
     const errors = vi.fn();
     sessionStorage.setItem(LEFT, "1\nrelease");
-    win.Next.partial._configure({ navigate });
+    win.Next.partial._configure({ reload });
     const off = win.Next.on("partial:error", errors);
     win.Next._init({ $protocol: 3 });
     off();
-    expect(navigate).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
     expect(errors).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem(LEFT)).toBe("0\nrelease");
   });
 
   it("asserts nothing for a payload that names no protocol", () => {
-    const navigate = vi.fn();
+    const reload = vi.fn();
     sessionStorage.setItem(LEFT, "1\nrelease");
-    win.Next.partial._configure({ navigate });
+    win.Next.partial._configure({ reload });
     win.Next._init({});
-    expect(navigate).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("refuses a chunk of another build and keeps waiting for its own", () => {
-    const navigate = vi.fn();
-    win.Next.partial._configure({ navigate });
+    const reload = vi.fn();
+    win.Next.partial._configure({ reload });
     const install = vi.fn(() => ({ attrs: vi.fn() }));
     win.Next._extend("dev", install, "older");
     expect(install).not.toHaveBeenCalled();
-    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -744,6 +745,17 @@ describe("Next.consent and Next.scripts", () => {
     expect(win.Next.scripts.status("joint")).toBe("blocked");
     win.Next.consent.update({ marketing: true });
     expect(win.Next.scripts.status("joint")).toBe("loaded");
+  });
+
+  it("loads the page again for a choice that asks to, as an action of the visitor", () => {
+    const reload = vi.fn();
+    win.Next.partial._configure({ reload });
+    win.Next._init({ $consent: { categories: ["necessary", "analytics"] } });
+    win.Next.consent.update({ analytics: true });
+    expect(reload).not.toHaveBeenCalled();
+    win.Next.consent.update({ analytics: false }, { reload: true });
+    expect(reload).toHaveBeenCalledTimes(1);
+    win.Next.partial._reset();
   });
 
   it("announces the starting consent once the chunk is configured", () => {

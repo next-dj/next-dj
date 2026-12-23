@@ -148,7 +148,8 @@ Form POST redirects to the login page
 
 The action declares a guard through ``Meta.login_required`` or ``Meta.permission_required``, or the matching ``login_required`` and ``permission_required`` keywords on ``@action``, and the submission came from an anonymous session.
 Either key builds the guard, so an action that declares only ``permission_required`` redirects an anonymous caller exactly like one that declares ``login_required``.
-The dispatcher answers with a 302 to ``LOGIN_URL`` carrying ``next`` set to the origin page, before any POST data reaches the handler.
+The dispatcher sends the visitor to ``LOGIN_URL`` with ``next`` set to the origin page, before any POST data reaches the handler.
+The network panel shows a 302 for a form posted without the client runtime, and a 200 with a ``visit`` operation marked ``refused`` for one the runtime sent.
 This is the declared behaviour, not an error.
 Sign in, or hide the form from anonymous visitors in the template, since the guard protects the mutation and not the markup.
 
@@ -345,7 +346,8 @@ Zone GET returns HTTP 409
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The client asserted an asset version that no longer matches the server's, which usually happens right after a deploy.
-The empty-bodied 409 tells the runtime to perform a full visit of the current URL, so the page reloads once with fresh assets.
+The empty-bodied 409 tells the runtime to load the page of that zone in full, so it comes back once with fresh assets.
+The runtime does so once no form or navigation of the visitor is in flight, see :ref:`topics-router-browser-leads`.
 No action is needed beyond the reload the runtime already performs.
 
 Inline script in a patch does not run

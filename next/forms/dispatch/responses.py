@@ -50,6 +50,8 @@ class ActionOutcomeKind(StrEnum):
     RESULT = "result"
     INVALID = "invalid"
     WIZARD_ADVANCE = "wizard_advance"
+    DENIED = "denied"
+    """A redirect in place of an action that never ran or did not run to its end."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

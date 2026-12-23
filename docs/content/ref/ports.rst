@@ -96,7 +96,7 @@ When no sink is bound, a deferred component renders in place behind its error bo
 ``next.router`` and ``next.defer`` are features that never import each other, so the shipped prefetch shed reads ``server_load_slot`` instead.
 Callers go through ``server_backlog``, which answers ``None`` when no load is bound, and the router then sheds no prefetch.
 
-``RouterStamp`` sets the ``X-Next-Router`` directives of the client router on a response, the ``clear`` a login, a logout, or a cycled session key sends among them.
+``RouterStamp`` sets ``X-Next-Router: clear`` on the response of an action when the request logged in, logged out, cycled its session key, or called ``router_clear``, with the router on or off.
 ``next.router`` sits above ``next.forms``, so a form or ``@action`` response reaches it through ``router_stamp_slot`` rather than importing it.
 Callers go through ``stamp_router``, which leaves the response untouched when no stamp is bound.
 

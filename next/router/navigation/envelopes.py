@@ -24,11 +24,12 @@ from next.pages.metadata.resolve import published_metadata
 from next.pages.paths import page_template_path
 from next.pages.responses import never_store
 from next.partial import keys
-from next.partial.headers import set_partial_vary
+from next.partial.headers import carried, carried_redirect, set_partial_vary
 from next.partial.manager import partial_backend_manager
 from next.partial.patches import Patches, PatchResponse, redirected
 from next.router.digest import body_bounds, chrome_zones, zone_html
 from next.router.markers import CutKind
+from next.utils import redirects
 
 from .clearing import clearing, stamp
 from .intent import origin_path, target_href
@@ -47,25 +48,11 @@ if TYPE_CHECKING:
     from .state import Routing
 
 
-_REDIRECTS: Final = range(300, 400)
 _ERRORS: Final = 400
 _HTML: Final = "text/html"
 _TITLE: Final = re.compile(
     r"<title(?:\s[^>]*)?>(.*?)</title\s*>", re.IGNORECASE | re.DOTALL
 )
-_REPRESENTATION: Final = frozenset(
-    {
-        "cache-control",
-        "content-encoding",
-        "content-length",
-        "content-type",
-        "etag",
-        "expires",
-        "last-modified",
-        "vary",
-    }
-)
-"""The headers of an error page that describe its HTML, which its envelope replaces."""
 
 
 def _assets(patches: Patches, collector: AssetCollector | None) -> None:
@@ -208,17 +195,7 @@ def failed(response: HttpResponseBase, request: HttpRequest) -> HttpResponseBase
     _history(patches, request)
     patches.title(title)
     patches.navigation({keys.LAYOUTS: [], keys.NONCE: resolve_nonce(request)})
-    sent = answered(patches, response.status_code)
-    for name, value in response.items():
-        if name.lower() not in _REPRESENTATION:
-            sent[name] = value
-    sent.cookies.update(response.cookies)
-    return sent
-
-
-def redirects(response: HttpResponseBase) -> bool:
-    """Whether `response` is a redirect with a `Location` the router's fetch follows."""
-    return response.status_code in _REDIRECTS and response.has_header("Location")
+    return carried(answered(patches, response.status_code), response)
 
 
 def _hidden(response: HttpResponseBase, request: HttpRequest) -> bool:
@@ -229,14 +206,12 @@ def _hidden(response: HttpResponseBase, request: HttpRequest) -> bool:
 
 
 def _visit(response: HttpResponseBase, request: HttpRequest) -> HttpResponse:
-    """Return the envelope that loads the target of `response`, with its cookies.
+    """Return the envelope that loads the target of `response`, all else carried over.
 
     A `Location` that is no http or https URL raises `UnsafeHrefError`, a 400.
     """
     patches = redirected(request, response["Location"], base=target_href(request))
-    sent = answered(patches)
-    sent.cookies.update(response.cookies)
-    return sent
+    return carried_redirect(answered(patches), response)
 
 
 def errs(response: HttpResponseBase) -> bool:
@@ -265,6 +240,5 @@ __all__ = [
     "failed",
     "navigation_envelope",
     "passed",
-    "redirects",
     "visit_envelope",
 ]

@@ -205,6 +205,8 @@ Three actions author their own patch envelopes through `Patches(request)` and fa
 
 The row markup ships from one place. `on_valid` renders the same [`link_row`](shortener/pages/_components/link_row/component.djx) component the page render uses, passing the page's `template.djx` path as `current_template_path` so the component resolver finds a page-scoped `_components/` name outside a page render.
 
+A new link also belongs on `/admin/`, and the visitor may hover its nav link while the post is still on its way. The client router prefetches nothing during an action and drops what it prefetched before, so the click that follows asks for the page after the row is stored. When the visitor clicks before the post is answered and the answer comes while the list is still loading, the router asks for the list again before it shows it, so the new row is there. [`tests/e2e/test_shorten.py`](tests/e2e/test_shorten.py) holds the post back in a browser to pin both.
+
 Every partial response carries the asset version so the client can tell a stale tab from a fresh deploy. These examples serve assets straight off disk with no hashed manifest to derive a version from, so `config/settings.py` names the release tag itself with `"ASSET_VERSION": "v1"`. The same string stamps every asset URL and every partial response, and bumping it is what asks an open tab to reload.
 
 ### 7. Components: simple, composite, and shared

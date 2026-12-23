@@ -1,0 +1,6 @@
+<div class="flex flex-wrap gap-3">
+  <p class="sr-only">Counting the entries</p>
+  {% for _ in "xxxx" %}
+    {% component "skeleton" width="7rem" height="2.25rem" %}
+  {% endfor %}
+</div>

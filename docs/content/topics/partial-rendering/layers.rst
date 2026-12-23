@@ -100,6 +100,7 @@ A zone GET of a target with intercepts answers with the first step that applies.
 #. The zone renders over the intercept page, and a zone the page does not declare answers 400.
 
 The browser follows a login redirect with the zone headers kept, so the login page answers 400 for a zone it does not declare, and the runtime then navigates to the login page in full.
+An action of the visitor that is still open goes first, see :ref:`topics-router-browser-leads`.
 
 Zone names are public markup and no secret.
 A requester the target admits sees a 403 or a login redirect for a real intercept zone whose own chain refuses them and a 400 for an unknown one.
@@ -134,7 +135,8 @@ The answer replaces it, the container stays busy until then, and an answer that 
    </article>
 
 Under the client router the answer often arrives before the click.
-A layer link is prefetched like a link the router owns, by intent, in view, or at the press of the pointer, and the layer that opens takes that answer and sends nothing, see :doc:`/content/topics/router/prefetch`.
+A layer link is prefetched like a link the router owns, by intent, in view, or at the press of the pointer, and the layer that opens takes a ready answer and sends nothing.
+A layer that opens while the prefetch is still in flight sends its own request as well and shows the answer that comes first, see :doc:`/content/topics/router/prefetch`.
 
 .. _topics-partial-rendering-layers-focus:
 
@@ -384,6 +386,12 @@ A foreign page whose module fails to import, or that sits under a ``page.py`` th
 
 Answering a submission from a layer
 -----------------------------------
+
+A form in a layer takes its turn among the actions of the visitor like any other form, and closing the layer does not cancel it.
+Its ``visit`` therefore gives way to a link or a form the visitor chose later, see :ref:`topics-router-browser-leads`.
+A ``data-next-layer`` link counts as such a link, and so does a plain link that opens a layer under ``ROUTER["INTERCEPT"] = "links"``.
+Once the content of the layer has arrived, the late redirect of an earlier form does not close that layer.
+A layer that opens without a link, by an operation of the server or by page code, takes no turn, and the ``visit`` of an earlier form still leads.
 
 A POST names two pages, the form page that rendered the form and the return page the user stands on, see :doc:`/content/ref/forms`.
 The runtime stamps ``X-Next-Origin`` on a POST only for a form submitted inside a layer, and ``return_path(request)`` answers that host, query string included.

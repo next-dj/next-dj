@@ -2,6 +2,9 @@ import pytest
 from e2e_support.browser import (
     PageProbe,
     assert_same_document,
+    centre,
+    history_entries,
+    hold_requests,
     mark_document,
     wait_for_runtime,
 )
@@ -280,6 +283,44 @@ def test_a_peek_after_the_session_ended_lands_on_the_login(
     expect(page.get_by_role("button", name="Sign in")).to_be_visible()
     assert followed.value.request.headers["x-next-zone"] == "manuscript-peek"
     assert next_probe.bad_responses == [f"400 {login}"]
+    assert [entry for entry in next_probe.console if "400" not in entry] == []
+    next_probe.bad_responses.clear()
+    next_probe.console.clear()
+
+
+def test_a_peek_beside_a_page_still_loading_opens_the_login_at_once(
+    page: Page, base_url: str, signed_in: None, make_book, next_probe: PageProbe
+) -> None:
+    draft = make_book("Mathilda", status=Book.DRAFT)
+    open_outline(page, base_url, draft)
+    page.context.clear_cookies()
+    manuscript = f"/admin/library/book/{draft.pk}/manuscript/"
+    login = f"/admin/login/?next={manuscript}"
+    changelist = f"{base_url}{CHANGELIST}"
+    slow = hold_requests(page, changelist)
+    books = page.locator("aside").get_by_role("link", name="Books")
+    books.evaluate("element => element.setAttribute('data-next-router', 'off')")
+    peek = centre(page.get_by_role("link", name="Peek at the manuscript"))
+    with page.expect_request(changelist):
+        books.click(no_wait_after=True)
+
+    with (
+        page.expect_console_message(lambda message: "400" in message.text),
+        page.expect_response(
+            lambda response: (
+                response.url == f"{base_url}{login}" and response.status == 400
+            )
+        ),
+    ):
+        page.mouse.click(*peek)
+
+    expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page).to_have_url(f"{base_url}{login}")
+    slow.release()
+    outline = f"/admin/library/book/{draft.pk}/outline/"
+    assert history_entries(page) == [outline, manuscript, login]
+    assert next_probe.bad_responses == [f"400 {base_url}{login}"]
     assert [entry for entry in next_probe.console if "400" not in entry] == []
     next_probe.bad_responses.clear()
     next_probe.console.clear()

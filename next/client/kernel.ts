@@ -3,12 +3,12 @@
 // hooks the apply phases, so no chunk writes a field of the runtime or of another chunk.
 
 import type { Applied, BeforeApply, Target } from "./apply";
-import type { Guard } from "./assets";
 import type { ScriptsChunk, ScriptsFactory } from "./chunks";
 import type { CsrfMint } from "./csrf";
 import type { inPlace, isPlainActivation } from "./events";
 import type { FormsFactory } from "./forms";
 import type { LayersFactory } from "./layers";
+import type { Act, Leaves } from "./leave";
 import type { Bounds, Move } from "./morph";
 import type { PartialSurface } from "./partial";
 import type { PollFactory } from "./poll";
@@ -63,6 +63,12 @@ export interface Handlers {
   take: (href: PageUrl, zone: string) => SendAdapter | undefined;
   /** Send the request of a pagination link and settle its list, served by more. */
   page: (link: Element, request: PageRequest) => Promise<Outcome>;
+  /**
+   * Hear of a mutation as it starts, and of its outcome through the returned function.
+   *
+   * One no visitor started comes without an act. Served by the router.
+   */
+  mutation: (act: Act | undefined) => (outcome: Outcome) => void;
 }
 
 /**
@@ -147,8 +153,13 @@ export interface Kernel {
   amend(href: PageUrl, action: Intent["action"]): void;
   /** Abort the request in flight on a queue, its late answer dropped. */
   abort(key: string): void;
-  /** Leave the page through go for a cause, false when that cause would loop. */
-  leave: Guard["leave"];
+  /** The leaves of the page, by an action of the visitor or on its own account. */
+  act: Leaves["act"];
+  leave: Leaves["leave"];
+  leaving: Leaves["leaving"];
+  once: Leaves["once"];
+  /** The count of the fields touched so far, the snapshot an apply keeps later ones by. */
+  touched(): number;
   /** Record whether the server speaks this runtime's release, reloading once if not. */
   release(current: boolean): void;
   /** Watch an element into view, sending once per entry as the sentinels do. */

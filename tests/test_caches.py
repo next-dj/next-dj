@@ -34,6 +34,8 @@ from next.caches import (
     Source,
     Unkept,
     WeakCache,
+    brief_lock,
+    brief_rlock,
     lock,
     memo,
     pure_cache,
@@ -692,6 +694,21 @@ class TestLocks:
         assert len(enrolled._held) == 2
         enrolled.renew()
         assert not first.locked()
+
+    @pytest.mark.parametrize(
+        ("make", "enters_again"), [(brief_lock, False), (brief_rlock, True)]
+    )
+    def test_a_brief_lock_works_without_being_listed_for_a_fork(
+        self, make, enters_again, monkeypatch
+    ) -> None:
+        enrolled = caches._Locks()
+        monkeypatch.setattr(caches, "_LOCKS", enrolled)
+        held = make()
+        with held:
+            assert held.acquire(blocking=False) is enters_again
+            if enters_again:
+                held.release()
+        assert len(enrolled._held) == 0
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform cannot fork")

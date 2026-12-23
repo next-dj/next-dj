@@ -1,16 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { Applier } from "./apply";
 import type { ApplyDeps, AssetBridge, Asset, MountRegistry, ZoneFetch } from "./apply";
-import { STUB_OWNER, stubBridge } from "./test-doubles";
+import { STUB_OWNER, applierOf, stubBridge } from "./test-doubles";
 
 interface Dispatched {
   event: string;
   detail: Record<string, unknown>;
 }
 
-function makeApplier(over: Partial<ApplyDeps> = {}) {
+function makeApplier(over: Partial<Omit<ApplyDeps, "dev">> = {}) {
   const dispatched: Dispatched[] = [];
-  const applier = new Applier({
+  const applier = applierOf({
     dispatch: (event, detail) => dispatched.push({ event, detail }),
     mergeContext: () => undefined,
     document,
@@ -937,7 +936,8 @@ describe("asset bridge pipeline", () => {
         done();
       },
       loadJs: () => order.push("js"),
-      versionMismatch: () => false,
+      stale: () => false,
+      renew: () => undefined,
     };
     const { applier } = makeApplier({ assets: () => assets });
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]));
@@ -945,15 +945,22 @@ describe("asset bridge pipeline", () => {
     expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe("new");
   });
 
-  it("skips the apply on a version mismatch", () => {
+  it("skips the apply on a version mismatch, the load left to the action", () => {
+    const load = vi.fn();
     document.body.innerHTML = '<div data-next-zone="z">old</div>';
+    const renew = vi.fn<AssetBridge["renew"]>();
     const assets: AssetBridge = {
       loadCss: (_m: Asset[], done) => done(),
       loadJs: () => undefined,
-      versionMismatch: () => true,
+      stale: () => true,
+      renew,
     };
     const { applier } = makeApplier({ assets: () => assets });
-    applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]));
+    applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]), {
+      zones: ["z"],
+      load,
+    });
     expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe("old");
+    expect(renew).toHaveBeenCalledExactlyOnceWith("v1", ["z"], load);
   });
 });

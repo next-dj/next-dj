@@ -52,7 +52,7 @@ A project that also routes Django views of its own lists the middleware instead,
 
 The pages answer alike in both modes.
 An anonymous request for any page is redirected to ``LOGIN_URL`` with the full path as ``next``, or to the URL and the field a listed subclass of the middleware names.
-A zone request travels the URL of its page, so it meets the same redirect, and the client runtime follows it with a full navigation.
+A zone request travels the URL of its page, so it meets the same redirect, see `When the session ends on an open page`_.
 Under the key alone a view of the project closes with :func:`~django.contrib.auth.decorators.login_required` on the view, see :ref:`topics-access-default-login`.
 
 The action endpoint ``/_next/form/<uid>/``, the CSRF endpoint ``/_next/csrf/``, ``sitemap.xml``, and ``robots.txt`` are exempt from the middleware.
@@ -198,9 +198,30 @@ A shared form in an ``app/forms.py`` belongs to no tree and answers no page rule
            login_required = True
            permission_required = "notes.change_note"
 
-An anonymous POST redirects to ``LOGIN_URL`` with ``next`` set to the origin page, and an authenticated user missing the permission gets HTTP 403.
+An anonymous POST sends the visitor to ``LOGIN_URL`` with ``next`` set to the origin page, and an authenticated user missing the permission gets HTTP 403.
 See :doc:`/content/security/actions` for the owner rule and :ref:`topics-forms-actions-guards` for the guard semantics.
 For owner-only edits, register the rule as a predicate in ``permissions.py`` and name it in ``Meta.permission_required``, see :doc:`/content/howto/enforce-object-level-permissions`.
+
+When the session ends on an open page
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A page can stay open in a tab after its session has expired, and its next request then meets the login redirect.
+
+A poll or another zone request
+   The client runtime opens the login page the redirect names.
+
+A deferred boundary
+   The client runtime does not follow the redirect and loads the page again, and that load meets the login redirect itself.
+
+A form or an action
+   The handler does not run, and the client runtime opens the login page.
+
+None of them needs code, and none replaces a page the visitor asked for in the meantime, see :ref:`topics-router-browser-leads`.
+
+A page that shows deferred boundaries, polls, or is prefetched runs its guard steps on requests the visitor never made.
+A guard step therefore changes no state on a ``GET``.
+A guard that spends a one-time token, for example, spends it on the request of a boundary, and the page that loads next finds the token gone.
+An action handler spends the token instead, since a prefetch, a poll, and a boundary never run one.
 
 Verification
 ------------

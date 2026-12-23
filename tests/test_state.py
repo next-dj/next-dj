@@ -164,10 +164,22 @@ class TestScan:
             "_lock = lock()\n_reentrant = rlock()\n",
             "_lock = rules.Lock()\n",
             "from next.x import Lock\n_lock = Lock()\n",
+            "class Held:\n    def __init__(self):\n        self._lock = brief_lock()\n",
         ],
     )
-    def test_a_lock_a_fork_renews_passes(self, source) -> None:
+    def test_a_lock_that_suits_its_owner_passes(self, source) -> None:
         assert _rules(source) == []
+
+    @pytest.mark.parametrize(
+        ("source", "name"),
+        [
+            ("_lock = brief_lock()\n", "_lock"),
+            ("_lock = caches.brief_rlock()\n", "_lock"),
+            ("class Held:\n    lock = brief_lock()\n", "Held.lock"),
+        ],
+    )
+    def test_a_brief_lock_the_process_keeps_is_named(self, source, name) -> None:
+        assert _rules(source) == [(name, Rule.BRIEF)]
 
     def test_the_primitives_build_on_raw_parts(self) -> None:
         source = (

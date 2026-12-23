@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from next.bridge import drive
 from next.bridge.loop import running_loop
-from next.caches import rlock
+from next.caches import brief_rlock
 
 from .cache import _CACHE_MISS, RequestMemo, request_memo
 from .errors import DependencyCycleError
@@ -66,7 +66,7 @@ class _Tree:
         """Open the tree on the request loop, `None` until a resolve binds one."""
         self.loop = loop
         self.closed = False
-        self.guard = rlock()
+        self.guard = brief_rlock()
         self.slots: dict[str, object] = {}
 
 

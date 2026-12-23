@@ -82,6 +82,7 @@ function makeLoader(withNonce = true) {
         nonce: deps.nonce,
         mount,
         settled: () => undefined,
+        reload: () => undefined,
       },
       install: (landed) => installed.push(landed),
     },
@@ -353,6 +354,7 @@ describe("a scripts chunk past its moment", () => {
       "dispatch",
       "mount",
       "nonce",
+      "reload",
       "settled",
     ]);
   });

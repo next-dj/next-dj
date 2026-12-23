@@ -696,7 +696,14 @@ class _RouteBackend(FormActionBackend):
         return HttpResponse()
 
 
-def test_anonymous_meta_dispatch_needs_no_backend(rf) -> None:
+class _OutcomeBackend(RegistryFormActionBackend):
+    """A backend that shapes every outcome into its kind and its raw answer."""
+
+    def shape_response(self, request, outcome) -> HttpResponse:
+        return HttpResponse(f"{outcome.kind} {outcome.raw['Location']}", status=401)
+
+
+def test_a_backend_shapes_the_redirect_of_a_denied_action(rf) -> None:
     request = rf.post("/", {ORIGIN_FIELD_NAME: "/"})
     request.user = AnonymousUser()
     meta = ActionMeta(
@@ -707,5 +714,6 @@ def test_anonymous_meta_dispatch_needs_no_backend(rf) -> None:
         guard=ActionGuard(login_required=True),
         handler=lambda: None,
     )
-    response = FormActionDispatch.dispatch(None, request, "x", meta)
-    assert response.status_code == 302
+    response = FormActionDispatch.dispatch(_OutcomeBackend(), request, "x", meta)
+    assert response.status_code == 401
+    assert response.content == b"denied /accounts/login/?next=/"

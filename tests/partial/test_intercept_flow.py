@@ -842,7 +842,7 @@ class TestObjectPermissions:
                 "peek_ping", {}, origin=origin, partial=case.zone or True
             )
 
-        assert response.status_code == case.status
+        assert response.status_code == case.answered
         assert [
             (event.signal, event.kwargs["file_path"], event.kwargs.get("target_file"))
             for event in recorded.events

@@ -60,6 +60,20 @@ VARY_HEADERS: tuple[str, ...] = (
 )
 STREAM_VARY: tuple[str, ...] = ("Accept",)
 
+_REPRESENTATION: Final = frozenset(
+    {
+        "cache-control",
+        "content-encoding",
+        "content-length",
+        "content-type",
+        "etag",
+        "expires",
+        "last-modified",
+        "vary",
+    }
+)
+"""The headers that describe a body, which the envelope sent in its place replaces."""
+
 _JSON = "application/json"
 _RANKED = frozenset({EVENT_STREAM, _JSON})
 PREFETCH_SHELL: Final = "1"
@@ -110,7 +124,7 @@ _NOT_PARTIAL: Final = tuple(
 )
 
 
-def _split_names(raw: str | None) -> tuple[str, ...]:
+def split_names(raw: str | None) -> tuple[str, ...]:
     """Split a comma-separated header value into trimmed non-empty names."""
     if not raw:
         return ()
@@ -148,7 +162,7 @@ def _parse_intent(request: "HttpRequest") -> PartialIntent:
     if meta.get(_FLAG_KEY) != "1":
         return _NOT_PARTIAL[safe][foreign]
     navigate = meta.get(_NAVIGATE_KEY) == "1"
-    zones = _split_names(meta.get(_ZONE_KEY))
+    zones = split_names(meta.get(_ZONE_KEY))
     wire = meta.get(_PREFETCH_KEY) if navigate or zones else None
     depth = _WIRE_DEPTHS.get(wire) if wire is not None else None
     return PartialIntent(
@@ -156,7 +170,7 @@ def _parse_intent(request: "HttpRequest") -> PartialIntent:
         cross_site=foreign,
         partial=True,
         zones=zones,
-        validate_fields=_split_names(meta.get(_VALIDATE_KEY)),
+        validate_fields=split_names(meta.get(_VALIDATE_KEY)),
         merge=_parse_merge(meta.get(_MERGE_KEY)),
         version=meta.get(_VERSION_KEY),
         protocol=meta.get(_PROTOCOL_KEY),
@@ -201,6 +215,23 @@ def vary_on(response: "HttpResponseBase", names: tuple[str, ...]) -> None:
     merged = _varied(held, names)
     if merged != held:
         headers["Vary"] = merged
+
+
+def carried[R: HttpResponse](sent: R, replaced: "HttpResponseBase") -> R:
+    """Return `sent` with the headers and the cookies of the response it replaces."""
+    for name, value in replaced.items():
+        if name.lower() not in _REPRESENTATION:
+            sent[name] = value
+    sent.cookies.update(replaced.cookies)
+    return sent
+
+
+def carried_redirect[R: HttpResponse](sent: R, redirect: "HttpResponseBase") -> R:
+    """Return `sent` with all `redirect` carried but its target, both `Vary` joined."""
+    vary_on(sent, split_names(redirect.get("Vary")))
+    carried(sent, redirect)
+    del sent["Location"]
+    return sent
 
 
 def set_partial_vary(response: "HttpResponseBase") -> None:
@@ -263,9 +294,12 @@ __all__ = [
     "MergeMode",
     "PartialIntent",
     "accepts_event_stream",
+    "carried",
+    "carried_redirect",
     "is_partial_request",
     "partial_intent",
     "set_partial_vary",
     "set_stream_vary",
+    "split_names",
     "vary_on",
 ]

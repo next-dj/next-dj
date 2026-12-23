@@ -285,6 +285,7 @@ Boundary tokens
 ~~~~~~~~~~~~~~~
 
 A client-trip component boundary reloads through the page URL with a signed token, and a reload renders only that component.
+The runtime follows no redirect with that request, so the token never reaches a login page or another address, and it loads the page again instead.
 Every reload asks these rules again for the current user.
 
 - The access rule of the page and its guard steps.
@@ -362,8 +363,10 @@ The router adds the guarantees below, each enforced on the server, see :doc:`/co
 - A login, a logout, and a session whose key changed during the request set ``X-Next-Router: clear`` on the response, a form action response included.
   A navigation answered under it morphs the whole body rather than keep chrome rendered for the old session, and the router drops every snapshot and every prefetched answer it holds once it reads the directive.
   ``router_clear(request)`` sets the same directive for a change the session does not show.
-- A redirect a navigation meets after such a change, or after a CSRF rotation, is answered with a ``visit`` envelope that carries the cookies and the directive, so the change reaches a fresh document instead of a redirect the fetch follows unseen.
-- Every partial request other than a ``GET`` drops the snapshots and the prefetched answers before it leaves.
+- A redirect a navigation meets after such a change, or after a CSRF rotation, is answered with a ``visit`` envelope that carries the directive, the cookies of the redirect, and every header that does not describe its body, so the change reaches a fresh document instead of a redirect the fetch follows unseen.
+- A form answer carries the directive with the router off as well, since the runtime decides by it which answer leads the page.
+- An answer to a form, a zone, or a poll that carries the directive also drops what the old session requested, so a navigation whose page is not on screen in full loads as a new document, see :doc:`/content/topics/router/sessions`.
+- Every mutation drops the snapshots and the prefetched answers as it starts and as it ends, and no prefetch leaves in between.
 - An inline script in navigated HTML runs only when its ``nonce`` is the CSP nonce of the response.
 - ``X-Next-Origin`` is read only as a same-site path, and any other value is ignored.
 - A path that opens with ``//`` is answered with a hard load of the single-slash path, and the router follows no answer to another origin.

@@ -210,7 +210,8 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        ``csrf`` means a deferred token could not be fetched, so the mutation never left.
        ``incomplete`` carries ``boundaries``, the ids of the boundaries a streamed partial response ended without filling.
        ``undelivered`` carries ``url`` and ``reason`` and means a mutation sent over the WebSocket may have run on the server but its reply never came back, so the page should re-read its state rather than resend.
-       For the ``reason`` ``http_only`` the runtime reloads the page right after the event, and a listener runs before the reload but cannot cancel it.
+       For the ``reason`` ``http_only`` the runtime reloads the page after the event, and a listener runs before the reload but cannot cancel it.
+       The reload waits for the later actions of the visitor that are still open and is dropped when one of them has moved the page.
        Each cause carries only its own fields, so a listener branches on ``kind`` before reading ``status`` or ``body``.
    * - ``partial:settled``
      - ``Settled``, ``{zones, boundaries, status}``, once a request finished and once a batch of stream chunks applied, naming the zones and the boundary ids it settled and the ``status`` of its ``Outcome``.
@@ -350,8 +351,11 @@ The partial surface
        The default deadline is 30 seconds.
        A ``$timeout`` key of the init payload sets it in milliseconds for every HTTP request of the page, and ``0`` turns it off, while the framework writes no such key itself.
        A WebSocket tunnel has its own timeout, and the HTTP deadline starts after the tunnel step.
-       ``navigate: false`` keeps the page on a redirect, or on a non-envelope reply to a GET, and resolves its URL in ``location`` instead of navigating there.
+       A redirected request, and a GET answered with a page instead of an envelope, send the browser to that address.
+       ``navigate: false`` keeps the page in place then, and on a ``visit`` in the envelope as well, and ``location`` holds the address.
+       A request that names ``boundaries`` follows no redirect, and the runtime loads the page again instead.
        A zone GET refused with 403 or 404 publishes ``partial:error`` of kind ``http`` with the status and the body before the runtime navigates to the page, and a redirect to the login page navigates without the event.
+       A page load a safe request asks for waits for the open actions of the visitor, and one a mutation asks for takes its turn among them, see :ref:`topics-router-browser-leads`.
        The ``url`` resolves against the page at the call, before any history write, and the request goes to that absolute URL on the page's own origin with ``mode: "same-origin"``.
        A URL off that origin, or one that parses as no URL, is refused unsent with a ``partial:error`` of kind ``network``.
        ``transport`` is ``"http"`` or ``"any"``, and the triggers set it from the form's ``data-next-transport``.
@@ -361,7 +365,7 @@ The partial surface
      - Send a form, or an action without one, through the same pipeline as a declarative submit and resolve with its `Outcome`_.
        A form posts to its ``action`` with its fields, zone, key, and ``data-next-transport``.
        Its lock is its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``.
-       A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
+       A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, background?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
        The body gains ``_next_form_origin`` with the page of ``from``, or the current path and query without it, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.
        ``from`` is the element the action is fired from, and a ``from`` inside a modal layer stamps the owner page and the ``X-Next-Origin`` host the way a ``<form>`` in that layer does, so the reply resolves its zones against the owner page and a redirect back returns the user to the host, see :doc:`/content/ref/forms`.
        A submit while the lock is held waits for it, and the waiting submits run one by one in the order they were made, so three quick creates send three requests.
@@ -369,7 +373,10 @@ The partial surface
        Two different actions under one ``key`` do not wait for each other either.
        With a ``key`` the newest waiting submit wins and the older one resolves as ``dropped``, so only the last move of a card is sent after the one in flight.
        The ``key`` also travels as the request key, so a ``form`` op of the reply prefers the repeated form whose ``data-next-key`` matches it.
-       With ``navigate: false`` a redirect reply leaves the page in place and resolves ``ok`` with its target in ``location``, over ``fetch`` and the WebSocket tunnel alike.
+       With ``navigate: false`` a redirect or a ``visit`` leaves the page in place and resolves ``ok`` with its target in ``location``, over ``fetch`` and the WebSocket tunnel alike.
+       A ``visit`` marked ``refused`` resolves ``error`` instead, with its target in ``location`` as well.
+       ``background: true`` marks a submit the visitor did not start, such as an autosave.
+       It stops no navigation, and a page its answer asks for waits for the actions of the visitor.
    * - ``defineOp(name: string, handler: OpHandler)``
      - ``void``
      - Register the client handler of a custom verb.
@@ -456,13 +463,19 @@ WireRequest fields
        Absent, it is dropped and resolves as ``dropped``.
        ``true`` queues it behind the lock, and ``"latest"`` queues it and drops the older waiters.
    * - ``navigate``
-     - ``false`` keeps the page on a redirect and resolves its URL in ``location``.
+     - ``false`` keeps the page on a redirect or a ``visit``.
+       ``location`` holds the address either way.
    * - ``background``
-     - Marks a request no visitor started, such as a poll.
+     - Marks a request no visitor started, such as a poll or an autosave.
+       A mutation sent this way is no action of the visitor, so it stops no navigation and its redirect waits for theirs.
        It sets no ``aria-busy`` and is dropped while its queue holds another request.
-       After a ``429`` or a ``503`` from its origin it waits out the ``Retry-After``, or a growing delay when the answer names none.
+       After a ``429`` or a ``503`` from its origin a background GET waits out the ``Retry-After``, or a growing delay when the answer names none, while a background mutation is sent at once.
+   * - ``turn``
+     - Makes a GET an action of the visitor, ``"zone"`` for one that fills a part of the page and ``"page"`` for one that moves the page as it lands, such as a layer.
+       Absent, a GET is background work.
    * - ``boundaries``
      - The boundary wrappers the request reloads, which the runtime marks busy while it runs and names in ``partial:settled``.
+       Such a request follows no redirect, so its token reaches no other address.
 
 .. _ref-client-outcome:
 
@@ -479,19 +492,24 @@ The promise never rejects, and the usual ``partial:before-request``, ``partial:a
    * - ``status``
      - Meaning
    * - ``"ok"``
-     - An envelope came back with a status below 400 and no invalid form, or a reply that is no envelope sent the runtime to another page.
+     - An envelope came back with a status below 400, no invalid form, and no refusal, or the reply was a redirect or a page.
+       A redirected mutation resolves ``ok`` even when the runtime follows the redirect later or not at all, because a later action leads the page.
    * - ``"invalid"``
      - The envelope's form meta is invalid, and ``errors`` holds its field errors.
    * - ``"error"``
      - The request fired ``partial:error``, kept in ``error``, or an envelope came back with a status of 400 or above, or the CSRF chunk failed to load.
+       An action the server refused with a redirect, such as one sent after the session ended, resolves ``error`` too, with the login page in ``location`` and ``error`` unset.
    * - ``"dropped"``
      - The request was never answered for this caller, since the lock dropped it, a newer submit of the same ``key`` replaced it, or a newer GET of the same queue aborted it.
+       A safe request that was redirected resolves ``dropped`` as well, with the address in ``location``, when the page the runtime opens for it has to wait.
+       For a request with a ``turn`` that page always waits, since it opens only after the request has ended.
 
 ``applied`` is the ``ok`` of the matching ``partial:applied``, true once every op ran, and false when an op failed, the page refused the envelope in ``partial:before-apply``, a version mismatch reloaded the page, or no envelope came back.
 A mount callback or a script that throws after the ops still settles the outcome with ``applied`` false and frees the lock, and the error itself propagates to the page.
 A header name the browser refuses fires ``partial:error`` of kind ``network`` and sends nothing, and a ``SubmitAction`` whose ``data`` cannot be read resolves as ``error`` with that ``network`` error in ``error`` and fires nothing.
 ``envelope`` is the parsed envelope whenever one came back, and ``boundaries`` lists the ids of the boundaries a streamed reply filled.
-``location`` is the absolute URL a reply would have navigated to, set only for a request sent with ``navigate: false``, the way a create returns the id of the new row without leaving the page.
+``location`` is the absolute URL a redirect or a ``visit`` names, set whether or not the page leaves for it, so a create sent with ``navigate: false`` reads the id of the new row from it.
+It is ``undefined`` for a redirected request that names ``boundaries``, since the browser hides the target of a redirect it does not follow.
 A declarative submit still drops a second submit of a busy form, so a double click sends one request, while ``submit`` queues because a script submits on purpose, such as a second drop of a drag while the first is in flight.
 
 .. code-block:: javascript
@@ -511,7 +529,8 @@ A declarative submit still drops a second submit of a busy form, so a double cli
      data: { title },
      navigate: false,
    });
-   const card = new URL(created.location ?? location.href).searchParams.get("created");
+   if (created.status === "ok" && created.location)
+     confirmCard(new URL(created.location).searchParams.get("created"));
 
 ``defineOp`` and ``parseHook`` are the extension points, and the rest of the surface drives machinery that already exists.
 ``defineOp`` widens the verb vocabulary.
@@ -534,6 +553,7 @@ A hook that throws, and a value the applier rejects as no envelope, surface as a
 A frame of a streamed response that is no JSON, met after the first fill landed, fires the same kind with the frame as its ``body``, and the stream goes on with the next frame.
 The registry is keyed by the bare content type, with the charset and any other parameter stripped before the lookup.
 A body no hook claims and no envelope content type covers becomes a full navigation on a safe request and a ``kind: "http"`` error on a mutation, because the action endpoint is no page to navigate to.
+A redirected reply of a zone request reaches the hook of its content type, while a boundary request follows no redirect, so its hook never sees the page behind one.
 
 .. code-block:: javascript
    :caption: static/site/wire-plugin.js
@@ -561,18 +581,20 @@ The router
      - Description
    * - ``visit(url, {replace?, scroll?})``
      - ``Promise<void>``
-     - Navigate to ``url`` as a click would, resolving once the navigation settled.
+     - Navigate to ``url`` as a click would, resolving once the navigation settled or a form stopped it.
+       A URL that names a place on the page on screen scrolls there on every call, without a request.
        ``replace`` replaces the history entry, ``scroll: false`` keeps the scroll position, and a URL the router does not take over loads hard.
        Under the ``pages`` scope a call made before the route table has loaded loads hard as well, while a click waits for the table.
    * - ``prefetch(url)``
      - ``Promise<void>``
      - Prefetch ``url`` into the cache a navigation applies, loading the ``intent`` bundle first when needed, whatever ``ROUTER["PREFETCH"]`` says, see :doc:`/content/topics/router/prefetch`.
+       A call made while a mutation is in flight resolves without a request.
    * - ``flush()``
      - ``void``
      - Drop every history snapshot and every prefetched answer.
    * - ``configure({focus?, announce?, host?})``
      - ``void``
-     - Replace the focus move after a navigation, ``focus(nodes)`` returning whether it moved focus, the announcement of the new title, ``announce(text)``, or the browser adapter, ``host``, a test seam.
+     - Replace the focus move after a navigation, ``focus(nodes)`` returning whether it moved focus, the announcement of the new title, ``announce(text)``, or the browser adapter, ``host``, a test seam of ``listen``, ``grown``, ``state``, ``replace``, and ``jump``.
 
 Every router event fires on the document as a ``CustomEvent`` and on the ``Next.on`` bus with the same payload, and only the document event of ``router:before`` can cancel.
 
@@ -585,7 +607,7 @@ Every router event fires on the document as a ``CustomEvent`` and on the ``Next.
      - Fires
    * - ``router:before``
      - ``{url, trigger, cached}``
-     - Before a navigation, cancelable, and never for a Back or Forward step, ``cached`` telling whether a prefetched answer is kept or a press request is in flight.
+     - Once for each navigation, cancelable for good, and never for a Back or Forward step, ``cached`` telling whether a prefetched answer is kept or a press request is in flight.
    * - ``router:start``
      - ``{url}``
      - As the navigation request is about to leave.
@@ -594,10 +616,12 @@ Every router event fires on the document as a ``CustomEvent`` and on the ``Next.
      - Before the envelope applies, ``hold()`` returning a release function the swap waits for.
    * - ``router:commit``
      - ``{url}``
-     - After the new content, the address, and the title are in place.
+     - Once for each navigation, after its first content, the address, and the title are in place.
    * - ``router:end``
      - ``{url, status, initial?}``
      - Once the navigation settled, ``status`` being ``complete``, ``error``, ``hard``, or ``superseded``, and once at boot with ``initial: true``.
+       A navigation a form stopped ends ``superseded``, and one that runs again fires its own ``router:start`` and ``router:end``.
+       A navigation that goes as a document because another document is already loading fires neither.
    * - ``router:error``
      - ``{url, status}`` or ``{url, error}``
      - With ``status`` when the server answers the navigation with a 4xx or 5xx status.
@@ -644,11 +668,12 @@ Router attributes
      - On each stylesheet a routed document injects, which the router disables once a page that does not list it is shown.
    * - ``data-next-pending``
      - The runtime
-     - On the link or form that started a navigation, until it commits or ends.
+     - On the link or form that started a navigation, until it commits or ends, the time a form holds it back included.
        The runtime also writes it on an action form and its submit button while their submission is in flight, see `The attribute contract`_.
    * - ``data-next-navigating``
      - The runtime
      - On ``<html>`` once a navigation outlasts ``ROUTER["PROGRESS_DELAY"]``, beside ``aria-busy="true"`` on the element around the slot that will change.
+       Also on ``<html>`` while the redirect of a form waits for a later action, see :ref:`topics-router-browser-leads`.
        The default progress bar of ``ROUTER["PROGRESS"]`` is drawn from it.
    * - ``aria-current``, ``data-next-current``
      - The server, then the ``intent`` bundle
@@ -759,7 +784,7 @@ The codes with a rule of their own are in the table.
      - Resends over ``fetch`` and reconnects the socket once for fresh cookies.
        A second ``stale`` on the renewed socket stops the tunnel on it.
    * - ``http_only``
-     - Ends the mutation in ``undelivered``, and after the event the runtime reloads the page.
+     - Ends the mutation in ``undelivered``, and after the event the runtime reloads the page, unless a later action of the visitor has moved it.
        The server marks a response it keeps to plain HTTP this way, such as one that sets a cookie or rotates the session, so the page shows the server state under the session the browser still holds.
    * - ``closed``
      - Raised by the client when the socket dropped before the reply came.
@@ -1088,6 +1113,8 @@ None of these modules is reachable from application code, so the names serve rea
      - The development diagnostics of a ``DEBUG`` render, shipped in the dev chunk.
    * - ``assets.ts``
      - The asset loader, the registry of URLs already on the page, and the asset version safeguard.
+   * - ``leave.ts``
+     - The order of the visitor's actions, every load of another document the runtime starts, and the guard against a loop of such loads.
    * - ``dirty.ts``
      - The touched-element tracker whose snapshots keep a response from overwriting what the user typed.
    * - ``adapters.ts``
@@ -1131,7 +1158,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``layout.ts``
      - The slot markers of the layout chain and the bounds a navigation target resolves to, shipped in the router bundle.
    * - ``router.ts``
-     - The client router, its link and form takeover, the navigation request, the commit, the progress marks and bar, and the loading of the intent bundle, shipped in the router bundle.
+     - The client router, its link and form takeover, the navigation request, the navigation a form stops and the one it runs again, the commit, the progress marks and bar, and the loading of the intent bundle, shipped in the router bundle.
    * - ``routes.ts``
      - The route table of the ``pages`` scope, which decides whether a page of the server answers a URL, shipped in the router bundle.
    * - ``history.ts``

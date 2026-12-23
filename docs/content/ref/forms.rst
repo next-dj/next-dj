@@ -334,6 +334,7 @@ It runs the POST pipeline and is the sender of ``action_dispatched``, ``form_val
 ``wizard_step_submitted`` and ``wizard_completed`` carry the wizard class instead, which is the identity their receivers filter on.
 ``ActionOutcome`` and ``ActionOutcomeKind`` live in ``next.forms.dispatch.responses`` and are re-exported from ``next.forms``.
 ``ActionOutcome`` is the frozen keyword-only dataclass a backend's ``shape_response`` hook receives, with ``ActionOutcomeKind`` as its ``kind`` discriminator.
+A ``DENIED`` outcome holds in ``raw`` the redirect a permission layer or a guard step sent in place of an action that never ran or did not run to its end.
 On ``INVALID`` outcomes the ``page_path`` and ``origin`` fields carry the resolved identity of the origin page.
 The ``page_path`` field holds the source location of its ``page.py`` and the ``origin`` field holds the validated origin URL path.
 ``FormActionDispatch.shape_response`` builds the default envelope for one outcome, and the backend hook delegates to it unless overridden.

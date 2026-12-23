@@ -28,6 +28,8 @@ export interface ScriptsHost {
   mount: (nodes: readonly Element[]) => void;
   // Whether a server-rendered script tag has loaded, undefined while it has not settled.
   settled: (el: Element) => boolean | undefined;
+  // Load the page again for the visitor's choice.
+  reload: () => void;
 }
 
 /** The public surfaces of the scripts chunk, resolved by Next.ready("scripts"). */

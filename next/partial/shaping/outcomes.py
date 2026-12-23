@@ -1,9 +1,10 @@
 """Routing of one action outcome to the patch envelope that answers it."""
 
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from django.contrib.messages import get_messages
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseBase, HttpResponseRedirect
 
 from next.deps import render_dep_cache
 from next.forms.dispatch import FormActionDispatch
@@ -12,10 +13,11 @@ from next.forms.uid import FORM_ORIGIN_OVERRIDE_KEY
 from next.pages import page as page_manager
 from next.pages.access import PageRefusal
 from next.partial import keys
-from next.partial.headers import set_partial_vary
+from next.partial.headers import carried_redirect, partial_intent, set_partial_vary
 from next.partial.intercept import served_page
 from next.partial.patches import Patches, PatchResponse, finished_zone, redirected
 from next.partial.render import render_zone
+from next.utils import redirects
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 
 from .csrf import csrf_rotated
@@ -34,7 +36,7 @@ from .targets import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from django.http import HttpRequest, HttpResponseBase
+    from django.http import HttpRequest
 
     from next.forms.backends import FormActionBackend
 
@@ -47,10 +49,13 @@ _MESSAGE_VARIANTS: dict[str, str] = {
     "error": "error",
 }
 
+_RESENT = frozenset({307, 308})
+"""The redirect statuses that keep the method and the body of the request."""
+
 
 def shape_partial(
     backend: "FormActionBackend", request: "HttpRequest", outcome: ActionOutcome
-) -> "HttpResponseBase":
+) -> HttpResponseBase:
     """Shape one action outcome as a patch envelope for a partial request.
 
     The rotation marker is read before a re-render mints a token.
@@ -60,6 +65,8 @@ def shape_partial(
         return _shape_invalid(backend, request, outcome, rotated=rotated)
     if outcome.kind == ActionOutcomeKind.WIZARD_ADVANCE:
         return _shape_advance(backend, request, outcome, rotated=rotated)
+    if outcome.kind == ActionOutcomeKind.DENIED:
+        return _shape_denied(request, outcome, rotated=rotated)
     return _shape_result(backend, request, outcome, rotated=rotated)
 
 
@@ -213,7 +220,7 @@ def _shape_result(
     outcome: ActionOutcome,
     *,
     rotated: bool,
-) -> "HttpResponseBase":
+) -> HttpResponseBase:
     """Shape a successful outcome, packing redirects and the success funnel.
 
     A `None` result runs the success funnel, and any other response passes as is.
@@ -221,22 +228,56 @@ def _shape_result(
     raw = outcome.raw
     if isinstance(raw, PatchResponse):
         return raw
-    if isinstance(raw, HttpResponseRedirect):
-        return _redirect_as_visit(request, raw, rotated=rotated)
     if raw is None:
         return _success_funnel(backend, request, outcome, rotated=rotated)
+    if (
+        isinstance(raw, HttpResponseBase)
+        and redirects(raw)
+        and not _sends_body_again(request, raw)
+    ):
+        return _redirect_as_visit(request, raw, rotated=rotated)
     return FormActionDispatch.shape_response(backend, request, outcome)
 
 
-def _redirect_as_visit(
-    request: "HttpRequest", redirect: HttpResponseRedirect, *, rotated: bool
+def _sends_body_again(request: "HttpRequest", redirect: HttpResponseBase) -> bool:
+    """Whether a 307 or a 308 has the runtime post the body again to this origin.
+
+    A visit is a GET and drops the body, but it alone reaches another host or scheme.
+    """
+    if redirect.status_code not in _RESENT:
+        return False
+    (visit,) = redirected(request, redirect["Location"]).envelope().ops
+    sent = visit.extras
+    return "external" not in sent and not urlsplit(str(sent["href"])).scheme
+
+
+def _shape_denied(
+    request: "HttpRequest", outcome: ActionOutcome, *, rotated: bool
 ) -> HttpResponse:
-    """Pack a handler redirect into a `visit`, full-navigating external hosts.
+    """Shape the redirect of a denied action as a visit marked `refused`.
+
+    A validate pass gets no operation, as a check in the background moves no page.
+    """
+    if partial_intent(request).validate_fields:
+        sent = envelope_response(Patches(request), request=request, rotated=rotated)
+        return carried_redirect(sent, outcome.raw)
+    return _redirect_as_visit(request, outcome.raw, rotated=rotated, refused=True)
+
+
+def _redirect_as_visit(
+    request: "HttpRequest",
+    redirect: HttpResponseBase,
+    *,
+    rotated: bool,
+    refused: bool = False,
+) -> HttpResponse:
+    """Pack a redirect into a `visit`, full-navigating external hosts.
 
     A `Location` that is no http or https URL raises `UnsafeHrefError`, a 400.
     """
-    patches = redirected(request, redirect["Location"])
-    return envelope_response(patches, request=request, rotated=rotated)
+    patches = redirected(request, redirect["Location"], refused=refused)
+    sent = envelope_response(patches, request=request, rotated=rotated)
+    return carried_redirect(sent, redirect)
 
 
 def _success_funnel(

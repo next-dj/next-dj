@@ -43,7 +43,7 @@ export interface Consent {
 export interface ConsentDeps {
   dispatch: (event: string, detail: Record<string, unknown>) => void;
   document?: Document;
-  reload?: () => void;
+  reload: () => void;
   now?: () => number;
   // Called after every update, so gated scripts activate without a reload.
   onChange?: () => void;
@@ -85,7 +85,6 @@ function deniedBranch(template: Element): ChildNode[] {
 
 export function createConsent(deps: ConsentDeps): Consent {
   const doc = deps.document ?? document;
-  const reload = deps.reload ?? (() => doc.location.reload());
   const now = deps.now ?? (() => Date.now());
   let categories = [NECESSARY];
   let granted = new Set(categories);
@@ -181,7 +180,7 @@ export function createConsent(deps: ConsentDeps): Consent {
     fire(doc, deps.dispatch, "next:consent", { ...state(changed, false) });
     deps.onChange?.();
     // A revoked script keeps running until the page unloads, so only a reload stops it.
-    if (opts.reload === true && changed.length > 0) reload();
+    if (opts.reload === true && changed.length > 0) deps.reload();
   }
 
   function all(value: boolean): Record<string, boolean> {

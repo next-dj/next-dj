@@ -392,3 +392,13 @@ class TestRedirectAsVisitScheme:
         response = _redirect_as_visit(partial_request(), redirect, rotated=False)
         (op,) = ops(response)
         assert (op["op"], op["href"]) == ("visit", case.href)
+
+    @pytest.mark.parametrize(
+        ("vary", "joined"),
+        [("Accept,", ["Accept"]), (" , Accept,, Origin", ["Accept", "Origin"])],
+    )
+    def test_an_empty_vary_name_is_dropped(self, vary: str, joined: list[str]) -> None:
+        redirect = HttpResponseRedirect("/ok/")
+        redirect["Vary"] = vary
+        response = _redirect_as_visit(partial_request(), redirect, rotated=False)
+        assert response["Vary"] == ", ".join([*VARY_HEADERS, *joined])

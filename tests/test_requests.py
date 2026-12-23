@@ -486,7 +486,7 @@ class TestRequestKinds:
 
 @pytest.mark.django_db()
 class TestLoginNamespace:
-    """A login reaches `request.next` only through the router that clears on it."""
+    """A login marks `request.next`, the client router on or off."""
 
     def test_a_foreign_value_a_middleware_set_is_refused(self, kinds_client) -> None:
         get_user_model().objects.create_user(**_CREDENTIALS)
@@ -497,27 +497,16 @@ class TestLoginNamespace:
         ):
             kinds_client.post("/login/", _CREDENTIALS)
 
-    def test_the_router_off_makes_no_namespace(self) -> None:
-        get_user_model().objects.create_user(**_CREDENTIALS)
-        with routed(SITE_PAGES, urlconf=URLCONF):
-            response = NextClient().post("/login/", _CREDENTIALS)
-        assert response.status_code == 302
-        assert "next" not in vars(_settled(response))
-
-    def test_the_router_off_sends_no_clear(self) -> None:
+    @pytest.mark.parametrize("enabled", [True, False], ids=["on", "off"])
+    def test_a_login_clears_whatever_the_router(self, *, enabled: bool) -> None:
         get_user_model().objects.create_user(**_CREDENTIALS)
         with (
-            routed(SITE_PAGES, urlconf=URLCONF),
+            routed(SITE_PAGES, urlconf=URLCONF, ROUTER={"ENABLED": enabled}),
             capture_signals(router_cleared) as recorder,
         ):
             response = NextClient().post("/login/", _CREDENTIALS)
         assert response.status_code == 302
-        assert recorder.events == []
-
-    def test_the_router_on_sends_the_login_clear(self, kinds_client) -> None:
-        get_user_model().objects.create_user(**_CREDENTIALS)
-        with capture_signals(router_cleared) as recorder:
-            kinds_client.post("/login/", _CREDENTIALS)
+        assert next_of(_settled(response)).router_clear == "login"
         assert [event.kwargs["reason"] for event in recorder.events] == ["login"]
 
 

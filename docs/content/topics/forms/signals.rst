@@ -74,7 +74,8 @@ Read ``file_path`` and ``scope`` from the payload to group actions by their regi
 action_dispatched
 -----------------
 
-Fires after a handler runs and the response has been coerced.
+Fires after a handler runs and the answer has been built.
+It fires as well when that answer fails to render, such as a page that raises in the re-render after the commit, since the action has run.
 It also fires once per stored wizard step and once for the last step of a completed run.
 A refusal through ``ValidationError`` sends nothing, and neither does a last step that redirects to a missing step or loses the completion claim.
 A step advance runs no handler and reports ``duration_ms`` as ``0.0``, and the finalising step times the ``done`` call.
@@ -84,7 +85,7 @@ The payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwarg
 ``uid`` and ``request`` follow the shared contract described at the top of this page.
 
 ``form``.
-   The bound form after the handler returns normally and the response has been coerced, or ``None`` for a handler-only action registered without a ``form_class``.
+   The bound form after the handler returns normally, or ``None`` for a handler-only action registered without a ``form_class``.
    A handler that raises an exception aborts the dispatch and the signal does not fire.
 
 ``url_kwargs``.
@@ -94,6 +95,10 @@ The payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwarg
    Wall-clock time the handler itself took, in milliseconds.
    It does not include form validation or dependency resolution.
    A wizard step advance runs no handler and reports ``0.0``, so receivers averaging handler latency should skip zero-duration wizard events.
+
+``response_status``.
+   The status of the answer.
+   For an answer that fails to render it is the status of the exception, ``404``, ``403``, or ``400`` for the exceptions Django answers that way and ``500`` for any other.
 
 ``dep_cache``.
    A snapshot of the dispatch dependency cache.

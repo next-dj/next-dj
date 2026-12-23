@@ -8,6 +8,7 @@ from .clearing import (
     directives,
     router_clear,
     stamp,
+    stamp_action,
 )
 from .cuts import Foreseen, cleared, foresee
 from .envelopes import (
@@ -16,7 +17,6 @@ from .envelopes import (
     failed,
     navigation_envelope,
     passed,
-    redirects,
     visit_envelope,
 )
 from .intent import DECLARATION_BYTES, declaration, hostlike, parse_declaration
@@ -67,7 +67,6 @@ __all__ = [
     "parse_declaration",
     "passed",
     "read_shell",
-    "redirects",
     "refused_foreign",
     "refused_prefetch",
     "router_clear",
@@ -75,6 +74,7 @@ __all__ = [
     "shed",
     "stale",
     "stamp",
+    "stamp_action",
     "visit_envelope",
     "zone_marking",
 ]

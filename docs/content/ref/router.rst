@@ -52,7 +52,8 @@ The router listens for clicks and ``GET`` form submits on the document and takes
 
 - The click is a plain activation, the primary button with no modifier key on an ``<a href>`` whose ``target`` is empty or ``_self`` and which carries no ``download``, and no handler cancelled it first.
 - The link carries no ``rel="external"``.
-- The URL has the origin of the page, and it is not a fragment jump within the page shown, the same path and query with a ``#`` part.
+- The URL has the origin of the page, and it does not name a place on the page shown, the same path and query with a ``#`` part, an empty one such as ``href="#"`` included.
+  A link to the page shown without a ``#``, such as ``href=""``, is taken over, and the router requests the page again and replaces the history entry.
 - No ancestor of the link, the link included, carries ``data-next-router="off"``, ``data-next-layer``, ``data-next-merge``, ``data-next-fetch``, ``data-next-retry``, or a ``data-next-reload`` outside a zone or a boundary wrapper.
   The layer, pagination, boundary, and reload controls of :doc:`/content/topics/partial-rendering/index` and :doc:`/content/topics/boundaries/index` keep their own behaviour.
 - The scope admits the URL, see :ref:`topics-router-scope`.
@@ -156,8 +157,9 @@ Clearing the router
 
 .. autofunction:: next.router.router_clear
 
-While the router is on, the framework calls it with the reason ``login`` from ``user_logged_in``, ``logout`` from ``user_logged_out``, and ``session`` for a request whose session key changed, the signed-cookie engine left out.
-With the router off none of them runs, so a login or a logout sends no ``router_cleared``.
+The framework calls it with the reason ``login`` from ``user_logged_in``, ``logout`` from ``user_logged_out``, and ``session`` for a request whose session key changed, the signed-cookie engine left out.
+A login and a logout call it whether the router is on or off.
+A changed session key is found as the response is stamped, which with the router off happens for the answer of an action alone.
 The first call of a request wins, and each request that clears sends ``router_cleared`` once.
 
 Signals
@@ -209,7 +211,7 @@ The answer is a patch envelope, or an event stream that opens with one, and its 
 - ``shared`` tells whether a shared cache may store the document of the page.
 
 A prefetch answer that skipped no deferred job and left no client-trip boundary also carries ``complete: true``, whatever its depth, and the navigation after it applies that answer without a request of its own.
-A navigation after any other prefetch answer sends its request at the click, beside the prefetched shell it applies.
+A navigation after any other prefetch answer, or one whose prefetch is still in flight, sends its request at the click, see :doc:`/content/topics/router/prefetch`.
 The click after a press adopts the response of the press as its navigation.
 A prefetch answer may be shown with no further request, see :ref:`topics-router-prefetch-visits` for what that means for code that acts on a visit.
 A slot morph targets ``{"slot": id}``, a body morph ``{"body": true}``, and a hard load is a ``visit`` operation.
@@ -225,7 +227,7 @@ A slot morph targets ``{"slot": id}``, a body morph ``{"body": true}``, and a ha
    * - ``200`` ``visit`` envelope
      - A page that declares ``navigate=False``, a path that opens with ``//``, or a ``render()`` that returns a response of its own other than a redirect or an error.
        A rendered page gets one too when its root layout or the head of that layout differs from the one on screen, or when the swap would drop a script the page runs.
-       A redirect past a login, a logout, a changed session key, a ``router_clear`` call, or a rotated CSRF token gets one too, the cookies of the redirect included.
+       A redirect past a login, a logout, a changed session key, a ``router_clear`` call, or a rotated CSRF token gets one too, with the cookies of the redirect and every header that does not describe its body.
    * - ``200`` ``layer.open`` envelope
      - A navigation to a page an intercept targets from a page below the host of that intercept, under ``ROUTER["INTERCEPT"] = "links"``.
    * - ``200`` event stream
@@ -247,8 +249,9 @@ A slot morph targets ``{"slot": id}``, a body morph ``{"body": true}``, and a ha
 Every answer is sent ``private, no-store`` and carries ``Vary`` over the partial headers, ``X-Next-Navigate``, ``X-Next-Layouts``, and ``X-Next-Prefetch`` included.
 Under ``DEBUG`` a rendered navigation names its cut in the ``X-Next-Navigate`` response header.
 
-``X-Next-Router`` carries the directives of a response, comma separated, while the router is on.
+``X-Next-Router`` carries the directives of a response, comma separated.
 ``clear`` drops every snapshot and every prefetched answer the browser holds, and ``no_snapshot`` keeps the page out of the snapshots.
+A page sends both only while the router is on, and the answer of an action carries ``clear`` with the router off as well, since the runtime reads the end of a session from it.
 A document cannot read its own headers, so a routed document of a page that declares ``snapshot=False`` also carries ``"snapshot": false`` in its ``$router`` payload entry.
 
 Payload entries

@@ -4,12 +4,14 @@ from e2e_support.browser import (
     applied_count,
     assert_same_document,
     expect_no_partial_request,
+    history_entries,
+    hold_requests,
     mark_document,
     request_baseline,
     wait_for_apply,
     wait_for_runtime,
 )
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Request, expect
 from shortener.models import Link
 
 
@@ -70,6 +72,73 @@ def test_two_submissions_accumulate_two_rows(page: Page, base_url: str) -> None:
         wait_for_apply(page, seen)
 
     expect(page.locator(f"{LATEST_LINKS} li")).to_have_count(2)
+
+
+def test_a_hover_while_a_link_is_created_keeps_no_list_without_it(
+    page: Page, base_url: str, next_probe: PageProbe
+) -> None:
+    page.clock.install()
+    page.goto(base_url)
+    wait_for_runtime(page)
+    prefetched: list[Request] = []
+
+    def record(request: Request) -> None:
+        if "x-next-prefetch" in request.headers:
+            prefetched.append(request)
+
+    page.on("request", record)
+    created = hold_requests(page, "**/_next/form/**")
+    page.fill("#id_url", "https://example.com/while/hovering")
+    with page.expect_request("**/_next/form/**"):
+        page.get_by_role("button", name="Shorten").click()
+    listing = page.get_by_role("navigation", name="Main").get_by_role(
+        "link", name="admin"
+    )
+    listing.hover()
+    page.clock.run_for(1_000)
+    next_probe.flush()
+    assert prefetched == []
+
+    seen = applied_count(page)
+    created.release()
+    wait_for_apply(page, seen)
+    listing.click()
+
+    expect(page).to_have_url(f"{base_url}/admin/")
+    link = Link.objects.get()
+    expect(page.locator(f"li[data-next-key='{link.slug}']")).to_contain_text(link.url)
+
+
+def test_a_list_still_loading_when_a_link_is_created_shows_its_row(
+    page: Page, base_url: str
+) -> None:
+    panel = f"{base_url}/admin/"
+    page.goto(base_url)
+    wait_for_runtime(page)
+    mark_document(page)
+    created = hold_requests(page, "**/_next/form/**")
+    page.fill("#id_url", "https://example.com/while/leaving")
+    with page.expect_request("**/_next/form/**"):
+        page.get_by_role("button", name="Shorten").click()
+
+    listing = hold_requests(page, panel)
+    with page.expect_request(panel) as first:
+        page.get_by_role("navigation", name="Main").get_by_role(
+            "link", name="admin"
+        ).click()
+    with page.expect_request(
+        lambda request: request.url == panel and request != first.value
+    ):
+        created.release()
+    listing.release()
+
+    rows = page.locator("li[data-next-key]")
+    expect(page).to_have_url(panel)
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("https://example.com/while/leaving")
+    assert_same_document(page)
+    assert history_entries(page) == ["/", "/admin/"]
+    assert Link.objects.count() == 1
 
 
 def test_an_invalid_url_never_reaches_the_server(

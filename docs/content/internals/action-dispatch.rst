@@ -37,7 +37,7 @@ Pipeline
        RunOnce -- "no key or first claim" --> Origin0{"Origin resolves"}
        Origin0 -- no --> BadRequest
        Origin0 -- yes --> Login{"Static guard login"}
-       Login -- anonymous --> LoginRedirect["HTTP 302 to LOGIN_URL"]
+       Login -- anonymous --> LoginRedirect["Redirect to LOGIN_URL, a refused visit under the runtime"]
        Login -- pass --> Tree{"Owner and origin page admission"}
        Tree -- anonymous --> LoginRedirect
        Tree -- "refused, sends form_access_denied" --> Forbidden["HTTP 403"]
@@ -221,7 +221,9 @@ The admission of a page asks a GET visit of the posted origin, so the dispatcher
 A chain holding a broken file raises its ``PageModuleImportError``, a 500, and under the default login the redirect comes before that judgement.
 A refusal raises ``PermissionDenied`` after sending ``form_access_denied`` with ``layer="page"`` and ``reason="denied"``, whether the rule refused or a guard step raised it.
 Every refusal of a page sends ``page_access_denied`` first, and a refusal of an intercepting page that serves the POST sends ``intercept_access_denied`` too, the pair a zone GET of the same modal sends.
-A response a guard step returns answers the POST as the login redirect does, and one a guard step returns in a render after the handler, asked again on the visit, answers it too, its transaction rolled back.
+A response a guard step returns answers the POST as the login redirect does, see `Denials`_.
+A render after the handler asks the guard steps again on the visit, and a response one of them returns there answers the POST too.
+Inside the transaction such an answer rolls the block back, and after the commit it keeps what the handler wrote.
 Each ``obj=DObject[Model]`` loads its row through ``url_lookup`` from the URL kwargs of the posted origin, through the same dependency cache the handler reads, so the check and the handler see one row.
 An origin whose route does not capture the kwarg of the model raises ``UnboundObjectError``, and a row the scope does not see answers 404 before any permission is asked.
 Under the default login an owner or origin rule that declares nothing and is not public still requires a login.
@@ -280,6 +282,26 @@ A wizard enforces ``check_permissions`` once per step POST before the step binds
 A wizard step binds without ``get_initial`` or ``Meta.instance_from_url``, so a ``ModelForm`` step reads a fresh unsaved ``self.instance`` in that hook, not the URL-addressed target the standalone path loads.
 The guide covers the authoring contract at :ref:`topics-forms-actions-dynamic-guards`.
 
+Denials
+-------
+
+A layer that denies an action may answer with a response, the login redirect of a rule, or whatever a guard step or a permission hook returned.
+``DispatchState.answer_denial`` sends that response on.
+
+- A redirect becomes an ``ActionOutcome`` and leaves through ``shape_response`` of the backend, like every outcome.
+- Any other response, such as a 402 page, passes as it is and skips ``shape_response``.
+
+``DispatchState.committed`` turns true once the action has run to its end and its transaction has closed with an outcome other than ``INVALID``.
+A redirect while it is false has the kind ``DENIED``, whether the handler never ran, a guard step stopped it midway, or its ``ValidationError`` rolled the block back.
+An action under ``atomic=False`` has no block to roll back, so a guard step that stops it midway answers ``DENIED`` while the rows written before that stay.
+A guard step that redirects in the render after the commit denies nothing, so its redirect has the kind ``RESULT``.
+The success signals and the success message then follow that answer, as they follow any other.
+A render after the commit that raises sends the same signals with the status of its exception before the exception goes on, and an error status brings no success message.
+
+The response of an ``on_invalid`` hook is no denial.
+A redirect of the hook leaves through ``shape_response`` with the kind ``RESULT``, and any other response passes as it is.
+Without the runtime both kinds answer the redirect itself, and `Outcome taxonomy`_ describes the envelopes of a partial request.
+
 Transaction
 -----------
 
@@ -300,6 +322,7 @@ Validate-only short circuit
 
 A partial request whose intent carries validate fields short-circuits the pipeline on the already bound form.
 The branch fires in the form path and in the wizard step path only after the static guard, the ``check_permissions`` hook, the form binding, and the ``has_object_permission`` hook have all passed, so a guarded validator is never an anonymous oracle.
+A redirect one of those layers answers with becomes an envelope with no operation, since a check in the background moves no page.
 The dispatcher answers with the validation envelope, the handler never runs, the success signals never fire, and wizard storage stays untouched.
 A request without validate fields falls through to the normal submit path.
 See :doc:`/content/topics/partial-rendering/scenarios` for the client-side flow.
@@ -360,10 +383,19 @@ The shapes below cover every partial answer, the ``ActionOutcomeKind`` members p
    The resolved case renders the next step's zone directly, overriding the hidden origin field with the next step URL, and pushes that URL to history only when the wizard opts in.
 
 ``RESULT``.
-   A handler response that is already a patch envelope passes through untouched.
-   A redirect becomes a ``visit`` patch, marked for full navigation when the target is not same-host.
+   A handler response, or the redirect of an ``on_invalid`` hook.
+   One that is already a patch envelope passes through untouched.
+   A redirect of any ``3xx`` status becomes a ``visit`` patch, marked ``external`` when the target is not same-host.
+   A ``307`` or ``308`` to the origin of the request passes as it is, since a ``visit`` is a ``GET`` and drops the body such a redirect asks to send again.
+   The envelope takes over the cookies of the redirect and its headers, except the ``Location`` and the headers that describe a body, and joins the ``Vary`` of both.
    A ``None`` result runs the success funnel, which morphs the form or its zone in place and drains the pending ``contrib.messages`` into toast patches.
    Anything else falls back to the default full-page envelope.
+
+``DENIED``.
+   A redirect sent in place of an action that never ran or did not run to its end, see `Denials`_.
+   It becomes a ``visit`` patch marked ``refused`` whatever its status, with the cookies and headers a ``RESULT`` redirect keeps.
+   The mark tells the client that the visitor asked for the action and not for that page, so the ``visit`` yields to a logout that caused the denial and to a later action that moved the page, see :ref:`topics-router-browser-leads`.
+   A validate-only request gets an envelope with no operation instead.
 
 Validate-only.
    The pass binds and validates the form, scrubs the errors, morphs the same target the invalid branch would, attaches the form meta, and sends ``field_validated``.
@@ -423,7 +455,7 @@ The forms subsystem sends the signals below.
 - ``action_registered`` fires at import time, once per registration when the registry stores the action target, and again for every declared action when the backends are rebuilt from a change to ``NEXT_FRAMEWORK``.
   The target is a handler, a form class, or a wizard class.
 - ``form_validation_failed`` fires at request time, once per failing submission, including a failing wizard step and a refusal through ``ValidationError``.
-- ``action_dispatched`` fires at request time, once per successful handler invocation, once per stored wizard step, and once for the last step of a completed run, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
+- ``action_dispatched`` fires at request time, once per successful handler invocation even when its answer fails to render, once per stored wizard step, and once for the last step of a completed run, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
   A wizard step advance runs no handler and reports ``duration_ms`` as ``0.0``.
 - ``wizard_step_submitted`` fires at request time after a wizard step validates and is stored, and for the last step once the run completes, with the wizard class as the sender and the step name plus a copy of its cleaned data in the payload.
 - ``wizard_completed`` fires at request time once the wizard ``done`` method returned and the action transaction committed, whatever status its response carries, with the wizard class as the sender and the merged cleaned data in the payload.

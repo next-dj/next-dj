@@ -516,7 +516,8 @@ ZONELESS_FORM_CASES: tuple[ZonelessFormCase, ...] = (
 class PostRefusalCase:
     """A modal POST refused by the rule of `ruled`, `target` or `intercept`.
 
-    `announced` names each signal sent as its kind, its file and its target file.
+    `announced` names each signal sent as its kind, its file and its target file, all
+    carrying `status`, and `answered` is the status the runtime receives.
     """
 
     id: str
@@ -525,6 +526,7 @@ class PostRefusalCase:
     ruled: str
     zone: str | None
     status: int
+    answered: int
     announced: tuple[tuple[str, str, str | None], ...]
 
 
@@ -532,12 +534,23 @@ _BY_INTERCEPT = (("page", "intercept", None), ("intercept", "intercept", "target
 
 POST_REFUSAL_CASES: tuple[PostRefusalCase, ...] = (
     PostRefusalCase(
-        "login", "anonymous", "t:ada", "intercept", "peek", 302, _BY_INTERCEPT
+        "login", "anonymous", "t:ada", "intercept", "peek", 302, 200, _BY_INTERCEPT
     ),
-    PostRefusalCase("refused", "bob", "t:ada", "intercept", "peek", 403, _BY_INTERCEPT),
-    PostRefusalCase("hidden", "ada", "x:ada", "intercept", "peek", 404, _BY_INTERCEPT),
     PostRefusalCase(
-        "unserved", "bob", "t:ada", "target", None, 403, (("page", "target", None),)
+        "refused", "bob", "t:ada", "intercept", "peek", 403, 403, _BY_INTERCEPT
+    ),
+    PostRefusalCase(
+        "hidden", "ada", "x:ada", "intercept", "peek", 404, 404, _BY_INTERCEPT
+    ),
+    PostRefusalCase(
+        "unserved",
+        "bob",
+        "t:ada",
+        "target",
+        None,
+        403,
+        403,
+        (("page", "target", None),),
     ),
 )
 
