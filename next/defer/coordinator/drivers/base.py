@@ -16,7 +16,7 @@ from django.conf import settings
 from next.boundaries.options import BoundaryOptions
 from next.bridge.context import ContextSnapshot
 from next.bridge.tasks import StealableTask
-from next.caches import FORK, lock
+from next.caches import FORK, brief_lock
 from next.defer.coordinator import runner
 from next.defer.coordinator.machine import (
     Abandon,
@@ -158,7 +158,7 @@ class Run:
         self.reported: set[str] = set()
         self.work: StealableTask[None] | None = None
         self.counted = Counted(scope, max(task.deadline for task in unit.tasks))
-        self._lock = lock()
+        self._lock = brief_lock()
 
     def begin(self) -> bool:
         """Mark a job of the unit running, false once the driver left the unit."""

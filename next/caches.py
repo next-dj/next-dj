@@ -73,7 +73,7 @@ class _Mutex(Protocol):
 class _Renewable(ABC):
     """A lock that a forked child holds free, as no thread of its parent can let it go.
 
-    Every lock of the framework is one, so a fork renews them all in one pass.
+    Every lock that outlives a request is one, so a fork renews them all in one pass.
     """
 
     __slots__ = ("__weakref__", "_lock")
@@ -133,7 +133,7 @@ class ForkRLock(_Renewable):
 
 
 class _Locks:
-    """Every live lock of the framework, renewed together in a forked child."""
+    """Every live lock a forked child keeps using, renewed together in the child."""
 
     __slots__ = ("_held",)
 
@@ -162,6 +162,19 @@ def lock() -> ForkLock:
 def rlock() -> ForkRLock:
     """Return a new re-entrant lock that a forked child holds free."""
     return ForkRLock()
+
+
+def brief_lock() -> threading.Lock:
+    """Return a new lock for an owner that ends with one request, stream or call.
+
+    No forked child takes such an owner over, so a fork neither lists nor renews it.
+    """
+    return threading.Lock()
+
+
+def brief_rlock() -> threading.RLock:
+    """Return a new re-entrant lock for an owner that ends with one request."""
+    return threading.RLock()
 
 
 # Serialises `PageCache.fit`, so every page cache ends with the bound of the same call.
@@ -812,6 +825,8 @@ __all__ = [
     "Sources",
     "Unkept",
     "WeakCache",
+    "brief_lock",
+    "brief_rlock",
     "lock",
     "memo",
     "pure_cache",

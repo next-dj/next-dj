@@ -17,7 +17,7 @@ from next.assets.collector import AssetCollector, BundleUrl
 from next.boundaries.failures import kind_of
 from next.boundaries.markup import note_retry
 from next.boundaries.scope import render_boundaries
-from next.caches import IdentityMemo, lock
+from next.caches import IdentityMemo, brief_lock
 from next.pages.processors import context_processors, page_context
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
 
@@ -148,7 +148,7 @@ class Processed:
     def __init__(self) -> None:
         """Hold no result yet."""
         self._held: dict[tuple[Processor, ...], dict[str, Any]] = {}
-        self._lock = lock()
+        self._lock = brief_lock()
 
     def data(
         self, processors: tuple[Processor, ...], request: object

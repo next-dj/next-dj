@@ -4,9 +4,13 @@ import asyncio
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextvars import Context
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from next.caches import ForkLock, lock
+from next.caches import brief_lock
+
+
+if TYPE_CHECKING:
+    import threading
 
 
 def contextless[**P, R](
@@ -30,13 +34,13 @@ class StealableTask[R]:
     def __init__(self, call: Callable[[], R]) -> None:
         """Hold `call` for its claimant."""
         self._call = call
-        self._claim = lock()
-        self._hook: tuple[Callable[[], object], ForkLock] | None = None
+        self._claim = brief_lock()
+        self._hook: tuple[Callable[[], object], threading.Lock] | None = None
         self.future: Future[R] = Future()
 
     def when_claimed(self, hook: Callable[[], object]) -> None:
         """Call `hook` once, when the work is claimed or its future ends unclaimed."""
-        self._hook = (hook, lock())
+        self._hook = (hook, brief_lock())
         self.future.add_done_callback(self._ended)
         if self._claim.locked():
             self._fire()

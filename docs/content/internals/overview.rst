@@ -135,7 +135,8 @@ Process state
 -------------
 
 Every memo of the framework is built on a primitive of ``next.caches`` and names the sources its value follows, so a move of one source drops every value that follows it in one step.
-A forked child starts with fresh state, because ``FORK`` moves in the child and every framework lock is renewed there.
+A forked child starts with fresh state, because ``FORK`` moves in the child and every lock that outlives a request is renewed there.
+A request of the parent stays with the parent, so its locks are never listed for renewal and serving requests does not grow that list.
 The rejected alternative is a ``setting_changed`` receiver written beside each cache, which a new cache can forget and no test can see missing, while a primitive without ``depends=`` fails the state test below.
 
 ``SETTINGS`` moves on any Django setting change and on every framework settings reload, ``FRAMEWORK`` on a framework reload only, ``ROUTES`` when the page routers reload, and ``FORK`` in a forked child.
@@ -186,16 +187,20 @@ A reset that raises is logged and stops no other reset, and the move raises an `
      - Ordered entries, with a ``version`` drawn from ``SERIALS`` on every change so no two changes share one.
      - ``reset`` puts back the initial entries when a source in ``depends=`` moves.
    * - ``lock()``, ``rlock()``
-     - A ``ForkLock`` or ``ForkRLock``, the locks every framework module holds.
+     - A ``ForkLock`` or ``ForkRLock``, the lock of an object that outlives a request.
      - A forked child finds it free.
+   * - ``brief_lock()``, ``brief_rlock()``
+     - A plain lock of ``threading`` for an object that ends with one request, stream or call.
+     - With its owner, and a fork neither lists nor renews it.
    * - ``KeyedLocks``
      - One re-entrant lock per key, kept while a thread holds or waits on it.
      - A forked child starts with none.
 
 A cache whose entries carry the mtime stamp they were read under declares ``depends=()``, since the stamp revalidates each entry on read.
 
-``tests/test_state.py`` scans ``next/`` with ``ast`` and fails on a bare ``functools`` cache, a cache or memo without ``depends=``, a module-level container or private holder the module writes without a reset attached to a source, a rebound global, a bare ``vars()`` view and a module-level ``itertools.count``, naming the file, the line and the primitive to use.
+``tests/test_state.py`` scans ``next/`` with ``ast`` and fails on a bare ``functools`` cache, a cache or memo without ``depends=``, a module-level container or private holder the module writes without a reset attached to a source, a rebound global, a bare ``vars()`` view, a module-level ``itertools.count``, a raw lock of ``threading`` and a module-level ``brief_lock()``, naming the file, the line and the primitive to use.
 Its list of known exceptions only shrinks.
+``tests/test_locks.py`` serves deferred pages and fails when a request adds a lock to the ones a fork renews.
 The leak guard of the test suite names a test that leaves a framework receiver of ``setting_changed``, ``settings_reloaded`` or ``routes_reloaded`` disconnected, since every later memo would then outlive a settings change.
 ``tests/test_threads.py`` scans ``next/`` the same way and fails on a call that runs on the default executor of a loop, ``asyncio.to_thread`` included, since the framework runs blocking work only on threads it owns, see :doc:`/content/ref/bridge`.
 It also fails on a module that starts a thread its table does not list with how that thread treats database connections, and on a listed module that no longer starts one.
