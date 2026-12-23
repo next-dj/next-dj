@@ -543,15 +543,13 @@ def memory(monkeypatch) -> Iterator[MemoryBroker]:
 
 
 @pytest.fixture()
-def sync_stream(memory) -> Iterator[Callable[..., SseReader]]:
+def sync_stream(clock, memory) -> Iterator[Callable[..., SseReader]]:
     with ExitStack() as opened:
 
         def open_stream(presence: object, **options: object) -> SseReader:
             request = RequestFactory().get("/rooms/1/stream/")
             request.user = AnonymousUser()
-            stream = TopicStream(
-                request, TOPIC, presence=presence, heartbeat_seconds=0.05, **options
-            )
+            stream = TopicStream(request, TOPIC, presence=presence, **options)
             events = opened.enter_context(SseReader(stream))
             assert next(events).event == "next-hello"
             return events
