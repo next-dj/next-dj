@@ -154,7 +154,8 @@ Discovery
 
 ``page_tree_roots`` walks the backends of the route manager once per move of the ``SEO_ROUTES`` source, under a lock so concurrent first requests discover once, and, for each page root a backend reports, probes the ``sitemap.py`` at the top of the tree.
 A root two backends report is visited once, and the roots keep router order, which is the order the sitemap index follows.
-Each root becomes a ``SeoRoot`` carrying the page root, its label and section, its routed trails walked once, the ``sitemap.py`` source, and its stamp.
+Each root becomes a ``SeoRoot`` carrying the page root, its section label, its routed trails walked once, the ``sitemap.py`` source, and its stamp.
+``mounted_roots(roots, urlconf)`` narrows them to the trees with an address in one URLconf, each a ``MountedRoot`` with the first ``TreeMount`` of the tree there and its section name.
 A page tree holds no robots source, and the robots module is named by ``SEO["ROBOTS"]`` and read through the manager.
 
 ``load_source`` executes a ``sitemap.py`` through ``load_tree_source`` of ``next.utils``, the loader ``scripts.py`` goes through as well, outside the page module memo, after forgetting what the file registered before, so a re-executed ``sitemap.py`` registers its callables afresh.
@@ -163,7 +164,8 @@ A source that raises is logged on each execution and keeps a ``SeoSourceImportEr
 ``load_robots`` imports the robots module through ``importlib.import_module``, as ``ROOT_URLCONF`` is imported, and keeps an import failure as a ``BrokenSource`` for the checks, the route answering 503 on every site.
 The page module memo and its failure record never see an SEO source, so a broken ``sitemap.py`` leaves ``has_load_errors`` of the pages untouched.
 
-The section of a root is the ``section`` its ``sitemap.py`` declares, else the label of the innermost installed application holding the root, else the slugified directory, and ``unique_labels`` of ``next.seo.discovery`` hands out the lowest free ``-N`` suffix to a repeat.
+The label of a root is the ``section`` its ``sitemap.py`` declares, else the label of the innermost installed application holding the root, else the slugified directory.
+The section name is that label, and ``unique_labels`` of ``next.seo.discovery`` hands out the lowest free ``-N`` suffix to a repeat among the trees of one URLconf, so a tree of another host never moves it.
 
 Registry
 ~~~~~~~~
@@ -180,10 +182,11 @@ Manager and backends
 ``fingerprint`` hashes the bytes of every ``sitemap.py``, the file of the robots module, the whole ``SEO`` scope, and the site config, and prefixes the ``cache_page`` keys with it, so an edited source never answers from a stale copy.
 The entries and the config are spelled through ``stable_repr``, sorted collections, a callable as its dotted name, and a lazy string as its text, so every worker computes the same key.
 
-Its ``version`` reads the ``SEO_ROUTES`` source of ``next.urls.manager``, which every reset moves, and the cached views and the route filter hold their values in a ``Lazy`` attached to that source.
+Its ``version`` reads the ``SEO_ROUTES`` source of ``next.urls.manager``, which every reset moves, and the cached views and the route filter hold their values in memos attached to that source.
+``serves_sitemap()`` asks each backend ``serves()``, which mounts the routes in ``next.urls`` for every host at once, and ``serves_sitemap(urlconf)`` asks ``serves_in(urlconf)`` of each backend that serves.
 ``cache_control`` combines the caches of several backends through ``shortest_cache``, keyed on whether a cache may store at all and then on the shortest age.
 
-``PageTreeSitemapBackend`` answers one ``PageTreeSitemap`` per root with a ``sitemap.py``, plus one per ``section=`` its items name, and drops the items of a trail an ``exclude`` glob covers.
+``PageTreeSitemapBackend`` answers one ``PageTreeSitemap`` per root of the active URLconf with a ``sitemap.py``, plus one per ``section=`` its items name, and drops the items of a trail an ``exclude`` glob covers.
 The static trails of a root are listed through ``listed_trails``, which leaves out a dynamic trail, an excluded one, and one whose static fold is ``noindex``, and the list is memoised against the module version of ``next.pages.loaders``.
 A trail an items callable claims is left out of the static list, so the callable is the only source of its URLs.
 
@@ -199,7 +202,7 @@ The paginator is the public ``paginator`` property of the Django sitemap, overri
 Under ``i18n`` a ``LanguagePairs`` sequence pairs every entry with every language, and its count is the product.
 ``get_latest_lastmod`` answers a ``QuerySet`` part with one aggregate query that reads the ``Max`` of the ``lastmod`` column and counts the undated rows, ``None`` when any row has no date, and a materialised part with the newest date it holds when every entry has one.
 
-``location`` reverses through ``page_reverse_in`` in the namespace of its tree per call, so the language active in Django's ``i18n`` loop appears in the path.
+``location`` reverses through ``page_reverse_in`` in the namespace and the URLconf of the mount it was built for per call, so the language active in Django's ``i18n`` loop appears in the path.
 Without ``i18n``, ``get_urls`` runs under ``LANGUAGE_CODE``, so the document never depends on the language of the crawler.
 The Django ``x_default`` derivation is switched off, and ``get_urls`` appends an ``x-default`` alternate on the URL of the default language through the same ``x_default_url`` helper the head uses.
 ``get_domain`` reads ``request_origin``, ``SITE["URL"]`` first, then :func:`~django.contrib.sites.shortcuts.get_current_site`, then the request host.
@@ -222,11 +225,12 @@ Views
 Every view answers ``GET`` and ``HEAD`` alone, answers a miss through ``_not_found`` with a constant reason, a plain-text 404 that skips the project's 404 handler, and stamps ``X-Robots-Tag: noindex, nofollow`` on a site closed to search.
 Every view builds and renders its response inside ``FailureLog.guard`` of ``next.diagnostics``, so any other exception, from an items callable, a backend, a ``rules`` callable, a reverse, or a sitemap template, answers 503 with ``Retry-After``, see :ref:`topics-failure-containment`.
 A view reached through an include other than ``next_seo`` while ``next.seo.urls`` serves that route at another address answers 404, so each document has one address.
-The sitemap and robots views sit behind a wrapper that applies the declared ``Cache-Control`` to a 200 and, for a storable cache with an age, :func:`~django.views.decorators.cache.cache_page` keyed on the fingerprint and the indexability of the request, one wrap per indexability, rebuilt when the manager version moves.
-The cache control is read once per manager version, and the indexability of the request is read only when a copy is stored.
+The sitemap and robots views sit behind a wrapper that applies the declared ``Cache-Control`` to a 200 and, for a storable cache with an age, :func:`~django.views.decorators.cache.cache_page` keyed on the fingerprint and the indexability of the request, one wrap per URLconf and indexability, rebuilt when the manager version moves.
+The cache control is read once per URLconf and manager version, and the indexability of the request is read only when a copy is stored.
+A ``sitemap.py`` that failed to import answers 404 under each URLconf that includes its tree, and the sitemap of any other URLconf is served.
 
 The sitemap view answers the only section as a urlset, or the index once there are several sections or a section paginates, rendering the templates of ``django.contrib.sitemaps`` with Django's ``SitemapIndexItem``.
-The robots view answers the rendered rules and the ``sitemaps`` of the module on every site, with the project's own ``Sitemap:`` line first while the request is served a sitemap, and it answers 404 without a module and 503 for a module that failed to import.
+The robots view answers the rendered rules and the ``sitemaps`` of the module on every site, with the project's own ``Sitemap:`` line first while the URLconf of the request has a sitemap and the request is served one, and it answers 404 without a module and 503 for a module that failed to import.
 A site only ``DEBUG`` closes, ``debug_closed()`` of ``next.site``, still answers its sections and its own ``Sitemap:`` line, and the closed-site stamp marks every response ``noindex, nofollow``.
 A closed site answers ``/sitemap.xml`` with 404 and its robots copy carries no ``Sitemap:`` line of its own, so the indexability bit of the cache prefix keeps the two copies apart.
 
@@ -253,6 +257,7 @@ Checks
 ~~~~~~
 
 ``loaded_seo_roots`` in ``next.seo.checks.roots`` answers ``seo_manager.roots()``, the discovery the routes hold, so a check run executes no source again, leaves the items registry alone, and reads the sources, the modules, and the import errors the runtime loaded.
+``mounted_trees`` pairs ``ROOT_URLCONF``, and each other served URLconf with a page tree or an SEO route, with the trees it includes, so a check judges each host by its own addresses.
 The checks call the helpers the routes call, ``SitemapOptions``, ``listed_trails``, and ``is_excluded`` for the sitemap and ``declared_rules`` for robots, rather than restating them.
 See :doc:`/content/ref/seo` for the check list and :doc:`/content/ref/system-checks` for the codes.
 

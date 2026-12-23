@@ -431,6 +431,7 @@ See also
 
 .. seealso::
 
+   :doc:`serve-a-subdomain-from-its-own-urlconf` for hosts with pages of their own.
    :doc:`/content/topics/dependency-injection` for ``DObject`` and the ``scope`` dependency.
    :doc:`/content/topics/assets/backends` for the request-aware backend contract.
    :doc:`/content/topics/context` for ``inherit_context`` and context processors.

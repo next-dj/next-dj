@@ -22,6 +22,7 @@ from next.discovery import (
     get_layout_djx_paths_for_watch,
     get_page_root_keys_for_watch,
     get_template_djx_paths_for_watch,
+    require_page_roots,
 )
 from next.ports import current_clock
 from next.stamps import all_fresh, stamp_of
@@ -353,7 +354,11 @@ class NextStaticFilesFinder(BaseFinder):
     def list(
         self, ignore_patterns: Iterable[str] | None
     ) -> Iterator[tuple[str, Storage]]:
-        """Yield logical-path and storage pairs for `collectstatic`."""
+        """Yield logical-path and storage pairs for `collectstatic`.
+
+        A router that cannot list its trees raises, so no incomplete set is published.
+        """
+        require_page_roots()
         patterns = list(ignore_patterns) if ignore_patterns is not None else []
         scan = self._current_scan()
         for logical_path in sorted(scan.mapping):

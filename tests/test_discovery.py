@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar, override
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,9 +25,11 @@ from next.discovery import (
     iter_scanned_pages,
     page_tree_skip_names,
     read_page_roots,
+    require_page_roots,
     reset_route_manager_cache,
     routed_page_trees,
 )
+from next.errors import SettingShapeError
 from next.pages import page
 from next.pages.checks.modules import check_page_module_imports
 from next.pages.ports import PageScanImpl
@@ -35,8 +37,9 @@ from next.ports import PortSlot
 from next.urls import FilePageBackend, PageBackend, PageRoot, RouteManager
 from next.urls.dispatcher import scan_pages_tree
 from next.urls.ports import RouteAccessImpl
-from next.utils import walk_page_tree
+from next.utils import TreeMount, walk_page_tree
 from tests.support import (
+    EntryRouter,
     MalformedRootsRouter,
     OddSkipNamesRouter,
     RaisingComponentsRouter,
@@ -444,7 +447,8 @@ class TestScannedPageTrees:
     ) -> None:
         tree = tmp_path / "w"
         write_page(tree, "ops")
-        root = PageRoot(path=tree, label="App", prefix="w/<int:wallet>/")
+        at = TreeMount("site_urls", "w/<int:wallet>/", "w/[int:wallet]", "app")
+        root = PageRoot(path=tree, label="App", mounts=(at,))
         router = _RootTreeRouter([])
 
         with patch.object(router, "page_roots", return_value=[root, root]):
@@ -461,7 +465,7 @@ class TestScannedPageTrees:
         with patch("next.discovery.get_pages_directories", return_value=[tmp_path]):
             ((root, url_path, _page),) = iter_scanned_pages(router)
 
-        assert (root.path, root.prefix, url_path) == (tmp_path, None, "ops")
+        assert (root.path, root.mounts, url_path) == (tmp_path, (), "ops")
 
 
 class TestScannedInterceptPages:
@@ -971,6 +975,51 @@ class TestPerRouterCachesKeyOnIdentity:
         assert [url for url, _page in iter_scanned_page_pairs(router)] == ["blog"]
 
 
+class ListedRouter(EntryRouter):
+    """A third-party router that notes each listing of its trees."""
+
+    listed: ClassVar[list[str]] = []
+
+    @override
+    def page_roots(self) -> list[PageRoot]:
+        self.listed.append(self.config["NAME"])
+        return []
+
+
+class FailingRouter(EntryRouter, RaisingRootsRouter):
+    """A third-party router whose tree listing raises."""
+
+
+def _entry(router: type[EntryRouter], name: str = "") -> dict[str, object]:
+    return {"BACKEND": f"{__name__}.{router.__name__}", "NAME": name}
+
+
+class TestRequirePageRoots:
+    """`collectstatic` reads the trees of every router and stops at one that fails."""
+
+    @pytest.fixture(autouse=True)
+    def _unlisted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(ListedRouter, "listed", [])
+
+    def test_every_router_lists_its_trees(self) -> None:
+        entries = [_entry(ListedRouter, "first"), _entry(ListedRouter, "second")]
+
+        with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": entries}):
+            ListedRouter.listed.clear()
+            require_page_roots()
+
+        assert ListedRouter.listed == ["first", "second"]
+
+    def test_a_failing_router_raises_its_own_error(self) -> None:
+        entries = [_entry(ListedRouter, "first"), _entry(FailingRouter)]
+
+        with (
+            override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": entries}),
+            pytest.raises(RuntimeError, match="database is down"),
+        ):
+            require_page_roots()
+
+
 class TestFailingPageRootsRead:
     """User code that raises or answers the wrong shape costs only its trees."""
 
@@ -1009,6 +1058,18 @@ class TestFailingPageRootsRead:
         assert "RaisingRootsRouter" in str(caught.value)
         assert isinstance(caught.value.__cause__, RuntimeError)
         assert str(caught.value.__cause__) == "database is down"
+
+    def test_a_mistyped_setting_is_left_to_its_own_check(self) -> None:
+        error = SettingShapeError(("URLCONFS must be a list",))
+        router = _RootTreeRouter([])
+
+        with (
+            patch.object(router, "page_roots", side_effect=error),
+            pytest.raises(SettingShapeError) as caught,
+        ):
+            read_page_roots(router)
+
+        assert caught.value is error
 
     def test_a_healthy_router_raises_nothing(self, tmp_path: Path) -> None:
         write_page(tmp_path, "blog")

@@ -29,7 +29,9 @@ It answers the concrete classes of ``next.urls`` rather than an abstraction over
 ``next.urls`` routes to pages and so imports ``next.pages``, which leaves the page watcher and the system checks needing routers from the other direction.
 They read ``route_access_slot`` instead, at watch time and at check time.
 ``url_parser`` answers the parser the file router routes bracket segments through, for a caller that has a route string and no router to ask.
-``page_kwargs`` answers the URL kwargs a page at a trail takes, or ``None`` when the router refuses the trail, which the intercept checks use to compare a target with an intercept.
+``page_routes`` answers a ``PageRoute`` of ``next.urls.routes`` per address of the tree a page at a trail belongs to, with the ``url``, the ``kwargs`` a match hands the page, and the ``urlconf`` of each, and an empty tuple when the router refuses the trail.
+The intercept checks compare a target with an intercept through it, address by address.
+``answers_in`` tells whether a page tree over a directory has an address in a URLconf, which the form dispatch asks before it runs a page-scoped action.
 ``publish_intercepts`` publishes the intercepts of every page tree the live routers route, which ``next.intercept`` calls to fill its table.
 
 ``Assets`` is the asset-manager surface one page render calls, a collector, page and component asset discovery, and placeholder injection.

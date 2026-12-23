@@ -24,7 +24,7 @@ Install without moving anything
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Apply the edits of :ref:`intro-install-project` to the existing settings.
-``next`` goes into ``INSTALLED_APPS`` above ``django.contrib.staticfiles``, the existing ``TEMPLATES`` entry names ``next.templates.NextTemplates`` as its backend, and the next.dj finder joins ``STATICFILES_FINDERS``.
+``next`` goes into ``INSTALLED_APPS`` below ``django.contrib.admin`` and above ``django.contrib.staticfiles``, the existing ``TEMPLATES`` entry names ``next.templates.NextTemplates`` as its backend, and the next.dj finder joins ``STATICFILES_FINDERS``.
 The existing ``.html`` templates keep rendering through that backend, see :ref:`intro-install-templates` for the ``loaders`` option it replaces.
 An entry that sets its own ``loaders`` lists only the loaders of ``next.djx``, with ``next.djx.CachedLoader`` wrapping any other, and :checkcode:`next.apps.E006` reports one that compiles outside the dialect, see :ref:`ref-template-tags-backend`.
 

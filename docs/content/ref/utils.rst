@@ -6,7 +6,7 @@ Utils reference
 Module summary
 --------------
 
-``next.utils`` exposes ``resolve_base_dir``, ``classify_dirs_entries``, ``redirect_or_fallback``, and the ``PageRoot`` value object.
+``next.utils`` exposes ``resolve_base_dir``, ``classify_dirs_entries``, ``redirect_or_fallback``, and the ``PageRoot`` and ``TreeMount`` value objects.
 Other flat modules sit beside it.
 ``next.grammar`` holds the directory-name grammars that route groups and intercepting routes use, ``next.html`` a lexical HTML scan, ``next.reads`` the context names a template reads, and ``next.conf.durations`` the reader of a duration setting.
 
@@ -14,10 +14,11 @@ Other flat modules sit beside it.
 ``classify_dirs_entries`` splits a backend ``DIRS`` list into existing directory roots and plain skip-name segments, the same split the file router applies.
 A ``DIRS`` that is no sequence of trees raises :class:`~next.errors.InvalidDirsError`, a bare string included, because iterating a string would split it into characters.
 
-``PageRoot`` pairs a page tree with the label a report names it by and the key its co-located static files are named by.
-``prefix`` is the route a ``pages()`` include places the tree under, in Django :func:`~django.urls.path` syntax, and ``None`` for a tree ``next.urls`` routes, and ``namespace`` is the URL namespace of its names, ``next`` unless a ``pages()`` include names another.
-``route_trail(trail)`` returns the trail a page at the tree-relative ``trail`` routes by, prefix included.
-It lives here rather than beside the router because the system checks build one too, and it is re-exported as ``next.urls.PageRoot`` for the router contract that produces it.
+``PageRoot`` pairs a page tree with the label a report names it by, the key its co-located static files are named by, and its ``mounts``.
+Each mount is a ``TreeMount``, the address one ``pages()`` include of one served URLconf gives the tree.
+``next.urls`` routes a tree with no mounts.
+``TreeMount.route_trail(trail)`` returns the trail a page at the tree-relative ``trail`` routes by at that address, the include route first.
+Both live here rather than beside the router, below every area that reads them, and are re-exported from ``next.urls`` for the router contract that produces them, see :doc:`urls`.
 
 Grammar
 -------
@@ -90,7 +91,7 @@ Public API
 ----------
 
 .. automodule:: next.utils
-   :members: resolve_base_dir, classify_dirs_entries, redirect_or_fallback, PageRoot
+   :members: resolve_base_dir, classify_dirs_entries, redirect_or_fallback, PageRoot, TreeMount
 
 .. automodule:: next.grammar
    :members: ROUTE_GROUP_PATTERN, INTERCEPT_PATTERN, is_route_group, strip_route_groups, parse_intercept, resolve_intercept, InterceptPage

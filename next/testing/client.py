@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     )
 
     from next.components.info import ComponentInfo
+    from next.urlconfs import Urlconf
 
 
 _SESSIONS_APP = "django.contrib.sessions"
@@ -542,9 +543,11 @@ def _one(send: _Send) -> _Flow[HttpResponse]:
     return cast("HttpResponse", (yield send))
 
 
-def _token_request(url: str) -> tuple[HttpRequest, Path, dict[str, Any]]:
+def _token_request(
+    url: str, urlconf: Urlconf | None
+) -> tuple[HttpRequest, Path, dict[str, Any]]:
     """Return a bare request for `url`, the page it reaches and its URL kwargs."""
-    match = resolve(url.split("?", 1)[0])
+    match = resolve(url.split("?", 1)[0], urlconf)
     page_path = getattr(match.func, "next_page_path", None)
     if page_path is None:
         msg = f"{url} reaches no page view"
@@ -627,10 +630,14 @@ class _Shortcuts:
     """The shortcuts that send no request, shared by both clients."""
 
     def get_action_url(
-        self, action_name: str, *, page: str | PathLike[str] | None = None
+        self,
+        action_name: str,
+        *,
+        page: str | PathLike[str] | None = None,
+        urlconf: Urlconf | None = None,
     ) -> str:
-        """Return the reverse URL for a registered form action, `page` picking one."""
-        return resolve_action_url(action_name, page=page)
+        """Return the URL a form action reverses to in `urlconf`, `page` picking one."""
+        return resolve_action_url(action_name, page=page, urlconf=urlconf)
 
 
 class NextClient(_Shortcuts, Client):
@@ -706,24 +713,31 @@ class NextClient(_Shortcuts, Client):
         """
         return read_stream(self, url, **extra)
 
-    def boundary_token(self, url: str, name: str, **props: object) -> str:
+    def boundary_token(
+        self, url: str, name: str, *, urlconf: Urlconf | None = None, **props: object
+    ) -> str:
         """Mint the token the page at `url` gives the component `name` with `props`.
 
-        It is bound to the session and the user this client holds.
+        It is bound to the session and the user this client holds. The URL resolves in
+        `urlconf`, the active one by default, as no middleware picks one here.
         """
-        request, page_path, kwargs = _token_request(url)
+        request, page_path, kwargs = _token_request(url, urlconf)
         if _session_installed():
             request.session = self.session
         if _auth_installed(request):
             request.user = get_user(request)
         return _minted(request, page_path, kwargs, name, props)
 
-    def get_boundary(self, url: str, name: str, **props: object) -> ReloadedBoundary:
+    def get_boundary(
+        self, url: str, name: str, *, urlconf: Urlconf | None = None, **props: object
+    ) -> ReloadedBoundary:
         """Mint a token for the component `name` and reload it, as the browser does.
 
         The token travels in the configured carrier, and the settled boundary returns.
+        `urlconf` is the one the token is minted under, as `boundary_token` reads it.
         """
-        return self._drive(_get_boundary(url, self.boundary_token(url, name, **props)))
+        token = self.boundary_token(url, name, urlconf=urlconf, **props)
+        return self._drive(_get_boundary(url, token))
 
     def reload_boundary(self, url: str, token: str) -> HttpResponse:
         """Send `token` to `url` as a boundary reload and return the response as is.
@@ -854,12 +868,15 @@ class AsyncNextClient(_Shortcuts, AsyncClient):
         """GET `url` as a streamed page, read whole into its shell and chunks."""
         return await aread_stream(self, url, **extra)
 
-    async def boundary_token(self, url: str, name: str, **props: object) -> str:
+    async def boundary_token(
+        self, url: str, name: str, *, urlconf: Urlconf | None = None, **props: object
+    ) -> str:
         """Mint the token the page at `url` gives the component `name` with `props`.
 
-        It is bound to the session and the user this client holds.
+        It is bound to the session and the user this client holds. The URL resolves in
+        `urlconf`, the active one by default, as no middleware picks one here.
         """
-        request, page_path, kwargs = _token_request(url)
+        request, page_path, kwargs = _token_request(url, urlconf)
         if _session_installed():
             request.session = await self.asession()
         if _auth_installed(request):
@@ -867,10 +884,13 @@ class AsyncNextClient(_Shortcuts, AsyncClient):
         return _minted(request, page_path, kwargs, name, props)
 
     async def get_boundary(
-        self, url: str, name: str, **props: object
+        self, url: str, name: str, *, urlconf: Urlconf | None = None, **props: object
     ) -> ReloadedBoundary:
-        """Mint a token for the component `name` and reload it, as the browser does."""
-        token = await self.boundary_token(url, name, **props)
+        """Mint a token for the component `name` and reload it, as the browser does.
+
+        `urlconf` is the one the token is minted under, as `boundary_token` reads it.
+        """
+        token = await self.boundary_token(url, name, urlconf=urlconf, **props)
         return await self._drive(_get_boundary(url, token))
 
     async def reload_boundary(self, url: str, token: str) -> HttpResponse:

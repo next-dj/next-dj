@@ -9,10 +9,13 @@ from django.core.management.base import BaseCommand, CommandError
 from django.urls import Resolver404, resolve
 from django.utils import translation
 
+from next.checks.urlconfs import in_urlconf
+from next.management.options import add_urlconf_option, chosen_urlconf
 from next.pages import page
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
 from next.pages.metadata.chain import metadata_origins
 from next.partial.intercept import pick_intercept
+from next.urlconfs import Urlconf
 
 
 class Command(BaseCommand):
@@ -27,17 +30,19 @@ class Command(BaseCommand):
         parser.add_argument(
             "--zone", help="A zone an intercept serves over the page, to show it."
         )
+        add_urlconf_option(parser)
 
     @override
     def handle(self, *args: Any, **options: Any) -> None:
         """Print the page file and the source of each key, under the path language."""
         path = options["path"]
+        urlconf = chosen_urlconf(options["urlconf"])
         language = translation.get_language_from_path(path) or settings.LANGUAGE_CODE
         with translation.override(language):
-            self._show(path, options["zone"])
+            self._show(path, urlconf, options["zone"])
 
-    def _show(self, path: str, zone: str | None) -> None:
-        page_path = _page_path(path)
+    def _show(self, path: str, urlconf: Urlconf | None, zone: str | None) -> None:
+        page_path = _page_path(path, urlconf)
         if zone is not None:
             page_path = _intercept_path(path, page_path, zone)
         try:
@@ -49,12 +54,12 @@ class Command(BaseCommand):
             self.stdout.write(f"  {origin.key}: {origin.source}")
 
 
-def _page_path(path: str) -> Path:
+def _page_path(path: str, urlconf: Urlconf | None) -> Path:
     """Return the `page.py` the URL path resolves to, a `CommandError` for no page."""
     try:
-        match = resolve(path)
+        match = resolve(path, urlconf)
     except Resolver404 as exc:
-        msg = f"{path} resolves to no URL"
+        msg = f"{path} resolves to no URL{in_urlconf(urlconf)}"
         raise CommandError(msg) from exc
     page_path = getattr(match.func, "next_page_path", None)
     if not isinstance(page_path, Path):

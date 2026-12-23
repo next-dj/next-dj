@@ -32,6 +32,7 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
                 "OPTIONS": {"context_processors": []},
             }
         ],
+        "URLCONFS": [],
         "URL_NAME_TEMPLATE": "page_{name}",
         "URL_RESOLVER": "next.urls.TrieURLResolver",
         "ROUTE_VISIBILITY": "next.urls.PageRuleVisibility",

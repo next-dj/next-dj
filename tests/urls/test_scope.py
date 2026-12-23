@@ -37,6 +37,7 @@ from next.urls.scope import (
     PAGE_ROW,
     ScopeRow,
     Stranded,
+    moves_with_language,
     public_routes,
     regex_head,
     route_rows,
@@ -1137,3 +1138,230 @@ class TestTranslatedRoutes:
             with translation.override("de"):
                 assert route_scope() is table
         clear_url_caches()
+
+    def test_the_rows_of_a_urlconf_are_read_once(self) -> None:
+        module = types.ModuleType("scope_held_urls")
+        module.urlpatterns = [path("x/", page_view)]
+        with override_settings(ROOT_URLCONF=module, **_BILINGUAL):
+            rows = route_rows()
+            with translation.override("de"):
+                assert route_rows() is rows
+            assert route_rows(module) is rows
+        clear_url_caches()
+
+    @pytest.mark.parametrize(
+        ("build", "moves"),
+        [
+            pytest.param(lambda: [path("x/", page_view)], False, id="plain"),
+            pytest.param(
+                lambda: i18n_patterns(path("x/", page_view)), True, id="language-prefix"
+            ),
+            pytest.param(
+                lambda: [path(lazy(_worded, str)(), page_view)],
+                True,
+                id="translated-route",
+            ),
+            pytest.param(
+                lambda: [
+                    path("in/", include([re_path(lazy(_worded_regex, str)(), plain)]))
+                ],
+                True,
+                id="translated-inside",
+            ),
+            pytest.param(
+                lambda: [
+                    path(lazy(_worded, str)(), include([path("x/", page_view)])),
+                    path("y/", page_view),
+                ],
+                True,
+                id="translated-include",
+            ),
+        ],
+    )
+    def test_whether_an_address_moves_with_the_language(self, build, moves) -> None:
+        module = types.ModuleType("scope_moving_urls")
+        with override_settings(ROOT_URLCONF=module, **_BILINGUAL):
+            module.urlpatterns = build()
+            assert moves_with_language(module) is moves
+        clear_url_caches()
+
+
+def _crowds() -> dict[str, list[URLPattern | URLResolver]]:
+    return {
+        "empty-head": [
+            path("a/", plain),
+            path("", page_view),
+            path("<slug:s>", plain),
+            path("b/<slug:s>/", plain),
+            re_path(r"x/$", plain),
+            path("<slug:s>/", page_view),
+        ],
+        "catch-all-first": [
+            path("<path:rest>/", page_view),
+            path("a/", plain),
+            path("a/b", plain),
+            path("c/<slug:s>/", page_view),
+        ],
+        "catch-all-last": [
+            path("a/", plain),
+            path("a/b", plain),
+            re_path(r"^c/\d+/$", plain),
+            path("c/<slug:s>/", page_view),
+            path("<path:rest>/", page_view),
+        ],
+        "nested-heads": [
+            path("a/b/c/", plain),
+            path("a/<slug:s>/", page_view),
+            path("a/b/<slug:s>/", plain),
+            path("a/b/", page_view),
+            path("a/", plain),
+            path("a-b/", plain),
+            path("ab/", plain),
+            path("ab/<path:rest>/", page_view),
+            path("a", plain),
+            path("a/<path:rest>/", page_view),
+        ],
+        "equal-heads": [
+            path("a/<int:n>/", plain),
+            path("a/<slug:s>/", page_view),
+            path("a/<uuid:u>/", plain),
+            path("a/<path:p>/", page_view),
+            path("a/", plain),
+            path("a/", page_view),
+            path("a/", plain),
+        ],
+        "several-heads": [
+            path("de/x/", plain),
+            path("x/", plain),
+            path("en/x/", plain),
+            path("de/y/", page_view),
+            path("y", plain),
+            *i18n_patterns(
+                path("x/", page_view),
+                path("y/", plain),
+                path("<slug:s>/", page_view),
+                prefix_default_language=False,
+            ),
+            path("dex/", plain),
+        ],
+        "pages-alone": [path("a/", page_view), path("a/<slug:s>/", page_view)],
+        "no-page": [path("a/", plain), path("<path:rest>", plain)],
+    }
+
+
+_CROWD_PROBES = (
+    "",
+    "a",
+    "a/",
+    "a/5/",
+    "a/b",
+    "a/b/",
+    "a/b/c/",
+    "a/b/d/",
+    "a-b/",
+    "ab/",
+    "ab/c/d/",
+    "b/c/",
+    "c/5/",
+    "c/d",
+    "c/d/",
+    "de/x/",
+    "de/y",
+    "de/y/",
+    "de/z/",
+    "dex/",
+    "en/x/",
+    "x/",
+    "y",
+    "y/",
+    "z/",
+)
+
+
+def _overlap(one: ScopeRow, other: ScopeRow) -> bool:
+    return any(
+        head.startswith(start) or start.startswith(head)
+        for head in one.heads
+        for start in other.heads
+    )
+
+
+def _wins(row: ScopeRow, page: ScopeRow, *, later: bool, bare: bool) -> bool:
+    if not _overlap(row, page) or not (later or bare):
+        return False
+    paths: list[str] = []
+    if row.literal and row.whole:
+        paths = [row.heads[0]]
+    elif page.literal and page.whole:
+        paths = [page.heads[0], page.heads[0].removesuffix("/")]
+    if not paths:
+        return True
+    return any(
+        (later and row.matches(found) and page.matches(found))
+        or (bare and row.matches(found) and page.matches(f"{found}/"))
+        for found in paths
+    )
+
+
+def _read_by_pairs(rows: tuple[ScopeRow, ...], *, slash: bool) -> list[ScopeRow]:
+    return [
+        row
+        for index, row in enumerate(rows)
+        if row.page
+        or any(
+            _wins(
+                row,
+                page,
+                later=at > index,
+                bare=slash and not (row.whole and row.source.endswith("/$")),
+            )
+            for at, page in enumerate(rows)
+            if page.page
+        )
+    ]
+
+
+def _others_by_pairs(rows: tuple[ScopeRow, ...], *, slash: bool) -> tuple[str, ...]:
+    pages = [row for row in rows if row.page]
+    found = [
+        row.glob
+        for row in rows
+        if not row.page
+        and any(
+            _overlap(row, page)
+            and (not (page.literal and page.whole) or row.matches(page.heads[0]))
+            for page in pages
+        )
+    ]
+    open_ended = [page for page in pages if not (page.literal and page.whole)]
+    if slash and any(not page.glob.endswith("/") for page in open_ended):
+        found += [glob.removesuffix("/") for glob in found if glob.endswith("/")]
+    return tuple(dict.fromkeys(found))
+
+
+def _first_is_page(rows: tuple[ScopeRow, ...], probe: str, *, slash: bool) -> bool:
+    candidates = [probe, f"{probe}/"] if slash and not probe.endswith("/") else [probe]
+    found = (row.page for held in candidates for row in rows if row.matches(held))
+    return next(found, False)
+
+
+class TestStartIndex:
+    """The index over literal starts leaves the table a reading of every pair gives."""
+
+    @pytest.mark.parametrize("slash", [True, False], ids=["append-slash", "as-is"])
+    @pytest.mark.parametrize("name", sorted(_crowds()))
+    def test_the_table_is_the_one_every_pair_gives(self, name, slash) -> None:
+        module = types.ModuleType(f"scope_crowd_{name}_urls")
+        settled = {"MIDDLEWARE": [_COMMON], "APPEND_SLASH": slash, **_BILINGUAL}
+        with override_settings(ROOT_URLCONF=module, **settled):
+            module.urlpatterns = _crowds()[name]
+            rows = route_rows()
+            table = route_scope()
+            owned = [table.owns(probe) for probe in _CROWD_PROBES]
+        clear_url_caches()
+
+        assert list(table.rows) == _read_by_pairs(rows, slash=slash)
+        assert table.others == _others_by_pairs(rows, slash=slash)
+        assert owned == [
+            _first_is_page(rows, probe, slash=slash) for probe in _CROWD_PROBES
+        ]

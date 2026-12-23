@@ -19,11 +19,11 @@ Under ``AUTO`` a render that read no token, which ``token_minted(request)`` tell
 
 A deferred render leaves the hidden field out of ``{% form %}``, and ``$csrf`` carries ``{"header": ..., "url": ...}`` in place of ``{"header": ..., "token": ...}``.
 The runtime fetches the token from ``url`` before the first unsafe request, and Django reads it from the header, so the form posts with a valid token.
-``csrf_url()`` reverses ``next:csrf``, and where ``next.urls`` is the root URLconf, without a namespace, it reverses ``csrf_view`` itself, so a project pattern named ``csrf`` is never taken for the endpoint.
+``csrf_url()`` reverses ``next:csrf``, and where ``next.urls`` is itself the active URLconf, without a namespace, it reverses ``csrf_view`` itself, so a project pattern named ``csrf`` is never taken for the endpoint.
 The address is reversed once per URLconf, script prefix, and language, and again after the routes change.
-When ``ROOT_URLCONF`` does not route the endpoint, ``csrf_payload`` embeds the token after all, so forms still post, see :ref:`topics-failure-containment`.
+When the URLconf of the request does not route the endpoint, ``csrf_payload`` embeds the token after all, so forms still post, see :ref:`topics-failure-containment`.
 A payload naming the endpoint also names ``CSRF_COOKIE_NAME`` under ``cookie`` while neither ``CSRF_COOKIE_HTTPONLY`` nor ``CSRF_USE_SESSIONS`` holds, and the runtime then sends the cookie it reads in the CSRF header and asks the endpoint only when the cookie is absent, once per page.
-:checkcode:`next.pages.E039` reports the missing route at startup.
+:checkcode:`next.pages.E039` reports the missing route at startup, for each served URLconf with a page whose token may be deferred.
 ``defer_token`` marks the request, ``token_deferred`` reads the mark, and a framework settings reload drops the memoised mode and endpoint address.
 ``memoised_nonce`` and ``memoise_nonce`` read and store the nonce memo of a request, which ``UNSET`` marks as not resolved yet and ``None`` as resolved to no nonce.
 ``nonce_minted(request)`` answers whether the render minted a CSP nonce, read off that memo for the framework's nonce, off the public ``request.csp_nonce`` of django-csp, and off the ``LazyNonce`` that ``get_nonce`` of Django's CSP middleware answers, each truthy once evaluated, so the response path makes such a page private without importing ``next.assets``.

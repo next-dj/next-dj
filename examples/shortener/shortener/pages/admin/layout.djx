@@ -3,9 +3,9 @@
     {% #slot "actions" %}
       {% #component "nav" %}
         {% #slot "content" %}
-          {% component "nav_link" url_name="next:page_admin" label="Links" variant="tabs" %}
-          {% component "nav_link" url_name="next:page_admin_stats" label="Stats" variant="tabs" %}
-          {% component "nav_link" url_name="next:page_" label="Back to app" variant="tabs" %}
+          {% component "nav_link" url_name="shortener:page_admin" label="Links" variant="tabs" %}
+          {% component "nav_link" url_name="shortener:page_admin_stats" label="Stats" variant="tabs" %}
+          {% component "nav_link" url_name="shortener:page_" label="Back to app" variant="tabs" %}
         {% /slot %}
       {% /component %}
     {% /slot %}

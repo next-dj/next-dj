@@ -3,7 +3,7 @@
 `_LazyUrlPatterns` and the tree-walk helpers are internals, kept out of `__all__`.
 """
 
-from next.utils import PageRoot
+from next.utils import PageRoot, TreeMount
 
 from . import checks, signals
 from .backends import FilePageBackend, PageBackend, PageRuleVisibility, RouteVisibility
@@ -12,6 +12,7 @@ from .errors import (
     InvalidURLParameterError,
     ParameterValueError,
     ReservedURLParameterError,
+    UndeclaredUrlconfError,
     URLParameterError,
 )
 from .manager import RouteManager, app_name, route_manager, urlpatterns
@@ -45,9 +46,11 @@ __all__ = [
     "ReservedURLParameterError",
     "RouteManager",
     "RouteVisibility",
+    "TreeMount",
     "TrieURLResolver",
     "URLParameterError",
     "URLPatternParser",
+    "UndeclaredUrlconfError",
     "UrlByAnnotationProvider",
     "UrlKwargsProvider",
     "app_name",

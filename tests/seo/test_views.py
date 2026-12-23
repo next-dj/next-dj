@@ -572,7 +572,10 @@ class TestCache:
         ):
             client.get("/sitemap.xml")
             fingerprint = seo_manager.fingerprint()
-        wrapper.assert_called_once_with(60, key_prefix=f"next-seo-{fingerprint}-1")
+            urlconf = settings.ROOT_URLCONF
+        wrapper.assert_called_once_with(
+            60, key_prefix=f"next-seo-{fingerprint}-{urlconf}-1"
+        )
 
     def test_a_declared_robots_cache_caches_robots(
         self, tmp_path, monkeypatch, client

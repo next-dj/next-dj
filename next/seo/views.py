@@ -18,12 +18,13 @@ from django.utils.http import http_date
 from django.views.decorators.cache import cache_page
 from django.views.decorators.http import require_safe
 
-from next.caches import Lazy
+from next.caches import memo
 from next.diagnostics import FailureLog
 from next.permissions.access import open_view
 from next.site import site_indexable
 from next.site.config import site_closed_to_crawlers, site_url_failed
 from next.site.headers import site_robots
+from next.urlconfs import current_urlconf, dotted_path
 from next.urls.manager import SEO_ROUTES
 
 from .discovery import BrokenSource
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from django.contrib.sitemaps import Sitemap
 
     from next.pages.responses import CacheControl
+    from next.urlconfs import Urlconf
 
 
 logger = logging.getLogger(__name__)
@@ -191,7 +193,7 @@ def _sitemap_refusal(request: HttpRequest) -> HttpResponse | None:
     """
     if _is_prefixed_copy(request):
         return _not_found(_PREFIXED_COPY)
-    if seo_manager.broken_sitemap() is not None:
+    if seo_manager.broken_sitemap(current_urlconf()) is not None:
         return _not_found(_BROKEN_SITEMAP)
     return _unavailable() if site_url_failed(request) else None
 
@@ -214,8 +216,10 @@ def _sitemap(request: HttpRequest, section: str | None = None) -> HttpResponse:
 
 
 def _own_sitemap_url(request: HttpRequest) -> str | None:
-    """Return the absolute `sitemap.xml` URL while the request is served a sitemap."""
-    if site_closed_to_crawlers(request) or not seo_manager.serves_sitemap():
+    """Return the absolute `sitemap.xml` URL while its URLconf serves a sitemap."""
+    if site_closed_to_crawlers(request):
+        return None
+    if not seo_manager.serves_sitemap(current_urlconf()):
         return None
     path = reverse(f"{_namespace(request)}:{SITEMAP_NAME}")
     return request_origin(request).url(path)
@@ -240,7 +244,7 @@ def _robots(request: HttpRequest) -> HttpResponse:
 
 
 class _Wrapping(NamedTuple):
-    """The wrappers of one manager version, built from one read of the cache control."""
+    """The wrappers of one URLconf, built from one read of the cache control."""
 
     view: View
     """The view every request takes, or the one `cache_page` wraps per indexability."""
@@ -252,7 +256,7 @@ class _Wrapping(NamedTuple):
 class _CachedView:
     """A view wrapped in `cache_page` when its source declares a cache.
 
-    The key prefix holds the source fingerprint and the request indexability.
+    The key prefix holds the source fingerprint, the URLconf and the indexability.
     """
 
     __slots__ = ("control", "held", "view")
@@ -261,23 +265,25 @@ class _CachedView:
         """Store the view and the cache control reader, wrapping nothing yet."""
         self.view = view
         self.control = control
-        self.held = Lazy(self._load, depends=(SEO_ROUTES,))
+        self.held = memo(SEO_ROUTES, maxsize=64)(self._load)
 
     def get(self, request: HttpRequest) -> View:
-        """Return the view for the manager version and, when stored, for `request`."""
-        held = self.held.get()
+        """Return the view for the active URLconf and, when stored, for `request`."""
+        urlconf = current_urlconf()
+        held = self.held(urlconf)
         if held.stored is None:
             return held.view
         indexable = int(site_indexable(request))
         view = held.copies.get(indexable)
         if view is None:
-            prefix = f"next-seo-{seo_manager.fingerprint()}-{indexable}"
+            place = "" if urlconf is None else dotted_path(urlconf)
+            prefix = f"next-seo-{seo_manager.fingerprint()}-{place}-{indexable}"
             view = cache_page(held.stored.seconds, key_prefix=prefix)(held.view)
             held.copies[indexable] = view
         return view
 
-    def _load(self) -> _Wrapping:
-        """Read the cache control once and apply it to the view."""
+    def _load(self, _urlconf: Urlconf | None) -> _Wrapping:
+        """Read the cache control of the active URLconf once and apply it."""
         control = self.control()
         if control is None:
             return _Wrapping(self.view, None, {})

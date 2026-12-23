@@ -36,6 +36,7 @@ from tests.support import (
     AssetProvider,
     MalformedRootsRouter,
     NestedRootCase,
+    RaisingRootsRouter,
     WatchSourcesCase,
     file_router_config_entry,
     patched_watch_sources,
@@ -577,6 +578,38 @@ class TestMalformedRouterSurvival:
 
         # The run completes and the malformed backend contributes no co-located assets.
         assert "template.css" not in out.getvalue()
+
+
+def _list_the_finder() -> None:
+    list(NextStaticFilesFinder().list(None))
+
+
+def _collect_static() -> None:
+    call_command("collectstatic", "--noinput", "--dry-run", stdout=StringIO())
+
+
+@pytest.mark.parametrize(
+    "publish",
+    [
+        pytest.param(_list_the_finder, id="finder"),
+        pytest.param(_collect_static, id="collectstatic"),
+    ],
+)
+def test_a_router_that_raises_stops_the_listing(
+    tmp_path: Path, publish: Callable[[], None]
+) -> None:
+    with (
+        override_settings(
+            NEXT_FRAMEWORK={"PAGE_BACKENDS": [{"BACKEND": "broken.Backend"}]},
+            STATIC_ROOT=str(tmp_path),
+        ),
+        mock.patch(
+            "next.urls.ports.RouteAccessImpl.create_backend",
+            return_value=RaisingRootsRouter(),
+        ),
+        pytest.raises(RuntimeError, match="database is down"),
+    ):
+        publish()
 
 
 class TestCollectstaticIntegration:

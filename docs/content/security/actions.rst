@@ -113,6 +113,7 @@ The submission names its origin page in the hidden ``_next_form_origin`` field, 
 A POST without the field, or with a value that does not resolve through the URLconf, raises :exc:`~django.core.exceptions.BadRequest` before any access check, guard, or handler runs, so the project :data:`~django.conf.urls.handler400` answers it with HTTP 400.
 The rule of the origin page joins the owner rule for that request and removes none of its requirements.
 Posting ``delete_note`` with the origin of a public page therefore still meets the login of ``notes/page.py`` and the permission of the note page.
+A page-scoped action runs only under a URLconf its page has an address in, so a host that does not serve the page answers its action with HTTP 403, see :ref:`ref-urls-served`.
 
 The guard steps of the owner page hold as well, the ``@context(..., guard=True)`` callables of its ``page.py``, and so do the ``DObject`` rows its admission loads.
 When the ``page.py`` that declares a page-scoped action runs a guard step or loads a row, the dispatcher refuses a POST whose origin lies outside the directory of that page with HTTP 403 before the handler runs.

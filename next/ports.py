@@ -33,7 +33,9 @@ if TYPE_CHECKING:
     from next.components.trip import TripInput
     from next.pages import Page
     from next.pages.access import PageRefusal
+    from next.urlconfs import Urlconf
     from next.urls import PageBackend, RouteManager, URLPatternParser
+    from next.urls.routes import PageRoute
     from next.utils import PageRoot
 
 
@@ -106,8 +108,17 @@ class RouteAccess(Protocol):
     def url_parser(self) -> URLPatternParser:
         """Return the parser the file router routes bracket segments through."""
 
-    def page_kwargs(self, root: PageRoot, trail: str) -> frozenset[str] | None:
-        """Return the kwargs a page at `trail` of `root` answers, `None` if refused."""
+    def page_routes(self, root: PageRoot, trail: str) -> tuple[PageRoute, ...]:
+        """Return the route of the page under each address of its tree.
+
+        The order is that of the addresses, and a refused trail has none.
+        """
+
+    def answers_in(self, directory: Path, urlconf: Urlconf | None) -> bool:
+        """Return whether a page tree over `directory` answers in `urlconf`.
+
+        An endpoint of `next.urls` asks, so a tree `next.urls` routes answers beside it.
+        """
 
     def publish_intercepts(self) -> None:
         """Publish the intercepts of every page tree the live routers route."""

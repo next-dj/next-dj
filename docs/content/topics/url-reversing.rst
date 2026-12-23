@@ -143,6 +143,26 @@ A converter in the route above the include is a keyword argument all the same.
 
 See :ref:`topics-file-router-trees` for where each tree routes.
 
+.. _topics-url-reversing-urlconf:
+
+Names of another URLconf
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``page_reverse`` reads the active URLconf, as :func:`~django.urls.reverse` and ``{% url %}`` do.
+That is the ``request.urlconf`` a middleware sets, or ``ROOT_URLCONF``, so a page that only another URLconf mounts raises ``NoReverseMatch``.
+``page_reverse_in`` takes that URLconf as its ``urlconf`` argument.
+
+.. code-block:: python
+   :caption: a page of another host
+
+   from next.urls import page_reverse_in
+
+   # path("", pages("blog")) in config/blog_urls.py, served on blog.example.com
+   page_reverse_in("blog", "posts/[slug]", {"slug": "launch-day"}, urlconf="config.blog_urls")
+   # "/posts/launch-day/"
+
+The answer is a path without a host, so a link to another host puts the origin in front of it, see :doc:`/content/howto/serve-a-subdomain-from-its-own-urlconf`.
+
 When to use page_reverse instead of reverse
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

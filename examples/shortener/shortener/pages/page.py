@@ -9,12 +9,15 @@ from shortener.services import create_link, latest_links
 
 from next import context, page
 from next.forms import ComponentWidget, Form
+from next.pages import MetadataDict
 from next.partial import Patches, is_partial_request
 from next.urls import page_reverse_lazy
 
 
 LATEST_LINKS_ZONE = "latest-links"
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "template.djx"
+
+metadata: MetadataDict = {"canonical": True}
 
 page.public()
 
@@ -29,7 +32,7 @@ class CreateLinkForm(Form):
     )
 
     class Meta:
-        success_url = page_reverse_lazy()
+        success_url = page_reverse_lazy(namespace="shortener")
         success_message = "Short link created for %(url)s."
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:

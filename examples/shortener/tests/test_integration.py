@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from io import StringIO
 
 import pytest
+from config.hosts import GO_HOST
 from django.core.cache import cache
 from django.core.checks import run_checks
 from django.core.management import call_command
@@ -14,7 +15,13 @@ from shortener.cache import CLICK_PREFIX, increment_clicks, pending_clicks
 from shortener.models import Link, LinkQuerySet
 
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
-from next.testing import assert_metadata, envelope_of, find_anchor, find_form
+from next.testing import (
+    NextClient,
+    assert_metadata,
+    envelope_of,
+    find_anchor,
+    find_form,
+)
 
 
 pytestmark = pytest.mark.django_db
@@ -99,6 +106,122 @@ class TestSlugRedirect:
     def test_missing_slug_returns_404(self, next_client) -> None:
         response = next_client.get("/s/missing/")
         assert response.status_code == 404
+
+
+@pytest.fixture()
+def go_client() -> NextClient:
+    return NextClient(headers={"host": GO_HOST})
+
+
+class TestGoHost:
+    """The host of the short links answers from its own URLconf and pages."""
+
+    def test_the_root_slug_redirects_and_counts_a_click(
+        self, go_client, make_link
+    ) -> None:
+        make_link("abc123", url="https://example.com/real")
+        response = go_client.get("/abc123/")
+        assert response.status_code == 302
+        assert response["Location"] == "https://example.com/real"
+        assert pending_clicks() == {"abc123": 1}
+
+    @pytest.mark.parametrize(
+        "path", ["/admin/", "/admin/stats/", "/admin/links/abc123/", "/s/abc123/"]
+    )
+    def test_the_pages_of_the_shortener_stay_on_their_host(
+        self, go_client, make_link, path
+    ) -> None:
+        make_link("abc123")
+        assert go_client.get(path).status_code == 404
+
+    @pytest.mark.parametrize("path", ["/abc123/", "/preview/abc123/"])
+    def test_its_pages_stay_off_the_shortener(
+        self, next_client, make_link, path
+    ) -> None:
+        make_link("abc123")
+        assert next_client.get(path).status_code == 404
+
+    def test_the_shared_layout_links_the_pages_of_this_host(self) -> None:
+        client = NextClient(headers={"host": f"{GO_HOST}:8000"})
+        body = client.get("/").content.decode()
+        nav = body.split('<nav aria-label="Main"', 1)[1].split("</nav>", 1)[0]
+        assert CURRENT_PAGE in find_anchor(nav, href="/", text="Look up a link")
+        assert "/admin/" not in nav
+        assert find_anchor(body, href="http://localhost:8000/", text="Shorten a URL")
+
+    def test_the_form_opens_the_preview(self, go_client, make_link) -> None:
+        make_link("abc123")
+        response = go_client.post_action(
+            "preview_link_form", {"slug": "abc123"}, origin="/"
+        )
+        assert response.status_code == 302
+        assert response["Location"] == "/preview/abc123/"
+
+    def test_an_unknown_slug_stays_on_the_form(self, go_client) -> None:
+        response = go_client.post_action(
+            "preview_link_form", {"slug": "ghost"}, origin="/"
+        )
+        assert response.status_code == 200
+        assert b"No short link has this slug." in response.content
+
+    def test_the_preview_shows_the_destination_and_counts_nothing(
+        self, go_client, make_link
+    ) -> None:
+        make_link("abc123", url="https://example.com/real")
+        response = go_client.get("/preview/abc123/")
+        body = response.content.decode()
+        assert "https://example.com/real" in body
+        assert 'href="/abc123/"' in find_anchor(body, text="Continue to the site")
+        assert pending_clicks() == {}
+        assert_metadata(
+            response, title="Preview · abc123 · next.dj shortener", robots="noindex"
+        )
+
+    @pytest.mark.parametrize(
+        ("host", "action", "origin"),
+        [
+            pytest.param("testserver", "preview_link_form", "/", id="go-on-shortener"),
+            pytest.param(GO_HOST, "delete_link", "/", id="shortener-on-go"),
+        ],
+    )
+    def test_an_action_of_the_other_host_is_refused(
+        self, make_link, host, action, origin
+    ) -> None:
+        make_link("abc123")
+        client = NextClient(headers={"host": host})
+        response = client.post_action(action, {"slug": "abc123"}, origin=origin)
+        assert response.status_code == 403
+        assert Link.objects.filter(slug="abc123").exists()
+
+    def test_the_link_page_names_the_short_address(
+        self, next_client, make_link
+    ) -> None:
+        make_link("abc123")
+        body = next_client.get("/admin/links/abc123/").content.decode()
+        assert 'href="http://go.localhost/abc123/"' in body
+
+    @pytest.mark.parametrize(
+        ("host", "origin"),
+        [
+            pytest.param("testserver", "https://short.example/", id="shortener"),
+            pytest.param(GO_HOST, "https://go.short.example/", id="go"),
+        ],
+    )
+    def test_the_canonical_link_names_the_host(self, host, origin) -> None:
+        response = NextClient(headers={"host": host}).get("/")
+        assert_metadata(response, canonical=origin)
+
+    def test_the_route_table_names_the_urlconf_of_each_page(self) -> None:
+        out = StringIO()
+        call_command("routes", stdout=out)
+        rows = [line.split() for line in out.getvalue().splitlines()]
+        homes = {row[0]: row[2] for row in rows if row[1] == "/"}
+        assert homes == {"config.urls": "shortener:page_", "config.go_urls": "go:page_"}
+
+    def test_the_checks_are_silent(self) -> None:
+        assert [
+            message.id for message in run_checks() if "URLconf" in message.msg
+        ] == []
 
 
 class TestAdminLinkDetail:
@@ -564,13 +687,18 @@ class TestPageMetadata:
 class TestRobots:
     """`config/robots.py` fences the redirects, no sitemap."""
 
-    def test_robots_renders_the_declared_group(self, next_client) -> None:
-        response = next_client.get("/robots.txt")
+    @pytest.mark.parametrize(
+        ("host", "fenced"),
+        [("testserver", "/s/"), (GO_HOST, "/")],
+        ids=["shortener", "go"],
+    )
+    def test_robots_fences_the_redirects_of_its_host(self, host, fenced) -> None:
+        response = NextClient(headers={"host": host}).get("/robots.txt")
         assert response.status_code == 200
         assert response["Content-Type"] == "text/plain; charset=utf-8"
         assert response.content.decode().splitlines() == [
             "User-agent: *",
-            "Disallow: /s/",
+            f"Disallow: {fenced}",
         ]
 
     def test_without_a_sitemap_module_the_route_does_not_exist(
@@ -580,7 +708,13 @@ class TestRobots:
 
 
 OPEN_ACTIONS = frozenset(
-    {"create_link_form", "edit_link_form", "delete_link", "reset_clicks"}
+    {
+        "create_link_form",
+        "edit_link_form",
+        "delete_link",
+        "preview_link_form",
+        "reset_clicks",
+    }
 )
 
 
@@ -594,7 +728,7 @@ class TestOpenActions:
         rows = (re.split(r"\s{2,}", line.strip()) for line in lines)
         access = {
             name.partition(" ")[0]: rule
-            for kind, name, rule, _sources in rows
+            for _urlconf, kind, name, rule, _sources in rows
             if kind == "action"
         }
         assert {name: access[name] for name in OPEN_ACTIONS} == dict.fromkeys(

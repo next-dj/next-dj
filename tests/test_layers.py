@@ -47,6 +47,7 @@ LAYERS: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = (
                     "site",
                     "stamps",
                     "streams",
+                    "urlconfs",
                     "utils",
                     "wire",
                 }

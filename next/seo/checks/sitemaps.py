@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
-from django.conf.urls.i18n import is_language_prefix_patterns_used
 from django.core.checks import CheckMessage, Tags
 from django.template import TemplateDoesNotExist
 from django.template.loader import get_template
 
 from next.checks import NEXT, SEO, register
+from next.checks.urlconfs import in_urlconf, urlconf_name
 from next.conf.shapes import is_int
 from next.diagnostics import Capture
 from next.grammar import is_dynamic_trail
@@ -36,12 +36,15 @@ from next.seo.sitemaps import (
     sitemap_languages,
 )
 from next.site.config import indexable_without_request
+from next.urlconfs import language_prefixes, served_urlconfs
+from next.urls.urlconf import mount_in
 
 from .roots import (
     checked_noindex,
     declares_sitemap,
     items_trails,
     loaded_seo_roots,
+    mounted_trees,
     sitemap_roots,
 )
 
@@ -51,7 +54,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from next.seo.discovery import SeoRoot
+    from next.seo.discovery import MountedRoot, SeoRoot
+    from next.urlconfs import Urlconf
 
 
 _SITEMAP_TEMPLATES: Final = ("sitemap.xml", "sitemap_index.xml")
@@ -114,28 +118,33 @@ def check_sitemap_templates(*args: object, **kwargs: object) -> list[CheckMessag
 @register(Tags.urls, NEXT, SEO)
 def check_sitemap_section_labels(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn when page trees share one sitemap section label (`next.seo.W010`)."""
-    roots = loaded_seo_roots()
-    warnings: list[CheckMessage] = []
-    if not declares_sitemap(roots):
-        return warnings
-    groups: dict[str, list[SeoRoot]] = {}
-    for root in roots:
-        groups.setdefault(root.label, []).append(root)
+    return [
+        warning
+        for urlconf, trees in mounted_trees()
+        if declares_sitemap(tuple(tree.root for tree in trees))
+        for warning in _shared_labels(urlconf, trees)
+    ]
+
+
+def _shared_labels(
+    urlconf: Urlconf, trees: tuple[MountedRoot, ...]
+) -> Iterator[CheckMessage]:
+    """Yield `next.seo.W010` for every label several trees of `urlconf` share."""
+    groups: dict[str, list[MountedRoot]] = {}
+    for tree in trees:
+        groups.setdefault(tree.root.label, []).append(tree)
     for label, group in groups.items():
         if len(group) == 1:
             continue
-        listed = ", ".join(str(root.path) for root in group)
-        served = ", ".join(root.section for root in group)
-        warnings.append(
-            W_SITEMAP_SECTION_LABEL_SHARED.emit(
-                f"Page trees {listed} share the sitemap section label {label!r}, so "
-                f"the trees serve as the numbered sections {served}, in router "
-                "order. Name each tree with section = '<slug>' in its sitemap.py "
-                "for stable section addresses.",
-                obj=str(group[1].path),
-            )
+        listed = ", ".join(str(tree.root.path) for tree in group)
+        served = ", ".join(tree.section for tree in group)
+        yield W_SITEMAP_SECTION_LABEL_SHARED.emit(
+            f"Page trees {listed} share the sitemap section label "
+            f"{label!r}{in_urlconf(urlconf)}, so the trees serve as the numbered "
+            f"sections {served}, in router order. Name each tree with section = "
+            "'<slug>' in its sitemap.py for stable section addresses.",
+            obj=str(group[1].root.path),
         )
-    return warnings
 
 
 @register(Tags.urls, NEXT, SEO)
@@ -239,11 +248,6 @@ def _limit_warning(source: Path, module: types.ModuleType) -> CheckMessage | Non
     )
 
 
-def _uses_language_prefixes() -> bool:
-    urlconf = str(getattr(settings, "ROOT_URLCONF", ""))
-    return bool(is_language_prefix_patterns_used(urlconf)[0])
-
-
 @register(Tags.urls, NEXT, SEO)
 def check_sitemap_i18n_options(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn about i18n options without effect and oversized pages.
@@ -263,16 +267,23 @@ def check_sitemap_i18n_options(*args: object, **kwargs: object) -> list[CheckMes
         )
         limit = _limit_warning(source, module)
         warnings.extend(() if limit is None else (limit,))
-        if options.i18n and not _uses_language_prefixes():
-            warnings.append(
-                W_SITEMAP_I18N_WITHOUT_PATTERNS.emit(
-                    f"{source} sets i18n = True, but ROOT_URLCONF mounts no "
-                    "i18n_patterns(), so every language lists the same URLs again. "
-                    "Mount the pages under i18n_patterns() or drop i18n.",
-                    obj=str(source),
-                )
-            )
+        if options.i18n:
+            warnings.extend(_unprefixed_languages(root))
     return warnings
+
+
+def _unprefixed_languages(root: SeoRoot) -> Iterator[CheckMessage]:
+    """Yield `next.seo.W012` for every URLconf that includes `root` in one language."""
+    source = root.sitemap_path
+    for urlconf in served_urlconfs():
+        if mount_in(root.root, urlconf) is None or language_prefixes(urlconf)[0]:
+            continue
+        yield W_SITEMAP_I18N_WITHOUT_PATTERNS.emit(
+            f"{source} sets i18n = True, but {urlconf_name(urlconf)} mounts no "
+            "i18n_patterns(), so every language lists the same URLs again. "
+            "Mount the pages under i18n_patterns() or drop i18n.",
+            obj=str(source),
+        )
 
 
 @register(Tags.urls, NEXT, SEO)
@@ -296,10 +307,12 @@ def check_sitemap_excluded_items(*args: object, **kwargs: object) -> list[CheckM
     return warnings
 
 
-def _tree_sections(roots: tuple[SeoRoot, ...]) -> Iterator[tuple[str, str]]:
+def _tree_sections(trees: tuple[MountedRoot, ...]) -> Iterator[tuple[str, str]]:
     """Yield every section the page trees serve, with the source declaring it."""
-    for root, _module in sitemap_roots(roots):
-        own = root.section
+    for tree in trees:
+        root, own = tree.root, tree.section
+        if root.sitemap_module is None:
+            continue
         yield own, str(root.sitemap_path)
         named = {
             entry.section
@@ -348,22 +361,28 @@ def check_sitemap_section_collisions(
 
     The first source keeps the name, so the second one is never listed.
     """
-    roots = loaded_seo_roots()
-    backend_sections, errors = _backend_sections()
+    backend_sections, messages = _backend_sections()
+    for urlconf, trees in mounted_trees():
+        sections = (*_tree_sections(trees), *backend_sections)
+        messages.extend(_section_collisions(urlconf, sections))
+    return messages
+
+
+def _section_collisions(
+    urlconf: Urlconf, sections: tuple[tuple[str, str], ...]
+) -> Iterator[CheckMessage]:
+    """Yield `next.seo.E007` for every section a second source of `urlconf` serves."""
     owners: dict[str, str] = {}
-    for section, source in (*_tree_sections(roots), *backend_sections):
+    for section, source in sections:
         first = owners.setdefault(section, source)
         if first == source:
             continue
-        errors.append(
-            E_SITEMAP_SECTION_COLLISION.emit(
-                f"{source} serves the sitemap section {section!r}, which {first} "
-                "already serves, so only the first one is listed. Give one of them "
-                "another section name.",
-                obj=source,
-            )
+        yield E_SITEMAP_SECTION_COLLISION.emit(
+            f"{source} serves the sitemap section {section!r}{in_urlconf(urlconf)}, "
+            f"which {first} already serves, so only the first one is listed. Give one "
+            "of them another section name.",
+            obj=source,
         )
-    return errors
 
 
 __all__ = [

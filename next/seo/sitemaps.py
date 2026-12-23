@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
 
     from next.pages.responses import CacheControl
-    from next.utils import PageRoot
+    from next.utils import TreeMount
 
     from .discovery import SeoRoot
     from .pagination import Rows
@@ -193,12 +193,12 @@ def listed_trails(
     ]
 
 
-def static_trails(root: PageRoot, trails: Iterable[str]) -> tuple[str, ...]:
+def static_trails(at: TreeMount, trails: Iterable[str]) -> tuple[str, ...]:
     """Return the static trails of a tree, none under a prefix that takes a parameter.
 
     Such a prefix needs kwargs that only an items callable can give.
     """
-    return () if is_dynamic_trail(root.route_trail()) else tuple(trails)
+    return () if is_dynamic_trail(at.trail) else tuple(trails)
 
 
 def _rows(value: object, func: Callable[..., Any]) -> Rows:
@@ -284,13 +284,14 @@ class PageTreeSitemap(_SitemapBase):
         seo_root: SeoRoot,
         options: SitemapOptions,
         *,
+        at: TreeMount,
         static: Sequence[str] = (),
         items: Sequence[SitemapItemsEntry] = (),
         request: HttpRequest | None = None,
     ) -> None:
-        """Store the routes and the declarations without calling an items callable."""
+        """Store the address, the routes and the declarations, calling no items yet."""
         self.seo_root = seo_root
-        self._namespace = seo_root.root.namespace
+        self._mount = at
         self.options = options
         self.request = request
         self.protocol = options.protocol
@@ -300,7 +301,7 @@ class PageTreeSitemap(_SitemapBase):
         self.alternates = options.alternates
         # Django strips the language prefix from x-default, so `get_urls` adds it back.
         self.x_default = False
-        self._static = static_trails(seo_root.root, static)
+        self._static = static_trails(self._mount, static)
         self._declared = tuple(items)
         self._entries: ChainedEntries[SitemapItem] | None = None
 
@@ -356,8 +357,9 @@ class PageTreeSitemap(_SitemapBase):
     def location(self, item: SitemapItem) -> str:
         """Reverse the item under the active language, so its prefix is in the path."""
         kwargs: dict[str, Any] = dict(item.entry.kwargs)
+        at = self._mount
         try:
-            return page_reverse_in(self._namespace, item.trail, kwargs)
+            return page_reverse_in(at.namespace, item.trail, kwargs, at.urlconf)
         except NoReverseMatch as exc:
             exc.add_note(
                 f"Raised reversing the trail {item.trail!r} with the kwargs "

@@ -39,10 +39,11 @@ Backends
 A backend takes its ``SITEMAP_BACKENDS`` entry, keeps ``OPTIONS`` as ``options``, and answers fresh Django sitemaps keyed by section name from ``sections(request)``, the request ``None`` for a check.
 ``serves()`` routes ``/sitemap.xml`` while any backend answers true, and ``cache_control()`` names the cache the sitemap views carry as a ``next.pages.CacheControl``, or ``None``.
 ``serves()`` runs while URLs resolve, outside any view, so one that raises, ``Http404`` included, counts as serving, and ``sections()`` raising answers 503 through the route, see :ref:`topics-failure-containment`.
+``serves_in(urlconf)`` tells whether a backend that serves has sections under one URLconf, by default as ``serves()``, and ``/robots.txt`` names the sitemap of its host only under a URLconf that has one.
 
 ``backend_path`` answers the dotted path of a backend class.
 ``shortest_cache`` combines the cache of several backends, one that forbids storing winning, then the shortest age.
-``PageTreeSitemapBackend`` answers one section per page tree with a ``sitemap.py``, plus one per ``section=`` its items name.
+``PageTreeSitemapBackend`` answers one section per page tree of the active URLconf with a ``sitemap.py``, plus one per ``section=`` its items name.
 
 .. automodule:: next.seo.backends
    :members:
@@ -53,7 +54,7 @@ Routes
 ``include("next.urls")`` carries the routes under ``next`` as ``next:sitemap``, ``next:sitemap_section``, and ``next:robots``, the sitemap routes while a backend serves a sitemap and the robots route while ``NEXT_FRAMEWORK["SEO"]["ROBOTS"]`` names a module.
 ``next.seo.urls`` is the URLconf that serves the same routes under the ``next_seo`` namespace, for a project whose ``include("next.urls")`` sits under a prefix or inside :func:`~django.conf.urls.i18n.i18n_patterns`, see :ref:`topics-seo-host-root`.
 Every route answers ``GET`` and ``HEAD`` alone and a miss as a plain-text 404 that skips the project's 404 page.
-Project code that raises inside a route answers 503 with ``Retry-After``, a robots module that fails to import included, while a broken ``sitemap.py`` answers 404.
+Project code that raises inside a route answers 503 with ``Retry-After``, a robots module that fails to import included, while a broken ``sitemap.py`` answers 404 under each URLconf that includes its tree.
 A site closed to search answers ``/sitemap.xml`` with 404 and ``/robots.txt`` with the declared groups, and every response carries ``X-Robots-Tag: noindex, nofollow``.
 A site that only ``DEBUG`` closes still serves its sitemap, under the same header, see :doc:`site`.
 

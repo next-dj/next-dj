@@ -1,6 +1,7 @@
 import logging
 import sys
 from collections.abc import Iterator
+from contextvars import copy_context
 
 import pytest
 from django.core.exceptions import BadRequest, PermissionDenied, SuspiciousOperation
@@ -11,6 +12,7 @@ from django.test import RequestFactory
 
 from next.apps.areas import ROOT
 from next.caches import DEFAULT_CACHE_SIZE
+from next.checks import CHECKING
 from next.conf import next_framework_settings
 from next.diagnostics import (
     INTENDED_EXCEPTIONS,
@@ -28,6 +30,7 @@ from next.diagnostics import (
     watch_degraded,
     watch_request,
 )
+from next.errors import SettingShapeError
 from next.testing import ManualClock, override_next_settings
 from next.utils import exception_response
 from tests.support.logs import logged
@@ -86,6 +89,32 @@ class TestBackendReadLog:
         assert answer == []
         assert "failed to report its watched trees" in caplog.text
         assert "boom" in caplog.text
+
+    def test_a_mistyped_setting_yields_to_its_own_check(
+        self, log: BackendReadLog, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def read() -> list[str]:
+            return log.read(
+                _Backend(),
+                "watched trees",
+                lambda: next_framework_settings.URLCONFS,
+                valid=lambda _names: True,
+                default=[],
+            )
+
+        def checked() -> None:
+            CHECKING.set(True)
+            with pytest.raises(SettingShapeError, match="URLCONFS"):
+                read()
+
+        with (
+            override_next_settings(URLCONFS=[5]),
+            caplog.at_level(logging.ERROR, logger="next.tests.diagnostics"),
+        ):
+            copy_context().run(checked)
+            assert read() == []
+
+        assert _records(caplog) == []
 
     def test_a_malformed_answer_is_reported_without_a_traceback(
         self, log: BackendReadLog, caplog: pytest.LogCaptureFixture

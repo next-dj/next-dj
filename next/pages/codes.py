@@ -244,11 +244,11 @@ zone. One `@id` under two types is `next.pages.E022`.
 """
 
 E_PAGE_CSRF_ENDPOINT_UNROUTED: Final = CheckCode("next.pages.E039")
-"""`CSRF_DELIVERY` needs `_next/csrf/` but `ROOT_URLCONF` does not route it.
+"""`CSRF_DELIVERY` needs `_next/csrf/` but a URLconf with such pages does not route it.
 
 `CSRF_DELIVERY` is `"lazy"`, or `"auto"` with a page whose `cache` a CDN may hold, and
-`csrf_url()` does not reverse, so pages embed the token instead. The hint asks for an
-`include("next.urls")` in the root URLconf.
+`csrf_url()` does not reverse, so pages embed the token instead. Each served URLconf
+that routes such a page is judged, and the hint asks it for an `include("next.urls")`.
 """
 
 E_PAGE_PUBLIC_BESIDE_REQUIREMENT: Final = CheckCode("next.pages.E040")
@@ -326,11 +326,12 @@ E_INTERCEPT_KWARG_MISSING: Final = CheckCode("next.pages.E048")
 
 The intercept sits under bracket directories that the target trail lacks. The kwargs
 come from the URL parser of the router, so a mixed segment such as `photo-[group]` and
-the kwargs of a `pages()` mount count. An `obj=DObject[Model]` of the intercept is
-judged by `next.deps.E007` against the route of the target. A zone request carries the
-kwargs of the target URL alone, so the context or the access of the intercept never
-receives the value. Targeting a page whose URL captures the kwarg, or moving the
-intercept out from under the brackets, clears it.
+the kwargs of a `pages()` mount count. A tree included several times is judged at every
+address, and the message names the one that lacks a kwarg where another has it. An
+`obj=DObject[Model]` of the intercept is judged by `next.deps.E007` against the route of
+the target. A zone request carries the kwargs of the target URL alone, so the context or
+the access of the intercept never receives the value. Targeting a page whose URL
+captures the kwarg, or moving the intercept out from under the brackets, clears it.
 """
 
 E_PAGE_ASYNC_CALLABLE: Final = CheckCode("next.pages.E049")
@@ -478,9 +479,10 @@ does not compile, which `next.partial.E007` reports.
 """
 
 W_METADATA_HREFLANG_WITHOUT_I18N: Final = CheckCode("next.pages.W008")
-"""A page asks for hreflang alternates but `ROOT_URLCONF` uses no `i18n_patterns()`.
+"""A page asks for hreflang alternates but its URLconf uses no `i18n_patterns()`.
 
-The page sets `alternates.languages=True`, so every language points at the same URL.
+The page sets `alternates.languages=True`, so every language points at the same URL. The
+page is judged in each served URLconf that routes it, and the message names the one.
 """
 
 W_METADATA_NOINDEX_CANONICAL: Final = CheckCode("next.pages.W009")
@@ -540,7 +542,8 @@ W_PAGE_SHARED_LOCALE_MIXED: Final = CheckCode("next.pages.W018")
 """A page a shared cache may hold answers several languages at one URL.
 
 `LocaleMiddleware` is active with more than one language and the pages are outside
-`i18n_patterns()`, so the URL carries no language.
+`i18n_patterns()`, so the URL carries no language. The page is judged in each served
+URLconf that routes it, and the message names the one when the project serves several.
 """
 
 W_PAGE_CSRF_SESSIONS_PRIVATE: Final = CheckCode("next.pages.W019")

@@ -28,11 +28,12 @@ every tag the router checks carry, and each check that walks the routers skips s
 """
 
 E_URLS_PATTERN_CONFLICT: Final = CheckCode("next.urls.E007")
-"""The same URL pattern is defined in more than one location.
+"""The same URL pattern is defined in more than one location of one URLconf.
 
-When a conflicting source passes through a route group, the hint explains that a group
-leaves the URL, so two groups, or a group page and the page of its parent, serve one
-URL. Keeping one page there or moving the other under a segment of its own clears it.
+Equal routes of two served URLconfs are no conflict, since each answers alone. When a
+conflicting source passes through a route group, the hint explains that a group leaves
+the URL, so two groups, or a group page and the page of its parent, serve one URL.
+Keeping one page there or moving the other under a segment of its own clears it.
 """
 
 E_URLS_ROUTER_LISTING_FAILED: Final = CheckCode("next.urls.E008")
@@ -61,7 +62,7 @@ E_URLS_DUPLICATE_PARAMETER: Final = CheckCode("next.urls.E013")
 """A route repeats one or more bracket parameter names, all listed in the error."""
 
 E_URLS_REVERSE_NAME_COLLISION: Final = CheckCode("next.urls.E014")
-"""Two routes collapse to one reverse URL name after separator normalisation."""
+"""Two routes of a URLconf share a reverse URL name after separator normalisation."""
 
 E_URLS_PATTERN_PARSE_REFUSED: Final = CheckCode("next.urls.E015")
 """A route names a bracket parameter that Django refuses as a route name.
@@ -86,15 +87,16 @@ Either endpoint reverses, but `resolve()` of its address returns a view other th
 framework view. The cause is a project pattern listed above `include("next.urls")`, a
 project view that reuses the URL name `csrf` or `form_action`, or a page, which the
 message names by its file. The framework routes lead the patterns of `next.urls`, so a
-page tree cannot shadow them from inside the include.
+page tree cannot shadow them from inside the include. Each served URLconf is judged, and
+the message names it when the project serves several.
 """
 
 E_URLS_INCLUDE_KWARG_CLASH: Final = CheckCode("next.urls.E021")
 """A page captures a URL parameter that an include over its tree passes already.
 
 The include passes it as a captured kwarg or an extra kwarg, so one value would
-overwrite the other. The check reads every include around the tree, a `path()` or a
-`re_path()`, a nested include, and the include of `next.urls`.
+overwrite the other. The check reads every include around the tree in every served
+URLconf, a `path()` or a `re_path()`, a nested include, and the include of `next.urls`.
 """
 
 E_URLS_RESERVED_SEGMENT: Final = CheckCode("next.urls.E022")
@@ -126,6 +128,24 @@ draws `next.urls.E016`, `next.urls.E018`, `next.urls.E019`, or `next.urls.E025`.
 E_URLS_CONTEXT_PROCESSORS_NOT_A_SEQUENCE: Final = CheckCode("next.urls.E025")
 """`OPTIONS['context_processors']` is not a list or a tuple."""
 
+W_URLS_MOUNT_WITHOUT_NEXT_URLS: Final = CheckCode("next.urls.W001")
+"""A served URLconf mounts a `pages()` tree but does not include `next.urls`.
+
+The form actions, the CSRF token endpoint and the route table live in `next.urls`, so
+under that URLconf none of them has an address and a page that renders a form raises
+`NoReverseMatch`. The message names the `pages()` calls, and the URLconf when the
+project serves several. Adding `path('', include('next.urls'))` to it clears it.
+"""
+
+W_URLS_NEXT_URLS_UNREAD: Final = CheckCode("next.urls.W002")
+"""A served URLconf includes `next.urls` through a lazy pattern sequence.
+
+The walk that finds the page trees reads plain lists and tuples alone. The pages of
+`next.urls` answer there and their forms submit, but the sitemap, `manage.py routes` and
+the checks that judge an address leave them out. The message names the URLconf when the
+project serves several. Moving `include('next.urls')` to a plain list clears it.
+"""
+
 __all__ = [
     "E_URLS_APP_DIRS_MISSING",
     "E_URLS_APP_DIRS_NOT_BOOL",
@@ -150,4 +170,6 @@ __all__ = [
     "E_URLS_ROUTER_FAILED_TO_START",
     "E_URLS_ROUTER_LISTING_FAILED",
     "E_URLS_ROUTE_VISIBILITY_UNUSABLE",
+    "W_URLS_MOUNT_WITHOUT_NEXT_URLS",
+    "W_URLS_NEXT_URLS_UNREAD",
 ]

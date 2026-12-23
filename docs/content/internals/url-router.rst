@@ -68,13 +68,19 @@ Modules
    ``page_reverse``, ``page_reverse_lazy``, ``page_reverse_in``, and ``with_query`` helpers.
 
 ``next.urls.urlconf``.
-   Walks the root URLconf for the route ``next.urls`` is included under and for every ``pages()`` include, as `Trees placed by pages()`_ below describes.
+   Walks every served URLconf for each include of ``next.urls`` and of a ``pages()`` tree, as `Trees placed by pages()`_ below describes.
+
+``next.urlconfs``.
+   The flat module that names the served URLconfs, ``ROOT_URLCONF`` first and then each of ``URLCONFS``, and the active one.
+   ``url_place()`` answers the URLconf, the script prefix, and the language an address depends on, the key of the caches of reversed action, CSRF, and layer addresses.
+   ``walk()`` is the one recursion over the includes of a resolver, which the mount walk, the route table, the ``permissions`` command, and the checks share.
 
 ``pages()`` and ``MountedTree``.
    The lazy include target that holds one application tree, in the module ``next.urls`` re-exports ``pages`` from.
 
 ``next.urls.routes``.
-   ``collect_routes`` and ``Route``, the route table that ``manage.py routes`` prints.
+   ``collect_routes`` and ``Route``, the route table that ``manage.py routes`` prints, one ``Route`` per page and address with the ``urlconf`` it belongs to.
+   ``page_routes(root, trail)`` answers a ``PageRoute`` per address of one page, which the checks read the kwargs of a page from.
    ``with_intercepts(routes)`` returns the table with one extra row after each routed page that has intercepting pages, and ``Route.intercept`` holds the rule of such a row and is ``None`` on a routed one.
 
 ``next.intercept``.
@@ -93,7 +99,7 @@ The template ``URL_NAME_TEMPLATE`` controls the format.
 The default ``page_{name}`` produces the names listed in :doc:`/content/topics/file-router`.
 
 The name computation collapses ``/``, brackets, ``:``, ``-``, and ``_`` into a single underscore, so distinct routes such as ``foo-bar`` and ``foo_bar`` can produce the same name.
-The ``check_reverse_name_collisions`` system check walks every page tree of every router, computes the reverse name of each route through the same parser, and fails with :checkcode:`next.urls.E014` when two distinct routes collapse to one name within one namespace, listing the conflicting paths.
+The ``check_reverse_name_collisions`` system check walks every page tree of every router, computes the reverse name of each route through the same parser, and fails with :checkcode:`next.urls.E014` when two distinct routes collapse to one name within one namespace of one served URLconf, listing the conflicting paths.
 
 A ``pages()`` tree is named from its tree-relative trail in a namespace of its own.
 
@@ -139,7 +145,7 @@ Route order
 
 The lazy sequence lists the framework routes first, the CSRF token endpoint at ``_next/csrf/`` and the form action endpoint at ``_next/form/<uid>/``, then the page routes, then the SEO routes.
 A page tree with a root catch-all such as ``[[rest]]`` matches every path, so a framework route listed after it would never answer, and every deferred token fetch and form post would reach that page instead.
-The :checkcode:`next.urls.E020` system check resolves both addresses and compares the resolved view with the framework view, so a pattern of the root URLconf listed above the include is caught even when it reuses the framework URL name.
+The :checkcode:`next.urls.E020` system check resolves both addresses in each served URLconf and compares the resolved view with the framework view, so a project pattern listed above the include is caught even when it reuses the framework URL name.
 
 Inside one page tree the walker yields the page of a directory first, real or virtual, then the pages of the route groups inside it, and then descends into the routed subdirectories.
 Those subdirectories are the directory's own and those of every group inside it, ranked together by kind, static names first, then names holding a ``[param]`` segment, then names holding a ``[[catch-all]]`` segment.
@@ -218,11 +224,18 @@ The memo of a line is stamped with the version of the table, and the context reg
 Trees placed by pages()
 -----------------------
 
-``urlconf_mounts()`` walks the include tree of ``ROOT_URLCONF`` once per root resolver, so :func:`~django.urls.clear_url_caches` or a swapped URLconf walks it again.
-It records the route ``next.urls`` is included under and every ``pages()`` include with its route joined through the enclosing includes.
+``project_mounts()`` walks the include tree of every served URLconf once per set of resolvers, so :func:`~django.urls.clear_url_caches` or a swapped URLconf walks them again.
+Its ``ProjectMounts`` holds a ``MountPoint`` for each include of ``next.urls`` and of a ``pages()`` tree, with a ``TreeMount`` whose route, namespace, and kwargs are joined through the enclosing includes.
 Both include targets are ``MountedPatterns`` sequences, and the walk notes them without iterating, because iterating one builds page routes and the build itself reads the walk.
+A warm request never reads the answer of the walk.
 
-The trees the walk finds through ``pages()`` drop out of the auto-assembly of ``next.urls``, and ``page_roots`` reports them beside the auto-assembled ones with their ``prefix`` set, so component registration, asset discovery, and the checks see every tree the router serves.
+The trees the walk finds through ``pages()`` drop out of the auto-assembly of ``next.urls``, whose pattern list is one for every URLconf.
+``page_roots`` reports each of them once beside the auto-assembled ones, with every address in ``mounts``, so component registration, asset discovery, and the checks see every tree the router serves.
+``tree_mounts(root)`` answers the addresses of any tree, the includes of ``next.urls`` for one without mounts, and ``mount_in(root, urlconf)`` its first address in one URLconf, which the sitemap reads.
+
+An import error of a served URLconf propagates out of the walk, because a tree that URLconf claims would otherwise route with ``next.urls`` on every host.
+A walk that meets a URLconf still importing is marked incomplete and never kept, and ``next.urls`` raises :exc:`~django.core.exceptions.ImproperlyConfigured` when it is read during one.
+A ``pages()`` tree compares itself with the trees of the walk when it builds its patterns, once per router version, and raises ``UndeclaredUrlconfError`` when none of them is the same tree.
 
 A ``pages()`` tree builds tree-relative patterns through the first ``FilePageBackend``, wraps them in the ``URL_RESOLVER`` class, and rebuilds them when the router version moves, while Django joins in the outer route.
 Every page view the file router builds, of ``next.urls`` and of a ``pages()`` tree alike, carries ``next_route_trail``, its route relative to its tree.
@@ -251,7 +264,7 @@ Long lived processes such as websocket subscribers listen for the signal to refr
 
 The manager also reloads of its own accord when one of the signals below fires.
 A ``settings_reloaded`` receiver rebuilds the routers and drops the built URL resolver, so a new ``URL_RESOLVER`` or a new ``PAGE_BACKENDS`` list takes effect without a restart.
-A :data:`~django.test.signals.setting_changed` receiver rebuilds them whenever ``INSTALLED_APPS``, ``ROOT_URLCONF``, or ``BASE_DIR`` moves, because a file router memoises the pattern list of each application tree, reads its ``pages()`` includes from the root URLconf, and places its relative ``DIRS`` roots under ``BASE_DIR``, so it would otherwise serve the routes of the previous value.
+A :data:`~django.test.signals.setting_changed` receiver rebuilds them whenever ``INSTALLED_APPS``, ``ROOT_URLCONF``, or ``BASE_DIR`` moves, because a file router memoises the pattern list of each application tree, reads the ``pages()`` includes of the served URLconfs, and places its relative ``DIRS`` roots under ``BASE_DIR``, so it would otherwise serve the routes of the previous value.
 That second receiver is what makes :func:`~django.test.override_settings` over ``INSTALLED_APPS``, ``ROOT_URLCONF``, or ``BASE_DIR`` produce the routes of the swapped value.
 Every receiver calls the notifying form, so each fires ``page_backend_loaded`` and ``routes_reloaded`` as an explicit ``reload()`` does.
 
@@ -262,9 +275,9 @@ The settings list accepts more than one backend.
 Each backend reports its own list of patterns.
 Resolution preserves the concatenated list order, so the first match wins.
 
-If two routes convert to exactly the same Django path string the ``check_url_patterns`` system check reports the conflict at startup as :checkcode:`next.urls.E007`, whether they come from one tree or several.
+If two routes of one served URLconf convert to exactly the same Django path string the ``check_url_patterns`` system check reports the conflict at startup as :checkcode:`next.urls.E007`, whether they come from one tree or several.
 The comparison is string equality after bracket conversion, so semantic overlap between typed converters, such as ``posts/[int:id]`` next to ``posts/[id]``, is not reported.
-The comparison keys each route from the URLconf root, the prefixes of ``pages()`` includes too, so two trees placed onto one URL conflict as well.
+The comparison keys each route from the top of its URLconf, the prefixes of ``pages()`` includes too, so two trees placed onto one URL conflict as well.
 The same collection pass owns the duplicate parameter report, failing with :checkcode:`next.urls.E013` and listing every conflicting name in one message, or with :checkcode:`next.urls.E021` when the repeated name comes from the ``pages()`` prefix, and reports a router whose collection raises as :checkcode:`next.urls.E008`.
 ``check_reverse_name_collisions`` reuses the collection but drops its errors, so :checkcode:`next.urls.E008` and :checkcode:`next.urls.E013` never appear twice.
 
@@ -296,8 +309,9 @@ Both come from the backend under check rather than from the settings, so one ent
 
 ``page_roots`` and ``components_folder_name`` are read on the ``runserver``, ``collectstatic``, and staticfiles paths.
 An override that reaches a database or a network is therefore called where an outage must not stop the process.
-The framework guards every such read, and it guards the value as well as the call.
-A backend that raises, or that answers something other than ``PageRoot`` entries, contributes no tree for that call instead of reaching a caller that dereferences it, and one that names its components folder as anything but a string contributes no component glob.
+The framework guards such a read, and it guards the value as well as the call.
+``collectstatic`` alone lets the error of a raising ``page_roots`` out, so it stops instead of publishing an incomplete set.
+On the guarded paths a backend that raises, or that answers something other than ``PageRoot`` entries, contributes no tree for that call instead of reaching a caller that dereferences it, and one that names its components folder as anything but a string contributes no component glob.
 The ``scripts.py`` and SEO source discovery a request runs reads ``page_roots`` inside ``FailureLog.guard`` instead, so a failure there costs that backend its trees under :ref:`topics-failure-containment`.
 
 ``skip_dir_names`` is guarded the same way, and a backend that raises there or answers anything but a collection of names refuses no directory to the check walk.

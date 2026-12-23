@@ -107,7 +107,7 @@ The tutorial needs nothing more about that order, and :ref:`intro-install-app-or
 
 The list above is what the project scaffolded in the previous section needs.
 A project that already exists keeps its own entries and adds a single ``next`` entry.
-The list drops ``django.contrib.admin`` because next.dj does not require the admin site, so a project that uses the admin keeps that entry in place.
+The list drops ``django.contrib.admin`` because next.dj does not require the admin site, so a project that uses the admin keeps that entry, above ``next``, see :doc:`/content/howto/integrate-django-admin`.
 
 The ``next`` app registers its system checks and the reload hooks of the development server at startup.
 The template backend and the finder of co-located assets are settings the project writes itself, as the next sections show.

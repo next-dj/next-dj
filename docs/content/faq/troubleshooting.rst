@@ -54,6 +54,10 @@ Confirm that the application is listed in ``INSTALLED_APPS`` and ``APP_DIRS=True
 
 Run ``uv run python manage.py check`` and resolve every warning.
 The command runs Django's :doc:`system check framework <django:ref/checks>` together with the next.dj checks.
+``uv run python manage.py routes`` lists the address of every routed page, and the URLconf it belongs to once ``NEXT_FRAMEWORK["URLCONFS"]`` adds one.
+
+A tree that ``pages()`` places in any served URLconf leaves ``next.urls`` on every host.
+A page that answers on one host and is 404 on another therefore needs a ``pages()`` include of its tree in the URLconf of the other host as well, see :ref:`topics-file-router-urlconfs`.
 
 Page renders without layout
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -126,7 +130,8 @@ The dispatcher rejected the request because ``_next_form_origin`` is missing or 
 Every action POST needs the field, and the 400 answers before any access check, guard, or handler runs.
 Always render the form through ``{% form "name" %}`` or include both ``csrf_token`` and the ``_next_form_origin`` field by hand, set to the URL path of the page with its query string, which ``{{ request.get_full_path }}`` produces, see :doc:`/content/security/csrf-and-forms`.
 A form rendered by a hand-written view re-renders only when that view carries a ``next_page_path`` attribute, see :ref:`topics-forms-templates-handwritten-views`.
-Under :func:`django.conf.urls.i18n.i18n_patterns` the same 400 appears when the user switches the language between the render and the submit, because the posted origin keeps the old language prefix and no longer resolves.
+With the page tree inside :func:`django.conf.urls.i18n.i18n_patterns` and ``include("next.urls")`` outside it, the same 400 appears when the language of the visitor differs from the one of the page, because the action URL carries no prefix to read the language from.
+Move ``include("next.urls")`` inside ``i18n_patterns``, so a form posts under the language of its page.
 
 HTTP 403 on POST
 ~~~~~~~~~~~~~~~~
@@ -142,6 +147,8 @@ See :ref:`topics-forms-actions-guards`.
 
 An action declared outside every page tree that states no access is refused with a 403 on every POST, which ``manage.py check`` reports as :checkcode:`next.forms.W019`.
 A ``Meta`` guard, ``Meta.public``, or the matching keywords of ``@action`` state that access.
+
+An action a page of a ``pages()`` tree declares is refused with a 403 on a host whose URLconf does not mount the tree, see :ref:`ref-urls-served`.
 
 Form POST redirects to the login page
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -486,6 +493,22 @@ URL name not found
 Run ``uv run python manage.py shell`` and print ``reverse("next:page_<name>")``.
 If it raises ``NoReverseMatch``, verify that the directory contains at least one of ``page.py``, ``template.djx``, or a child page, and that it sits under an active ``PAGES_DIR`` root configured in ``PAGE_BACKENDS``.
 
+A name of a tree another URLconf mounts does not reverse on this host, and ``page_reverse_in`` takes that URLconf as ``urlconf``, see :ref:`topics-url-reversing-urlconf`.
+An admin name such as ``admin:auth_user_changelist`` does not reverse while ``django.contrib.admin`` stands below ``next`` in ``INSTALLED_APPS``, which :checkcode:`next.apps.E008` reports.
+
+UndeclaredUrlconfError on a host
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A middleware set ``request.urlconf`` to a URLconf with a ``pages()`` include, and neither ``ROOT_URLCONF`` nor ``NEXT_FRAMEWORK["URLCONFS"]`` names a URLconf that mounts the tree.
+Add the dotted path of that URLconf to ``URLCONFS``, see :ref:`ref-settings-urlconfs`.
+
+manage.py check stops with the error of a URLconf
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A URLconf that ``ROOT_URLCONF`` or ``URLCONFS`` names raised while importing, and the error leaves the command as it is, the way Django reports a broken ``ROOT_URLCONF``.
+Fix the error the last frame of the traceback names.
+An ``ImproperlyConfigured`` saying that ``next.urls`` is read while a served URLconf is still importing comes from a URLconf module that calls ``reverse()``, and :func:`~django.urls.reverse_lazy` takes its place there.
+
 Captured parameter name differs from directory name
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -496,7 +519,7 @@ Read it with a parameter named ``my_id`` annotated ``DUrl[str]``, or rename the 
 Two pages collide under the same URL pattern
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The system check :checkcode:`next.urls.E007` reports when the same Django URL pattern is produced from multiple sources.
+The system check :checkcode:`next.urls.E007` reports when the same Django URL pattern is produced from multiple sources in one URLconf.
 This happens when two backends each walk a directory that maps to the same logical path.
 Verify that ``DIRS`` and ``APP_DIRS`` in the page backends do not overlap.
 

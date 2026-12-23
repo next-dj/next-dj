@@ -2,88 +2,44 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.core.checks import CheckMessage, Tags
-from django.urls import (
-    LocalePrefixPattern,
-    URLPattern,
-    URLResolver,
-    get_resolver,
-    get_script_prefix,
-)
+from django.urls import get_script_prefix
 
 from next.checks import NEXT, register
+from next.checks.urlconfs import several_urlconfs
 from next.conf.router import router_enabled, router_settings
 from next.router.codes import W_ROUTER_EXCLUDE_PREFIX_UNSERVED
 from next.router.manager import asset_prefixes
+from next.urlconfs import served_urlconfs
+from next.urls.scope import route_rows
 
 from .settings import PREFIX
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Sequence
+
+    from next.urlconfs import Urlconf
+    from next.urls.scope import ScopeRow
 
 
-_REGEX_META: Final = frozenset(".^$*+?{}[]()|")
-_QUANTIFIERS: Final = frozenset("?*{")
-_ENDS: Final = frozenset({"$", r"\Z"})
-
-
-def _regex_head(regex: str) -> tuple[str, str]:
-    """Return the literal start of a URL pattern regex and the rest after it."""
-    if "|" in regex:
-        return "", regex
-    text = regex.removeprefix("^")
-    head: list[str] = []
-    index = 0
-    while index < len(text):
-        char = text[index]
-        escaped = char == "\\" and not text[index + 1 : index + 2].isalnum()
-        if char in _REGEX_META or (char == "\\" and not escaped):
-            break
-        step = 2 if escaped else 1
-        if text[index + step : index + step + 1] in _QUANTIFIERS:
-            break
-        head.append(text[index + step - 1])
-        index += step
-    return "".join(head), text[index:]
-
-
-def _pattern_heads(entry: URLPattern | URLResolver) -> Iterator[tuple[str, bool]]:
-    """Yield each literal start of an entry and whether the entry is that literal.
-
-    A language prefix stands for every configured language and for none.
-    """
-    pattern = entry.pattern
-    if isinstance(pattern, LocalePrefixPattern):
-        yield "", True
-        for code, _name in settings.LANGUAGES:
-            yield f"{code}/", True
-        return
-    head, rest = _regex_head(pattern.regex.pattern)
-    yield head, rest in _ENDS if isinstance(entry, URLPattern) else not rest
-
-
-def _route_heads(
-    entries: Iterable[URLPattern | URLResolver], above: str = ""
-) -> Iterator[tuple[str, bool]]:
-    """Yield the literal start of every route and whether a path may extend it."""
-    for entry in entries:
-        for head, whole in _pattern_heads(entry):
-            if isinstance(entry, URLResolver) and whole:
-                yield from _route_heads(entry.url_patterns, above + head)
-            else:
-                yield above + head, not whole
-
-
-def _serves_under(rest: str, heads: Iterable[tuple[str, bool]]) -> bool:
+def _serves_under(rest: str, rows: Sequence[ScopeRow]) -> bool:
     """Return whether some route may serve a path that starts with `rest`."""
     return any(
-        head.startswith(rest) or (extends and rest.startswith(head))
-        for head, extends in heads
+        head.startswith(rest) or (not row.spelled and rest.startswith(head))
+        for row in rows
+        for head in row.heads
     )
+
+
+def _serving(served: Sequence[Urlconf]) -> str:
+    """Return the served URLconfs as the message names them, the only one unnamed."""
+    if not several_urlconfs():
+        return "the URLconf serves"
+    return f"the URLconfs {', '.join(map(repr, served))} serve"
 
 
 @register(Tags.urls, NEXT)
@@ -97,11 +53,12 @@ def check_exclude_prefixes(*args: object, **kwargs: object) -> list[CheckMessage
         return []
     script = get_script_prefix()
     assets = asset_prefixes()
-    heads = list(_route_heads(get_resolver().url_patterns))
+    served = served_urlconfs()
+    rows = [row for urlconf in served for row in route_rows(urlconf)]
     return [
         W_ROUTER_EXCLUDE_PREFIX_UNSERVED.emit(
-            f"{PREFIX}['EXCLUDE'] holds {prefix!r}, which starts no path the URLconf "
-            "serves, so it keeps nothing out of the client router.",
+            f"{PREFIX}['EXCLUDE'] holds {prefix!r}, which starts no path "
+            f"{_serving(served)}, so it keeps nothing out of the client router.",
             hint="Correct the prefix to the path of a route, or drop it. Silence "
             f"{W_ROUTER_EXCLUDE_PREFIX_UNSERVED.id} for a prefix that a server "
             "outside Django answers.",
@@ -110,7 +67,7 @@ def check_exclude_prefixes(*args: object, **kwargs: object) -> list[CheckMessage
         for prefix in written
         if prefix.startswith(script)
         and not any(prefix.startswith(a) or a.startswith(prefix) for a in assets)
-        and not _serves_under(prefix.removeprefix(script), heads)
+        and not _serves_under(prefix.removeprefix(script), rows)
     ]
 
 

@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 
 from django.apps import apps
 from django.conf import settings
-from django.urls import NoReverseMatch, get_script_prefix, get_urlconf, reverse
+from django.urls import NoReverseMatch, get_script_prefix, reverse
+from django.utils.translation import get_language
 
 from next.backends import BackendRoot, resolve_setting_class
 from next.caches import FORK, FRAMEWORK, ROUTES, SETTINGS, LruCache, lock
@@ -27,8 +28,10 @@ from next.pages.responses import shared_render
 from next.partial.headers import CONTENT_TYPE
 from next.partial.manager import partial_backend_manager
 from next.paths import home_paths
+from next.urlconfs import Urlconf, current_urlconf
 from next.urls.scope import (
     RouteScope,
+    moves_with_language,
     public_routes,
     route_scope,
     scope_url,
@@ -41,14 +44,20 @@ from .speculation import encoded_rules
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from django.http import HttpRequest
 
 
-type _Place = tuple[str, str | None, str | None]
+type _DocumentKey = tuple[Urlconf | None, str, str | None, str | None]
+"""The URLconf, the script prefix, the language and the digest a visitor alone gets.
+
+The language is `None` where no address moves with it, the digest where all rows show.
+"""
 
 _ADMIN_APP: Final = "django.contrib.admin"
 _ADMIN_INDEX: Final = "admin:index"
-_PLACES: Final = 128
+_DOCUMENTS: Final = 128
 _KEYS: Final = ("CUT", "DIGEST", "SHED")
 
 
@@ -60,31 +69,38 @@ def _path_prefix(url: object) -> str | None:
     return path if path.startswith("/") else f"/{path}"
 
 
-def _admin_prefix() -> str | None:
+def _admin_prefix(urlconf: Urlconf | None = None) -> str | None:
     """Return the URL prefix of the admin site when it is installed and mounted."""
     if not apps.is_installed(_ADMIN_APP):
         return None
     try:
-        return reverse(_ADMIN_INDEX)
+        return reverse(_ADMIN_INDEX, urlconf=urlconf)
     except NoReverseMatch:
         return None
 
 
+def _partial(prefixes: Iterable[str | None]) -> tuple[str, ...]:
+    """Return each prefix once, less the empty ones and those of the whole site."""
+    whole = {"/", get_script_prefix()}
+    return tuple(dict.fromkeys(p for p in prefixes if p and p not in whole))
+
+
 def asset_prefixes() -> tuple[str, ...]:
-    """Return the paths of `STATIC_URL` and `MEDIA_URL`, served outside the URLconf."""
+    """Return the paths of `STATIC_URL` and `MEDIA_URL`, served outside the URLconf.
+
+    Django reads an unset `MEDIA_URL` as the script prefix, which names no path of it.
+    """
     urls = (getattr(settings, "STATIC_URL", None), getattr(settings, "MEDIA_URL", None))
-    return tuple(p for url in urls if (p := _path_prefix(url)) is not None)
+    return _partial(map(_path_prefix, urls))
 
 
-def exclude_prefixes() -> tuple[str, ...]:
+def exclude_prefixes(urlconf: Urlconf | None = None) -> tuple[str, ...]:
     """Return the path prefixes the client router never owns, derived ones first.
 
-    A prefix of the whole site is left out, as an unset `MEDIA_URL` reads as the root.
+    The admin is looked up in `urlconf`, the active one by default.
     """
-    derived = (*asset_prefixes(), _admin_prefix())
     written = router_settings().exclude
-    whole = {"/", get_script_prefix()}
-    return tuple(dict.fromkeys(p for p in (*derived, *written) if p and p not in whole))
+    return _partial((*asset_prefixes(), _admin_prefix(urlconf), *written))
 
 
 def _seconds(value: float) -> float | int:
@@ -92,7 +108,7 @@ def _seconds(value: float) -> float | int:
     return int(value) if value.is_integer() else value
 
 
-def _gated(request: HttpRequest, urlconf: str | None) -> RouteScope | None:
+def _gated(request: HttpRequest, urlconf: Urlconf | None) -> RouteScope | None:
     """Return the table the visitor of `request` alone gets, `None` while all rows show.
 
     A render a shared cache may store reads it as signed out, so it shows no visitor.
@@ -227,7 +243,7 @@ class ClientRouterManager:
         self.composed: bool | None = None
         self._lock = lock()
         self._seams: _Seams | None = None
-        self._documents = LruCache[_Place, tuple[str, str]](_PLACES)
+        self._documents = LruCache[_DocumentKey, tuple[str, str]](_DOCUMENTS)
 
     def forget(self) -> None:
         """Drop the backends, the entry and the rules, so a next use reads settings.
@@ -264,17 +280,19 @@ class ClientRouterManager:
     def document(self, request: HttpRequest) -> tuple[str, str]:
         """Return the `$router` entry and the rules of the table `request` gets.
 
-        A table all visitors share is held per script prefix and URLconf alone.
+        A table all visitors share is held per place alone. The language is read only
+        where it moves an address, as this runs on every routed page.
         """
-        urlconf = get_urlconf()
+        urlconf = current_urlconf()
+        language = get_language() if moves_with_language(urlconf) else None
         pages = router_settings().scope is RouterScope.PAGES
         gated = _gated(request, urlconf) if pages else None
         digest = None if gated is None else gated.digest
-        place = (get_script_prefix(), urlconf, digest)
-        found = self._documents.get(place)
+        key = (urlconf, get_script_prefix(), language, digest)
+        found = self._documents.get(key)
         if found is None:
             table = route_scope() if pages and gated is None else gated
-            found = self._documents[place] = (
+            found = self._documents[key] = (
                 router_entry(table),
                 speculation_rules(table),
             )

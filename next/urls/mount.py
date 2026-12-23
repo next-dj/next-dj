@@ -8,12 +8,14 @@ from typing import TYPE_CHECKING, override
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 
-from next.caches import KeyedMemo
+from next.caches import KeyedMemo, Unkept
+from next.urlconfs import current_urlconf
 from next.utils import resolved_tree
 
 from .backends import FilePageBackend, is_plain_subdir
+from .errors import UndeclaredUrlconfError
 from .manager import build_url_resolver, route_manager, routed_pages
-from .urlconf import Mount, MountedPatterns
+from .urlconf import Mount, MountedPatterns, project_mounts
 
 
 if TYPE_CHECKING:
@@ -23,6 +25,7 @@ if TYPE_CHECKING:
     from django.urls import URLPattern, URLResolver
 
     from .backends import PageBackend
+    from .urlconf import ProjectMounts
 
 
 def _app_config(app: str) -> AppConfig:
@@ -83,6 +86,15 @@ class _TreePatterns(MountedPatterns):
         return _tree_patterns(self.mount)
 
 
+def _require_declared(mount: Mount, mounts: ProjectMounts) -> None:
+    """Refuse a tree no served URLconf mounts, once the walk behind `mounts` is whole.
+
+    It compares the tree, so a URLconf made per request serves a tree another declares.
+    """
+    if mounts.complete and (mount.name, mount.subdir) not in mounts.claimed:
+        raise UndeclaredUrlconfError(mount.app, mount.subdir, current_urlconf())
+
+
 class MountedTree(MountedPatterns):
     """The include target of `pages()`, one resolver rebuilt per router version."""
 
@@ -104,8 +116,14 @@ class MountedTree(MountedPatterns):
     def _patterns(self) -> tuple[URLPattern | URLResolver, ...]:
         return self._memo.get(route_manager.version, self._built)
 
-    def _built(self, _version: int) -> tuple[URLPattern | URLResolver, ...]:
-        return (build_url_resolver(_TreePatterns(self.mount)),)
+    def _built(
+        self, _version: int
+    ) -> tuple[URLPattern | URLResolver, ...] | Unkept[tuple[URLResolver, ...]]:
+        mounts = project_mounts()
+        _require_declared(self.mount, mounts)
+        patterns = (build_url_resolver(_TreePatterns(self.mount)),)
+        # A URLconf still importing may declare the tree, so the next read asks again.
+        return patterns if mounts.complete else Unkept(patterns)
 
     @override
     def __len__(self) -> int:
@@ -143,13 +161,10 @@ def pages(
         msg = f"pages({call}) names {tree}, which is no directory."
         raise ImproperlyConfigured(msg)
     mount = Mount(
-        app=config.label,
-        name=config.name,
-        subdir=directory,
-        path=resolved_tree(tree),
-        namespace=config.label if namespace is None else namespace,
+        app=config.label, name=config.name, subdir=directory, path=resolved_tree(tree)
     )
-    return MountedTree(mount), config.label, mount.namespace
+    own = config.label if namespace is None else namespace
+    return MountedTree(mount), config.label, own
 
 
 __all__ = ["MountedTree", "pages", "tree_router"]

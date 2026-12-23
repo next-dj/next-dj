@@ -6,11 +6,11 @@ from typing import Final
 from urllib.parse import quote, unquote
 
 from django.conf import settings
-from django.conf.urls.i18n import is_language_prefix_patterns_used
-from django.urls import get_script_prefix, get_urlconf
+from django.urls import get_script_prefix
 from django.utils.translation import to_language
 
 from next.caches import pure_cache
+from next.urlconfs import current_urlconf, language_prefixes
 from next.wire import CURRENT_ATTR
 
 
@@ -101,8 +101,7 @@ def _homes(
 
 def home_paths() -> frozenset[str]:
     """Return `/`, the script prefix and each language root `i18n_patterns()` serves."""
-    urlconf = get_urlconf() or str(getattr(settings, "ROOT_URLCONF", ""))
-    used, prefixed = is_language_prefix_patterns_used(urlconf)
+    used, prefixed = language_prefixes(current_urlconf())
     codes = tuple(code for code, _name in settings.LANGUAGES) if used else ()
     return _homes(get_script_prefix(), codes, settings.LANGUAGE_CODE, prefixed=prefixed)
 

@@ -1,19 +1,20 @@
 """System checks for realtime broker settings and optional dependencies."""
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from django.conf import settings
 from django.core.checks import CheckMessage, Tags
 from django.core.exceptions import ImproperlyConfigured
-from django.urls import URLPattern, URLResolver, get_resolver
 
 from next.checks import NEXT, CheckCode, register
+from next.checks.urlconfs import in_urlconf
 from next.conf.checks import errors_for_unknown_keys
 from next.conf.scopes import scope_value
 from next.conf.settings import user_settings
 from next.discovery import get_route_manager
 from next.pages.loaders import load_python_module_memo
 from next.pages.scan import iter_existing_scanned_pages
+from next.urlconfs import Urlconf, routed_views, served_urlconfs
 
 from .backends import BrokerBackend, MemoryBroker, valid_broker_options
 from .binding import binding_class
@@ -632,14 +633,12 @@ def _realtime_in_use() -> bool:
 
 
 def _routes_tickets() -> bool:
-    """Whether the URLconf routes the ticket introspection view or a subclass of it."""
-    if not getattr(settings, "ROOT_URLCONF", None):
-        return False
-    try:
-        views = list(_routed_views(get_resolver().url_patterns))
-    except (ImportError, ImproperlyConfigured):
-        return False
-    return any(map(_introspection, views))
+    """Whether a served URLconf routes the ticket introspection view or a subclass."""
+    return any(
+        _introspection(view)
+        for urlconf in served_urlconfs()
+        for view in _routed_views(urlconf)
+    )
 
 
 def _streams_topics() -> bool:
@@ -733,17 +732,9 @@ def check_ticket_introspection(*args: object, **kwargs: object) -> list[CheckMes
     token = scope_value("REALTIME", "GATEWAY_TOKEN")
     if isinstance(token, str) and token:
         return []
-    if not getattr(settings, "ROOT_URLCONF", None):
-        return []
-    try:
-        views = list(_routed_views(get_resolver().url_patterns))
-    except (ImportError, ImproperlyConfigured):
-        return []
-    if not any(_default_access(view) for view in views):
-        return []
     return [
         E_REALTIME_INTROSPECTION_TOKEN_MISSING.emit(
-            "The ticket introspection endpoint is routed, but "
+            f"The ticket introspection endpoint is routed{in_urlconf(urlconf)}, but "
             f"{_PREFIX}['GATEWAY_TOKEN'] is not a non-empty string, so it refuses "
             "every gateway.",
             hint=(
@@ -752,18 +743,17 @@ def check_ticket_introspection(*args: object, **kwargs: object) -> list[CheckMes
             ),
             obj=settings,
         )
+        for urlconf in served_urlconfs()
+        if any(map(_default_access, _routed_views(urlconf)))
     ]
 
 
-def _routed_views(
-    patterns: Sequence[URLResolver | URLPattern],
-) -> Iterator[Callable[..., object]]:
-    """Yield the view of every pattern the URLconf routes, through each include."""
-    for pattern in patterns:
-        if isinstance(pattern, URLResolver):
-            yield from _routed_views(pattern.url_patterns)
-        else:
-            yield pattern.callback
+def _routed_views(urlconf: Urlconf) -> list[Callable[..., object]]:
+    """Return every view `urlconf` routes, none while it is unusable."""
+    try:
+        return list(routed_views(urlconf))
+    except (ImportError, ImproperlyConfigured):
+        return []
 
 
 def _default_access(view: Callable[..., object]) -> bool:

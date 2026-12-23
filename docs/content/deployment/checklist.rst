@@ -113,7 +113,7 @@ Review these when a page root carries a ``sitemap.py`` or ``SEO["ROBOTS"]`` name
 
 - ``django.contrib.sitemaps`` is in ``INSTALLED_APPS`` and the Django template backend keeps ``APP_DIRS``, otherwise :checkcode:`next.seo.E003` reports the missing templates.
 - ``SITE["URL"]`` is set on every deployment that installs ``django.contrib.sites``, because without it the canonical links, the sitemap, and the robots file all take their origin from the ``Site`` row, and the row ships as ``example.com``.
-- ``include("next.seo.urls")`` sits at the root of the URLconf when ``include("next.urls")`` is under a prefix or inside ``i18n_patterns``, otherwise :checkcode:`next.seo.W005` reports the unreachable routes.
+- ``include("next.seo.urls")`` sits at the root of each served URLconf when its ``include("next.urls")`` is under a prefix or inside ``i18n_patterns``, otherwise :checkcode:`next.seo.W005` reports the unreachable routes.
 - Fetch ``/sitemap.xml`` and ``/robots.txt`` on the deployed host and read the first ``<loc>`` and the ``Sitemap:`` line for the public origin.
 - Compare the body of ``/robots.txt`` on the deployed host with the response of the test client, since a CDN, a proxy, or a static file server that answers first is out of reach of any check, and :checkcode:`next.seo.W018` reports a file under ``WHITENOISE_ROOT`` alone.
 - A sitemap over a large table answers a ``QuerySet`` from its items callable, declares ``cache``, and the default cache is shared across every worker.
@@ -276,6 +276,16 @@ One code base can ship as several deployments, such as a public site and a back 
 The file router walks the page trees of the installed applications alone, so ``manage.py routes --settings=config.settings.backoffice`` lists exactly what that deployment serves.
 CI runs ``manage.py check --deploy --settings=...`` once per deployment, where Django reports a relation declared by a string into an application the settings leave out as ``fields.E300`` and ``fields.E307``, see :doc:`django:ref/checks`.
 A deployment that no CI step checks is the one whose missing application reaches production first, and :doc:`/content/howto/split-settings-per-environment` covers the settings package the deployments build on.
+
+Several hosts in one deployment
+-------------------------------
+
+Review these when a middleware sets ``request.urlconf`` by host, see :doc:`/content/howto/serve-a-subdomain-from-its-own-urlconf`.
+
+- ``NEXT_FRAMEWORK["URLCONFS"]`` names every URLconf the middleware can pick, and ``manage.py routes`` lists each page under the URLconf it belongs to and under no other.
+- ``ALLOWED_HOSTS`` names every host, and ``SITE["URL"]`` is a callable that answers the origin of the request.
+- Every URLconf with a ``pages()`` include also includes ``next.urls`` in a plain list, which :checkcode:`next.urls.W001` and :checkcode:`next.urls.W002` report.
+- Fetch the index, ``/sitemap.xml``, and ``/robots.txt`` on each host after the deploy.
 
 Access control tests
 --------------------

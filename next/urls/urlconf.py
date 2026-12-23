@@ -1,4 +1,4 @@
-"""Walk of the root URLconf for where `next.urls` and `pages()` trees are included."""
+"""Walk of the served URLconfs for each include of `next.urls` or a `pages()` tree."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from types import ModuleType
-from typing import TYPE_CHECKING, Final, overload, override
+from typing import TYPE_CHECKING, Final, cast, overload, override
 
 from django.conf import settings
 from django.core.exceptions import AppRegistryNotReady
@@ -14,8 +14,10 @@ from django.urls import URLPattern, URLResolver, get_resolver
 from django.urls.resolvers import RegexPattern
 from django.utils import translation
 
-from next.caches import KeyedMemo, Unkept
+from next.caches import ROUTES, SETTINGS, KeyedMemo, LruCache, Unkept
 from next.grammar import join_trail, prefix_trail, regex_trail
+from next.urlconfs import Urlconf, dotted_path, served_urlconfs, walk
+from next.utils import TreeMount
 
 
 if TYPE_CHECKING:
@@ -27,6 +29,10 @@ if TYPE_CHECKING:
     from .backends import PageBackend
 
 
+type _Served = tuple[URLResolver, ...]
+"""The root resolver of each URLconf, which names it by `urlconf_name`."""
+
+
 @dataclass(frozen=True, slots=True)
 class Mount:
     """An application page tree a `pages()` call mounts, read when its URLconf ran."""
@@ -35,7 +41,6 @@ class Mount:
     name: str
     subdir: str
     path: Path
-    namespace: str
 
 
 class MountedPatterns(Sequence["URLPattern | URLResolver"]):
@@ -81,56 +86,29 @@ class MountedPatterns(Sequence["URLPattern | URLResolver"]):
 
 @dataclass(frozen=True, slots=True)
 class MountPoint:
-    """One `pages()` tree, the route the URLconf includes it under and its kwargs.
+    """One include the walk met, of a `pages()` tree or of `next.urls` with no mount."""
 
-    `outer` joins the namespaces of the includes around it, as `reverse` names them.
-    """
-
-    mount: Mount
-    prefix: str
-    kwargs: frozenset[str] = frozenset()
-    trail: str = ""
-    outer: str = ""
-
-    @property
-    def namespace(self) -> str:
-        """Return the full namespace the routes of the tree reverse under."""
-        own = self.mount.namespace
-        return f"{self.outer}:{own}" if self.outer else own
+    at: TreeMount
+    mount: Mount | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class UrlconfMounts:
-    """Where the root URLconf includes `next.urls` and every `pages()` tree."""
+class ProjectMounts:
+    """Every include of every served URLconf, in the order the routes resolve.
 
-    include_point: str | None = None
-    include_index: int = 0
-    include_kwargs: frozenset[str] = frozenset()
+    `includes` holds the addresses of `next.urls`, and `claimed` the app and directory
+    of each `pages()` tree. An incomplete walk met a URLconf that is still importing.
+    """
+
     points: tuple[MountPoint, ...] = ()
+    includes: tuple[TreeMount, ...] = ()
     claimed: frozenset[tuple[str, str]] = frozenset()
+    complete: bool = True
 
 
-NO_MOUNTS = UrlconfMounts()
-"""The answer for a project without a root URLconf, which mounts no tree."""
-
-
-def tree_route(root: PageRoot, include_point: str) -> str:
-    """Return the route the patterns of `root` start at, from the URLconf root."""
-    return include_point if root.prefix is None else root.prefix
-
-
-def outer_kwargs(root: PageRoot, mounts: UrlconfMounts) -> frozenset[str]:
-    """Return the kwargs the URLconf captures around `root`, ahead of its own routes."""
-    if root.prefix is None:
-        return mounts.include_kwargs
-    return next(
-        (
-            point.kwargs
-            for point in mounts.points
-            if point.prefix == root.prefix and point.mount.path == root.path
-        ),
-        frozenset(),
-    )
+def qualified(namespace: str, name: str) -> str:
+    """Return `name` inside `namespace`, either of which may be empty."""
+    return ":".join(part for part in (namespace, name) if part)
 
 
 def _captured(resolver: URLResolver) -> frozenset[str]:
@@ -152,107 +130,150 @@ def _route_trail(pattern: object) -> str:
     return prefix_trail(str(pattern))
 
 
-class _Walk:
-    """The state of one walk over the include tree of the root URLconf."""
-
-    def __init__(self) -> None:
-        """Start with nothing found."""
-        self.include_point: str | None = None
-        self.include_index = 0
-        self.include_kwargs: frozenset[str] = frozenset()
-        self.points: list[MountPoint] = []
-        self.complete = True
-
-    def visit(
-        self,
-        resolver: URLResolver,
-        prefix: str,
-        kwargs: frozenset[str] = frozenset(),
-        trail: str = "",
-        outer: str = "",
-    ) -> None:
-        """Record a mounted include target, or walk on into a list of patterns."""
-        source = resolver.urlconf_module
-        if isinstance(source, ModuleType) and not hasattr(source, "urlpatterns"):
-            self.complete = False
-            return
-        patterns = getattr(source, "urlpatterns", source)
-        if isinstance(patterns, MountedPatterns):
-            self._note(patterns.mount, prefix, kwargs, trail, outer)
-            return
-        if not isinstance(patterns, list | tuple):
-            return
-        if resolver.namespace:
-            outer = f"{outer}:{resolver.namespace}" if outer else resolver.namespace
-        for entry in patterns:
-            if isinstance(entry, URLResolver):
-                self.visit(
-                    entry,
-                    _join_route(prefix, str(entry.pattern)),
-                    kwargs | _captured(entry),
-                    join_trail(trail, _route_trail(entry.pattern)),
-                    outer,
-                )
-
-    def _note(
-        self,
-        mount: Mount | None,
-        prefix: str,
-        kwargs: frozenset[str],
-        trail: str,
-        outer: str,
-    ) -> None:
-        if mount is not None:
-            self.points.append(MountPoint(mount, prefix, kwargs, trail, outer))
-        elif self.include_point is None:
-            self.include_point = prefix
-            self.include_index = len(self.points)
-            self.include_kwargs = kwargs
-
-    def result(self) -> UrlconfMounts:
-        """Return what the walk found."""
-        return UrlconfMounts(
-            include_point=self.include_point,
-            include_index=self.include_index,
-            include_kwargs=self.include_kwargs,
-            points=tuple(self.points),
-            claimed=frozenset(
-                (point.mount.name, point.mount.subdir) for point in self.points
-            ),
-        )
+def _held(resolver: URLResolver) -> object:
+    """Return the patterns of an include unread, its module while that has none yet."""
+    source = resolver.urlconf_module
+    return getattr(source, "urlpatterns", source)
 
 
-_walks: Final[KeyedMemo[URLResolver, UrlconfMounts]] = KeyedMemo(depends=())
+def _under(at: TreeMount, include: URLResolver) -> TreeMount:
+    """Return the address `include` opens below `at`."""
+    return TreeMount(
+        urlconf=at.urlconf,
+        route=_join_route(at.route, str(include.pattern)),
+        trail=join_trail(at.trail, _route_trail(include.pattern)),
+        namespace=qualified(at.namespace, include.namespace or ""),
+        kwargs=at.kwargs | _captured(include),
+    )
 
 
-def _walked(resolver: URLResolver) -> UrlconfMounts | Unkept[UrlconfMounts]:
-    """Walk `resolver` for its mounts, kept only once every include it names imports."""
-    walk = _Walk()
+def _enter(at: TreeMount, include: URLResolver) -> TreeMount | None:
+    """Return the address inside a plain list, `None` for patterns to leave unread."""
+    return _under(at, include) if isinstance(_held(include), list | tuple) else None
+
+
+def _unread(resolver: URLResolver) -> Iterator[tuple[TreeMount, object]]:
+    """Yield what each include of a URLconf holds that is no plain list, unread."""
+    start = TreeMount(cast("Urlconf", resolver.urlconf_name))
+    held = _held(resolver)
+    if not isinstance(held, list | tuple):
+        yield start, held
+        return
+    for at, entry in walk(resolver, start, _enter):
+        if isinstance(entry, URLResolver):
+            yield _under(at, entry), _held(entry)
+
+
+_walks: Final[KeyedMemo[_Served, ProjectMounts]] = KeyedMemo(depends=())
+
+
+def _walked(served: _Served) -> ProjectMounts | Unkept[ProjectMounts]:
+    """Walk each URLconf, the answer kept only once every include it names imports.
+
+    A failed import propagates, since a tree it claims would route with `next.urls`.
+    """
+    points: list[MountPoint] = []
+    complete = True
     try:
         with translation.override(settings.LANGUAGE_CODE):
-            walk.visit(resolver, "")
-    except (ImportError, AppRegistryNotReady):
-        return Unkept(NO_MOUNTS)
-    found = walk.result()
-    return found if walk.complete else Unkept(found)
+            for resolver in served:
+                for at, held in _unread(resolver):
+                    if isinstance(held, MountedPatterns):
+                        points.append(MountPoint(at, held.mount))
+                    complete = complete and not isinstance(held, ModuleType)
+    except AppRegistryNotReady:
+        complete = False
+    found = ProjectMounts(
+        points=tuple(points),
+        includes=tuple(point.at for point in points if point.mount is None),
+        claimed=frozenset(
+            (point.mount.name, point.mount.subdir)
+            for point in points
+            if point.mount is not None
+        ),
+        complete=complete,
+    )
+    return found if complete else Unkept(found)
 
 
-def urlconf_mounts() -> UrlconfMounts:
-    """Return where the root URLconf mounts page trees, walking it once per resolver."""
-    urlconf = getattr(settings, "ROOT_URLCONF", None)
-    if urlconf is None:
-        return NO_MOUNTS
+def project_mounts() -> ProjectMounts:
+    """Return where the served URLconfs mount page trees, walked once per resolver set.
+
+    One key holds every URLconf, so reads from two of them share the one answer.
+    """
+    return _walks.get(tuple(map(get_resolver, served_urlconfs())), _walked)
+
+
+APP_NAME: Final = "next"
+"""The application name of `next.urls`, and its namespace unless an include sets one."""
+
+NOWHERE: Final = TreeMount("")
+"""The address of a tree no URLconf includes, whose pages route by their own trail."""
+
+
+def tree_mounts(root: PageRoot) -> tuple[TreeMount, ...]:
+    """Return every address of `root`, the ones of `next.urls` for a tree it routes."""
+    return root.mounts or project_mounts().includes
+
+
+_other_walks: Final[LruCache[URLResolver, ProjectMounts]] = LruCache(
+    64, depends=(ROUTES, SETTINGS)
+)
+"""The walks of URLconfs no setting names, bounded as a request may bring its own."""
+
+
+def _other_mounts(urlconf: Urlconf) -> ProjectMounts:
+    """Return where a URLconf no setting names mounts trees, walked per resolver."""
     resolver = get_resolver(urlconf)
-    return _walks.get(resolver, _walked)
+    held = _other_walks.get(resolver)
+    if held is not None:
+        return held
+    found = _walked((resolver,))
+    if isinstance(found, Unkept):
+        return found.value
+    _other_walks[resolver] = found
+    return found
+
+
+def _addresses(root: PageRoot, urlconf: Urlconf) -> Sequence[TreeMount]:
+    """Return every address of `root` in `urlconf`, one made per request included."""
+    wanted = dotted_path(urlconf)
+    if wanted in map(dotted_path, served_urlconfs()):
+        return [at for at in tree_mounts(root) if dotted_path(at.urlconf) == wanted]
+    other = _other_mounts(urlconf)
+    placed = [
+        point.at
+        for point in other.points
+        if point.mount is not None and point.mount.path == root.path
+    ]
+    return placed if placed or root.mounts else other.includes
+
+
+def mount_in(root: PageRoot, urlconf: Urlconf | None) -> TreeMount | None:
+    """Return the address of `root` in `urlconf`, `None` where it has none.
+
+    The first include wins, but for a tree of `next.urls` the one under the plain
+    `next` namespace, by which its pages reverse. A module names its dotted path.
+    """
+    if urlconf is None:
+        return None
+    found = _addresses(root, urlconf)
+    if not found:
+        return None
+    if root.mounts or len(found) == 1:
+        return found[0]
+    return next((at for at in found if at.namespace == APP_NAME), found[0])
 
 
 __all__ = [
-    "NO_MOUNTS",
+    "APP_NAME",
+    "NOWHERE",
     "Mount",
     "MountPoint",
     "MountedPatterns",
-    "UrlconfMounts",
-    "outer_kwargs",
-    "tree_route",
-    "urlconf_mounts",
+    "ProjectMounts",
+    "mount_in",
+    "project_mounts",
+    "qualified",
+    "tree_mounts",
 ]

@@ -12,10 +12,13 @@ from next.conf import next_framework_settings
 
 from .manager import app_name
 from .parser import default_url_parser
+from .urlconf import qualified
 
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from next.urlconfs import Urlconf
 
 
 def page_reverse(
@@ -26,17 +29,25 @@ def page_reverse(
 
 
 def page_reverse_in(
-    namespace: str, path_template: str, kwargs: Mapping[str, Any]
+    namespace: str,
+    path_template: str,
+    kwargs: Mapping[str, Any],
+    urlconf: Urlconf | None = None,
 ) -> str:
-    """Reverse a page URL in `namespace` from a kwargs mapping."""
-    return _reverse(namespace, path_template, dict(kwargs))
+    """Reverse a page URL in `namespace` of `urlconf`, by default the active one."""
+    return _reverse(namespace, path_template, dict(kwargs), urlconf)
 
 
-def _reverse(namespace: str, path_template: str, kwargs: dict[str, Any]) -> str:
+def _reverse(
+    namespace: str,
+    path_template: str,
+    kwargs: dict[str, Any],
+    urlconf: Urlconf | None = None,
+) -> str:
     """Reverse `path_template` in `namespace` with `kwargs` passed on uncopied."""
     clean_name = default_url_parser.prepare_url_name(path_template)
     full_name = next_framework_settings.URL_NAME_TEMPLATE.format(name=clean_name)
-    return reverse(f"{namespace}:{full_name}", kwargs=kwargs)
+    return reverse(qualified(namespace, full_name), urlconf, kwargs=kwargs)
 
 
 # Lazy variant for values read before the URLconf is ready, like `Meta.success_url`.

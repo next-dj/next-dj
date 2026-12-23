@@ -17,7 +17,9 @@ from django.http import Http404
 from django.http.multipartparser import MultiPartParserError
 
 from next.caches import FRAMEWORK, BoundedCache, lock
+from next.checks import CHECKING
 from next.conf.settings import fail_loudly
+from next.errors import SettingShapeError
 from next.ports import current_clock
 
 
@@ -387,7 +389,8 @@ def report_request_exception(
 class BackendReadLog(FailureLog):
     """Read a value from a backend, returning a default when the read fails.
 
-    It never re-raises, under `DEBUG` included, and never degrades the render.
+    It never degrades the render and never re-raises, under `DEBUG` included, but for a
+    mistyped setting inside a check, which yields to the check of that setting.
     """
 
     def read[T](
@@ -407,6 +410,8 @@ class BackendReadLog(FailureLog):
         with capture:
             answer = read()
             sound = valid(answer)
+        if isinstance(capture.error, SettingShapeError) and CHECKING.get():
+            raise capture.error
         if capture.error is not None or not sound:
             key = (type(backend).__name__, subject)
             message = _MALFORMED if capture.error is None else _FAILED

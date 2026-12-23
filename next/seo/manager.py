@@ -24,7 +24,7 @@ from next.urls.manager import SEO_ROUTES
 from next.utils import template_edits_watched
 
 from .backends import SitemapBackend, backend_path, shortest_cache
-from .discovery import SOURCE_NAMES, BrokenSource, page_tree_roots
+from .discovery import SOURCE_NAMES, BrokenSource, mounted_roots, page_tree_roots
 from .registry import sitemap_items_registry
 from .robots import RobotsSource, load_robots, module_file
 from .signals import sitemap_backend_loaded
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
 
     from next.pages.responses import CacheControl
+    from next.urlconfs import Urlconf
 
     from .discovery import SeoRoot
 
@@ -150,10 +151,11 @@ def stable_repr(value: object) -> str:
     return repr(value)
 
 
-def _serves(backend: SitemapBackend) -> bool:
+def _serves(backend: SitemapBackend, urlconf: Urlconf | None) -> bool:
     """Whether `backend` serves, an exception counting as serving once contained.
 
-    It runs outside any view, so even an `Http404` is contained during URL resolution.
+    It runs outside any view, so even an `Http404` is contained during URL resolution. A
+    URLconf narrows the answer of `serves()`, by which the route is mounted.
     """
     path = backend_path(backend)
     with _failures.guard(
@@ -163,7 +165,9 @@ def _serves(backend: SitemapBackend) -> bool:
         path,
         pass_through=(),
     ):
-        return bool(backend.serves())
+        return bool(
+            backend.serves() and (urlconf is None or backend.serves_in(urlconf))
+        )
     return True
 
 
@@ -239,23 +243,23 @@ class SeoManager(BackendListManager[SitemapBackend]):
         """Return every routed page tree with its `sitemap.py` loaded."""
         return page_tree_roots()
 
-    def serves_sitemap(self) -> bool:
-        """Whether a backend has sections, which mounts `/sitemap.xml`.
+    def serves_sitemap(self, urlconf: Urlconf | None = None) -> bool:
+        """Whether a backend has sections for `urlconf`, or for any, which mounts them.
 
         A raising backend fails under `DEBUG` or `STRICT_LOADING`, else it answers 503.
         """
-        return any(_serves(backend) for backend in self.backends)
+        return any(_serves(backend, urlconf) for backend in self.backends)
 
-    def broken_sitemap(self) -> BrokenSource | None:
-        """Return the first `sitemap.py` that failed to import, or `None`.
+    def broken_sitemap(self, urlconf: Urlconf | None) -> BrokenSource | None:
+        """Return the first `sitemap.py` in `urlconf` that failed to import, or `None`.
 
         One broken tree makes the whole sitemap answer 404, so no partial one is served.
         """
         return next(
             (
-                BrokenSource(root.sitemap_path)
-                for root in self.roots()
-                if root.sitemap is not None and root.sitemap.module is None
+                BrokenSource(tree.root.sitemap_path)
+                for tree in mounted_roots(self.roots(), urlconf)
+                if tree.root.sitemap is not None and tree.root.sitemap.module is None
             ),
             None,
         )

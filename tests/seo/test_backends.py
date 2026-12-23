@@ -1,11 +1,22 @@
 import pytest
 from django.contrib.sitemaps import Sitemap
+from django.test import Client
 
 from next.pages.loaders import reset_module_memo
 from next.pages.responses import NO_STORE, cache_control
 from next.seo import PageTreeSitemapBackend, SitemapBackend
 from next.seo.backends import shortest_cache
-from tests.support import POSTS_ITEMS, routed, write_page, write_tree
+from tests.support import (
+    POSTS_ITEMS,
+    WITH_BASE,
+    routed,
+    write_app,
+    write_page,
+    write_robots,
+    write_tree,
+    write_urlconf,
+)
+from tests.support.urlconfs import two_hosts
 
 
 class _Bare(SitemapBackend):
@@ -133,3 +144,91 @@ class TestPageTreeSitemapBackend:
             write_page(root, "late")
             reset_module_memo()
             assert backend.static_trails(seo_root, options) is not listed
+
+
+class _Idle(_Bare):
+    """A backend that serves nowhere."""
+
+    def serves(self) -> bool:
+        """Answer that no URLconf has a section."""
+        return False
+
+
+class _IdleTrees(PageTreeSitemapBackend):
+    """The page trees, switched off as a whole."""
+
+    def serves(self) -> bool:
+        """Answer that no URLconf has a section."""
+        return False
+
+
+class _OwnSection(PageTreeSitemapBackend):
+    """The page trees and one section no `sitemap.py` declares."""
+
+    def serves(self) -> bool:
+        """Answer that the section of its own is there."""
+        return True
+
+    def sections(self, request):
+        """Add one empty Django sitemap to the sections of the trees."""
+        return {**super().sections(request), "news": Sitemap()}
+
+
+@pytest.mark.parametrize(
+    ("backend", "sitemap", "statuses"),
+    [
+        pytest.param(_IdleTrees, True, (200, 404), id="switched-off"),
+        pytest.param(_OwnSection, False, (200, 200), id="own-section"),
+        pytest.param(_OwnSection, True, (200, 200), id="own-section-beside-a-tree"),
+    ],
+)
+def test_robots_agrees_with_an_overridden_serves(
+    tmp_path, monkeypatch, backend, sitemap, statuses
+) -> None:
+    root = write_tree(tmp_path / "pages", sitemap="" if sitemap else None)
+    robots = write_robots(tmp_path, monkeypatch)
+    entry = {"BACKEND": f"{__name__}.{backend.__name__}"}
+    seo = {"SEO": {**robots.seo["SEO"], "SITEMAP_BACKENDS": [entry]}}
+
+    with routed(root, **WITH_BASE, **seo):
+        answers = [Client().get(url) for url in ("/robots.txt", "/sitemap.xml")]
+
+    assert tuple(answer.status_code for answer in answers) == statuses
+    assert (b"Sitemap:" in answers[0].content) is (statuses[1] == 200)
+
+
+class TestServesIn:
+    """A backend serves a URLconf as it serves at all, the page trees by address."""
+
+    @pytest.mark.parametrize(
+        ("backend", "expected"),
+        [
+            pytest.param(_Bare, True, id="serving"),
+            pytest.param(_Idle, False, id="idle"),
+        ],
+    )
+    def test_the_default_follows_serves(self, backend, expected) -> None:
+        assert backend({}).serves_in("any_urls") is expected
+
+    @pytest.mark.parametrize(
+        ("urlconf", "expected"),
+        [
+            pytest.param("sitemap_urls", True, id="with-a-sitemap"),
+            pytest.param("plain_urls", False, id="without-a-sitemap"),
+            pytest.param("empty_urls", False, id="without-a-tree"),
+        ],
+    )
+    def test_a_page_tree_serves_where_it_is_included(
+        self, tmp_path, urlconf, expected
+    ) -> None:
+        for app in ("shop", "press"):
+            write_app(tmp_path, app)
+        (tmp_path / "shop" / "pages" / "sitemap.py").write_text("")
+        main = write_urlconf(tmp_path, "sitemap_urls", 'path("s/", pages("shop"))')
+        sub = write_urlconf(tmp_path, "plain_urls", 'path("p/", pages("press"))')
+        empty = write_urlconf(tmp_path, "empty_urls")
+
+        with two_hosts(
+            tmp_path, "shop", "press", main=main, sub=sub, declared=[sub, empty]
+        ):
+            assert PageTreeSitemapBackend({}).serves_in(urlconf) is expected

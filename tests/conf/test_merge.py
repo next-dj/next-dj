@@ -20,6 +20,7 @@ from next.conf.merge import (
     FROZEN_DEFAULTS,
     LIST_KEYS,
     OPTIONAL_STR_KEYS,
+    PATH_LIST_KEYS,
     STR_KEYS,
     UNSET,
     WARNED_KEYS,
@@ -80,6 +81,9 @@ class TestAcceptedValue:
             pytest.param("METADATA", [], id="metadata_list"),
             pytest.param("SITE", "https://acme.example", id="site_str"),
             pytest.param("JS_CONTEXT_SERIALIZER", 42, id="optional_str"),
+            pytest.param("URLCONFS", "site.urls", id="path_list_str"),
+            pytest.param("URLCONFS", ["site.urls", 5], id="path_list_item"),
+            pytest.param("URLCONFS", ["site.urls", ""], id="path_list_empty_item"),
         ],
     )
     def test_unusable_type_is_unset(self, key: str, raw: object) -> None:
@@ -91,9 +95,10 @@ class TestAcceptedValue:
 
     @pytest.mark.parametrize("key", sorted(LIST_KEYS))
     def test_a_tuple_merges_as_a_frozen_list(self, key: str) -> None:
-        merged = accepted_value(key, ({"BACKEND": "myapp.Router"},))
+        item = "site.urls" if key in PATH_LIST_KEYS else {"BACKEND": "myapp.Router"}
+        merged = accepted_value(key, (item,))
         assert type(merged) is FrozenList
-        assert merged == [{"BACKEND": "myapp.Router"}]
+        assert merged == [item]
 
     def test_metadata_defaults_freeze_with_their_lazy_text_intact(self) -> None:
         """A `gettext_lazy` proxy deep-copies to itself, so the freeze keeps it lazy."""
@@ -146,22 +151,25 @@ class TestMergeUserSettings:
         assert merged["FORM_ANCHOR_FILES"] is None
 
     @pytest.mark.parametrize(
-        ("key", "value", "expected"),
+        ("key", "value", "problem"),
         [
-            ("URL_NAME_TEMPLATE", 42, "a str, got 'int'"),
-            ("PAGE_BACKENDS", "x", "a list or a tuple, got 'str'"),
-            ("STRICT_LOADING", "no", "a bool, got 'str'"),
-            ("DEFER", [], "a dict, got 'list'"),
-            ("ASSET_VERSION", 3, "a str or None, got 'int'"),
+            ("URL_NAME_TEMPLATE", 42, " must be a str, got 'int'."),
+            ("PAGE_BACKENDS", "x", " must be a list or a tuple, got 'str'."),
+            ("STRICT_LOADING", "no", " must be a bool, got 'str'."),
+            ("DEFER", [], " must be a dict, got 'list'."),
+            ("ASSET_VERSION", 3, " must be a str or None, got 'int'."),
+            ("URLCONFS", "site.urls", " must be a list or a tuple, got 'str'."),
+            ("URLCONFS", ["site.urls", 5], "[1] must be a dotted path, got 5."),
+            ("URLCONFS", ("", None), "[0] must be a dotted path, got ''."),
         ],
     )
     def test_an_unusable_value_keeps_the_default_and_is_named_mistyped(
-        self, settings_obj, key: str, value: object, expected: str
+        self, settings_obj, key: str, value: object, problem: str
     ) -> None:
         merged = merge_user_settings(settings_obj.DEFAULTS, {key: value})
         assert merged[key] == FROZEN_DEFAULTS[key]
         assert mistyped(settings_obj.DEFAULTS, {key: value}) == {
-            key: f"NEXT_FRAMEWORK[{key!r}] must be {expected}."
+            key: f"NEXT_FRAMEWORK[{key!r}]{problem}"
         }
 
     def test_a_warned_key_is_never_named_mistyped(self, settings_obj) -> None:

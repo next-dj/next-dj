@@ -114,7 +114,8 @@ Manager
 
 ``next.router.manager.client_router`` is the process-wide ``ClientRouterManager``.
 ``cut()``, ``digest()``, and ``shed()`` return the backends, each built on first use.
-``entry(request)``, ``speculation(request)`` and ``document(request)`` return the encoded ``$router`` entry, the encoded rules, or both for the table of that visitor, read once per document and built once per script prefix, URLconf and digest of the table, the least recently read of 128 dropped first.
+``entry(request)``, ``speculation(request)`` and ``document(request)`` return the encoded ``$router`` entry, the encoded rules, or both for the table of that visitor, read once per document and built once per script prefix, URLconf, and digest of the table, the least recently read of 128 dropped first.
+A URLconf whose addresses move with the language, through ``i18n_patterns`` or a translated route, builds them once per language too, so every URL they hold is the one of the language of the page.
 ``forget()`` drops them when the settings or the routes reload, and a forked worker runs it on its own, since the manager registers ``forget`` with ``next.caches.FORK``.
 Each build sends ``router_backend_loaded`` once per backend, with the one ``ROUTER`` key it was built from as ``config``.
 
@@ -265,8 +266,8 @@ The init script carries ``data-next-init`` whatever ``init_template`` spells, so
    ``scope``, ``exclude``, ``foreign``, ``prefetch``, ``prefetch_delay``, ``prefetch_ttl``, ``prefetch_shell_ttl``, ``prefetch_entries``, ``press``, ``snapshots``, ``progress``, ``progress_delay``, ``transitions``, and ``intercept`` copy the ``ROUTER`` keys of the same name.
    The string choices are the values of ``RouterScope``, ``PrefetchMode``, ``PressMode``, ``ForeignMode``, and ``InterceptMode`` of ``next.conf.router``.
 
-   ``exclude`` lists the derived prefixes of ``STATIC_URL``, ``MEDIA_URL``, and the admin site first.
-   ``routes`` stands in place of ``scope`` under the ``pages`` scope and holds the URL of the route table of the visitor, ``null`` while the URLconf does not include ``next.urls``.
+   ``exclude`` lists the derived prefixes of ``STATIC_URL``, ``MEDIA_URL``, and the admin site first, the admin at its address in the URLconf of the request.
+   ``routes`` stands in place of ``scope`` under the ``pages`` scope and holds the URL of the route table of the visitor, ``null`` while the URLconf of the request does not include ``next.urls``.
    The integers ``prefetch_ttl``, ``prefetch_shell_ttl``, and the other second counts are written without a fraction when they are whole.
    The most layouts a navigation declares, ``32``, is ``next.router.markers.MAX_LAYOUTS``, which the runtime reads from its generated protocol module.
 
@@ -292,7 +293,8 @@ A route that is no page is left out only when no later page may take a path from
 A row shows only when ``ROUTE_VISIBILITY`` admits the visitor, by default one whom the part of the page rule read without a row admits to any one page the row stands for, and the routes that are no page are pruned against the pages left, see :ref:`topics-router-visitor-table`.
 
 The client decides no path longer than ``next.urls.scope.LONGEST``, 512 characters with the script prefix, and no path holding a control character or a line separator.
-``next.urls.scope.route_scope()`` returns the table of every page of the URLconf and script prefix of the thread as a ``RouteScope``, whose ``owns(path)`` decides a path past the prefix as the browser does, and ``next.urls.scope.stranded_pages()`` lists the pages the router loads as documents.
+``next.urls.scope.route_scope()`` returns the table of every page of the active URLconf and script prefix as a ``RouteScope``, whose ``owns(path)`` decides a path past the prefix as the browser does.
+``next.urls.scope.stranded_pages(urlconf=None)`` lists the pages of a URLconf, the active one by default, that the router loads as documents.
 ``next.urls.scope.visitor_scope(request)`` returns the table that visitor gets, held per answer of ``RouteVisibility.held()``, and ``None`` reads as a visitor who is not signed in.
 ``RouteVisibility`` and its default ``PageRuleVisibility`` are exported from ``next.urls``, see :ref:`topics-router-visibility`.
 ``PageBackend.serves_page(pattern)`` answers ``True`` for a page, ``False`` for a route that is no page, and ``None`` when the backend cannot tell, which the table lists as owned when it carries the route exactly.
@@ -335,7 +337,7 @@ It reads a language prefix as the alternation of its codes, ``{(de|fr)/}?``, so 
 The routes it leaves out therefore come from every route of the URLconf whose literal start meets that of a page, and, while ``APPEND_SLASH`` redirects and a page pattern may match a path without its slash, each of them without its trailing slash as well.
 
 A link on or inside ``[data-next-layer]``, ``[data-next-merge]``, ``[data-next-fetch]``, ``[data-next-retry]``, ``[data-next-confirm]``, or ``[data-next-prefetch=off]`` is left out, the selector ``next.router.speculation.GUARDED`` holds.
-The rules are built once per script prefix, URLconf, and digest of the visitor's table, and again once a setting they read changes, see :doc:`/content/topics/router/prefetch`.
+The rules are built and held with the ``$router`` entry, and again once a setting they read changes, see :doc:`/content/topics/router/prefetch`.
 
 .. seealso::
 

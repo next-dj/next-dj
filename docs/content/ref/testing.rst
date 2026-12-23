@@ -128,7 +128,7 @@ A streamed navigation also fills ``stream`` with the ``StreamedPage`` read to it
        assert navigation.kind is CutKind.SLOT
        assert navigation.kept[0] == root
 
-``NextClient.get_boundary(url, name, **props)`` mints a token for the component ``name`` with ``props`` and reloads it, so it reads the session and the user of the client inside the call.
+``NextClient.get_boundary(url, name, *, urlconf=None, **props)`` mints a token for the component ``name`` with ``props`` and reloads it, so it reads the session and the user of the client inside the call.
 ``NextClient.follow_boundary(source, key)`` reloads a client-trip boundary the client already received instead, with the token that source rendered.
 The ``source`` is a document response, a zone-refresh response, a ``PartialEnvelope``, or a ``ReloadedBoundary``, whose ops are searched for the wrapper, so a boundary that a reload or a refresh brought in is followed the same way.
 It must come from a test client, since the reload reuses the URL of the request behind it, and any other value raises ``TypeError``.
@@ -136,7 +136,8 @@ It must come from a test client, since the reload reuses the URL of the request 
 The request is the one the runtime sends, the source URL with its query, ``X-Next-Request``, the wrapper id in ``X-Next-Zone``, and the token in the place the wrapper's ``data-next-carrier`` names.
 Both return a ``ReloadedBoundary``, the boundary as the reload settled it, and a missing boundary raises ``LookupError``.
 Its ``id`` is the wire id of the wrapper, ``state`` is ``ready`` or ``error``, ``kind`` the ``ErrorKind`` of a failure or ``None``, ``html`` the content that fills the wrapper, ``retry`` the token a failed reload offers to try again with or ``None``, and ``envelope`` and ``response`` what carried it.
-``NextClient.boundary_token(url, name, **props)`` mints the token the page at ``url`` gives the component ``name``, bound to the session and the user of the client, and sends no request.
+``NextClient.boundary_token(url, name, *, urlconf=None, **props)`` mints the token the page at ``url`` gives the component ``name``, bound to the session and the user of the client, and sends no request.
+Both resolve ``url`` in ``urlconf`` to mint the token, the active URLconf by default, because no middleware picks one at that point, and ``urlconf`` is therefore no prop of the component, see :ref:`topics-testing-hosts`.
 ``NextClient.reload_boundary(url, token)`` sends a token as the runtime does, in the configured carrier, and returns the response as is, so a test sends a token another client minted and reads the refusal.
 A ``PartialEnvelope`` keeps the ``response`` that carried it, ``None`` for a view built by hand, so ``envelope_of``, ``get_boundary``, and ``follow_boundary`` answers chain into the next ``follow_boundary``.
 A lookup by id or key opens no token, and a lookup by name opens one without settling its binding, so it reads neither the session nor the user, and a ``django_assert_num_queries`` block around the call counts only what the reload does.
@@ -246,6 +247,7 @@ The ``page`` keyword names the ``page.py``, or its directory, whose action the n
 Only a name that pages scope to themselves is checked, since a shared name is one per project.
 A ``page`` without the action raises ``FormActionNotFoundError`` naming the files that declare it.
 A relative ``page`` resolves against ``BASE_DIR``, or against the working directory when the setting is absent.
+The ``urlconf`` keyword names the URLconf the address reverses in, the active one by default, see :ref:`topics-testing-hosts`.
 
 .. automodule:: next.testing.actions
    :members:

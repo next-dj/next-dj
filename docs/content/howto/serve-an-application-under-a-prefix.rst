@@ -139,6 +139,7 @@ See also
 
 .. seealso::
 
+   :doc:`serve-a-subdomain-from-its-own-urlconf` for a tree on a host of its own.
    :doc:`/content/topics/file-router` for the route order and the names of every tree.
    :doc:`/content/topics/project-layout` for where prefixes fit as a project grows.
    :doc:`/content/topics/access` for the access each tree declares.

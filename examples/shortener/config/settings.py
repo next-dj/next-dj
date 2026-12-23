@@ -8,7 +8,7 @@ SECRET_KEY = "django-insecure-shortener-key-replace-me"
 
 DEBUG = True
 
-ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "testserver"]
+ALLOWED_HOSTS: list[str] = ["localhost", "go.localhost", "127.0.0.1", "testserver"]
 
 INSTALLED_APPS = [
     "django.contrib.auth",
@@ -18,11 +18,13 @@ INSTALLED_APPS = [
     "next",
     "django.contrib.staticfiles",
     "shortener",
+    "go",
 ]
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "next.middleware.CompressionMiddleware",
+    "config.hosts.GoHostMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -101,9 +103,10 @@ NEXT_FRAMEWORK = {
             "COMPONENTS_DIR": "_components",
         }
     ],
+    "URLCONFS": ["config.go_urls"],
     "ASSET_VERSION": "v1",
     "SITE": {
-        "URL": "https://short.example",
+        "URL": "config.hosts.site_url",
         "NAME": "next.dj shortener",
         "INDEXABLE": True,
     },

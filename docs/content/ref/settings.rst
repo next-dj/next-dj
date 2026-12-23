@@ -85,7 +85,8 @@ Write the whole entry, ``BACKEND`` included.
 
 Each key accepts one shape, and a value of any other type is never merged into it.
 
-- The list keys (``PAGE_BACKENDS``, ``COMPONENT_BACKENDS``, ``ASSET_BACKENDS``, ``FORM_ACTION_BACKENDS``, ``PARTIAL_BACKENDS``, ``TEMPLATE_LOADERS``, ``FORM_ANCHOR_FILES``) accept a list or a tuple.
+- The list keys (``PAGE_BACKENDS``, ``COMPONENT_BACKENDS``, ``ASSET_BACKENDS``, ``FORM_ACTION_BACKENDS``, ``PARTIAL_BACKENDS``, ``TEMPLATE_LOADERS``, ``FORM_ANCHOR_FILES``, ``URLCONFS``) accept a list or a tuple.
+  Every element of ``URLCONFS`` is a string that is not empty, and one element of another shape makes the whole list a mistyped value.
 - The mapping keys (``NEXT_JS_OPTIONS``, ``FORM_WIZARD_BACKEND``, ``FORM_IDEMPOTENCY``, ``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, ``CONSENT``, ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``BRIDGE``, ``DEFER``, ``COMPRESSION``, ``ROUTER``) accept a dict.
 - The dotted-path keys (``URL_RESOLVER``, ``ROUTE_VISIBILITY``, ``DEPENDENCY_RESOLVER``, ``DEV_SERVER``, ``COMPONENT_TEMPLATE_LOADER``) accept a string naming an importable class, and ``JS_CONTEXT_SERIALIZER`` accepts such a dotted path or ``None``.
 - ``CSRF_DELIVERY`` accepts a string naming a mode.
@@ -381,7 +382,7 @@ A ``BROKER`` that is no mapping is reported as :checkcode:`next.realtime.E001`, 
        Unset, the pool takes ``max_connections`` from ``CLIENT``, or the redis-py default of 100.
 
 ``MemoryBroker`` serves one process and does not coordinate sequence numbers across processes.
-``manage.py check --deploy`` reports a ``MemoryBroker`` or a subclass of it as :checkcode:`next.realtime.W007` once realtime is in use, meaning ``NEXT_FRAMEWORK`` sets a non-empty ``REALTIME`` mapping, an ``@on`` handler is registered, the URLconf routes the ticket introspection view, or a routed ``page.py`` holds a ``TopicStream``.
+``manage.py check --deploy`` reports a ``MemoryBroker`` or a subclass of it as :checkcode:`next.realtime.W007` once realtime is in use, meaning ``NEXT_FRAMEWORK`` sets a non-empty ``REALTIME`` mapping, an ``@on`` handler is registered, a served URLconf routes the ticket introspection view, or a routed ``page.py`` holds a ``TopicStream``.
 A project that never touches realtime gets no warning, and a deployment that runs one process lists the code in ``SILENCED_SYSTEM_CHECKS``.
 ``RedisBroker`` needs the ``broker`` extra, which installs ``redis`` 8 or newer.
 A custom backend validates its own ``OPTIONS`` keys in its ``check_options`` classmethod, which ``manage.py check`` calls, and reports its deployment warnings from ``check_deployment``, which ``manage.py check --deploy`` calls, see :doc:`realtime`.
@@ -501,6 +502,34 @@ A project that sets it to ``False`` imports the ``forms`` modules it wants from 
 
 Routing
 -------
+
+.. _ref-settings-urlconfs:
+
+URLCONFS
+~~~~~~~~
+
+List of the dotted paths of the URLconfs a middleware sets on ``request.urlconf``.
+
+Default value ``[]``.
+
+``ROOT_URLCONF`` is always served and needs no entry, and a repeat of it or of another entry counts once.
+A project that serves every request from ``ROOT_URLCONF`` leaves the key out.
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   NEXT_FRAMEWORK = {
+       "URLCONFS": ["config.blog_urls"],
+   }
+
+The framework looks for ``pages()`` includes in every served URLconf, so the access declarations, the form actions, the co-located assets, the autoreload watcher, the system checks, and the management commands reach the trees of all of them.
+The setting selects no URLconf for a request, which stays the work of the project's middleware.
+
+A ``pages()`` tree that no served URLconf mounts raises ``UndeclaredUrlconfError`` on the first resolve under it.
+An element that is no dotted path is reported as :checkcode:`next.conf.E005`, and every next.dj page view and form action view refuses its requests, as :ref:`ref-settings-merge` describes for any mistyped value.
+A dotted path that does not import raises the import error itself, out of ``manage.py check`` as well.
+
+See :ref:`ref-urls-served` for what follows the URLconf of a request and :doc:`/content/howto/serve-a-subdomain-from-its-own-urlconf` for a project with two hosts.
 
 URL_NAME_TEMPLATE
 ~~~~~~~~~~~~~~~~~
@@ -1099,7 +1128,7 @@ The string choices of ``SCOPE``, ``FOREIGN``, ``PREFETCH``, ``PRESS``, ``INTERCE
 
 ``SCOPE``, default ``"pages"``
    ``"pages"`` takes over a link only when a page of the file router answers its URL, which the router reads from a route table the server serves, and a link inside an element carrying ``data-next-router``.
-   ``"all"`` takes over every same-origin link and draws :checkcode:`next.router.W006` while the URLconf serves routes that are no page, and ``"opt_in"`` takes over only the links inside an element carrying ``data-next-router``.
+   ``"all"`` takes over every same-origin link and draws :checkcode:`next.router.W006` while a served URLconf holds routes that are no page, and ``"opt_in"`` takes over only the links inside an element carrying ``data-next-router``.
    See :ref:`topics-router-scope`.
 
 ``EXCLUDE``, default ``()``
@@ -1107,7 +1136,7 @@ The string choices of ``SCOPE``, ``FOREIGN``, ``PREFETCH``, ``PRESS``, ``INTERCE
    A prefix matches the start of the URL path, the script prefix included, as plain text, so ``"/docs"`` also covers ``/docs-archive/`` and ``"/docs/"`` covers only that directory.
    A bare ``"/"``, the script prefix, and a repeat of a derived prefix are dropped, and the browser sees the result as ``exclude`` in ``$router``.
    A link under an excluded prefix loads as the browser would load it, and ``SPECULATION`` hands it to the browser's own prefetch.
-   A prefix that starts no path of the URLconf draws :checkcode:`next.router.W005`.
+   A prefix that starts no path of any served URLconf draws :checkcode:`next.router.W005`.
 
 ``FOREIGN``, default ``"hard"``
    What the browser does with an answer that is no navigation envelope.

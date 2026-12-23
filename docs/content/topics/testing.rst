@@ -264,7 +264,7 @@ A normal test suite does not call it, since each pytest session starts a fresh i
 Switching the URLconf
 ~~~~~~~~~~~~~~~~~~~~~
 
-The routes of ``include("next.urls")`` leave out every tree the root URLconf places through ``pages()``, and they are cached until the routers reload.
+The routes of ``include("next.urls")`` leave out every tree a served URLconf places through ``pages()``, and they are cached until the routers reload.
 :func:`~django.test.override_settings` with ``ROOT_URLCONF`` sends ``setting_changed``, which reloads the routers on entry and again on exit, so the test sees the routes of the URLconf it names.
 
 pytest-django's ``@pytest.mark.urls`` assigns ``ROOT_URLCONF`` without that signal, before the test and again after it.
@@ -284,6 +284,44 @@ A test that switches to a URLconf with ``pages()`` includes, or away from one, t
        assert next_client.get("/staff/log/").status_code == 200
 
 Code that assigns ``ROOT_URLCONF`` directly calls ``route_manager.reload()`` from ``next.urls`` after each assignment, the one that restores the old value included.
+
+.. _topics-testing-hosts:
+
+Testing a host with its own URLconf
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A project whose middleware sets ``request.urlconf`` by host needs no switched setting in a test.
+The client sends the ``Host`` header, the middleware picks the URLconf, and ``URLCONFS`` already names it, see :ref:`topics-file-router-urlconfs`.
+
+.. code-block:: python
+   :caption: tests/test_blog.py
+
+   from next.testing import NextClient
+
+   def test_post_answers_on_the_blog_host_alone() -> None:
+       blog = NextClient(headers={"host": "blog.example.com"})
+
+       assert blog.get("/posts/launch-day/").status_code == 200
+       assert NextClient().get("/posts/launch-day/").status_code == 404
+
+The header has to name a host of ``ALLOWED_HOSTS``, and a client without it sends ``testserver``, which the middleware leaves to ``ROOT_URLCONF``.
+A test that declares a URLconf of its own overrides ``NEXT_FRAMEWORK`` with ``URLCONFS`` through ``override_settings``, which reloads the routers as ``ROOT_URLCONF`` does.
+The helpers that work out an address without a request, ``get_action_url``, ``resolve_action_url``, ``boundary_token``, and ``get_boundary``, take the URLconf as a ``urlconf`` keyword, since no middleware has run for them.
+``post_action`` posts to the address under ``ROOT_URLCONF``.
+A host that includes ``next.urls`` under another prefix takes a plain ``post`` to the address of ``get_action_url`` instead.
+
+.. code-block:: python
+   :caption: tests/test_blog.py
+
+   from next.testing import NextClient
+
+   def test_comment_is_saved_on_the_blog_host() -> None:
+       blog = NextClient(headers={"host": "blog.example.com"})
+       url = blog.get_action_url("add_comment", urlconf="config.blog_urls")
+
+       response = blog.post(url, {"_next_form_origin": "/posts/launch-day/", "body": "Nice"})
+
+       assert response.status_code == 302
 
 NextClient
 ----------

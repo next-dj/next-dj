@@ -9,7 +9,6 @@ from html import unescape
 from typing import TYPE_CHECKING, Final
 
 from django.template import Context
-from django.urls import get_script_prefix
 
 from next.assets.runtime import RELOAD_CHUNK_KEY
 from next.boundaries.stash import stash_markup
@@ -19,6 +18,7 @@ from next.pages.loaders import module_version
 from next.pages.paths import page_template_path
 from next.pages.skeletons import render_skeleton, zone_skeleton
 from next.seeding import COLLECTOR_KEY
+from next.urlconfs import UrlPlace, url_place
 
 from .hrefs import local_path
 from .intercept import pick_intercept
@@ -50,7 +50,7 @@ layer_links: Final[ContextVar[bool]] = ContextVar("next_layer_links", default=Tr
 _ATTR: Final = re.compile(
     r"""\s([^\s"'>/=]++)\s*+=\s*+(?:"([^"]*+)"|'([^']*+)'|([^\s"'>]++))"""
 )
-_SERVED: BoundedCache[tuple[str, str, object, str], tuple[int, "Path | None"]] = (
+_SERVED: BoundedCache[tuple[str, str, UrlPlace], tuple[int, "Path | None"]] = (
     BoundedCache(depends=())
 )
 
@@ -68,10 +68,10 @@ def _attrs(tag: str) -> dict[str, str]:
 def _served(path: str, zone: str, request: "HttpRequest") -> "Path | None":
     """Return the page serving `zone` at `path`, an intercept over it included.
 
-    The URLconf and the script prefix of the request decide what `path` resolves to.
+    The place of the request decides what `path` resolves to, its own URLconf first.
     """
     version = module_version()
-    key = (path, zone, getattr(request, "urlconf", None), get_script_prefix())
+    key = (path, zone, url_place(getattr(request, "urlconf", None)))
     held = _SERVED.get(key)
     if held is not None and held[0] == version:
         return held[1]

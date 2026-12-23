@@ -42,6 +42,7 @@ from tests.support.access import write_guard
 from tests.support.checks import written
 from tests.support.converters import ThirdsConverter, converters_registered
 from tests.support.deps import DEFERRED_ANNOTATIONS
+from tests.support.urlconfs import two_hosts
 
 
 HEADER = """
@@ -1226,3 +1227,134 @@ class TestKwargTypes:
         )
         assert check_ids(messages) == ["next.deps.E009"]
         assert '"/<str:slug>/" route' in messages[0].msg
+
+
+_PASSING = 'path("w/<str:group>/", pages("wallets"))'
+_BARE = 'path("bare/", pages("wallets", namespace="bare"))'
+_AGAIN = 'path("again/", pages("wallets", namespace="again"))'
+_TEAM = 'path("t/<int:team>/", pages("wallets", namespace="team"))'
+_RENDER_GROUP = '\ndef render(group) -> str:\n    return ""\n'
+_RENDER_TIME = (
+    '\nfrom datetime import time\n\n\ndef render(group: time) -> str:\n    return ""\n'
+)
+
+
+class TestTreeUnderSeveralAddresses:
+    """A page is judged at each address that passes kwargs of its own."""
+
+    def _messages(
+        self,
+        root: Path,
+        check: CheckFunction,
+        body: str,
+        main: tuple[str, ...],
+        sub: tuple[str, ...] = (),
+    ) -> tuple[Path, list[CheckMessage]]:
+        write_app(root, "wallets", {"pages": ()})
+        page_file = write_page(root / "wallets" / "pages", "ops", HEADER + body)
+        first = write_urlconf(root, "wallet_main_urls", *main)
+        second = write_urlconf(root, "wallet_sub_urls", *sub) if sub else first
+        with two_hosts(root, "wallets", main=first, sub=second):
+            return page_file, check()
+
+    @pytest.mark.parametrize(
+        "several",
+        [pytest.param(False, id="one-urlconf"), pytest.param(True, id="two-urlconfs")],
+    )
+    @pytest.mark.parametrize(
+        ("check", "body", "code", "holder", "named"),
+        [
+            pytest.param(
+                check_object_page_bindings,
+                GROUP_CONTEXT,
+                "next.deps.W001",
+                "sub",
+                'but the route "/bare/ops/" of {page}{place} captures none.',
+                id="W001",
+            ),
+            pytest.param(
+                check_object_page_bindings,
+                ROSTER_CHILD,
+                "next.deps.E002",
+                "main",
+                'on the "/w/<str:group>/ops/" route{place} provides.',
+                id="E002",
+            ),
+            pytest.param(
+                check_object_declarations,
+                DECLARES_GROUP,
+                "next.deps.E007",
+                "sub",
+                'but the route "/bare/ops/" of {page} under it{place} captures none,',
+                id="E007",
+            ),
+            pytest.param(
+                check_unanswered_parameters,
+                _RENDER_GROUP,
+                "next.deps.E008",
+                "sub",
+                'on the "/bare/ops/" route of {page}{place}, as no',
+                id="E008",
+            ),
+            pytest.param(
+                check_marker_types,
+                _RENDER_TIME,
+                "next.deps.E009",
+                "main",
+                'on the "/w/<str:group>/ops/" route of {page}{place} raises TypeError.',
+                id="E009",
+            ),
+        ],
+    )
+    def test_the_address_at_fault_is_named_once(
+        self,
+        tmp_path: Path,
+        check: CheckFunction,
+        body: str,
+        code: str,
+        holder: str,
+        named: str,
+        *,
+        several: bool,
+    ) -> None:
+        entries = ((_PASSING,), (_BARE, _AGAIN))
+        if not several:
+            entries = ((_PASSING, _BARE, _AGAIN),)
+
+        page_file, messages = self._messages(tmp_path, check, body, *entries)
+
+        [message] = [found for found in messages if found.id == code]
+        place = f" in the URLconf 'wallet_{holder}_urls'" if several else ""
+        assert named.format(page=page_file, place=place) in message.msg
+
+    @pytest.mark.parametrize(
+        ("check", "body", "expected"),
+        [
+            pytest.param(
+                check_object_page_bindings,
+                GROUP_CONTEXT,
+                ["next.deps.W001"] * 2,
+                id="W001",
+            ),
+            pytest.param(
+                check_object_declarations,
+                DECLARES_GROUP,
+                ["next.deps.E007"] * 2,
+                id="E007",
+            ),
+            pytest.param(
+                check_unanswered_parameters,
+                _RENDER_GROUP,
+                ["next.deps.E008"],
+                id="E008",
+            ),
+        ],
+    )
+    def test_two_addresses_at_fault(
+        self, tmp_path: Path, check: CheckFunction, body: str, expected: list[str]
+    ) -> None:
+        _page, messages = self._messages(tmp_path, check, body, (_BARE, _TEAM))
+
+        assert check_ids(messages) == expected
+        assert '"/bare/ops/"' in messages[0].msg
+        assert all('"/t/<int:team>/ops/"' in found.msg for found in messages[1:])

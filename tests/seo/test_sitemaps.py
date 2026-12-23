@@ -1,7 +1,6 @@
 import logging
 import types
 from datetime import UTC, date, datetime
-from pathlib import Path
 
 import pytest
 from django.contrib.auth.models import User
@@ -25,7 +24,7 @@ from next.seo.sitemaps import (
     static_trails,
 )
 from next.testing import parse_sitemap
-from next.utils import PageRoot
+from next.utils import TreeMount
 from tests.support import (
     BASE,
     I18N,
@@ -596,11 +595,11 @@ class TestMountedTreeSitemaps:
         }
 
     @pytest.mark.parametrize(
-        ("prefix", "kept"),
-        [(None, True), ("shop/", True), ("w/<int:wallet>/", False)],
+        ("head", "kept"),
+        [("", True), ("shop", True), ("w/[int:wallet]", False)],
         ids=["unprefixed", "static_prefix", "parameter_prefix"],
     )
-    def test_static_trails_need_a_prefix_without_parameters(self, prefix, kept) -> None:
-        root = PageRoot(path=Path(), label="x", prefix=prefix)
+    def test_static_trails_need_a_prefix_without_parameters(self, head, kept) -> None:
+        at = TreeMount("site_urls", trail=head)
 
-        assert static_trails(root, ["", "about"]) == (("", "about") if kept else ())
+        assert static_trails(at, ["", "about"]) == (("", "about") if kept else ())

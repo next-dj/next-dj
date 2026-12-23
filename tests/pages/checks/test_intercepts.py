@@ -17,9 +17,14 @@ from tests.support import installed_apps, routed, write_app, write_page, write_u
 from tests.support.access import PAGE_HEAD
 from tests.support.cases.intercepts import TARGET_HINT_CASES, TargetHintCase, zone_body
 from tests.support.checks import located, run_check, write_files
+from tests.support.urlconfs import two_hosts
 
 
 _OPEN = 'template = "ok"\n'
+
+_PASSING_ID = 'path("<int:id>/", pages("blog"))'
+_BARE = 'path("bare/", pages("blog", namespace="bare"))'
+_AGAIN = 'path("again/", pages("blog", namespace="again"))'
 
 _OBJECT = (
     "from django.contrib.auth.models import Group\n\n"
@@ -245,6 +250,39 @@ class TestInterceptUrlKwargsMounted:
             [message] = check_intercept_url_kwargs(None)
 
         assert "bracket directories 'id'" in message.msg
+
+    @pytest.mark.parametrize(
+        ("main", "sub", "place"),
+        [
+            pytest.param(
+                (_PASSING_ID, _BARE), None, " at /bare/feed/photo/", id="one-urlconf"
+            ),
+            pytest.param(
+                (_PASSING_ID,),
+                (_BARE,),
+                " at /bare/feed/photo/ in the URLconf 'second_mount_urls'",
+                id="two-urlconfs",
+            ),
+            pytest.param((_BARE, _AGAIN), None, "", id="equal-kwargs"),
+        ],
+    )
+    def test_a_tree_included_twice_is_judged_at_each_address(
+        self, tmp_path, main, sub, place
+    ) -> None:
+        write_app(tmp_path, "blog", {"pages": ()})
+        pages = tmp_path / "blog" / "pages"
+        write_page(pages, "feed/photo")
+        _intercept(pages, "feed/[int:id]/(..)photo")
+        first = write_urlconf(tmp_path, "first_mount_urls", *main)
+        second = (
+            first if sub is None else write_urlconf(tmp_path, "second_mount_urls", *sub)
+        )
+
+        with two_hosts(tmp_path, "blog", main=first, sub=second):
+            [message] = check_intercept_url_kwargs(None)
+
+        assert message.id == "next.pages.E048"
+        assert f"'feed/photo' does not capture{place}, so a zone" in message.msg
 
 
 class TestInterceptUrlKwargs:

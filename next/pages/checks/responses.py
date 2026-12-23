@@ -14,6 +14,7 @@ from django.utils import translation
 
 from next.checks import NEXT, register
 from next.checks.common import RunMemo
+from next.checks.urlconfs import active_urlconf, in_urlconf, urlconf_name
 from next.conf import next_framework_settings
 from next.conf.settings import user_settings
 from next.csrf import CsrfDelivery, csrf_delivery, csrf_url, delivery_mode
@@ -38,8 +39,10 @@ from next.pages.responses import (
     cache_problems,
     headers_problems,
 )
+from next.urlconfs import served_urlconfs
 from next.utils import is_middleware, middleware_listed
 
+from .addresses import page_urlconfs, urlconfs_of
 from .composed import iter_composed_pages
 
 
@@ -50,6 +53,7 @@ if TYPE_CHECKING:
     from django.template.base import Template
 
     from next.checks import CheckCode
+    from next.urlconfs import Urlconf
 
 
 _LOCALE_MIDDLEWARE: Final = "django.middleware.locale.LocaleMiddleware"
@@ -137,21 +141,33 @@ def check_csrf_endpoint_reversible(
     mode = csrf_delivery()
     if mode is CsrfDelivery.EAGER:
         return []
-    if mode is CsrfDelivery.AUTO and not shared_page_paths():
-        return []
-    try:
-        csrf_url()
-    except NoReverseMatch:
-        return [
-            E_PAGE_CSRF_ENDPOINT_UNROUTED.emit(
-                f"NEXT_FRAMEWORK['CSRF_DELIVERY'] is {mode.value!r}, so a page may "
-                "leave its CSRF token to the _next/csrf/ endpoint, but ROOT_URLCONF "
-                "does not route it. Pages fall back to embedding the token.",
-                hint="Add path('', include('next.urls')) to ROOT_URLCONF.",
-                obj=settings,
+    if mode is CsrfDelivery.LAZY:
+        return _unrouted_endpoints(mode, page_urlconfs())
+    shared = shared_page_paths()
+    return _unrouted_endpoints(mode, urlconfs_of(shared)) if shared else []
+
+
+def _unrouted_endpoints(
+    mode: CsrfDelivery, urlconfs: tuple[Urlconf, ...]
+) -> list[CheckMessage]:
+    """Return an error for each of `urlconfs` the token endpoint has no address in."""
+    errors: list[CheckMessage] = []
+    for urlconf in urlconfs:
+        try:
+            with active_urlconf(urlconf):
+                csrf_url()
+        except NoReverseMatch:
+            where = urlconf_name(urlconf)
+            errors.append(
+                E_PAGE_CSRF_ENDPOINT_UNROUTED.emit(
+                    f"NEXT_FRAMEWORK['CSRF_DELIVERY'] is {mode.value!r}, so a page may "
+                    f"leave its CSRF token to the _next/csrf/ endpoint, but {where} "
+                    "does not route it. Pages fall back to embedding the token.",
+                    hint=f"Add path('', include('next.urls')) to {where}.",
+                    obj=settings,
+                )
             )
-        ]
-    return []
+    return errors
 
 
 def _declared_shared(cache: object) -> bool:
@@ -377,34 +393,40 @@ def _pages_language_prefixed() -> bool | None:
     return len(addresses) > 1
 
 
-def _mixed_languages() -> bool:
-    """Whether one URL serves several languages, which a shared cache would mix."""
+def _mixed_urlconfs() -> frozenset[Urlconf]:
+    """Return the URLconfs where one URL serves languages a shared cache would mix."""
     if not middleware_listed(settings.MIDDLEWARE, _LOCALE_MIDDLEWARE):
-        return False
+        return frozenset()
     if len(settings.LANGUAGES) < _MIN_LANGUAGES:
-        return False
-    return _pages_language_prefixed() is False
+        return frozenset()
+    mixed: set[Urlconf] = set()
+    for urlconf in served_urlconfs():
+        with active_urlconf(urlconf):
+            if _pages_language_prefixed() is False:
+                mixed.add(urlconf)
+    return frozenset(mixed)
 
 
 @register(Tags.templates, NEXT)
 def check_shared_page_responses(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn about a shared page that sets the CSRF cookie or mixes languages."""
     warnings: list[CheckMessage] = []
-    mixed = _mixed_languages()
+    mixed = _mixed_urlconfs()
     for page_path, template in shared_pages():
         warning = _csrf_token_tag(page_path, template)
         if warning is not None:
             warnings.append(warning)
-        if mixed:
-            warnings.append(
-                shared_warning(
-                    page_path,
-                    "LocaleMiddleware picks its language per request outside "
-                    "i18n_patterns(), so a CDN hands one language to every visitor. "
-                    "Route the pages through i18n_patterns().",
-                    W_PAGE_SHARED_LOCALE_MIXED,
-                )
+        warnings.extend(
+            shared_warning(
+                page_path,
+                "LocaleMiddleware picks its language per request outside "
+                f"i18n_patterns(){in_urlconf(urlconf)}, so a CDN hands one language "
+                "to every visitor. Route the pages through i18n_patterns().",
+                W_PAGE_SHARED_LOCALE_MIXED,
             )
+            for urlconf in urlconfs_of([page_path])
+            if urlconf in mixed
+        )
     return warnings
 
 

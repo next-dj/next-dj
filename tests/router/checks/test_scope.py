@@ -19,6 +19,8 @@ from django.urls.converters import REGISTERED_CONVERTERS, get_converters
 
 from next.router.checks import check_router_scope, check_stranded_pages
 from next.testing import override_next_settings
+from tests.support import write_app, write_urlconf
+from tests.support.urlconfs import two_hosts
 
 
 def plain(request: HttpRequest, **kwargs: object) -> HttpResponse:
@@ -159,3 +161,94 @@ class TestStrandedPages:
     )
     def test_another_scope_or_no_router_is_silent(self, router: dict) -> None:
         assert _stranded(path("year/<dyear:y>/", page_view), **router) == []
+
+
+_ADMIN_APP = "django.contrib.admin.apps.SimpleAdminConfig"
+_ADMIN = 'path("admin/", admin.site.urls)'
+_FEED = 'path("feed/", plain)'
+_WIDER = r're_path(r"^blog/\d+/$", plain)'
+_NEXT_URLS = 'path("", include("next.urls"))'
+_IMPORTS = ("from django.contrib import admin", f"from {__name__} import plain")
+
+
+class TestScopePerUrlconf:
+    """Each served URLconf reports its own routes and pages, by its name."""
+
+    @pytest.mark.parametrize(
+        ("main", "sub", "expected"),
+        [
+            pytest.param((), (_ADMIN,), {}, id="admin-in-the-second"),
+            pytest.param((_ADMIN,), (), {}, id="admin-in-the-root"),
+            pytest.param(
+                (_FEED,), (_ADMIN,), {"scope_main_urls": "'/feed/'"}, id="root-route"
+            ),
+            pytest.param(
+                (_ADMIN,),
+                (_ADMIN, _FEED),
+                {"scope_sub_urls": "'/feed/'"},
+                id="second-route",
+            ),
+            pytest.param(
+                (_FEED,),
+                (_FEED, 'path("api/", plain)'),
+                {"scope_main_urls": "'/feed/'", "scope_sub_urls": "'/api/', '/feed/'"},
+                id="both",
+            ),
+        ],
+    )
+    def test_the_routes_that_are_no_page(
+        self, tmp_path: Path, main, sub, expected
+    ) -> None:
+        root, other = (
+            write_urlconf(tmp_path, name, *entries, _NEXT_URLS, imports=_IMPORTS)
+            for name, entries in (("scope_main_urls", main), ("scope_sub_urls", sub))
+        )
+
+        with two_hosts(
+            tmp_path,
+            _ADMIN_APP,
+            main=root,
+            sub=other,
+            framework={"ROUTER": {"ENABLED": True, "SCOPE": "all"}},
+        ):
+            messages = check_router_scope()
+
+        assert [message.id for message in messages] == ["next.router.W006"] * len(
+            expected
+        )
+        for (name, prefixes), message in zip(expected.items(), messages, strict=True):
+            assert f"no page under {prefixes} in the URLconf {name!r}." in message.msg
+
+    @pytest.mark.parametrize(
+        ("main", "sub", "named"),
+        [
+            pytest.param((_WIDER,), (), ["pages_main_urls"], id="root"),
+            pytest.param((), (_WIDER,), ["pages_sub_urls"], id="second"),
+            pytest.param(
+                (_WIDER,), (_WIDER,), ["pages_main_urls", "pages_sub_urls"], id="both"
+            ),
+            pytest.param((), (), [], id="neither"),
+        ],
+    )
+    def test_the_pages_the_table_cannot_own(
+        self, tmp_path: Path, main, sub, named
+    ) -> None:
+        write_app(tmp_path, "blog", {"pages": ("blog/[slug]",)})
+        root, other = (
+            write_urlconf(tmp_path, name, *entries, _NEXT_URLS, imports=_IMPORTS)
+            for name, entries in (("pages_main_urls", main), ("pages_sub_urls", sub))
+        )
+
+        with two_hosts(
+            tmp_path,
+            "blog",
+            main=root,
+            sub=other,
+            framework={"ROUTER": {"ENABLED": True, "SCOPE": "pages"}},
+        ):
+            messages = check_stranded_pages()
+
+        assert [message.id for message in messages] == ["next.router.W007"] * len(named)
+        for name, message in zip(named, messages, strict=True):
+            assert "own the pages 'blog/<str:slug>/' (behind" in message.msg
+            assert f" in the URLconf {name!r}. The client router" in message.msg

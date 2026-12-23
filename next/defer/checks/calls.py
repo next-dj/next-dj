@@ -53,7 +53,7 @@ from next.pages.processors import context_processors
 from next.permissions.access import declared
 from next.permissions.nodes import HasPermNode
 from next.reads import read_names, reads
-from next.urls.routes import page_route
+from next.urls.routes import page_routes
 from next.utils import child_nodelists
 
 
@@ -499,8 +499,7 @@ def _captured() -> frozenset[str]:
     for router in route_manager.backends:
         scanned = (*iter_scanned_pages(router), *iter_scanned_intercepts(router))
         for root, url_path, _page_path in scanned:
-            route = page_route(root, url_path)
-            if route is not None:
+            for route in page_routes(root, url_path):
                 names.update(route.kwargs)
     return frozenset(names)
 

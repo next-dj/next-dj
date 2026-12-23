@@ -5,22 +5,20 @@ from typing import Final
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 from django.conf import settings
-from django.conf.urls.i18n import is_language_prefix_patterns_used
 from django.urls import (
     NoReverseMatch,
     Resolver404,
     ResolverMatch,
     get_script_prefix,
-    get_urlconf,
     resolve,
     reverse,
 )
 from django.utils import translation
 
 from next.caches import ROUTES, SETTINGS, LruCache
+from next.urlconfs import current_urlconf, language_prefixes
 
 
-_URLCONF_SETTINGS: Final = frozenset({"ROOT_URLCONF", "LANGUAGES", "LANGUAGE_CODE"})
 _ENOUGH: Final = 2
 
 type _RouteKey = tuple[
@@ -148,8 +146,8 @@ def hreflang_urls(
 
     `match` is the caller's resolve of `path`, and no `i18n_patterns()` means no result.
     """
-    urlconf = get_urlconf() or str(getattr(settings, "ROOT_URLCONF", ""))
-    if not is_language_prefix_patterns_used(urlconf)[0]:
+    urlconf = current_urlconf()
+    if urlconf is None or not language_prefixes(urlconf)[0]:
         return ()
     pairs = _translations(path, urlconf, get_script_prefix(), match)
     return pairs if len(pairs) >= _ENOUGH else ()

@@ -177,11 +177,13 @@ class PageRootsError(Exception):
 def read_page_roots(router: PageBackend) -> list[PageRoot]:
     """Return the page trees `router` reports, raising `PageRootsError` on failure.
 
-    A third-party `page_roots` can raise or answer any shape.
+    A third-party `page_roots` can fail any way, a mistyped setting has its own check.
     """
     try:
         roots = list(router.page_roots())
         malformed = page_roots_shape_error(type(router).__name__, roots)
+    except SettingError:
+        raise
     except Exception as exc:
         msg = f"{type(router).__name__} failed to list its page trees"
         raise PageRootsError(msg) from exc
@@ -519,6 +521,15 @@ def iter_page_backends_for_watch() -> Iterator[PageBackend]:
     return iter(_page_backends_for_watch())
 
 
+def require_page_roots() -> None:
+    """List the page trees of every router, letting out what a failing one raises.
+
+    The watch layer reads such a router as empty, and `collectstatic` must not.
+    """
+    for backend in iter_page_backends_for_watch():
+        backend.page_roots()
+
+
 def page_root_keys_for_backend(backend: PageBackend) -> list[tuple[Path, str | None]]:
     """Return the resolved page trees `backend` reports with their static keys.
 
@@ -657,6 +668,7 @@ __all__ = [
     "page_root_paths_for_watch",
     "page_tree_skip_names",
     "read_page_roots",
+    "require_page_roots",
     "reset_route_manager_cache",
     "routed_directories_for_watch",
     "routed_page_trees",

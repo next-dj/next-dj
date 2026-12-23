@@ -37,6 +37,7 @@ from next.forms.transport import (
     DispatchMark,
     dispatches_actions,
 )
+from next.urlconfs import Urlconf, served_urlconfs
 
 from .deadlines import unfinished
 from .frames import Refusal, Reply, Request
@@ -185,6 +186,15 @@ def _deleted(morsel: "Morsel[str]") -> bool:
         moment = parse_http_date_safe(expires)
         return moment is None or moment <= time.time()
     return False
+
+
+def _routes_to_action(path_info: str, urlconf: Urlconf) -> bool:
+    """Whether `urlconf` resolves the path to a view that dispatches actions."""
+    try:
+        match = resolve(path_info, urlconf)
+    except Resolver404:
+        return False
+    return dispatches_actions(match.func)
 
 
 class DjangoTunnel:
@@ -355,17 +365,16 @@ class DjangoTunnel:
         )
 
     def routes_to_action(self, path_info: str) -> bool:
-        """Whether the URLconf, under the language of the path, routes it to an action.
+        """Whether a served URLconf, under the language of the path, routes an action.
 
         It runs on the shared pool, since a cold URLconf import or a converter blocks.
+        The middleware that picks the URLconf of the request has not run yet.
         """
         language = get_language_from_path(path_info) or settings.LANGUAGE_CODE
-        try:
-            with override(language):
-                match = resolve(path_info)
-        except Resolver404:
-            return False
-        return dispatches_actions(match.func)
+        with override(language):
+            return any(
+                _routes_to_action(path_info, urlconf) for urlconf in served_urlconfs()
+            )
 
     def http_scope(
         self, path: str, query: str, headers: list[tuple[bytes, bytes]]

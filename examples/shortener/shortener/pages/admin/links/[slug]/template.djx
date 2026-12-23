@@ -1,5 +1,5 @@
 <div class="space-y-4">
-  <a href="{% url 'next:page_admin' %}" class="text-sm text-muted-foreground hover:underline">← Back to links</a>
+  <a href="{% url 'shortener:page_admin' %}" class="text-sm text-muted-foreground hover:underline">← Back to links</a>
 
   {% #component "page_header" title=link.slug description=link.url %}
     {% #slot "actions" %}
@@ -31,6 +31,12 @@
       {% #slot "content" %}
         <p class="text-xs uppercase tracking-wide text-muted-foreground">Cache key</p>
         <p class="mt-1 break-all font-mono text-sm">{{ cache_key }}</p>
+      {% /slot %}
+    {% /component %}
+    {% #component "card" extra="sm:col-span-2" %}
+      {% #slot "content" %}
+        <p class="text-xs uppercase tracking-wide text-muted-foreground">Short address</p>
+        <a href="{{ go_url }}" class="mt-1 block break-all font-mono text-sm hover:underline">{{ go_url }}</a>
       {% /slot %}
     {% /component %}
   </div>

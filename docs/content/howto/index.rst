@@ -23,6 +23,9 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`serve-an-application-under-a-prefix`
    Serve the page tree of an application under a URL prefix with ``pages()``.
 
+:doc:`serve-a-subdomain-from-its-own-urlconf`
+   Give a host pages, forms, and a sitemap of its own through ``request.urlconf`` and ``URLCONFS``.
+
 :doc:`reload-routes-from-code`
    Trigger router reload at runtime.
 
@@ -250,6 +253,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    add-a-page
    reverse-urls
    serve-an-application-under-a-prefix
+   serve-a-subdomain-from-its-own-urlconf
    reload-routes-from-code
    write-a-page-backend
    write-a-component-backend

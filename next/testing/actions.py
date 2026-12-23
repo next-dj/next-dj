@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from next.checks.urlconfs import active_urlconf
 from next.discovery import discover_page_registrations
 from next.forms.backends import declaring_files
 from next.forms.errors import FormActionNotFoundError
@@ -17,6 +19,8 @@ if TYPE_CHECKING:
     from os import PathLike
 
     from django import forms as django_forms
+
+    from next.urlconfs import Urlconf
 
 
 def _page_file(page: str | PathLike[str]) -> str:
@@ -49,23 +53,28 @@ def _refuse_ambiguous(action_name: str) -> None:
 
 
 def resolve_action_url(
-    action_name: str, *, page: str | PathLike[str] | None = None
+    action_name: str,
+    *,
+    page: str | PathLike[str] | None = None,
+    urlconf: Urlconf | None = None,
 ) -> str:
     """Return the reverse URL for a registered form action by name.
 
-    A bare name refuses one several pages declare, so `page` picks one of them.
+    A bare name refuses one several pages declare, so `page` picks one of them. The URL
+    reverses in `urlconf`, the active one by default, as no middleware picks one here.
     """
-    if page is None:
-        discover_page_registrations()
-        url = form_action_manager.get_action_url(action_name)
-        _refuse_ambiguous(action_name)
-        return url
-    page_path = _page_file(page)
-    try:
+    with nullcontext() if urlconf is None else active_urlconf(urlconf):
+        if page is None:
+            discover_page_registrations()
+            url = form_action_manager.get_action_url(action_name)
+            _refuse_ambiguous(action_name)
+            return url
+        page_path = _page_file(page)
+        try:
+            return form_action_manager.get_action_url(action_name, page_path=page_path)
+        except FormActionNotFoundError:
+            discover_page_registrations()
         return form_action_manager.get_action_url(action_name, page_path=page_path)
-    except FormActionNotFoundError:
-        discover_page_registrations()
-    return form_action_manager.get_action_url(action_name, page_path=page_path)
 
 
 def build_form_for(

@@ -36,6 +36,11 @@ def delete_link(*, slug: str) -> bool:
     return bool(deleted)
 
 
+def has_link(*, slug: str) -> bool:
+    """Return whether a link has this slug."""
+    return Link.objects.filter(slug=slug).exists()
+
+
 def latest_links(limit: int) -> list[Link]:
     """Return the `limit` newest links."""
     return list(Link.objects.all()[:limit])

@@ -17,12 +17,16 @@ from next.testing import override_next_settings
 from tests.pages.checks.metadata.trees import NAMED_CALLABLE, metadata_page
 from tests.support import (
     BASE,
+    I18N,
     I18N_URLCONF,
     check_ids,
     importable_dir,
     patch_checks_route_manager,
+    write_app,
+    write_urlconf,
 )
 from tests.support.trees import templated_page
+from tests.support.urlconfs import two_hosts, write_language_urlconf
 
 
 DICT_AND_CALLABLE = """
@@ -371,6 +375,57 @@ class TestHreflangPatterns:
     def test_a_mapping_is_silent(self, tmp_path: Path) -> None:
         metadata_page(tmp_path, '{"alternates": {"languages": {"en": "/en/"}}}')
         with patch_checks_route_manager(pages_directory=tmp_path):
+            assert check_metadata_hreflang_patterns() == []
+
+
+class TestHreflangPatternsPerUrlconf:
+    """`next.pages.W008` judges a page in each served URLconf that routes it."""
+
+    @pytest.mark.parametrize(
+        "flat",
+        [
+            pytest.param(("main",), id="root"),
+            pytest.param(("sub",), id="second"),
+            pytest.param(("main", "sub"), id="both"),
+            pytest.param((), id="neither"),
+        ],
+    )
+    def test_each_urlconf_without_a_language_prefix_is_named(
+        self, tmp_path: Path, flat: tuple[str, ...]
+    ) -> None:
+        write_app(tmp_path, "home", {"pages": ()})
+        page_file = metadata_page(
+            tmp_path / "home" / "pages", '{"alternates": {"languages": True}}'
+        )
+        include = 'path("", include("next.urls"))'
+        urlconfs = {
+            place: write_urlconf(tmp_path, f"unprefixed_{place}_urls", include)
+            if place in flat
+            else write_language_urlconf(tmp_path, include)
+            for place in ("main", "sub")
+        }
+
+        with two_hosts(tmp_path, "home", **urlconfs), override_settings(**I18N):
+            messages = check_metadata_hreflang_patterns()
+
+        assert [(m.id, m.obj) for m in messages] == [
+            ("next.pages.W008", str(page_file))
+        ] * len(flat)
+        for place, message in zip(flat, messages, strict=True):
+            assert (
+                f"but the URLconf 'unprefixed_{place}_urls' uses no i18n_patterns()"
+                in message.msg
+            )
+
+    def test_a_urlconf_without_the_page_is_not_judged(self, tmp_path: Path) -> None:
+        write_app(tmp_path, "home", {"pages": ()})
+        metadata_page(
+            tmp_path / "home" / "pages", '{"alternates": {"languages": True}}'
+        )
+        main = write_language_urlconf(tmp_path, 'path("", include("next.urls"))')
+        sub = write_urlconf(tmp_path, "pageless_urls")
+
+        with two_hosts(tmp_path, "home", main=main, sub=sub), override_settings(**I18N):
             assert check_metadata_hreflang_patterns() == []
 
 

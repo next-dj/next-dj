@@ -91,6 +91,21 @@ class TestPageReverseIn:
             url = page_reverse("docs/[path_template]", path_template="intro")
         assert url == "/docs/intro/"
 
+    @pytest.mark.parametrize(
+        ("urlconf", "expected"),
+        [
+            pytest.param(None, "/dash/docs/intro/", id="active"),
+            pytest.param(NAMESPACED_URLCONF, "/docs/intro/", id="named"),
+        ],
+    )
+    def test_a_named_urlconf_stands_in_for_the_active_one(
+        self, urlconf, expected
+    ) -> None:
+        kwargs = {"path_template": "intro"}
+        with override_settings(ROOT_URLCONF=CUSTOM_NAMESPACE_URLCONF):
+            url = page_reverse_in("next", "docs/[path_template]", kwargs, urlconf)
+        assert url == expected
+
 
 class TestWithQuery:
     @pytest.mark.parametrize(

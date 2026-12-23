@@ -5,8 +5,15 @@ from django.urls import reverse
 
 from next.intercept import Intercept, intercepts
 from next.testing import capture_signals
-from next.urls.routes import Route, collect_routes, with_intercepts
+from next.urls.routes import (
+    PageRoute,
+    Route,
+    collect_routes,
+    page_routes,
+    with_intercepts,
+)
 from next.urls.signals import intercept_registered, route_registered
+from next.utils import PageRoot, TreeMount
 from tests.support import (
     ENTRY_ROUTER,
     file_router_config_entry,
@@ -89,6 +96,39 @@ class TestCollectRoutes:
 
         assert [url for url, _name, _file in rows] == ["/audit/log/"]
 
+    def test_the_rows_of_each_urlconf_follow_the_root_ones(self, tmp_path) -> None:
+        main = _project(
+            tmp_path,
+            'path("a/", include("next.urls"))',
+            'path("b/", include("next.urls", namespace="again"))',
+        )
+        sub = write_urlconf(
+            tmp_path,
+            "sub_rows_urls",
+            'path("audit/", pages("audit"))',
+            'path("blog/", pages("blog"))',
+            'path("", include("next.urls"))',
+        )
+
+        with installed_apps(
+            tmp_path,
+            "wallets",
+            "blog",
+            "audit",
+            urlconf=main,
+            framework={"URLCONFS": [sub]},
+        ):
+            rows = [(row.urlconf, row.url, row.name) for row in collect_routes()]
+
+        assert rows == [
+            (main, "/a/ops/<int:pk>/", "next:page_ops_int_pk"),
+            (main, "/b/ops/<int:pk>/", "again:page_ops_int_pk"),
+            (sub, "/audit/log/", "audit:page_log"),
+            (sub, "/blog/", "blog:page_"),
+            (sub, "/blog/about/", "blog:page_about"),
+            (sub, "/ops/<int:pk>/", "next:page_ops_int_pk"),
+        ]
+
     def test_a_project_root_tree_and_a_virtual_page(self, tmp_path) -> None:
         site = tmp_path / "site"
         write_page(site, "contact")
@@ -101,13 +141,15 @@ class TestCollectRoutes:
         assert routes == [
             Route(
                 url="/contact/",
-                name="next:page_contact",
+                name="page_contact",
                 file=site.resolve() / "contact" / "page.py",
+                urlconf="next.urls",
             ),
             Route(
                 url="/about/",
-                name="next:page_about",
+                name="page_about",
                 file=site.resolve() / "about" / "template.djx",
+                urlconf="next.urls",
             ),
         ]
 
@@ -124,6 +166,56 @@ class TestCollectRoutes:
             routes = collect_routes()
 
         assert routes == []
+
+
+class TestPageRoutes:
+    """A page has one route per address of its tree, each with the kwargs it hands on."""
+
+    @pytest.mark.parametrize(
+        ("mounts", "entries", "expected"),
+        [
+            pytest.param(
+                (
+                    TreeMount("main", "a/<int:org>/", kwargs=frozenset({"org"})),
+                    TreeMount("sub", "b/"),
+                ),
+                (),
+                (
+                    PageRoute(
+                        "/a/<int:org>/log/<int:pk>/", frozenset({"org", "pk"}), "main"
+                    ),
+                    PageRoute("/b/log/<int:pk>/", frozenset({"pk"}), "sub"),
+                ),
+                id="mounted-twice",
+            ),
+            pytest.param(
+                (),
+                ('path("app/", include("next.urls"))',),
+                (
+                    PageRoute(
+                        "/app/log/<int:pk>/", frozenset({"pk"}), "page_routes_urls"
+                    ),
+                ),
+                id="with-next-urls",
+            ),
+            pytest.param(
+                (),
+                (),
+                (PageRoute("/log/<int:pk>/", frozenset({"pk"}), ""),),
+                id="not-included",
+            ),
+        ],
+    )
+    def test_a_route_per_address(self, tmp_path, mounts, entries, expected) -> None:
+        urlconf = write_urlconf(tmp_path, "page_routes_urls", *entries)
+
+        with installed_apps(tmp_path, urlconf=urlconf):
+            found = page_routes(PageRoot(tmp_path, "x", mounts=mounts), "log/[int:pk]")
+
+        assert found == expected
+
+    def test_a_refused_trail_has_no_route(self, tmp_path) -> None:
+        assert page_routes(PageRoot(tmp_path, "x"), "item/[id]/[id]") == ()
 
 
 class TestOnlyRoutedPages:
@@ -158,7 +250,12 @@ class TestRouteGroups:
             routes = collect_routes()
 
         assert routes == [
-            Route(url="/login/", name="next:page_login", file=page_file.resolve())
+            Route(
+                url="/login/",
+                name="page_login",
+                file=page_file.resolve(),
+                urlconf="next.urls",
+            )
         ]
 
 
@@ -180,8 +277,8 @@ class TestWithIntercepts:
             routes = with_intercepts(collect_routes())
 
         assert [(route.url, route.name, route.file) for route in routes] == [
-            ("/about/", "next:page_about", site.resolve() / "about" / "page.py"),
-            ("/feed/photo/", "next:page_feed_photo", target.resolve()),
+            ("/about/", "page_about", site.resolve() / "about" / "page.py"),
+            ("/feed/photo/", "page_feed_photo", target.resolve()),
             ("/feed/photo/", "", rule.resolve()),
         ]
         assert routes[2].intercept == Intercept(target.resolve(), rule.resolve(), "(.)")

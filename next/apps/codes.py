@@ -51,6 +51,16 @@ engine lists the project builtins last, so the project one replaces the framewor
 every template it compiles. Renaming the tag or filter of the project library clears it.
 """
 
+E_APPS_ADMIN_AFTER_NEXT: Final = CheckCode("next.apps.E008")
+"""`next` stands above the admin in `INSTALLED_APPS`, and the admin lost its model URLs.
+
+Django starts the apps in that order, and next.dj imports the served URLconfs as it
+starts, to run every page and register its actions. `admin.site.urls` then lists its
+routes before `AdminConfig` or a subclass of it imports the `admin` module of any app,
+so a registered model has no address. A project whose admin still routes every model it
+registers draws nothing, whatever the order. Moving the admin above `next` clears it.
+"""
+
 W_APPS_SILENCED_CHECK_UNKNOWN: Final = CheckCode("next.apps.W003")
 """`SILENCED_SYSTEM_CHECKS` lists a `next.` id no check declares.
 
@@ -58,6 +68,7 @@ Django matches an entry to a message id as a string, so the entry silences nothi
 """
 
 __all__ = [
+    "E_APPS_ADMIN_AFTER_NEXT",
     "E_APPS_CSRF_HEADER_UNSENDABLE",
     "E_APPS_CSRF_TOKEN_STATE_UNREADABLE",
     "E_APPS_TEMPLATES_BACKEND_MISSING",

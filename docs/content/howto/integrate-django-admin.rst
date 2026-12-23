@@ -56,6 +56,10 @@ A project that split its settings places this in ``config/settings/base.py`` ins
        "notes",
    ]
 
+``django.contrib.admin`` stays above ``next``.
+Django starts the applications in this order, and ``next`` imports the URLconf as it starts, so ``admin.site.urls`` holds the models only when the admin has registered them by then.
+In the other order a name such as ``admin:auth_user_changelist`` does not reverse, and :checkcode:`next.apps.E008` reports it.
+
 ``next`` stays above ``django.contrib.staticfiles`` so its ``runserver`` wins, as :ref:`the install guide explains <intro-install-app-order>`.
 
 Register models

@@ -688,6 +688,34 @@ def test_check_refuses_a_routed_endpoint_without_a_token(token: object) -> None:
     assert _introspection_ids(_INCLUDED, token) == {"next.realtime.E042"}
 
 
+_WITHOUT_TICKETS = _urlconf(path("ping/", View.as_view()))
+
+
+@pytest.mark.parametrize(
+    "routing",
+    [
+        pytest.param((), id="neither"),
+        pytest.param(("main",), id="root"),
+        pytest.param(("sub",), id="second"),
+        pytest.param(("main", "sub"), id="both"),
+    ],
+)
+def test_check_names_each_served_urlconf_that_routes_the_endpoint(
+    monkeypatch: pytest.MonkeyPatch, routing: tuple[str, ...]
+) -> None:
+    main, sub = "gateway_main_urls", "gateway_sub_urls"
+    for place, name in (("main", main), ("sub", sub)):
+        module = _INCLUDED if place in routing else _WITHOUT_TICKETS
+        monkeypatch.setitem(sys.modules, name, module)
+
+    with override_settings(ROOT_URLCONF=main, NEXT_FRAMEWORK={"URLCONFS": [sub]}):
+        messages = check_ticket_introspection()
+
+    assert [message.id for message in messages] == ["next.realtime.E042"] * len(routing)
+    for place, message in zip(routing, messages, strict=True):
+        assert f"is routed in the URLconf 'gateway_{place}_urls', but" in message.msg
+
+
 def test_check_finds_a_directly_routed_endpoint() -> None:
     urlconf = _urlconf(path("ticket/", TicketIntrospectionView.as_view()))
     assert _introspection_ids(urlconf) == {"next.realtime.E042"}
@@ -835,6 +863,25 @@ def test_memory_broker_check_stays_quiet_for_urls_without_tickets(
 ) -> None:
     with _unused_realtime(urlconf):
         assert check_shared_broker() == []
+
+
+@pytest.mark.parametrize(
+    ("second", "ids"),
+    [
+        pytest.param(_INCLUDED, ["next.realtime.W007"], id="tickets"),
+        pytest.param(_WITHOUT_TICKETS, [], id="no-tickets"),
+    ],
+)
+def test_memory_broker_check_reads_the_tickets_of_a_second_urlconf(
+    monkeypatch: pytest.MonkeyPatch, second: ModuleType, ids: list[str]
+) -> None:
+    monkeypatch.setitem(sys.modules, "second_gateway_urls", second)
+
+    with (
+        _unused_realtime(_WITHOUT_TICKETS),
+        override_settings(NEXT_FRAMEWORK={"URLCONFS": ["second_gateway_urls"]}),
+    ):
+        assert [message.id for message in check_shared_broker()] == ids
 
 
 def test_memory_broker_check_warns_a_page_that_streams_topics(tmp_path: Path) -> None:

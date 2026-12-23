@@ -4,10 +4,13 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import pytest
+from django.conf import settings
 from django.urls import resolve
 
+from next.checks.urlconfs import active_urlconf
 from next.pages.manager import page as page_singleton
 from next.paths import PAGE_MARK
+from next.router.manager import client_router
 from tests.benchmarks.factories import REQUEST_ROUNDS, REQUEST_WARMUP_ROUNDS, each_round
 from tests.support import plain_get, routed, write_page
 
@@ -67,6 +70,22 @@ def _bench(view: Callable[[HttpRequest], HttpResponseBase], benchmark) -> None:
         rounds=REQUEST_ROUNDS,
         warmup_rounds=REQUEST_WARMUP_ROUNDS,
     )
+
+
+class TestBenchRouterDocument:
+    """The `$router` entry and the rules every routed document reads."""
+
+    @pytest.mark.benchmark(group="router.document")
+    def test_document_warm(self, tmp_path: Path, benchmark) -> None:
+        """A table every visitor shares, held per URLconf, prefix and language."""
+        request = _page_get()
+        with (
+            _served(tmp_path, _NAV_LAYOUT, _SMALL, _DEFAULTS),
+            active_urlconf(settings.ROOT_URLCONF),
+        ):
+            held = client_router.document(request)
+            assert '"routes":"/_next/routes/' in held[0]
+            assert benchmark(client_router.document, request) is held
 
 
 class TestBenchPageUnderDefaultRouter:

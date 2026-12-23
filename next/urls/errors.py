@@ -4,11 +4,30 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, Self, get_args, get_origin, override
 
-from django.core.exceptions import BadRequest
+from django.core.exceptions import BadRequest, ImproperlyConfigured
 
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from next.urlconfs import Urlconf
+
+
+class UndeclaredUrlconfError(ImproperlyConfigured):
+    """Raised when a `pages()` tree that no served URLconf mounts builds its routes.
+
+    The page trees, their assets and their actions are read off the served ones alone.
+    """
+
+    def __init__(self, app: str, subdir: str, urlconf: Urlconf | None) -> None:
+        """Name the tree the `pages()` call mounts and the URLconf that was active."""
+        super().__init__(
+            f"No served URLconf mounts pages({app!r}, {subdir!r}), read while "
+            f"{urlconf!r} is active, so the forms of the tree would be refused and its "
+            "assets not found. Add the dotted path of the URLconf that includes it to "
+            "NEXT_FRAMEWORK['URLCONFS']. A served URLconf that includes it through a "
+            "lazy pattern sequence is not read either, so list it in a plain list."
+        )
 
 
 class URLParameterError(ValueError):
@@ -123,4 +142,5 @@ __all__ = [
     "ParameterValueError",
     "ReservedURLParameterError",
     "URLParameterError",
+    "UndeclaredUrlconfError",
 ]

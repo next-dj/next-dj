@@ -30,6 +30,7 @@ from next.urls.checks import (
     check_route_visibility,
     check_url_patterns,
 )
+from next.urls.urlconf import NOWHERE
 from tests.support import (
     check_ids,
     file_router,
@@ -468,14 +469,16 @@ class TestCollectUrlPatterns:
             ),
             pytest.raises(ValueError, match="unparsable"),
         ):
-            _collect_url_patterns(tmp_path, "Root", [], reserved=[])
+            _collect_url_patterns(tmp_path, "Root", [], mounts=[NOWHERE], reserved=[])
 
     def test_a_refused_parameter_name_is_reported(self, tmp_path) -> None:
         """A bracket name Django refuses leaves the map under a code of its own."""
         write_page(tmp_path, "[2fa]")
         errors: list[Error] = []
 
-        patterns = _collect_url_patterns(tmp_path, "Root", errors, reserved=[])
+        patterns = _collect_url_patterns(
+            tmp_path, "Root", errors, mounts=[NOWHERE], reserved=[]
+        )
 
         assert patterns == []
         assert [error.id for error in errors] == ["next.urls.E015"]
@@ -488,7 +491,9 @@ class TestCollectUrlPatterns:
         write_page(tmp_path, "(g)/x")
         write_page(tmp_path, "y")
 
-        patterns = _collect_url_patterns(tmp_path, "App 'a: b'", [], reserved=[])
+        patterns = _collect_url_patterns(
+            tmp_path, "App 'a: b'", [], mounts=[NOWHERE], reserved=[]
+        )
 
         assert [(p.url_path, p.grouped) for p in patterns] == [
             ("x", True),
@@ -496,9 +501,11 @@ class TestCollectUrlPatterns:
         ]
 
     def test_a_missing_tree_yields_no_pattern(self, tmp_path) -> None:
-        assert (
-            _collect_url_patterns(tmp_path / "missing", "Root", [], reserved=[]) == []
+        patterns = _collect_url_patterns(
+            tmp_path / "missing", "Root", [], mounts=[NOWHERE], reserved=[]
         )
+
+        assert patterns == []
 
 
 class TestCollectionFailures:
@@ -928,7 +935,12 @@ class TestPagesTreeUrlChecks:
         with installed_apps(tmp_path, "audit", urlconf=urlconf):
             with patch_checks_route_manager_with_routers(routers=routers):
                 messages = check_url_patterns(None)
-            roots = [root.prefix for router in routers for root in router.page_roots()]
+            roots = [
+                at.route
+                for router in routers
+                for root in router.page_roots()
+                for at in root.mounts
+            ]
 
         assert roots == ["a/", "a/"]
         assert messages == []

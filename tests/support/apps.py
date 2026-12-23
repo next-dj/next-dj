@@ -69,10 +69,9 @@ def fake_app_configs(*pairs: tuple[str, Path]) -> list[AppConfig]:
     return configs
 
 
-_URLCONF_HEAD = (
-    "from django.urls import include, path, re_path\n\n"
-    "from next.urls import pages\n\n\n"
-    "urlpatterns = [\n"
+_URLCONF_IMPORTS = (
+    "from django.urls import include, path, re_path",
+    "from next.urls import pages",
 )
 
 
@@ -103,10 +102,16 @@ def write_app(
     return app
 
 
-def write_urlconf(root: Path, name: str, *entries: str) -> str:
-    """Write a URLconf whose `urlpatterns` holds `entries` and return its name."""
+def write_urlconf(
+    root: Path, name: str, *entries: str, imports: Iterable[str] = ()
+) -> str:
+    """Write a URLconf whose `urlpatterns` holds `entries` and return its name.
+
+    `imports` adds the import lines of what the entries name beyond the URL helpers.
+    """
+    head = "\n".join((*_URLCONF_IMPORTS, *imports))
     body = "".join(f"    {entry},\n" for entry in entries)
-    (root / f"{name}.py").write_text(f"{_URLCONF_HEAD}{body}]\n")
+    (root / f"{name}.py").write_text(f"{head}\n\n\nurlpatterns = [\n{body}]\n")
     return name
 
 

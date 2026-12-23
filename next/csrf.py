@@ -20,14 +20,7 @@ from django.http import (
     JsonResponse,
 )
 from django.middleware.csrf import CSRF_SESSION_KEY, get_token
-from django.urls import (
-    NoReverseMatch,
-    get_resolver,
-    get_script_prefix,
-    get_urlconf,
-    reverse,
-)
-from django.utils import translation
+from django.urls import NoReverseMatch, get_resolver, reverse
 from django.utils.cache import add_never_cache_headers, patch_vary_headers
 
 from next.caches import FRAMEWORK, BoundedCache, memo, pure_cache
@@ -38,6 +31,7 @@ from next.diagnostics import FailureLog
 from next.permissions.access import open_view
 from next.requests import cross_site, held_next, next_of
 from next.site.headers import ROBOTS_HEADER
+from next.urlconfs import UrlPlace, url_place
 from next.utils import request_header
 from next.wire import REQUEST_FLAG
 
@@ -213,8 +207,8 @@ def carry_token(source: HttpRequest, target: HttpRequest) -> None:
             target.META[key] = held[key]
 
 
-_urls: Final[BoundedCache[tuple[str | None, str, str | None], tuple[object, str]]] = (
-    BoundedCache(depends=(FRAMEWORK,))
+_urls: Final[BoundedCache[UrlPlace, tuple[object, str]]] = BoundedCache(
+    depends=(FRAMEWORK,)
 )
 """The reversed endpoint per URLconf, script prefix and language, with its resolver.
 
@@ -228,17 +222,16 @@ def csrf_url() -> str:
 
     Under a root `next.urls` there is no namespace, so `csrf_view` is addressed itself.
     """
-    urlconf = get_urlconf()
-    resolver = get_resolver(urlconf)
-    key = (urlconf, get_script_prefix(), translation.get_language())
-    held = _urls.get(key)
+    place = url_place()
+    resolver = get_resolver(place[0])
+    held = _urls.get(place)
     if held is not None and held[0] is resolver:
         return held[1]
     try:
         url = reverse(f"next:{CSRF_URL_NAME}")
     except NoReverseMatch:
         url = reverse(csrf_view)
-    _urls[key] = (resolver, url)
+    _urls[place] = (resolver, url)
     return url
 
 
@@ -250,8 +243,8 @@ def _endpoint() -> dict[str, str] | None:
     with _failures.guard(
         CSRF_URL_NAME,
         "The CSRF token endpoint does not reverse, so this page embeds its token "
-        "instead of deferring it. Add path('', include('next.urls')) to "
-        "ROOT_URLCONF.",
+        "instead of deferring it. Add path('', include('next.urls')) to the "
+        "URLconf that serves it.",
         catch=(NoReverseMatch,),
     ):
         header = csrf_header_name()

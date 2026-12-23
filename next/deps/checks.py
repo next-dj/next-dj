@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from next.checks import NEXT, register
 from next.checks.common import RunMemo, raw_scope
+from next.checks.urlconfs import in_urlconf
 from next.components.context import component
 from next.components.sources import components_listed, import_component_modules
 from next.conf.checks import error_for_misfit
@@ -31,7 +32,7 @@ from next.pages.loaders import load_page_module
 from next.pages.manager import page
 from next.urls.markers import UrlKwargsProvider, kwarg_refusal, marker_refusal
 from next.urls.parser import converted_kwargs
-from next.urls.routes import page_route
+from next.urls.routes import page_routes
 
 from .codes import (
     E_DEPS_DECLARATION_KWARG_UNBOUND,
@@ -91,15 +92,25 @@ class _ObjectDeclaration(NamedTuple):
     model: type[Model]
 
 
-class _PageRun(NamedTuple):
-    """A routed `page.py`, the kwargs its full route hands it, and its context order.
+class _Address(NamedTuple):
+    """A full route of a page, the kwargs it hands the page and the URLconf it is in.
 
-    A refused route has no kwargs, and `metadata` runs after `steps`, ancestors first.
+    A refused route has no kwargs, and `place` is the words a message names it by.
     """
 
     route: str
+    kwargs: frozenset[str] | None
+    place: str = ""
+
+
+class _PageRun(NamedTuple):
+    """A routed `page.py`, the addresses it answers at, and its context order.
+
+    The addresses differ in the kwargs they pass, and `metadata` runs after `steps`.
+    """
+
     page_path: Path
-    route_kwargs: frozenset[str] | None
+    addresses: tuple[_Address, ...]
     steps: tuple[tuple[str | None, PageContextEntry], ...]
     metadata: tuple[Callable[..., Any], ...]
     objects: tuple[_ObjectDeclaration, ...]
@@ -184,17 +195,29 @@ def _render_callable(page_path: Path) -> Callable[..., Any] | None:
     return render if callable(render) else None
 
 
+def _addresses(root: PageRoot, url_path: str) -> tuple[_Address, ...]:
+    """Return the first address of the page for each set of kwargs its routes pass.
+
+    The checks read the kwargs alone, so an address passing the same ones adds nothing.
+    """
+    distinct: dict[tuple[frozenset[str], frozenset[str]], _Address] = {}
+    for route in page_routes(root, url_path):
+        distinct.setdefault(
+            (route.kwargs, converted_kwargs(route.url)),
+            _Address(route.url, route.kwargs, in_urlconf(route.urlconf)),
+        )
+    return tuple(distinct.values()) or (_Address(url_path, None),)
+
+
 def _page_run(root: PageRoot, url_path: str, page_path: Path) -> _PageRun:
     """Return the run order of every context callable a render of `page_path` calls."""
-    steps = page.contexts.run_order(page_path)
-    metadata = _metadata_callables(page_path)
-    objects = _object_declarations(page_path)
-    render = _render_callable(page_path)
-    route = page_route(root, url_path)
-    if route is None:
-        return _PageRun(url_path, page_path, None, steps, metadata, objects, render)
     return _PageRun(
-        route.url, page_path, route.kwargs, steps, metadata, objects, render
+        page_path=page_path,
+        addresses=_addresses(root, url_path),
+        steps=page.contexts.run_order(page_path),
+        metadata=_metadata_callables(page_path),
+        objects=_object_declarations(page_path),
+        render=_render_callable(page_path),
     )
 
 
@@ -367,28 +390,45 @@ def check_object_managers(*args: object, **kwargs: object) -> list[CheckMessage]
     ]
 
 
-def _route_warning(run: _PageRun, param: _ObjectParam) -> CheckMessage:
+def _captured(address: _Address) -> str:
+    """Spell the kwargs the route of `address` captures for a message."""
+    return ", ".join(sorted(address.kwargs or ())) or "none"
+
+
+def _lacking(run: _PageRun, kwarg: str) -> Iterator[_Address]:
+    """Yield each address of the page whose route passes no `kwarg`."""
+    for address in run.addresses:
+        if address.kwargs is not None and kwarg not in address.kwargs:
+            yield address
+
+
+def _route_warning(
+    run: _PageRun, address: _Address, param: _ObjectParam
+) -> CheckMessage:
     """Warn about a page context `DObject` whose route captures no kwarg of its name.
 
     A warning, because the walk of the URLconf reads no include a lazy sequence hides.
     """
-    captured = ", ".join(sorted(run.route_kwargs or ())) or "none"
     return W_DEPS_OBJECT_ROUTE_KWARG_MISSING.emit(
         f"{_marker(param)} on {_site(param)} looks its row up by the URL kwarg "
-        f'"{param.name}", but the route "{run.route}" of {run.page_path} '
-        f"captures {captured}. Rename the parameter after a captured kwarg, add "
-        f"a [{param.name}] directory to the page path, or capture it in the "
-        "include that mounts the tree.",
+        f'"{param.name}", but the route "{address.route}" of {run.page_path}'
+        f"{address.place} captures {_captured(address)}. Rename the parameter after a "
+        f"captured kwarg, add a [{param.name}] directory to the page path, or capture "
+        "it in the include that mounts the tree.",
         obj=str(run.page_path),
     )
 
 
 def _parent_error(run: _PageRun, param: _ObjectParam) -> CheckMessage:
-    """Report a page context `DObject` whose parent no earlier context provides."""
+    """Report a page context `DObject` whose parent no earlier context provides.
+
+    The context order is the same at every address, so the first one stands for all.
+    """
+    address = run.addresses[0]
     return E_DEPS_OBJECT_PARENT_UNPROVIDED.emit(
         f"{_marker(param)} on {_site(param)} filters by the context value "
         f'"{param.parent}", which no context callable running before it on the '
-        f'"{run.route}" route provides. Declare it with '
+        f'"{address.route}" route{address.place} provides. Declare it with '
         f'@context("{param.parent}", inherit_context=True) in an ancestor page.py.',
         obj=str(run.page_path),
     )
@@ -402,8 +442,8 @@ def _binding_messages(
     No `provided` set means a keyless callable ran earlier, so no parent is judged.
     """
     for param in _object_params(func):
-        if run.route_kwargs is not None and param.name not in run.route_kwargs:
-            yield _route_warning(run, param)
+        for address in _lacking(run, param.name):
+            yield _route_warning(run, address, param)
         parent = param.parent
         if parent is None or provided is None:
             continue
@@ -512,15 +552,15 @@ def check_object_scope(*args: object, **kwargs: object) -> list[CheckMessage]:
 
 
 def _unbound_declaration(
-    run: _PageRun, declaration: _ObjectDeclaration
+    run: _PageRun, address: _Address, declaration: _ObjectDeclaration
 ) -> CheckMessage:
     """Report an `obj=` whose model names a kwarg the route of a page lacks."""
     kwarg = object_kwarg(declaration.model)
-    captured = ", ".join(sorted(run.route_kwargs or ())) or "none"
     return E_DEPS_DECLARATION_KWARG_UNBOUND.emit(
         f'{_declared_site(declaration)} loads its row by the URL kwarg "{kwarg}", '
-        f'but the route "{run.route}" of {run.page_path} under it captures '
-        f"{captured}, so every request to that page raises UnboundObjectError.",
+        f'but the route "{address.route}" of {run.page_path} under it{address.place} '
+        f"captures {_captured(address)}, so every request to that page raises "
+        "UnboundObjectError.",
         hint=(
             f"Name the segment [{kwarg}] or [int:{kwarg}], or capture {kwarg} in "
             "the URLconf include over the tree."
@@ -539,11 +579,10 @@ def check_object_declarations(*args: object, **kwargs: object) -> list[CheckMess
     if sites is None:
         return []
     return _unique(
-        _unbound_declaration(run, declaration)
+        _unbound_declaration(run, address, declaration)
         for run in sites.pages
-        if run.route_kwargs is not None
         for declaration in run.objects
-        if object_kwarg(declaration.model) not in run.route_kwargs
+        for address in _lacking(run, object_kwarg(declaration.model))
     )
 
 
@@ -643,14 +682,16 @@ def _unanswered_error(
     )
 
 
-def _page_sites(run: _PageRun) -> Iterator[tuple[Callable[..., Any], _Supply]]:
-    """Yield every callable a render of the page runs with the names it receives.
+def _page_sites(
+    run: _PageRun, address: _Address
+) -> Iterator[tuple[Callable[..., Any], _Supply]]:
+    """Yield every callable a render at `address` runs with the names it receives.
 
     A keyless context callable may return any key, so it leaves the keys open.
     """
     keys = [key for key, _entry in run.steps]
     known = None if None in keys else frozenset(key for key in keys if key)
-    kwargs = run.route_kwargs
+    kwargs = address.kwargs
     for _key, entry in run.steps:
         yield entry.func, _Supply(known, kwargs)
     for func in run.metadata:
@@ -659,13 +700,27 @@ def _page_sites(run: _PageRun) -> Iterator[tuple[Callable[..., Any], _Supply]]:
         yield run.render, _Supply(frozenset(), kwargs)
 
 
-def _unanswered_messages(sites: _ObjectSites) -> Iterator[CheckMessage]:
-    """Yield an error for each parameter nothing fills, page callables first."""
+def _page_addresses(sites: _ObjectSites) -> Iterator[tuple[_PageRun, _Address]]:
+    """Yield every page once per address it answers at."""
     for run in sites.pages:
-        where = f'on the "{run.route}" route of {run.page_path}'
-        for func, supply in _page_sites(run):
+        for address in run.addresses:
+            yield run, address
+
+
+def _unanswered_messages(sites: _ObjectSites) -> Iterator[CheckMessage]:
+    """Yield an error for each parameter nothing fills, page callables first.
+
+    A page is judged at each address, and the first one that leaves a gap is named.
+    """
+    seen: set[tuple[Path, int, str]] = set()
+    for run, address in _page_addresses(sites):
+        where = f'on the "{address.route}" route of {run.page_path}{address.place}'
+        for func, supply in _page_sites(run, address):
             for name, resolved in _unanswered(func, supply):
-                yield _unanswered_error(func, name, resolved=resolved, where=where)
+                gap = (run.page_path, id(func), name)
+                if gap not in seen:
+                    seen.add(gap)
+                    yield _unanswered_error(func, name, resolved=resolved, where=where)
     others = (*sites.components, *sites.forms, *sites.dependencies)
     for func in {id(func): func for func in others}.values():
         for name, resolved in _unanswered(func, _OPEN):
@@ -743,7 +798,7 @@ def _unreadable_messages(sites: _ObjectSites) -> Iterator[CheckMessage]:
     A `DUrl` segment some route builds with a project converter is never judged.
     """
     converted = frozenset[str]().union(
-        *(converted_kwargs(run.route) for run in sites.pages)
+        *(converted_kwargs(address.route) for _run, address in _page_addresses(sites))
     )
     for func in site_callables(sites):
         for refusal in _marker_refusals(func, converted):
@@ -753,16 +808,17 @@ def _unreadable_messages(sites: _ObjectSites) -> Iterator[CheckMessage]:
                 obj=describe_callable(func),
             )
     seen: set[tuple[int, str]] = set()
-    for run in sites.pages:
-        for func, supply in _page_sites(run):
-            for refusal in _kwarg_refusals(func, supply, converted_kwargs(run.route)):
+    for run, address in _page_addresses(sites):
+        built = converted_kwargs(address.route)
+        for func, supply in _page_sites(run, address):
+            for refusal in _kwarg_refusals(func, supply, built):
                 if (id(func), refusal) in seen:
                     continue
                 seen.add((id(func), refusal))
                 yield E_DEPS_MARKER_TYPE_UNREADABLE.emit(
                     f"{refusal} It sits on {describe_callable(func)}, whose first "
-                    f'call on the "{run.route}" route of {run.page_path} raises '
-                    "TypeError.",
+                    f'call on the "{address.route}" route of {run.page_path}'
+                    f"{address.place} raises TypeError.",
                     obj=describe_callable(func),
                 )
 
