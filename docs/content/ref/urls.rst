@@ -127,7 +127,7 @@ Whether a tree exists and where it answers are separate questions.
   The access declarations, the actions, the co-located assets, the autoreload watcher, the system checks, and the management commands therefore cover the trees of each of them.
 - The address a page answers at belongs to one URLconf.
   The action URLs of the forms, the CSRF endpoint, the ``$router`` entry, the sitemap, and ``page_reverse`` therefore follow the URLconf and the language of the request.
-  A page-scoped action answers 403 under a URLconf its page has no address in, and a shared action runs under every one.
+  A page-scoped action of a ``pages()`` tree answers 403 under a URLconf that does not mount the tree, and a shared action runs under every one.
 
 A ``pages()`` include in any served URLconf takes its tree out of ``next.urls`` in all of them.
 A tree that answers in two URLconfs is therefore mounted through ``pages()`` in both.
@@ -136,8 +136,11 @@ Each URLconf with a ``pages()`` include needs an ``include("next.urls")`` of its
 
 ``UndeclaredUrlconfError`` is raised when a ``pages()`` tree that no served URLconf mounts builds its routes, on the first resolve or reverse that reads them.
 The error names the ``pages()`` call and the active URLconf.
-An include inside a lazy pattern sequence raises it too, because the walk reads plain lists and tuples alone.
 The comparison is by tree rather than by URLconf, so a URLconf module built per request works while a served URLconf mounts the same tree, under any prefix.
+
+The walk that finds the includes reads plain lists and tuples alone, so both includes belong in one.
+A ``pages()`` include inside a lazy pattern sequence raises ``UndeclaredUrlconfError``.
+The pages of an ``include("next.urls")`` inside one answer and their forms submit, but the sitemap, ``manage.py routes``, and the checks that judge an address leave them out, and :checkcode:`next.urls.W002` reports the URLconf.
 
 A served URLconf that fails to import raises its own error out of each request that reads the page trees, and out of ``manage.py check`` and ``collectstatic``.
 A module of a served URLconf passes :func:`~django.urls.reverse_lazy` or ``page_reverse_lazy`` rather than an address it reverses while it imports, because a read of ``next.urls`` before the module has its ``urlpatterns`` raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
@@ -436,6 +439,9 @@ Checks
 
 ``check_mounts_beside_next_urls``.
    Warns with :checkcode:`next.urls.W001` when a served URLconf holds a ``pages()`` include and no include of ``next.urls``.
+
+``check_next_urls_in_a_plain_list``.
+   Warns with :checkcode:`next.urls.W002` when a served URLconf includes ``next.urls`` through a lazy pattern sequence.
 
 The message of a check that judges each served URLconf names the URLconf once the project serves several.
 

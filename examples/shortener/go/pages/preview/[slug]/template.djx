@@ -1,0 +1,14 @@
+<div class="space-y-4">
+  <a href="{% url 'go:page_' %}" class="text-sm text-muted-foreground hover:underline">← Look up another link</a>
+
+  {% component "page_header" title=link.slug description="This short link leads to the address below. Looking at it counts no click." %}
+
+  {% #component "card" title="Destination" %}
+    {% #slot "content" %}
+      <p class="break-all font-mono text-sm">{{ link.url }}</p>
+      <p class="mt-4">
+        <a href="{{ short_path }}" class="text-sm font-medium text-primary hover:underline">Continue to the site</a>
+      </p>
+    {% /slot %}
+  {% /component %}
+</div>

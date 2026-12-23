@@ -318,8 +318,7 @@ class ScopeRow:
     """One row of the table, its regex past the script prefix and whether it is a page.
 
     `exact` holds while the regex matches what Django matches, `spelled` while `heads`
-    are every path it matches, and `files` names the `page.py` of every route the row
-    stands for, empty while one of them has none.
+    are every path it matches. `files` holds the `page.py` of each route or nothing.
     """
 
     source: str
@@ -493,7 +492,10 @@ class _Starts:
         """Yield each start that is a prefix of `head` or opens with it."""
         yield from (head[:end] for end in range(len(head)) if head[:end] in self._at)
         # Sorted text keeps every start that opens with `head` in one run.
-        opened = itertools.islice(self._order, bisect_left(self._order, head), None)
+        opened = map(
+            self._order.__getitem__,
+            range(bisect_left(self._order, head), len(self._order)),
+        )
         yield from itertools.takewhile(lambda start: start.startswith(head), opened)
 
     def near(self, row: ScopeRow, *, past: int = -1) -> Iterator[tuple[int, ScopeRow]]:
@@ -514,8 +516,8 @@ def _bare(row: ScopeRow, *, slash: bool) -> bool:
 def _takes(other: ScopeRow, page: ScopeRow, *, later: bool, bare: bool) -> bool:
     """Return whether `page` may answer a path `other` matches, `True` where unknown.
 
-    A page near `other` is asked, of the path once it is later and of the path plus its
-    slash once `other` is `bare`.
+    A later page is asked of the path itself, and any page of its slashed form once
+    `other` is `bare`, since the server then redirects the path that lacks a slash.
     """
     if other.literal and other.whole:
         head = other.heads[0]
@@ -647,7 +649,7 @@ def moves_with_language(urlconf: Urlconf | None) -> bool:
 
 def _language(urlconf: Urlconf | None) -> str | None:
     """Return the language the routes of `urlconf` read in, the key the trie shares."""
-    return route_language(translated=True) if _translated_urlconf(urlconf) else None
+    return route_language(translated=_translated_urlconf(urlconf))
 
 
 @memo(SETTINGS, ROUTES, maxsize=64)

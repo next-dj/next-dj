@@ -23,7 +23,7 @@ from next.forms.uid import URL_NAME_FORM_ACTION, reverse_form_action
 from next.grammar import is_route_group
 from next.pages.access import routed_pages
 from next.ports import form_routes_slot
-from next.urlconfs import served_urlconfs
+from next.urlconfs import routed_views, served_urlconfs
 from next.utils import TreeMount, missing_dirs_trees, resolve_base_dir
 
 from .backends import (
@@ -57,6 +57,7 @@ from .codes import (
     E_URLS_ROUTER_FAILED_TO_START,
     E_URLS_ROUTER_LISTING_FAILED,
     W_URLS_MOUNT_WITHOUT_NEXT_URLS,
+    W_URLS_NEXT_URLS_UNREAD,
 )
 from .dispatcher import scan_pages_tree
 from .errors import (
@@ -65,6 +66,7 @@ from .errors import (
     URLParameterError,
 )
 from .parser import RESERVED_ROUTE_NAMES, default_url_parser
+from .scope import scope_view
 from .urlconf import NOWHERE, project_mounts, tree_mounts
 
 
@@ -557,6 +559,34 @@ def check_framework_routes_reachable(
     return errors
 
 
+def _hides_next_urls(urlconf: Urlconf) -> bool:
+    """Return whether `urlconf` routes `next.urls` where the walk of the trees is blind.
+
+    Both endpoints lead `next.urls`, while a project may route one of them by hand.
+    """
+    if any(at.urlconf == urlconf for at in project_mounts().includes):
+        return False
+    return {csrf_view, scope_view} <= set(routed_views(urlconf))
+
+
+@register(Tags.urls, NEXT)
+def check_next_urls_in_a_plain_list(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Warn of `next.urls` inside a lazy pattern sequence (`next.urls.W002`)."""
+    return [
+        W_URLS_NEXT_URLS_UNREAD.emit(
+            f"{where} includes next.urls through a lazy pattern sequence, which the "
+            "walk for page trees leaves unread, so the pages of next.urls are missing "
+            "there from the sitemap, from manage.py routes and from every check that "
+            "judges an address.",
+            hint=f"List include('next.urls') in a plain list in {where}.",
+            obj=settings,
+        )
+        for where in map(urlconf_name, filter(_hides_next_urls, served_urlconfs()))
+    ]
+
+
 @register(Tags.urls, NEXT)
 def check_mounts_beside_next_urls(
     *args: object, **kwargs: object
@@ -564,6 +594,7 @@ def check_mounts_beside_next_urls(
     """Warn of a `pages()` tree in a URLconf without `next.urls` (`next.urls.W001`)."""
     mounts = project_mounts()
     complete = {at.urlconf for at in mounts.includes}
+    complete.update(filter(_hides_next_urls, served_urlconfs()))
     alone: dict[Urlconf, dict[str, None]] = {}
     for point in mounts.points:
         mount = point.mount
@@ -781,6 +812,7 @@ FRAMEWORK.attach(reset_collected_patterns_cache)
 __all__ = [
     "check_mounts_beside_next_urls",
     "check_next_pages_configuration",
+    "check_next_urls_in_a_plain_list",
     "check_reserved_url_parameters",
     "check_reverse_name_collisions",
     "check_route_visibility",

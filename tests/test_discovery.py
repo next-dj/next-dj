@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar, override
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,6 +25,7 @@ from next.discovery import (
     iter_scanned_pages,
     page_tree_skip_names,
     read_page_roots,
+    require_page_roots,
     reset_route_manager_cache,
     routed_page_trees,
 )
@@ -38,6 +39,7 @@ from next.urls.dispatcher import scan_pages_tree
 from next.urls.ports import RouteAccessImpl
 from next.utils import TreeMount, walk_page_tree
 from tests.support import (
+    EntryRouter,
     MalformedRootsRouter,
     OddSkipNamesRouter,
     RaisingComponentsRouter,
@@ -971,6 +973,51 @@ class TestPerRouterCachesKeyOnIdentity:
 
         assert page_tree_skip_names(router) == frozenset()
         assert [url for url, _page in iter_scanned_page_pairs(router)] == ["blog"]
+
+
+class ListedRouter(EntryRouter):
+    """A third-party router that notes each listing of its trees."""
+
+    listed: ClassVar[list[str]] = []
+
+    @override
+    def page_roots(self) -> list[PageRoot]:
+        self.listed.append(self.config["NAME"])
+        return []
+
+
+class FailingRouter(EntryRouter, RaisingRootsRouter):
+    """A third-party router whose tree listing raises."""
+
+
+def _entry(router: type[EntryRouter], name: str = "") -> dict[str, object]:
+    return {"BACKEND": f"{__name__}.{router.__name__}", "NAME": name}
+
+
+class TestRequirePageRoots:
+    """`collectstatic` reads the trees of every router and stops at one that fails."""
+
+    @pytest.fixture(autouse=True)
+    def _unlisted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(ListedRouter, "listed", [])
+
+    def test_every_router_lists_its_trees(self) -> None:
+        entries = [_entry(ListedRouter, "first"), _entry(ListedRouter, "second")]
+
+        with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": entries}):
+            ListedRouter.listed.clear()
+            require_page_roots()
+
+        assert ListedRouter.listed == ["first", "second"]
+
+    def test_a_failing_router_raises_its_own_error(self) -> None:
+        entries = [_entry(ListedRouter, "first"), _entry(FailingRouter)]
+
+        with (
+            override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": entries}),
+            pytest.raises(RuntimeError, match="database is down"),
+        ):
+            require_page_roots()
 
 
 class TestFailingPageRootsRead:

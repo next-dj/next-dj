@@ -5,9 +5,8 @@ from __future__ import annotations
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import chain
 from types import ModuleType
-from typing import TYPE_CHECKING, Final, overload, override
+from typing import TYPE_CHECKING, Final, cast, overload, override
 
 from django.conf import settings
 from django.core.exceptions import AppRegistryNotReady
@@ -22,7 +21,7 @@ from next.utils import TreeMount
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterator
     from pathlib import Path
 
     from next.utils import PageRoot
@@ -30,7 +29,8 @@ if TYPE_CHECKING:
     from .backends import PageBackend
 
 
-type _Served = tuple[tuple[Urlconf, URLResolver], ...]
+type _Served = tuple[URLResolver, ...]
+"""The root resolver of each URLconf, which names it by `urlconf_name`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,11 +152,9 @@ def _enter(at: TreeMount, include: URLResolver) -> TreeMount | None:
     return _under(at, include) if isinstance(_held(include), list | tuple) else None
 
 
-def _unread(
-    urlconf: Urlconf, resolver: URLResolver
-) -> Iterator[tuple[TreeMount, object]]:
-    """Yield what each include of `urlconf` holds that is no plain list, unread."""
-    start = TreeMount(urlconf)
+def _unread(resolver: URLResolver) -> Iterator[tuple[TreeMount, object]]:
+    """Yield what each include of a URLconf holds that is no plain list, unread."""
+    start = TreeMount(cast("Urlconf", resolver.urlconf_name))
     held = _held(resolver)
     if not isinstance(held, list | tuple):
         yield start, held
@@ -178,8 +176,8 @@ def _walked(served: _Served) -> ProjectMounts | Unkept[ProjectMounts]:
     complete = True
     try:
         with translation.override(settings.LANGUAGE_CODE):
-            for urlconf, resolver in served:
-                for at, held in _unread(urlconf, resolver):
+            for resolver in served:
+                for at, held in _unread(resolver):
                     if isinstance(held, MountedPatterns):
                         points.append(MountPoint(at, held.mount))
                     complete = complete and not isinstance(held, ModuleType)
@@ -203,8 +201,7 @@ def project_mounts() -> ProjectMounts:
 
     One key holds every URLconf, so reads from two of them share the one answer.
     """
-    served = tuple((urlconf, get_resolver(urlconf)) for urlconf in served_urlconfs())
-    return _walks.get(served, _walked)
+    return _walks.get(tuple(map(get_resolver, served_urlconfs())), _walked)
 
 
 APP_NAME: Final = "next"
@@ -231,18 +228,18 @@ def _other_mounts(urlconf: Urlconf) -> ProjectMounts:
     held = _other_walks.get(resolver)
     if held is not None:
         return held
-    found = _walked(((urlconf, resolver),))
+    found = _walked((resolver,))
     if isinstance(found, Unkept):
         return found.value
     _other_walks[resolver] = found
     return found
 
 
-def _addresses(root: PageRoot, urlconf: Urlconf) -> Iterable[TreeMount]:
+def _addresses(root: PageRoot, urlconf: Urlconf) -> Sequence[TreeMount]:
     """Return every address of `root` in `urlconf`, one made per request included."""
     wanted = dotted_path(urlconf)
     if wanted in map(dotted_path, served_urlconfs()):
-        return (at for at in tree_mounts(root) if dotted_path(at.urlconf) == wanted)
+        return [at for at in tree_mounts(root) if dotted_path(at.urlconf) == wanted]
     other = _other_mounts(urlconf)
     placed = [
         point.at
@@ -260,9 +257,12 @@ def mount_in(root: PageRoot, urlconf: Urlconf | None) -> TreeMount | None:
     """
     if urlconf is None:
         return None
-    found = tuple(_addresses(root, urlconf))
-    plain = () if root.mounts else (at for at in found if at.namespace == APP_NAME)
-    return next(chain(plain, found), None)
+    found = _addresses(root, urlconf)
+    if not found:
+        return None
+    if root.mounts or len(found) == 1:
+        return found[0]
+    return next((at for at in found if at.namespace == APP_NAME), found[0])
 
 
 __all__ = [

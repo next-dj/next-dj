@@ -309,7 +309,7 @@ def unowned(meta: "ActionMeta") -> bool:
 
 @memo(SETTINGS, ROUTES, maxsize=DEFAULT_CACHE_SIZE)
 def _answers(owner_page: Path, urlconf: "Urlconf | None") -> bool:
-    """Return whether the tree of an action's page has an address in `urlconf`."""
+    """Return whether the tree of an action's page answers in `urlconf`."""
     return route_access_slot.get().answers_in(owner_page.parent, urlconf)
 
 

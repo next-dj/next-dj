@@ -10,6 +10,7 @@ from django.test import Client
 from next.assets import NextStaticFilesFinder
 from next.checks import NEXT
 from next.forms.uid import ORIGIN_FIELD_NAME
+from next.server import iter_all_autoreload_watch_specs
 from next.testing import find_form, form_action, hidden_fields
 from tests.support import write_app, write_page, write_urlconf
 from tests.support.access import page_source, write_guard
@@ -19,6 +20,7 @@ from tests.support.urlconfs import (
     submitted,
     two_hosts,
     write_ask_page,
+    write_lazy_urlconf,
 )
 
 
@@ -131,6 +133,23 @@ class TestTreeOfAnotherUrlconf:
         sources = {storage.path(name) for name, storage in listed}
 
         assert str(link_tree / "form" / "template.css") in sources
+
+    def test_the_autoreloader_watches_it(self, link_tree) -> None:
+        assert (link_tree.resolve(), "**/page.py") in iter_all_autoreload_watch_specs()
+
+
+@pytest.mark.parametrize("served_by", [MAIN_HOST, SUB_HOST])
+def test_a_page_of_next_urls_in_a_lazy_sequence_dispatches(tmp_path, served_by) -> None:
+    write_app(tmp_path, "home", {"pages": ()})
+    write_ask_page(tmp_path / "home" / "pages", "ask")
+    lazy = write_lazy_urlconf(tmp_path, "lazy_dispatch_urls", _NEXT_URLS)
+    plain = write_urlconf(tmp_path, "plain_dispatch_urls", _NEXT_URLS)
+    main, sub = (lazy, plain) if served_by == MAIN_HOST else (plain, lazy)
+
+    with two_hosts(tmp_path, "home", main=main, sub=sub):
+        response = submitted(Client(), "/ask/", host=served_by)
+
+    assert (response.status_code, response["Location"]) == (302, "/done/")
 
 
 @pytest.mark.parametrize(

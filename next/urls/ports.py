@@ -53,7 +53,7 @@ class RouteAccessImpl(RouteAccess):
 
     @override
     def answers_in(self, directory: Path, urlconf: Urlconf | None) -> bool:
-        """Return whether a page tree over `directory` has an address in `urlconf`."""
+        """Return whether a page tree over `directory` answers in `urlconf`."""
         return answers_in(directory, urlconf)
 
     @override

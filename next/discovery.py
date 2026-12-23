@@ -177,8 +177,7 @@ class PageRootsError(Exception):
 def read_page_roots(router: PageBackend) -> list[PageRoot]:
     """Return the page trees `router` reports, raising `PageRootsError` on failure.
 
-    A third-party `page_roots` can raise or answer any shape. A mistyped setting is left
-    to its own check.
+    A third-party `page_roots` can fail any way, a mistyped setting has its own check.
     """
     try:
         roots = list(router.page_roots())

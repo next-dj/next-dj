@@ -137,6 +137,15 @@ under that URLconf none of them has an address and a page that renders a form ra
 project serves several. Adding `path('', include('next.urls'))` to it clears it.
 """
 
+W_URLS_NEXT_URLS_UNREAD: Final = CheckCode("next.urls.W002")
+"""A served URLconf includes `next.urls` through a lazy pattern sequence.
+
+The walk that finds the page trees reads plain lists and tuples alone. The pages of
+`next.urls` answer there and their forms submit, but the sitemap, `manage.py routes` and
+the checks that judge an address leave them out. The message names the URLconf when the
+project serves several. Moving `include('next.urls')` to a plain list clears it.
+"""
+
 __all__ = [
     "E_URLS_APP_DIRS_MISSING",
     "E_URLS_APP_DIRS_NOT_BOOL",
@@ -162,4 +171,5 @@ __all__ = [
     "E_URLS_ROUTER_LISTING_FAILED",
     "E_URLS_ROUTE_VISIBILITY_UNUSABLE",
     "W_URLS_MOUNT_WITHOUT_NEXT_URLS",
+    "W_URLS_NEXT_URLS_UNREAD",
 ]

@@ -102,6 +102,8 @@ A backend subclasses ``SitemapBackend`` and answers fresh Django sitemaps keyed 
 
 ``serves()`` tells the route whether the backend has anything, ``True`` by default, and ``serves_in(urlconf)`` whether it has anything under one URLconf, by default the answer of ``serves()``.
 A backend whose sections belong to one host overrides ``serves_in()``, so the ``/robots.txt`` of the other hosts names no sitemap.
+``serves_in()`` only narrows ``serves()``, so a backend that answers false there is asked for no URLconf.
+A subclass of ``PageTreeSitemapBackend`` that adds sections of its own overrides both, because the inherited ``serves_in()`` looks for a ``sitemap.py`` in the trees of the URLconf once any tree has one.
 ``cache_control()`` names the cache its responses ask for as a ``next.pages.CacheControl``, ``None`` by default.
 The sections of every backend merge in list order, the first holder of a name winning.
 Each backend built sends ``sitemap_backend_loaded``.

@@ -13,16 +13,26 @@ This is the example to read first. It is the smallest complete project in the ca
 | `/admin/` | Top ten links with a delete button per row, plus the unflushed click counters. Nested admin layout with a subnav. |
 | `/admin/stats/` | Totals for links, persisted clicks, and pending clicks, plus the live per-action dispatch counters. |
 | `/admin/links/<slug>/` | Link detail, resolved through a custom `DBySlug[Link]` DI provider. Edits the destination of that link and resets its cached clicks. The `View details` link on `/admin/` opens it as a quick look modal over the list, whose save returns to the list. |
-| `/robots.txt` | Rendered from `config/robots.py`, keeps crawlers off the `/s/` redirects. |
+| `/robots.txt` | Rendered from `config/robots.py`, keeps crawlers off the redirects of the host it answers on. |
+
+The short links have a host of their own, `go.localhost`, with a URLconf and pages of its own (section 18).
+
+| URL on `go.localhost` | Description                                                |
+| --------------------- | ---------------------------------------------------------- |
+| `/<slug>/`            | The same redirect as `/s/<slug>/`, one segment shorter.    |
+| `/`                   | Form that looks up a slug.                                 |
+| `/preview/<slug>/`    | The destination of a link, shown without counting a click. |
 
 ## How to run
 
 ```bash
 cd examples/shortener
 uv run python manage.py migrate
-uv run python manage.py runserver     # http://127.0.0.1:8000/
+uv run python manage.py runserver     # http://localhost:8000/ and http://go.localhost:8000/
 uv run pytest
 ```
+
+Browsers resolve every name under `.localhost` to the loopback address, so the second host needs no entry in `/etc/hosts`. A client that does not, `curl` among them on some systems, sends the header by hand with `curl -H 'Host: go.localhost:8000' http://127.0.0.1:8000/`.
 
 Tailwind loads via the Play CDN in the shared [`page_head`](../_shared/_components/page_head/component.djx) component that [`host/layout.djx`](host/layout.djx) pulls in. No Node, no build step.
 
@@ -52,11 +62,11 @@ NEXT_FRAMEWORK = {
 }
 ```
 
-The router walks two roots. `DIRS` names the project-level page root [`host/`](host/), which owns the single outermost `layout.djx`. `APP_DIRS = True` adds the `pages/` tree of every installed app, so the pages themselves live in [`shortener/pages/`](shortener/pages/). Component lookup is layered the same way: the shared shadcn kit in [`../_shared/_components/`](../_shared/_components/) through `DIRS`, plus any `_components/` folder the page walk meets inside a page tree.
+The router walks two roots. `DIRS` names the project-level page root [`host/`](host/), which owns the single outermost `layout.djx`. `APP_DIRS = True` adds the `pages/` tree of every installed app, so the pages themselves live in [`shortener/pages/`](shortener/pages/) and, for the second host, in [`go/pages/`](go/pages/). Component lookup is layered the same way: the shared shadcn kit in [`../_shared/_components/`](../_shared/_components/) through `DIRS`, plus any `_components/` folder the page walk meets inside a page tree.
 
 The app keeps the canonical next.dj layout. The page tree sits in `pages/` with its components in `pages/_components/`, and the signal receiver in [`signals.py`](shortener/signals.py), which the framework imports at startup. The DI provider of the row a URL slug names comes from the shared kit (section 10), and [`deps.py`](shortener/deps.py) registers only the `scope` the edit form of section 5 loads its row under. The two directory names stay settings, so a project that already has its own keeps them.
 
-Every read and write of a `Link` lives in [`services.py`](shortener/services.py), `latest_links`, `top_links`, `link_totals`, `create_link` and `delete_link`, and the pages call them. A link has no owner to narrow it by, so the pages ask the services instead of reaching for `.objects` themselves.
+Every read and write of a `Link` lives in [`services.py`](shortener/services.py), `has_link`, `latest_links`, `top_links`, `link_totals`, `create_link` and `delete_link`, and the pages call them. A link has no owner to narrow it by, so the pages ask the services instead of reaching for `.objects` themselves.
 
 ### 2. Page, template, layout: how a URL is rendered
 
@@ -105,8 +115,12 @@ Renders as `{{ recent_links }}` in the template.
 ```python
 # pages/admin/links/[slug]/page.py
 @context
-def link_context(link: DBySlug[Link]) -> dict[str, object]:
-    return {"link": link, "cache_key": f"{CLICK_PREFIX}{link.slug}"}
+def link_context(link: DBySlug[Link], request: HttpRequest) -> dict[str, object]:
+    return {
+        "link": link,
+        "cache_key": f"{CLICK_PREFIX}{link.slug}",
+        "go_url": go_url(request, link.slug),
+    }
 ```
 
 `@context("link")` + `@context("cache_key")` would each trigger the `DBySlug` provider and hit the database twice. The unkeyed form runs the dependency once, merges the dict into the template context. A `dict` is the whole contract of the unkeyed form, so a callable that returns anything else is refused with `next.pages.PageContextShapeError` naming the callable and the page, rather than failing anonymously inside the merge.
@@ -150,7 +164,7 @@ class CreateLinkForm(Form):
     )
 
     class Meta:
-        success_url = page_reverse_lazy()
+        success_url = page_reverse_lazy(namespace="shortener")
         success_message = "Short link created for %(url)s."
 ```
 
@@ -193,7 +207,7 @@ class EditLinkForm(ModelForm):
 
 The admin list keeps one form per row, the delete button. The same form renders once per row, so each carries `key=link.slug` (`data-next-key`) and a response lands on the submitted row, not the first. A looped `{% form %}` without `key=` or `zone=` raises `next.partial.W004`.
 
-The example signs nobody in, the `/admin/` panel included, so the three pages that declare actions, the home page, [`pages/admin/page.py`](shortener/pages/admin/page.py) and the link detail page, call `page.public()`, which declares the actions open on purpose, and `manage.py permissions` lists the three pages and their four actions as `public`. `manage.py check` reports `next.forms.W018` for an action nothing guards only in a project that declares access, and the declaration itself is that guard. A deployment with accounts swaps the `page.public()` of `pages/admin/page.py` for `page.login_required(inherit=True)`, which closes the panel and every page below it, and drops the one of the link detail page, which would lift that requirement again for its own page.
+The example signs nobody in, the `/admin/` panel included, so every page that declares an action, the home page, [`pages/admin/page.py`](shortener/pages/admin/page.py), the link detail page and the lookup of the second host, calls `page.public()`, which declares the actions open on purpose, and `manage.py permissions` lists the pages and their actions as `public`. `manage.py check` reports `next.forms.W018` for an action nothing guards only in a project that declares access, and the declaration itself is that guard. A deployment with accounts swaps the `page.public()` of `pages/admin/page.py` for `page.login_required(inherit=True)`, which closes the panel and every page below it, and drops the one of the link detail page, which would lift that requirement again for its own page.
 
 ### 6. Patch envelopes: `prepend`, `remove`, and an out-of-band foreign morph
 
@@ -244,26 +258,26 @@ Root nav and admin subnav need the same rule, and neither the example nor the sh
 
 ```djx
 {# exact page: the Stats tab is marked on /admin/stats/ only #}
-{% component "nav_link" url_name="next:page_admin_stats" label="Stats" variant="tabs" %}
+{% component "nav_link" url_name="shortener:page_admin_stats" label="Stats" variant="tabs" %}
 
 {# section: the header link reads as current anywhere under /admin/ #}
-{% component "nav_link" url_name="next:page_admin" label="admin" variant="bar" %}
+{% component "nav_link" url=admin_url label="admin" variant="bar" %}
 ```
 
 No `resolver_match` lookup, no substring match on view names, no context processor. The `tabs` variant leaves the ancestor mark unstyled, so the "Links" tab at `/admin/` stays dim on `/admin/stats/` while the header link stays lit. `TestActiveNav` in [`tests/test_integration.py`](tests/test_integration.py) asserts the marks on both navs.
 
 ### 9. URL names and `{% url %}`
 
-Every anchor in the project goes through `{% url %}`. File-router URLs sit under the `next` namespace. The name format is `page_<prepare_url_name(url_path)>`:
+Every anchor in the project goes through `{% url %}`. [`config/urls.py`](config/urls.py) mounts the page tree with `pages("shortener")`, so its URLs sit under the `shortener` namespace, the label of the app. A tree that no `pages()` names stays in `include("next.urls")`, under the `next` namespace. The name format is `page_<prepare_url_name(url_path)>`:
 
 | File | URL | Name |
 | --- | --- | --- |
-| `pages/page.py` | `/` | `next:page_` |
-| `pages/admin/page.py` | `/admin/` | `next:page_admin` |
-| `pages/admin/stats/page.py` | `/admin/stats/` | `next:page_admin_stats` |
-| `pages/admin/links/[slug]/page.py` | `/admin/links/<slug>/` | `next:page_admin_links_slug` |
+| `pages/page.py` | `/` | `shortener:page_` |
+| `pages/admin/page.py` | `/admin/` | `shortener:page_admin` |
+| `pages/admin/stats/page.py` | `/admin/stats/` | `shortener:page_admin_stats` |
+| `pages/admin/links/[slug]/page.py` | `/admin/links/<slug>/` | `shortener:page_admin_links_slug` |
 
-Use them as `{% url 'next:page_admin' %}` or with args: `{% url 'next:page_admin_links_slug' slug=link.slug %}`. Rename files freely. Templates stay correct because they never hardcode paths.
+Use them as `{% url 'shortener:page_admin' %}` or with args: `{% url 'shortener:page_admin_links_slug' slug=link.slug %}`. Python code passes the namespace to the reverse helpers, `page_reverse("admin", namespace="shortener")`. Rename files freely. Templates stay correct because they never hardcode paths.
 
 ### 10. Custom DI provider: `DBySlug[Link]`
 
@@ -323,6 +337,7 @@ A URL that captures no `slug` is a `404` rather than a `KeyError`. A page route 
 ```python
 urlpatterns = [
     path("s/<slug:slug>/", redirect_slug, name="slug_redirect"),
+    path("", pages("shortener")),
     path("", include("next.urls")),
 ]
 ```
@@ -366,15 +381,16 @@ The framework imports `signals.py` at startup, so the receiver connects with no 
 
 ### 14. Robots from the config
 
-[`config/robots.py`](config/robots.py) holds one group, and `NEXT_FRAMEWORK["SEO"]["ROBOTS"] = "config.robots"` names the module:
+[`config/robots.py`](config/robots.py) answers one group per host, and `NEXT_FRAMEWORK["SEO"]["ROBOTS"] = "config.robots"` names the module:
 
 ```python
-rules = [RobotsRule(disallow="/s/")]
+def rules(request: HttpRequest) -> list[RobotsRule]:
+    return [RobotsRule(disallow="/" if on_go(request) else "/s/")]
 ```
 
-The setting switches `/robots.txt` on, rendered as `text/plain; charset=utf-8` with `User-agent: *` and `Disallow: /s/`. The module sits beside the settings because the file describes the host and not a page tree. There is no `Sitemap:` line, since no sitemap is served. `/s/<slug>/` is the plain Django view of section 11, a redirect that bumps the click counter of section 12 on every hit. A crawler chasing short links would count as traffic, and there is nothing at those URLs to index. `/admin/` is left open on purpose. Its [`page.py`](shortener/pages/admin/page.py) declares `"robots": {"index": False}`, and a crawler has to fetch a page to read that tag. There is no `sitemap.py` here. The one public page is `/` and a document listing it would add nothing, so `/sitemap.xml` stays a 404. A project that adds a `sitemap.py` gets the `Sitemap:` line from the framework, as the [markdown-blog](../markdown-blog/) and the [wiki](../wiki/) show, and `manage.py check` compares each `Disallow` of the `*` group with the sitemap and the `noindex` pages.
+The setting switches `/robots.txt` on, rendered as `text/plain; charset=utf-8` with `User-agent: *` and `Disallow: /s/`, or `Disallow: /` on `go.localhost`, whose redirects start at the root. `rules` may be a plain list as well, and a callable reads the request. The module sits beside the settings because the file describes the host and not a page tree. There is no `Sitemap:` line, since no sitemap is served. `/s/<slug>/` is the plain Django view of section 11, a redirect that bumps the click counter of section 12 on every hit. A crawler chasing short links would count as traffic, and there is nothing at those URLs to index. `/admin/` is left open on purpose. Its [`page.py`](shortener/pages/admin/page.py) declares `"robots": {"index": False}`, and a crawler has to fetch a page to read that tag. There is no `sitemap.py` here. The one page a host wants in an index is its `/`, and a document listing it would add nothing, so `/sitemap.xml` stays a 404. A project that adds a `sitemap.py` gets the `Sitemap:` line from the framework, as the [markdown-blog](../markdown-blog/) and the [wiki](../wiki/) show.
 
-`NEXT_FRAMEWORK["SITE"]` in [`config/settings.py`](config/settings.py) names `https://short.example` as the origin and pins `INDEXABLE` to `True`. The default `"auto"` follows `DEBUG`, so the dev server would put `noindex` on every page and send `/robots.txt` under `X-Robots-Tag: noindex, nofollow`. The pinned value shows the pages and the headers a deploy serves.
+`NEXT_FRAMEWORK["SITE"]` in [`config/settings.py`](config/settings.py) names `config.hosts.site_url`, which answers `https://short.example` or `https://go.short.example` by the host of the request, and pins `INDEXABLE` to `True`. The default `"auto"` follows `DEBUG`, so the dev server would put `noindex` on every page and send `/robots.txt` under `X-Robots-Tag: noindex, nofollow`. The pinned value shows the pages and the headers a deploy serves.
 
 ### 15. A quick look as an intercepting route
 
@@ -383,8 +399,8 @@ The `View details` link of a row on `/admin/` carries `data-next-layer="link-pee
 The modal is the directory [`admin/(.)links/[slug]`](shortener/pages/admin/%28.%29links/%5Bslug%5D/). The scope of an intercept is the URL trail of the directory that holds it, here `admin`, and `(.)` appends `links/[slug]` to it, so the target is the link page and the brackets spell it exactly. The intercept routes nothing and `uv run python manage.py routes` lists it under its target with the zone it serves:
 
 ```
-URL                       Name  File                                            Access  Intercept
-/admin/links/<str:slug>/  -     shortener/pages/admin/(.)links/[slug]/page.py  public  link-peek
+URLconf      URL                       Name  File                                           Access  Intercept
+config.urls  /admin/links/<str:slug>/  -     shortener/pages/admin/(.)links/[slug]/page.py  public  link-peek
 ```
 
 An intercept is a view of its target. A zone GET of the quick look runs the context of the link page, so the template reads the `link` that `link_context` builds, and the intercept [`page.py`](shortener/pages/admin/%28.%29links/%5Bslug%5D/page.py) declares only what the modal shows beyond the page, the clicks still waiting in the cache. Both resolve the row through `DBySlug[Link]` from the `slug` of the target URL. Its metadata folds over the metadata of the link page and titles the tab `Quick look · peeked · next.dj shortener` until the modal closes. The access rule of the intercept is the rule of the link page joined with what its own path declares. The link page calls `page.public()`, so the quick look is public with no declaration of its own, and the `Access` column above shows that joined rule.
@@ -442,6 +458,64 @@ The redirect view is hot and holds nothing in the database for long, so [`views.
 
 [`TestViewTransactions`](tests/test_integration.py) watches `connection.in_atomic_block` through `connection.execute_wrapper`. It proves that the stats read stays in autocommit, that the `UPDATE` of a sync runs inside a transaction, that a failure after the write restores the rows and leaves the cache counters in place, that `/s/<slug>/` opens no transaction, and that a page with no declaration follows `ATOMIC_REQUESTS`.
 
+### 18. A second host with its own URLconf
+
+A short link gains from a short address, so the redirect also answers at the root of a host that serves nothing else. One process serves both hosts, and [`config/hosts.py`](config/hosts.py) picks the URLconf of a request in a middleware:
+
+```python
+class GoHostMiddleware:
+    def __call__(self, request):
+        if on_go(request):
+            request.urlconf = GO_URLCONF
+        return self.get_response(request)
+```
+
+It stands above `CommonMiddleware`, which reads `request.urlconf` to add a trailing slash. Django keeps no list of the values a middleware may set, so the settings name the module, and next.dj finds the page trees, actions and assets of both:
+
+```python
+ROOT_URLCONF = "config.urls"
+NEXT_FRAMEWORK = {"URLCONFS": ["config.go_urls"]}
+```
+
+[`config/go_urls.py`](config/go_urls.py) mounts the pages of the [`go`](go/) app, and the catch-all slug comes last, so it takes no address from a page:
+
+```python
+urlpatterns = [
+    path("", pages("go")),
+    path("", include("next.urls")),
+    path("<slug:slug>/", redirect_slug, name="slug_redirect"),
+]
+```
+
+Three rules hold the two hosts apart:
+
+- **Each tree is mounted with `pages()`, the main one too.** A tree that stays in `next.urls` answers on every host that includes it, so without `pages("shortener")` the admin panel would open at `go.localhost/admin/`.
+- **Each URLconf includes `next.urls`.** The endpoints of the form actions, the CSRF token and the route table live there, and `manage.py check` reports a URLconf that leaves it out as `next.urls.W001`.
+- **An action of a page runs only where the page answers.** Posting `delete_link` to `go.localhost` is a `403`, although both hosts serve the endpoint.
+
+`uv run python manage.py routes` prints a `URLconf` column once a project names several, and `/` appears in it twice, as `shortener:page_` and `go:page_`.
+
+A reverse reads the URLconf of the request alone. The link page shows the address on the other host, so `go_url` names the URLconf and puts the origin in front:
+
+```python
+def go_url(request: HttpRequest, slug: str) -> str:
+    path = reverse("slug_redirect", urlconf=GO_URLCONF, kwargs={"slug": slug})
+    return f"{_origin(request, GO_HOST)}{path}"
+```
+
+Both hosts share [`host/layout.djx`](host/layout.djx). A page of the other tree has no name to reverse, and `{% url ... as %}` answers an empty string for it, by which the header picks its link:
+
+```djx
+{% url "shortener:page_admin" as admin_url %}
+{% if admin_url %}
+  {% component "nav_link" url=admin_url label="admin" variant="bar" %}
+{% else %}
+  {% component "nav_link" url_name="go:page_" label="Look up a link" variant="bar" %}
+{% endif %}
+```
+
+`TestGoHost` sends the `Host` header through `NextClient(headers={"host": "go.localhost"})` and pins what each host serves and refuses. [`tests/e2e/test_go_host.py`](tests/e2e/test_go_host.py) follows a short address and the lookup in a browser.
+
 ## Gotchas
 
 ### PEP 563 and DI annotations
@@ -467,3 +541,4 @@ Two rules:
 - [next/partial/](../../next/partial/): zones, patch envelopes, and the fallback contract used in section 6.
 - [next/seo/](../../next/seo/): the robots view that renders the module of section 14.
 - [next/intercept.py](../../next/intercept.py) and [next/partial/intercept.py](../../next/partial/intercept.py): the intercept table and the zone selection of section 15.
+- [Serve a subdomain from its own URLconf](../../docs/content/howto/serve-a-subdomain-from-its-own-urlconf.rst): the setup of section 18 step by step.

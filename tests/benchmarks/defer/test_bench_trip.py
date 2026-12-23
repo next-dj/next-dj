@@ -19,6 +19,7 @@ from tests.benchmarks.factories import (
 )
 from tests.support import plain_get, routed, write_page
 from tests.support.access import COMPONENTS
+from tests.support.tokens import flip
 
 
 if TYPE_CHECKING:
@@ -109,12 +110,12 @@ class TestBenchClientTrip:
         with _site(tmp_path, 1) as view:
             found = _WRAPPER.search(view(plain_get("/home/")).content.decode())
             assert found is not None
-            request = _reload(found, found["token"][:-2] + "AA")
-            response = view(request)
+            broken = flip(found["token"], -2)
+            response = view(_reload(found, broken))
             assert b"card a" not in response.content
             benchmark.pedantic(
                 view,
-                setup=each_round(partial(_reload, found, found["token"][:-2] + "AA")),
+                setup=each_round(partial(_reload, found, broken)),
                 rounds=REQUEST_ROUNDS,
                 warmup_rounds=REQUEST_WARMUP_ROUNDS,
             )

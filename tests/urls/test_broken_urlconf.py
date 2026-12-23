@@ -1,4 +1,4 @@
-from contextlib import AbstractContextManager, suppress
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
@@ -29,12 +29,8 @@ class TestBrokenUrlconf:
     def test_its_tree_stays_off_the_root_of_the_main_host(
         self, tmp_path, error
     ) -> None:
-        statuses: list[int] = []
-
-        with _broken_project(tmp_path, error), suppress(error):
-            statuses.append(Client().get("/panel/").status_code)
-
-        assert 200 not in statuses
+        with _broken_project(tmp_path, error), pytest.raises(error, match=_DOWN):
+            Client().get("/panel/")
 
     def test_the_finder_lists_no_partial_set(self, tmp_path, error) -> None:
         with _broken_project(tmp_path, error), pytest.raises(error, match=_DOWN):

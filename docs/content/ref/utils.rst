@@ -15,7 +15,8 @@ Other flat modules sit beside it.
 A ``DIRS`` that is no sequence of trees raises :class:`~next.errors.InvalidDirsError`, a bare string included, because iterating a string would split it into characters.
 
 ``PageRoot`` pairs a page tree with the label a report names it by, the key its co-located static files are named by, and its ``mounts``.
-Each mount is a ``TreeMount``, the address one ``pages()`` include of one served URLconf gives the tree, and a tree without any routes with ``next.urls``.
+Each mount is a ``TreeMount``, the address one ``pages()`` include of one served URLconf gives the tree.
+``next.urls`` routes a tree with no mounts.
 ``TreeMount.route_trail(trail)`` returns the trail a page at the tree-relative ``trail`` routes by at that address, the include route first.
 Both live here rather than beside the router, below every area that reads them, and are re-exported from ``next.urls`` for the router contract that produces them, see :doc:`urls`.
 

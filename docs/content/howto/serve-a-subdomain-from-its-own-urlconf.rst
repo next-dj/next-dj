@@ -152,11 +152,13 @@ What each host answers
      - The pages of the shop, with ``shop/pages/sitemap.py`` present.
      - The pages of the blog, with ``blog/pages/sitemap.py`` present.
    * - ``/robots.txt``
-     - The robots module, with the sitemap of the shop.
-     - The robots module, with the sitemap of the blog.
+     - The robots module of ``SEO["ROBOTS"]``, with the sitemap of the shop.
+     - The robots module of ``SEO["ROBOTS"]``, with the sitemap of the blog.
 
 A form posts to the host its page was rendered on, so neither host needs a rule for the other.
-``SEO["ROBOTS"]`` names one module for the project, and a ``rules`` callable there reads the request to answer per host, see :doc:`/content/topics/seo/robots`.
+The sitemaps need ``django.contrib.sitemaps`` in ``INSTALLED_APPS``, see :doc:`/content/topics/seo/quickstart`.
+``SEO["ROBOTS"]`` names one module for the project, and ``/robots.txt`` answers 404 without it.
+A ``rules`` callable there reads the request to answer per host, see :doc:`/content/topics/seo/robots`.
 Django reads ``handler404`` and the other error handlers from the URLconf of the request, so a host with a handler of its own defines it in its own module, see :doc:`customize-error-pages`.
 
 Link to the other host
@@ -205,7 +207,7 @@ The ``URLconf`` column names the URLconf of each address.
    config.blog_urls  /posts/<str:slug>/  blog:page_posts_slug  blog/pages/posts/[slug]/page.py  -
 
 A page listed under a URLconf it does not belong to is a tree that ``next.urls`` still routes, and a ``pages()`` include in its own URLconf moves it out.
-Run ``uv run python manage.py check``, which judges the trees of every URLconf, and ``manage.py permissions <url> --urlconf config.blog_urls`` for the access rule of one blog page.
+Run ``uv run python manage.py check``, which judges the trees of every URLconf, and ``uv run python manage.py permissions /posts/launch-day/ --urlconf config.blog_urls`` for the access rule of one blog page.
 
 Request one path under both hosts of the running server.
 
@@ -228,3 +230,4 @@ See also
    :ref:`ref-settings-urlconfs` for the setting.
    :doc:`/content/topics/seo/sitemap-sections` for the sitemap of each URLconf.
    :doc:`/content/ref/management` for the columns of the commands.
+   :repo:`shortener <tree/main/examples/shortener>` for a project that serves its short links from a second host.

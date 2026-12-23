@@ -4,11 +4,12 @@ from django.core.checks import WARNING
 from next.urls.checks import (
     check_framework_routes_reachable,
     check_mounts_beside_next_urls,
+    check_next_urls_in_a_plain_list,
     check_reverse_name_collisions,
     check_url_patterns,
 )
 from tests.support import check_ids, write_app, write_urlconf
-from tests.support.urlconfs import two_hosts
+from tests.support.urlconfs import two_hosts, write_lazy_urlconf
 
 
 _NEXT_URLS = 'path("", include("next.urls"))'
@@ -64,6 +65,63 @@ class TestMountsBesideNextUrls:
 
         with two_hosts(tmp_path, "blog", main=beside if lone else main, sub=beside):
             assert check_mounts_beside_next_urls() == []
+
+
+@SERVED
+class TestNextUrlsInAPlainList:
+    """`next.urls.W002` names a URLconf that hides `next.urls` in a lazy sequence."""
+
+    def test_a_lazy_include_warns(self, tmp_path, lone) -> None:
+        main = write_urlconf(tmp_path, "listed_urls", _NEXT_URLS)
+        lazy = write_lazy_urlconf(tmp_path, "hidden_urls", _NEXT_URLS)
+
+        with two_hosts(tmp_path, main=lazy if lone else main, sub=lazy):
+            [warning] = check_next_urls_in_a_plain_list()
+
+        where = "ROOT_URLCONF" if lone else "the URLconf 'hidden_urls'"
+        assert (warning.id, warning.level) == ("next.urls.W002", WARNING)
+        assert warning.msg.startswith(f"{where} includes next.urls through a lazy ")
+        assert warning.hint == f"List include('next.urls') in a plain list in {where}."
+
+    def test_it_stands_in_for_the_missing_include(self, tmp_path, lone) -> None:
+        write_app(tmp_path, "blog")
+        main = write_urlconf(tmp_path, "listed_too_urls", _NEXT_URLS)
+        mounted = write_urlconf(
+            tmp_path,
+            "mounted_hidden_urls",
+            'path("blog/", pages("blog"))',
+            f'path("", include(LazyPatterns({_NEXT_URLS})))',
+            imports=["from tests.support.urlconfs import LazyPatterns"],
+        )
+
+        with two_hosts(tmp_path, "blog", main=mounted if lone else main, sub=mounted):
+            messages = check_mounts_beside_next_urls()
+            messages += check_next_urls_in_a_plain_list()
+
+        assert check_ids(messages) == ["next.urls.W002"]
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            pytest.param(_NEXT_URLS, id="plain-list"),
+            pytest.param('path("x/", include(LazyPatterns()))', id="another-sequence"),
+            pytest.param('path("csrf/", csrf_view)', id="one-endpoint-by-hand"),
+        ],
+    )
+    def test_any_other_urlconf_is_silent(self, tmp_path, lone, entry) -> None:
+        main = write_urlconf(tmp_path, "sound_list_urls", _NEXT_URLS)
+        other = write_urlconf(
+            tmp_path,
+            "other_list_urls",
+            entry,
+            imports=[
+                "from next.csrf import csrf_view",
+                "from tests.support.urlconfs import LazyPatterns",
+            ],
+        )
+
+        with two_hosts(tmp_path, main=other if lone else main, sub=other):
+            assert check_next_urls_in_a_plain_list() == []
 
 
 @SERVED

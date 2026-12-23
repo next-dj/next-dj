@@ -19,7 +19,7 @@ from django.urls.converters import REGISTERED_CONVERTERS, get_converters
 
 from next.router.checks import check_router_scope, check_stranded_pages
 from next.testing import override_next_settings
-from tests.support import write_app
+from tests.support import write_app, write_urlconf
 from tests.support.urlconfs import two_hosts
 
 
@@ -167,18 +167,8 @@ _ADMIN_APP = "django.contrib.admin.apps.SimpleAdminConfig"
 _ADMIN = 'path("admin/", admin.site.urls)'
 _FEED = 'path("feed/", plain)'
 _WIDER = r're_path(r"^blog/\d+/$", plain)'
-
-
-def _write_urls(root: Path, name: str, *entries: str) -> str:
-    """Write a URLconf of `entries` ahead of `next.urls` and return its name."""
-    listed = "".join(f"    {entry},\n" for entry in entries)
-    (root / f"{name}.py").write_text(
-        "from django.contrib import admin\n"
-        "from django.urls import include, path, re_path\n\n"
-        f"from {__name__} import plain\n\n\n"
-        f'urlpatterns = [\n{listed}    path("", include("next.urls")),\n]\n'
-    )
-    return name
+_NEXT_URLS = 'path("", include("next.urls"))'
+_IMPORTS = ("from django.contrib import admin", f"from {__name__} import plain")
 
 
 class TestScopePerUrlconf:
@@ -209,11 +199,16 @@ class TestScopePerUrlconf:
     def test_the_routes_that_are_no_page(
         self, tmp_path: Path, main, sub, expected
     ) -> None:
+        root, other = (
+            write_urlconf(tmp_path, name, *entries, _NEXT_URLS, imports=_IMPORTS)
+            for name, entries in (("scope_main_urls", main), ("scope_sub_urls", sub))
+        )
+
         with two_hosts(
             tmp_path,
             _ADMIN_APP,
-            main=_write_urls(tmp_path, "scope_main_urls", *main),
-            sub=_write_urls(tmp_path, "scope_sub_urls", *sub),
+            main=root,
+            sub=other,
             framework={"ROUTER": {"ENABLED": True, "SCOPE": "all"}},
         ):
             messages = check_router_scope()
@@ -239,12 +234,16 @@ class TestScopePerUrlconf:
         self, tmp_path: Path, main, sub, named
     ) -> None:
         write_app(tmp_path, "blog", {"pages": ("blog/[slug]",)})
+        root, other = (
+            write_urlconf(tmp_path, name, *entries, _NEXT_URLS, imports=_IMPORTS)
+            for name, entries in (("pages_main_urls", main), ("pages_sub_urls", sub))
+        )
 
         with two_hosts(
             tmp_path,
             "blog",
-            main=_write_urls(tmp_path, "pages_main_urls", *main),
-            sub=_write_urls(tmp_path, "pages_sub_urls", *sub),
+            main=root,
+            sub=other,
             framework={"ROUTER": {"ENABLED": True, "SCOPE": "pages"}},
         ):
             messages = check_stranded_pages()

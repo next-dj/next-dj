@@ -115,7 +115,10 @@ class RouteAccess(Protocol):
         """
 
     def answers_in(self, directory: Path, urlconf: Urlconf | None) -> bool:
-        """Return whether a page tree over `directory` has an address in `urlconf`."""
+        """Return whether a page tree over `directory` answers in `urlconf`.
+
+        An endpoint of `next.urls` asks, so a tree `next.urls` routes answers beside it.
+        """
 
     def publish_intercepts(self) -> None:
         """Publish the intercepts of every page tree the live routers route."""

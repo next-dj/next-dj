@@ -148,6 +148,8 @@ See :ref:`topics-forms-actions-guards`.
 An action declared outside every page tree that states no access is refused with a 403 on every POST, which ``manage.py check`` reports as :checkcode:`next.forms.W019`.
 A ``Meta`` guard, ``Meta.public``, or the matching keywords of ``@action`` state that access.
 
+An action a page of a ``pages()`` tree declares is refused with a 403 on a host whose URLconf does not mount the tree, see :ref:`ref-urls-served`.
+
 Form POST redirects to the login page
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -297,6 +297,17 @@ class TestMessageWording:
             "by adding its id to SILENCED_SYSTEM_CHECKS."
         )
 
+    @pytest.mark.parametrize(
+        "listed", ["sub_urls", [""], [1]], ids=["string", "empty", "number"]
+    )
+    def test_a_mistyped_urlconfs_draws_one_report(self, listed) -> None:
+        with written({"URLCONFS": listed}):
+            messages = run_checks(tags=[NEXT])
+
+        assert [message.id for message in messages if "URLCONFS" in message.msg] == [
+            "next.conf.E005"
+        ]
+
 
 class TestBoundariesShape:
     """`check_boundaries_settings` reports `BOUNDARIES` misfits."""

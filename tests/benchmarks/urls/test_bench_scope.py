@@ -5,6 +5,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 import pytest
+from django.conf.urls.i18n import i18n_patterns
 from django.http import HttpResponse
 from django.test import override_settings
 from django.urls import path
@@ -97,20 +98,36 @@ def crowded(request: pytest.FixtureRequest) -> Iterator[int]:
         yield others
 
 
+def _forgotten() -> tuple[tuple[()], dict[str, object]]:
+    """Move the routes, so the next table is built anew."""
+    ROUTES.move()
+    return (), {}
+
+
 class TestBenchRouteTable:
     """The table of a large URLconf, walked and pruned anew once its routes move."""
 
     @pytest.mark.benchmark(group="urls.scope")
     def test_route_table_cold(self, crowded: int, benchmark) -> None:
-        def forgotten() -> tuple[tuple[()], dict[str, object]]:
-            ROUTES.move()
-            return (), {}
-
         table = benchmark.pedantic(
-            route_scope, setup=forgotten, rounds=20, iterations=1
+            route_scope, setup=_forgotten, rounds=20, iterations=1
         )
         assert sum(row.page for row in table.rows) == _PAGES
         assert len(table.others) == crowded // 2
+
+    @pytest.mark.benchmark(group="urls.scope")
+    def test_route_table_cold_in_every_language(self, benchmark) -> None:
+        """A prefix per language of Django gives each row a start per language."""
+        module = ModuleType("bench_language_urls")
+        module.urlpatterns = i18n_patterns(*_crowded(100))
+
+        with override_settings(ROOT_URLCONF=module):
+            table = benchmark.pedantic(
+                route_scope, setup=_forgotten, rounds=5, iterations=1
+            )
+
+        assert sum(row.page for row in table.rows) == _PAGES
+        assert len(table.others) == 50
 
 
 class TestBenchVisitorScope:

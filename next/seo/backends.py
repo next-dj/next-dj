@@ -98,11 +98,14 @@ class PageTreeSitemapBackend(SitemapBackend):
 
     @override
     def serves_in(self, urlconf: Urlconf) -> bool:
-        """Whether `urlconf` includes a page tree with a `sitemap.py`."""
-        return any(
-            root.sitemap is not None and mount_in(root.root, urlconf) is not None
-            for root in self.roots()
-        )
+        """Whether `urlconf` includes a page tree with a `sitemap.py`.
+
+        Without such a tree anywhere the sections are a subclass's own, as `serves()`.
+        """
+        trees = [root.root for root in self.roots() if root.sitemap is not None]
+        if not trees:
+            return self.serves()
+        return any(mount_in(tree, urlconf) is not None for tree in trees)
 
     @override
     def cache_control(self) -> CacheControl | None:

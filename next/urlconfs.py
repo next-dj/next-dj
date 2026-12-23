@@ -10,6 +10,7 @@ from django.conf.urls.i18n import is_language_prefix_patterns_used
 from django.urls import URLResolver, get_resolver, get_script_prefix, get_urlconf
 from django.utils.translation import get_language
 
+from next.caches import SETTINGS, memo
 from next.conf.settings import next_framework_settings
 
 
@@ -29,6 +30,7 @@ type UrlPlace = tuple[Urlconf | None, str, str | None]
 """The URLconf, the script prefix and the language, by which a name reverses."""
 
 
+@memo(SETTINGS)
 def _root() -> Urlconf | None:
     """Return `ROOT_URLCONF`, `None` while the project sets none."""
     return getattr(settings, "ROOT_URLCONF", None) or None
@@ -39,7 +41,8 @@ def served_urlconfs() -> tuple[Urlconf, ...]:
     root = _root()
     if root is None:
         return ()
-    return tuple(dict.fromkeys((root, *next_framework_settings.URLCONFS)))
+    listed = next_framework_settings.URLCONFS
+    return tuple(dict.fromkeys((root, *listed))) if listed else (root,)
 
 
 def dotted_path(urlconf: Urlconf | ModuleType) -> str:

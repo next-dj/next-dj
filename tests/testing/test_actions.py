@@ -9,10 +9,22 @@ from next.forms import (
     FormActionNotFoundError,
     RegistryFormActionBackend,
 )
-from next.testing import build_form_for, override_form_action, resolve_action_url
+from next.testing import (
+    NextClient,
+    build_form_for,
+    override_form_action,
+    resolve_action_url,
+)
 from tests.forms.actions import SimpleForm
-from tests.support import isolated_form_registries, routed, write_page
+from tests.support import (
+    isolated_form_registries,
+    routed,
+    write_app,
+    write_page,
+    write_urlconf,
+)
 from tests.support.forms import serve_form_backends
+from tests.support.urlconfs import two_hosts, write_ask_page
 
 
 class TestResolveActionUrl:
@@ -38,6 +50,26 @@ class TestResolveActionUrl:
         )
         with isolated_form_registries(), routed(root):
             assert "_next/form/" in resolve_action_url("unvisited_ping")
+
+    @pytest.mark.parametrize("paged", [False, True], ids=["bare-name", "by-page"])
+    def test_the_urlconf_the_address_reverses_in(self, tmp_path: Path, paged) -> None:
+        write_app(tmp_path, "home", {"pages": ()})
+        page = write_ask_page(tmp_path / "home" / "pages", "ask")
+        main = write_urlconf(tmp_path, "act_urls", 'path("", include("next.urls"))')
+        sub = write_urlconf(
+            tmp_path, "deep_act_urls", 'path("deep/", include("next.urls"))'
+        )
+        picked = {"page": page} if paged else {}
+
+        with (
+            isolated_form_registries(),
+            two_hosts(tmp_path, "home", main=main, sub=sub),
+        ):
+            address = resolve_action_url("ask_name", **picked)
+            deep = NextClient().get_action_url("ask_name", **picked, urlconf=sub)
+
+        assert address.startswith("/_next/form/")
+        assert deep == f"/deep{address}"
 
 
 class TestResolveActionUrlByPage:

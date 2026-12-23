@@ -54,8 +54,7 @@ type Includes = Sequence[URLResolver]
 class Endpoint:
     """A page, an action or a component with the access rule it answers to.
 
-    `closed` marks what the default login refuses to an anonymous user, and `urlconf`
-    is where a page answers at its name.
+    `closed` marks what the default login refuses, `urlconf` is where a page answers.
     """
 
     kind: EndpointKind

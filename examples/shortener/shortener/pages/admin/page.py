@@ -36,5 +36,5 @@ def delete_link_row(request: HttpRequest) -> HttpResponse:
     return (
         Patches(request)
         .remove({"css": f'li[data-next-key="{slug}"]'})
-        .response(fallback=page_reverse("admin"))
+        .response(fallback=page_reverse("admin", namespace="shortener"))
     )

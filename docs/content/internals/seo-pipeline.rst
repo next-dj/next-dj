@@ -183,7 +183,7 @@ Manager and backends
 The entries and the config are spelled through ``stable_repr``, sorted collections, a callable as its dotted name, and a lazy string as its text, so every worker computes the same key.
 
 Its ``version`` reads the ``SEO_ROUTES`` source of ``next.urls.manager``, which every reset moves, and the cached views and the route filter hold their values in memos attached to that source.
-``serves_sitemap(urlconf)`` asks each backend ``serves_in(urlconf)``, and without a URLconf it asks ``serves()``, which mounts the routes in ``next.urls`` for every host at once.
+``serves_sitemap()`` asks each backend ``serves()``, which mounts the routes in ``next.urls`` for every host at once, and ``serves_sitemap(urlconf)`` asks ``serves_in(urlconf)`` of each backend that serves.
 ``cache_control`` combines the caches of several backends through ``shortest_cache``, keyed on whether a cache may store at all and then on the shortest age.
 
 ``PageTreeSitemapBackend`` answers one ``PageTreeSitemap`` per root of the active URLconf with a ``sitemap.py``, plus one per ``section=`` its items name, and drops the items of a trail an ``exclude`` glob covers.

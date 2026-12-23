@@ -154,7 +154,8 @@ def stable_repr(value: object) -> str:
 def _serves(backend: SitemapBackend, urlconf: Urlconf | None) -> bool:
     """Whether `backend` serves, an exception counting as serving once contained.
 
-    It runs outside any view, so even an `Http404` is contained during URL resolution.
+    It runs outside any view, so even an `Http404` is contained during URL resolution. A
+    URLconf narrows the answer of `serves()`, by which the route is mounted.
     """
     path = backend_path(backend)
     with _failures.guard(
@@ -164,7 +165,9 @@ def _serves(backend: SitemapBackend, urlconf: Urlconf | None) -> bool:
         path,
         pass_through=(),
     ):
-        return bool(backend.serves() if urlconf is None else backend.serves_in(urlconf))
+        return bool(
+            backend.serves() and (urlconf is None or backend.serves_in(urlconf))
+        )
     return True
 
 

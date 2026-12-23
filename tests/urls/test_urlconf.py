@@ -347,7 +347,8 @@ class TestWalkMemo:
                     reads.append(project_mounts())
 
         assert all(read is reads[0] for read in reads)
-        assert [call.args[0] for call in unread.call_args_list] == [main, sub]
+        walked = [call.args[0].urlconf_name for call in unread.call_args_list]
+        assert walked == [main, sub]
 
     def test_a_half_imported_urlconf_is_walked_again(
         self, tmp_path, monkeypatch
@@ -540,7 +541,8 @@ class TestMountInAnotherUrlconf:
         clear_url_caches()
 
         assert routes == ["t0/", "t1/"] * 3
-        assert [call.args[0] for call in unread.call_args_list] == tenants
+        walked = [call.args[0].urlconf_name for call in unread.call_args_list]
+        assert walked == tenants
 
     def test_the_walks_held_are_bounded(self, tmp_path) -> None:
         root = PageRoot(tmp_path, "x")

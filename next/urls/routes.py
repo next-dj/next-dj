@@ -75,11 +75,14 @@ def page_routes(root: PageRoot, trail: str) -> tuple[PageRoute, ...]:
 
 
 def answers_in(directory: Path, urlconf: Urlconf | None) -> bool:
-    """Return whether a page tree over `directory` has an address in `urlconf`."""
+    """Return whether a page tree over `directory` answers in `urlconf`.
+
+    An endpoint of `next.urls` asks, so a tree `next.urls` routes answers beside it.
+    """
     resolved = directory.resolve()
     return any(
         resolved.is_relative_to(root.path.resolve())
-        and mount_in(root, urlconf) is not None
+        and (not root.mounts or mount_in(root, urlconf) is not None)
         for router in route_manager.backends
         for root in get_page_roots(router)
     )

@@ -1,12 +1,15 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import ClassVar, override
+from unittest.mock import patch
 
 import pytest
 from django.http import HttpResponse
 from django.test import Client
 
+from next.caches import KeyedMemo
+from next.pages import loaders
 from next.testing import init_payload
-from next.urls import FilePageBackend, PageRoot
+from next.urls import FilePageBackend, PageRoot, urlconf
 from tests.support import file_router_config_entry, write_app, write_urlconf
 from tests.support.navigation import ROOT_LAYOUT
 from tests.support.urlconfs import (
@@ -40,10 +43,38 @@ _ROUTER = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _forgotten_reads() -> Iterator[None]:
+class _CountedWalks:
+    """The memo of the URLconf walks, noting each read of it."""
+
+    def __init__(self, held: KeyedMemo) -> None:
+        self.held = held
+        self.reads: list[object] = []
+
+    def get(self, key: object, build: Callable[..., object]) -> object:
+        self.reads.append(key)
+        return self.held.get(key, build)
+
+
+@pytest.fixture()
+def reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], dict[str, int]]]:
+    """Answer how often each view of the page trees was read since the last ask."""
+    walks = _CountedWalks(urlconf._walks)
+    monkeypatch.setattr(urlconf, "_walks", walks)
     CountedRoots.reads.clear()
-    yield
+    with patch.object(loaders, "_tree_depths", wraps=loaders._tree_depths) as depths:
+
+        def counted() -> dict[str, int]:
+            found = {
+                "page_roots": len(CountedRoots.reads),
+                "project_mounts": len(walks.reads),
+                "tree_depths": depths.call_count,
+            }
+            CountedRoots.reads.clear()
+            walks.reads.clear()
+            depths.reset_mock()
+            return found
+
+        yield counted
     CountedRoots.reads.clear()
 
 
@@ -69,7 +100,9 @@ def _load_route_table(client: Client, host: str) -> HttpResponse:
         pytest.param(_load_route_table, 200, id="route-table"),
     ],
 )
-def test_a_repeated_request_reads_no_page_tree(tmp_path, send, status, host) -> None:
+def test_a_repeated_request_reads_no_page_tree(
+    tmp_path, reads, send, status, host
+) -> None:
     write_app(tmp_path, "home", {"pages": ()})
     write_app(tmp_path, "subs", {"link": ()})
     for tree, trail in (("home/pages", "ask"), ("subs/link", "form")):
@@ -88,11 +121,10 @@ def test_a_repeated_request_reads_no_page_tree(tmp_path, send, status, host) -> 
     with two_hosts(tmp_path, "home", "subs", main=main, sub=sub, framework=framework):
         for _ in range(2):
             send(client, host)
-        cold = len(CountedRoots.reads)
-        CountedRoots.reads.clear()
+        cold = reads()
         response = send(client, host)
-        warm = len(CountedRoots.reads)
+        warm = reads()
 
     assert response.status_code == status
-    assert cold > 0
-    assert warm == 0
+    assert min(cold.values()) > 0
+    assert warm == dict.fromkeys(cold, 0)

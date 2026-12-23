@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import uuid
+from collections.abc import Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Final
 
@@ -12,7 +13,7 @@ from django.conf import settings
 
 from next.testing import find_form, form_action, hidden_fields
 from tests.django_setup import PROJECT_ROOT
-from tests.support.apps import installed_apps
+from tests.support.apps import installed_apps, write_urlconf
 from tests.support.pages import write_page
 
 
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from django.http import HttpRequest, HttpResponse
     from django.http.response import HttpResponseBase
     from django.test import Client
+    from django.urls import URLPattern, URLResolver
 
 
 MAIN_HOST: Final = "testserver"
@@ -155,6 +157,33 @@ def write_language_urlconf(root: Path, *entries: str) -> str:
         f"urlpatterns = i18n_patterns(\n{body})\n"
     )
     return name
+
+
+class LazyPatterns(Sequence):
+    """A pattern sequence a project builds on demand, neither a list nor a tuple."""
+
+    def __init__(self, *patterns: URLPattern | URLResolver) -> None:
+        """Keep the patterns to hand out."""
+        self._patterns = patterns
+
+    def __getitem__(self, index: int) -> URLPattern | URLResolver:
+        """Return the pattern at `index`."""
+        return self._patterns[index]
+
+    def __len__(self) -> int:
+        """Return how many patterns there are."""
+        return len(self._patterns)
+
+
+def write_lazy_urlconf(root: Path, name: str, *entries: str) -> str:
+    """Write a URLconf that includes `entries` through `LazyPatterns`, return its name."""
+    listed = ", ".join(entries)
+    return write_urlconf(
+        root,
+        name,
+        f'path("", include(LazyPatterns({listed})))',
+        imports=(f"from {__name__} import LazyPatterns",),
+    )
 
 
 def write_ask_page(tree: Path, trail: str) -> Path:

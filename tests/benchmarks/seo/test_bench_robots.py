@@ -4,8 +4,10 @@ import types
 from pathlib import Path
 
 import pytest
+from django.conf import settings
 from django.test import RequestFactory
 
+from next.checks.urlconfs import active_urlconf
 from next.seo import RobotsRule
 from next.seo.robots import DeclaredRobots, render_robots
 from next.seo.views import robots_view
@@ -57,6 +59,6 @@ class TestBenchRobots:
         root = write_tree(tmp_path / "pages", sitemap="")
         seo = write_robots(tmp_path, monkeypatch).seo
         request = RequestFactory().get("/robots.txt")
-        with routed(root, **WITH_BASE, **seo):
+        with routed(root, **WITH_BASE, **seo), active_urlconf(settings.ROOT_URLCONF):
             assert robots_view(request).status_code == 200
             benchmark(robots_view, request)

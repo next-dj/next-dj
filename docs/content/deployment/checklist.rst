@@ -284,7 +284,7 @@ Review these when a middleware sets ``request.urlconf`` by host, see :doc:`/cont
 
 - ``NEXT_FRAMEWORK["URLCONFS"]`` names every URLconf the middleware can pick, and ``manage.py routes`` lists each page under the URLconf it belongs to and under no other.
 - ``ALLOWED_HOSTS`` names every host, and ``SITE["URL"]`` is a callable that answers the origin of the request.
-- Every URLconf with a ``pages()`` include also includes ``next.urls``, which :checkcode:`next.urls.W001` reports.
+- Every URLconf with a ``pages()`` include also includes ``next.urls`` in a plain list, which :checkcode:`next.urls.W001` and :checkcode:`next.urls.W002` report.
 - Fetch the index, ``/sitemap.xml``, and ``/robots.txt`` on each host after the deploy.
 
 Access control tests

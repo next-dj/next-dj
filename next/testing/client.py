@@ -630,10 +630,14 @@ class _Shortcuts:
     """The shortcuts that send no request, shared by both clients."""
 
     def get_action_url(
-        self, action_name: str, *, page: str | PathLike[str] | None = None
+        self,
+        action_name: str,
+        *,
+        page: str | PathLike[str] | None = None,
+        urlconf: Urlconf | None = None,
     ) -> str:
-        """Return the reverse URL for a registered form action, `page` picking one."""
-        return resolve_action_url(action_name, page=page)
+        """Return the URL a form action reverses to in `urlconf`, `page` picking one."""
+        return resolve_action_url(action_name, page=page, urlconf=urlconf)
 
 
 class NextClient(_Shortcuts, Client):

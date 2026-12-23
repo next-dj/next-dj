@@ -1,3 +1,4 @@
+from config.hosts import go_url
 from django import forms
 from django.http import HttpRequest, HttpResponse
 from next_dj_examples_shared.slugs import DBySlug
@@ -22,8 +23,12 @@ def link_meta(link: DBySlug[Link]) -> MetadataDict:
 
 
 @context
-def link_context(link: DBySlug[Link]) -> dict[str, object]:
-    return {"link": link, "cache_key": f"{CLICK_PREFIX}{link.slug}"}
+def link_context(link: DBySlug[Link], request: HttpRequest) -> dict[str, object]:
+    return {
+        "link": link,
+        "cache_key": f"{CLICK_PREFIX}{link.slug}",
+        "go_url": go_url(request, link.slug),
+    }
 
 
 class EditLinkForm(ModelForm):
@@ -45,6 +50,10 @@ def reset_link_clicks(request: HttpRequest, slug: str) -> HttpResponse:
     reset_clicks(slug)
     return (
         Patches(request)
-        .morph_foreign_zone("links-badge", page_reverse())
-        .response(fallback=page_reverse("admin/links/[slug]", slug=slug))
+        .morph_foreign_zone("links-badge", page_reverse(namespace="shortener"))
+        .response(
+            fallback=page_reverse(
+                "admin/links/[slug]", namespace="shortener", slug=slug
+            )
+        )
     )

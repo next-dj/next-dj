@@ -1,0 +1,21 @@
+<div class="space-y-8">
+  {% component "page_header" title="Where does it lead?" description="Every short link lives at the root of this host. Enter its slug to see the destination before you open it." %}
+
+  <div class="rounded-lg border border-border bg-card p-4 shadow-sm">
+  {% form "preview_link_form" %}
+    <div class="space-y-3">
+      {% #component "field" label="Slug" for_id="id_slug" %}
+        {% #slot "control" %}{{ form.slug }}{% /slot %}
+      {% /component %}
+      {% if form.errors %}
+        {% component "alert" variant="destructive" text=form.slug.errors|first %}
+      {% endif %}
+      {% component "button" type="submit" text="Preview" variant="default" %}
+    </div>
+  {% endform %}
+  </div>
+
+  <p class="text-sm text-muted-foreground">
+    Need a short link of your own? <a href="{{ app_url }}" class="font-medium text-primary hover:underline">Shorten a URL</a>
+  </p>
+</div>

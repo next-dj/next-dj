@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from django.urls import URLPattern, URLResolver
 
     from .backends import PageBackend
+    from .urlconf import ProjectMounts
 
 
 def _app_config(app: str) -> AppConfig:
@@ -85,15 +86,13 @@ class _TreePatterns(MountedPatterns):
         return _tree_patterns(self.mount)
 
 
-def _declared(mount: Mount) -> bool:
-    """Return whether the walk is complete, refusing a tree no served URLconf mounts.
+def _require_declared(mount: Mount, mounts: ProjectMounts) -> None:
+    """Refuse a tree no served URLconf mounts, once the walk behind `mounts` is whole.
 
     It compares the tree, so a URLconf made per request serves a tree another declares.
     """
-    mounts = project_mounts()
     if mounts.complete and (mount.name, mount.subdir) not in mounts.claimed:
         raise UndeclaredUrlconfError(mount.app, mount.subdir, current_urlconf())
-    return mounts.complete
 
 
 class MountedTree(MountedPatterns):
@@ -120,10 +119,11 @@ class MountedTree(MountedPatterns):
     def _built(
         self, _version: int
     ) -> tuple[URLPattern | URLResolver, ...] | Unkept[tuple[URLResolver, ...]]:
-        checked = _declared(self.mount)
+        mounts = project_mounts()
+        _require_declared(self.mount, mounts)
         patterns = (build_url_resolver(_TreePatterns(self.mount)),)
         # A URLconf still importing may declare the tree, so the next read asks again.
-        return patterns if checked else Unkept(patterns)
+        return patterns if mounts.complete else Unkept(patterns)
 
     @override
     def __len__(self) -> int:

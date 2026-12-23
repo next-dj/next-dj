@@ -39,7 +39,7 @@ Backends
 A backend takes its ``SITEMAP_BACKENDS`` entry, keeps ``OPTIONS`` as ``options``, and answers fresh Django sitemaps keyed by section name from ``sections(request)``, the request ``None`` for a check.
 ``serves()`` routes ``/sitemap.xml`` while any backend answers true, and ``cache_control()`` names the cache the sitemap views carry as a ``next.pages.CacheControl``, or ``None``.
 ``serves()`` runs while URLs resolve, outside any view, so one that raises, ``Http404`` included, counts as serving, and ``sections()`` raising answers 503 through the route, see :ref:`topics-failure-containment`.
-``serves_in(urlconf)`` tells whether the backend has sections under one URLconf, by default as ``serves()``, and ``/robots.txt`` names the sitemap of its host only under a URLconf that has one.
+``serves_in(urlconf)`` tells whether a backend that serves has sections under one URLconf, by default as ``serves()``, and ``/robots.txt`` names the sitemap of its host only under a URLconf that has one.
 
 ``backend_path`` answers the dotted path of a backend class.
 ``shortest_cache`` combines the cache of several backends, one that forbids storing winning, then the shortest age.

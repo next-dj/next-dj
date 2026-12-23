@@ -1,5 +1,6 @@
 import pytest
 from django.contrib.sitemaps import Sitemap
+from django.test import Client
 
 from next.pages.loaders import reset_module_memo
 from next.pages.responses import NO_STORE, cache_control
@@ -7,9 +8,11 @@ from next.seo import PageTreeSitemapBackend, SitemapBackend
 from next.seo.backends import shortest_cache
 from tests.support import (
     POSTS_ITEMS,
+    WITH_BASE,
     routed,
     write_app,
     write_page,
+    write_robots,
     write_tree,
     write_urlconf,
 )
@@ -149,6 +152,49 @@ class _Idle(_Bare):
     def serves(self) -> bool:
         """Answer that no URLconf has a section."""
         return False
+
+
+class _IdleTrees(PageTreeSitemapBackend):
+    """The page trees, switched off as a whole."""
+
+    def serves(self) -> bool:
+        """Answer that no URLconf has a section."""
+        return False
+
+
+class _OwnSection(PageTreeSitemapBackend):
+    """The page trees and one section no `sitemap.py` declares."""
+
+    def serves(self) -> bool:
+        """Answer that the section of its own is there."""
+        return True
+
+    def sections(self, request):
+        """Add one empty Django sitemap to the sections of the trees."""
+        return {**super().sections(request), "news": Sitemap()}
+
+
+@pytest.mark.parametrize(
+    ("backend", "sitemap", "statuses"),
+    [
+        pytest.param(_IdleTrees, True, (200, 404), id="switched-off"),
+        pytest.param(_OwnSection, False, (200, 200), id="own-section"),
+        pytest.param(_OwnSection, True, (200, 200), id="own-section-beside-a-tree"),
+    ],
+)
+def test_robots_agrees_with_an_overridden_serves(
+    tmp_path, monkeypatch, backend, sitemap, statuses
+) -> None:
+    root = write_tree(tmp_path / "pages", sitemap="" if sitemap else None)
+    robots = write_robots(tmp_path, monkeypatch)
+    entry = {"BACKEND": f"{__name__}.{backend.__name__}"}
+    seo = {"SEO": {**robots.seo["SEO"], "SITEMAP_BACKENDS": [entry]}}
+
+    with routed(root, **WITH_BASE, **seo):
+        answers = [Client().get(url) for url in ("/robots.txt", "/sitemap.xml")]
+
+    assert tuple(answer.status_code for answer in answers) == statuses
+    assert (b"Sitemap:" in answers[0].content) is (statuses[1] == 200)
 
 
 class TestServesIn:
