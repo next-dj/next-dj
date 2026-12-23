@@ -1,17 +1,14 @@
-// The asset loader and the version safeguard. A registry of URLs already on the
-// page is the baseline an envelope manifest is a delta against, so the loaded-asset
-// list never travels from client to server. A version mismatch triggers one full
-// visit under the leave guard, so a stale CDN cannot loop the page.
+// The asset loader and the version safeguard. A registry of URLs already on the page is
+// the baseline an envelope manifest is a delta against, so the loaded-asset list never
+// travels to the server. A version mismatch loads the page once, so no CDN loops it.
 
-import { defaultClock, defaultNavigate, defaultSession } from "./adapters";
-import { isAsset } from "./apply";
+import { defaultClock } from "./adapters";
 import type { Asset, AssetLoad } from "./apply";
-import { ATTR_STREAMED, assetKey, sameOrigin, scriptNonce } from "./protocol";
+import type { Leaves } from "./leave";
+import { ATTR_STREAMED, assetKey, scriptNonce } from "./protocol";
 import type { PartialError } from "./protocol";
-import type { Clock, Navigate } from "./wire";
+import type { Clock } from "./wire";
 
-const LEFT = "next:left";
-const MAX_HOPS = 2;
 const CSS_TIMEOUT_MS = 3000;
 
 type Waiters = ((ok: boolean) => void)[];
@@ -29,76 +26,15 @@ export type LinkLoader = (
   timeoutMs: number,
 ) => void;
 
-/**
- * The minimal session store the leave guard needs.
- *
- * Injected so the guard survives environments where sessionStorage throws
- * (private mode, disabled storage) and the harness can drive the store.
- */
-export interface SessionStore {
-  get(key: string): string | null;
-  set(key: string, value: string): void;
-  remove(key: string): void;
-}
-
-/** The loop guard of every leave the runtime makes of the page on its own. */
-export interface Guard {
-  /** Leave through go for a cause, false for a cause the page before left for. */
-  leave(cause: string, go: () => void): boolean;
-  /** Take a cause as over, so the page may leave for it again. */
-  heal(cause: string): void;
-}
-
-/**
- * Build the guard over a session store, read once as the page boots.
- *
- * A leave hands its cause and the length of the chain of leaves to the next page,
- * where the same cause again or a chain of MAX_HOPS stays put, whatever the addresses.
- * A refused cause is handed on with no chain, so a fault that lasts costs one leave.
- */
-export function createGuard(session: SessionStore = defaultSession()): Guard {
-  const [chain, ...causes] = session.get(LEFT)?.split("\n") ?? [];
-  const hops = Number(chain) | 0;
-  const landed = new Set(causes);
-  const fired = new Set<string>();
-  let next = 0;
-  const write = (): string => {
-    const state = [next, ...fired].join("\n");
-    session.set(LEFT, state);
-    return state;
-  };
-  session.remove(LEFT);
-  return {
-    leave(cause, go) {
-      fired.add(cause);
-      const ends = hops >= MAX_HOPS || landed.has(cause);
-      if (!ends) next = hops + 1;
-      const state = write();
-      // A store that keeps nothing could stop no loop, so nothing leaves over it.
-      if (session.get(LEFT) !== state || ends) return false;
-      go();
-      return true;
-    },
-    heal(cause) {
-      landed.delete(cause);
-      if (fired.delete(cause)) write();
-    },
-  };
-}
-
-/** The injectable seams createAssets accepts, each defaulting to a real adapter. */
+/** The injectable seams of createAssets, a platform one defaulting to its adapter. */
 export interface AssetsDeps {
   dispatch: (event: string, detail: Record<string, unknown>) => void;
   document?: Document;
   clock?: Clock;
   // Absent, the default inserts a real <link>.
   loadLink?: LinkLoader;
-  // Absent, the default calls location.assign.
-  navigate?: Navigate;
-  // Absent, the default wraps sessionStorage.
-  session?: SessionStore;
-  // The guard the wire and the chunks share. Absent, one is built over the session.
-  guard?: Guard;
+  // The owner of every leave, the one the wire and the chunks share.
+  leaves: Pick<Leaves, "once">;
   // The bounded CSS wait, so a slow stylesheet does not block ops forever.
   cssTimeoutMs?: number;
 }
@@ -127,12 +63,10 @@ export interface Assets {
    * A page that still mismatches after the reload reports it and stays put.
    */
   release(current: boolean): void;
-  /**
-   * Compare the envelope version against the known one, true meaning do not apply.
-   *
-   * A mismatch starts a full visit under the leave guard, or fires partial:error.
-   */
-  versionMismatch(envelopeVersion: string, url: string, zones?: string[]): boolean;
+  /** Whether an envelope comes from another release than the page. */
+  stale(version: string): boolean;
+  /** Load the page of the release an envelope came from, or report one that stays. */
+  renew(version: string, zones?: string[]): void;
   /** Harness seam, absent from the shipped bundles. */
   _reset(): void;
 }
@@ -142,8 +76,7 @@ export function createAssets(deps: AssetsDeps): Assets {
   const doc = deps.document ?? document;
   const clock = deps.clock ?? defaultClock();
   const loadLink = deps.loadLink ?? nativeLinkLoader(doc);
-  const navigate = deps.navigate ?? defaultNavigate();
-  const guard = deps.guard ?? createGuard(deps.session);
+  const { leaves } = deps;
   const cssTimeout = deps.cssTimeoutMs ?? CSS_TIMEOUT_MS;
   // Every URL inserted or scanned, normalised by urlKey, the dedup key.
   const loaded = new Map<string, Waiters | null>();
@@ -244,12 +177,6 @@ export function createAssets(deps: AssetsDeps): Assets {
     return true;
   }
 
-  // The verb an entry asks for, undefined when it is malformed or its kind has none.
-  function verbOf(asset: Asset): AssetLoad | undefined {
-    if (!isAsset(asset)) return undefined;
-    return asset.load;
-  }
-
   function insertStyle(body: string): void {
     const el = doc.createElement("style");
     el.textContent = body;
@@ -266,10 +193,9 @@ export function createAssets(deps: AssetsDeps): Assets {
     return el;
   }
 
-  function fail(message: string, zones?: string[], url?: string): void {
+  function fail(message: string, zones?: string[]): void {
     deps.dispatch("partial:error", {
       kind: "asset",
-      ...(url === undefined ? {} : { url }),
       error: new Error(message),
       ...(zones === undefined ? {} : { zones }),
     } satisfies PartialError);
@@ -287,7 +213,7 @@ export function createAssets(deps: AssetsDeps): Assets {
       const waits: Waiters[] = [];
       const starts: (() => void)[] = [];
       for (const asset of manifest) {
-        if (verbOf(asset) !== "link") continue;
+        if (asset.load !== "link") continue;
         if (asset.inline !== undefined) {
           if (claim(inlineKey("link", asset.inline))) insertStyle(asset.inline);
           continue;
@@ -343,7 +269,7 @@ export function createAssets(deps: AssetsDeps): Assets {
   function loadJs(manifest: readonly Asset[]): void {
     whenParsed(() => {
       for (const asset of manifest) {
-        const load = verbOf(asset);
+        const { load } = asset;
         if (load !== "script" && load !== "module") continue;
         if (asset.inline !== undefined) {
           if (!claim(inlineKey(load, asset.inline))) continue;
@@ -361,33 +287,20 @@ export function createAssets(deps: AssetsDeps): Assets {
     });
   }
 
-  function versionMismatch(
-    envelopeVersion: string,
-    url: string,
-    zones?: string[],
-  ): boolean {
-    // A page whose payload names no version asserts none, as on the server.
-    if (
-      envelopeVersion === "" ||
-      knownVersion === "" ||
-      envelopeVersion === knownVersion
-    )
-      return false;
-    const target = sameOrigin(url, doc);
-    if (target === undefined) {
-      fail("cross-origin reload refused", zones, url);
-      return true;
-    }
-    // The page a reload for this version produced still mismatches, so a stale CDN
-    // is serving the old bundle and the page stays put.
-    if (!guard.leave(`version ${envelopeVersion}`, () => navigate(target)))
-      fail("version mismatch after reload", zones, url);
-    return true;
+  // A page whose payload names no version asserts none, as on the server.
+  const stale = (version: string): boolean =>
+    version !== "" && knownVersion !== "" && version !== knownVersion;
+
+  // The page this load produces still mismatches when a stale CDN serves the old one.
+  function renew(version: string, zones?: string[]): void {
+    leaves.once(`version ${version}`, undefined, () =>
+      fail("version mismatch after reload", zones),
+    );
   }
 
   function release(current: boolean): void {
-    if (!current && !guard.leave("release", () => navigate(doc.location.href)))
-      fail("runtime of another release");
+    if (!current)
+      leaves.once("release", undefined, () => fail("runtime of another release"));
   }
 
   const exposed = {
@@ -397,7 +310,8 @@ export function createAssets(deps: AssetsDeps): Assets {
     version: () => knownVersion,
     pin: (version) => void (knownVersion = version),
     release,
-    versionMismatch,
+    stale,
+    renew,
   } satisfies Omit<Assets, "_reset"> as Assets;
 
   TEST: {

@@ -23,9 +23,10 @@ from next.forms import (
 )
 from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.responses import MISSING_ORIGIN
+from next.forms.signals import action_dispatched
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.pages.loaders import _load_python_module
-from next.testing import NextClient, envelope_of
+from next.testing import NextClient, capture_signals, envelope_of
 from tests.support import bound_dependency, routed, write_page
 from tests.support.cases.admission import RAN
 from tests.support.statements import group_reads
@@ -417,6 +418,17 @@ def group_retire(request: HttpRequest, group: DObject[Group]) -> HttpResponse:
     return Patches(request).morph(zone="shown").response()
 
 
+@action("group_retire_loose", atomic=False)
+def group_retire_loose(request: HttpRequest, group: DObject[Group]) -> HttpResponse:
+    return group_retire(request, group)
+
+
+@action("group_close", form_class=GroupNoteForm)
+def group_close(group: DObject[Group], form: GroupNoteForm) -> None:
+    group.name = "t:retired"
+    group.save()
+
+
 @action("group_drop")
 def group_drop(request: HttpRequest, group: DObject[Group]) -> HttpResponse:
     Group.objects.filter(pk=group.pk).delete()
@@ -483,13 +495,64 @@ class TestGuardStepValuesAcrossAHandler:
         )
         assert response.content == b"POST"
 
-    def test_a_guard_redirect_after_the_write_answers_as_a_fresh_get(
-        self, guarded_zone: Group
+    @pytest.mark.parametrize(
+        ("name", "stored"),
+        [
+            pytest.param("group_retire", "t:old", id="rolled-back"),
+            pytest.param("group_retire_loose", "t:retired", id="no-transaction"),
+        ],
+    )
+    def test_a_guard_redirect_that_stops_the_handler_refuses_the_action(
+        self,
+        guarded_zone: Group,
+        django_capture_on_commit_callbacks,
+        name: str,
+        stored: str,
     ) -> None:
-        response = NextClient().post_action(
-            "group_retire", {}, origin=f"/{guarded_zone.pk}/", partial="shown"
-        )
-        assert (response.status_code, response["Location"]) == (302, "/retired/")
+        with (
+            capture_signals(action_dispatched) as recorder,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            response = NextClient().post_action(
+                name, {}, origin=f"/{guarded_zone.pk}/", partial="shown"
+            )
+        assert envelope_of(response).ops == [
+            {"op": "visit", "href": "/retired/", "refused": True}
+        ]
+        assert recorder.events == []
+        guarded_zone.refresh_from_db()
+        assert guarded_zone.name == stored
+
+    @pytest.mark.parametrize(
+        ("partial", "status"),
+        [
+            pytest.param("shown", 200, id="runtime"),
+            pytest.param(False, 302, id="no-runtime"),
+        ],
+    )
+    def test_a_guard_redirect_after_the_commit_reports_the_action_once(
+        self,
+        guarded_zone: Group,
+        django_capture_on_commit_callbacks,
+        partial,
+        status: int,
+    ) -> None:
+        with (
+            capture_signals(action_dispatched) as recorder,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            response = NextClient().post_action(
+                "group_close",
+                {"note": "x"},
+                origin=f"/{guarded_zone.pk}/",
+                partial=partial,
+            )
+        assert response.status_code == status
+        if partial:
+            assert envelope_of(response).ops == [{"op": "visit", "href": "/retired/"}]
+        assert [e.kwargs["response_status"] for e in recorder.events] == [status]
+        guarded_zone.refresh_from_db()
+        assert guarded_zone.name == "t:retired"
 
     def test_a_row_the_handler_deleted_answers_as_a_fresh_get(
         self, guarded_zone: Group

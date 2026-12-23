@@ -49,6 +49,7 @@ Under ``"off"`` the attribute turns nothing on.
 A link is prefetched only when the router would take it over, see :ref:`ref-router-takeover`, when its ``target`` stays in the page, and when it carries no ``download`` and no ``rel="external"``.
 Under the default ``ROUTER["SCOPE"]`` of ``"pages"`` that rules out every route of the route table that is no page, so a hover never sends a request to a plain Django view.
 A link on or inside an element with ``data-next-prefetch="off"``, ``data-next-confirm``, or ``data-next-action`` is never prefetched.
+A link to the page on screen is prefetched neither on intent nor in view, and one that names a place on it, such as ``#comments`` or ``#``, is left to the browser.
 Nothing is prefetched while the tab is hidden, while the browser reports Save-Data, or on a connection the browser rates ``2g`` or ``slow-2g``.
 
 Prefetches wait in one queue, and at most three run at once.
@@ -63,6 +64,20 @@ A link in view waits while the kept answers and the prefetches in flight reach `
 When it needs room, the oldest kept shell older than ``ROUTER["PREFETCH_TTL"]`` gives way, except the answer for the link the pointer rests on, and a fresher answer never does.
 The link of an answer that gave way is prefetched again only on intent.
 
+.. _topics-router-prefetch-mutation:
+
+Prefetch during a form submit
+-----------------------------
+
+A page rendered while a form is being saved could show the data from before the save, so prefetching pauses for every mutation.
+A mutation is a form or ``@action`` submit or any other request with an unsafe method, while an inline validation is none.
+
+- As the mutation starts, the cached answers, the prefetches in flight, and a press that waits for its click are dropped.
+- Until it ends, a hover, a press, and ``Next.router.prefetch()`` send nothing, and the pointer has to enter the link again afterwards.
+- A link in view keeps its place in the queue, and the queue goes on once no mutation is in flight and the last answer left the visitor on the page.
+
+A click is no prefetch and navigates as usual, see :ref:`topics-router-browser-leads`.
+
 The prefetch cache
 ------------------
 
@@ -71,13 +86,20 @@ An answer marked ``complete`` stays usable for ``ROUTER["PREFETCH_TTL"]`` second
 A URL with a usable answer is not asked again.
 ``ROUTER["PREFETCH_ENTRIES"]`` bounds the answers kept, ``16`` by default, and the oldest goes first.
 Only a ``2xx`` navigation envelope that names a layout chain and was not redirected is kept.
+A hover or viewport prefetch does not follow a redirect at all, so the link to a closed page never renders the login page.
 
 The first navigation to the URL takes the answer out of the cache and applies it at once.
 An answer the server marked ``complete`` is the whole page, so the navigation stops there and sends no request.
 For any other answer the navigation asks for the page at the click, beside the prefetched shell it applies, and the fresh render morphs over the shell as it arrives, see :doc:`browser`.
-A navigation to a URL whose prefetch is still in flight waits for that prefetch and sends nothing beside it, so a quick click or a tap costs the server one render.
 
-A complete answer then lands with no request, a shell lands and the request for the page leaves at that moment, and an answer that never came, such as a refusal or a failure, leaves the navigation to its own request.
+A navigation to a URL whose prefetch is still in flight never waits for it.
+It sends its own request at once and takes the answer that comes first.
+
+- A complete prefetched answer that comes first is the page, and the request stops.
+- A shell that comes first is shown, and the answer of the request morphs over it.
+- An answer of the request that comes first is the page, and the prefetch stops.
+
+A quick click or a tap therefore may cost the server two renders of the page.
 A URL still waiting in the queue leaves it, and the navigation asks for the page alone.
 A URL the router is already navigating to is not prefetched.
 
@@ -116,17 +138,17 @@ A press with another button, or with Shift, Ctrl, Alt, or Meta held, keeps the s
 The click that follows takes that response as its navigation and sends no request of its own.
 When a hover left a shell for the URL in the cache, the click lands that shell first and the response of the press morphs over it as it arrives.
 When the response streams, the navigation commits on its envelope and the boundaries fill as their jobs settle.
-A press sends nothing when the cache holds a fresh ``complete`` answer for the URL, when the URL was refused with ``204`` earlier, and while prefetches are paused.
+A press sends nothing when the cache holds a fresh ``complete`` answer for the URL, when the URL was refused with ``204`` earlier, while a mutation is in flight, and while prefetches are paused.
 A shell prefetch of the URL that waits in the queue is dropped by the press, and one already in flight runs on.
 
 A press that does not become a click ends in one of these ways.
 
 - The browser fires ``pointercancel``, as it does for a touch that turns into a scroll, ``dragstart``, or ``contextmenu``.
 - The pointer is released outside the link.
-- Another navigation starts.
+- Another navigation or a mutation starts.
 - One second passes without a click.
 
-An answer that arrived whole as a navigation envelope is kept in the prefetch cache, under the rules above.
+An answer that arrived whole as a navigation envelope is kept in the prefetch cache, under the rules above, unless a mutation ended the press.
 A response that is still streaming, or was redirected, is closed.
 A navigation that a ``router:before`` listener cancels closes the request of its press as well.
 
@@ -138,7 +160,7 @@ An answer asked for by the viewport alone uses ``rel="prefetch"`` instead, since
 An answer for an asset version other than the one the page holds is dropped unused.
 
 The cache is emptied with the snapshots, as :doc:`browser` lists.
-A non-``GET`` partial request, a clearing answer, a fresh CSRF token, a restore from the back-forward cache, and ``Next.router.flush()`` each empty it.
+The start and the end of a mutation, a clearing answer, a fresh CSRF token on a navigation, a restore from the back-forward cache, and ``Next.router.flush()`` each empty it.
 All but the restore also abort a prefetch in flight.
 
 Layer links
@@ -151,7 +173,8 @@ A hover, a link in view, and a press all send this one full request, and a ``dat
 
 The answer is kept under the URL, the zone, and the page on screen, apart from a navigation answer for the same URL, and the layer that opens takes it once.
 It stays usable for ``ROUTER["PREFETCH_TTL"]`` seconds, and only a ``2xx`` envelope that was not redirected is kept.
-A layer that opens while its prefetch or its press is in flight waits for it and sends nothing beside it, and one whose answer never came sends its own request.
+A layer that opens while its prefetch is in flight sends its own request at once, shows the usable answer that comes first, and stops the other request.
+A layer that opens while its press is in flight waits for that answer, and sends its own request when none came.
 A layer that closes first stops the request of its press.
 The refusals, the pause, the asset version check, and the flushes of this page apply to the layer answers as well.
 
@@ -202,13 +225,16 @@ The browser reacts to each.
 ``204`` with an empty body
    The browser asks for the URL no more for the life of the page.
 
-``429`` with ``Retry-After``
-   The browser pauses every prefetch for the seconds ``Retry-After`` names, and drops the links waiting in the queue, which come back the next time they scroll into view.
+``429`` or ``503``
+   The browser pauses every prefetch for the time ``Retry-After`` names, five minutes at most, and drops the links waiting in the queue, which come back the next time they scroll into view.
 
-A ``429`` without a usable ``Retry-After``, or a ``5xx``, pauses every prefetch for thirty seconds, a wait that doubles with each further failure up to five minutes, and a successful answer resets it.
+A ``429`` or a ``503`` without a usable ``Retry-After`` pauses prefetches for a random time of up to one second, and the limit doubles with each further overload up to five minutes.
+Every request the runtime sends to the same origin counts, a poll included, and an answer below ``500`` that comes after the pause resets the limit.
+Any other ``5xx`` pauses nothing.
+
 A full request meets the same answers.
-After a ``204``, a ``429``, or a ``5xx`` the press leaves nothing to adopt, and the click navigates with its own request.
-Any other answer that is no success, such as a ``404`` or a ``403``, goes to the click as it is, so the navigation loads the page in full and sends no third request.
+After a ``204``, a ``429``, or a ``503`` the press leaves nothing to adopt, and the click navigates with its own request.
+Any other answer that is no success, such as a ``404``, a ``403``, or a ``500``, goes to the click as it is, so the navigation shows the error page in place and sends no second request.
 A prefetch answer that carries ``X-Next-Router: clear`` empties the prefetch cache and drops every snapshot.
 
 Prefetching from code
@@ -216,7 +242,7 @@ Prefetching from code
 
 ``Next.router.prefetch(url)`` loads the router bundles when they are not loaded yet and prefetches ``url``.
 It ignores ``ROUTER["PREFETCH"]``, the hidden tab, and the connection.
-It follows every other rule of this page, the cache, the refusals, the pause, and the queue, where it counts as an intent.
+It follows every other rule of this page, the cache, the refusals, the pauses, and the queue, where it counts as an intent.
 A URL on another origin, under an excluded prefix, or remembered as an answer that is no envelope is not fetched.
 
 .. code-block:: javascript

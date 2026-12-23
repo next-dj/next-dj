@@ -71,7 +71,12 @@ The dispatcher runs the checks in the order below, see :ref:`topics-permissions-
 #. A ``Meta`` permission registered in a ``permissions.py`` and then ``has_object_permission`` run on the bound row, see :ref:`topics-forms-actions-dynamic-guards`.
 
 An anonymous POST is redirected to ``LOGIN_URL`` with the return page as ``next``, the host of the layer for a POST fired inside one and the origin path otherwise, and a broken ``page.py`` over the owner refuses the action as it closes the pages.
-A refusal of the rule or of a guard step that raises ``PermissionDenied`` answers 403 and sends ``form_access_denied`` with ``layer="page"`` and ``reason="denied"``, while a response a guard step returns answers the POST as it is and sends no signal.
+A refusal of the rule or of a guard step that raises ``PermissionDenied`` answers 403 and sends ``form_access_denied`` with ``layer="page"`` and ``reason="denied"``, while a response a guard step returns answers the POST and sends no signal.
+
+A POST without the client runtime gets the redirect of a refusal as it is.
+A POST the runtime sends gets it as a ``visit`` operation marked ``refused``, with the cookies of the redirect and every header that does not describe its body.
+Any other response of a refusal is the same with and without the runtime.
+An inline validation that is refused this way answers with no operation, so it tells an anonymous caller nothing about the form and moves no page.
 
 Cross-site posts and resends
 ----------------------------

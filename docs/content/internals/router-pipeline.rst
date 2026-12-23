@@ -139,7 +139,8 @@ A visit
 ~~~~~~~
 
 ``router.ts`` owns plain same-origin links and GET forms, under the default scope only those whose URL the route table of ``routes.ts`` names as a page.
-The table loads once at boot from the URL in ``$router.routes``, and ``decide`` holds an activation that arrives earlier until the table settles, then visits it in place or calls ``host.assign``.
+The table loads once at boot from the URL in ``$router.routes``, and ``decide`` holds an activation that arrives earlier until the table settles, then visits it in place or leaves for the URL through ``leave.ts``.
+``claim`` answers no for a URL that names a place on the page shown, ``#`` included, and yes for the page itself.
 ``isPage`` decodes the path, refuses one past 512 characters or holding a control character, cuts the script prefix, and lets the first row that matches decide, reading the path again with a slash while the table says the server appends one.
 
 It sends the request with the layouts on screen and reads the envelope.
@@ -148,14 +149,55 @@ The first envelope of a visit swaps the slot with ``swap.ts``, which carries per
 ``commit`` then records the new chain, so the next navigation declares what is now on screen.
 A visit in flight is aborted by the next one, and the progress bar shows only when a visit outlives its delay.
 
+A visit and a mutation
+~~~~~~~~~~~~~~~~~~~~~~
+
+Each visit is an action with a turn of its own, see :ref:`internals-client-runtime-leaves`.
+An applied envelope lands that action, one that opens a layer included, which drops the leaves of older actions and the load the page owes.
+
+A ``Trip`` is the visit from its activation to its end, and a ``Visit`` is one attempt at its page.
+The trip holds what outlives an attempt, the action with its turn, whether ``router:before`` let it through, and whether it replaces the history entry.
+
+``onMutation`` serves the ``mutation`` handler of the kernel, which the wire calls as a mutation starts.
+It halts the attempt of a trip with no envelope landed, one that still waits in ``decide`` included, and returns a function the wire calls with the ``Outcome``.
+That function starts a new attempt when each of these holds, and closes the trip otherwise.
+
+- The outcome is ``ok`` or ``dropped``, or the trip is a Back or Forward step, whose address has moved already.
+- The answer did not ask to leave.
+- No later action has moved the page.
+
+A newer visit takes the place of a halted trip, which then never starts again.
+The mutation that halted a trip is the one that restarts it, and ``held`` on the trip keeps every other mutation from halting it once more.
+A mutation marked ``background`` passes no action and halts nothing.
+
+``passes`` fires ``router:before`` and remembers a yes on the trip, so a later attempt does not ask again, and a no closes the trip.
+A trip halted in ``decide`` was not asked yet, so its question comes with the new attempt.
+
+An answer with ``X-Next-Router: clear`` halts a trip with nothing landed and leaves for its URL, so the target is asked in the new session.
+It asks ``passes`` first when the trip has not been asked, and a no loads nothing.
+
+The epoch
+~~~~~~~~~
+
+``epoch`` counts the mutations and the cleared sessions, and it is ``NaN`` while a mutation is in flight, so it equals nothing then.
+A visit and a prefetch remember the epoch they were asked in.
+``commit`` keeps a page out of the snapshots and ``store`` keeps an answer out of the prefetch cache when that epoch differs from the current one, because either may show data from before the write.
+Both caches are also flushed as a mutation starts and as it ends, before its action closes, so a leave or a visit that waited for it finds none of the old answers.
+
 Prefetch and press
 ~~~~~~~~~~~~~~~~~~
 
 ``next/client/prefetch.ts`` lives in the intent chunk.
-Hover and focus wishes wait out a delay, a viewport wish waits for a spare slot, and a press or a touch sends the full request at once, so the click that usually follows finds it under way.
-All of them share one request limit.
+Hover and focus wishes wait out a delay, and a viewport wish waits for a spare slot.
+A press sends the full request at once when ``ROUTER["PRESS"]`` covers its pointer, so the click that usually follows finds it under way, and any other press or touch makes a wish without the delay.
+The wishes share one request limit, and a full request leaves outside it.
 A visit takes its answer from the cache or from the press in flight, never both for one URL.
-A 429 or a 5xx pauses every prefetch for the ``Retry-After`` time or a doubling pause, and a 204 refuses the one page for good.
+It adopts a wish in flight through ``adopt`` and sends its own request beside it, and the first answer stops the other when it holds the whole page.
+A layer does the same through ``race``.
+
+While a mutation is in flight ``writing`` holds every send.
+``drop`` then clears the cache, the press, the hover timer, and the urgent wishes, and keeps the wishes of links in view, which ``sendWishes`` picks up when the mutation left the page in place.
+A 429 or a 503 opens the overload breaker of the origin in ``wire.ts`` for the ``Retry-After`` time or a doubling pause, which holds every prefetch and poll back, and a 204 refuses the one page for good.
 
 Snapshots and history
 ~~~~~~~~~~~~~~~~~~~~~
@@ -168,12 +210,15 @@ The router clear, which login and logout send, drops the snapshots that may show
 When a navigation becomes a full load
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The client calls ``visitHard`` in each of these cases.
+The client calls ``visitHard`` in each of these cases, and the load is the leave of that visit, ranked like the leave of any action.
 
 - The envelope holds a ``visit`` operation, which the server sends for a root or head that differs, a page that opts out, a cleared router, and a swap that would lose a script.
-- The answer is not ok, and a plain document the router does not extract loads whole.
+- The answer is the ``409`` of another asset version.
+- The answer is a ``2xx`` the router does not read as an envelope, a stream, or an extracted document.
 - The envelope is malformed, or its operations fail to apply.
-- The request fails.
+- The request fails or outlives its deadline.
+
+Any other error answer lands in place with the page it carries, and one that carries none leaves the page on screen.
 
 The script case is decided on the server by ``scripted`` in ``next/router/navigation/cuts.py`` through ``dropped_script`` of ``next/assets/runtime.py``.
 A swap runs an inline script only under the nonce of the response, so a ``src`` script or an inline script without it turns the cut into a ``VISIT`` with the reason ``script``.
@@ -198,6 +243,8 @@ Where to look
      - ``next/router/lifecycle.py`` for the gate and ``next/client/prefetch.ts``
    * - Back shows the wrong page
      - ``next/client/history.ts`` and ``next/client/router.ts``
+   * - A form and a link end on the wrong page
+     - ``next/client/leave.ts``, then ``onMutation`` in ``next/client/router.ts``
 
 See also
 --------

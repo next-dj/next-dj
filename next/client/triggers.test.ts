@@ -7,11 +7,11 @@ import {
   manualPollClock,
   manualVisibility,
   resolved,
+  triggersOf,
   unloaded,
 } from "./test-doubles";
 import { createForms } from "./forms";
 import type { FormsFactory } from "./forms";
-import { createTriggers } from "./triggers";
 import { createDiagnostics } from "./diagnostics";
 import { markBusy } from "./protocol";
 import type { IntersectionAdapter, TriggerDeps, Triggers } from "./triggers";
@@ -89,14 +89,14 @@ async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function makeTriggers(over: Partial<Parameters<typeof createTriggers>[0]> = {}): {
+function makeTriggers(over: Partial<TriggerDeps> = {}): {
   triggers: Triggers;
   requests: Request[];
   aborted: string[];
 } {
   const requests: Request[] = [];
   const aborted: string[] = [];
-  const triggers = createTriggers({
+  const triggers = triggersOf({
     fetch: (request) => void requests.push(request),
     abort: (zone) => aborted.push(zone),
     document,
@@ -1170,7 +1170,7 @@ describe("default observer", () => {
       '<a id="more" href="/p2/" data-next-merge="append" data-next-target="list" ' +
       'data-next-defer="visible" data-next-margin="200px">more</a>';
     const requests: Request[] = [];
-    const triggers = createTriggers({
+    const triggers = triggersOf({
       fetch: (request) => void requests.push(request),
       abort: () => undefined,
       document,
@@ -2182,7 +2182,7 @@ describe("the pending marks of an action form submit", () => {
   }
 
   // A fetch held open until the case settles it with the outcome it chooses.
-  function held(over: Pick<TriggerDeps, "locked"> = {}) {
+  function held(over: Partial<Pick<TriggerDeps, "locked">> = {}) {
     const requests: Request[] = [];
     const settles: ((outcome?: { status: string }) => void)[] = [];
     const bus: { event: string; detail: Record<string, unknown> }[] = [];

@@ -17,6 +17,7 @@ from next.lifecycle import Gate, ResponseSource, Share
 from next.partial.headers import partial_intent, set_partial_vary
 from next.partial.lifecycle import stream_of
 from next.requests import RequestKind, depth_of, purpose_of
+from next.utils import redirects
 
 from . import navigation
 from .declarations import page_router
@@ -208,7 +209,7 @@ def _navigation_finished(
     """
     request = call.request
     if call.source is ResponseSource.BUILT:
-        if navigation.redirects(response) or navigation.errs(response):
+        if redirects(response) or navigation.errs(response):
             return navigation.passed(response, request)
         return navigation.stamp(navigation.answered(visit_envelope(request)), request)
     held = _navigation(call)

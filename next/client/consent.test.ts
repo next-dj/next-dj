@@ -202,18 +202,21 @@ describe("consent cookie attributes", () => {
 describe("consent without a payload", () => {
   afterEach(clearCookies);
 
-  it("defaults the clock, reload and document", () => {
-    const consent = createConsent({ dispatch: () => undefined });
+  it("defaults the clock and document", () => {
+    const consent = createConsent({
+      dispatch: () => undefined,
+      reload: () => undefined,
+    });
     consent.acceptAll();
     expect(cookie("next_consent")).toMatch(/^2::\d+$/);
   });
 
-  it("reloads the document it writes to and follows its scheme", () => {
+  it("asks for a reload and follows the scheme of the document it writes to", () => {
     const writes: string[] = [];
     const reload = vi.fn();
-    // jsdom pins location to plain http and cannot reload, so a stub stands in.
+    // jsdom pins location to plain http, so a stub stands in.
     const stub = {
-      location: { protocol: "https:", reload },
+      location: { protocol: "https:" },
       get cookie() {
         return "";
       },
@@ -223,7 +226,11 @@ describe("consent without a payload", () => {
       dispatchEvent: () => true,
       querySelectorAll: () => [],
     } as unknown as Document;
-    const consent = createConsent({ dispatch: () => undefined, document: stub });
+    const consent = createConsent({
+      dispatch: () => undefined,
+      document: stub,
+      reload,
+    });
     consent._configure(CONFIG);
     consent.update({ analytics: true }, { reload: true });
     expect(writes).toEqual([expect.stringMatching(/; secure$/)]);
@@ -371,6 +378,7 @@ describe("consented markup", () => {
     const revealed: Element[][] = [];
     const consent = createConsent({
       dispatch: () => undefined,
+      reload: () => undefined,
       onReveal: (nodes) => revealed.push([...nodes]),
     });
     consent._configure(CONFIG);

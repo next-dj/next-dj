@@ -196,7 +196,9 @@ A reload never renders the page template, so a condition around the call, such a
 A visitor who loses that access keeps loading the component with the token already in the page until it expires after ``MAX_AGE``.
 The access a client-trip boundary needs is therefore written where a reload checks it, as an access rule of the component, as an access rule of the page, or as a page callable declared ``@context(..., guard=True)``, and each of them refuses the reload of a visitor who no longer passes it.
 A reload asks the page rule and runs the guard steps against a GET visit of the page URL, before it opens the token, and it never runs the ``render()`` of the page.
-A login redirect of the rule and a response a guard step returns reach the client as they are, any 403 carries ``X-Next-Reload: refused``, and a 404 or a 400 a guard step raises answers the reload as the page answers a visit.
+A login redirect of the rule and a response a guard step returns reach the client as they are.
+The client follows no redirect of a boundary request and loads the page again instead, so the token stays with the page and the visitor meets the redirect there.
+Any 403 carries ``X-Next-Reload: refused``, and a 404 or a 400 a guard step raises answers the reload as the page answers a visit.
 The component itself renders against that visit too, so its request is a ``GET`` whose query and body carry no token.
 
 What reaches the client

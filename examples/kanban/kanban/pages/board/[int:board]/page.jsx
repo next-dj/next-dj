@@ -53,9 +53,17 @@ function dropCardLocally(columns, cardId) {
   );
 }
 
+const holdsCard = (columns, cardId) =>
+  columns.some((col) => col.cards.some((card) => card.id === cardId));
+
+function addConfirmedCard(columns, columnId, card) {
+  return holdsCard(columns, card.id)
+    ? columns
+    : appendCardLocally(columns, columnId, card);
+}
+
 function namePendingCard(columns, pendingId, cardId) {
-  const known = columns.some((col) => col.cards.some((card) => card.id === cardId));
-  if (known) return dropCardLocally(columns, pendingId);
+  if (holdsCard(columns, cardId)) return dropCardLocally(columns, pendingId);
   return columns.map((col) => ({
     ...col,
     cards: col.cards.map((card) =>
@@ -124,11 +132,11 @@ function firstHolders(dragging) {
   );
 }
 
-// The create action answers with a redirect that carries the new row id, so the
-// followed response URL is where the client learns which card it just drew.
-function readCreatedId(responseUrl) {
-  if (!responseUrl) return null;
-  const raw = new URL(responseUrl, window.location.href).searchParams.get("created");
+// The create action redirects to a URL that carries the new row id, so the location
+// of its outcome is where the client learns which card it just drew.
+function readCreatedId(location) {
+  if (!location) return null;
+  const raw = new URL(location, window.location.href).searchParams.get("created");
   const id = Number(raw);
   return raw && Number.isInteger(id) ? id : null;
 }
@@ -244,13 +252,9 @@ export function Board() {
     const partial = window.Next?.partial;
     if (!ctx.create_card_url || !partial?.submit || !text) return;
     const pendingId = `pending-${(pendingSeq.current += 1)}`;
+    const card = { title: text, excerpt: "" };
     setColumns((cols) =>
-      appendCardLocally(cols, columnId, {
-        id: pendingId,
-        title: text,
-        excerpt: "",
-        pending: true,
-      }),
+      appendCardLocally(cols, columnId, { ...card, id: pendingId, pending: true }),
     );
     setErrorMsg(null);
     const outcome = await partial.submit({
@@ -261,6 +265,11 @@ export function Board() {
     const { status, location } = outcome;
     const cardId = status === "ok" ? readCreatedId(location) : null;
     if (cardId !== null) {
+      // The page stays and the stream skips its own echo, so nothing else brings it.
+      serverColumns.current = addConfirmedCard(serverColumns.current, columnId, {
+        ...card,
+        id: cardId,
+      });
       setColumns((cols) => namePendingCard(cols, pendingId, cardId));
       return;
     }

@@ -337,16 +337,32 @@ def test_post_that_fails_csrf_is_stale_and_retried_over_http(
     }
 
 
+@pytest.mark.parametrize(
+    ("headers", "status", "refused"),
+    [
+        pytest.param({}, 302, False, id="no-runtime"),
+        pytest.param({"X-Next-Request": "1"}, 200, True, id="runtime"),
+    ],
+)
 def test_anonymous_guarded_action_answers_as_over_http(
-    app: ASGI3Application, ticket: SocketTicket, csrf: tuple[str, str]
+    app: ASGI3Application,
+    ticket: SocketTicket,
+    csrf: tuple[str, str],
+    headers: dict[str, str],
+    status: int,
+    *,
+    refused: bool,
 ) -> None:
     secret, token = csrf
+    path = _url("tunnel_guarded")
     data = {"csrfmiddlewaretoken": token}
-    plain = _http(ticket, _url("tunnel_guarded"), data, secret=secret)
+    plain = _http(ticket, path, data, secret=secret, headers=headers)
     tunneled = async_to_sync(_tunnel)(
-        app, ticket, _frame(_url("tunnel_guarded"), data), secret=secret
+        app, ticket, _frame(path, data, headers), secret=secret
     )
-    assert plain.status_code in {302, 403}
+    assert plain.status_code == status
+    assert (b'"refused":true' in plain.content) is refused
+    assert plain["X-Next-Transport"] == "any"
     assert tunneled == _comparable(plain)
 
 

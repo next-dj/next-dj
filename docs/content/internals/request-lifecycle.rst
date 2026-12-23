@@ -359,6 +359,7 @@ They compose the markup from ``composed_template_for``, the compiled static body
 
 The refusal each row sends differs, deliberately.
 An action POST answers what a visit of the origin answers, the login redirect of the rule, a response a guard step returned, a 403, or the 404 of a missing row.
+A redirect among them reaches the client runtime as a ``visit`` marked ``refused``, see :doc:`action-dispatch`, and a client without the runtime as the redirect itself.
 Only a raised ``PermissionDenied`` sends ``form_access_denied``, so a 403 response a guard step returns answers the POST without the signal.
 The wizard row asks the page of the next step before it renders the zone of that step, and a refusal falls back to the plain step redirect the runtime-free path already sends, carrying the partial ``Vary`` set.
 ``Patches.morph_zone``, ``Patches.morph(zone=..., page=...)``, and ``Patches.morph_url`` raise ``ForeignPageNotAuthorizedError`` with the status of the refusal, because they are public API a handler can call with any posted origin behind it.

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAssets, createGuard, nativeLinkLoader } from "./assets";
-import type { LinkLoader, SessionStore } from "./assets";
+import { createAssets, nativeLinkLoader } from "./assets";
+import type { AssetsDeps, LinkLoader } from "./assets";
 import type { Asset } from "./apply";
+import type { LeavesDeps } from "./leave";
+import { leavesOf, memorySession } from "./test-doubles";
 import type { Clock } from "./wire";
 
 interface Dispatched {
@@ -11,15 +13,6 @@ interface Dispatched {
 
 function fakeClock(): Clock {
   return { now: () => 0, setTimeout: () => 1, clearTimeout: () => undefined };
-}
-
-function memorySession(): SessionStore {
-  const store = new Map<string, string>();
-  return {
-    get: (key) => store.get(key) ?? null,
-    set: (key, value) => void store.set(key, value),
-    remove: (key) => void store.delete(key),
-  };
 }
 
 function css(url: string): Asset {
@@ -42,7 +35,11 @@ function inlineModule(body: string): Asset {
   return { kind: "module", url: "", inline: body, load: "module" };
 }
 
-function makeAssets(over: Partial<Parameters<typeof createAssets>[0]> = {}) {
+function makeAssets({
+  reload = () => undefined,
+  session = memorySession(),
+  ...over
+}: Partial<Omit<AssetsDeps, "leaves"> & Pick<LeavesDeps, "reload" | "session">> = {}) {
   const dispatched: Dispatched[] = [];
   const loaded: string[] = [];
   const loadLink: LinkLoader = (url, _nonce, done) => {
@@ -54,8 +51,7 @@ function makeAssets(over: Partial<Parameters<typeof createAssets>[0]> = {}) {
     document,
     clock: fakeClock(),
     loadLink,
-    navigate: () => undefined,
-    session: memorySession(),
+    leaves: leavesOf({ reload, session }),
     cssTimeoutMs: 10,
     ...over,
   });
@@ -967,225 +963,112 @@ describe("version safeguard and reload-once", () => {
   });
 
   it("asserts nothing while the payload named no version, and learns none", () => {
-    const navigate = vi.fn();
-    const { assets } = makeAssets({ navigate });
-    expect(assets.versionMismatch("v1", "/here/")).toBe(false);
-    expect(navigate).not.toHaveBeenCalled();
+    const { assets } = makeAssets();
+    expect(assets.stale("v1")).toBe(false);
     expect(assets.version()).toBe("");
   });
 
   it("checks the very first envelope against the pinned payload version", () => {
-    const navigate = vi.fn();
-    const { assets } = makeAssets({ navigate, session: memorySession() });
+    const { assets } = makeAssets();
     assets.pin("v1");
     expect(assets.version()).toBe("v1");
-    expect(assets.versionMismatch("v1", "/here/")).toBe(false);
-    expect(assets.versionMismatch("v2", "/here/")).toBe(true);
-    expect(navigate).toHaveBeenCalledWith(`${location.origin}/here/`);
+    expect(assets.stale("v1")).toBe(false);
+    expect(assets.stale("")).toBe(false);
+    expect(assets.stale("v2")).toBe(true);
   });
 
-  it("visits once on a mismatch and reports on the page that visit produced", () => {
-    const navigate = vi.fn();
+  it("reloads once for a version and reports on the page that reload produced", () => {
+    const reload = vi.fn();
     const session = memorySession();
-    const made = makeAssets({ navigate, session });
-    made.assets.pin("v1");
-    expect(made.assets.versionMismatch("v2", "/here/")).toBe(true);
-    expect(navigate).toHaveBeenCalledWith(`${location.origin}/here/`);
+    const made = makeAssets({ reload, session });
+    made.assets.renew("v2");
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(made.dispatched).toEqual([]);
 
-    const second = makeAssets({ navigate, session });
-    second.assets.pin("v1");
-    expect(second.assets.versionMismatch("v2", "/here/")).toBe(true);
+    const second = makeAssets({ reload, session });
+    second.assets.renew("v2");
     const err = second.dispatched.find((d) => d.event === "partial:error");
     expect(err!.detail.kind).toBe("asset");
-    expect(err!.detail.url).toBe("/here/");
-    expect(navigate).toHaveBeenCalledTimes(1);
-  });
-
-  it("reloads a double-slash page on its own origin", () => {
-    const navigate = vi.fn();
-    const { assets } = makeAssets({ navigate, session: memorySession() });
-    assets.pin("v1");
-    expect(assets.versionMismatch("v2", "//attacker.example/x/")).toBe(true);
-    expect(navigate).toHaveBeenCalledWith(`${location.origin}//attacker.example/x/`);
-  });
-
-  it("refuses a reload that would leave the page's origin", () => {
-    const navigate = vi.fn();
-    const made = makeAssets({ navigate, session: memorySession() });
-    made.assets.pin("v1");
-    expect(made.assets.versionMismatch("v2", "https://attacker.example/")).toBe(true);
-    expect(navigate).not.toHaveBeenCalled();
-    const err = made.dispatched.find((d) => d.event === "partial:error");
-    expect(err!.detail.kind).toBe("asset");
-    expect(err!.detail.url).toBe("https://attacker.example/");
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("names the zones of the envelope on a version error, none when it named none", () => {
-    const made = makeAssets({ session: memorySession() });
-    made.assets.pin("v1");
-    made.assets.versionMismatch("v2", "https://attacker.example/", ["cart"]);
-    made.assets.versionMismatch("v2", "https://attacker.example/");
+    const session = memorySession();
+    makeAssets({ session }).assets.renew("v2");
+    const made = makeAssets({ session });
+    made.assets.renew("v2", ["cart"]);
+    made.assets.renew("v2");
     const errors = made.dispatched.filter((d) => d.event === "partial:error");
     expect(errors.map((d) => d.detail.zones)).toEqual([["cart"], undefined]);
     expect("zones" in errors[1]!.detail).toBe(false);
   });
 
-  it("visits again for a newer version on the page an earlier visit produced", () => {
-    const navigate = vi.fn();
+  it("reloads again for a newer version on the page an earlier reload produced", () => {
+    const reload = vi.fn();
     const session = memorySession();
-    const first = makeAssets({ navigate, session });
-    first.assets.pin("v1");
-    expect(first.assets.versionMismatch("v2", "/page/")).toBe(true);
-    const second = makeAssets({ navigate, session });
-    second.assets.pin("v2");
-    expect(second.assets.versionMismatch("v3", "/page/")).toBe(true);
-    expect(navigate).toHaveBeenCalledTimes(2);
+    makeAssets({ reload, session }).assets.renew("v2");
+    const second = makeAssets({ reload, session });
+    second.assets.renew("v3");
+    expect(reload).toHaveBeenCalledTimes(2);
     expect(second.dispatched).toEqual([]);
   });
 
   it("stays put on every page while the same version keeps mismatching", () => {
-    const navigate = vi.fn();
+    const reload = vi.fn();
     const session = memorySession();
     const pages = [1, 2, 3].map(() => {
-      const made = makeAssets({ navigate, session });
-      made.assets.pin("v1");
-      made.assets.versionMismatch("v2", "/here/");
+      const made = makeAssets({ reload, session });
+      made.assets.renew("v2");
       return made.dispatched.filter((d) => d.event === "partial:error").length;
     });
     expect(pages).toEqual([0, 1, 1]);
-    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("visits again from a page the mismatch spared, as that page hands on nothing", () => {
-    const navigate = vi.fn();
+  it("reloads again from a page the mismatch spared, as that page hands on nothing", () => {
+    const reload = vi.fn();
     const session = memorySession();
-    const first = makeAssets({ navigate, session });
-    first.assets.pin("v1");
-    first.assets.versionMismatch("v2", "/here/");
-    makeAssets({ navigate, session }).assets.pin("v2");
-    const third = makeAssets({ navigate, session });
-    third.assets.pin("v1");
-    third.assets.versionMismatch("v2", "/here/");
-    expect(navigate).toHaveBeenCalledTimes(2);
+    makeAssets({ reload, session }).assets.renew("v2");
+    makeAssets({ reload, session }).assets.pin("v2");
+    const third = makeAssets({ reload, session });
+    third.assets.renew("v2");
+    expect(reload).toHaveBeenCalledTimes(2);
     expect(third.dispatched).toEqual([]);
-  });
-});
-
-describe("the leave guard", () => {
-  it("leaves nothing over a store that keeps nothing, as no loop could be stopped", () => {
-    const go = vi.fn();
-    const guard = createGuard({
-      get: () => null,
-      set: () => undefined,
-      remove: () => undefined,
-    });
-    expect(guard.leave("release", go)).toBe(false);
-    expect(go).not.toHaveBeenCalled();
-  });
-
-  it("hands every cause of a page on, each refused on the page it produced", () => {
-    const session = memorySession();
-    const go = vi.fn();
-    const first = createGuard(session);
-    expect(first.leave("a", go)).toBe(true);
-    expect(first.leave("b", go)).toBe(true);
-    const second = createGuard(session);
-    expect(second.leave("b", go)).toBe(false);
-    expect(second.leave("a", go)).toBe(false);
-    expect(second.leave("c", go)).toBe(true);
-    expect(go).toHaveBeenCalledTimes(3);
-  });
-
-  it("stops two pages that send each other away after a bounded chain", () => {
-    const session = memorySession();
-    const go = vi.fn();
-    const left = ["/b/", "/a/", "/b/"].map((cause) =>
-      createGuard(session).leave(cause, go),
-    );
-    expect(left).toEqual([true, true, false]);
-    expect(go).toHaveBeenCalledTimes(2);
-  });
-
-  it("stops a chain of leaves to an address that changes every time", () => {
-    const session = memorySession();
-    const go = vi.fn();
-    const left = [1, 2, 3].map((id) =>
-      createGuard(session).leave(`/challenge?id=${id}`, go),
-    );
-    expect(left).toEqual([true, true, false]);
-  });
-
-  it("lets every page reached by hand leave once more, the chain starting over", () => {
-    const session = memorySession();
-    const go = vi.fn();
-    createGuard(session).leave("/a/", go);
-    createGuard(session);
-    expect(createGuard(session).leave("/b/", go)).toBe(true);
-    expect(createGuard(session).leave("/c/", go)).toBe(true);
-    expect(go).toHaveBeenCalledTimes(3);
-  });
-
-  it("forgets a healed cause, both the one it came from and the one it refused", () => {
-    const session = memorySession();
-    const go = vi.fn();
-    createGuard(session).leave("a", go);
-    const second = createGuard(session);
-    second.heal("a");
-    expect(session.get("next:left")).toBeNull();
-    expect(second.leave("a", go)).toBe(true);
-    session.set("next:left", "0\na");
-    const third = createGuard(session);
-    expect(third.leave("a", go)).toBe(false);
-    third.heal("a");
-    expect(session.get("next:left")).toBe("0");
-    expect(third.leave("a", go)).toBe(true);
-    expect(go).toHaveBeenCalledTimes(3);
-  });
-
-  it("keeps the chain a healed cause was part of, so a heal reopens no loop", () => {
-    const session = memorySession();
-    const go = vi.fn();
-    createGuard(session).leave("a", go);
-    createGuard(session).leave("b", go);
-    const third = createGuard(session);
-    third.heal("b");
-    expect(third.leave("b", go)).toBe(false);
-    expect(go).toHaveBeenCalledTimes(2);
   });
 });
 
 describe("the release guard", () => {
   it("reloads the page once for a runtime of another release", () => {
-    const navigate = vi.fn();
+    const reload = vi.fn();
     const session = memorySession();
-    const made = makeAssets({ navigate, session });
+    const made = makeAssets({ reload, session });
     made.assets.release(false);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith(location.href);
+    expect(reload).toHaveBeenCalledTimes(1);
     expect(made.dispatched).toEqual([]);
   });
 
   it("reports instead of reloading again while the release still differs", () => {
-    const navigate = vi.fn();
+    const reload = vi.fn();
     const session = memorySession();
-    makeAssets({ navigate, session }).assets.release(false);
-    const second = makeAssets({ navigate, session });
+    makeAssets({ reload, session }).assets.release(false);
+    const second = makeAssets({ reload, session });
     second.assets.release(false);
     second.assets.release(false);
-    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledTimes(1);
     const errors = second.dispatched.filter((d) => d.event === "partial:error");
     expect(errors).toHaveLength(2);
     expect(errors[0]!.detail.kind).toBe("asset");
   });
 
   it("reloads again from a page that booted on the matching release", () => {
-    const navigate = vi.fn();
+    const reload = vi.fn();
     const session = memorySession();
-    makeAssets({ navigate, session }).assets.release(false);
-    const matching = makeAssets({ navigate, session });
+    makeAssets({ reload, session }).assets.release(false);
+    const matching = makeAssets({ reload, session });
     matching.assets.release(true);
-    const later = makeAssets({ navigate, session });
+    const later = makeAssets({ reload, session });
     later.assets.release(false);
-    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(reload).toHaveBeenCalledTimes(2);
     expect([...matching.dispatched, ...later.dispatched]).toEqual([]);
   });
 });

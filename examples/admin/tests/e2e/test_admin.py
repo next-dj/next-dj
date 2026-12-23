@@ -3,20 +3,25 @@ from collections.abc import Callable
 
 import pytest
 from django.contrib.auth.models import User
+from django.contrib.sessions.models import Session
 from e2e_support.browser import (
+    HeldRequests,
     PageProbe,
     applied_count,
     expect_no_partial_request,
+    hold_requests,
     request_baseline,
     wait_for_apply,
     wait_for_runtime,
 )
 from library.models import Book, Chapter
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Request, expect
 
 
 pytestmark = pytest.mark.e2e
 
+DASHBOARD_PANELS = "dashboard-panels"
+HISTORY_PATHS = "() => navigation.entries().map(entry => new URL(entry.url).pathname)"
 DIALOG = "dialog[data-next-dialog]"
 BULK_TOGGLE = "thead input[data-bulk-toggle]"
 ROW_BOXES = "tbody input[name='_selected_action']"
@@ -170,6 +175,144 @@ def test_signing_out_clears_the_session_and_relocks_the_dashboard(
 
     expect(page).to_have_url(LOGIN_URL)
     expect(page.locator("#id_password")).to_be_visible()
+
+
+def is_panel_poll(request: Request) -> bool:
+    return DASHBOARD_PANELS in request.headers.get("x-next-zone", "")
+
+
+def is_document(request: Request) -> bool:
+    return request.resource_type == "document"
+
+
+def open_ticking_dashboard(page: Page, base_url: str) -> None:
+    page.clock.install()
+    page.goto(f"{base_url}/admin/")
+    wait_for_runtime(page)
+
+
+def hold_the_next_poll(page: Page, base_url: str) -> HeldRequests:
+    polled = hold_requests(page, f"{base_url}/admin/", is_panel_poll)
+    with page.expect_request(is_panel_poll):
+        page.clock.run_for(5_000)
+    return polled
+
+
+def answer_the_poll_with_the_login(
+    page: Page, base_url: str, polled: HeldRequests, probe: PageProbe
+) -> None:
+    login = f"{base_url}/admin/login/?next=/admin/"
+    with (
+        page.expect_console_message(lambda message: "400" in message.text),
+        page.expect_response(
+            lambda response: response.url == login and response.status == 400
+        ),
+    ):
+        polled.release()
+    assert probe.bad_responses == [f"400 {login}"]
+    assert [entry for entry in probe.console if "400" not in entry] == []
+    probe.bad_responses.clear()
+    probe.console.clear()
+
+
+def test_signing_out_wins_over_a_poll_the_ended_session_answers(
+    page: Page, base_url: str, signed_in: None, next_probe: PageProbe
+) -> None:
+    open_ticking_dashboard(page, base_url)
+    polled = hold_the_next_poll(page, base_url)
+    farewell = hold_requests(page, f"{base_url}/admin/logout/")
+
+    with page.expect_request(f"{base_url}/admin/logout/"):
+        page.get_by_role("button", name="Sign out").click()
+    answer_the_poll_with_the_login(page, base_url, polled, next_probe)
+    farewell.release()
+
+    expect(page.get_by_text("You have been signed out.")).to_be_visible()
+    expect(page).to_have_url(f"{base_url}/admin/logout/")
+    assert page.evaluate(HISTORY_PATHS) == ["/admin/", "/admin/logout/"]
+
+
+def test_signing_out_drops_the_page_a_link_was_opening(
+    page: Page, base_url: str, signed_in: None
+) -> None:
+    page.goto(f"{base_url}/admin/")
+    wait_for_runtime(page)
+    books = f"{base_url}/admin/library/book/"
+    opening = hold_requests(page, books)
+    with page.expect_request(books):
+        page.locator("aside").get_by_role("link", name="Books").click()
+
+    farewell = hold_requests(page, f"{base_url}/admin/logout/")
+    with (
+        page.expect_request(f"{base_url}/admin/logout/"),
+        page.expect_event(
+            "requestfailed", lambda failed: failed.url == books, timeout=5_000
+        ),
+    ):
+        page.get_by_role("button", name="Sign out").click()
+    opening.release()
+    farewell.release()
+
+    expect(page.get_by_text("You have been signed out.")).to_be_visible()
+    expect(page).to_have_url(f"{base_url}/admin/logout/")
+    assert page.evaluate(HISTORY_PATHS) == ["/admin/", "/admin/logout/"]
+
+
+def test_a_native_link_wins_over_a_poll_the_ended_session_answers(
+    page: Page, base_url: str, signed_in: None, next_probe: PageProbe
+) -> None:
+    open_ticking_dashboard(page, base_url)
+    Session.objects.all().delete()
+    polled = hold_the_next_poll(page, base_url)
+    books = f"{base_url}/admin/library/book/"
+    opening = hold_requests(page, books, is_document)
+    link = page.locator("aside").get_by_role("link", name="Books")
+    link.evaluate("element => element.setAttribute('data-next-router', 'off')")
+
+    with page.expect_request(books):
+        link.click(no_wait_after=True)
+    answer_the_poll_with_the_login(page, base_url, polled, next_probe)
+    opening.release()
+
+    expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+    expect(page).to_have_url(f"{base_url}/admin/login/?next=/admin/library/book/")
+    assert page.evaluate(HISTORY_PATHS) == ["/admin/", "/admin/login/"]
+
+
+def test_a_poll_after_the_session_ended_lands_on_the_login_of_the_page(
+    page: Page, base_url: str, signed_in: None, next_probe: PageProbe
+) -> None:
+    open_ticking_dashboard(page, base_url)
+    Session.objects.all().delete()
+
+    polled = hold_the_next_poll(page, base_url)
+    answer_the_poll_with_the_login(page, base_url, polled, next_probe)
+
+    expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+    expect(page).to_have_url(f"{base_url}/admin/login/?next=/admin/")
+    assert page.evaluate(HISTORY_PATHS) == ["/admin/", "/admin/login/"]
+
+
+def test_a_save_after_the_session_ended_asks_the_login_page_once(
+    page: Page, base_url: str, signed_in: None, book: Book, next_probe: PageProbe
+) -> None:
+    open_change_page(page, base_url, book)
+    Session.objects.all().delete()
+
+    page.fill("#id_book_title", "Retitled")
+    page.get_by_role("button", name="Save", exact=True).first.click()
+
+    expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+    login = f"{base_url}/admin/login/?next=/admin/library/book/{book.pk}/change/"
+    expect(page).to_have_url(login)
+    asked = [
+        (response.url, response.request.resource_type)
+        for response in next_probe.responses
+        if LOGIN_URL.search(response.url)
+    ]
+    assert asked == [(login, "document")]
+    book.refresh_from_db()
+    assert book.title == "Book"
 
 
 def test_the_activity_feed_of_another_app_opens_inside_the_admin_shell(

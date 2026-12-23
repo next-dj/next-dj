@@ -104,6 +104,62 @@ A wire change that moves either side therefore fails the Python suite or the cli
 A deliberate change to the format regenerates the files with ``GOLDEN_UPDATE=1`` on the Python tests, then ``make test-js`` proves the client still applies them.
 Review the diff of the fixtures as the diff of the protocol.
 
+.. _internals-client-runtime-leaves:
+
+Leaving the page
+----------------
+
+The browser follows the last call that loads a document, whoever made it.
+``next/client/leave.ts`` is therefore the one owner of such calls, and :ref:`topics-router-browser-leads` states the order it keeps.
+``partial.ts`` builds it over the ``navigate`` and ``reload`` adapters and hands it to the wire, the assets, the layer stack, the history, and the kernel.
+ESLint refuses ``location.assign``, ``location.replace``, ``location.reload``, and an assignment to ``location`` in every module but ``adapters.ts``.
+
+``act()``
+   Opens an action and gives it a turn, a number that grows with each one.
+   The wire opens one per mutation and the router one per visit, and ``end()`` closes it once its answer is in.
+   The caller sets ``over`` on an action whose answer ended the session, and ``end()`` then owes a reload when a later action has moved the page.
+   No later action and no other cause takes that reload back, since the page on screen was served in the session that ended.
+
+``act.leave(href)``
+   Leaves for that action, or loads the page again without an ``href``.
+   It waits for the later actions open at that moment, and a leave with a later turn replaces it.
+   The leave of an action marked ``over`` waits for none.
+
+``act.refuse(href, looped)``
+   Leaves for the page the server sent the visitor to instead of running the action.
+   It waits until no action is open and yields to the leave of a session that ended, for the deadline of a request.
+   Any other leave under way, a download included, does not hold it, and a later action that moved the page drops it.
+
+``act.land()``
+   Records that the action moved the page in place, by a navigation that lands or opens a layer, a snapshot, or a ``url`` or ``layer.open`` operation of a mutation.
+   It drops the leaves of earlier turns and the load the page owes, but for the reload of an ended session.
+
+``leave(href)``
+   Leaves for a new action that is over at once, for the visitor's own choice, such as a layer link without its bundle or a consent change that reloads.
+
+``once(cause, href, looped)``
+   Asks for a load on the page's own account, such as a redirected poll or a new release.
+   The page owes one such load at a time, the last one asked.
+
+``heal(cause)``
+   Forgets a cause, so the page may load for it again.
+
+A load the page owes runs when no action is open and no leave has begun within the deadline of a request, ``REQUEST_TIMEOUT_MS`` when ``$timeout`` is ``0``.
+No event tells a slow page from a download, so the deadline stands in for one.
+``settle`` runs whatever no longer waits, and it arms a timer for the rest of the deadline when a load waits for nothing else, so the load needs no further answer to go.
+The ``navigate`` event of the Navigation API marks the leaves the browser starts, a link with ``download`` aside, and a page restored from the back-forward cache reloads when a leave or a load was still waiting.
+
+``once`` and ``act.refuse`` run under the loop guard, which :doc:`/content/ref/partial-protocol` describes under its status codes.
+The guard judges a cause as its load comes due, calls ``looped`` in place of a load that would loop, and never stops an empty cause.
+
+A mutation and its action
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The wire opens an action for each unsafe request but one marked ``abortable`` or ``background``.
+It then calls the ``mutation`` handler of the kernel with that action, or with ``undefined`` for a background mutation, and the router serves the handler.
+The function the handler returns receives the ``Outcome`` before the action closes, see :doc:`router-pipeline`.
+A ``visit`` marked ``refused`` leaves through ``act.refuse``, and through ``once`` when a background mutation, which has no action, was refused.
+
 .. _internals-client-runtime-click-order:
 
 The order of click handlers

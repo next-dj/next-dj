@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LayerStack } from "./layers";
 import type { BeforeApply } from "./apply";
-import { Applier } from "./apply";
 import { createReload } from "./reload";
 import type { ReloadHost } from "./reload";
+import { applierOf } from "./test-doubles";
 
 let controller: AbortController;
 let fallbacks: WeakMap<Element, string>;
@@ -294,7 +294,7 @@ describe("a zone reload showing loading content", () => {
     requested("/", "grid");
     vi.advanceTimersByTime(150);
     expect(zone.innerHTML).toBe("<p>skeleton</p>");
-    new Applier({
+    applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       hooks: { before: [], ops, applied: [] },

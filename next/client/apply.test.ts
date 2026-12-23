@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Applier, parseEnvelope } from "./apply";
+import { parseEnvelope } from "./apply";
 import type {
   ApplyOptions,
   Asset,
@@ -12,12 +12,11 @@ import type {
 } from "./apply";
 import { createLayers } from "./layers";
 import type { Bounds } from "./morph";
-import { createNavigation } from "./navigation";
 import { createDiagnostics } from "./diagnostics";
 import { markBusy } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
-import { landed, resolved, stubBridge } from "./test-doubles";
+import { applierOf, landed, navigationOf, resolved, stubBridge } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -29,7 +28,7 @@ function makeApplier(dev = false) {
   const dispatched: Dispatched[] = [];
   const merged: Record<string, unknown>[] = [];
   const diagnostics = createDiagnostics();
-  const applier = new Applier({
+  const applier = applierOf({
     dispatch: (event, detail) => dispatched.push({ event, detail }),
     mergeContext: (data) => merged.push(data),
     document,
@@ -698,12 +697,12 @@ describe("Applier verbs", () => {
 
   it("url without an href is a no-op", () => {
     const calls: string[] = [];
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       document,
       navigation: () =>
-        createNavigation({
+        navigationOf({
           dispatch: () => undefined,
           history: {
             push: (h: string) => calls.push(h),
@@ -1193,7 +1192,7 @@ describe("Applier dev timing", () => {
 
   it("stays silent when dev is left at its default", () => {
     const timing = spyTiming();
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       document,
@@ -2050,7 +2049,7 @@ describe("Applier morph verb", () => {
     const input = document.querySelector<HTMLInputElement>('[name="email"]')!;
     input.value = "typed";
     const dispatched: Dispatched[] = [];
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       mergeContext: () => undefined,
       document,
@@ -2074,7 +2073,7 @@ describe("Applier morph verb", () => {
       '<div data-next-zone="z"><details id="d" open></details></div>';
     const details = document.querySelector<HTMLDetailsElement>("#d")!;
     const dispatched: Dispatched[] = [];
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       mergeContext: () => undefined,
       document,
@@ -2221,12 +2220,12 @@ describe("Applier layer, toast, and url verbs", () => {
       push: (href: string) => calls.push({ verb: "push", args: [href] }),
       replace: (href: string) => calls.push({ verb: "replace", args: [href] }),
     };
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       document,
       layers: () => layers,
-      navigation: () => createNavigation({ dispatch: () => undefined, history }),
+      navigation: () => navigationOf({ dispatch: () => undefined, history }),
     });
     return { applier, calls };
   }
@@ -2263,7 +2262,7 @@ describe("Applier layer, toast, and url verbs", () => {
     const errors: Record<string, unknown>[] = [];
     const written: string[] = [];
     const open = vi.fn<LayerBridge["open"]>();
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: (event, detail) => {
         if (event === "partial:error") errors.push(detail);
       },
@@ -2271,7 +2270,7 @@ describe("Applier layer, toast, and url verbs", () => {
       document,
       layers: () => stubBridge({ open }),
       navigation: () =>
-        createNavigation({
+        navigationOf({
           dispatch: () => undefined,
           history: {
             push: (href) => written.push(href),
@@ -2387,7 +2386,7 @@ describe("Applier layer, toast, and url verbs", () => {
     document.body.append(item);
     const run = vi.fn<MountRegistry["run"]>();
     let nodes: unknown;
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: (event, detail) => {
         if (event === "partial:applied") nodes = detail.nodes;
       },
@@ -2431,7 +2430,7 @@ describe("Applier layer, toast, and url verbs", () => {
       resolveZone: () => null,
       resolveSelector: (selector) => document.querySelector(`dialog ${selector}`),
     });
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       document,
@@ -2470,7 +2469,7 @@ describe("Applier layer.close shuts the layer its request came from", () => {
           fetch: async () => undefined,
           document,
           dialog: { open: () => () => undefined },
-          navigation: createNavigation({ dispatch: () => undefined }),
+          navigation: navigationOf({ dispatch: () => undefined }),
           mark: markBusy,
         }),
       popped: () => undefined,
@@ -2525,7 +2524,7 @@ describe("Applier layer.close shuts the layer its request came from", () => {
     await layers.open(null, "/a/", "a");
     await layers.open(null, "/b/", "b");
     const [lower, upper] = document.querySelectorAll("dialog");
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       document,
@@ -2549,7 +2548,7 @@ describe("Applier page-scoped zone resolve", () => {
         return root.querySelector(`[data-next-zone="${name}"]`);
       },
     });
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       document,
@@ -2605,11 +2604,11 @@ describe("Applier visit verb", () => {
   function makeVisitApplier() {
     const visited: string[] = [];
     const dispatched: Dispatched[] = [];
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       mergeContext: () => undefined,
       document,
-      navigate: () => (url: string) => visited.push(url),
+      visit: (href) => visited.push(href),
     });
     return { applier, visited, dispatched };
   }
@@ -2652,15 +2651,85 @@ describe("Applier visit verb", () => {
     expect(dispatched.some((d) => d.event === "partial:error")).toBe(false);
   });
 
-  it("visit is a no-op when no navigate seam is wired", () => {
-    const dispatched: Dispatched[] = [];
-    const applier = new Applier({
-      dispatch: (event, detail) => dispatched.push({ event, detail }),
-      mergeContext: () => undefined,
-      document,
+  it("visit goes to the request that asked, with the refusal the server marks", () => {
+    const { applier, visited } = makeVisitApplier();
+    const visit = vi.fn<NonNullable<ApplyOptions["visit"]>>();
+    const login = "/login/?next=/x/";
+    applier.apply(envelope([{ op: "visit", href: "/x/" }]), { visit });
+    applier.apply(envelope([{ op: "visit", href: login, refused: true }]), { visit });
+    applier.apply(envelope([{ op: "visit", href: login, refused: "yes" }]), { visit });
+    expect(visit.mock.calls).toEqual([
+      [`${location.origin}/x/`, false],
+      [`${location.origin}${login}`, true],
+      [`${location.origin}${login}`, false],
+    ]);
+    expect(visited).toEqual([]);
+  });
+});
+
+describe("an envelope of another release", () => {
+  function staleApplier() {
+    document.body.innerHTML = '<div data-next-zone="z">old</div>';
+    const seen: string[] = [];
+    const visited: string[] = [];
+    const manifests: (readonly Asset[])[] = [];
+    const renew = vi.fn<AssetBridge["renew"]>();
+    const applier = applierOf({
+      dispatch: (event) => seen.push(event),
+      visit: (href) => visited.push(href),
+      assets: () => ({
+        loadCss: (manifest, done) => {
+          manifests.push(manifest);
+          done();
+        },
+        loadJs: (manifest) => manifests.push(manifest),
+        stale: (version) => version !== "v1",
+        renew,
+      }),
     });
-    expect(() => applier.apply(envelope([{ op: "visit", href: "/x/" }]))).not.toThrow();
-    expect(dispatched.some((d) => d.event === "partial:error")).toBe(false);
+    return { applier, seen, visited, manifests, renew };
+  }
+
+  const swap = { op: "inner", target: { zone: "z" }, html: "new" };
+  const asset = { kind: "js", url: "/static/new.js", load: "script" };
+  const zone = (): string | null =>
+    document.querySelector('[data-next-zone="z"]')!.textContent;
+
+  it("only visits, dropping the other ops and the assets", () => {
+    const h = staleApplier();
+    const done = vi.fn<NonNullable<ApplyOptions["done"]>>();
+    const visit = { op: "visit", href: "/login/" };
+    const applied = h.applier.apply(
+      envelope([swap, visit, { op: "url", href: "/moved/" }], {
+        version: "v2",
+        assets: [asset],
+      }),
+      { done },
+    );
+    expect(zone()).toBe("old");
+    expect(h.visited).toEqual([`${location.origin}/login/`]);
+    expect(h.manifests).toEqual([[], []]);
+    expect(h.renew).not.toHaveBeenCalled();
+    expect(applied.ops).toEqual([visit]);
+    expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true }));
+  });
+
+  it("loads the page of its release when it visits nowhere, applying nothing", () => {
+    const h = staleApplier();
+    const done = vi.fn<NonNullable<ApplyOptions["done"]>>();
+    const applied = h.applier.apply(envelope([swap], { version: "v2" }), { done });
+    expect(zone()).toBe("old");
+    expect(h.renew).toHaveBeenCalledExactlyOnceWith("v2", undefined);
+    expect([h.seen, h.manifests]).toEqual([[], []]);
+    expect(done).toHaveBeenCalledExactlyOnceWith({ envelope: applied, ok: false });
+  });
+
+  it("applies whole when the release is the one of the page", () => {
+    const h = staleApplier();
+    h.applier.apply(envelope([swap, { op: "visit", href: "/x/" }]));
+    expect(zone()).toBe("new");
+    expect(h.visited).toEqual([`${location.origin}/x/`]);
+    expect(h.renew).not.toHaveBeenCalled();
   });
 });
 
@@ -2680,7 +2749,8 @@ describe("Applier keeps overlapping applies apart across the CSS gate", () => {
         else done();
       },
       loadJs: () => undefined,
-      versionMismatch: () => false,
+      stale: () => false,
+      renew: () => undefined,
     };
     return {
       bridge,
@@ -2703,7 +2773,7 @@ describe("Applier keeps overlapping applies apart across the CSS gate", () => {
     // The snapshot picks which field the apply protects, so a predicate leaked
     // from the other apply would protect the wrong form's input. Apply A
     // (snapshot 1) protects its own input a, apply B (snapshot 2) input b.
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       document,
@@ -2850,7 +2920,7 @@ describe("Applier slot and body targets", () => {
 
   function slotted(slot?: (target: Target) => Bounds | undefined) {
     const dispatched: Dispatched[] = [];
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       mergeContext: () => undefined,
       document,

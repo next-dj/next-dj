@@ -11,7 +11,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 
 from next.forms import ActionGuard, Form, FormWizard, ModelForm, action
 from next.forms.backends import ActionMeta
-from next.forms.dispatch import FormActionDispatch, action_branch
+from next.forms.dispatch import DispatchState, FormActionDispatch, action_branch
 from next.forms.dispatch.permissions import (
     FORM_OBJECT,
     check_login,
@@ -657,11 +657,15 @@ class TestBranch:
         request = _guarded_request(rf, _GuardUser(allowed=False))
         guard = ActionGuard(permissions=(_MODEL_PERM, _EDIT))
         meta = _meta(guard, **meta)
-        origin = OriginMatch(page_path=None, url_kwargs={}, origin="/")
+        state = DispatchState(
+            url_kwargs={},
+            dep_cache={},
+            dep_stack=[],
+            origin_match=OriginMatch(page_path=None, url_kwargs={}, origin="/"),
+            guard=guard_rule(meta),
+        )
         with pytest.raises(PermissionDenied):
-            FormActionDispatch._refuse_access(
-                request, meta, origin, "x", {}, guard=guard_rule(meta)
-            )
+            FormActionDispatch._refuse_access(request, meta, "x", state)
         expected = (_MODEL_PERM,) if deferred else (_MODEL_PERM, _EDIT)
         assert request.user.received == [expected]
 

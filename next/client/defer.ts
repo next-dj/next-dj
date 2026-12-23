@@ -1,7 +1,6 @@
 // The client trip of a deferred boundary: fetch its content once it loads or comes into
 // view, retry an incomplete one with jitter, and back off on overload.
 
-import { defaultReload } from "./adapters";
 import type {
   Applied,
   BeforeApply,
@@ -44,7 +43,15 @@ const ZONE = `[${ATTR_ZONE}]`;
 
 export type DeferHost = Pick<
   Kernel,
-  "partial" | "serve" | "hook" | "watch" | "diagnostics" | "abort" | "leave" | "backoff"
+  | "partial"
+  | "serve"
+  | "hook"
+  | "watch"
+  | "diagnostics"
+  | "abort"
+  | "leave"
+  | "once"
+  | "backoff"
 >;
 
 type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
@@ -65,7 +72,6 @@ const rearm = ({ error }: Outcome): { status: string } => ({
 export function createDefer(
   kernel: DeferHost,
   listening: AddEventListenerOptions = {},
-  reload = defaultReload(),
 ): Left {
   const doc = document;
   const { partial } = kernel;
@@ -76,7 +82,8 @@ export function createDefer(
   let halted = false;
 
   // A 409 or an expired token needs a fresh page, which reloads no second time.
-  const reloadOnce = (): boolean => kernel.leave(location.href, reload);
+  const reloadOnce = (looped?: () => void): void =>
+    void kernel.once(location.href, undefined, looped);
 
   // Focus inside a boundary its content replaced goes back to the new boundary.
   async function settled(el: Element, sent: WireRequest): Promise<Outcome> {
@@ -125,8 +132,11 @@ export function createDefer(
     if ((status === 403 || status === 409) && error?.kind === "http" && error.body)
       kernel.diagnostics()?.rejected(el, error.body.trim());
     if (status === 409) reloadOnce();
-    if (status === 403 && !(auto && reloadOnce()))
-      el.setAttribute(ATTR_ERROR, "forbidden");
+    const forbid = (): void => el.setAttribute(ATTR_ERROR, "forbidden");
+    if (status === 403) {
+      if (auto) reloadOnce(forbid);
+      else forbid();
+    }
     return outcome;
   }
 
@@ -143,7 +153,7 @@ export function createDefer(
   function retry(control: Element): void {
     const wrapper = control.closest(`[${ATTR_BOUNDARY}]`);
     const owner = wrapper?.hasAttribute(ATTR_TOKEN) ? wrapper : control.closest(ZONE);
-    if (owner === null) reload();
+    if (owner === null) kernel.leave();
     else void request(owner);
   }
 

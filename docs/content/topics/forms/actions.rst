@@ -710,7 +710,8 @@ The hooks share one return contract.
 - ``None`` or ``True`` allows and the pipeline continues.
 - ``False`` denies with HTTP 403.
 - Raising :exc:`~django.core.exceptions.PermissionDenied` denies with HTTP 403.
-- Returning an ``HttpResponse``, including a redirect, short-circuits and that response is returned verbatim.
+- Returning an ``HttpResponse``, including a redirect, short-circuits and that response answers the request.
+  Under the client runtime a redirect arrives as a ``visit``, see :doc:`/content/security/actions`.
 - Any other return type raises ``TypeError``, so a misconfigured gate fails loudly.
 
 The ``HttpResponse`` return is how an anonymous visitor is sent to a login page or a paywall instead of receiving a bare 403, a decision the static ``login_required`` redirect cannot express per request.

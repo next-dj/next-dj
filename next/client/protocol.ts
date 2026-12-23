@@ -209,18 +209,6 @@ export type PartialError = (
 /** The discriminant of PartialError, aliased for listeners that switch on it. */
 export type PartialErrorKind = PartialError["kind"];
 
-/** The dev-diagnostics flag, a fixed value or a read of state that flips after
- * construction. The inline bootstrap opens the channel post-build, so a rebuild
- * would drop registries and re-read the CSP nonce off the wrong script. */
-export type DevFlag = boolean | (() => boolean);
-
-/** Normalise a DevFlag to a getter, whatever shape it arrived in. */
-export function devReader(flag: DevFlag | undefined): () => boolean {
-  if (typeof flag === "function") return flag;
-  const fixed = flag ?? false;
-  return () => fixed;
-}
-
 /** Narrow an unknown JSON value to a plain object. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

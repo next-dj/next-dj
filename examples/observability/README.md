@@ -465,6 +465,8 @@ The `loading.djx` beside the latency widget makes every call of it a `stream` bo
 
 The client router asks for that page in two depths. Hovering a link sends `X-Next-Prefetch: 1`, the shell alone with no job run. Pressing a link with the mouse sends `X-Next-Prefetch: full` before the click, an answer that runs the job and streams like a navigation, and the click that follows adopts it instead of sending a request of its own. A hovered link therefore shows the prefetched shell at the click while the full answer streams the table in. A press released off the link aborts its request, a modifier click leaves the press alone, and a touch keeps the shell prefetch, which is what `ROUTER["PRESS"] = "mouse"`, the default, asks for.
 
+A form sent while a clicked page is still on its way comes first. Applying the window filter on `/stats/` right after a click on Overview aborts the request of the overview, morphs the totals under the new window, and then asks for the overview again, so the page the visitor lands on is rendered after the action. A filter the server rejects leaves the visitor on `/stats/` with its message.
+
 Every page render also counts in the Prometheus series `next_page_renders_total`, labelled by the `purpose` and `depth` of `request.next`, which `page_rendered` passes on. `purpose` is `document`, `navigate`, `prefetch` or `speculation`, and `depth` is `shell` or `full` on a router prefetch and empty otherwise, so `on_page_rendered` adds one line and `seed_series` creates the five series up front. The series measure render load, not visits, since a prefetched answer may be shown with no request of its own. A zone poll renders no page, so the overview tiles stay out of it.
 
 ```promql
@@ -472,7 +474,7 @@ Every page render also counts in the Prometheus series `next_page_renders_total`
 sum(rate(next_page_renders_total{purpose="prefetch"}[5m])) / sum(rate(next_page_renders_total[5m]))
 ```
 
-`TestLatencyStream` in [`tests/test_integration.py`](tests/test_integration.py) reads the overview as a stream and the two prefetch depths through `NextClient`, and `TestRenderPurpose` sends a document load, a navigation, both prefetch depths and a browser prefetch and finds each in its own series. [`tests/e2e/test_press.py`](tests/e2e/test_press.py) drives the five pointer paths in a browser that reports a desktop Chrome user agent, since the default bot pattern of the delivery policy matches `HeadlessChrome`, and holds the widget's job with `next.testing.boundary_gate` so the loading line is on screen until the test lets the job run.
+`TestLatencyStream` in [`tests/test_integration.py`](tests/test_integration.py) reads the overview as a stream and the two prefetch depths through `NextClient`, and `TestRenderPurpose` sends a document load, a navigation, both prefetch depths and a browser prefetch and finds each in its own series. [`tests/e2e/test_press.py`](tests/e2e/test_press.py) drives the pointer paths and the filter sent over a click in a browser that reports a desktop Chrome user agent, since the default bot pattern of the delivery policy matches `HeadlessChrome`, and holds the widget's job with `next.testing.boundary_gate` so the loading line is on screen until the test lets the job run.
 
 ### 14. A page boundary and a widget on demand
 

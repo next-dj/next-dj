@@ -2,7 +2,7 @@
 // so Back closes it while the body loads, and the push is announced once the body
 // envelope is applied. All writes inside one commit produce a single event.
 
-import { defaultHistory, defaultReload } from "./adapters";
+import { defaultHistory } from "./adapters";
 import type { HistoryAdapter } from "./apply";
 import { normTitle } from "./head";
 import { absolute, currentUrl, entry, fire, uid } from "./protocol";
@@ -70,7 +70,7 @@ export interface NavigationDeps {
   document?: Document;
   history?: HistoryAdapter;
   // The full reload a Back or Forward onto unrendered content falls back to.
-  reload?: () => void;
+  reload: () => void;
   answer?: () => Answer | undefined;
 }
 
@@ -82,7 +82,7 @@ interface Move {
 export function createNavigation(deps: NavigationDeps): Navigation {
   const doc = deps.document ?? document;
   const history = deps.history ?? defaultHistory();
-  const reload = deps.reload ?? defaultReload();
+  const { reload } = deps;
   const held = new Map<
     string,
     { from: NavigationState; back: PageUrl; onCommit: () => void }

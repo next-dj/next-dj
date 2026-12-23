@@ -1,7 +1,13 @@
 from collections.abc import Callable
 
 import pytest
-from e2e_support.browser import PageProbe, expect_no_partial_request, wait_for_runtime
+from e2e_support.browser import (
+    PageProbe,
+    assert_same_document,
+    expect_no_partial_request,
+    mark_document,
+    wait_for_runtime,
+)
 from kanban.models import Board, Card, Column
 from playwright.sync_api import Locator, Page, Request, Response, Route, expect
 
@@ -200,6 +206,36 @@ def test_a_new_card_shows_as_pending_until_the_server_names_it(
 
     expect(column_of(page, backlog).locator(CARD)).to_have_count(3)
     expect(column_of(page, backlog).locator(CARD).last).to_contain_text(created.title)
+
+
+def test_a_new_card_keeps_the_document_and_outlives_a_failed_move(
+    page: Page,
+    open_board: Callable[..., None],
+    base_url: str,
+    board: Board,
+    backlog: Column,
+    done: Column,
+) -> None:
+    open_board(page, base_url, board)
+    mark_document(page)
+    add_card(page, backlog, "Write the runbook")
+    created = Card.objects.get(title="Write the runbook")
+    expect(card_of(page, created)).to_have_count(1)
+    expect(page.locator(ALERT)).to_have_count(0)
+    expect(page).to_have_url(f"{base_url}/board/{board.pk}/")
+    assert_same_document(page)
+
+    move_url = page.evaluate("() => window.Next.context.board.move_card_url")
+    page.route(f"**{move_url}", lambda route: route.abort("aborted"))
+    moved = backlog.cards.get(title="Audit static pipeline")
+    card_of(page, moved).drag_to(column_of(page, done))
+
+    expect(page.locator(ALERT)).to_contain_text("The move was rolled back.")
+    expect(column_of(page, backlog).locator(CARD)).to_have_count(3)
+    expect(column_of(page, backlog).locator(CARD).last).to_contain_text(created.title)
+    expect(column_of(page, done).locator(CARD)).to_have_count(1)
+    moved.refresh_from_db()
+    assert moved.column_id == backlog.pk
 
 
 def test_a_card_over_the_wip_limit_is_rolled_back_and_the_badge_holds(

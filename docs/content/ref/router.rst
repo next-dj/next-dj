@@ -52,7 +52,8 @@ The router listens for clicks and ``GET`` form submits on the document and takes
 
 - The click is a plain activation, the primary button with no modifier key on an ``<a href>`` whose ``target`` is empty or ``_self`` and which carries no ``download``, and no handler cancelled it first.
 - The link carries no ``rel="external"``.
-- The URL has the origin of the page, and it is not a fragment jump within the page shown, the same path and query with a ``#`` part.
+- The URL has the origin of the page, and it does not name a place on the page shown, the same path and query with a ``#`` part, an empty one such as ``href="#"`` included.
+  A link to the page shown without a ``#``, such as ``href=""``, is taken over, and the router requests the page again and replaces the history entry.
 - No ancestor of the link, the link included, carries ``data-next-router="off"``, ``data-next-layer``, ``data-next-merge``, ``data-next-fetch``, ``data-next-retry``, or a ``data-next-reload`` outside a zone or a boundary wrapper.
   The layer, pagination, boundary, and reload controls of :doc:`/content/topics/partial-rendering/index` and :doc:`/content/topics/boundaries/index` keep their own behaviour.
 - The scope admits the URL, see :ref:`topics-router-scope`.
@@ -209,7 +210,7 @@ The answer is a patch envelope, or an event stream that opens with one, and its 
 - ``shared`` tells whether a shared cache may store the document of the page.
 
 A prefetch answer that skipped no deferred job and left no client-trip boundary also carries ``complete: true``, whatever its depth, and the navigation after it applies that answer without a request of its own.
-A navigation after any other prefetch answer sends its request at the click, beside the prefetched shell it applies.
+A navigation after any other prefetch answer, or one whose prefetch is still in flight, sends its request at the click, see :doc:`/content/topics/router/prefetch`.
 The click after a press adopts the response of the press as its navigation.
 A prefetch answer may be shown with no further request, see :ref:`topics-router-prefetch-visits` for what that means for code that acts on a visit.
 A slot morph targets ``{"slot": id}``, a body morph ``{"body": true}``, and a hard load is a ``visit`` operation.

@@ -16,7 +16,6 @@ from .envelopes import (
     failed,
     navigation_envelope,
     passed,
-    redirects,
     visit_envelope,
 )
 from .intent import DECLARATION_BYTES, declaration, hostlike, parse_declaration
@@ -67,7 +66,6 @@ __all__ = [
     "parse_declaration",
     "passed",
     "read_shell",
-    "redirects",
     "refused_foreign",
     "refused_prefetch",
     "router_clear",

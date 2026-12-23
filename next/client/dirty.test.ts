@@ -79,16 +79,16 @@ describe("createDirtyTracker", () => {
     expect(() => document.dispatchEvent(new Event("input"))).not.toThrow();
   });
 
-  it("honours an injected monotonic counter", () => {
-    let n = 100;
-    const tracker = createDirtyTracker({ next: () => (n += 10) });
+  it("counts every touch, one before the snapshot of a request being clean to it", () => {
+    const tracker = createDirtyTracker();
     tracker.install(document);
     const el = document.createElement("input");
     document.body.append(el);
     touch(el);
-    expect(tracker.snapshot()).toBe(110);
-    expect(tracker.isDirtySince(100)(el)).toBe(true);
-    expect(tracker.isDirtySince(110)(el)).toBe(false);
+    touch(el);
+    expect(tracker.snapshot()).toBe(2);
+    expect(tracker.isDirtySince(1)(el)).toBe(true);
+    expect(tracker.isDirtySince(2)(el)).toBe(false);
   });
 
   it("_reset clears stamps and the counter", () => {

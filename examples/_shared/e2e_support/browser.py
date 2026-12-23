@@ -4,7 +4,7 @@ import pathlib
 import re
 import tempfile
 import uuid
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from typing import NamedTuple
@@ -383,6 +383,37 @@ def wait_for_presence(page: Page, timeout: int = 10_000) -> None:
         ".some((entry) => entry.name === 'next:presence')",
         timeout=timeout,
     )
+
+
+@dataclass
+class HeldRequests:
+    """Requests a test keeps from the server until it releases them."""
+
+    when: Callable[[Request], bool]
+    routes: list[Route] = field(default_factory=list)
+    released: bool = False
+
+    def hold(self, route: Route) -> None:
+        """Keep a matching request, and pass on any other or a late one."""
+        if self.released or not self.when(route.request):
+            route.fallback()
+        else:
+            self.routes.append(route)
+
+    def release(self) -> None:
+        """Send the kept requests, and every later one as it comes."""
+        self.released = True
+        for route in self.routes:
+            route.fallback()
+
+
+def hold_requests(
+    page: Page, url: str, when: Callable[[Request], bool] = lambda _request: True
+) -> HeldRequests:
+    """Keep the requests to that URL which `when` picks from reaching the server."""
+    held = HeldRequests(when)
+    page.route(url, held.hold)
+    return held
 
 
 def _requested(page: Page) -> list[str]:

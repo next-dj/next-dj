@@ -11,6 +11,23 @@ const TS_SOURCES = [
   "next/client/build.mjs",
 ];
 
+const LABELS = {
+  selector: "LabeledStatement[label.name!='TEST']",
+  message: "Only the TEST label is allowed, it marks a harness seam.",
+};
+
+const LOCATION =
+  ":matches(Identifier[name='location'], MemberExpression[property.name='location'])";
+const LEAVES = [
+  `CallExpression > MemberExpression.callee[property.name=/^(assign|replace|reload)$/] > ${LOCATION}.object`,
+  `AssignmentExpression > MemberExpression.left[property.name='href'] > ${LOCATION}.object`,
+  `AssignmentExpression > ${LOCATION}.left`,
+].map((selector) => ({ selector, message: "Leave the page through leave.ts." }));
+const LEAVE_ADAPTERS = {
+  selector: "ImportSpecifier[imported.name=/^default(Navigate|Reload)$/]",
+  message: "Only partial.ts hands the leave adapters over, to leave.ts.",
+};
+
 export default tseslint.config(
   {
     ignores: [
@@ -53,14 +70,19 @@ export default tseslint.config(
       "@typescript-eslint/no-invalid-void-type": "off",
       // A TEST label marks a harness seam the shipped build drops, never a jump target.
       "no-unused-labels": "off",
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector: "LabeledStatement[label.name!='TEST']",
-          message: "Only the TEST label is allowed, it marks a harness seam.",
-        },
-      ],
+      "no-restricted-syntax": ["error", LABELS],
     },
+  },
+  {
+    files: ["next/client/*.ts", "next/client/entries/*.ts"],
+    ignores: ["next/client/*.test.ts", "next/client/adapters.ts"],
+    rules: {
+      "no-restricted-syntax": ["error", LABELS, ...LEAVES, LEAVE_ADAPTERS],
+    },
+  },
+  {
+    files: ["next/client/partial.ts"],
+    rules: { "no-restricted-syntax": ["error", LABELS, ...LEAVES] },
   },
   {
     files: ["eslint.config.mjs", "next/client/build.mjs"],

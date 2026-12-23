@@ -200,6 +200,7 @@ class Next {
         nonce: NONCE,
         mount: (nodes) => Next.partial.mount(nodes),
         settled: (el) => SETTLED.get(el),
+        reload: () => Next.#runtime.kernel.leave(),
       },
       install: (chunk) => {
         Next.consent = chunk.consent;

@@ -11,6 +11,7 @@ export function createScriptsChunk(host: ScriptsHost): ScriptsModule {
     dispatch: host.dispatch,
     onChange: () => scripts._refresh(),
     onReveal: host.mount,
+    reload: host.reload,
   });
   const scripts = createScripts({
     dispatch: host.dispatch,

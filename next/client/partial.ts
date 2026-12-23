@@ -34,8 +34,10 @@ import type {
   PopStateAdapter,
 } from "./layers";
 import { createStack } from "./stack";
-import { createAssets, createGuard } from "./assets";
-import type { LinkLoader, SessionStore } from "./assets";
+import { createAssets } from "./assets";
+import type { LinkLoader } from "./assets";
+import { createLeaves } from "./leave";
+import type { LeavesDeps, SessionStore } from "./leave";
 import { createTriggers } from "./triggers";
 import type { ConfirmAdapter, IntersectionAdapter, PageRequest } from "./triggers";
 import type { EventSourceAdapter, Sse, SseFactory, VisibilityAdapter } from "./sse";
@@ -51,6 +53,8 @@ import {
   defaultMove,
   defaultNavigate,
   defaultPopState,
+  defaultReload,
+  defaultSession,
 } from "./adapters";
 import type { Handlers, Hooks, Kernel } from "./kernel";
 import { ORDER_LAYERS, ORDER_SETTLE } from "./kernel";
@@ -143,6 +147,7 @@ export interface SubmitAction {
   transport?: WireTransport;
   key?: string;
   navigate?: boolean;
+  background?: boolean;
   from?: Element;
 }
 
@@ -201,6 +206,9 @@ export function createPartial(deps: PartialDeps): Runtime {
     if (mounted && diagnostics !== previous) diagnostics?.attrs(document);
   };
 
+  // Read per request, so the $timeout of the _init payload applies once it lands.
+  const timeout = (): number => requestTimeout(deps.context().$timeout);
+
   // The handlers the chunks serve and the apply hooks they register, each list kept
   // in the order of the hooks, so the arrival of a bundle never decides it.
   const handlers: Partial<Handlers> = {};
@@ -230,11 +238,10 @@ export function createPartial(deps: PartialDeps): Runtime {
     stream.scan(root);
   };
 
-  // One guard for every leave of the page, the wire's, the assets' and a chunk's.
-  let guard = createGuard();
+  // One owner for every leave of the page, the wire's, the assets' and a chunk's.
+  let leaves = createLeaves(leavesDeps());
   let assets = createAssets(assetsDeps());
   let history: HistoryAdapter = defaultHistory();
-  let navigate: Navigate = defaultNavigate();
   const rotated = (token: string | undefined): void => wsTransport?.renew(token);
   let csrf: Csrf = createCsrf({ mint: deps.csrf, rotated });
   let navigation = createNavigation(navigationDeps());
@@ -341,9 +348,20 @@ export function createPartial(deps: PartialDeps): Runtime {
 
   // Each deps object spreads the adapters first, since a module reads only the seams
   // it names, and the runtime's own keys follow so an adapter cannot shadow them.
+  function leavesDeps(adapters?: PartialAdapters): LeavesDeps {
+    return {
+      navigate: defaultNavigate(),
+      reload: defaultReload(),
+      session: defaultSession(),
+      ...adapters,
+      timeout,
+    };
+  }
+
   function navigationDeps(adapters?: PartialAdapters) {
     return {
       ...adapters,
+      reload: () => leaves.leave(),
       dispatch: deps.dispatch,
       history,
       answer: () => handlers.pop?.(),
@@ -359,7 +377,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   }
 
   function assetsDeps(adapters?: PartialAdapters) {
-    return { ...adapters, guard, dispatch: announce(adapters) };
+    return { ...adapters, leaves, dispatch: announce(adapters) };
   }
 
   function applyDeps(adapters?: PartialAdapters): ApplyDeps {
@@ -375,12 +393,12 @@ export function createPartial(deps: PartialDeps): Runtime {
       // it rebuilds the stack and the applier cannot decide what this one sees.
       layers: () => layers,
       navigation: () => navigation,
-      // The visit verb uses this full-navigation seam, the url verb uses navigation.
-      navigate: () => navigate,
       assets: () => assets,
+      // The server moves the screens of a stream as it likes, so its visits never loop.
+      visit: (href) => void leaves.once("", href),
       mount: { run: runMount },
       refresh: (request) => void send(request),
-      here: () => currentUrl(adapters?.document ?? document),
+      here: () => currentUrl(shown),
       slot: (target) => handlers.slot?.(target),
       rotate: (token) => surface.setCsrf(token),
       hooks: hooks satisfies ApplyHooks,
@@ -405,7 +423,7 @@ export function createPartial(deps: PartialDeps): Runtime {
           mark: markBusy,
         }),
       popped: () => navigation.popped(() => undefined),
-      navigate: (href: string) => navigate(href),
+      navigate: (href: string) => leaves.leave(href),
     };
   }
 
@@ -465,9 +483,10 @@ export function createPartial(deps: PartialDeps): Runtime {
 
   function wireDeps(adapters?: PartialAdapters): WireDeps {
     const made: WireDeps = {
-      // The fetch, the document and the navigate.
+      // The fetch, the document and the clock.
       ...adapters,
-      guard,
+      leaves,
+      mutation: (act) => handlers.mutation?.(act),
       dispatch: announce(adapters),
       onEnvelope: (raw: unknown, options: EnvelopeOptions) =>
         new Promise<Applied>((done) => {
@@ -475,8 +494,7 @@ export function createPartial(deps: PartialDeps): Runtime {
           applier.apply(raw, { ...options, done });
         }),
       version: () => assets.version(),
-      // Read per request, so the $timeout of the _init payload applies once it lands.
-      timeout: () => requestTimeout(deps.context().$timeout),
+      timeout,
       csrf: {
         current: () => csrf.current(),
         ensure: (signal?: AbortSignal) => csrf.ensure(signal),
@@ -631,7 +649,9 @@ export function createPartial(deps: PartialDeps): Runtime {
     },
     amend: (href, action) => navigation.amend(href, action),
     abort: (key) => wire.abort(key),
-    leave: (cause, go) => guard.leave(cause, go),
+    act: () => leaves.act(),
+    leave: (href) => leaves.leave(href),
+    once: (...load) => leaves.once(...load),
     release: (current) => assets.release(current),
     watch: (el, send) => triggers.watch(el, send),
     fallbacks: new WeakMap(),
@@ -654,10 +674,10 @@ export function createPartial(deps: PartialDeps): Runtime {
       csrf.cancelPending();
       if (adapters.document !== undefined) dirty.install(adapters.document);
       if (adapters.history !== undefined) history = adapters.history;
-      if (adapters.navigate !== undefined) navigate = adapters.navigate;
       // The outgoing registry may still watch the old document's parse.
       assets._reset();
-      guard = createGuard(adapters.session);
+      leaves._reset();
+      leaves = createLeaves(leavesDeps(adapters));
       assets = createAssets(assetsDeps(adapters));
       detachLayers();
       detachTriggers();
@@ -686,6 +706,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       wireGeneration += 1;
       wire._reset();
       wire = new Wire(wireDeps(configured));
+      leaves._reset();
       applier._reset();
       dirty._reset();
       layers._reset();

@@ -4,8 +4,7 @@ import { createLayers, focusIn, nativeDialog } from "./layers";
 import type { DialogAdapter, LayerDeps, PopStateAdapter } from "./layers";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
-import { landed, resolved } from "./test-doubles";
-import { createNavigation } from "./navigation";
+import { landed, navigationOf, resolved } from "./test-doubles";
 import type { Navigation } from "./navigation";
 import { HEADER_ORIGIN, HEADER_ZONE, markBusy, pageKey } from "./protocol";
 
@@ -42,7 +41,7 @@ function createTrackedLayers(
   const { history, popstate, ...rest } = deps;
   const navigation =
     deps.navigation ??
-    createNavigation({
+    navigationOf({
       dispatch: deps.dispatch,
       ...(deps.document !== undefined ? { document: deps.document } : {}),
       ...(history !== undefined ? { history } : {}),
@@ -79,7 +78,7 @@ function makeStackOn(doc: Document, history?: HistoryAdapter) {
   const dispatch = (event: string, detail: Record<string, unknown>): void => {
     dispatched.push({ event, detail });
   };
-  const navigation = createNavigation({
+  const navigation = navigationOf({
     dispatch,
     document: doc,
     ...(history !== undefined ? { history } : {}),
@@ -191,7 +190,7 @@ describe("layer stack", () => {
 
   it("drops a concurrent layer open for a URL whose first body is pending", async () => {
     let settle: (() => void) | undefined;
-    const navigation = createNavigation({ dispatch: () => undefined });
+    const navigation = navigationOf({ dispatch: () => undefined });
     const pending = createTrackedLayers({
       dispatch: () => undefined,
       fetch: () => new Promise((resolve) => (settle = () => resolve(undefined))),
@@ -1080,7 +1079,7 @@ describe("a layer whose push throws stays open without an entry", () => {
   it("a popstate of another entry leaves the layer that pushed nothing open", async () => {
     let handler: (() => void) | null = null;
     const dispatch = (): void => undefined;
-    const navigation = createNavigation({
+    const navigation = navigationOf({
       dispatch,
       document,
       history: {
@@ -1184,7 +1183,7 @@ describe("layer intercepting URL lifecycle", () => {
     const dispatch = (event: string, detail: Record<string, unknown>): void => {
       dispatched.push({ event, detail });
     };
-    const navigation = createNavigation({ dispatch, document });
+    const navigation = navigationOf({ dispatch, document });
     layers = createTrackedLayers({
       dispatch,
       fetch: async (request) => landBody(navigation, request.url),
@@ -1442,7 +1441,7 @@ describe("layer open is single-flight and pushes as it opens", () => {
     const dispatch = (event: string, detail: Record<string, unknown>): void => {
       if (event === "next:navigated") navigated.push(detail);
     };
-    const navigation = createNavigation({ dispatch, document, history });
+    const navigation = navigationOf({ dispatch, document, history });
     const { fetch, pending } = heldFetch(navigation);
     const layers = createTrackedLayers({
       dispatch,
@@ -1574,7 +1573,7 @@ describe("layer open is single-flight and pushes as it opens", () => {
   });
 
   it("a push the browser refuses holds nothing to roll back", async () => {
-    const navigation = createNavigation({
+    const navigation = navigationOf({
       dispatch: () => undefined,
       history: {
         push: () => {
@@ -1882,7 +1881,7 @@ describe("layer head scoping from the audit", () => {
     const aborted: string[] = [];
     const { adapter, dismissed } = mockDialog();
     let land!: () => void;
-    const navigation = createNavigation({
+    const navigation = navigationOf({
       dispatch: () => undefined,
       history: { push: (href) => pushed.push(href), replace: () => undefined },
     });
@@ -2142,7 +2141,7 @@ describe("a layer href resolves once against the host page", () => {
       const dispatch = (event: string, detail: Record<string, unknown>): void => {
         dispatched.push({ event, detail });
       };
-      const navigation = createNavigation({ dispatch, document });
+      const navigation = navigationOf({ dispatch, document });
       const layers = createTrackedLayers({
         dispatch,
         fetch: async (request) => {

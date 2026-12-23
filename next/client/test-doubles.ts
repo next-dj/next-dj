@@ -3,23 +3,31 @@
 
 import { vi } from "vitest";
 import { defaultMove } from "./adapters";
-import type { LayerBridge } from "./apply";
+import { Applier } from "./apply";
+import type { ApplyDeps, LayerBridge } from "./apply";
 import { lazyChunk } from "./chunks";
 import type { Lazy, LazyModule } from "./chunks";
 import { mintCsrf } from "./csrf";
 import type { Fill } from "./drain";
 import { createForms } from "./forms";
+import { writeHead } from "./head";
 import { createLayers } from "./layers";
+import { createLeaves } from "./leave";
+import type { Leaves, LeavesDeps, SessionStore } from "./leave";
+import { createNavigation } from "./navigation";
+import type { Navigation, NavigationDeps } from "./navigation";
 import type { PartialRequest } from "./partial";
 import { createPoller } from "./poll";
-import { absolute } from "./protocol";
+import { REQUEST_TIMEOUT_MS, absolute, currentUrl } from "./protocol";
 import type { PageUrl } from "./protocol";
 import type { HistoryHost } from "./router";
 import { createSse } from "./sse";
+import { createTriggers } from "./triggers";
+import type { TriggerDeps, Triggers } from "./triggers";
 import { Wire } from "./wire";
 import { createWebSocketTransport } from "./ws";
 import type { VisibilityAdapter } from "./sse";
-import type { Clock, Outcome } from "./wire";
+import type { Clock, Outcome, WireDeps } from "./wire";
 
 // A URL as a producer resolves it on the page now, a leading `/` a path on its origin.
 export const resolved = (url: string): PageUrl =>
@@ -27,8 +35,51 @@ export const resolved = (url: string): PageUrl =>
     new URL(url.startsWith("/") ? location.origin + url : url, document.baseURI),
   );
 
-// A wire taking a request as a caller spells it, so a suite writes its paths plainly.
+// The store of the loop guard over a map, which a suite hands from page to page.
+export function memorySession(): SessionStore {
+  const store = new Map<string, string>();
+  return {
+    get: (key) => store.get(key) ?? null,
+    set: (key, value) => void store.set(key, value),
+  };
+}
+
+const nothing = (): undefined => undefined;
+const no = (): boolean => false;
+
+// The owner of the leaves over quiet loads. No leave counts as under way by default, so
+// a suite reads every load the runtime asks for.
+export function leavesOf(over: Partial<LeavesDeps> = {}): Leaves {
+  return createLeaves({
+    navigate: nothing,
+    reload: nothing,
+    session: memorySession(),
+    timeout: () => -1,
+    ...over,
+  });
+}
+
+type WireSeams = "fetch" | "dispatch" | "onEnvelope" | "csrf";
+
+// The wire of a page with no version, stream, tunnel or layer. It takes a request as a
+// caller spells it, so a suite writes its paths plainly.
 export class PlainWire extends Wire {
+  constructor(over: Partial<WireDeps> & Pick<WireDeps, WireSeams>) {
+    super({
+      timeout: () => REQUEST_TIMEOUT_MS,
+      leaves: leavesOf(),
+      mutation: nothing,
+      version: () => "",
+      dirtySnapshot: () => 0,
+      rememberRequestId: nothing,
+      forgetRequestId: nothing,
+      tunnel: nothing,
+      resolveZone: () => null,
+      reader: nothing,
+      ...over,
+    });
+  }
+
   override fetch(request: PartialRequest): Promise<Outcome> {
     return super.fetch({ ...request, url: resolved(request.url) });
   }
@@ -104,9 +155,67 @@ export function stubBridge(overrides: Partial<LayerBridge> = {}): LayerBridge {
     open: vi.fn<LayerBridge["open"]>(),
     close: vi.fn<LayerBridge["close"]>(),
     head: vi.fn<LayerBridge["head"]>(),
-    toast: vi.fn<LayerBridge["toast"]>(),
+    toast: vi.fn<LayerBridge["toast"]>(() => document.createElement("div")),
     ...overrides,
   };
+}
+
+// The applier of a page with no layer, asset, address bar or chunk behind it.
+export function applierOf({
+  dev = false,
+  ...over
+}: Partial<Omit<ApplyDeps, "dev">> & { dev?: boolean } = {}): Applier {
+  const doc = over.document ?? document;
+  const bridge = stubBridge({
+    resolveZone: (name, root) => select(`[data-next-zone="${CSS.escape(name)}"]`, root),
+    head: (patch) => writeHead(doc, patch),
+  });
+  return new Applier({
+    dispatch: nothing,
+    mergeContext: nothing,
+    dev: () => dev,
+    diagnostics: nothing,
+    dirtySince: () => no,
+    isTouched: no,
+    layers: () => bridge,
+    navigation: () => ({
+      begin: () => ({ claim: nothing, write: nothing, end: nothing }),
+    }),
+    assets: () => ({
+      loadCss: (_manifest, done) => done(),
+      loadJs: nothing,
+      stale: no,
+      renew: nothing,
+    }),
+    visit: nothing,
+    mount: { run: nothing },
+    refresh: nothing,
+    here: () => currentUrl(doc),
+    slot: nothing,
+    rotate: nothing,
+    hooks: { before: [], ops: [], applied: [] },
+    ...over,
+  });
+}
+
+// A navigation whose reload is a no-op, as jsdom loads no document.
+export const navigationOf = (over: Partial<NavigationDeps> = {}): Navigation =>
+  createNavigation({ dispatch: nothing, reload: nothing, ...over });
+
+// The triggers of a page with no layer, pager or dev channel.
+export function triggersOf(
+  over: Partial<TriggerDeps> & Pick<TriggerDeps, "fetch" | "abort" | "poll">,
+): Triggers {
+  const doc = over.document ?? document;
+  return createTriggers({
+    page: (_link, request) => over.fetch(request),
+    locked: no,
+    pageUrl: () => currentUrl(doc),
+    layerHost: nothing,
+    diagnostics: nothing,
+    dispatch: nothing,
+    ...over,
+  });
 }
 
 // A chunk module that has already loaded, so a suite runs the runtime synchronously.
@@ -170,6 +279,7 @@ export function historyHost(over: Partial<HistoryHost> = {}): HistoryHost {
     owned: vi.fn<HistoryHost["owned"]>().mockReturnValue(true),
     plain: vi.fn<HistoryHost["plain"]>().mockReturnValue(false),
     going: vi.fn<HistoryHost["going"]>().mockReturnValue(""),
+    epoch: vi.fn<HistoryHost["epoch"]>().mockReturnValue(0),
     flush: vi.fn<HistoryHost["flush"]>(),
     ...over,
   };

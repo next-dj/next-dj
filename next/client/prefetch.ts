@@ -56,6 +56,8 @@ interface Cached {
 interface Press {
   url: string;
   key: string;
+  // The epoch it was asked in.
+  asked: number;
   link: HTMLAnchorElement;
   timer: ReturnType<typeof setTimeout>;
   flight: Flight;
@@ -123,6 +125,8 @@ export function createPrefetch(
     depth: string,
   ): Promise<Response> => {
     const [url = "", zone, origin = ""] = id.split(" ");
+    // No redirected answer is kept, so only a press, whose click may take it, follows.
+    const redirect = depth === PREFETCH_SHELL ? "manual" : undefined;
     return zone
       ? host.exchange(url, {
           signal,
@@ -134,8 +138,9 @@ export function createPrefetch(
             [HEADER_PREFETCH]: PREFETCH_FULL,
           },
           speculative: true,
+          redirect,
         })
-      : host.ask(url, signal, { [HEADER_PREFETCH]: depth });
+      : host.ask(url, signal, { [HEADER_PREFETCH]: depth }, redirect);
   };
 
   // Whether the overload breaker of the origin holds every prefetch back.
@@ -212,16 +217,23 @@ export function createPrefetch(
     return flying;
   };
 
+  // Drop the wishes no request left for, those of a link in view kept when asked.
+  const forget = (kept = false): void => {
+    for (const [queued, held] of wishes)
+      if (!held.controller && !(kept && held.stop)) {
+        wishes.delete(queued);
+        held.settle();
+      }
+  };
+
+  // A page asked while a mutation is in flight could show what it is about to change.
+  const writing = (): boolean => isNaN(host.epoch());
+
   // A 204 refuses this page for good, and an answer that opened the overload breaker
   // drops the wishes still queued, the breaker holding back every prefetch after them.
   const obeyServer = (url: string, response: Response): void => {
     if (response.status === 204) remember(refused, url);
-    if (overloaded(url))
-      for (const [queued, held] of wishes)
-        if (!held.controller) {
-          wishes.delete(queued);
-          held.settle();
-        }
+    if (overloaded(url)) forget();
   };
 
   const store = (
@@ -229,8 +241,10 @@ export function createPrefetch(
     raw: unknown,
     response: Response,
     urgent: boolean,
+    asked: number,
   ): boolean => {
-    if (!isRecord(raw)) return false;
+    // An answer asked before or during a mutation shows the page as it was.
+    if (!isRecord(raw) || asked !== host.epoch()) return false;
     const now = Date.now();
     const life =
       raw.complete === true
@@ -265,7 +279,7 @@ export function createPrefetch(
       held.flight.stop();
     } else
       void readAnswer(held.url, response)
-        .then((raw) => store(held.key, raw, response, true))
+        .then((raw) => store(held.key, raw, response, true, held.asked))
         .catch(() => false)
         .then((stored) => {
           held.disarm();
@@ -284,6 +298,7 @@ export function createPrefetch(
       freshEntry(cache.get(key))?.raw.complete === true ||
       (queued?.controller && url.includes(" ")) ||
       refused.has(url) ||
+      writing() ||
       overloaded(url)
     )
       return;
@@ -295,6 +310,7 @@ export function createPrefetch(
     const held: Press = {
       url,
       key,
+      asked: host.epoch(),
       link,
       timer: setTimeout(releasePress, HOLD),
       disarm: host.arm(controller),
@@ -320,6 +336,7 @@ export function createPrefetch(
     const disarm = host.arm(controller);
     const { signal } = controller;
     const key = cacheKey(url);
+    const asked = host.epoch();
     void request(url, signal, PREFETCH_SHELL)
       .then(async (response) => {
         obeyServer(url, response);
@@ -331,7 +348,7 @@ export function createPrefetch(
         if (wish.adopt && isRecord(raw) && current(raw)) {
           preloadStyles(raw.assets, true);
           wish.adopt({ raw, response });
-        } else if (wish.adopt || !store(key, raw, response, wish.urgent))
+        } else if (wish.adopt || !store(key, raw, response, wish.urgent, asked))
           cancelBody({ response });
       })
       .catch(() => undefined)
@@ -346,7 +363,7 @@ export function createPrefetch(
 
   // Send the queued wishes while slots are free, urgent first, the last slot kept for one.
   const sendWishes = (): void => {
-    for (;;) {
+    while (!writing()) {
       let pick: [string, Wish] | undefined;
       for (const entry of wishes)
         if (!entry[1].controller && (entry[1].urgent || !pick)) pick = entry;
@@ -370,6 +387,7 @@ export function createPrefetch(
     el?: Element,
     stop?: () => void,
   ): Promise<void> => {
+    if (urgent && writing()) return Promise.resolve();
     const held = wishes.get(url);
     if (held) {
       if (stop) {
@@ -387,6 +405,7 @@ export function createPrefetch(
     if (
       pressed?.url === url ||
       host.going() === url ||
+      url === bare(location.href) ||
       !host.owned(new URL(url.split(" ")[0] ?? "")) ||
       freshEntry(cache.get(cacheKey(url))) ||
       refused.has(url) ||
@@ -652,10 +671,14 @@ export function createPrefetch(
       return takeAnswer(url, claimPress(url));
     },
     prefetch: (href) => queueWish(bare(href), true),
-    drop: () => {
+    drop: (stay = false) => {
       releasePress(false);
+      clearTimeout(timer);
+      aimed = undefined;
+      forget(true);
       for (const wish of wishes.values()) wish.controller?.abort();
       clear();
+      if (stay) sendWishes();
     },
   };
 }

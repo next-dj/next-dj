@@ -301,6 +301,7 @@ The path is short and stops early.
 
 Every refusal of the token, of its permissions, and of the component rule is one 403 with ``X-Next-Reload: refused``, so the response reveals nothing about which of those steps refused.
 A refusal of the page itself, its access rule or a guard step, answers what a visit of the page would get, a login redirect included, and any 403 among them carries the same header.
+The client sends the request with ``redirect: "manual"``, so the token never travels to the target of such a redirect, and it loads the page again.
 An expired token or a stale ``EPOCH`` answers 409, and the client reloads the page once.
 The reason goes to ``boundary_token_rejected`` and the log, and only a ``DEBUG`` server explains it in the body.
 
@@ -373,6 +374,7 @@ A token is rejected
 
 Break in ``redeem`` of ``next/defer/reload.py`` and step into ``open`` and ``settle`` of ``next/defer/tokens/backends.py``.
 The ``TokenRejection`` names the step, ``signature`` before ``expired`` before ``binding``.
+A login, a logout, or a session change since the token was minted reads as ``signature`` as well, because the bound subject salts the seal.
 The page rule and its guard steps run in the gate before the token opens, and the token permissions and the component rule after it, in ``_authorize``.
 ``announce`` logs every refusal to ``next.defer``, a refusal that is no stale token also to ``django.security.BoundaryTokenError``, and sends ``boundary_token_rejected``.
 With ``DEBUG`` on, the body of the 403 or 409 carries the reason and the client prints it with its dev diagnostics.

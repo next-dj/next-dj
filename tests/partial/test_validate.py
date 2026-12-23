@@ -101,9 +101,9 @@ class TestValidateErrorFiltering:
 
 
 class TestValidateBehindGuard:
-    """A guarded validate request denies an anonymous caller, no envelope."""
+    """A guarded validate request tells an anonymous caller nothing about the form."""
 
-    def test_anonymous_validate_is_denied_not_an_envelope(
+    def test_anonymous_validate_runs_no_validator(
         self, next_client: NextClient
     ) -> None:
         received: list[dict] = []
@@ -122,7 +122,8 @@ class TestValidateBehindGuard:
             )
         finally:
             field_validated.disconnect(_record)
-        assert response["Content-Type"] != CONTENT_TYPE
+        envelope = envelope_of(response)
+        assert (envelope.ops, envelope.form_meta()) == ([], None)
         assert received == []
 
     def test_authenticated_validate_returns_an_envelope(

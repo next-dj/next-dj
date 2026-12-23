@@ -2,10 +2,9 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { Applier, parseEnvelope } from "./apply";
+import { parseEnvelope } from "./apply";
 import type { ApplyOptions, Envelope } from "./apply";
 import { createLayers } from "./layers";
-import { createNavigation } from "./navigation";
 import { createDrain, drain } from "./drain";
 import type { DrainHost, Fill } from "./drain";
 import { locate, markers } from "./layout";
@@ -23,7 +22,7 @@ import {
 } from "./protocol";
 import { frames } from "./reader";
 import { createStack } from "./stack";
-import { landed } from "./test-doubles";
+import { applierOf, landed, navigationOf } from "./test-doubles";
 import type { DialogAdapter } from "./layers";
 
 const GOLDEN_DIR = join(
@@ -60,7 +59,7 @@ function caseNames(): string[] {
 
 function makeApplier() {
   const dispatched: { event: string; detail: Record<string, unknown> }[] = [];
-  const applier = new Applier({
+  const applier = applierOf({
     dispatch: (event, detail) => dispatched.push({ event, detail }),
     mergeContext: () => undefined,
     document,
@@ -257,7 +256,7 @@ describe("golden fixtures apply to the DOM", () => {
 
   it("sse_refresh re-GETs the named zone over the refresh seam", () => {
     const refresh = vi.fn();
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       document,
@@ -279,7 +278,7 @@ describe("golden fixtures apply to the DOM", () => {
   it("context_merge feeds the serialized values into the client context", () => {
     const merged: Record<string, unknown>[] = [];
     const dispatched: { event: string; detail: Record<string, unknown> }[] = [];
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       mergeContext: (data) => merged.push(data),
       document,
@@ -309,13 +308,13 @@ describe("layer golden fixtures apply through the layer stack", () => {
           fetch: async () => undefined,
           document,
           dialog: noopDialog(),
-          navigation: createNavigation({ dispatch: () => undefined }),
+          navigation: navigationOf({ dispatch: () => undefined }),
           mark: markBusy,
         }),
       popped: () => undefined,
       navigate: () => undefined,
     });
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       mergeContext: () => undefined,
       document,
@@ -412,7 +411,7 @@ function pushed(root: ParentNode): (Fill | 0)[] {
 }
 
 function drainHost(): DrainHost {
-  const applier = new Applier({
+  const applier = applierOf({
     dispatch: () => undefined,
     mergeContext: () => undefined,
   });
@@ -534,7 +533,7 @@ describe("golden navigation envelopes", () => {
     document.body.innerHTML =
       `<header>h</header><!--nx:s ${section![0]} S--><h1>A</h1>` +
       `<!--/nx:s ${section![0]} S-->`;
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       slot: (target) => markers(document, target.slot ?? "", "S"),
@@ -551,7 +550,7 @@ describe("golden navigation envelopes", () => {
       envelope.layouts.every(([, , responseId]) => typeof responseId === "string"),
     ).toBe(true);
     document.body.innerHTML = "<h1>A</h1>";
-    const applier = new Applier({
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       slot: (target) => locate(document, [], target),
@@ -563,14 +562,14 @@ describe("golden navigation envelopes", () => {
 
   it("visit refuses the swap and names the script a DEBUG server dropped", () => {
     const envelope = read("visit");
-    const navigate = vi.fn();
-    const applier = new Applier({
+    const visit = vi.fn();
+    const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
-      navigate: () => navigate,
+      visit,
     });
     applier.apply(envelope);
-    expect(navigate).toHaveBeenCalledWith(`${location.origin}/sec/scripted/`);
+    expect(visit).toHaveBeenCalledWith(`${location.origin}/sec/scripted/`, false);
     expect(envelope.dropped).toEqual({
       script: '<script src="/w.js">',
       template: "/pages/sec/scripted/template.djx",

@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Applier } from "./apply";
 import type { AssetBridge, BeforeApply, Envelope } from "./apply";
 import { createAssets } from "./assets";
 import { drain } from "./drain";
 import type { DrainHost, Fill } from "./drain";
 import { isBusy, markBusy, stamp, stamped } from "./protocol";
-import { PlainWire, fill, manualFrames } from "./test-doubles";
+import { PlainWire, applierOf, fill, leavesOf, manualFrames } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -72,7 +71,7 @@ function harness(options: { assets?: AssetBridge } = {}) {
   const dispatch = (event: string, detail: Record<string, unknown>): void => {
     dispatched.push({ event, detail });
   };
-  const applier = new Applier({
+  const applier = applierOf({
     dispatch,
     mergeContext: () => undefined,
     document,
@@ -343,7 +342,7 @@ describe("applying a chunk", () => {
         loaded.push(url);
         done(true);
       },
-      navigate: () => undefined,
+      leaves: leavesOf(),
     });
     assets.seed();
     const { boundaries } = harness({ assets });
@@ -766,7 +765,8 @@ describe("nested boundaries", () => {
         else done();
       },
       loadJs: () => undefined,
-      versionMismatch: () => false,
+      stale: () => false,
+      renew: () => undefined,
     };
     const { boundaries, events } = harness({ assets });
     boundaries.drain();
@@ -802,7 +802,8 @@ describe("nested boundaries", () => {
         else done();
       },
       loadJs: () => undefined,
-      versionMismatch: () => false,
+      stale: () => false,
+      renew: () => undefined,
     };
     const { boundaries } = harness({ assets });
     boundaries.drain();
@@ -830,7 +831,8 @@ describe("nested boundaries", () => {
         else done();
       },
       loadJs: () => undefined,
-      versionMismatch: () => false,
+      stale: () => false,
+      renew: () => undefined,
     };
     const { boundaries, events } = harness({ assets });
     boundaries.drain();

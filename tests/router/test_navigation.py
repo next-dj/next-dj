@@ -23,7 +23,7 @@ from next.identity import SessionView
 from next.marks import fragment_marks
 from next.pages import page
 from next.pages.layouts import SLOT, enclosed
-from next.pages.loaders import layout_ids
+from next.pages.loaders import layout_ids, load_page_module
 from next.partial.errors import UnsafeHrefError
 from next.partial.patches import Envelope
 from next.requests import Purpose, next_of
@@ -60,7 +60,8 @@ from next.router.navigation import (
 )
 from next.router.render import router_render
 from next.testing import NextClient, capture_signals, of_request, override_next_settings
-from tests.support import routed, unified_view
+from tests.support import routed, unified_view, write_page
+from tests.support.access import client_as
 from tests.support.cases.hrefs import SAFE_HREFS, UNSAFE_HREFS, HrefCase
 from tests.support.logs import logged, messages
 from tests.support.navigation import (
@@ -87,6 +88,22 @@ PHOTO_MARKED = (
 )
 LINKS_OFF = {"ENABLED": False, "ACTIVE_LINKS": {"ENABLED": False}}
 UNPARSABLE = "http://[::1"
+_SIGN_OUT = """
+from django.contrib.auth import logout
+from django.http import HttpRequest, HttpResponse
+from django.shortcuts import redirect
+
+from next.forms import action
+from next.pages import page
+
+page.login_required()
+
+
+@action("sign_out")
+def sign_out(request: HttpRequest) -> HttpResponse:
+    logout(request)
+    return redirect("/")
+"""
 
 
 class TestParseDeclaration:
@@ -883,6 +900,19 @@ class TestDirectives:
             response = FormActionDispatch.dispatch(
                 mock.Mock(), request, "x", mock.Mock()
             )
+        assert response["X-Next-Router"] == CLEAR
+
+    @pytest.mark.django_db()
+    def test_a_sign_out_action_visits_and_clears_in_one_answer(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        load_page_module(write_page(root, "account", _SIGN_OUT, body="<p>x</p>"))
+        with routed(root, ROUTER={"ENABLED": True}):
+            response = client_as("visitor").post_action(
+                "sign_out", {}, origin="/account/", partial=True
+            )
+        assert ops(response) == [{"op": "visit", "href": "/"}]
         assert response["X-Next-Router"] == CLEAR
 
 

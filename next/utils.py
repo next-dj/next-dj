@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 
     from django.http import HttpRequest, HttpResponse
+    from django.http.response import HttpResponseBase
     from django.template.base import Node
 
 
@@ -67,6 +68,8 @@ MAX_ANCESTOR_WALK_DEPTH = 64
 
 WEB_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
 """The URL schemes a page, a head tag or a sitemap may point a crawler at."""
+
+_REDIRECTS: Final = range(300, 400)
 
 
 def decode_url_path(path: str) -> str:
@@ -712,3 +715,8 @@ def redirect_or_fallback(
     with suppress(DisallowedRedirect):
         return HttpResponseRedirect(target, status=status)
     return HttpResponseRedirect(fallback, status=status)
+
+
+def redirects(response: HttpResponseBase) -> bool:
+    """Whether `response` is a redirect with a `Location` the client's fetch follows."""
+    return response.status_code in _REDIRECTS and response.has_header("Location")

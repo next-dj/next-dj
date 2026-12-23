@@ -1,16 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Applier } from "./apply";
-import type { HistoryAdapter } from "./apply";
+import type { Applier, HistoryAdapter } from "./apply";
 import { createLayers } from "./layers";
 import type { PopStateAdapter } from "./layers";
 import { markBusy } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
-import { createNavigation } from "./navigation";
 import type { Navigation } from "./navigation";
 import { pageKey } from "./protocol";
-import { createTriggers } from "./triggers";
-import { chunkModules, landed, resolved } from "./test-doubles";
+import {
+  applierOf,
+  chunkModules,
+  landed,
+  navigationOf,
+  resolved,
+  triggersOf,
+} from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -73,7 +77,7 @@ describe("the commit phase", () => {
       dispatched.push({ event, detail });
       order.push(event);
     };
-    navigation = createNavigation({
+    navigation = navigationOf({
       dispatch,
       document,
       history: recording.history,
@@ -108,7 +112,7 @@ describe("the commit phase", () => {
       navigate: () => undefined,
     });
     layers.install(document, manual.popstate);
-    applier = new Applier({
+    applier = applierOf({
       dispatch,
       mergeContext: () => undefined,
       document,
@@ -158,7 +162,7 @@ describe("the commit phase", () => {
     const entries: { href: string; title: string }[] = [
       { href: "/feed/", title: document.title },
     ];
-    const session = createNavigation({
+    const session = navigationOf({
       dispatch: () => undefined,
       history: {
         push(href) {
@@ -168,7 +172,7 @@ describe("the commit phase", () => {
         replace: () => undefined,
       },
     });
-    const local = new Applier({
+    const local = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       navigation: () => session,
@@ -258,7 +262,7 @@ describe("the commit phase", () => {
   });
 
   it("an address the browser refuses to write is reported and amends nothing", () => {
-    const refusing = createNavigation({
+    const refusing = navigationOf({
       dispatch: (event, detail) => void dispatched.push({ event, detail }),
       document,
       history: {
@@ -438,7 +442,7 @@ describe("the commit phase", () => {
   });
 
   it("a throwing push reports the url op and announces nothing", () => {
-    const failing = createNavigation({
+    const failing = navigationOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       history: {
         push: () => {
@@ -447,7 +451,7 @@ describe("the commit phase", () => {
         replace: () => undefined,
       },
     });
-    const local = new Applier({
+    const local = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       navigation: () => failing,
@@ -531,10 +535,10 @@ describe("a filter submit replaces the URL through the navigation", () => {
     document.body.innerHTML =
       '<form data-next-target="results"><input name="q" data-next-trigger="input"></form>';
     const dispatched: Dispatched[] = [];
-    const navigation = createNavigation({
+    const navigation = navigationOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
     });
-    const triggers = createTriggers({
+    const triggers = triggersOf({
       fetch: () => undefined,
       abort: () => undefined,
       history: navigation.asHistory(),
@@ -561,7 +565,7 @@ describe("the history view of the navigation", () => {
   it("announces a push written through it", () => {
     window.history.replaceState(null, "", "/a/");
     const dispatched: Dispatched[] = [];
-    const navigation = createNavigation({
+    const navigation = navigationOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
     });
     navigation.asHistory().push(resolved("/b/"));
@@ -592,7 +596,7 @@ describe("the history entries the navigation writes", () => {
 
   it("stamps every entry with a fresh key and the kind of write", () => {
     const { history, states } = written();
-    const navigation = createNavigation({ dispatch: () => undefined, history });
+    const navigation = navigationOf({ dispatch: () => undefined, history });
     navigation.asHistory().push(resolved("/a/"));
     navigation.asHistory().replace(resolved("/b/"));
     navigation.hold("/c/", resolved("/c/"), () => undefined);
@@ -611,7 +615,7 @@ describe("the history entries the navigation writes", () => {
     const dispatched: Dispatched[] = [];
     let reloads = 0;
     let answer: string | undefined = "/x/";
-    const navigation = createNavigation({
+    const navigation = navigationOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       history,
       reload: () => (reloads += 1),
@@ -643,7 +647,7 @@ describe("the history entries the navigation writes", () => {
   it("runs the second step of an answer once the pop is recorded, a write of it announced", () => {
     const { history } = written();
     const dispatched: Dispatched[] = [];
-    const navigation = createNavigation({
+    const navigation = navigationOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       history,
       answer: () => [
@@ -669,7 +673,7 @@ describe("the history entries the navigation writes", () => {
         throw new Error("no answer");
       },
     ];
-    const navigation = createNavigation({
+    const navigation = navigationOf({
       dispatch: () => undefined,
       history,
       reload: () => undefined,
@@ -686,7 +690,7 @@ describe("the history entries the navigation writes", () => {
   it("drops a taken pop that another move of the bar superseded", () => {
     const { history } = written();
     const dispatched: Dispatched[] = [];
-    const navigation = createNavigation({
+    const navigation = navigationOf({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       history,
       answer: () => ["/x/", () => undefined],
@@ -721,7 +725,7 @@ describe("the meta op syncs the four head tags", () => {
   });
 
   function apply(op: Record<string, unknown>): void {
-    new Applier({ dispatch: () => undefined, mergeContext: () => undefined }).apply(
+    applierOf({ dispatch: () => undefined, mergeContext: () => undefined }).apply(
       envelope([{ op: "meta", ...op }]),
     );
   }

@@ -135,7 +135,7 @@ function setup(options: Options = {}) {
     },
     state: () => history.state as unknown,
     replace: (entry, href) => history.replaceState(entry, "", href),
-    assign: () => undefined,
+    jump: () => undefined,
   };
   const rested = vi.fn(runtime.kernel.rested);
   const router = createRouter(

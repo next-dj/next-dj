@@ -218,7 +218,8 @@ A token that the other release cannot open is refused in one of the ways below.
 - A refused one, a token with another signature, profile, or component, answers ``403``.
   A ``load`` or ``visible`` boundary then reloads the page once, and a ``manual`` boundary or one refused again settles as ``forbidden``.
 
-The reload is bounded by the leave guard, which records the cause of each reload in ``sessionStorage`` for the page it produces, so a client does not loop between two releases.
+The reload waits for a form or a navigation of the visitor that is under way.
+It is bounded by the loop guard, which records the cause of each reload in ``sessionStorage`` for the page it produces, so a client does not loop between two releases.
 A release that keeps the claims format, the key, and ``EPOCH`` opens tokens of the other in both directions, so an ordinary release shows no refusal.
 Both kinds go to ``boundary_token_rejected`` and to ``next.defer``, stale ones at ``INFO``, so a rolling release shows as a short burst of ``409``.
 

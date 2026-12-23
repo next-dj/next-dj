@@ -1,7 +1,7 @@
 from collections.abc import Callable
 
 import pytest
-from e2e_support.browser import wait_for_runtime
+from e2e_support.browser import hold_requests, wait_for_runtime
 from playwright.sync_api import Locator, Page, Request, expect
 
 from next.testing import boundary_gate
@@ -133,6 +133,33 @@ def test_a_hover_prefetch_puts_the_shell_on_screen_at_the_click(
         expect_ready(page)
 
     assert depths(router_requests) == ["1", "full"]
+
+
+def test_a_filter_applied_after_a_click_asks_the_clicked_page_again(
+    page: Page, base_url: str, router_requests: list[Request]
+) -> None:
+    open_stats(page, base_url)
+    overview = f"{base_url}/"
+    opening = hold_requests(page, overview)
+    with page.expect_request(is_depth(base_url, "full")) as pressed:
+        overview_link(page).click()
+
+    page.get_by_label("Window").select_option("1h")
+    with (
+        page.expect_event("requestfailed", lambda failed: failed == pressed.value),
+        page.expect_request(
+            lambda request: request.url == overview and request != pressed.value
+        ) as repeated,
+    ):
+        page.get_by_role("button", name="Apply").click()
+    expect(page.get_by_text("Window: 1h")).to_be_visible()
+    expect(page).to_have_url(f"{base_url}/stats/")
+    opening.release()
+
+    expect(page).to_have_url(overview)
+    expect_ready(page)
+    assert "x-next-prefetch" not in repeated.value.headers
+    assert router_requests[-1] == repeated.value
 
 
 def test_a_press_released_off_the_link_aborts_the_request_and_stays(

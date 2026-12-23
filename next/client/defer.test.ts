@@ -1,15 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Applier } from "./apply";
 import type { Applied, BeforeApply } from "./apply";
-import { createGuard } from "./assets";
-import type { SessionStore } from "./assets";
 import { createDefer } from "./defer";
 import type { DeferHost } from "./defer";
 import type { Handlers } from "./kernel";
 import type { LayerStack } from "./layers";
+import type { SessionStore } from "./leave";
 import type { Diagnostics } from "./protocol";
 import { matching } from "./protocol";
-import { resolved } from "./test-doubles";
+import { applierOf, leavesOf, memorySession, resolved } from "./test-doubles";
 import type { Sent } from "./triggers";
 import type { Outcome, WireRequest } from "./wire";
 
@@ -92,15 +90,6 @@ function incomplete(id: string, token?: string): string {
   );
 }
 
-function memorySession(): SessionStore {
-  const store = new Map<string, string>();
-  return {
-    get: (key) => store.get(key) ?? null,
-    set: (key, value) => void store.set(key, value),
-    remove: (key) => void store.delete(key),
-  };
-}
-
 // A harness is one page, and a second one over the same session is the page after it.
 function harness(
   answer: (request: WireRequest) => Outcome = () => OK,
@@ -134,7 +123,7 @@ function harness(
       return () => undefined;
     },
   } as unknown as DeferHost["partial"];
-  const guard = createGuard(session);
+  const leaves = leavesOf({ reload, session });
   const left = createDefer(
     {
       partial,
@@ -143,18 +132,13 @@ function harness(
       watch: (target, send) => void watched.push([target, send]),
       diagnostics: () => diagnostics,
       abort: (key) => void aborted.push(key),
-      leave: (cause, go) => guard.leave(cause, go),
+      leave: (href) => leaves.leave(href),
+      once: (...load) => leaves.once(...load),
       backoff: (_url, attempt = 0) => Math.max(overload, attempt > 0 ? RETRY_MS : 0),
     },
     { signal: controller.signal },
-    reload,
   );
-  const applier = new Applier({
-    dispatch: () => undefined,
-    mergeContext: () => undefined,
-    document,
-    hooks,
-  });
+  const applier = applierOf({ hooks });
   return {
     left,
     partial,
@@ -400,7 +384,6 @@ describe("boundary tokens", () => {
     const h = harness(() => failure(409), undefined, {
       get: () => null,
       set: () => undefined,
-      remove: () => undefined,
     });
     await h.fetch(byId("b-1"));
     expect(h.reload).not.toHaveBeenCalled();

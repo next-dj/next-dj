@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Applier } from "./apply";
 import type { Applied, AssetBridge } from "./apply";
-import { createGuard } from "./assets";
 import type { Fill } from "./drain";
 import { createPartial } from "./partial";
 import type { PartialRequest } from "./partial";
@@ -19,8 +17,10 @@ import { createReader, frames } from "./reader";
 import type { ReaderHost } from "./reader";
 import {
   PlainWire,
+  applierOf,
   chunkModules,
   fill,
+  leavesOf,
   manualFrames,
   manualPollClock,
 } from "./test-doubles";
@@ -151,7 +151,7 @@ function harness(
   const releases: boolean[] = [];
   const record = (event: string, detail: Record<string, unknown>): void =>
     void dispatched.push({ event, detail });
-  const applier = new Applier({
+  const applier = applierOf({
     dispatch: record,
     mergeContext: () => undefined,
     document,
@@ -177,19 +177,13 @@ function harness(
   const responses: (() => Promise<Response>)[] = [];
   const calls: RequestInit[] = [];
   const navigated: string[] = [];
-  const store = new Map<string, string>();
   const wire = new PlainWire({
     fetch: (_url, init) => {
       calls.push(init);
       return responses.shift()?.() ?? new Promise<Response>(() => undefined);
     },
     clock,
-    navigate: (url) => void navigated.push(url),
-    guard: createGuard({
-      get: (key) => store.get(key) ?? null,
-      set: (key, value) => void store.set(key, value),
-      remove: (key) => void store.delete(key),
-    }),
+    leaves: leavesOf({ navigate: (url) => void navigated.push(url) }),
     dispatch: (event, detail) => fire(document, record, event, detail),
     onEnvelope: (raw, seen) =>
       new Promise<Applied>((done) => applier.apply(raw, { ...seen, done })),
@@ -710,7 +704,8 @@ describe("cancelling a stream", () => {
         else done();
       },
       loadJs: () => undefined,
-      versionMismatch: () => false,
+      stale: () => false,
+      renew: () => undefined,
     };
     const h = harness({ assets });
     const source = body();

@@ -33,7 +33,7 @@ A changed session key.
 The directive is set on every response a request produces while the router is on, so a login or a logout inside an action carries it as well.
 That covers a document, a navigation, a prefetch, a zone, a denial of the access rules, and the response of a form or an ``@action``.
 The router drops its snapshots and its prefetched answers when it reads the directive on a navigation answer, a prefetch answer, or any partial answer, the response of a form action included.
-Apart from the directive, every partial request other than a ``GET`` empties both before it leaves, since a write can make them stale, see :doc:`browser`.
+Apart from the directive, every mutation empties both as it starts and as it ends, since a write can make them stale, see :doc:`browser`.
 
 ``router_clear(request, reason="policy")`` sets it from code, for any change the session itself does not show, such as switching the active team.
 
@@ -54,6 +54,25 @@ Apart from the directive, every partial request other than a ``GET`` empties bot
 
 The first call of a request wins and later calls change nothing, so the reason names what cleared it first.
 Each request that clears the router sends ``router_cleared`` once, with its ``reason``, see :doc:`/content/ref/signals`.
+
+Requests sent before the change
+-------------------------------
+
+A request that left before a logout carries the old session, so its answer may show what the visitor may no longer see.
+The runtime handles each of them when a partial answer, such as the answer of a form action, carries the directive.
+
+A navigation still on its way
+   The router stops it and loads its target as a new document, which the server answers under the new session.
+   A navigation the form itself holds back follows the rules in :ref:`topics-router-browser-leads` instead.
+
+A page that a newer action opened while the logout was in flight
+   The runtime loads that page again, and a closed page then answers its login redirect.
+   No later action of the visitor cancels that load.
+
+A prefetch still on its way
+   The router stops it and drops its answer.
+
+The redirect of the logout itself is followed at once, unless one of the documents above takes its place, see :ref:`topics-router-browser-leads`.
 
 Redirects after a session change
 --------------------------------

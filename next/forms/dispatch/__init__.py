@@ -14,7 +14,6 @@ from django.http import (
     HttpResponseNotAllowed,
     HttpResponseRedirect,
 )
-from django.http.response import HttpResponseBase
 
 from next.conf.settings import refuse_mistyped
 from next.deps import UnboundObjectError, bind_dep_cache
@@ -47,6 +46,7 @@ from next.permissions.markers import OPEN
 from next.ports import marked_zones, stamp_router
 from next.requests import RequestKind
 from next.transactions import atomic_scope, request_atomic
+from next.utils import redirects
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 
 from .effects import Effect, after_commit, announce, open_transactions, run_effects
@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from django import forms as django_forms
     from django.forms import BaseForm, BaseFormSet
     from django.http import HttpRequest
+    from django.http.response import HttpResponseBase
 
     from next.forms.backends import ActionMeta, FormActionBackend
     from next.forms.base import BaseForm as NextBaseForm
@@ -199,16 +200,11 @@ class FormActionDispatch:
         meta: "ActionMeta",
         pin: "SessionPin | None",
     ) -> "HttpResponseBase":
-        """Admit the action, a 400 for an origin that lacks a URL kwarg it needs.
-
-        A guard step a render after the handler asks again may answer its response.
-        """
+        """Admit the action, a 400 for an origin that lacks a URL kwarg it needs."""
         try:
             return FormActionDispatch._admitted(
                 backend, request, action_name, meta, pin
             )
-        except GuardAnswer as answered:
-            return answered.response
         except UnboundObjectError as exc:
             if exc.parent:
                 raise
@@ -229,32 +225,50 @@ class FormActionDispatch:
         meta: "ActionMeta",
         pin: "SessionPin | None",
     ) -> "HttpResponseBase":
-        """Route the action once its owner, the origin page and its guard admit it."""
+        """Answer the outcome of the action, or the denial that came in place of one.
+
+        A guard step a render inside the handler asks again may deny it midway.
+        """
         origin_match = form_origin(request)
         if origin_match is None:
             raise BadRequest(MISSING_ORIGIN)
-        dep_cache: dict[str, Any] = {}
-        guard = guard_rule(meta)
-        refusal = FormActionDispatch._refuse_access(
-            request, meta, origin_match, action_name, dep_cache, guard=guard
-        )
-        if refusal is not None:
-            return refusal
         state = DispatchState(
             url_kwargs=dict(origin_match.url_kwargs),
-            dep_cache=dep_cache,
+            dep_cache={},
             dep_stack=[],
             uid=meta.uid,
             origin_match=origin_match,
-            guard=guard,
+            guard=guard_rule(meta),
         )
-        bind_dep_cache(request, state.dep_cache)
         try:
-            return FormActionDispatch._atomic(
+            routed = FormActionDispatch._authorized(
                 backend, request, action_name, meta, state, pin
             )
+            if isinstance(routed, ActionOutcome):
+                return state.answer(backend, request, routed)
+        except GuardAnswer as answered:
+            routed = answered.response
         finally:
             state.emit_form_access_denied(request, action_name)
+        return state.answer_denial(backend, request, action_name, routed)
+
+    @staticmethod
+    def _authorized(
+        backend: "FormActionBackend",
+        request: "HttpRequest",
+        action_name: str,
+        meta: "ActionMeta",
+        state: "DispatchState",
+        pin: "SessionPin | None",
+    ) -> "HttpResponseBase | ActionOutcome":
+        """Route the action once its owner, the origin page and its guard admit it."""
+        denial = FormActionDispatch._refuse_access(request, meta, action_name, state)
+        if denial is not None:
+            return denial
+        bind_dep_cache(request, state.dep_cache)
+        return FormActionDispatch._atomic(
+            backend, request, action_name, meta, state, pin
+        )
 
     @staticmethod
     def _atomic(
@@ -264,10 +278,9 @@ class FormActionDispatch:
         meta: "ActionMeta",
         state: "DispatchState",
         pin: "SessionPin | None",
-    ) -> "HttpResponseBase":
-        """Run the declared class's view check, route inside the transaction, answer.
+    ) -> "HttpResponseBase | ActionOutcome":
+        """Run the declared class's view check, then route inside the transaction.
 
-        The response is shaped once the block commits, so it renders what was saved.
         A refusal rolls the block back and answers as an invalid form.
         """
         denial = declared_view_permissions(meta, request, state)
@@ -279,17 +292,15 @@ class FormActionDispatch:
             )
         except RefusalError as refusal:
             run_effects(state.aborts)
-            routed = state.refused(request, action_name, refusal)
+            return state.refused(request, action_name, refusal)
         except BaseException:
             run_effects(state.aborts)
             raise
-        if isinstance(routed, HttpResponseBase):
-            return routed
-        if routed.kind == ActionOutcomeKind.INVALID:
-            answered = state.answer_invalid(request, routed.form)
-            if answered is not None:
-                return answered
-        return state.answer(backend, request, routed)
+        state.committed = (
+            isinstance(routed, ActionOutcome)
+            and routed.kind != ActionOutcomeKind.INVALID
+        )
+        return routed
 
     @staticmethod
     def _transacted(
@@ -350,30 +361,27 @@ class FormActionDispatch:
     def _refuse_access(
         request: "HttpRequest",
         meta: "ActionMeta",
-        origin_match: "OriginMatch",
         action_name: str,
-        dep_cache: dict[str, Any],
-        *,
-        guard: "AccessRule",
+        state: "DispatchState",
     ) -> "HttpResponseBase | None":
         """Return the denial of the `Meta` login, the owner, the origin page or a perm.
 
         The login reads no row, so an anonymous flood never reaches an admission.
         """
-        denial: HttpResponseBase | None = check_login(request, guard)
+        denial: HttpResponseBase | None = check_login(request, state.guard)
         if denial is not None:
             return denial
         denial = check_tree_access(
             request,
             meta,
-            origin_match,
-            dep_cache,
+            state.origin_match,
+            state.dep_cache,
             action_name=action_name,
-            sender=DispatchState.signal_sender,
+            sender=state.signal_sender,
         )
         if denial is not None:
             return denial
-        check_permissions(request, guard)
+        check_permissions(request, state.guard)
         return None
 
     @staticmethod
@@ -571,6 +579,11 @@ class DispatchState:
     uid: str | None = None
     guard: "AccessRule" = OPEN
     denial: "tuple[HookLayer, DenialReason] | None" = None
+    committed: bool = False
+    """Whether the action ran to its end and kept its work, so no redirect denies it.
+
+    A guard step stopping it midway leaves this unset, its rows kept if `atomic=False`.
+    """
     prelude: list[Effect] = field(default_factory=list)
     """Effects the response waits on, the end of a wizard run and an in-place flash."""
     reports: "list[Callable[[HttpResponseBase], None]]" = field(default_factory=list)
@@ -586,14 +599,47 @@ class DispatchState:
     ) -> "HttpResponseBase":
         """Shape the committed outcome, its effects run once every transaction commits.
 
-        A rollback of a transaction around the action drops them with its writes.
+        A guard step the render asks again may answer, and the effects read that answer.
         """
+        if outcome.kind == ActionOutcomeKind.INVALID:
+            answered = self.answer_invalid(request, outcome.form)
+            if answered is not None:
+                return answered
         prelude, reports = self.prelude, self.reports
         waiting = open_transactions() if prelude or reports else ()
         after_commit(prelude, waiting)
-        response = backend.shape_response(request, outcome)
+        try:
+            response = backend.shape_response(request, outcome)
+        except GuardAnswer as answer:
+            name = outcome.action_name
+            response = self.answer_denial(backend, request, name, answer.response)
         after_commit([partial(report, response) for report in reports], waiting)
         return response
+
+    def answer_denial(
+        self,
+        backend: "FormActionBackend",
+        request: "HttpRequest",
+        action_name: str,
+        response: "HttpResponseBase",
+    ) -> "HttpResponseBase":
+        """Shape a redirect that came in place of an outcome, another response as is.
+
+        A guard step that redirects after the commit answers the action it follows.
+        """
+        if not redirects(response):
+            return response
+        kind = ActionOutcomeKind.RESULT if self.committed else ActionOutcomeKind.DENIED
+        outcome = ActionOutcome(
+            kind=kind,
+            action_name=action_name,
+            uid=self.uid,
+            raw=response,
+            url_kwargs=self.url_kwargs,
+            page_path=self.page_path,
+            origin=self.origin,
+        )
+        return backend.shape_response(request, outcome)
 
     def succeed(
         self,

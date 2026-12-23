@@ -16,39 +16,22 @@ export interface DirtyTracker {
   _reset(): void;
 }
 
-export interface DirtyDeps {
-  /** The monotonic source, injectable so tests advance it deterministically. */
-  next?: () => number;
-}
-
 const TOUCH_EVENTS = ["input", "change", "toggle"];
 
-export function createDirtyTracker(deps: DirtyDeps = {}): DirtyTracker {
-  let counter = 0;
-  // High-water mark of stamps, so an injected counter is honoured as the source.
+export function createDirtyTracker(): DirtyTracker {
   let last = 0;
-  const next = deps.next ?? (() => (counter += 1));
   let stamps = new WeakMap<Element, number>();
   // One controller per install, so no teardown drifts from the capture flag it set.
-  let controller: AbortController | null = null;
-
-  function stamp(el: Element): void {
-    last = next();
-    stamps.set(el, last);
-  }
-
-  function detach(): void {
-    controller?.abort();
-    controller = null;
-  }
+  let controller: AbortController | undefined;
 
   function install(doc: Document): void {
-    detach();
+    // A page installs once, only the harness moves the tracker to another document.
+    TEST: controller?.abort();
     controller = new AbortController();
     const signal = controller.signal;
     const listener = (event: Event): void => {
       const el = event.target;
-      if (el instanceof Element) stamp(el);
+      if (el instanceof Element) stamps.set(el, ++last);
     };
     // The capture phase reaches a toggle on <details>, which does not bubble.
     for (const name of TOUCH_EVENTS) {
@@ -71,9 +54,8 @@ export function createDirtyTracker(deps: DirtyDeps = {}): DirtyTracker {
   TEST: {
     exposed._reset = () => {
       // Also drop the capture-phase listeners so a reset leaves nothing bound.
-      detach();
+      controller?.abort();
       stamps = new WeakMap();
-      counter = 0;
       last = 0;
     };
   }

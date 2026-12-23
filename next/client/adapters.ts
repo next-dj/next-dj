@@ -2,8 +2,8 @@
 // injectable so callers run against mocks, and its own suite drives it over stubs.
 
 import type { HistoryAdapter } from "./apply";
-import type { SessionStore } from "./assets";
 import type { PopStateAdapter } from "./layers";
+import type { SessionStore } from "./leave";
 import type { RouterHost } from "./router";
 import type { Move } from "./morph";
 import type { EventSourceAdapter, VisibilityAdapter } from "./sse";
@@ -26,9 +26,14 @@ export function defaultClock(): Clock {
   };
 }
 
-/** The full-navigation seam, jsdom does not implement location.assign. */
+/** The document load seam, jsdom does not implement location.assign. */
 export function defaultNavigate(): Navigate {
-  return (url) => globalThis.location.assign(url);
+  return (url) => {
+    const { location } = globalThis;
+    location.assign(url);
+    // An address that moved at once named a place on the page, so nothing loaded.
+    if (url.includes("#") && location.href === url) location.reload();
+  };
 }
 
 /** The reload seam, jsdom does not implement location.reload. */
@@ -60,7 +65,7 @@ export function defaultConfirm(): ConfirmAdapter {
   return (text) => globalThis.confirm(text);
 }
 
-/** The store of the leave guard, as sessionStorage throws in private mode. */
+/** The store of the loop guard, as sessionStorage throws in private mode. */
 export function defaultSession(): SessionStore {
   return {
     get(key) {
@@ -74,14 +79,7 @@ export function defaultSession(): SessionStore {
       try {
         globalThis.sessionStorage.setItem(key, value);
       } catch {
-        // A full or disabled store keeps nothing, which the leave guard reads back.
-      }
-    },
-    remove(key) {
-      try {
-        globalThis.sessionStorage.removeItem(key);
-      } catch {
-        // Same tolerance as set.
+        // A full or disabled store keeps nothing, which the loop guard reads back.
       }
     },
   };
@@ -210,6 +208,6 @@ export function defaultRouterHost(): RouterHost {
     },
     state: () => globalThis.history.state as unknown,
     replace: (state, href) => globalThis.history.replaceState(state, "", href),
-    assign: (href) => globalThis.location.assign(href),
+    jump: (href) => globalThis.location.assign(href),
   };
 }

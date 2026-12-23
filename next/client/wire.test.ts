@@ -4,9 +4,8 @@ import type { CsrfMint } from "./csrf";
 import { lazyChunk } from "./chunks";
 import type { CsrfPayload, CsrfSource, EnvelopeOptions, Reply, WireDeps } from "./wire";
 import type { PartialRequest } from "./partial";
-import { createGuard } from "./assets";
-import type { SessionStore } from "./assets";
 import type { Envelope } from "./apply";
+import type { SessionStore } from "./leave";
 import {
   ACCEPT,
   CONTENT_TYPE,
@@ -15,19 +14,15 @@ import {
   currentUrl,
   stamped,
 } from "./protocol";
-import { PlainWire, chunkModules, resolved } from "./test-doubles";
+import {
+  PlainWire,
+  chunkModules,
+  leavesOf,
+  memorySession,
+  resolved,
+} from "./test-doubles";
 
-// Isolated per harness so the navigate-once flag never leaks through jsdom storage.
 const LEFT = "next:left";
-
-function memorySession(): SessionStore {
-  const store = new Map<string, string>();
-  return {
-    get: (key) => store.get(key) ?? null,
-    set: (key, value) => void store.set(key, value),
-    remove: (key) => void store.delete(key),
-  };
-}
 
 function envelopeResponse(
   body: string,
@@ -80,8 +75,11 @@ function makeWire(
       calls.push({ url, init });
       return responder(url, init);
     },
-    navigate: (url) => navigated.push(url),
-    guard: createGuard(session),
+    leaves: leavesOf({
+      navigate: (url) => navigated.push(url),
+      session,
+      ...(opts.reload === undefined ? {} : { reload: opts.reload }),
+    }),
     dispatch: (event, detail) => dispatched.push({ event, detail }),
     onEnvelope: async (raw, seen) => {
       envelopes.push(raw);
@@ -91,7 +89,6 @@ function makeWire(
     },
     ...(opts.tunnel === undefined ? {} : { tunnel: opts.tunnel }),
     ...(opts.document === undefined ? {} : { document: opts.document }),
-    ...(opts.reload === undefined ? {} : { reload: opts.reload }),
     ...(opts.timeout === undefined ? {} : { timeout: () => opts.timeout! }),
     ...(opts.resolveZone === undefined ? {} : { resolveZone: opts.resolveZone }),
     ...(opts.random === undefined ? {} : { random: opts.random }),
@@ -247,7 +244,7 @@ describe("Wire classification", () => {
         error: { kind: "http", status },
       });
       expect(h.navigated).toEqual([]);
-      expect(h.session.get(LEFT)).toBeNull();
+      expect(h.session.get(LEFT)).toBe("");
     },
   );
 
@@ -353,7 +350,6 @@ describe("Wire classification", () => {
     const dispatched: { event: string; detail: Record<string, unknown> }[] = [];
     const wire = new PlainWire({
       fetch: async () => envelopeResponse("{}"),
-      guard: createGuard(memorySession()),
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       onEnvelope: () => {
         throw new TypeError("envelope without a version");
@@ -468,7 +464,7 @@ describe("Wire non-envelope navigate-once", () => {
     const first = makeWire(async () => html("/login/"));
     await first.wire.fetch({ url: "/list/", zone: "z" });
     const spared = landed(async () => envelopeResponse(ENVELOPE), first);
-    expect(spared.session.get(LEFT)).toBeNull();
+    expect(spared.session.get(LEFT)).toBe("");
     const later = landed(async () => html("/login/"), spared);
     await later.wire.fetch({ url: "/list/", zone: "z" });
     expect(later.navigated).toEqual(["/login/"]);
@@ -526,23 +522,14 @@ describe("Wire non-envelope navigate-once", () => {
     expect(h.navigated).toEqual([]);
     const err = h.dispatched.find((d) => d.event === "partial:error");
     expect(err!.detail.kind).toBe("http");
-    expect(h.session.get(LEFT)).toBeNull();
+    expect(h.session.get(LEFT)).toBe("");
   });
 
-  it("builds its own guard over the session store when it is handed none", async () => {
-    sessionStorage.clear();
-    const navigate = vi.fn();
-    const wire = new PlainWire({
-      fetch: async () => html("/login/"),
-      navigate,
-      dispatch: () => undefined,
-      onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
-      csrf: { current: () => undefined, ensure: async () => undefined },
-    });
-    await wire.fetch({ url: "/list/", zone: "z" });
-    expect(navigate).toHaveBeenCalledWith("/login/");
-    expect(sessionStorage.getItem(LEFT)).toBe("1\n/login/");
-    sessionStorage.clear();
+  it("hands the address it leaves for to the owner of the leaves as the cause", async () => {
+    const h = makeWire(async () => html("/login/"));
+    await h.wire.fetch({ url: "/list/", zone: "z" });
+    expect(h.navigated).toEqual(["/login/"]);
+    expect(h.session.get(LEFT)).toBe("1\n/login/");
   });
 });
 
@@ -583,8 +570,7 @@ describe("Wire access refusals", () => {
       const log: unknown[] = [];
       const wire = new PlainWire({
         fetch: async () => refusal(status, "/orders/"),
-        navigate: (url) => log.push({ navigate: url }),
-        guard: createGuard(memorySession()),
+        leaves: leavesOf({ navigate: (url) => log.push({ navigate: url }) }),
         dispatch: (event, detail) => log.push({ event, detail }),
         onEnvelope: async (raw) => {
           log.push({ applied: raw });
@@ -716,8 +702,6 @@ describe("Wire outcomes", () => {
     let active = true;
     const wire = new PlainWire({
       fetch: async () => envelopeResponse(ENVELOPE),
-      navigate: () => undefined,
-      guard: createGuard(memorySession()),
       dispatch: () => undefined,
       active: () => active,
       onEnvelope: async (raw) => {
@@ -757,7 +741,8 @@ describe("Wire outcomes", () => {
 
   it("resolves an invalid form with its field errors", async () => {
     const errors = { title: ["This field is required."] };
-    const body = JSON.stringify({ form: { uid: "u1", valid: false, errors } });
+    const form = { uid: "u1", valid: false, errors };
+    const body = JSON.stringify({ ops: [], form });
     const h = makeWire(async () => envelopeResponse(body), { applied: false });
     await expect(h.wire.fetch(POST)).resolves.toMatchObject({
       status: "invalid",
@@ -795,7 +780,11 @@ describe("Wire outcomes", () => {
     const h = makeWire(async () =>
       envelopeResponse("", { type: "text/html", redirected: true, url: "/done/" }),
     );
-    await expect(h.wire.fetch(POST)).resolves.toEqual({ status: "ok", applied: false });
+    await expect(h.wire.fetch(POST)).resolves.toEqual({
+      status: "ok",
+      applied: false,
+      location: "/done/",
+    });
     expect(h.navigated).toEqual(["/done/"]);
   });
 
@@ -1419,7 +1408,6 @@ describe("Wire echo request id", () => {
         calls.push({ init });
         return responder(url, init);
       },
-      navigate: () => undefined,
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: createCsrf({ mint: chunkModules.csrf }),
@@ -1667,6 +1655,375 @@ describe("Wire same-origin targets", () => {
     expect(h.calls).toHaveLength(1);
     expect(h.calls[0]!.init.signal!.aborted).toBe(false);
     expect(h.envelopes).toHaveLength(1);
+  });
+});
+
+describe("Wire and the leaves of the page", () => {
+  const POST = { method: "POST" } as const;
+  const LOGIN = "/login/?next=/x/";
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+    document.documentElement.removeAttribute("data-next-navigating");
+  });
+
+  function redirected(url: string): Response {
+    return envelopeResponse("", { type: "text/html", redirected: true, url });
+  }
+
+  // What a browser answers for a redirect it was told not to follow.
+  function opaque(): Response {
+    const response = new Response(null);
+    Object.defineProperties(response, {
+      type: { value: "opaqueredirect" },
+      status: { value: 0 },
+      url: { value: `${location.origin}/p/?_nb=token` },
+    });
+    return response;
+  }
+
+  function patches(ops: unknown[], headers: Record<string, string> = {}): Response {
+    const response = envelopeResponse(JSON.stringify({ version: "v1", ops }));
+    for (const [name, value] of Object.entries(headers))
+      response.headers.set(name, value);
+    return response;
+  }
+
+  const visit = (href: string, extra: Record<string, unknown> = {}) => ({
+    op: "visit",
+    href,
+    ...extra,
+  });
+
+  const CLEAR = { "X-Next-Router": "clear" };
+
+  // A page whose answers a case gives in the order it likes, over the real owner.
+  function page(session = memorySession()) {
+    const loads: string[] = [];
+    const errors: Record<string, unknown>[] = [];
+    const inits: RequestInit[] = [];
+    const heard: string[] = [];
+    const replies = new Map<string, (response: Response) => void>();
+    const leaves = leavesOf({
+      navigate: (href) => loads.push(href),
+      reload: () => loads.push("reload"),
+      session,
+      timeout: () => 0,
+    });
+    const wire = new PlainWire({
+      fetch: (url, init) => {
+        inits.push(init);
+        return new Promise((resolve) => replies.set(new URL(url).pathname, resolve));
+      },
+      leaves,
+      mutation: (act) => {
+        heard.push(act ? "action" : "background");
+        return ({ status }) => heard.push(`${status} ${loads.length}`);
+      },
+      dispatch: (event, detail) => {
+        if (event === "partial:error") errors.push(detail);
+      },
+      onEnvelope: (raw, seen) => {
+        const envelope = raw as Envelope;
+        for (const op of envelope.ops as { op: string; href: string }[])
+          if (op.op === "visit") seen.visit(op.href, "refused" in op);
+        return Promise.resolve({ envelope, ok: true });
+      },
+      csrf: { current: () => undefined, ensure: async () => undefined },
+    });
+    const send = (url: string, request: Partial<PartialRequest> = POST) =>
+      wire.fetch({ url, ...request });
+    const reply = async (url: string, response: Response): Promise<void> => {
+      replies.get(url)!(response);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    };
+    return { wire, leaves, loads, errors, inits, heard, send, reply, session };
+  }
+
+  const boundary = (): Element => {
+    document.body.innerHTML = '<div data-next-boundary="b1"></div>';
+    return document.querySelector("[data-next-boundary]")!;
+  };
+
+  it("follows a redirect of a zone, a validation and a mutation, never of a boundary", () => {
+    const h = page();
+    const boundaries = [boundary()];
+    void h.send("/zone/", { zone: "z" });
+    void h.send("/valid/", { ...POST, abortable: true });
+    void h.send("/act/");
+    void h.send("/get/", { boundaries });
+    void h.send("/body/", { ...POST, abortable: true, boundaries });
+    expect(h.inits.map(({ redirect }) => redirect)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      "manual",
+      "manual",
+    ]);
+  });
+
+  it("loads the page again for a boundary redirected elsewhere, its target unknown", async () => {
+    const h = page();
+    const sent = h.send("/p/", { boundaries: [boundary()] });
+    await h.reply("/p/", opaque());
+    await expect(sent).resolves.toEqual({ status: "ok", applied: false });
+    expect(h.loads).toEqual(["reload"]);
+    expect(h.session.get(LEFT)).toBe(`1\n${document.URL}`);
+    const again = page(h.session);
+    const looped = again.send("/p/", { boundaries: [boundary()] });
+    await again.reply("/p/", opaque());
+    await expect(looped).resolves.toMatchObject({ status: "error" });
+    expect([again.loads, again.errors.length]).toEqual([[], 1]);
+  });
+
+  it("keeps the page for a redirected boundary asked to stay, naming no address", async () => {
+    const h = page();
+    const sent = h.send("/p/", { boundaries: [boundary()], navigate: false });
+    await h.reply("/p/", opaque());
+    await expect(sent).resolves.toEqual({ status: "ok", applied: false });
+    expect(h.loads).toEqual([]);
+  });
+
+  it("answers a safe request whose leave waits for an action as dropped", async () => {
+    const h = page();
+    void h.send("/act/");
+    const polled = h.send("/zone/", { zone: "z" });
+    await h.reply("/zone/", redirected("/login/"));
+    await expect(polled).resolves.toEqual({
+      status: "dropped",
+      applied: false,
+      location: "/login/",
+    });
+    expect(h.loads).toEqual([]);
+    await h.reply("/act/", patches([]));
+    expect(h.loads).toEqual(["/login/"]);
+  });
+
+  it("names where an answer sent the visitor, through a redirect and a visit", async () => {
+    const h = page();
+    const outcomes = [h.send("/a/"), h.send("/b/")];
+    await h.reply("/a/", redirected("/done/"));
+    await h.reply("/b/", patches([visit("/board/")]));
+    const [first, second] = await Promise.all(outcomes);
+    expect(first).toEqual({ status: "ok", applied: false, location: "/done/" });
+    expect(second).toMatchObject({ status: "ok", applied: true, location: "/board/" });
+    expect(h.loads).toEqual(["/board/"]);
+  });
+
+  it("keeps the page for a visit of a request asked to stay", async () => {
+    const h = page();
+    const sent = h.send("/a/", { ...POST, navigate: false });
+    await h.reply("/a/", patches([visit("/board/?created=9")]));
+    await expect(sent).resolves.toMatchObject({
+      status: "ok",
+      location: "/board/?created=9",
+    });
+    expect(h.loads).toEqual([]);
+  });
+
+  it.each([
+    ["visits", () => patches([visit("/a/")])],
+    ["is redirected", () => redirected("/a/")],
+  ])("lets an older mutation that %s wait for the newer one", async (_name, answer) => {
+    const h = page();
+    void h.send("/old/");
+    void h.send("/new/");
+    await h.reply("/old/", answer());
+    expect(h.loads).toEqual([]);
+    expect(document.documentElement.hasAttribute("data-next-navigating")).toBe(true);
+    await h.reply("/new/", patches([]));
+    expect(h.loads).toEqual(["/a/"]);
+  });
+
+  it("leaves for the newer mutation alone when both ask to", async () => {
+    const h = page();
+    void h.send("/old/");
+    void h.send("/new/");
+    await h.reply("/old/", redirected("/a/"));
+    await h.reply("/new/", patches([visit("/b/")]));
+    expect(h.loads).toEqual(["/b/"]);
+  });
+
+  it("waits for no newer mutation once the answer ends the session", async () => {
+    const h = page();
+    void h.send("/out/");
+    void h.send("/new/");
+    await h.reply("/out/", patches([visit("/login/")], CLEAR));
+    expect(h.loads).toEqual(["/login/"]);
+  });
+
+  it.each(["url", "layer.open"])(
+    "drops the leave of an older mutation once a newer one moved the page by %s",
+    async (op) => {
+      const h = page();
+      void h.send("/old/");
+      void h.send("/new/");
+      await h.reply("/old/", patches([visit("/a/")]));
+      await h.reply("/new/", patches([{ op }]));
+      expect(h.loads).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["with a visit", [visit("/login/")]],
+    ["with no visit", []],
+  ])("reloads a page moved since the session ended %s", async (_name, ops) => {
+    const h = page();
+    void h.send("/out/");
+    const newer = h.leaves.act();
+    newer.land();
+    newer.end();
+    await h.reply("/out/", patches(ops, CLEAR));
+    expect(h.loads).toEqual(["reload"]);
+  });
+
+  it("tells the caches of an outcome before the leave it waited for goes on", async () => {
+    const h = page();
+    void h.send("/old/");
+    void h.send("/new/");
+    await h.reply("/old/", patches([visit("/a/")]));
+    await h.reply("/new/", patches([]));
+    expect(h.heard).toEqual(["action", "action", "ok 0", "ok 0"]);
+    expect(h.loads).toEqual(["/a/"]);
+  });
+
+  it("tells the caches of no request that changes nothing", async () => {
+    const h = page();
+    void h.send("/zone/", { zone: "z" });
+    void h.send("/valid/", { ...POST, abortable: true });
+    void h.send("/body/", { ...POST, abortable: true, boundaries: [boundary()] });
+    expect(h.heard).toEqual([]);
+  });
+
+  it("takes no turn for a background mutation, whose leave the page owes", async () => {
+    const h = page();
+    void h.send("/act/");
+    const saved = h.send("/save/", { ...POST, background: true });
+    await h.reply("/save/", redirected("/login/"));
+    await expect(saved).resolves.toEqual({
+      status: "ok",
+      applied: false,
+      location: "/login/",
+    });
+    expect(h.heard).toEqual(["action", "background", "ok 0"]);
+    expect(h.loads).toEqual([]);
+    await h.reply("/act/", patches([visit("/board/")]));
+    expect(h.loads).toEqual(["/board/"]);
+  });
+
+  it("reloads for a socket that keeps a background mutation to HTTP", async () => {
+    const reload = vi.fn();
+    const h = makeWire(async () => envelopeResponse(ENVELOPE), {
+      tunnel: async () => "http_only",
+      reload,
+    });
+    const request = { ...POST, url: "/save/", transport: "any" } as const;
+    await h.wire.fetch({ ...request, background: true });
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a visit the server marks refused", () => {
+    const refusal = () => patches([visit(LOGIN, { refused: true })]);
+
+    it("fails the mutation with where it was sent and reports no error", async () => {
+      const h = page();
+      const sent = h.send("/a/");
+      await h.reply("/a/", refusal());
+      const outcome = await sent;
+      expect(outcome).toMatchObject({
+        status: "error",
+        applied: true,
+        location: LOGIN,
+      });
+      expect(outcome.error).toBeUndefined();
+      expect([h.loads, h.errors]).toEqual([[LOGIN], []]);
+    });
+
+    it("never overtakes the leave of an older action under way", async () => {
+      const h = page();
+      void h.send("/out/");
+      await h.reply("/out/", patches([visit("/login/")], CLEAR));
+      void h.send("/save/");
+      await h.reply("/save/", refusal());
+      expect(h.loads).toEqual(["/login/"]);
+    });
+
+    it("waits for the actions open, dropped once one of them moved the page", async () => {
+      const h = page();
+      void h.send("/save/");
+      const newer = h.leaves.act();
+      await h.reply("/save/", refusal());
+      expect(h.loads).toEqual([]);
+      newer.land();
+      newer.end();
+      expect(h.loads).toEqual([]);
+    });
+
+    it("goes at once over a download and over a poll that waits for it", async () => {
+      const h = page();
+      h.leaves.leave("/export");
+      void h.send("/zone/", { zone: "z" });
+      await h.reply("/zone/", redirected("/login/?next=/poll/"));
+      expect(h.loads).toEqual(["/export"]);
+      void h.send("/save/");
+      await h.reply("/save/", refusal());
+      expect(h.loads).toEqual(["/export", LOGIN]);
+    });
+
+    it("leaves the page to the sign out that answers after it", async () => {
+      const h = page();
+      void h.send("/out/");
+      void h.send("/save/");
+      await h.reply("/save/", refusal());
+      expect(h.loads).toEqual([]);
+      await h.reply("/out/", patches([visit("/login/")], CLEAR));
+      expect(h.loads).toEqual(["/login/"]);
+    });
+
+    it("waits for any leave when no visitor started the mutation", async () => {
+      const h = page();
+      h.leaves.leave("/export");
+      void h.send("/save/", { ...POST, background: true });
+      await h.reply("/save/", refusal());
+      expect(h.loads).toEqual(["/export"]);
+    });
+
+    it("takes nobody from a page a later action moved to before it answered", async () => {
+      const h = page();
+      const sent = h.send("/save/");
+      const newer = h.leaves.act();
+      newer.land();
+      newer.end();
+      await h.reply("/save/", refusal());
+      await expect(sent).resolves.toMatchObject({ status: "error", location: LOGIN });
+      expect([h.loads, h.errors]).toEqual([[], []]);
+    });
+
+    it("counts its mutation as one that asked to leave, unless told to stay", async () => {
+      const h = page();
+      const acts = vi.spyOn(h.leaves, "act");
+      void h.send("/a/");
+      await h.reply("/a/", refusal());
+      const kept = h.send("/b/", { ...POST, navigate: false });
+      await h.reply("/b/", refusal());
+      expect(acts.mock.results.map(({ value }) => value.left)).toEqual([
+        true,
+        undefined,
+      ]);
+      await expect(kept).resolves.toMatchObject({ status: "error", location: LOGIN });
+      expect(h.loads).toEqual([LOGIN]);
+    });
+
+    it("stays put on the page an earlier refusal led to, reporting it", async () => {
+      const first = page();
+      void first.send("/a/");
+      await first.reply("/a/", refusal());
+      const login = page(first.session);
+      void login.send("/a/");
+      await login.reply("/a/", refusal());
+      expect(login.loads).toEqual([]);
+      expect(login.errors).toEqual([expect.objectContaining({ kind: "network" })]);
+    });
   });
 });
 
@@ -2160,8 +2517,6 @@ describe("Wire race guards", () => {
     const envelopes: unknown[] = [];
     const wire = new PlainWire({
       fetch: responder,
-      navigate: () => undefined,
-      guard: createGuard(memorySession()),
       dispatch: (event) => {
         dispatched.push(event);
         hooks.dispatch?.(event);
@@ -2391,7 +2746,6 @@ describe("Wire busy zones", () => {
     const seen: boolean[] = [];
     const wire = new PlainWire({
       fetch: async () => envelopeResponse(ENVELOPE),
-      guard: createGuard(memorySession()),
       dispatch: (event) => event === "partial:settled" && seen.push(busy("a")),
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: { current: () => undefined, ensure: async () => undefined },
@@ -2682,7 +3036,6 @@ describe("Wire zone names", () => {
         active = false;
         return envelopeResponse(ENVELOPE);
       },
-      guard: createGuard(memorySession()),
       active: () => active,
       dispatch: (event) => dispatched.push(event),
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
@@ -2815,7 +3168,6 @@ describe("Wire state marking", () => {
     });
     const poll = new PlainWire({
       fetch: async () => envelopeResponse(ENVELOPE),
-      guard: createGuard(memorySession()),
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({
         envelope: raw as Envelope,
@@ -2893,7 +3245,6 @@ describe("Wire state marking", () => {
     document.body.innerHTML = '<div data-next-zone="a" data-next-state="idle"></div>';
     const wire = new PlainWire({
       fetch: async () => envelopeResponse(ENVELOPE),
-      guard: createGuard(memorySession()),
       dispatch: () => undefined,
       onEnvelope: async (raw) => {
         zone().setAttribute("data-next-error", "forbidden");

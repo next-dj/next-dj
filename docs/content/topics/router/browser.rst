@@ -34,6 +34,7 @@ One navigation
 
 The router runs one navigation at a time.
 A second click aborts the first, which ends with the status ``superseded``.
+A form submit stops a navigation as well, see `Which answer leads the page`_.
 
 #. ``router:before`` fires.
    It is cancelable, and cancelling it leaves the page as it is.
@@ -49,7 +50,7 @@ A navigation that finds a prefetched answer marked ``complete`` applies it at on
 A prefetched answer that is not complete, the shell of a page with deferred boundaries, is applied and committed at once while the request for the page leaves at the click.
 The first frame of the fresh render morphs over the shell and refills its boundaries, so a prefetched page never stays on screen stale.
 That morph runs no second transition, snapshot, scroll, or focus move.
-A navigation to a URL whose prefetch is still in flight waits for that prefetch first and then goes on the same way, with no request beside it until it lands, see :doc:`prefetch`.
+A navigation to a URL whose prefetch is still in flight sends its own request at once and takes the answer that comes first, see :doc:`prefetch`.
 A press of a link sends the page request before the click, and the navigation adopts that response and sends no request of its own, see :doc:`prefetch`.
 
 Each answer below ends in a hard load with the status ``hard``.
@@ -74,6 +75,93 @@ The page never stays half-swapped, because a failure falls back to the browser.
 
 A redirect the page answers with, such as the login redirect of a protected page, is followed by the fetch itself, and the router commits the final URL.
 A redirect past a login, a logout, a changed session key, or a rotated CSRF token comes back as a ``visit`` operation instead, so the change reaches a fresh document, see :doc:`sessions`.
+
+.. _topics-router-browser-leads:
+
+Which answer leads the page
+---------------------------
+
+A form, a link, and a prefetch can be on their way at the same time, and more than one answer may ask for another page.
+The latest action of the visitor decides which page is shown.
+When a form and a prefetch cross, the form wins, because a prefetch never moves the page.
+
+An action is a form or ``@action`` submit, a navigation of the router, or a Back or Forward step.
+Everything else is background work, such as a poll, a deferred boundary, a stream, or an inline validation.
+Background work waits until the action is over and its page has opened.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - What crosses
+     - What the visitor sees
+   * - A link, then a form
+     - The navigation stops, and the page the form asks for opens.
+       A form that stays on its page lets the navigation run again, so the target shows what the form wrote.
+   * - A form, then a link
+     - The page of the link.
+       A redirect of the form waits for that page, and is not followed once it opens.
+       A second click takes the place of the first, so the last link clicked opens.
+       A layer the router opens for the link stays open the same way.
+   * - Two forms
+     - The page the later form asks for.
+       When the later form stays on its page, a redirect of the earlier one is followed.
+   * - A form and a prefetch or a press
+     - The page the form asks for.
+       Prefetched answers from before the form are dropped, and none is requested while the form is in flight, see :doc:`prefetch`.
+   * - An action and a background answer that asks for another page
+     - The page of the action.
+       The background answer waits until no action is open, and a navigation that lands drops it.
+
+A background answer asks for another page when a poll meets a login redirect, a deferred boundary is refused, the server runs a new release, or a stream sends a ``visit``.
+While the redirect of a form waits for a later action, ``<html>`` carries ``data-next-navigating``.
+
+A mutation page code sends with ``background: true`` is background work too, a fit for an autosave, see :doc:`/content/ref/client`.
+
+A form the server refuses instead of running, such as one sent after the session ended, leads to the login page.
+That page opens once no other action is open, and not at all when a newer action has moved the page.
+When a logout in the same tab caused the refusal, the page the logout leads to stays.
+
+When the navigation runs again
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A form stops only a navigation that has shown nothing yet.
+The router asks for that navigation again under the conditions below.
+
+- The form was answered with no error, or it was never sent, because the same form was already in flight or a newer submit replaced it.
+- The answer asked for no other page.
+- No newer action has moved the page or started a navigation of its own.
+
+An invalid form or a failed request leaves the visitor on the page with its message, and the link is forgotten.
+A Back or Forward step runs again after those answers too, because the browser has already changed the address.
+
+A navigation runs again once.
+When several forms are in flight, it waits for the first one that stopped it, and no other form stops it again, so a mutation on a timer never holds a link back for good.
+The second run fires ``router:start`` and ``router:end`` of its own.
+It replaces the history entry when the first run did, such as one that started from an open layer.
+
+``router:before`` fires once for each navigation, however often its page is requested.
+A listener that cancels it ends the navigation for good, one that waited for the route table or for a form included.
+
+An answer that ends the session
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A form answer that carries ``X-Next-Router: clear``, such as the answer to a logout, waits for no other action.
+A navigation still on its way was asked in the old session, so its target loads as a new document.
+When a newer action has already moved the page, the runtime loads the page on screen again, and no later action cancels that load, see :doc:`sessions`.
+
+Pages the browser loads itself
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A link the router does not own loads as the browser loads it, and background answers wait for that page as well.
+A form answer that comes before the new page replaces it.
+
+The browser does not tell the runtime whether a page is slow to open or the link ended in a file download.
+A background answer therefore waits for the deadline of a request, 30 seconds unless ``$timeout`` sets another one, and then opens its page by itself.
+A ``$timeout`` of ``0`` keeps the wait at 30 seconds.
+Forms and links keep working all that time, and a refused form still leads to the login page at once.
+A link with a ``download`` attribute causes no such wait.
+A browser without the Navigation API does not report these loads at all, so a background answer may replace one there.
 
 Progress styling
 ----------------
@@ -188,12 +276,15 @@ Every snapshot and every prefetched answer is dropped at once in the cases below
 
 - A navigation answer, a prefetch answer, or a partial answer carries ``X-Next-Router: clear`` after a login, a logout, a changed session key, or a ``router_clear`` call, see :doc:`sessions`.
   The page a clearing navigation leaves is not kept either.
-- A partial request other than a ``GET`` leaves, such as a form action, since a write can make every snapshot stale.
+- A mutation starts, and again when it has ended, since a write can make every snapshot stale.
+  A mutation is a form or ``@action`` submit or any other request with an unsafe method, while an inline validation and the reload of a deferred boundary change nothing and drop nothing.
 - A navigation answer carries a fresh CSRF token.
 - The browser restores the page from its back-forward cache.
 - A script calls ``Next.router.flush()``.
 
 Every case but the back-forward restore also empties the list of URLs the tab remembers as answering no envelope, see :ref:`topics-router-foreign`.
+
+A page the router asked for before or during a mutation may show the data from before the write, so it leaves no snapshot either.
 
 A page that declares ``page.router(snapshot=False)`` carries the refusal in its document and in its navigation answers, and the router keeps no snapshot of it once it is left.
 
@@ -338,7 +429,7 @@ Only the document event of ``router:before`` can cancel a navigation.
      - Fires
    * - ``router:before``
      - ``{url, trigger, cached}``
-     - Before a navigation starts, cancelable.
+     - Once for each navigation, before it starts, cancelable.
        ``trigger`` is the link or form, ``undefined`` for ``Next.router.visit()``, and ``cached`` tells whether a prefetched answer is kept or a press request is in flight.
    * - ``router:start``
      - ``{url}``
@@ -353,6 +444,7 @@ Only the document event of ``router:before`` can cancel a navigation.
    * - ``router:end``
      - ``{url, status}``
      - Once the navigation settled, with ``status`` ``complete``, ``error``, ``hard``, or ``superseded``.
+       ``superseded`` means that a later navigation, a form, or an answer that ended the session stopped it.
        It also fires once when the router boots, with ``initial: true``.
    * - ``router:error``
      - ``{url, status}`` or ``{url, error}``
@@ -379,18 +471,21 @@ The Next.router API
 
 ``Next.router.visit(url, options)``
    Navigates to ``url`` as a click would and returns a promise that settles with the navigation.
+   The promise also settles when a form stops the navigation, whether or not the router asks for it again.
    ``options.replace`` replaces the current history entry instead of pushing one, and ``options.scroll`` set to ``false`` keeps the scroll position.
-   A URL the router does not take over loads hard, and one that does not parse or names a scheme other than ``http`` or ``https`` goes nowhere.
+   A URL that names a place on the page on screen, such as ``#comments``, scrolls there on every call and requests nothing.
+   Any other URL the router does not take over loads hard, and one that does not parse or names a scheme other than ``http`` or ``https`` goes nowhere.
 
 ``Next.router.prefetch(url)``
    Prefetches ``url`` and returns a promise that settles once the request ends, see :doc:`prefetch`.
-   A URL that does not parse or names a scheme other than ``http`` or ``https`` prefetches nothing.
+   A URL that does not parse or names a scheme other than ``http`` or ``https`` prefetches nothing, and neither does a call made while a mutation is in flight.
 
 ``Next.router.flush()``
    Drops every snapshot and every prefetched answer.
 
 ``Next.router.configure(options)``
    ``options.focus(nodes)`` replaces the focus move and returns whether it moved focus, ``options.announce(text)`` replaces the announcement, and ``options.host`` replaces the browser adapter, the seam a test harness drives.
+   The adapter covers the clicks, the page height, the history entry, and ``jump(href)``, the move to a place on the page on screen, while the runtime loads every document itself.
 
 .. code-block:: javascript
 

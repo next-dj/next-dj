@@ -6,8 +6,8 @@ import { createMore } from "./more";
 import type { MoreHost } from "./more";
 import { CONTENT_TYPE } from "./protocol";
 import type { PageRequest } from "./triggers";
-import { resolved } from "./test-doubles";
-import { Wire, none } from "./wire";
+import { PlainWire, resolved } from "./test-doubles";
+import { none } from "./wire";
 import type { Outcome } from "./wire";
 
 const PAGE_TWO = "/list/?q=1&page=2";
@@ -604,7 +604,7 @@ describe("{% more %} extras", () => {
     const answers: ((response: Response) => void)[] = [];
     const resolveZone = (name: string, root: ParentNode): Element | null =>
       root.querySelector(`[data-next-zone="${name}"]`);
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: (_url, init) =>
         new Promise((resolve, reject) => {
           answers.push(resolve);

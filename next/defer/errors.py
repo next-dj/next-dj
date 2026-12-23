@@ -20,8 +20,9 @@ _REFUSED: Final = "The boundary token was refused."
 _DETAILS: Final = {
     TokenRejection.MALFORMED: "its text is not one the token backend mints",
     TokenRejection.SIGNATURE: (
-        "neither SECRET_KEY nor SECRET_KEY_FALLBACKS verifies it, so the key was "
-        "replaced or the token was forged"
+        "a login, a logout or a session change since it was minted gave the visitor "
+        "another subject, or neither SECRET_KEY nor SECRET_KEY_FALLBACKS verifies it, "
+        "so the key was replaced or the token was forged"
     ),
     TokenRejection.EXPIRED: "it outlived its MAX_AGE, or EPOCH was raised since",
     TokenRejection.VERSION: "it was minted under another version of the claims",

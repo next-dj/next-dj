@@ -44,6 +44,9 @@ The depth tells what runs.
 A press is the expensive one, since a job that started is not interrupted when the visitor leaves.
 That is why a touch or a pen keeps the shell depth by default.
 
+No trigger sends a request while a form is being submitted, and no setting changes that, see :ref:`topics-router-prefetch-mutation`.
+The links in view continue once the form has been answered and the visitor is still on the page.
+
 Each trigger reaches only the URLs the router owns.
 Under the default ``ROUTER["SCOPE"]`` of ``"pages"`` those are the URLs a page answers, so a plain Django view, the admin site, or a file is never prefetched, see :ref:`topics-router-scope`.
 Under ``"all"`` every same-origin link is prefetched, and a view with an effect on ``GET`` needs ``data-next-router="off"`` on its links or its prefix in ``ROUTER["EXCLUDE"]``.

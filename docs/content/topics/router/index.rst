@@ -129,7 +129,7 @@ The table lists only the pages the visitor may open, judged by the part of each 
 - A route of a page backend that only guesses a page shows to everyone, since its rule is unknown.
 
 A page left out of the table loads as a document, and a page the visitor cannot open answers its login redirect or its ``403`` either way.
-When a later page of the table matches the path of a hidden page too, such as a catch-all, the router claims the path and fetches it, follows the login redirect of the hidden page to the login page, or loads its ``403`` as a document, see `Answers that are no envelope`_.
+When a later page of the table matches the path of a hidden page too, such as a catch-all, the router claims the path and fetches it, follows the login redirect of the hidden page to the login page, or shows its ``403`` in place, see `Answers that are no envelope`_.
 The table keeps no row of the hidden page to stop it, since that row would show its route.
 :ref:`ref-router-route-table` records the endpoint and the cache headers of the table.
 
@@ -189,7 +189,8 @@ A URL the router takes over may answer with something other than a navigation en
    Every such stylesheet and script must carry the nonce of the init payload of the document, or none when the document has no nonced payload, and a page shown under a CSP nonce reads only a document whose payload carries one too, so any other answer loads hard.
    An answer of any other type loads hard and is remembered as under ``"hard"``.
 
-An answer outside ``2xx``, or one whose final URL after redirects lies on another origin, loads hard under both modes and is not remembered.
+An error page is shown in place under both modes, while the ``409`` of another asset version and a redirect to another origin load hard.
+None of these answers is remembered.
 
 .. _topics-router-intercept:
 
@@ -276,7 +277,8 @@ The pages of this guide
    Layout identity, the slot markers, the verified cut and its outcomes, what makes a layout diverge, the kept zones of the chrome, streamed navigations, and the backends behind the cut.
 
 :doc:`browser`
-   The router bundles and the history, with the scroll, the snapshots, and when they are dropped.
+   The router bundles, and which answer leads the page when a form, a link, and a prefetch cross.
+   The history, with the scroll, the snapshots, and when they are dropped.
    Persisted elements, view transitions, page stylesheets, and scripts in navigated HTML.
    Focus and announcements, the progress and pending marks, the events, and the ``Next.router`` API.
 

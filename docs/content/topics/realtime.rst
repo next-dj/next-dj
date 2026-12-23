@@ -840,6 +840,7 @@ A tunneled action runs in the transaction of the action, so the refusal rolls ba
 An action that runs without a transaction, under ``TRANSACTIONS["UNSAFE"] = False`` or with ``@action(atomic=False)``, keeps that work.
 
 On ``http_only`` the client fires ``partial:error`` of kind ``undelivered`` with the reason ``http_only`` and then reloads the page, so the post is not repeated and the page shows the state the server holds.
+A page the visitor has opened since stays, see :ref:`topics-router-browser-leads`.
 The event cannot be cancelled, and its listeners run before the reload.
 The other refusals that may follow a run, a dropped socket, and a client timeout fire ``undelivered`` without a reload, so a listener reads the state again rather than resending.
 An action whose page must not reload keeps the default ``transport="http"``, and so do login and logout.
