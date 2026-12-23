@@ -1011,6 +1011,19 @@ class TestNavigationCut:
 
 
 MODAL = '{% zone "modal" %}<p>modal</p>{% endzone %}'
+_OPENS = """
+@context("gate", guard=True)
+def gate():
+    return "open"
+"""
+_HIDES = """
+from django.http import Http404
+
+
+@context("gate", guard=True)
+def gate():
+    raise Http404
+"""
 
 
 class TestIntercepted:
@@ -1142,6 +1155,29 @@ class TestIntercepted:
         self, cards: NextClient, origin: str, zones: list[str]
     ) -> None:
         navigation = cards.navigate("/card/2/", origin=origin)
+        assert navigation.envelope is not None
+        layers = [op for op in navigation.envelope.ops if op["op"] == "layer.open"]
+        assert [op["zone"] for op in layers] == zones
+
+    @pytest.mark.parametrize(
+        ("origin", "zones"),
+        [
+            pytest.param("/shown/", ["photo-peek"], id="shown"),
+            pytest.param("/veiled/", [], id="hidden"),
+            pytest.param("/nowhere/", [], id="missing"),
+        ],
+    )
+    def test_an_origin_hidden_from_the_visitor_counts_as_none(
+        self, tmp_path: Path, origin: str, zones: list[str]
+    ) -> None:
+        root = tmp_path / "pages"
+        write_layout_page(root / "photo", "<h1>photo</h1>")
+        write_layout_page(root / "shown", "<h1>shown</h1>", _OPENS)
+        write_layout_page(root / "veiled", "<h1>veiled</h1>", _HIDES)
+        body = '{% zone "photo-peek" %}<p>peek</p>{% endzone %}'
+        write_layout_page(root / "(.)photo", body)
+        with routed(root, ROUTER={"ENABLED": True, "INTERCEPT": "links"}):
+            navigation = NextClient().navigate("/photo/", origin=origin, layouts="")
         assert navigation.envelope is not None
         layers = [op for op in navigation.envelope.ops if op["op"] == "layer.open"]
         assert [op["zone"] for op in layers] == zones

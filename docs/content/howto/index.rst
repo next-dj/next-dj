@@ -38,6 +38,9 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`require-login-on-pages`
    Gate routed pages behind authentication.
 
+:doc:`hide-a-page`
+   Answer a page as a missing address, to every visitor or to some, and keep it out of the route table and the sitemap.
+
 :doc:`internationalize-routes`
    Serve the page tree under per-language URL prefixes.
 
@@ -261,6 +264,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    page-a-list-by-cursor
    add-a-custom-template-loader
    require-login-on-pages
+   hide-a-page
    internationalize-routes
    customize-error-pages
    give-a-section-its-own-document-shell

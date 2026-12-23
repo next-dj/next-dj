@@ -300,7 +300,17 @@ W_DEFER_SNAPSHOT_WITHOUT_TRIP: Final = CheckCode("next.defer.W017")
 No call site in a page or a component template resolves to `load`, `visible` or `manual`
 for it, or, with no call site, its `component.defer()` names none of them. Such a
 boundary holds no token to fetch with, so a restored snapshot keeps it as it was and the
-option changes nothing. A client-trip mode or removing `snapshot=False` clears it.
+option changes nothing. A client-trip mode or removing `snapshot=False` clears it. A
+call on a page outside the protocol counts as none, since the page renders it in place.
+"""
+
+W_DEFER_PAGE_OUTSIDE_PROTOCOL: Final = CheckCode("next.defer.W018")
+"""A `page.py` calls `page.defer()` while its page is outside the protocol.
+
+`page.protocol(enabled=False)` of the page or of the nearest `page.py` above it that
+calls `page.protocol()` applies. Such a page renders its page boundary in place and
+queues no job, so the call changes nothing. Removing the call clears it, and so does
+`page.protocol(enabled=True)`. `next.defer.W016` skips the page.
 """
 
 __all__ = [
@@ -322,6 +332,7 @@ __all__ = [
     "W_DEFER_GZIP_BUFFERS_STREAM",
     "W_DEFER_IDLE_PAGE_DEFER",
     "W_DEFER_MAX_AGE_BELOW_SHELL_CACHE",
+    "W_DEFER_PAGE_OUTSIDE_PROTOCOL",
     "W_DEFER_PARALLEL_WITHOUT_POOL",
     "W_DEFER_POOL_BELOW_CONCURRENCY",
     "W_DEFER_POOL_TIMEOUT_PAST_DEADLINE",

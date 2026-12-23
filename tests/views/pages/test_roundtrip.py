@@ -297,8 +297,6 @@ def d(request: HttpRequest) -> Decimal:
 
 _STAFF_PAGE = 'from next import page\n\npage.permission_required("auth.change_user")\n'
 
-_ECHO = "<p>{{ request.get_full_path }}|{{ request.META.QUERY_STRING }}</p>"
-
 
 @pytest.fixture()
 def pages(tmp_path: Path, fresh_deferred_components: DeferredComponents) -> Path:
@@ -415,7 +413,6 @@ def pages(tmp_path: Path, fresh_deferred_components: DeferredComponents) -> Path
     write_page(
         root, "gated/[int:id]", _ROWS_PAGE, body='{% component "gated" target=target %}'
     )
-    write_page(root, "echo", _PUBLIC, body=_ECHO)
     write_component(
         root,
         "search",
@@ -1000,17 +997,16 @@ class TestPageGuards:
     """A reload runs the context guards of the page before its component."""
 
     @pytest.mark.parametrize(
-        ("url", "status"),
+        "url",
         [
-            pytest.param("/gp/", 403, id="permission-denied"),
-            pytest.param("/gn/", 404, id="not-found"),
-            pytest.param("/ga/", 403, id="async"),
-            pytest.param("/gf/", 403, id="declared-guard"),
-            pytest.param("/vault/inner/", 403, id="inherited"),
+            pytest.param("/gp/", id="permission-denied"),
+            pytest.param("/ga/", id="async"),
+            pytest.param("/gf/", id="declared-guard"),
+            pytest.param("/vault/inner/", id="inherited"),
         ],
     )
     def test_an_unbound_replayed_token_meets_the_guard_of_the_page(
-        self, pages: Path, url: str, status: int, client
+        self, pages: Path, url: str, client
     ) -> None:
         with _routed(pages, BINDING="none"):
             _html, (found,) = _shell(_logged(_staff()), url)
@@ -1019,11 +1015,25 @@ class TestPageGuards:
             page = other.get(url)
             replayed = other.get(url, headers=_sent(found))
             anonymous = client.get(url, headers=_sent(found))
-        assert page.status_code == status
-        assert (replayed.status_code, replayed.content) == (status, page.content)
+        assert page.status_code == 403
+        assert (replayed.status_code, replayed.content) == (403, page.content)
         assert _shape(anonymous) == _shape(replayed)
         assert _private_headers(replayed) == _PRIVATE_HEADERS
-        assert replayed.get("X-Next-Reload") == ("refused" if status == 403 else None)
+        assert replayed.get("X-Next-Reload") == "refused"
+        assert host.RUNS == []
+
+    def test_a_guard_404_answers_a_replayed_token_as_a_plain_visit(
+        self, pages: Path
+    ) -> None:
+        with _routed(pages, BINDING="none"):
+            _html, (found,) = _shell(_logged(_staff()), "/gn/")
+            host.RUNS.clear()
+            other = _logged(_user("other"))
+            page = other.get("/gn/")
+            replayed = other.get("/gn/", headers=_sent(found))
+        assert page.status_code == replayed.status_code == 404
+        assert replayed.content == page.content
+        assert tuple(replayed.items()) == tuple(page.items())
         assert host.RUNS == []
 
     @pytest.mark.parametrize("url", ["/gp/", "/gn/"])
@@ -1234,29 +1244,14 @@ class TestMethods:
 
 
 class TestReflection:
-    """A token in the query string never reaches what the request reads."""
-
-    def test_a_plain_navigation_renders_the_page_without_the_token(
-        self, pages: Path, client
-    ) -> None:
-        with _routed(pages, CARRIER="query"):
-            redirect = client.get("/echo/?q=1&_nb=SENTINEL")
-            response = client.get(f"/echo/{redirect['Location']}")
-        assert (redirect.status_code, redirect["Location"]) == (307, "?q=1")
-        assert _private_headers(redirect) == _PRIVATE_HEADERS
-        assert response.status_code == 200
-        assert response["Content-Type"].startswith("text/html")
-        assert "SENTINEL" not in response.content.decode()
-        assert "<p>/echo/?q=1|q=1</p>" in response.content.decode()
+    """A token stays inside the reload that carries it."""
 
     def test_the_login_redirect_of_a_reload_carries_no_token(self, pages: Path) -> None:
         headers = {"X-Next-Request": "1", "X-Next-Zone": "b-0a0b0c0d-0"}
         with _routed(pages, CARRIER="query"):
             reload = Client().get("/private/?q=1&_nb=SENTINEL", headers=headers)
-            plain = Client().get("/private/?q=1&_nb=SENTINEL")
-        assert (reload.status_code, plain.status_code) == (302, 307)
+        assert reload.status_code == 302
         assert "SENTINEL" not in reload["Location"]
-        assert plain["Location"] == "?q=1"
         assert _private_headers(reload) == _PRIVATE_HEADERS
 
     def test_a_body_token_without_the_switch_is_ignored(

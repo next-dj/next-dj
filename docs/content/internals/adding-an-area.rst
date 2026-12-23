@@ -197,6 +197,8 @@ A feature that acts on a page request ships a participant in ``lifecycle.py``, a
    Returns a callable that tells a partial request of a kind the feature serves, or ``None``.
 ``gate(kind)``
    Returns a ``Gate`` for a request of ``kind`` before its page is read, or ``None``.
+   Its ``pick`` runs before the page access check and its ``preempt`` after it.
+   A page outside the protocol asks for the gates of ``RequestKind.BARE`` alone.
 ``share(facts)``
    Returns the ``Share`` of points the feature takes in a request ``facts`` describes, or ``None``.
 

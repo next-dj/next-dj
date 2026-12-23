@@ -915,14 +915,14 @@ class TestRowSteps:
         assert len(group_reads(queries)) == 1
 
     @pytest.mark.parametrize(
-        ("name", "status"),
+        ("name", "status", "reads"),
         [
-            pytest.param("t:ada", 200, id="visible"),
-            pytest.param("other:ada", 404, id="hidden"),
+            pytest.param("t:ada", 200, 1, id="visible"),
+            pytest.param("other:ada", 404, 2, id="hidden-asks-the-target-too"),
         ],
     )
-    def test_an_intercept_zone_loads_the_target_row_once_and_runs_no_body(
-        self, root: Path, ran: list[str], name: str, status: int
+    def test_an_intercept_zone_loads_the_target_row_and_runs_no_body(
+        self, root: Path, ran: list[str], name: str, status: int, reads: int
     ) -> None:
         write_page(root, "grp/[int:group]", _ROWS.format(guard=""), body=_ROWS_BODY)
         write_page(
@@ -937,4 +937,4 @@ class TestRowSteps:
             response = NextClient().get_zones(f"/grp/{group.pk}/", "peek")
 
         assert (response.status_code, ran) == (status, [])
-        assert len(group_reads(queries)) == 1
+        assert len(group_reads(queries)) == reads

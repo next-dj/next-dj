@@ -35,7 +35,7 @@ Public API
 
    The process-wide ``Page`` coordinator that every router-built view renders through.
    ``Page`` takes ``login_required``, ``permission_required``, and ``public`` from ``PageDeclarations`` and ``admits``, ``announce``, ``refusal_response``, ``personal``, and ``guarded`` from ``PageAdmission``, both documented with ``next.pages.access`` below.
-   It takes ``transaction``, ``defer``, ``compress``, and ``router`` from ``DeclaringCalls``, typed methods that hand each call to its registered declaration, see `Declaration registry`_.
+   It takes ``transaction``, ``defer``, ``compress``, ``protocol``, and ``router`` from ``DeclaringCalls``, typed methods that hand each call to its registered declaration, see `Declaration registry`_.
 
 Access declarations
 ~~~~~~~~~~~~~~~~~~~
@@ -127,6 +127,51 @@ The choice reaches the response through the ``compress`` field of ``ResponsePoli
 
    page.compress(enabled=False)
 
+.. _ref-pages-protocol:
+
+Protocol declaration
+~~~~~~~~~~~~~~~~~~~~
+
+``page.protocol(*, enabled)`` at the top of a ``page.py`` decides whether its page speaks the next.dj protocol, and ``page.protocol(enabled=False)`` takes it out.
+The closest ``page.py`` at or above a page that makes the call decides for it, so the declaration covers the whole subtree, and ``page.protocol(enabled=True)`` below brings a page back.
+A page of a ``template.djx`` alone reads the declaration of the closest ``page.py`` above it, and a page with no declaration above is in the protocol.
+The last call of a module wins, and a value that is no bool, a flag passed by position, or a call inside a function raises when the module runs.
+A call outside a ``page.py`` declares nothing and is reported by :checkcode:`next.pages.E061`.
+
+The checks below name a declaration or a page that the choice leaves without effect.
+
+- :checkcode:`next.pages.E062` for an intercept page or its target outside the protocol.
+- :checkcode:`next.forms.E032` for a page outside the protocol that owns a form action or renders a ``{% form %}``.
+- :checkcode:`next.partial.E024` for a ``{% zone %}`` in its composed template.
+- :checkcode:`next.defer.W018` for a ``page.defer()`` on such a page.
+- :checkcode:`next.router.W008` for a ``page.router()`` on such a page.
+
+A page outside the protocol behaves as below.
+
+- Every request to it is of the kind ``RequestKind.BARE``, whatever its method, its ``X-Next-*`` headers, and its ``_nb`` field, and the partial intent of the request reads as that of a plain request.
+- The access rule, the guard steps, and the transaction rule apply as on any page.
+- The document is the one the page renders with the client router off, with no ``$router`` entry, slot marker, or ``X-Next-Router`` header.
+  Active links are marked, and every deferred call, a client-trip one included, renders in place with no token, ``<noscript>`` part, or stream.
+  The ``next.min.js`` script stays when the template calls ``{% collect_scripts %}``.
+- The response carries no ``Vary`` over the ``X-Next-*`` headers.
+- ``CommonMiddleware`` does not redirect its URL without the trailing slash under ``APPEND_SLASH``, since the view sets ``should_append_slash`` to ``False``.
+- The route table, the speculation rules, and the automatic sitemap entries leave it out, and a ``@sitemap.items`` callable may still name it.
+- A form action POST that names it in ``_next_form_origin`` answers 400, as for an address no route matches.
+- The view carries ``next_protocol = False``.
+
+A page whose module, or a ``page.py`` above it, fails to import when its view is built reads the declaration on every request.
+The view attributes then follow the declaration once the URLs are built again.
+
+.. code-block:: python
+   :caption: pages/internal/page.py
+
+   from next import page
+
+   page.protocol(enabled=False)
+
+``next.pages.protocol`` holds the declaration, and ``page_protocol(file_path)`` answers whether the page at a ``page.py`` path is in the protocol.
+See :doc:`/content/howto/hide-a-page` for a page that answers as a missing address.
+
 Declaration registry
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -163,6 +208,10 @@ next.dj registers the declarations in the table below.
      - ``next.router.declarations.router_declaration``
      - ``next.router.checks.pages`` (:checkcode:`next.router.E001`)
      - Own page
+   * - ``page.protocol()``
+     - ``next.pages.protocol.protocol_declaration``
+     - ``next.pages.checks.protocol`` (:checkcode:`next.pages.E061`)
+     - Closest ``page.py``
 
 A project adds its own call the same way, see :doc:`/content/howto/add-a-page-declaration`.
 
@@ -428,7 +477,7 @@ System checks
 
 ``next.pages.checks`` registers the Django system checks for the pages subsystem.
 They run through ``uv run python manage.py check``.
-The package splits by subject into ``access``, ``branches``, ``composed``, ``contexts``, ``gating``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``responses``, ``structure``, and ``walk``, and importing the package registers every one of them.
+The package splits by subject into ``access``, ``branches``, ``composed``, ``contexts``, ``gating``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``protocol``, ``responses``, ``structure``, and ``walk``, and importing the package registers every one of them.
 ``gating`` owns :checkcode:`next.pages.W028` and :checkcode:`next.pages.W033`, the checks of what a deferred boundary reads and raises, and ``reads`` registers no check but finds the names a template or the chrome of a layout reads for the checks that need them.
 ``metadata`` is a package of its own, ``scope``, ``titles``, ``crumbs``, ``shape``, ``head``, ``ld``, ``links``, ``pages``, and ``templates``, and ``responses`` owns the ``cache``, ``headers``, ``CSRF_DELIVERY``, and ``CSRF_USE_SESSIONS`` checks, see :doc:`system-checks` for the codes each one owns.
 ``access`` owns the checks of the access declarations, :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041`, and :checkcode:`next.pages.E060` for a ``render()`` that refuses a visitor on a page without a guard step, while :checkcode:`next.deps.E007` for an ``obj=DObject[Model]`` lives with the ``DObject`` checks in ``next.deps.checks``.

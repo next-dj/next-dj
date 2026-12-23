@@ -93,11 +93,17 @@ def routed_views(urlconf: Urlconf) -> Iterator[Callable[..., object]]:
         yield cast("URLPattern", entry).callback
 
 
+def in_protocol(view: object) -> bool:
+    """Return whether `view` is no page a `page.protocol(enabled=False)` hides."""
+    return bool(getattr(view, "next_protocol", True))
+
+
 __all__ = [
     "UrlPlace",
     "Urlconf",
     "current_urlconf",
     "dotted_path",
+    "in_protocol",
     "language_prefixes",
     "routed_views",
     "served_urlconfs",

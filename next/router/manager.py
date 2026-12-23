@@ -97,10 +97,13 @@ def asset_prefixes() -> tuple[str, ...]:
 def exclude_prefixes(urlconf: Urlconf | None = None) -> tuple[str, ...]:
     """Return the path prefixes the client router never owns, derived ones first.
 
-    The admin is looked up in `urlconf`, the active one by default.
+    The admin is looked up in `urlconf`, the active one by default. Under `pages` the
+    table bounds the router, so no document names the admin.
     """
-    written = router_settings().exclude
-    return _partial((*asset_prefixes(), _admin_prefix(urlconf), *written))
+    current = router_settings()
+    bounded = current.scope is RouterScope.PAGES
+    admin = None if bounded else _admin_prefix(urlconf)
+    return _partial((*asset_prefixes(), admin, *current.exclude))
 
 
 def _seconds(value: float) -> float | int:

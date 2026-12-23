@@ -469,13 +469,6 @@ class TestPlainPage:
         response = unified_view(page_instance, page_file)(build_page_request())
         assert response.content == b"<main></main>"
 
-    def test_a_plain_page_sends_the_token_field_out_of_its_url(
-        self, page_instance, tmp_path, rf
-    ) -> None:
-        page_file = build_nested_page(tmp_path, body="<p>plain</p>")
-        response = unified_view(page_instance, page_file)(rf.get("/?a=1&_nb=secret"))
-        assert (response.status_code, response["Location"]) == (307, "?a=1")
-
     def test_a_request_without_a_query_parses_none(
         self, page_instance, tmp_path, rf
     ) -> None:

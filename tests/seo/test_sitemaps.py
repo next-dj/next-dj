@@ -39,6 +39,7 @@ from tests.support import (
     write_tree,
     write_urlconf,
 )
+from tests.support.access import PAGE_HEAD
 
 
 SITE = OriginSite("acme.example")
@@ -142,6 +143,21 @@ class TestListedTrails:
         trails["draft"] = write_page(tmp_path, "draft", NOINDEX)
         assert listed_trails(trails, ("admin/*",)) == ["", "about"]
 
+    def test_a_page_outside_the_protocol_stays_out_with_all_below(
+        self, tmp_path
+    ) -> None:
+        sources = {
+            "about": "",
+            "secret": f"{PAGE_HEAD}page.protocol(enabled=False)\n",
+            "secret/below": "",
+            "secret/back": f"{PAGE_HEAD}page.protocol(enabled=True)\n",
+        }
+        trails = {
+            trail: write_page(tmp_path, trail, source, body="<p>x</p>")
+            for trail, source in sources.items()
+        }
+        assert listed_trails(trails, ()) == ["about", "secret/back"]
+
     def test_a_noindex_page_reads_noindex(self, tmp_path) -> None:
         assert static_noindex(write_page(tmp_path, "", NOINDEX)) is True
 
@@ -241,6 +257,27 @@ class TestPageTreeSitemap:
         assert items[1] == SitemapItem(
             "about", SitemapEntry(lastmod=date(2026, 1, 2), priority=0.9)
         )
+
+    @pytest.mark.parametrize(
+        ("sitemap", "listed"),
+        [
+            pytest.param("", [f"{BASE}/"], id="left-to-the-tree"),
+            pytest.param(
+                "from next.seo import SitemapEntry, sitemap\n\n"
+                "@sitemap.items('secret')\ndef secret():\n    return [SitemapEntry()]\n",
+                [f"{BASE}/", f"{BASE}/secret/"],
+                id="named",
+            ),
+        ],
+    )
+    def test_only_an_items_callable_names_a_page_outside_the_protocol(
+        self, tmp_path, sitemap: str, listed: list[str]
+    ) -> None:
+        root = write_tree(tmp_path / "pages", sitemap=sitemap)
+        source = f"{PAGE_HEAD}page.protocol(enabled=False)\n"
+        write_page(root, "secret", source, body="<p>secret</p>")
+        with routed(root, **WITH_BASE):
+            assert _locations(_section()) == listed
 
     def test_the_item_hints_win_over_the_module_defaults(self, tmp_path) -> None:
         root = write_tree(

@@ -154,20 +154,24 @@ _REQUEST_ID_KEY: Final = meta_key(REQUEST_ID)
 _LAYOUTS_KEY: Final = meta_key(LAYOUTS)
 
 
+def _plain_intent(request: "HttpRequest") -> PartialIntent:
+    """Return the shared intent of a request that carries no partial switch."""
+    return _NOT_PARTIAL[request.method in SAFE_METHODS][cross_site(request)]
+
+
 def _parse_intent(request: "HttpRequest") -> PartialIntent:
     """Parse the partial-request headers of a request into an intent."""
     meta = request.META
-    safe = request.method in SAFE_METHODS
-    foreign = cross_site(request)
+    plain = _plain_intent(request)
     if meta.get(_FLAG_KEY) != "1":
-        return _NOT_PARTIAL[safe][foreign]
+        return plain
     navigate = meta.get(_NAVIGATE_KEY) == "1"
     zones = split_names(meta.get(_ZONE_KEY))
     wire = meta.get(_PREFETCH_KEY) if navigate or zones else None
     depth = _WIRE_DEPTHS.get(wire) if wire is not None else None
     return PartialIntent(
-        safe=safe,
-        cross_site=foreign,
+        safe=plain.safe,
+        cross_site=plain.cross_site,
         partial=True,
         zones=zones,
         validate_fields=split_names(meta.get(_VALIDATE_KEY)),
@@ -191,6 +195,16 @@ def partial_intent(request: "HttpRequest") -> PartialIntent:
     intent = _parse_intent(request)
     namespace.intent = intent
     return intent
+
+
+def drop_intent(request: "HttpRequest") -> None:
+    """Keep the intent of a plain request, whatever `X-Next-*` headers it carries."""
+    next_of(request).intent = _plain_intent(request)
+
+
+def forget_intent(request: "HttpRequest") -> None:
+    """Drop the intent kept on the request, so the next reader parses its headers."""
+    next_of(request).intent = None
 
 
 def is_partial_request(request: "HttpRequest") -> bool:
@@ -296,6 +310,8 @@ __all__ = [
     "accepts_event_stream",
     "carried",
     "carried_redirect",
+    "drop_intent",
+    "forget_intent",
     "is_partial_request",
     "partial_intent",
     "set_partial_vary",

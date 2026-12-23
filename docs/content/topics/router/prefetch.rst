@@ -271,7 +271,7 @@ A URL pattern is coarser than the route, so the routes the rule leaves out are e
 
 - A link on or inside an element with ``data-next-router="off"``.
 - A link on or inside an element with ``data-next-reload`` that is no zone and no boundary wrapper.
-- A link whose path starts with an excluded prefix, the paths of ``STATIC_URL`` and ``MEDIA_URL``, the admin site, and every prefix of ``ROUTER["EXCLUDE"]``.
+- A link whose path starts with an excluded prefix, the paths of ``STATIC_URL`` and ``MEDIA_URL``, under a scope other than ``"pages"`` the admin site, and every prefix of ``ROUTER["EXCLUDE"]``.
 - Under ``ROUTER["SCOPE"] = "opt_in"``, a link outside every element with ``data-next-router``.
 
 Under ``"pages"`` the rule names each page route, so its size grows with the number of pages, and a URLconf without a page route emits no rule.

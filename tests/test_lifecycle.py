@@ -1,15 +1,16 @@
 from collections.abc import Iterator
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
 from django.conf import settings
-from django.http import HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse
 from django.test import RequestFactory, override_settings
 
 from next.lifecycle import (
     Gate,
+    Gates,
     Lifecycle,
     PageCall,
     PageFacts,
@@ -18,13 +19,16 @@ from next.lifecycle import (
     lifecycle,
     register_participant,
 )
+from next.pages import page
 from next.requests import RequestKind
 from tests.support import (
     build_nested_page,
     build_page_request,
     build_zone_request,
     unified_view,
+    write_page,
 )
+from tests.support.access import CONTEXT_CALLS, note_call
 
 
 _FACTS = PageFacts(
@@ -162,7 +166,10 @@ class TestKind:
 class TestGates:
     """The gates of a kind collect in registry order and are asked once."""
 
-    def test_admits_and_refusals_collect_in_order(self) -> None:
+    def test_each_point_collects_in_order(self) -> None:
+        def pick(_call):
+            return None
+
         def first(_call):
             return None
 
@@ -179,15 +186,15 @@ class TestGates:
             return "?later"
 
         registry = Lifecycle()
-        asked = _Participant("a", gated=Gate(admit=first, refuse=refuse))
+        asked = _Participant("a", gated=Gate(preempt=first, refuse=refuse))
         registry.register(asked)
-        registry.register(
-            _Participant("b", gated=Gate(admit=second, visit=visit, serves=True))
-        )
+        gate = Gate(pick=pick, preempt=second, visit=visit, serves=True)
+        registry.register(_Participant("b", gated=gate))
         registry.register(_Participant("c", gated=Gate(visit=later)))
         registry.register(_Participant("d"))
         gates = registry.gates(RequestKind.ZONE)
-        assert gates.admit == (first, second)
+        assert gates.pick == (pick,)
+        assert gates.preempt == (first, second)
         assert gates.visit is visit
         assert gates.refuse == (refuse,)
         assert gates.serves is True
@@ -197,9 +204,112 @@ class TestGates:
     def test_no_gate_serves_or_visits_nothing(self) -> None:
         registry = Lifecycle()
         registry.register(_Participant("a"))
-        gates = registry.gates(RequestKind.PAGE)
-        assert gates.serves is False
-        assert gates.visit is None
+        assert registry.gates(RequestKind.PAGE) == Gates()
+
+    @pytest.mark.parametrize("kind", [RequestKind.PAGE, RequestKind.BARE])
+    def test_no_shipped_participant_gates_a_plain_request(self, kind) -> None:
+        assert lifecycle.gates(kind) == Gates()
+
+
+_ORDERED = """
+from django.core.exceptions import PermissionDenied
+from django.http import Http404
+
+from next.pages import context, page
+from tests.support.access import note_call
+
+page.public()
+
+
+@context("gate", guard=True)
+def gate() -> str:
+    note_call("access")
+    {ending}
+
+
+def render() -> str:
+    return note_call("render")
+"""
+
+
+def _noting(*, answers: bool) -> _Participant:
+    """Return a participant noting each of its points, one preempting if `answers`."""
+
+    def preempt(_call: PageCall) -> HttpResponse | None:
+        note_call("preempt")
+        return HttpResponse(status=409) if answers else None
+
+    def refuse(_call: PageCall, denial: HttpResponse) -> HttpResponse:
+        note_call("refuse")
+        return denial
+
+    @contextmanager
+    def around(_call: PageCall) -> Iterator[None]:
+        note_call("open")
+        yield
+
+    def pick(_call: PageCall) -> None:
+        note_call("pick")
+
+    return _Participant(
+        "noting",
+        gated=Gate(pick=pick, refuse=refuse, preempt=preempt),
+        shared=Share(around=around),
+    )
+
+
+@pytest.mark.usefixtures("restored")
+class TestGateOrder:
+    """A page picks, asks its access, lets a gate preempt, then opens its render."""
+
+    @pytest.fixture(autouse=True)
+    def _forgotten_calls(self) -> Iterator[None]:
+        CONTEXT_CALLS.clear()
+        yield
+        CONTEXT_CALLS.clear()
+
+    @pytest.mark.parametrize(
+        ("ending", "answers", "status", "calls"),
+        [
+            pytest.param(
+                "return 'open'",
+                False,
+                200,
+                ["pick", "access", "preempt", "open", "render"],
+                id="served",
+            ),
+            pytest.param(
+                "return 'open'",
+                True,
+                409,
+                ["pick", "access", "preempt"],
+                id="preempted",
+            ),
+            pytest.param(
+                "raise PermissionDenied",
+                True,
+                403,
+                ["pick", "access", "refuse"],
+                id="refused",
+            ),
+        ],
+    )
+    def test_the_points_run_in_order(
+        self, tmp_path, ending: str, answers, status: int, calls: list[str]
+    ) -> None:
+        page_file = write_page(tmp_path, "", _ORDERED.format(ending=ending))
+        register_participant(_noting(answers=answers))
+        response = unified_view(page, page_file)(build_page_request())
+        assert response.status_code == status
+        assert calls == CONTEXT_CALLS
+
+    def test_a_404_of_the_access_reaches_no_gate_after_it(self, tmp_path) -> None:
+        page_file = write_page(tmp_path, "", _ORDERED.format(ending="raise Http404"))
+        register_participant(_noting(answers=True))
+        view = unified_view(page, page_file)
+        with pytest.raises(Http404):
+            view(build_page_request())
+        assert CONTEXT_CALLS == ["pick", "access"]
 
 
 class TestPoints:

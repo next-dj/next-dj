@@ -1,14 +1,12 @@
 """The part deferred boundaries take in the requests a page answers.
 
-It claims a boundary reload by its token and answers it, gathers the deferred calls
-of a render, and streams the page their render left jobs for.
+It claims a boundary reload by its token and answers it, gathers the deferred calls of
+a render and streams the page, or settles each in place outside the protocol.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
-
-from django.http import HttpRequest, HttpResponseRedirect
 
 from next.lifecycle import Gate, ResponseSource, Share
 from next.partial.headers import partial_intent
@@ -16,6 +14,7 @@ from next.requests import RequestKind, held_next, next_of
 
 from . import reload
 from .assembly import PageRender, page_deferring, page_response
+from .components import Deferring, deferring
 from .manager import defer_manager
 from .markers import JOBLESS
 from .payload import partial_streams
@@ -24,9 +23,11 @@ from .trip import note_route, tripped
 
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
     from contextvars import Token
     from types import TracebackType
 
+    from django.http import HttpRequest
     from django.http.response import HttpResponseBase
 
     from next.lifecycle import Claiming, PageCall, PageFacts
@@ -65,20 +66,7 @@ def _claimed(request: HttpRequest) -> RequestKind | None:
     return None if boundary_token(request) is None else RequestKind.BOUNDARY
 
 
-def _fieldless(call: PageCall) -> HttpResponseBase | None:
-    """Send a page request whose URL carries the token field to the URL without it.
-
-    A query-only `Location` keeps the path, the method and the body, never the host.
-    """
-    request = call.request
-    raw = request.META.get("QUERY_STRING", "")
-    if not raw or reload.fieldless(raw) == raw:
-        return None
-    target = reload.visit_url(request)
-    return reload.private(HttpResponseRedirect(target, preserve_request=True))
-
-
-def _admitted(call: PageCall) -> HttpResponseBase | None:
+def _preempted(call: PageCall) -> HttpResponseBase | None:
     """Refuse a reload sent with a method it does not answer, or from another site."""
     request = call.request
     permitted = reload.methods()
@@ -178,6 +166,11 @@ class _Gathering:
         return self._inner.__exit__(exc_type, exc, traceback)
 
 
+def _placing(call: PageCall) -> AbstractContextManager[Deferring]:
+    """Return the block rendering every deferred call of a page in place."""
+    return deferring(request=call.request, placed=True)
+
+
 class _Streams:
     """The block that tells the runtime partials may stream, as the policy says."""
 
@@ -218,16 +211,9 @@ def _settled(call: PageCall, response: HttpResponseBase) -> HttpResponseBase:
     return response
 
 
-_REDIRECT: Final = Gate(admit=_fieldless)
-_GATES: Final = {
-    RequestKind.BOUNDARY: Gate(
-        admit=_admitted, visit=_visited, refuse=_refused, serves=True
-    ),
-    RequestKind.PAGE: _REDIRECT,
-    RequestKind.ZONE: _REDIRECT,
-    RequestKind.NAVIGATE: _REDIRECT,
-}
+_GATE: Final = Gate(visit=_visited, refuse=_refused, preempt=_preempted, serves=True)
 _RELOAD: Final = Share(around=_Noted, serve=_reloaded)
+_PLACE: Final = Share(block=_placing)
 
 
 class DeferParticipant:
@@ -240,14 +226,16 @@ class DeferParticipant:
         return _claimed
 
     def gate(self, kind: RequestKind) -> Gate | None:
-        """Return the reload gate, which serves the kind, or the field redirect."""
-        return _GATES.get(kind)
+        """Return the gate of a boundary reload, which serves the kind."""
+        return _GATE if kind is RequestKind.BOUNDARY else None
 
     def share(self, facts: PageFacts) -> Share | None:
         """Return the reload, or the gathering, the stream and the noted route."""
         kind = facts.kind
         if kind is RequestKind.BOUNDARY:
             return _RELOAD
+        if kind is RequestKind.BARE:
+            return _PLACE
         noted = _Noted if facts.defers else None
         if kind is RequestKind.ZONE:
             return None if noted is None else Share(around=noted)

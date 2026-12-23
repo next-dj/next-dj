@@ -834,7 +834,7 @@ class TestHostRobots:
 
 
 class TestClosedSite:
-    """A site closed to search lists no URL and stamps noindex on every route."""
+    """A site closed to search lists no URL and stamps noindex on what it serves."""
 
     def test_the_sitemap_answers_404_while_the_site_is_closed(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", pages=("about",), sitemap="")
@@ -845,17 +845,20 @@ class TestClosedSite:
                 assert Client().get("/sitemap-pages.xml").status_code == 404
             assert Client().get("/sitemap.xml").status_code == 200
 
-    @pytest.mark.parametrize("path", ["/sitemap.xml", "/robots.txt"])
-    def test_every_route_and_its_404_carry_the_closed_header(
-        self, tmp_path, monkeypatch, path
+    @pytest.mark.parametrize(
+        ("path", "status", "tag"),
+        [("/sitemap.xml", 404, None), ("/robots.txt", 200, "noindex, nofollow")],
+    )
+    def test_a_served_route_alone_carries_the_closed_header(
+        self, tmp_path, monkeypatch, path, status, tag
     ) -> None:
         root = write_tree(tmp_path / "pages", sitemap="")
         robots = write_robots(tmp_path, monkeypatch)
         with routed(root, **CLOSED_SITE, **robots.seo):
             head = Client().head(path)
             post = Client().post(path)
-        assert head["X-Robots-Tag"] == post["X-Robots-Tag"] == "noindex, nofollow"
-        assert post.status_code == 405
+        assert (head.status_code, head.get("X-Robots-Tag")) == (status, tag)
+        assert (post.status_code, post.get("X-Robots-Tag")) == (405, None)
 
     @override_settings(DEBUG=True)
     def test_debug_under_auto_previews_the_sitemap_under_noindex(

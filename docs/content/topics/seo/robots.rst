@@ -125,7 +125,7 @@ A site that ``INDEXABLE`` closes still serves the groups the module declares and
 The framework's own ``Sitemap:`` line is written only while the request is served a sitemap, and a closed site serves none.
 The framework writes no ``Disallow`` the project did not declare.
 A crawler must fetch a page to read its ``noindex``, so a closed site that answered ``Disallow: /`` would keep the directive unread.
-The response carries ``X-Robots-Tag: noindex, nofollow`` like every other response of a closed site, which keeps the file itself out of the results.
+The response carries ``X-Robots-Tag: noindex, nofollow`` like every other successful response of a closed site, which keeps the file itself out of the results.
 
 Without a module, ``/robots.txt`` answers 404, which RFC 9309 reads as no restriction, and a closed site that wants to publish rules declares the module.
 Under the ``"auto"`` rule, a site that only ``DEBUG`` closes answers as an open one, with its sitemap line, under the same header.
@@ -194,7 +194,7 @@ The app mounts under a prefix and stays out of search, while the host publishes 
    rules = [RobotsRule(user_agent=("GPTBot", "ClaudeBot"), disallow="/")]
 
 - ``include("next.seo.urls")`` at the root of the URLconf serves ``/robots.txt`` at the root of the host, and ``include("next.urls")`` under a prefix keeps the pages there.
-- ``INDEXABLE`` is ``False``, so every page and response of the app carries ``noindex, nofollow`` and ``/sitemap.xml`` answers 404.
+- ``INDEXABLE`` is ``False``, so every page and every response the middleware passes carries ``noindex, nofollow``, and ``/sitemap.xml`` answers 404.
 - ``SEO["ROBOTS"]`` publishes the host rules, which the closed site still serves.
 - No ``*`` group disallows ``/admin-panel/``, since a crawler must fetch a page to read its ``noindex``, see :checkcode:`next.seo.W017`.
 - The static site lives in ``WHITENOISE_ROOT`` without its own ``robots.txt``, since the file would answer before the route, see :checkcode:`next.seo.W018`.

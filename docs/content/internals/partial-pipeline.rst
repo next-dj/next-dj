@@ -129,7 +129,7 @@ Both branches do the same thing at the end.
 They read the intent through ``partial_intent``.
 ``route_request`` in ``next.views.kinds`` takes the ``RequestKind.ZONE`` the partial participant claims for a non-empty ``intent.zones``, whose serve point hands off to ``zone_response``, and anything else renders the full page and stamps the partial ``Vary`` headers on the way out.
 
-Before either branch, the gate of the partial participant names the intercepting page that serves a safe zone read as ``PageCall.served``, so the admission asks the joined rule of that page in place of the rule of the target.
+Before either branch, the ``pick`` of the partial gate names the intercepting page that serves a safe zone read as ``PageCall.served``, so the admission asks the joined rule of that page in place of the rule of the target.
 A refusal there carries the partial ``Vary`` headers and sends ``intercept_access_denied``.
 
 The resolving branch resolves the page body next, so a ``render()`` that returns its own ``HttpResponse`` short-circuits before the partial branch is reached at all.

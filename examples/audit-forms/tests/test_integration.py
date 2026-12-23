@@ -1623,7 +1623,7 @@ class TestReceipt:
         url = f"/request/{unfiled.pk}/receipt/{query}"
         assert next_client.get(url).status_code == 404
 
-    def test_an_action_posted_from_an_unfiled_receipt_is_not_found(
+    def test_an_action_posted_from_an_unfiled_receipt_is_a_bad_request(
         self, next_client
     ) -> None:
         unfiled = _unfiled_request()
@@ -1632,7 +1632,7 @@ class TestReceipt:
             {**IDENTITY, "policy_acknowledged": "on"},
             origin=f"/request/{unfiled.pk}/receipt/",
         )
-        assert response.status_code == 404
+        assert response.status_code == 400
         assert not AuditEntry.objects.filter(kind=AuditEntry.KIND_DISPATCHED).exists()
 
     def test_the_peek_zone_get_asks_the_guard_step_then_serves_the_intercept(

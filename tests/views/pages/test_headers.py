@@ -6,7 +6,7 @@ from django.test import Client
 from next.components.registry import DeferredComponents
 from next.partial.headers import STREAM_ACCEPT
 from next.testing import NextClient, boundary_errors, override_next_settings
-from tests.support import routed, write_page
+from tests.support import CLOSED_SITE, routed, write_page
 from tests.support.access import COMPONENTS
 from tests.support.cases.headers import HEADER_CASES, HeaderCase
 from tests.support.components import write_component
@@ -123,6 +123,29 @@ class TestCachingHeaders:
         assert response.status_code == case.status
         assert response["Cache-Control"] == case.cache_control
         assert varied == case.vary
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        case
+        for case in HEADER_CASES
+        if case.id in {"page", "page-caught", "navigate", "navigate-caught"}
+    ],
+    ids=lambda case: case.id,
+)
+def test_a_closed_site_marks_what_rendered_and_no_error(
+    pages: Path, case: HeaderCase, client
+) -> None:
+    with (
+        routed(pages, COMPONENT_BACKENDS=COMPONENTS, **CLOSED_SITE),
+        override_next_settings(ROUTER={"ENABLED": True}),
+        boundary_errors("render"),
+    ):
+        response = client.get(f"/{case.page}/", headers=_headers(case, client))
+    assert response.status_code == case.status
+    marked = "noindex, nofollow" if case.status == 200 else None
+    assert response.get("X-Robots-Tag") == marked
 
 
 _GUARD_ANSWERS = """

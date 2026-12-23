@@ -110,6 +110,7 @@ That first load is a real ``GET``, so it consumes one-shot state such as flash m
 ``headers`` and any other keyword pass through to the request, so ``headers={"X-Next-Prefetch": "full"}`` asks for the page a press asks for, ``request.next.depth`` then being ``PrefetchDepth.FULL``, and an ``Accept`` header of ``next.partial.headers.STREAM_ACCEPT`` with ``wsgi.multithread=True``, as a threaded worker serves it, asks for a streamed navigation.
 
 ``navigate`` returns a ``Navigation``, which holds the ``response``, the parsed ``envelope``, and the cut the page view chose.
+An answer that is no envelope, such as the 404 of a raised ``Http404``, leaves ``envelope`` and ``kind`` as ``None``.
 ``kind`` is the ``CutKind``, ``slot``, ``body``, or ``visit``, ``kept`` the ids of the layouts the cut keeps on screen, and ``diverged`` and ``reason`` the first layout that did not match and why.
 The cut comes from the ``navigation_rendered`` signal, so it needs no ``DEBUG`` header, a hard load answered before any render reads as ``visit`` from the envelope, and an answer with no cut, such as a refused prefetch, leaves ``kind`` as ``None``.
 A streamed navigation also fills ``stream`` with the ``StreamedPage`` read to its end, whose opening frame is the ``envelope``.

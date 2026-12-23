@@ -599,7 +599,8 @@ A refusal of the owner page or the origin page sends its login to the same retur
 Under the client runtime a redirect of the static guard, of a page rule, of a guard step, or of a permission hook arrives as a ``visit`` marked ``refused``, which waits for the other actions of the visitor, see :ref:`topics-router-browser-leads`.
 A login redirect the handler returns itself carries no such mark and counts as the answer of the action.
 An authenticated user missing a permission gets :exc:`~django.core.exceptions.PermissionDenied`, which Django renders as HTTP 403.
-A missing or unresolvable ``_next_form_origin`` answers 400 and a POST whose serving page lies outside the directory of a guarded page answers 403, both before the guard runs, see :doc:`/content/security/actions`.
+A missing or unresolvable ``_next_form_origin`` answers 400, as does an origin page that answers the visitor a 404, and a POST whose serving page lies outside the directory of a guarded page answers 403.
+The login of the static guard comes ahead of all of these, see :doc:`/content/security/actions`.
 
 A permission registered through ``add_perm`` in a ``permissions.py`` is an object permission, and a class-bound form checks it on the row it edits rather than up front.
 The static guard leaves it out, and once the form binds the dispatcher asks ``user.has_perm(perm, form.instance)`` for a ``ModelForm`` that edits a saved row, or ``user.has_perm(perm, None)`` for a new record and a plain ``Form``.

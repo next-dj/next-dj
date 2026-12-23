@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.urls import (
     LocalePrefixPattern,
     NoReverseMatch,
@@ -42,9 +42,10 @@ from django.utils.cache import patch_cache_control
 from next.backends import resolve_setting_class
 from next.bridge.routes import require_route_contract, route_language, translated_route
 from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache, LruCache, Memo, memo
+from next.conf.router import RouterScope, router_enabled, router_settings
 from next.pages.access import access_stamp
 from next.permissions.access import open_view
-from next.urlconfs import Urlconf, current_urlconf, walk
+from next.urlconfs import Urlconf, current_urlconf, in_protocol, walk
 from next.utils import middleware_installed
 
 from .backends import PageRuleVisibility, RouteVisibility
@@ -104,6 +105,7 @@ _DIGEST: Final = 8
 _COMMON: Final = "django.middleware.common.CommonMiddleware"
 _IMMUTABLE: Final = 31536000
 _OURS: Final = "next."
+_ADMIN: Final = "admin"
 _VISITORS: Final = 128
 
 
@@ -319,6 +321,7 @@ class ScopeRow:
 
     `exact` holds while the regex matches what Django matches, `spelled` while `heads`
     are every path it matches. `files` holds the `page.py` of each route or nothing.
+    A row that is not `listed` stays with the checks, as no table may name its address.
     """
 
     source: str
@@ -331,6 +334,7 @@ class ScopeRow:
     exact: bool
     page: bool
     framework: bool = False
+    listed: bool = True
     lost: tuple[str, ...] = ()
     files: tuple[Path, ...] = ()
 
@@ -354,6 +358,7 @@ def _row(
     page: bool,
     lost: tuple[str, ...] = (),
     framework: bool = False,
+    listed: bool = True,
     files: tuple[Path, ...] = (),
 ) -> ScopeRow:
     """Return the row of a route that ends at `part`, closed when the route is whole."""
@@ -372,8 +377,26 @@ def _row(
         exact=part.exact,
         page=page,
         framework=framework,
+        listed=listed,
         lost=lost,
         files=files,
+    )
+
+
+def _ours(entry: URLPattern) -> bool:
+    """Return whether the view of `entry` is one next.dj serves, a page included."""
+    module = getattr(entry.callback, "__module__", None) or ""
+    return module.startswith(_OURS)
+
+
+def _mounts_admin(include: URLResolver) -> bool:
+    """Return whether `include` mounts an `AdminSite`, whatever its name or class.
+
+    Every site answers under one application namespace and marks the views it wraps.
+    """
+    return include.app_name == _ADMIN and any(
+        isinstance(entry, URLPattern) and hasattr(entry.callback, "admin_site")
+        for entry in include.url_patterns
     )
 
 
@@ -399,12 +422,14 @@ def _files(found: Sequence[Path | None]) -> tuple[Path, ...]:
 class _Above:
     """What the includes over an entry add up to, the patterns it is in and their owner.
 
-    `backend` is the page backend that built the innermost of the includes one built.
+    `backend` is the page backend that built the innermost of the includes one built,
+    and `admin` holds once one of the includes mounts an admin site.
     """
 
     part: _Part
     source: object = None
     backend: PageBackend | None = None
+    admin: bool = False
 
     def owner(self, entry: URLPattern | URLResolver) -> PageBackend | None:
         """Return the backend that built `entry`, else the one around it."""
@@ -419,7 +444,16 @@ class _Above:
 
     def under(self, include: URLResolver, part: _Part) -> _Above:
         """Return what stands over the entries of `include`, which adds `part`."""
-        return _Above(self.part.then(part), include.urlconf_name, self.owner(include))
+        return _Above(
+            self.part.then(part),
+            include.urlconf_name,
+            self.owner(include),
+            admin=self.admin or _mounts_admin(include),
+        )
+
+    def lists(self, entry: URLPattern) -> bool:
+        """Return whether a table may name the address of `entry`."""
+        return not self.admin and in_protocol(entry.callback)
 
 
 def _enter(above: _Above, include: URLResolver) -> _Above | None:
@@ -433,15 +467,46 @@ def _through(above: _Above, include: URLResolver) -> _Above:
     return above.under(include, _Part(route=str(include.pattern)))
 
 
-def _held(above: _Above, include: URLResolver) -> list[tuple[str, Path | None] | None]:
-    """Return the route and file of each page under `include`, `None` for a view."""
-    return [
-        (inner.part.route + str(entry.pattern), _page_file(entry))
-        if _serves(entry, inner.owner(entry))
-        else None
+def _cut_row(above: _Above, include: URLResolver) -> ScopeRow:
+    """Return the row of a cut include, which stands for the views it lists alone.
+
+    An include whose views are all unlisted is unlisted itself.
+    """
+    held = [
+        (inner, entry)
         for inner, entry in walk(include, _through(above, include), _through)
         if isinstance(entry, URLPattern)
     ]
+    shown = [(inner, entry) for inner, entry in held if inner.lists(entry)]
+    pages = [
+        (inner.part.route + str(entry.pattern), _page_file(entry))
+        if _serves(entry, inner.owner(entry))
+        else None
+        for inner, entry in shown
+    ]
+    return _row(
+        above.part.then(above.stretch(include).cut()),
+        page=False,
+        framework=bool(held) and all(_ours(entry) for _inner, entry in held),
+        listed=bool(shown) or not held,
+        lost=tuple(found[0] for found in pages if found is not None),
+        files=_files([None if found is None else found[1] for found in pages]),
+    )
+
+
+def _view_row(above: _Above, entry: URLPattern) -> ScopeRow:
+    """Return the row of one view, a page only while the table may name it."""
+    part = above.stretch(entry)
+    listed = above.lists(entry)
+    page = listed and _serves(entry, above.owner(entry))
+    return _row(
+        above.part.then(part if part.exact else part.cut()),
+        page=page and part.exact,
+        framework=_ours(entry),
+        listed=listed,
+        lost=(above.part.route + part.route,) if page and not part.exact else (),
+        files=_files([_page_file(entry) if page else None]),
+    )
 
 
 def _walk(resolver: URLResolver) -> Iterator[ScopeRow]:
@@ -451,26 +516,10 @@ def _walk(resolver: URLResolver) -> Iterator[ScopeRow]:
     literal start as a row that is no page, an include standing for all it holds.
     """
     for above, entry in walk(resolver, _Above(_Part()), _enter):
-        part = above.stretch(entry)
         if isinstance(entry, URLResolver):
-            held = _held(above, entry)
-            lost = tuple(found[0] for found in held if found is not None)
-            files = _files([None if found is None else found[1] for found in held])
-            yield _row(above.part.then(part.cut()), page=False, lost=lost, files=files)
-            continue
-        page = _serves(entry, above.owner(entry))
-        files = _files([_page_file(entry) if page else None])
-        if part.exact:
-            module = getattr(entry.callback, "__module__", None) or ""
-            yield _row(
-                above.part.then(part),
-                page=page,
-                framework=module.startswith(_OURS),
-                files=files,
-            )
+            yield _cut_row(above, entry)
         else:
-            lost = (above.part.route + part.route,) if page else ()
-            yield _row(above.part.then(part.cut()), page=False, lost=lost, files=files)
+            yield _view_row(above, entry)
 
 
 class _Starts:
@@ -661,6 +710,12 @@ def _walked(urlconf: Urlconf | None, language: str | None) -> tuple[ScopeRow, ..
         return tuple(_walk(get_resolver(urlconf)))
 
 
+@memo(SETTINGS, ROUTES, maxsize=64)
+def _listed(urlconf: Urlconf | None, language: str | None) -> tuple[ScopeRow, ...]:
+    """Return the rows a table of the URLconf in `language` may name."""
+    return tuple(row for row in _walked(urlconf, language) if row.listed)
+
+
 def _table(prefix: str, every: Sequence[ScopeRow]) -> RouteScope:
     """Build the table of `every` row under the script prefix, pruned and encoded."""
     slash = _slashed()
@@ -682,7 +737,7 @@ def _table(prefix: str, every: Sequence[ScopeRow]) -> RouteScope:
 @memo(SETTINGS, ROUTES, maxsize=64)
 def _scope(prefix: str, urlconf: Urlconf | None, language: str | None) -> RouteScope:
     """Build the table of the URLconf in `language` under the script prefix."""
-    return _table(prefix, _walked(urlconf, language))
+    return _table(prefix, _listed(urlconf, language))
 
 
 @dataclass(frozen=True, slots=True)
@@ -715,8 +770,8 @@ _VISIBILITY: Final = Memo[RouteVisibility](depends=(SETTINGS,))
 def _read_gates(
     urlconf: Urlconf | None, language: str | None, stamp: AccessStamp | None
 ) -> _Gates:
-    """Read the gate of every row of the URLconf in `language`."""
-    rows = _walked(urlconf, language)
+    """Read the gate of every listed row of the URLconf in `language`."""
+    rows = _listed(urlconf, language)
     gates = tuple(map(_VISIBILITY.get(_built).gate, rows))
     asked = (gate for gate in gates if not isinstance(gate, bool))
     sets = tuple(dict.fromkeys(itertools.chain.from_iterable(asked)))
@@ -785,7 +840,7 @@ def _visible(
 
 
 def route_rows(urlconf: Urlconf | None = None) -> tuple[ScopeRow, ...]:
-    """Return every row of `urlconf`, the active one by default, none of them pruned."""
+    """Return every row of `urlconf`, the active one by default, unlisted ones too."""
     return _walked(*_table_of(urlconf))
 
 
@@ -817,7 +872,7 @@ def stranded_pages(urlconf: Urlconf | None = None) -> list[Stranded]:
     The table cannot carry the route of the page, or a row before it is wider than the
     route it stands for and may take a path of the page. The active URLconf is default.
     """
-    rows = route_rows(urlconf)
+    rows = _listed(*_table_of(urlconf))
     slash = _slashed()
     wider = _Starts((index, row) for index, row in enumerate(rows) if not row.exact)
     found = [Stranded(route) for row in rows for route in row.lost]
@@ -857,7 +912,10 @@ def scope_view(request: HttpRequest, digest: str) -> HttpResponse:
     """Serve the table of the visitor, kept for good under its digest.
 
     Only a table that shows every row to everyone is public, another digest revalidates.
+    It answers 404 while no document of the project names a table.
     """
+    if not router_enabled() or router_settings().scope is not RouterScope.PAGES:
+        raise Http404
     table = _table_of()
     gates = _gates(table)
     found = _visible(request, get_script_prefix(), table, gates)

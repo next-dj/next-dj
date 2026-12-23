@@ -237,7 +237,7 @@ Partial responses
 Many CDNs ignore ``Vary``, so a cached zone response would reach a visitor who asked for the full page at the same URL.
 Every zone response therefore carries ``Cache-Control: private, no-store`` with the ``headers`` of its page, the response of a deferred component, a 400 or 409 refusal and every patch envelope an action answers included, and a stream carries ``no-cache, no-transform``.
 A denial by the access rule of the page itself is the response a plain GET of the URL gets.
-A ``render()`` response to a zone GET gets the same ``private, no-store`` unless it sets its own ``Cache-Control``, and a zone whose render contained a failure gets it whatever it sets.
+A ``render()`` response to a zone GET is sent ``private, no-store`` with the partial ``Vary`` headers whatever ``Cache-Control`` it sets, and so is a zone whose render contained a failure.
 
 A zone response an intercepting route serves, and a refusal of the intercept, carry ``private, no-store``, ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, and no ``ETag``, even when a custom ``handler403`` or ``handler404`` sets a ``Cache-Control``.
 The ``cache`` and ``headers`` of an intercept page never apply to it, and a check reports a page that declares them.

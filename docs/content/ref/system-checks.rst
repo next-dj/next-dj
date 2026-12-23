@@ -174,6 +174,7 @@ The package splits by subject, one submodule per group of codes.
 - ``metadata`` covers the ``METADATA`` settings scope and the metadata of every routed ``page.py``, split further under `Metadata and responses`_ below.
 - ``modules`` covers what a ``page.py`` declares.
 - ``processors`` covers the context processors a render runs.
+- ``protocol`` covers a ``page.protocol()`` call outside a ``page.py`` (:checkcode:`next.pages.E061`), and tells the other checks which pages are outside the protocol.
 - ``responses`` covers the response declarations of every routed ``page.py`` and the CSRF delivery, see `Metadata and responses`_ below.
 - ``structure`` covers the shape of a tree on disk.
 

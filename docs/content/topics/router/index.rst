@@ -74,7 +74,7 @@ Everything else loads as the browser would load it, as in the cases below.
 - A click with a modifier key, or on a link with ``download``, ``rel="external"``, or a ``target`` other than ``_self``.
 - A link to another origin, or a jump to a fragment of the page shown.
 - A link inside ``data-next-router="off"``, and the layer, pagination, boundary, and reload controls of :doc:`/content/topics/partial-rendering/index`.
-- A path under ``STATIC_URL``, ``MEDIA_URL``, the admin site, or a prefix of ``ROUTER["EXCLUDE"]``.
+- A path under ``STATIC_URL``, ``MEDIA_URL``, or a prefix of ``ROUTER["EXCLUDE"]``, and under a scope other than ``"pages"`` the admin site.
 - A link to a plain Django view under the default scope.
 - A ``POST`` form, which goes through its action in :doc:`/content/topics/forms/index`.
 
@@ -97,6 +97,11 @@ Which URLs the router owns
 
 ``"opt_in"``
    Only a link inside an element carrying ``data-next-router``.
+
+A page outside the protocol and a route of an ``AdminSite`` have no row in the table, so a link to one loads as a document, see :ref:`ref-pages-protocol`.
+Under ``"pages"`` the ``exclude`` setting of the browser does not name the admin either, since the table bounds the router.
+Beside a catch-all page the router claims such an address as a path of that page and fetches it.
+An admin page then costs a second request for its document, a hover prefetch sends a ``GET`` to it, and a link to it inside ``data-next-router`` needs ``data-next-router="off"``.
 
 A route reload, a new page in development or a deploy, changes the digest, so the next document names the new table.
 A tab that still holds the old table loads a new page as a document, and a removed page answers outside ``2xx`` and loads hard as well.
@@ -210,6 +215,7 @@ An intercepting route opens a page as a layer over another one, see :ref:`topics
    The operation names the URL and the first zone that intercept serves, so the browser opens the layer over the page shown and loads that zone of the target into it, as a ``data-next-layer`` link would.
    The zone request that follows runs the joined access rule of the intercept, see :ref:`topics-access-intercepts`.
    A navigation from the target URL itself, from a page outside every host, or one whose ``X-Next-Origin`` resolves to no page renders the page.
+   An origin page whose access raises ``Http404`` for the visitor counts as no page, so its guard steps run on a navigation that would open the layer.
    A prefetch that would open the layer is answered ``204``, and a prefetch from any other page renders the target as a navigation does.
    A ``data-next-layer`` link picks the intercept by its zone name alone, wherever it sits.
 

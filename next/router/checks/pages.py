@@ -9,10 +9,16 @@ from next.checks import NEXT, register
 from next.checks.common import DeclaringCall, misplaced_errors
 from next.conf.router import router_enabled
 from next.pages.checks.intercepts import routed_trails
+from next.pages.checks.protocol import bare_pages
 from next.pages.loaders import PAGE_MODULE, load_python_module_memo
+from next.pages.protocol import page_protocol
 from next.pages.responses import cache_control
-from next.router.codes import E_ROUTER_OUTSIDE_PAGE, W_ROUTER_PAGE_NO_STORE
-from next.router.declarations import router_declaration
+from next.router.codes import (
+    E_ROUTER_OUTSIDE_PAGE,
+    W_ROUTER_PAGE_NO_STORE,
+    W_ROUTER_PAGE_OUTSIDE_PROTOCOL,
+)
+from next.router.declarations import DEFAULT_OPTIONS, page_router, router_declaration
 
 
 if TYPE_CHECKING:
@@ -28,6 +34,8 @@ def check_no_store_pages(*args: object, **kwargs: object) -> list[CheckMessage]:
     trees = routed_trails().values()
     # A tree nested in another names its pages twice.
     for file_path in dict.fromkeys(chain(*(trails.values() for trails in trees))):
+        if not page_protocol(file_path):
+            continue
         module = load_python_module_memo(file_path)
         control = cache_control(getattr(module, "cache", None))
         if control is not None and not control.stores:
@@ -54,4 +62,30 @@ def check_router_declarations(*args: object, **kwargs: object) -> list[CheckMess
     return misplaced_errors(_ROUTER_CALL, router_declaration.outside())
 
 
-__all__ = ["check_no_store_pages", "check_router_declarations"]
+@register(NEXT)
+def check_router_outside_protocol(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Warn about `page.router()` of a page outside the protocol (`next.router.W008`).
+
+    A call with every default counts too, as only a page without one reads the default.
+    """
+    return [
+        W_ROUTER_PAGE_OUTSIDE_PROTOCOL.emit(
+            f"{page_path} calls page.router() while the page is outside the protocol, "
+            "where it answers a navigation and a prefetch as any other request, so "
+            "the call changes nothing.",
+            hint="Remove the page.router() call, or bring the page back with "
+            "page.protocol(enabled=True).",
+            obj=str(page_path),
+        )
+        for page_path in bare_pages()
+        if page_router(page_path) is not DEFAULT_OPTIONS
+    ]
+
+
+__all__ = [
+    "check_no_store_pages",
+    "check_router_declarations",
+    "check_router_outside_protocol",
+]

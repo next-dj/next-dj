@@ -115,6 +115,7 @@ Caching
 No navigation answer is ever stored.
 An envelope is sent ``Cache-Control: private, no-store``, and a streamed navigation ``private, no-cache, no-store, no-transform``.
 The empty ``204``, ``403``, ``409``, and ``429`` refusals are sent ``private, no-store`` as well, and so are a redirect the page answers with and a denial its access rules return.
+A raised ``Http404`` is the exception, the 404 of Django with no header of the framework.
 The router keeps its snapshots in the memory of the tab, never in the HTTP cache.
 
 A document and a navigation share their URL, so every page the view renders and every partial response carries ``Vary`` over ``X-Next-Request``, ``X-Next-Zone``, ``X-Next-Merge``, ``X-Next-Version``, ``X-Next-Boundary``, ``X-Next-Navigate``, ``X-Next-Layouts``, and ``X-Next-Prefetch``.
@@ -133,7 +134,7 @@ Security
 
 A navigation runs the same view as a document request, so the access rules of the page, its guards, and its ``render()`` decide it exactly as they decide a page load, and a refusal reaches the browser as it would for a document.
 
-A navigation request whose ``Sec-Fetch-Site`` names anything but ``same-origin`` is refused ``403`` with an empty body before any render.
+A navigation request whose ``Sec-Fetch-Site`` names anything but ``same-origin`` is refused ``403`` with an empty body after the access check of the page and before any render.
 The navigation headers are custom headers, so another site cannot send them through a plain link or form, and a script on another origin would need a CORS preflight that a project without a CORS policy of its own never grants.
 A request that carries no ``Sec-Fetch-Site`` at all, from a client that does not send the header, is not refused on that ground, so the check adds to the custom headers, the ``SameSite`` attribute of the session cookie, and the access rules of the page rather than replacing them.
 

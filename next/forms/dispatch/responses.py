@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 HTTP_ERROR_FLOOR = 400
 
 MISSING_ORIGIN: Final = "Missing or invalid _next_form_origin"
-"""The 400 of an action POST whose origin is absent or resolves to no route."""
+"""The 400 of an action POST whose origin is absent, or answers its visitor a 404."""
 
 NO_ORIGIN_PAGE: Final = "The _next_form_origin names no page to re-render"
 """The 400 of a re-render whose posted origin resolves to a route with no page."""
@@ -161,6 +161,17 @@ def normalize_handler_response(
     raise TypeError(msg)
 
 
+def refused_origin(request: "HttpRequest") -> BadRequest:
+    """Return the 400 of an origin that is no page the visitor of `request` may see.
+
+    The session counts as read, so `Vary` never tells a page whose guard asks the user.
+    """
+    session = getattr(request, "session", None)
+    if session is not None:
+        session.accessed = True
+    return BadRequest(MISSING_ORIGIN)
+
+
 def _origin_rerender_response(
     backend: "FormActionBackend",
     request: "HttpRequest",
@@ -173,7 +184,7 @@ def _origin_rerender_response(
     """
     origin_match = form_origin(request)
     if origin_match is None:
-        raise BadRequest(MISSING_ORIGIN)
+        raise refused_origin(request)
     if origin_match.page_path is None:
         raise BadRequest(NO_ORIGIN_PAGE)
     html = backend.render_invalid_page(

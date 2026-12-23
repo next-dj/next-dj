@@ -22,6 +22,7 @@ from .groups import check_parenthesised_directory_names, check_pointless_route_g
 from .intercepts import (
     check_intercept_inert_declarations,
     check_intercept_layouts,
+    check_intercept_protocol,
     check_intercept_render,
     check_intercept_scope,
     check_intercept_targets,
@@ -49,6 +50,7 @@ from .metadata import (
 )
 from .modules import check_page_functions, check_page_module_imports
 from .processors import check_context_processor_signature, check_request_in_context
+from .protocol import check_protocol_declarations
 from .responses import (
     check_csrf_delivery,
     check_csrf_endpoint_reversible,
@@ -75,6 +77,7 @@ __all__ = [
     "check_hidden_guards",
     "check_intercept_inert_declarations",
     "check_intercept_layouts",
+    "check_intercept_protocol",
     "check_intercept_render",
     "check_intercept_scope",
     "check_intercept_targets",
@@ -102,6 +105,7 @@ __all__ = [
     "check_parenthesised_directory_names",
     "check_personal_shared_cache",
     "check_pointless_route_groups",
+    "check_protocol_declarations",
     "check_public_beside_requirements",
     "check_render_refusals",
     "check_request_in_context",

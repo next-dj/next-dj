@@ -17,7 +17,11 @@ from .connections import (
     check_pool_timeout,
     check_thread_sources,
 )
-from .declarations import check_boundary_declarations, check_idle_page_defer
+from .declarations import (
+    check_boundary_declarations,
+    check_defer_outside_protocol,
+    check_idle_page_defer,
+)
 from .jobs import check_durable_jobs
 from .settings import check_defer_settings
 from .streams import (
@@ -42,6 +46,7 @@ __all__ = [
     "check_connection_sources",
     "check_declared_props",
     "check_defer_backends",
+    "check_defer_outside_protocol",
     "check_defer_settings",
     "check_defer_tokens",
     "check_durable_jobs",

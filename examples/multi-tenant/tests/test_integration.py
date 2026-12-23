@@ -264,7 +264,7 @@ class TestNoteEditForm:
             origin=f"/notes/{acme_note.pk}/edit/",
             HTTP_X_TENANT="globex",
         )
-        assert response.status_code == 404
+        assert response.status_code == 400
         acme_note.refresh_from_db()
         assert acme_note.title != "hijack"
 

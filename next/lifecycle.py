@@ -127,7 +127,8 @@ type Opening = Callable[[PageCall], AbstractContextManager[object]]
 type Responding = Callable[[PageCall, str], HttpResponseBase]
 type Finishing = Callable[[PageCall, HttpResponseBase], HttpResponseBase]
 type Serving = Callable[[PageCall], HttpResponseBase]
-type Admitting = Callable[[PageCall], HttpResponseBase | None]
+type Picking = Callable[[PageCall], None]
+type Preempting = Callable[[PageCall], HttpResponseBase | None]
 type Visiting = Callable[[PageCall], str]
 type Refusing = Callable[[PageCall, HttpResponseBase], HttpResponseBase]
 type Claiming = Callable[[HttpRequest], RequestKind | None]
@@ -151,13 +152,15 @@ class Share:
 class Gate:
     """What one participant does to a request of one kind before its page is read.
 
-    `visit` names the URL the page access asks as a GET visit, `refuse` shapes its
-    refusal, and a gate that `serves` the kind answers it with no page template.
+    `pick` names the page whose access is asked and `visit` the URL it is asked by.
+    `refuse` shapes the refusal, and `preempt` answers an admitted request unrendered.
+    A gate that `serves` the kind answers it with no page template.
     """
 
-    admit: Admitting | None = None
+    pick: Picking | None = None
     visit: Visiting | None = None
     refuse: Refusing | None = None
+    preempt: Preempting | None = None
     serves: bool = False
 
 
@@ -200,9 +203,10 @@ class Points:
 class Gates:
     """The gates of one kind, in registry order, `visit` the first one naming it."""
 
-    admit: tuple[Admitting, ...] = ()
+    pick: tuple[Picking, ...] = ()
     visit: Visiting | None = None
     refuse: tuple[Refusing, ...] = ()
+    preempt: tuple[Preempting, ...] = ()
     serves: bool = False
 
 
@@ -213,6 +217,7 @@ _RANK: Final = {
     RequestKind.NAVIGATE: 2,
     RequestKind.ACTION: 3,
     RequestKind.PAGE: 4,
+    RequestKind.BARE: 5,
 }
 
 
@@ -294,9 +299,10 @@ class Lifecycle:
         if held is None:
             found = [gate for item in self._items if (gate := item.gate(kind))]
             held = Gates(
-                admit=tuple(gate.admit for gate in found if gate.admit),
+                pick=tuple(gate.pick for gate in found if gate.pick),
                 visit=next((gate.visit for gate in found if gate.visit), None),
                 refuse=tuple(gate.refuse for gate in found if gate.refuse),
+                preempt=tuple(gate.preempt for gate in found if gate.preempt),
                 serves=any(gate.serves for gate in found),
             )
             self._derived.gates[kind] = held

@@ -31,6 +31,7 @@ from .config import (
 )
 from .csrf import check_action_routes_csrf, check_shared_page_forms
 from .idempotency import check_form_idempotency_cache, check_form_idempotency_settings
+from .protocol import check_forms_outside_protocol
 from .tags import check_unknown_form_actions
 from .widgets import (
     check_component_widget_components,
@@ -65,6 +66,7 @@ __all__ = [
     "check_form_wizard_sessions",
     "check_form_wizard_steps",
     "check_forms_outside_base_dir",
+    "check_forms_outside_protocol",
     "check_instance_from_url_on_non_model_form",
     "check_instance_from_url_unknown_field",
     "check_instance_from_url_unscoped",

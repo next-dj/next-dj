@@ -108,22 +108,26 @@ class Deferring:
     """The deferred calls of one response render, its session opened by the first.
 
     `sink` is what a page view puts in the context, `delivered` what its policy chose,
-    and `page` the render a page view records its stream on.
+    and `page` the render a page view records its stream on. A `placed` render queues
+    no call and mints no token, each call settling where it stands.
     """
 
-    __slots__ = ("_session", "delivered", "page", "request", "sink")
+    __slots__ = ("_session", "delivered", "page", "placed", "request", "sink")
 
     def __init__(
         self,
         sink: DeferralSink | None = None,
         request: HttpRequest | None = None,
         page: PageRender | None = None,
+        *,
+        placed: bool = False,
     ) -> None:
         """Hold no session until a call needs one."""
         self._session: ResponseJobs | None = None
         self.sink = sink
         self.request = request
         self.page = page
+        self.placed = placed
         self.delivered: DeliveryDecision | None = None
 
     @property
@@ -177,6 +181,12 @@ def current_deferring() -> Deferring | None:
     return held if isinstance(held, Deferring) else None
 
 
+def _placed() -> bool:
+    """Whether the render under way settles every deferred call where it stands."""
+    held = current_deferring()
+    return held is not None and held.placed
+
+
 def _enclosing() -> Deferring | _Aside | None:
     held = current_deferral()
     return held if isinstance(held, Deferring | _Aside) else None
@@ -187,16 +197,18 @@ def deferring(
     sink: DeferralSink | None = None,
     request: HttpRequest | None = None,
     page: PageRender | None = None,
+    *,
+    placed: bool = False,
 ) -> Generator[Deferring]:
     """Gather the deferred calls of the render inside the block into one session.
 
-    Outside such a block a deferred call renders in place, as no one assembles it. A
+    Outside such a block, or in a `placed` one, a deferred call renders in place. A
     block inside a page render records on that page unless it names its own.
     """
     if page is None:
         outer = _enclosing()
         page = None if outer is None else outer.page
-    held = Deferring(sink, request, page)
+    held = Deferring(sink, request, page, placed=placed)
     with deferral(held):
         yield held
 
@@ -341,6 +353,8 @@ class ComponentDeferrals:
 
         A client-trip call queues no job, its wrapper carrying a token instead.
         """
+        if _placed():
+            return self.inline(context, call)
         trip = trip_input(call)
         if trip is not None:
             return self.trip(context, call, trip)
@@ -402,14 +416,16 @@ class ComponentDeferrals:
 
     def retry(self, request: object, trip: TripInput) -> str:
         """Return the token attributes a failed plain call retries with, or nothing."""
-        return retry_attributes(request, trip)
+        return "" if _placed() else retry_attributes(request, trip)
 
     def inline(self, context: Context, call: DeferredCall) -> str:
         """Render `call` in place inside its settled wrapper."""
         ident = _ident()
         with wrapping(ident):
             html, failure = call.renderer.body(context)
-        retry = "" if failure is None else retry_token(_request(context), call, failure)
+        retry = ""
+        if failure is not None and not _placed():
+            retry = retry_token(_request(context), call, failure)
         note_retry(_collector(context), "", retry)
         return in_place(ident, call, html, failure, retry)
 

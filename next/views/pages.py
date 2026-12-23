@@ -29,6 +29,7 @@ from next.pages.boundaries import Caught, boundary_scope
 from next.pages.graph import GuardAnswer
 from next.pages.loaders import load_page_module, load_python_module_memo, serves
 from next.pages.manager import Built
+from next.pages.protocol import page_protocol
 from next.pages.responses import (
     finish_response,
     finish_zone_response,
@@ -44,7 +45,7 @@ from next.requests import RequestKind
 from next.transactions import skip_atomic_requests
 from next.utils import exception_response
 
-from .kinds import route_request
+from .kinds import forget_kind, page_classifier
 from .plan import PagePlans
 
 
@@ -63,6 +64,8 @@ if TYPE_CHECKING:
     from next.pages.manager import Page
     from next.pages.manager.bodies import BodyResolution
     from next.pages.responses import ResponsePolicy
+
+    type Classify = Callable[[HttpRequest], RequestKind]
 
 
 _SUCCESS: Final = range(200, 300)
@@ -94,11 +97,14 @@ class _Prepared:
 class _RoutedPageView(Protocol):
     """A page view carrying the `page.py` path form dispatch maps an origin URL to.
 
-    `login_required` is the attribute `LoginRequiredMiddleware` reads off a view.
+    `next_protocol` says whether the page is in the protocol. `LoginRequiredMiddleware`
+    reads `login_required` off a view, and `CommonMiddleware` `should_append_slash`.
     """
 
     next_page_path: Path
+    next_protocol: bool
     login_required: bool
+    should_append_slash: bool
 
     def __call__(self, request: HttpRequest, **kwargs: object) -> HttpResponseBase: ...
 
@@ -129,25 +135,39 @@ def _inside[R](
 
 
 def _called(
-    request: HttpRequest, file_path: Path, kwargs: dict[str, object]
+    request: HttpRequest, file_path: Path, kwargs: dict[str, object], classify: Classify
 ) -> PageCall:
     """Return the call of one request, its kind and purpose noted on it."""
     refuse_mistyped()
     watch_degraded()
-    kind = route_request(request)
+    kind = classify(request)
     return PageCall(request, file_path, kwargs, kind, render_dep_cache(request))
 
 
 def _admission(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | None:
-    """Settle every access decision of a request, `None` to serve it.
+    """Settle every decision a request meets ahead of its render, `None` to serve it.
 
-    It runs before the page is read and before the transaction opens, so a refused
-    request composes and opens nothing. Every kind asks the access of `served` here.
+    It runs before the page is read and before the transaction opens. The access comes
+    first, so a hidden page never answers with what a gate preempts.
     """
-    for admit in gates.admit:
-        early = admit(call)
+    for pick in gates.pick:
+        pick(call)
+    denied = _denied(page, call, gates)
+    if denied is not None:
+        return denied
+    for preempt in gates.preempt:
+        early = preempt(call)
         if early is not None:
             return early
+    return None
+
+
+def _denied(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | None:
+    """Return the refusal of the access of `call.served`, `None` when it admits.
+
+    Django answers the 404 of the page itself as it does a missing address, and no
+    refusal of an intercept over the page tells that it hides.
+    """
     visit = gates.visit
     served = call.served
     outcome = page.admits(
@@ -159,11 +179,24 @@ def _admission(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | N
     )
     if isinstance(outcome, Admitted):
         return None
-    denial = page.refusal_response(call.request, outcome)
-    if served != call.file_path:
-        set_partial_vary(denial)
+    page.announce(call.request, outcome)
+    own = served == call.file_path
+    if not own:
         intercept_refused(call.request, call.file_path, outcome)
+    hidden = outcome.error if own else _target_error(page, call)
+    if isinstance(hidden, Http404):
+        forget_kind(call.request)
+        raise hidden
+    denial = page.refusal_response(call.request, outcome)
+    if not own:
+        set_partial_vary(denial)
     return _refusal(call, gates, denial)
+
+
+def _target_error(page: Page, call: PageCall) -> Exception | None:
+    """Return the error the page under a refusing intercept raises for its access."""
+    target = page.admits(call.file_path, call.request, call.kwargs, call.dep_cache)
+    return None if isinstance(target, Admitted) else target.error
 
 
 def _refusal(
@@ -179,8 +212,13 @@ def _refusal(
 def _raised(call: PageCall, gates: Gates, error: Exception) -> HttpResponseBase:
     """Answer an error the page raised past admission as the refusal of its kind.
 
-    A guard step's response stands as it is, and any other error as Django answers it.
+    Django answers a kind no gate shapes, and a 404 of a kind the page itself serves.
     """
+    missing = isinstance(error, Http404)
+    if not gates.refuse or (missing and not gates.serves):
+        if missing:
+            forget_kind(call.request)
+        raise error
     if isinstance(error, GuardAnswer):
         return _refusal(call, gates, error.response)
     return _refusal(call, gates, exception_response(call.request, error))
@@ -208,17 +246,20 @@ def _finish(
 ) -> HttpResponseBase:
     """Set the page headers on `response`, then pass it through every finish point.
 
-    A response `render()` built varies on the partial headers only once it is stored.
+    What `render()` built varies on the partial headers once stored, a zone never is.
     """
     request, kind, policy = call.request, call.kind, call.policy
     built = call.source is ResponseSource.BUILT
     if kind is RequestKind.ZONE:
         finish_zone_response(response, zone_policy(page, call.file_path), request)
+        if built:
+            never_store(response)
+            set_partial_vary(response)
     elif policy is None:
         pass
     elif kind is RequestKind.NAVIGATE and not built:
-        finish_zone_response(response, policy, request)
         _failed(response)
+        finish_zone_response(response, policy, request)
     else:
         finish_response(response, policy, request, call.file_path)
         if kind is RequestKind.PAGE and (not built or _stored(response)):
@@ -292,26 +333,35 @@ def unified_view(
     """Return the static or the resolving view of a page, as its body source requires.
 
     Dispatch maps an origin by `next_page_path`, and a public page skips the middleware.
+    A page out of the protocol answers a URL without its slash as a missing address.
     """
+    access = page_access(file_path)
+    settled = access.broken is None and not broken_at_build
+    classify = page_classifier(file_path, settled=settled)
     render = None if module is None else getattr(module, "render", None)
     view = (
         _resolving_view(
             page,
             file_path,
             module,
+            classify,
             broken_at_build=broken_at_build,
             driven=broken_at_build or is_coroutine_callable(render),
         )
         if callable(render) or broken_at_build
-        else _static_view(page, file_path)
+        else _static_view(page, file_path, classify)
     )
     tagged = cast("_RoutedPageView", view)
     tagged.next_page_path = file_path
-    tagged.login_required = not page_access(file_path).rule.public
+    tagged.next_protocol = page_protocol(file_path)
+    tagged.login_required = not access.rule.public
+    tagged.should_append_slash = tagged.next_protocol
     return skip_atomic_requests(view)
 
 
-def _static_view(page: Page, file_path: Path) -> Callable[..., HttpResponseBase]:
+def _static_view(
+    page: Page, file_path: Path, classify: Classify
+) -> Callable[..., HttpResponseBase]:
     """Return the view of a page whose body comes from files on disk.
 
     The body is request-independent, so the view renders the compiled template.
@@ -320,7 +370,7 @@ def _static_view(page: Page, file_path: Path) -> Callable[..., HttpResponseBase]
     plans = PagePlans(page, file_path)
 
     def view(request: HttpRequest, **kwargs: object) -> HttpResponseBase:
-        call = _called(request, file_path, kwargs)
+        call = _called(request, file_path, kwargs, classify)
         gates = lifecycle.gates(call.kind)
         denied = _admission(page, call, gates)
         if denied is not None:
@@ -328,8 +378,6 @@ def _static_view(page: Page, file_path: Path) -> Callable[..., HttpResponseBase]
         try:
             return _serve_static(page, plans, call, gates)
         except _ANSWERED as error:
-            if not gates.refuse:
-                raise
             return _raised(call, gates, error)
 
     return view
@@ -388,6 +436,7 @@ def _resolving_view(
     page: Page,
     file_path: Path,
     module: types.ModuleType | None,
+    classify: Classify,
     *,
     broken_at_build: bool,
     driven: bool,
@@ -402,7 +451,7 @@ def _resolving_view(
     def view(request: HttpRequest, **kwargs: object) -> HttpResponseBase:
         if broken_at_build and not routed(file_path):
             raise Http404
-        call = _called(request, file_path, kwargs)
+        call = _called(request, file_path, kwargs, classify)
         gates = lifecycle.gates(call.kind)
         denied = _admission(page, call, gates)
         if denied is not None:
@@ -411,8 +460,6 @@ def _resolving_view(
         try:
             return _serve_resolving(page, plans, active, call, gates, driven=driven)
         except _ANSWERED as error:
-            if not gates.refuse:
-                raise
             return _raised(call, gates, error)
 
     return view

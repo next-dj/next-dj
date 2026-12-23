@@ -237,24 +237,43 @@ class TestEntry:
     def test_the_homes_name_each_language_root(self) -> None:
         assert json.loads(router_entry(None))["homes"] == ["/", "/de"]
 
-    def test_exclusions(self) -> None:
+    @pytest.mark.parametrize(
+        ("scope", "expected"),
+        [
+            pytest.param("pages", ("/assets/", "/media/", "/files/"), id="pages"),
+            pytest.param(
+                "all", ("/assets/", "/media/", "/admin/", "/files/"), id="all"
+            ),
+            pytest.param(
+                "opt_in", ("/assets/", "/media/", "/admin/", "/files/"), id="opt-in"
+            ),
+        ],
+    )
+    def test_the_admin_is_excluded_where_no_table_bounds_the_router(
+        self, scope: str, expected: tuple[str, ...]
+    ) -> None:
+        router = {"SCOPE": scope, "EXCLUDE": ["/files/", "/"]}
         with (
             override_settings(
                 STATIC_URL="https://cdn.example.com/assets/", MEDIA_URL="media/"
             ),
-            override_next_settings(ROUTER={"EXCLUDE": ["/files/", "/"]}),
+            override_next_settings(ROUTER=router),
             mock.patch.object(router_module, "reverse", return_value="/admin/"),
             mock.patch.object(router_module.apps, "is_installed", return_value=True),
         ):
-            assert exclude_prefixes() == ("/assets/", "/media/", "/admin/", "/files/")
+            assert exclude_prefixes() == expected
 
     def test_an_unmounted_admin_adds_nothing(self) -> None:
         with (
             override_settings(MEDIA_URL=""),
+            override_next_settings(ROUTER={"SCOPE": "all"}),
             mock.patch.object(router_module.apps, "is_installed", return_value=True),
-            mock.patch.object(router_module, "reverse", side_effect=NoReverseMatch),
+            mock.patch.object(
+                router_module, "reverse", side_effect=NoReverseMatch
+            ) as asked,
         ):
-            assert "/admin/" not in exclude_prefixes()
+            assert exclude_prefixes() == ("/static/",)
+        assert asked.call_count == 1
 
     def test_an_unset_media_url_under_a_script_prefix_adds_nothing(self) -> None:
         with override_settings(MEDIA_URL=""), override_script_prefix("/app/"):

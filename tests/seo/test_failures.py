@@ -345,7 +345,7 @@ class TestIndexableCache:
             again = Client().get("/sitemap.xml", HTTP_X_OPEN="1")
         assert opened.status_code == again.status_code == 200
         assert closed.status_code == 404
-        assert "noindex" in closed["X-Robots-Tag"]
+        assert "X-Robots-Tag" not in closed
 
     @pytest.mark.parametrize(
         "source",

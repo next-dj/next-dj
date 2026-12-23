@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from django.http import Http404
+
 from next.conf.router import InterceptMode, router_settings
-from next.forms.origin import resolve_url_to_page
+from next.forms.origin import resolve_url_to_match
 from next.intercept import Intercept, intercepts
+from next.pages import page
+from next.pages.access import PageRefusal
 from next.partial.headers import partial_intent
 from next.partial.patches import Patches
 from next.partial.registry import zones_served
@@ -23,6 +27,8 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
     from django.http.response import HttpResponseBase
+
+    from next.forms.origin import OriginMatch
 
 
 def _depth(rule: Intercept) -> int:
@@ -45,10 +51,17 @@ def _layer_zone(
     return None
 
 
+def _hidden(request: HttpRequest, source: Path, match: OriginMatch) -> bool:
+    """Whether the page a client names as its origin answers this visitor a 404."""
+    outcome = page.admits(source, request, match.url_kwargs, {}, visit_url=match.origin)
+    return isinstance(outcome, PageRefusal) and isinstance(outcome.error, Http404)
+
+
 def intercepted(request: HttpRequest, file_path: Path) -> HttpResponseBase | None:
     """Answer a link to an intercepted page with its layer under `INTERCEPT = "links"`.
 
-    The URL itself, a page outside every host of its intercepts or no origin renders.
+    The URL itself, a page outside every host of its intercepts or no origin renders,
+    and an origin that hides from the visitor counts as none.
     """
     if router_settings().intercept != InterceptMode.LINKS:
         return None
@@ -57,11 +70,11 @@ def intercepted(request: HttpRequest, file_path: Path) -> HttpResponseBase | Non
     rules = intercepts.of(file_path)
     if origin is None or origin == href or not rules:
         return None
-    source = resolve_url_to_page(origin, request)
-    if source is None:
+    match = resolve_url_to_match(origin, request)
+    if match is None or match.page_path is None:
         return None
-    zone = _layer_zone(rules, file_path, source)
-    if zone is None:
+    zone = _layer_zone(rules, file_path, match.page_path)
+    if zone is None or _hidden(request, match.page_path, match):
         return None
     if partial_intent(request).prefetch:
         return refused_prefetch()

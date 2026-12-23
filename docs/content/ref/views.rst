@@ -16,7 +16,12 @@ The page view
 ``page_view(page, file_path)`` returns the view of a real or virtual page, or ``None`` for a page with no body.
 A ``page.py`` whose import failed keeps a view, so every request to it surfaces the error.
 The view is static when the body comes from files and resolving when the module has a ``render()``, and a ``render`` that is a coroutine function makes the view drive the async part of the render on an event loop.
-Each view is marked so Django's ``ATOMIC_REQUESTS`` skips it, carries ``next_page_path``, the page file form dispatch maps an origin to, and carries ``login_required``, which ``LoginRequiredMiddleware`` reads.
+Each view is marked so Django's ``ATOMIC_REQUESTS`` skips it and carries the attributes below.
+
+- ``next_page_path``, the page file form dispatch maps an origin to.
+- ``next_protocol``, ``False`` for a page outside the protocol, see :ref:`ref-pages-protocol`.
+- ``login_required``, which ``LoginRequiredMiddleware`` reads.
+- ``should_append_slash``, which ``CommonMiddleware`` reads, ``False`` for a page outside the protocol.
 
 .. autofunction:: next.views.pages.page_view
 
@@ -39,20 +44,25 @@ A request to a page URL is routed once, then answered as :ref:`internals-request
      - The page access check, then the envelope of the zones the request names, see :doc:`/content/topics/partial-rendering/how-it-works`.
    * - ``BOUNDARY``
      - The reload of one client-trip boundary.
+       The page access check runs first.
        A reload answers ``GET`` and ``HEAD``, and ``POST`` as well under the ``"body"`` token carrier, and any other method answers 405.
-       A request whose ``Sec-Fetch-Site`` is anything but ``same-origin`` answers 403, then the page access check runs, and the token is redeemed last.
+       A request whose ``Sec-Fetch-Site`` is anything but ``same-origin`` answers 403, and the token is redeemed last.
    * - ``NAVIGATE``
      - A navigation of the client router, while ``ROUTER["ENABLED"]`` holds.
+   * - ``BARE``
+     - Any request to a page outside the protocol, answered as a plain document, see :ref:`ref-pages-protocol`.
 
 A partial request carries ``X-Next-Request: 1``, a header no cross-site form can set without a CORS preflight, so no request from another site reaches a boundary reload.
 ``next.defer.lifecycle.boundary_token`` reads the token from the configured carrier once and keeps it on ``request.next``.
 A reload renders its component against a GET visit of the page URL whose query and body carry no token field, so nothing the component renders echoes it.
-The gate of ``next.defer`` answers any other page request whose URL carries the field with a 307 redirect to ``?<query>`` less the field, a relative ``Location`` that keeps the path, the host, the method and the body, so no page reads the field and the address bar loses it.
+A token in the URL counts only beside ``X-Next-Request``, so a link that carries one reloads nothing, and any other page request reads the field as an ordinary query parameter.
 ``note_purpose`` records on ``request.next`` why the view renders, as ``purpose``, and how much of the page a router prefetch asks for, as ``depth``, see :ref:`ref-request-next`.
 :ref:`topics-router-prefetch-visits` says why ``depth`` is no visit counter.
 
 ``route_request`` answers a ``RequestKind`` of ``next.requests``, the one vocabulary of request kinds every layer shares, ``page``, ``zone``, ``boundary``, or ``navigate``, and form action dispatch adds ``action``.
 A request with ``X-Next-Request: 1`` takes the most specific kind a participant claims, ``boundary`` before ``zone`` before ``navigate``, and any other request is a ``page``.
+``bare_request`` answers ``bare`` for every request to a page outside the protocol and replaces the partial intent of the request with that of a plain one.
+``unified_view`` picks one of the two once a page through ``page_classifier``.
 
 .. autoclass:: next.requests.RequestKind
    :no-special-members:
@@ -63,6 +73,10 @@ A request with ``X-Next-Request: 1`` takes the most specific kind a participant 
 .. autofunction:: next.views.kinds.note_purpose
 
 .. autofunction:: next.views.kinds.route_request
+
+.. autofunction:: next.views.kinds.bare_request
+
+.. autofunction:: next.views.kinds.page_classifier
 
 .. autofunction:: next.defer.lifecycle.boundary_token
 
@@ -185,8 +199,8 @@ Transactions of a view
 ----------------------
 
 A page view, a zone request, and a boundary reload pass the ``RequestKind`` they routed by to the transaction rule.
-The kind is ``page``, ``zone``, ``boundary``, or ``navigate``, and form action dispatch passes ``action``.
-The access check, the cross-site and stale-version refusals, and the prefetch gate of a navigation run before the transaction opens, so a refused request opens none.
+The kind is ``page``, ``zone``, ``boundary``, ``navigate``, or ``bare``, and form action dispatch passes ``action``.
+The access check runs first, then the cross-site and stale-version refusals and the prefetch gate of a navigation, all before the transaction opens, so a refused request opens none.
 The transaction then wraps the render and closes once the response object exists, so an exception rolls the work back and a returned response commits it whatever its status.
 A streamed page writes its chunks after that, so its deferred jobs run outside the transaction of the view, see :doc:`/content/topics/boundaries/async`.
 

@@ -274,14 +274,14 @@ class TestSettings:
         ],
         ids=["rename", "archive", "create_column"],
     )
-    def test_settings_forms_posted_for_an_unknown_board_answer_404(
+    def test_settings_forms_posted_for_an_unknown_board_answer_400(
         self, next_client: NextClient, board: Board, action: str, data: dict
     ) -> None:
         columns = board.columns.count()
         response = next_client.post_action(
             action, data, origin="/board/99999/settings/"
         )
-        assert response.status_code == 404
+        assert response.status_code == 400
         board.refresh_from_db()
         assert board.title == "Roadmap"
         assert board.archived is False

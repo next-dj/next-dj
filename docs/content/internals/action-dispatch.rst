@@ -199,9 +199,12 @@ A malformed key answers 400, and a request without a key or without a holder run
 Page admission
 --------------
 
-The admission check runs right after origin resolution and the login of the static guard, which reads no row and so answers an anonymous user before any admission loads one.
+The login of the static guard runs first, ahead of origin resolution, since it reads no row and no origin, so an anonymous user gets one answer whatever origin the POST names.
+The admission check runs right after origin resolution.
 The action endpoint is not the page URL, so no page view runs on a submission and the pipeline asks the pages directly, through ``Page.admits`` of ``next.pages.access``, the admission a page view, a zone morph, a wizard step, and a boundary reload ask too.
-It asks the file the action is declared in first and the page serving the resolved origin second, so a forged origin adds its admission and lifts none, see :doc:`/content/security/actions`.
+It asks the page serving the resolved origin first and the file the action is declared in second, so an owner refusal never tells a hidden page from no page, and a forged origin adds its admission and lifts none, see :doc:`/content/security/actions`.
+An ``Http404`` the origin admission raises becomes the ``BadRequest`` of a missing origin, which ``next.forms.dispatch.responses.refused_origin`` builds.
+It marks the session as read, so the 400 carries ``Vary: Cookie`` whether or not the guard of the page asked for the user.
 
 A file of a page tree answers to the page of its directory.
 A page-scoped action asks that page for its rule, its guard steps, and its ``DObject`` rows, and a page that runs a guard step or loads a row refuses a POST whose serving page lies outside its directory, since both read the URL kwargs of the origin.
@@ -210,7 +213,7 @@ The serving page of a POST from a modal is the intercepting page, so an action w
 Any other action of a tree file asks the rule of that page alone, a ``component.py`` adds what it declares itself, and a file outside every tree that states no access is refused with a 403.
 The page serving the origin is asked for its rule, its guard steps, each run with the callables it reads and no other, and the rows of the other callables, loaded without their bodies.
 That page is the origin page itself, or the intercepting page whose zone the POST names over it, picked through the ``served_page_slot`` port of ``next.ports``, and its joined rule holds the rule of the origin.
-A page asked once as the owner is not asked again as the origin, and the grant the admission keeps on the request answers a later ``Patches.morph`` against the same page.
+A page asked once as the origin is not asked again as the owner, and the grant the admission keeps on the request answers a later ``Patches.morph`` against the same page.
 The re-render after an invalid submission takes what the guard steps and the callables they read returned from that grant, and the rows the admission loaded, so a guard step runs once before the handler, and every other callable runs in the re-render on the live POST.
 The dispatcher drops those values right before a handler, an ``on_valid``, or a wizard step write runs, so every render after it calls the context callables again, loads the rows again, and shows what the handler wrote.
 A guard step of such a render is asked on the GET visit the admission asked, through ``GuardSeed`` of ``next.pages.grants``, while every other callable gets the live POST.
@@ -225,7 +228,8 @@ A response a guard step returns answers the POST as the login redirect does, see
 A render after the handler asks the guard steps again on the visit, and a response one of them returns there answers the POST too.
 Inside the transaction such an answer rolls the block back, and after the commit it keeps what the handler wrote.
 Each ``obj=DObject[Model]`` loads its row through ``url_lookup`` from the URL kwargs of the posted origin, through the same dependency cache the handler reads, so the check and the handler see one row.
-An origin whose route does not capture the kwarg of the model raises ``UnboundObjectError``, and a row the scope does not see answers 404 before any permission is asked.
+An origin whose route does not capture the kwarg of the model raises ``UnboundObjectError``.
+A row the scope does not see is refused before any permission is asked, with the 400 of a missing origin from the origin page and with a 404 from the owner page.
 Under the default login an owner or origin rule that declares nothing and is not public still requires a login.
 An action outside any tree that states no access is refused with a 403 at any origin, with or without the default login.
 
@@ -337,8 +341,8 @@ The typed URL kwargs come through the real URL converters, and the origin page s
 The result is memoised on the request, because the invalid re-render reads it from the dispatcher and from every ``{% form %}`` tag on the page.
 ``X-Next-Origin`` never reaches this resolution, the header names only the page ``return_path`` sends the user back to.
 
-A missing field, an off-site value, or a path that does not resolve yields no origin match.
-The dispatcher then raises :exc:`~django.core.exceptions.BadRequest` with ``MISSING_ORIGIN``, ``Missing or invalid _next_form_origin``, before any access check, guard, or handler runs, so the project :data:`~django.conf.urls.handler400` answers it.
+A missing field, an off-site value, a path that does not resolve, or a page outside the protocol yields no origin match.
+The dispatcher then raises :exc:`~django.core.exceptions.BadRequest` with ``MISSING_ORIGIN``, ``Missing or invalid _next_form_origin``, before any origin or owner admission and before the handler, so the project :data:`~django.conf.urls.handler400` answers it.
 A resolved view without ``next_page_path`` yields a match with no page.
 A page-scoped action whose page runs a guard step or loads a ``DObject`` row refuses that match with :exc:`~django.core.exceptions.PermissionDenied` and ``form_access_denied`` with ``reason="denied"``, the refusal of any POST whose serving page lies outside the directory of the owner page.
 Any other action hands the match to its handler, and the invalid branch and the re-render after a handler that returns ``None`` raise ``BadRequest`` with ``NO_ORIGIN_PAGE``, ``The _next_form_origin names no page to re-render``.

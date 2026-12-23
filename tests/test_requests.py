@@ -40,6 +40,7 @@ def test_every_kind_has_one_spelling_on_the_wire() -> None:
         "zone",
         "boundary",
         "navigate",
+        "bare",
     ]
 
 

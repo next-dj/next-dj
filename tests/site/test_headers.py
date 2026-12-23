@@ -26,6 +26,13 @@ class TestStampSiteRobots:
         assert stamped is response
         assert response[ROBOTS_HEADER] == CLOSED_ROBOTS == "noindex, nofollow"
 
+    def test_an_error_of_a_closed_site_is_left_alone(self) -> None:
+        response = HttpResponse(status=404)
+        response[ROBOTS_HEADER] = "all"
+        with override_settings(NEXT_FRAMEWORK=CLOSED_SITE):
+            stamp_site_robots(response, RequestFactory().get("/"))
+        assert response[ROBOTS_HEADER] == "all"
+
     def test_an_open_site_adds_nothing(self) -> None:
         response = stamp_site_robots(HttpResponse(), RequestFactory().get("/"))
         assert ROBOTS_HEADER not in response

@@ -16,7 +16,7 @@ from next.forms.checks.csrf import literal_action
 from next.forms.manager import form_action_manager, resolve_page_anchor
 from next.introspect import signature_of
 from next.pages import page
-from next.pages.checks.composed import iter_composed_pages
+from next.pages.checks.protocol import protocol_templates
 from next.partial.codes import (
     E_INTERCEPT_FORM_WITHOUT_ZONE,
     W_FORM_BACKEND_NOT_AWARE,
@@ -37,7 +37,7 @@ _SHAPER_ATTR: Final = "shaper"
 def check_repeated_form_has_key(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn when a looped `{% form %}` has no key or zone (`next.partial.W004`)."""
     messages: list[CheckMessage] = []
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         for node in forms_in_loop(template.nodelist):
             if node.has_partial_attr(TARGET_ATTR):
                 continue
@@ -84,7 +84,7 @@ def check_intercept_forms_name_a_zone(
     """
     return [
         message
-        for anchor, template in iter_composed_pages()
+        for anchor, template in protocol_templates()
         for message in _zoneless(anchor, template)
     ]
 

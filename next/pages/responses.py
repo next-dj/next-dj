@@ -38,7 +38,7 @@ from next.pages.metadata.markers import NOINDEX_DIRECTIVES, Metadata, robots_dir
 from next.pages.metadata.resolve import published_metadata, robots_contents
 from next.permissions.access import declarations
 from next.requests import held_next, next_of
-from next.site.headers import ROBOTS_HEADER, stamp_site_robots
+from next.site.headers import ROBOTS_HEADER, reads_robots, stamp_site_robots
 from next.utils import middleware_installed
 
 
@@ -846,10 +846,25 @@ def frame_page_response(
 def _finish(
     response: HttpResponseBase, policy: ResponsePolicy, request: HttpRequest
 ) -> None:
-    """Set the robots headers and the cookie `Vary`, then make a degraded page private.
+    """Set the status, the robots headers and the cookie `Vary` of a page response.
 
-    Every stamp runs first, so a failure the robots header contains still blocks caches.
+    A degraded page is made private last, as the robots header may contain a failure.
     """
+    status = degraded_status()
+    if status is not None:
+        response.status_code = status
+    if reads_robots(response):
+        _stamp_robots(response, policy, request)
+    if cookie_varies(request):
+        patch_vary_headers(response, ("Cookie",))
+    if degraded():
+        never_store(response)
+
+
+def _stamp_robots(
+    response: HttpResponseBase, policy: ResponsePolicy, request: HttpRequest
+) -> None:
+    """Set the robots header of the site, or the one the metadata of the page asks."""
     stamp_site_robots(response, request)
     resolved = published_metadata(request)
     tag = (
@@ -859,13 +874,6 @@ def _finish(
     )
     if tag is not None:
         response.headers.setdefault(ROBOTS_HEADER, tag)
-    if cookie_varies(request):
-        patch_vary_headers(response, ("Cookie",))
-    if degraded():
-        never_store(response)
-        status = degraded_status()
-        if status is not None:
-            response.status_code = status
 
 
 def finish_response[R: HttpResponseBase](

@@ -1183,14 +1183,12 @@ class TestZoneAndPatchResponses:
         assert response["Cache-Control"] == "private, no-store"
         assert response["X-Robots-Tag"] == "noindex, nofollow"
 
-    def test_a_zone_get_of_a_dynamic_page_carries_the_site_robots(
-        self, tmp_path
-    ) -> None:
+    def test_a_refused_zone_get_carries_no_site_robots(self, tmp_path) -> None:
         root = _tree(tmp_path, ("", "def render():\n    return '<p>x</p>'\n"))
         with routed(root, **CLOSED_SITE):
             response = NextClient().get_zones("/", "box")
         assert response.status_code == 400
-        assert response["X-Robots-Tag"] == "noindex, nofollow"
+        assert "X-Robots-Tag" not in response
 
     def test_a_zone_answer_carries_the_page_headers(self, tmp_path) -> None:
         source = (
@@ -1204,19 +1202,31 @@ class TestZoneAndPatchResponses:
         assert response["Cache-Control"] == "private, no-store"
         assert response["X-Team"] == "web"
 
-    def test_a_render_response_to_a_zone_get_is_never_stored(self, tmp_path) -> None:
+    @pytest.mark.parametrize(
+        "sent",
+        [
+            pytest.param("{}", id="bare"),
+            pytest.param("{'Cache-Control': 'public, max-age=60'}", id="shared"),
+            pytest.param("{'Vary': 'Accept-Language'}", id="varied"),
+        ],
+    )
+    def test_a_render_response_to_a_zone_get_is_never_stored(
+        self, tmp_path, sent: str
+    ) -> None:
         source = (
             "from django.http import HttpResponse\n\n"
             "cache = 60\n"
             "headers = {'X-Team': 'web'}\n\n"
             "def render():\n"
-            "    return HttpResponse('x')\n"
+            f"    return HttpResponse('x', headers={sent})\n"
         )
         with routed(_tree(tmp_path, ("", source))):
             response = NextClient().get_zones("/", "box")
+        varied = {name.strip() for name in response["Vary"].split(",")}
         assert response.status_code == 200
         assert response["Cache-Control"] == "private, no-store"
         assert response["X-Team"] == "web"
+        assert varied >= set(VARY_HEADERS)
 
     def test_a_refused_zone_of_a_shared_page_is_never_stored(self, tmp_path) -> None:
         source = (
@@ -1412,6 +1422,50 @@ class TestRobotsHeader:
             html = Client().get("/")
             raw = Client().get("/raw/")
         assert html["X-Robots-Tag"] == raw["X-Robots-Tag"] == "noindex, nofollow"
+
+    @pytest.mark.parametrize(
+        ("status", "marked"),
+        [(200, True), (399, True), (400, False), (404, False), (500, False)],
+    )
+    @pytest.mark.parametrize(
+        ("site", "tag"),
+        [
+            pytest.param({}, "noindex", id="open"),
+            pytest.param(CLOSED_SITE, "noindex, nofollow", id="closed"),
+        ],
+    )
+    def test_only_a_status_below_400_carries_directives(
+        self, tmp_path, site, tag: str, status: int, marked
+    ) -> None:
+        source = (
+            "from django.http import HttpResponse\n\n"
+            "metadata = {'robots': 'noindex'}\n\n"
+            "def render():\n"
+            f"    return HttpResponse('x', status={status})\n"
+        )
+        response = _get(_tree(tmp_path, ("", source)), **site)
+        assert response.status_code == status
+        assert response.get("X-Robots-Tag") == (tag if marked else None)
+
+    @pytest.mark.parametrize(("before", "after"), [(200, 404), (404, 200)])
+    @pytest.mark.parametrize("site", [{}, CLOSED_SITE], ids=["open", "closed"])
+    def test_a_lazy_response_is_judged_by_the_status_it_rendered_to(
+        self, tmp_path, site, before: int, after: int
+    ) -> None:
+        source = (
+            "from django.template.response import SimpleTemplateResponse\n\n"
+            "metadata = {'robots': 'noindex'}\n\n"
+            "class Late(SimpleTemplateResponse):\n"
+            "    @property\n"
+            "    def rendered_content(self):\n"
+            f"        self.status_code = {after}\n"
+            "        return 'late'\n\n"
+            "def render():\n"
+            f"    return Late(None, status={before})\n"
+        )
+        response = _get(_tree(tmp_path, ("", source)), **site)
+        assert (response.status_code, response.content) == (after, b"late")
+        assert ("X-Robots-Tag" in response) is (after == 200)
 
 
 class RaisingRenderer:

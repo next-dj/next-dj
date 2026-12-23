@@ -11,6 +11,7 @@ from next.introspect import registering_site
 from next.pages.compression import compress_declaration
 from next.pages.declarations import page_declarations
 from next.pages.defer import defer_declaration
+from next.pages.protocol import protocol_declaration
 from next.pages.transactions import transaction_declaration
 
 
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
 
 
 class DeclaringCalls:
-    """The `page.transaction`, `defer`, `compress` and `router` calls of the manager."""
+    """The calls of the manager that declare how the view of a page serves it."""
 
     def transaction(
         self, *, atomic: AtomicMode, aliases: AliasChoice | list[str] = None
@@ -49,6 +50,13 @@ class DeclaringCalls:
         A page that renders a secret beside reflected input opts out against BREACH.
         """
         compress_declaration.declare(registering_site(), enabled=enabled)
+
+    def protocol(self, *, enabled: bool) -> None:
+        """Take this page and every page below out of the protocol with `False`.
+
+        It answers every request as a plain view, and `True` below brings a page back.
+        """
+        protocol_declaration.declare(registering_site(), enabled=enabled)
 
     def router(
         self, *, navigate: bool = True, prefetch: bool = True, snapshot: bool = True

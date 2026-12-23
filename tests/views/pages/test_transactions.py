@@ -225,6 +225,18 @@ class TestRefusalBeforeTransaction:
         assert opened == []
         assert not Group.objects.filter(name="from-page").exists()
 
+    @pytest.mark.parametrize("route", ["zone", "navigation", "boundary"])
+    def test_a_preempted_request_opens_no_transaction(
+        self, page_instance, tmp_path, monkeypatch: pytest.MonkeyPatch, rf, route: str
+    ) -> None:
+        page_file = _writing_page(tmp_path, declaration="page.transaction(atomic=True)")
+        opened = self._opened(monkeypatch)
+        headers = {**_ROUTE_HEADERS[route], "Sec-Fetch-Site": "cross-site"}
+        response = unified_view(page_instance, page_file)(rf.get("/", headers=headers))
+        assert response.status_code == 403
+        assert opened == []
+        assert _events(page_file) == []
+
     def test_an_anonymous_request_is_sent_to_log_in_outside_it(
         self, page_instance, tmp_path, monkeypatch: pytest.MonkeyPatch, routed_request
     ) -> None:
@@ -330,6 +342,17 @@ class TestPageTransactionWiring:
         with override_settings(NEXT_FRAMEWORK=rule):
             view(build_page_request())
         assert KINDS_SEEN == [RequestKind.PAGE]
+
+    def test_the_rule_hears_one_kind_outside_the_protocol(
+        self, page_instance, tmp_path
+    ) -> None:
+        source = "from next.pages import page\n\npage.protocol(enabled=False)\n"
+        page_file = write_page(tmp_path, "", source, body=ZONED_BODY)
+        view = unified_view(page_instance, page_file)
+        with override_settings(NEXT_FRAMEWORK=_RULE):
+            view(build_page_request())
+            view(build_zone_request("z"))
+        assert KINDS_SEEN == [RequestKind.BARE, RequestKind.BARE]
 
 
 _LAZY = 'page.transaction(atomic="writes")'

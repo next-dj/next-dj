@@ -136,6 +136,7 @@ Add the declaration at the top of the same ``page.py``, above ``NoteEditForm``.
        return note
 
 The check loads the row by the URL kwarg ``note`` through ``visible_to(scope)`` before any context runs, answers 404 for a row outside the scope and 403 for a refused user, and the ``note`` context reads the same row from the cache, see :ref:`topics-permissions-tree`.
+An action POST that names this page as its origin answers 400 in place of that 404, so the ``private.pk`` assertion of `Verification`_ expects 400 with the page rule in place.
 The ``Meta`` guard on the form still checks the bound row after the page rule, so the visit and the submission agree on who may edit.
 With the page rule in place the stranger's POST is refused by the rule of the page, and ``form_access_denied`` carries ``layer="page"`` instead of ``layer="object"``.
 

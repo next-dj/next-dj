@@ -22,12 +22,16 @@ On the re-render branch the dispatcher resolves that path against the URLconf wi
 The file router stamps every routed view with a ``next_page_path`` attribute, so the match yields the origin page module, and the URL kwargs come through the real URL converters.
 An ``[int:id]`` capture therefore arrives as ``int`` on the re-render exactly as on the canonical GET, and a ``uuid`` capture arrives as ``UUID``.
 
-The dispatcher raises :exc:`~django.core.exceptions.BadRequest` with ``Missing or invalid _next_form_origin`` for every action POST before any access check, guard, or handler runs when any of the following holds.
+The dispatcher raises :exc:`~django.core.exceptions.BadRequest` with ``Missing or invalid _next_form_origin`` when any of the following holds.
 The project :data:`~django.conf.urls.handler400` answers it with HTTP 400.
 
 - The field is missing or blank.
 - The value is not a same-site path, one that starts with a single ``/``.
-- The path does not resolve against the URLconf.
+- The path does not resolve against the URLconf, or resolves to a page outside the protocol, see :ref:`ref-pages-protocol`.
+- The admission of the origin page raises ``Http404``.
+
+The first three answer before any origin or owner admission and before the handler runs.
+Only the login of the ``Meta`` guard is asked earlier, so an anonymous POST to such an action meets the login redirect whatever origin it names.
 
 A resolved view that carries no ``next_page_path`` attribute, such as a hand-written view that has not opted in, names no page (see :ref:`topics-forms-templates-handwritten-views`).
 A page-scoped action whose page runs a guard step or loads a ``DObject`` row refuses such an origin with HTTP 403, as it refuses any POST whose serving page lies outside the directory of that page.

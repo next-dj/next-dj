@@ -33,6 +33,7 @@ from next.defer.tokens.binding import BINDINGS
 from next.identity import SubjectBinding
 from next.pages.checks.responses import shared_page_paths
 from next.pages.loaders import load_python_module_memo
+from next.pages.protocol import page_protocol
 from next.pages.responses import cache_control
 from next.utils import middleware_installed
 
@@ -214,9 +215,9 @@ def _shared_cache_warnings() -> list[CheckMessage]:
 
 
 def _shell_lifetimes() -> list[tuple[Path, int]]:
-    """Return each page a shared cache may store, with its static lifetime."""
+    """Return each page a shared cache may store with its tokens, and its lifetime."""
     lifetimes: list[tuple[Path, int]] = []
-    for path in shared_page_paths():
+    for path in filter(page_protocol, shared_page_paths()):
         control = cache_control(getattr(load_python_module_memo(path), "cache", None))
         seconds = None if control is None else control.seconds
         if seconds is not None:

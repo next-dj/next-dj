@@ -202,7 +202,8 @@ Common pitfalls
 ---------------
 
 Form post without ``_next_form_origin``.
-   The dispatcher answers HTTP 400 before any access check, guard, or handler runs, for every action.
+   The dispatcher answers HTTP 400 before any origin or owner admission and before the handler, for every action.
+   An anonymous POST to an action whose ``Meta`` guard asks a login meets the login redirect first.
    Always use ``{% form %}`` or include the field manually.
 
 Action endpoint outside the language prefix.

@@ -37,7 +37,8 @@ The participant
 ~~~~~~~~~~~~~~~
 
 ``RouterParticipant`` in ``next/router/lifecycle.py`` is the router's part in the page view, see :ref:`internals-request-lifecycle-participants`.
-It claims a navigation request while the router is on, and its gate answers without rendering when it can.
+It claims a navigation request while the router is on, and the ``preempt`` of its gate answers without rendering when it can.
+The page access check runs ahead of it, so a page the visitor may not see never answers with a refusal of the router.
 The gate refuses a request another site sent, answers a stale client version, lets an intercept answer, and refuses a prefetch the page opts out of or the process sheds under load.
 A page that opts out of navigation and a path that opens with ``//``, which browsers read as a host, get a ``visit`` envelope, which tells the client to load the page whole.
 The participant then gives the render a block that binds the router state, a ``respond`` that builds the envelope, and a ``finish`` that stamps the directives of the router on the response, ``X-Next-Router`` among them.
@@ -121,7 +122,7 @@ The gate checks that the page allows it, then ``shed`` asks the ``ZoneShed`` bac
 A zone request with a safe method meets the same ``shed``, while a zone ``POST`` always goes through.
 ``LoadShed`` answers with the age of the oldest waiting job, and the response is a 429 with ``Retry-After``, which makes the client back off before it asks again.
 ``zone_shed`` reports each one.
-A navigation or a zone request a cross-site page sends meets an empty 403 before either gate.
+A navigation or a zone request a cross-site page sends meets an empty 403 ahead of every other refusal of the gate.
 A project without deferred boundaries binds no load, so nothing sheds.
 
 The client side

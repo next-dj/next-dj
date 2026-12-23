@@ -8,6 +8,7 @@ from next.checks import NEXT, register
 from next.conf.router import router_enabled
 from next.discovery import get_layout_djx_paths_for_watch
 from next.pages.checks.contexts import load_wrapped_pages
+from next.pages.checks.protocol import bare_pages
 from next.pages.checks.reads import chrome_names
 from next.pages.gating import step_levels
 from next.pages.loaders import (
@@ -19,6 +20,7 @@ from next.pages.loaders import (
 )
 from next.pages.manager import page
 from next.pages.placeholder import placeholder_spans, slot_problem
+from next.pages.protocol import page_protocol
 from next.router.codes import (
     E_ROUTER_LAYOUT_SLOT_MISPLACED,
     W_ROUTER_LAYOUT_READS_PAGE_CONTEXT,
@@ -27,14 +29,38 @@ from next.utils import is_within
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
     from django.core.checks import CheckMessage
 
 
+def _wrapping(pages: Iterable[Path]) -> set[Path]:
+    """Return the resolved layouts around each of `pages`."""
+    return {layout.resolve() for path in pages for layout in layout_chain(path)}
+
+
+def _bare_layouts() -> set[Path]:
+    """Return the layouts that wrap pages outside the protocol and no other page."""
+    bare = dict.fromkeys(bare_pages())
+    if not bare:
+        return set()
+    others = (
+        page_path
+        for _url, page_path in load_wrapped_pages()
+        if page_path not in bare and serves(page_path, *load_page_module(page_path))
+    )
+    return _wrapping(bare) - _wrapping(others)
+
+
 def layouts() -> list[Path]:
-    """Return every `layout.djx` of the page trees and the `DIRS` roots, sorted."""
-    return sorted({*get_layout_djx_paths_for_watch(), *shared_layouts()})
+    """Return every `layout.djx` of the page trees and the `DIRS` roots, sorted.
+
+    The router never meets a layout that wraps pages outside the protocol alone.
+    """
+    bare = _bare_layouts()
+    found = {*get_layout_djx_paths_for_watch(), *shared_layouts()}
+    return sorted(layout for layout in found if layout.resolve() not in bare)
 
 
 @register(NEXT)
@@ -96,7 +122,9 @@ def _page_reads() -> dict[Path, dict[str, Path]]:
     kept: dict[Path, frozenset[str]] = {}
     found: dict[Path, dict[str, Path]] = {}
     for _url, page_path in load_wrapped_pages():
-        if not serves(page_path, *load_page_module(page_path)):
+        if not page_protocol(page_path) or not serves(
+            page_path, *load_page_module(page_path)
+        ):
             continue
         for layout in layout_chain(page_path):
             names = kept.get(layout)

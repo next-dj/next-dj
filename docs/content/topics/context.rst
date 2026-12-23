@@ -145,7 +145,7 @@ The guard flag
 A visit, an action posted from the page, a zone request, a wizard step, and the reload of a client-trip boundary all run the guard steps first, so the check holds where a check inside ``render()`` holds for a visit alone.
 
 A ``DObject`` parameter makes no callable a guard step.
-The admission loads the row of every ``DObject`` parameter of the callables it does not run, without calling their bodies, so a row the scope cannot see answers 404 on every entry, see :ref:`topics-di-dobject`.
+The admission loads the row of every ``DObject`` parameter of the callables it does not run, without calling their bodies, so a row the scope cannot see is refused on every entry, with a 404, or with a 400 for an action POST that names the page as its origin, see :ref:`topics-di-dobject`.
 The body runs only when the render reads its key.
 A callable that publishes the parent of a ``DObject[Model, "parent"]`` row runs whole at the admission, since the row cannot load without it.
 A check in the body of a callable that must hold on every entry, a status it raises or a response it returns, therefore needs ``guard=True``.
