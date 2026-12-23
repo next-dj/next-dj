@@ -210,7 +210,8 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        ``csrf`` means a deferred token could not be fetched, so the mutation never left.
        ``incomplete`` carries ``boundaries``, the ids of the boundaries a streamed partial response ended without filling.
        ``undelivered`` carries ``url`` and ``reason`` and means a mutation sent over the WebSocket may have run on the server but its reply never came back, so the page should re-read its state rather than resend.
-       For the ``reason`` ``http_only`` the runtime reloads the page after the event, unless a later action of the visitor has moved it, and a listener runs before the reload but cannot cancel it.
+       For the ``reason`` ``http_only`` the runtime reloads the page after the event, and a listener runs before the reload but cannot cancel it.
+       The reload waits for the later actions of the visitor that are still open and is dropped when one of them has moved the page.
        Each cause carries only its own fields, so a listener branches on ``kind`` before reading ``status`` or ``body``.
    * - ``partial:settled``
      - ``Settled``, ``{zones, boundaries, status}``, once a request finished and once a batch of stream chunks applied, naming the zones and the boundary ids it settled and the ``status`` of its ``Outcome``.
@@ -354,7 +355,7 @@ The partial surface
        ``navigate: false`` keeps the page in place then, and on a ``visit`` in the envelope as well, and ``location`` holds the address.
        A request that names ``boundaries`` follows no redirect, and the runtime loads the page again instead.
        A zone GET refused with 403 or 404 publishes ``partial:error`` of kind ``http`` with the status and the body before the runtime navigates to the page, and a redirect to the login page navigates without the event.
-       A page load a safe request asks for waits for the actions of the visitor, and one a mutation asks for takes its turn among them, see :ref:`topics-router-browser-leads`.
+       A page load a safe request asks for waits for the open actions of the visitor, and one a mutation asks for takes its turn among them, see :ref:`topics-router-browser-leads`.
        The ``url`` resolves against the page at the call, before any history write, and the request goes to that absolute URL on the page's own origin with ``mode: "same-origin"``.
        A URL off that origin, or one that parses as no URL, is refused unsent with a ``partial:error`` of kind ``network``.
        ``transport`` is ``"http"`` or ``"any"``, and the triggers set it from the form's ``data-next-transport``.
@@ -373,6 +374,7 @@ The partial surface
        With a ``key`` the newest waiting submit wins and the older one resolves as ``dropped``, so only the last move of a card is sent after the one in flight.
        The ``key`` also travels as the request key, so a ``form`` op of the reply prefers the repeated form whose ``data-next-key`` matches it.
        With ``navigate: false`` a redirect or a ``visit`` leaves the page in place and resolves ``ok`` with its target in ``location``, over ``fetch`` and the WebSocket tunnel alike.
+       A ``visit`` marked ``refused`` resolves ``error`` instead, with its target in ``location`` as well.
        ``background: true`` marks a submit the visitor did not start, such as an autosave.
        It stops no navigation, and a page its answer asks for waits for the actions of the visitor.
    * - ``defineOp(name: string, handler: OpHandler)``
@@ -467,7 +469,10 @@ WireRequest fields
      - Marks a request no visitor started, such as a poll or an autosave.
        A mutation sent this way is no action of the visitor, so it stops no navigation and its redirect waits for theirs.
        It sets no ``aria-busy`` and is dropped while its queue holds another request.
-       After a ``429`` or a ``503`` from its origin it waits out the ``Retry-After``, or a growing delay when the answer names none.
+       After a ``429`` or a ``503`` from its origin a background GET waits out the ``Retry-After``, or a growing delay when the answer names none, while a background mutation is sent at once.
+   * - ``turn``
+     - Makes a GET an action of the visitor, ``"zone"`` for one that fills a part of the page and ``"page"`` for one that moves the page as it lands, such as a layer.
+       Absent, a GET is background work.
    * - ``boundaries``
      - The boundary wrappers the request reloads, which the runtime marks busy while it runs and names in ``partial:settled``.
        Such a request follows no redirect, so its token reaches no other address.
@@ -496,7 +501,8 @@ The promise never rejects, and the usual ``partial:before-request``, ``partial:a
        An action the server refused with a redirect, such as one sent after the session ended, resolves ``error`` too, with the login page in ``location`` and ``error`` unset.
    * - ``"dropped"``
      - The request was never answered for this caller, since the lock dropped it, a newer submit of the same ``key`` replaced it, or a newer GET of the same queue aborted it.
-       A safe request whose answer asks for another page resolves ``dropped`` as well while that page waits for an action of the visitor.
+       A safe request that was redirected resolves ``dropped`` as well, with the address in ``location``, when the page the runtime opens for it has to wait.
+       For a request with a ``turn`` that page always waits, since it opens only after the request has ended.
 
 ``applied`` is the ``ok`` of the matching ``partial:applied``, true once every op ran, and false when an op failed, the page refused the envelope in ``partial:before-apply``, a version mismatch reloaded the page, or no envelope came back.
 A mount callback or a script that throws after the ops still settles the outcome with ``applied`` false and frees the lock, and the error itself propagates to the page.
@@ -610,11 +616,12 @@ Every router event fires on the document as a ``CustomEvent`` and on the ``Next.
      - Before the envelope applies, ``hold()`` returning a release function the swap waits for.
    * - ``router:commit``
      - ``{url}``
-     - After the new content, the address, and the title are in place.
+     - Once for each navigation, after its first content, the address, and the title are in place.
    * - ``router:end``
      - ``{url, status, initial?}``
      - Once the navigation settled, ``status`` being ``complete``, ``error``, ``hard``, or ``superseded``, and once at boot with ``initial: true``.
        A navigation a form stopped ends ``superseded``, and one that runs again fires its own ``router:start`` and ``router:end``.
+       A navigation that goes as a document because another document is already loading fires neither.
    * - ``router:error``
      - ``{url, status}`` or ``{url, error}``
      - With ``status`` when the server answers the navigation with a 4xx or 5xx status.
@@ -777,7 +784,7 @@ The codes with a rule of their own are in the table.
      - Resends over ``fetch`` and reconnects the socket once for fresh cookies.
        A second ``stale`` on the renewed socket stops the tunnel on it.
    * - ``http_only``
-     - Ends the mutation in ``undelivered``, and after the event the runtime reloads the page.
+     - Ends the mutation in ``undelivered``, and after the event the runtime reloads the page, unless a later action of the visitor has moved it.
        The server marks a response it keeps to plain HTTP this way, such as one that sets a cookie or rotates the session, so the page shows the server state under the session the browser still holds.
    * - ``closed``
      - Raised by the client when the socket dropped before the reply came.

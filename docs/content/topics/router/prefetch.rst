@@ -49,7 +49,7 @@ Under ``"off"`` the attribute turns nothing on.
 A link is prefetched only when the router would take it over, see :ref:`ref-router-takeover`, when its ``target`` stays in the page, and when it carries no ``download`` and no ``rel="external"``.
 Under the default ``ROUTER["SCOPE"]`` of ``"pages"`` that rules out every route of the route table that is no page, so a hover never sends a request to a plain Django view.
 A link on or inside an element with ``data-next-prefetch="off"``, ``data-next-confirm``, or ``data-next-action`` is never prefetched.
-A link to the page on screen is prefetched neither on intent nor in view, and one that names a place on it, such as ``#comments`` or ``#``, is left to the browser.
+A link to the page on screen, ``href=""`` included, is prefetched neither on intent, in view, nor at a press, and one that names a place on it, such as ``#comments`` or ``#``, is left to the browser.
 Nothing is prefetched while the tab is hidden, while the browser reports Save-Data, or on a connection the browser rates ``2g`` or ``slow-2g``.
 
 Prefetches wait in one queue, and at most three run at once.
@@ -76,7 +76,7 @@ A mutation is a form or ``@action`` submit or any other request with an unsafe m
 - Until it ends, a hover, a press, and ``Next.router.prefetch()`` send nothing, and the pointer has to enter the link again afterwards.
 - A link in view keeps its place in the queue, and the queue goes on once no mutation is in flight and the last answer left the visitor on the page.
 
-A click is no prefetch and navigates as usual, see :ref:`topics-router-browser-leads`.
+A click is no prefetch and navigates as usual, and a shell already on screen is completed after the mutation, see :ref:`topics-router-browser-leads`.
 
 The prefetch cache
 ------------------
@@ -138,7 +138,7 @@ A press with another button, or with Shift, Ctrl, Alt, or Meta held, keeps the s
 The click that follows takes that response as its navigation and sends no request of its own.
 When a hover left a shell for the URL in the cache, the click lands that shell first and the response of the press morphs over it as it arrives.
 When the response streams, the navigation commits on its envelope and the boundaries fill as their jobs settle.
-A press sends nothing when the cache holds a fresh ``complete`` answer for the URL, when the URL was refused with ``204`` earlier, while a mutation is in flight, and while prefetches are paused.
+A press sends nothing when the link leads to the page on screen, when the cache holds a fresh ``complete`` answer for the URL, when the URL was refused with ``204`` earlier, while a mutation is in flight, and while prefetches are paused.
 A shell prefetch of the URL that waits in the queue is dropped by the press, and one already in flight runs on.
 
 A press that does not become a click ends in one of these ways.

@@ -200,7 +200,7 @@ Pass ``request`` whenever one exists, so the asset URLs of the envelope stay sco
        ``external=True`` skips same-host validation and takes an ``http`` or ``https`` URL that names its host alone, raising ``UnsafeHrefError`` otherwise, see :ref:`security-overview`.
        ``refused: true`` marks the redirect the server sent in place of an action that never ran or did not run to its end, such as a login redirect.
        The framework alone sets it.
-       The runtime follows such a ``visit`` once no action of the visitor is open, and not at all when a later action has moved the page or a logout in the same tab leads it, see :ref:`topics-router-browser-leads`.
+       The runtime follows such a ``visit`` once no action of the visitor is open, and not at all when a later action has moved the page or the answer of a logout action in the same tab leads it, see :ref:`topics-router-browser-leads`.
      - none
    * - ``meta``
      - ``meta()``, ``title()``
@@ -492,8 +492,8 @@ Status codes
    * - 200 with an envelope
      - Patches, including an invalid form.
        A validation error is state, not an HTTP failure.
-       A redirect a handler returns, or one that denies an action, arrives this way too, as a ``visit``, with the cookies of the redirect and every header that does not describe its body.
-       A redirect an ``on_invalid`` hook returns, the step redirect a wizard falls back to, and a ``307`` or ``308`` of a handler to the origin of the request stay redirects, which the fetch follows.
+       A redirect a handler or an ``on_invalid`` hook returns, or one that denies an action, arrives this way too, as a ``visit``, with the cookies of the redirect and every header that does not describe its body.
+       The step redirect a wizard falls back to and a ``307`` or ``308`` of a handler or a hook to the origin of the request stay redirects, which the fetch follows.
        A ``visit`` is a ``GET``, so a ``307`` or ``308`` keeps its method and its body only as a redirect, and one to another origin becomes a ``visit`` without the body, since no fetch of the runtime reaches it.
    * - 200 without an envelope
      - The request reached a page, most often through a redirect, a guard bounce or a login wall.
@@ -521,7 +521,7 @@ Status codes
        The runtime fully visits the URL the request was made against, which is the page that owns the zone rather than whatever the address bar holds.
        The visit waits for the actions of the visitor, and a router navigation that lands in the meantime drops it.
        A mutation always runs.
-       The version mismatch then travels in the envelope version, and the client applies none of the envelope and reloads the page once under the loop guard.
+       The version mismatch then travels in the envelope version, and the client applies none of the envelope and reloads the page once under the loop guard, as background work.
        An envelope that holds a ``visit`` performs that ``visit`` alone, since the page it opens brings the new version along.
    * - 421
      - A tunneled request to an action that answers over HTTP only, or one that rotated or flushed the session.

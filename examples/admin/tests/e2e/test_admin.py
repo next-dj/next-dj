@@ -2,6 +2,7 @@ import re
 from collections.abc import Callable
 
 import pytest
+from admin_audit.models import AdminActivityLog
 from django.contrib.auth.models import User
 from django.contrib.sessions.models import Session
 from e2e_support.browser import (
@@ -9,6 +10,7 @@ from e2e_support.browser import (
     PageProbe,
     applied_count,
     expect_no_partial_request,
+    history_entries,
     hold_requests,
     request_baseline,
     wait_for_apply,
@@ -21,7 +23,7 @@ from playwright.sync_api import Locator, Page, Request, expect
 pytestmark = pytest.mark.e2e
 
 DASHBOARD_PANELS = "dashboard-panels"
-HISTORY_PATHS = "() => navigation.entries().map(entry => new URL(entry.url).pathname)"
+DEFERRED_BLOCK = "[data-next-defer='load']"
 DIALOG = "dialog[data-next-dialog]"
 BULK_TOGGLE = "thead input[data-bulk-toggle]"
 ROW_BOXES = "tbody input[name='_selected_action']"
@@ -229,7 +231,69 @@ def test_signing_out_wins_over_a_poll_the_ended_session_answers(
 
     expect(page.get_by_text("You have been signed out.")).to_be_visible()
     expect(page).to_have_url(f"{base_url}/admin/logout/")
-    assert page.evaluate(HISTORY_PATHS) == ["/admin/", "/admin/logout/"]
+    assert history_entries(page) == ["/admin/", "/admin/logout/"]
+
+
+def is_deferred_block(request: Request) -> bool:
+    return "x-next-boundary" in request.headers
+
+
+def test_the_activity_totals_load_on_a_request_of_their_own(
+    page: Page, base_url: str, signed_in: None, next_probe: PageProbe
+) -> None:
+    for action in ("change", "change", "add"):
+        AdminActivityLog.objects.create(action=action, response_status=302)
+    page.goto(f"{base_url}/admin/activity/")
+    wait_for_runtime(page)
+
+    totals = page.get_by_role("list", name="Entries per action").get_by_role("listitem")
+    expect(totals).to_have_text([re.compile(r"change\s*2"), re.compile(r"add\s*1")])
+    expect(page.get_by_text("Counting the entries")).to_have_count(0)
+    asked = [
+        response.request.method
+        for response in next_probe.responses
+        if is_deferred_block(response.request)
+    ]
+    assert asked == ["GET"]
+
+
+def test_signing_out_wins_over_a_deferred_block_the_ended_session_answers(
+    page: Page, base_url: str, signed_in: None
+) -> None:
+    activity = f"{base_url}/admin/activity/"
+    farewell = f"{base_url}/admin/logout/"
+    documents: list[str] = []
+
+    def record(request: Request) -> None:
+        if is_document(request):
+            documents.append(request.url)
+
+    page.on("request", record)
+    counting = hold_requests(page, activity, is_deferred_block)
+    with page.expect_request(is_deferred_block):
+        page.goto(activity)
+    wait_for_runtime(page)
+    block = page.locator(DEFERRED_BLOCK)
+    expect(block).to_have_attribute("data-next-state", "loading")
+    expect(block).to_contain_text("Counting the entries")
+    page.evaluate(
+        "() => document.addEventListener('partial:settled', ({ detail }) => {"
+        " if (detail.boundaries.length) console.debug(`block ${detail.status}`) })"
+    )
+
+    leaving = hold_requests(page, farewell)
+    with page.expect_request(farewell):
+        page.get_by_role("button", name="Sign out").click()
+    with page.expect_console_message(
+        lambda message: message.text == "block dropped", timeout=5_000
+    ):
+        counting.release()
+    leaving.release()
+
+    expect(page.get_by_text("You have been signed out.")).to_be_visible()
+    expect(page).to_have_url(farewell)
+    assert documents == [activity, farewell]
+    assert history_entries(page) == ["/admin/activity/", "/admin/logout/"]
 
 
 def test_signing_out_drops_the_page_a_link_was_opening(
@@ -255,7 +319,7 @@ def test_signing_out_drops_the_page_a_link_was_opening(
 
     expect(page.get_by_text("You have been signed out.")).to_be_visible()
     expect(page).to_have_url(f"{base_url}/admin/logout/")
-    assert page.evaluate(HISTORY_PATHS) == ["/admin/", "/admin/logout/"]
+    assert history_entries(page) == ["/admin/", "/admin/logout/"]
 
 
 def test_a_native_link_wins_over_a_poll_the_ended_session_answers(
@@ -275,8 +339,9 @@ def test_a_native_link_wins_over_a_poll_the_ended_session_answers(
     opening.release()
 
     expect(page.get_by_role("button", name="Sign in")).to_be_visible()
-    expect(page).to_have_url(f"{base_url}/admin/login/?next=/admin/library/book/")
-    assert page.evaluate(HISTORY_PATHS) == ["/admin/", "/admin/login/"]
+    login = "/admin/login/?next=/admin/library/book/"
+    expect(page).to_have_url(f"{base_url}{login}")
+    assert history_entries(page) == ["/admin/", login]
 
 
 def test_a_poll_after_the_session_ended_lands_on_the_login_of_the_page(
@@ -289,8 +354,9 @@ def test_a_poll_after_the_session_ended_lands_on_the_login_of_the_page(
     answer_the_poll_with_the_login(page, base_url, polled, next_probe)
 
     expect(page.get_by_role("button", name="Sign in")).to_be_visible()
-    expect(page).to_have_url(f"{base_url}/admin/login/?next=/admin/")
-    assert page.evaluate(HISTORY_PATHS) == ["/admin/", "/admin/login/"]
+    login = "/admin/login/?next=/admin/"
+    expect(page).to_have_url(f"{base_url}{login}")
+    assert history_entries(page) == ["/admin/", login]
 
 
 def test_a_save_after_the_session_ended_asks_the_login_page_once(

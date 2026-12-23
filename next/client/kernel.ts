@@ -156,7 +156,10 @@ export interface Kernel {
   /** The leaves of the page, by an action of the visitor or on its own account. */
   act: Leaves["act"];
   leave: Leaves["leave"];
+  leaving: Leaves["leaving"];
   once: Leaves["once"];
+  /** The count of the fields touched so far, the snapshot an apply keeps later ones by. */
+  touched(): number;
   /** Record whether the server speaks this runtime's release, reloading once if not. */
   release(current: boolean): void;
   /** Watch an element into view, sending once per entry as the sentinels do. */

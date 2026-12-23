@@ -226,6 +226,14 @@ def carried[R: HttpResponse](sent: R, replaced: "HttpResponseBase") -> R:
     return sent
 
 
+def carried_redirect[R: HttpResponse](sent: R, redirect: "HttpResponseBase") -> R:
+    """Return `sent` with all `redirect` carried but its target, both `Vary` joined."""
+    vary_on(sent, split_names(redirect.get("Vary")))
+    carried(sent, redirect)
+    del sent["Location"]
+    return sent
+
+
 def set_partial_vary(response: "HttpResponseBase") -> None:
     """Add the partial Vary headers so shared caches stay unpoisoned."""
     vary_on(response, VARY_HEADERS)
@@ -287,6 +295,7 @@ __all__ = [
     "PartialIntent",
     "accepts_event_stream",
     "carried",
+    "carried_redirect",
     "is_partial_request",
     "partial_intent",
     "set_partial_vary",

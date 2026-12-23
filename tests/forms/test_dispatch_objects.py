@@ -343,6 +343,7 @@ class TestInvalidModelFormRerender:
 _GUARDED_ZONE = """
 from django import forms
 from django.contrib.auth.models import Group
+from django.core.exceptions import BadRequest, PermissionDenied
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 
 from next.deps import Depends, DObject
@@ -352,6 +353,12 @@ from next.partial import Patches
 from tests.support.cases.admission import RAN
 
 page.public()
+
+RAISED = {
+    "t:barred": PermissionDenied,
+    "t:garbled": BadRequest,
+    "t:broken": RuntimeError,
+}
 
 
 def verb(request: HttpRequest) -> str:
@@ -363,6 +370,8 @@ def alive(group: int, method: str = Depends(verb)) -> bool | HttpResponseRedirec
     row = Group.objects.filter(pk=group).first()
     if row is None:
         raise Http404
+    if row.name in RAISED:
+        raise RAISED[row.name]
     if row.name == "t:retired":
         return HttpResponseRedirect("/retired/")
     return True
@@ -427,6 +436,15 @@ def group_retire_loose(request: HttpRequest, group: DObject[Group]) -> HttpRespo
 def group_close(group: DObject[Group], form: GroupNoteForm) -> None:
     group.name = "t:retired"
     group.save()
+
+
+@action("group_end", form_class=GroupNoteForm)
+def group_end(group: DObject[Group], form: GroupNoteForm) -> None:
+    note = form.cleaned_data["note"]
+    if note == "deleted":
+        Group.objects.filter(pk=group.pk).delete()
+    else:
+        Group.objects.filter(pk=group.pk).update(name=f"t:{note}")
 
 
 @action("group_drop")
@@ -553,6 +571,37 @@ class TestGuardStepValuesAcrossAHandler:
         assert [e.kwargs["response_status"] for e in recorder.events] == [status]
         guarded_zone.refresh_from_db()
         assert guarded_zone.name == "t:retired"
+
+    @pytest.mark.parametrize("partial", ["shown", False], ids=["runtime", "no-runtime"])
+    @pytest.mark.parametrize(
+        ("note", "status"),
+        [
+            pytest.param("deleted", 404, id="not-found"),
+            pytest.param("barred", 403, id="forbidden"),
+            pytest.param("garbled", 400, id="bad-request"),
+            pytest.param("broken", 500, id="error"),
+        ],
+    )
+    def test_a_guard_raising_after_the_commit_reports_the_action_once(
+        self,
+        guarded_zone: Group,
+        django_capture_on_commit_callbacks,
+        note: str,
+        status: int,
+        partial,
+    ) -> None:
+        with (
+            capture_signals(action_dispatched) as recorder,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            response = NextClient(raise_request_exception=False).post_action(
+                "group_end",
+                {"note": note},
+                origin=f"/{guarded_zone.pk}/",
+                partial=partial,
+            )
+        assert response.status_code == status
+        assert [e.kwargs["response_status"] for e in recorder.events] == [status]
 
     def test_a_row_the_handler_deleted_answers_as_a_fresh_get(
         self, guarded_zone: Group

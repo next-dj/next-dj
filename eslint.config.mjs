@@ -18,10 +18,17 @@ const LABELS = {
 
 const LOCATION =
   ":matches(Identifier[name='location'], MemberExpression[property.name='location'])";
+const calls = (names) =>
+  `CallExpression > MemberExpression.callee:matches([property.name=/^(${names})$/], [property.value=/^(${names})$/])`;
 const LEAVES = [
-  `CallExpression > MemberExpression.callee[property.name=/^(assign|replace|reload)$/] > ${LOCATION}.object`,
-  `AssignmentExpression > MemberExpression.left[property.name='href'] > ${LOCATION}.object`,
+  `${calls("assign|replace|reload")} > ${LOCATION}.object`,
+  `AssignmentExpression > MemberExpression.left > ${LOCATION}.object`,
   `AssignmentExpression > ${LOCATION}.left`,
+  `VariableDeclarator > ${LOCATION}.init`,
+  `${calls("go|back|forward")} > Identifier.object[name=/^(history|navigation)$/]`,
+  `${calls("navigate|reload|traverseTo")} > Identifier.object[name='navigation']`,
+  `${calls("open")} > Identifier.object[name=/^(window|globalThis)$/]`,
+  calls("submit|requestSubmit"),
 ].map((selector) => ({ selector, message: "Leave the page through leave.ts." }));
 const LEAVE_ADAPTERS = {
   selector: "ImportSpecifier[imported.name=/^default(Navigate|Reload)$/]",

@@ -981,9 +981,9 @@ The scheme is ``https`` for a ``wss`` socket, so ``SECURE_PROXY_SSL_HEADER`` and
 A reply carries its status, the ``content-type``, ``location``, and ``x-next-*`` headers with repeated values joined by ``", "``, and the body decoded as UTF-8 with replacement.
 Only a reply to a request that reached ``FormActionDispatch`` passes, so a middleware that swaps ``request.urlconf`` or answers on its own never leaks another view through the socket.
 Such a reply is the answer of the action, so a ``PermissionDenied`` or ``Http404`` raised by a guard or a handler arrives with its ``403`` or ``404`` as over HTTP.
-A redirect a handler returns, or one that denies an action, such as the login redirect of its guard, arrives as the ``visit`` envelope the runtime gets over HTTP, see :doc:`partial-protocol`.
-A redirect that stays one over HTTP, such as the one an ``on_invalid`` hook returns or the plain step redirect of a wizard, is not followed and arrives as its ``3xx`` with ``location``.
-A ``307`` or ``308`` of a handler to the origin of the request arrives that way too, and the runtime opens its ``location`` with a ``GET``, so an action that relies on the body being sent again keeps ``transport="http"``.
+A redirect a handler or an ``on_invalid`` hook returns, or one that denies an action, such as the login redirect of its guard, arrives as the ``visit`` envelope the runtime gets over HTTP, see :doc:`partial-protocol`.
+A redirect that stays one over HTTP, such as the plain step redirect of a wizard, is not followed and arrives as its ``3xx`` with ``location``.
+A ``307`` or ``308`` of a handler or a hook to the origin of the request arrives that way too, and the runtime opens its ``location`` with a ``GET``, so an action that relies on the body being sent again keeps ``transport="http"``.
 A ``Set-Cookie`` that repeats a cookie of the handshake with the same value and no deletion is dropped, and any other ``Set-Cookie`` turns the reply into the ``http_only`` refusal, logged as a warning that names the cookies and never their values.
 The ``visit`` envelope keeps the cookies of the redirect it stands for, so a redirect that sets a cookie follows the same rule.
 A header the cookie parser rejects counts as such a cookie.

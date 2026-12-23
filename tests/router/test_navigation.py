@@ -25,6 +25,7 @@ from next.pages import page
 from next.pages.layouts import SLOT, enclosed
 from next.pages.loaders import layout_ids, load_page_module
 from next.partial.errors import UnsafeHrefError
+from next.partial.headers import VARY_HEADERS
 from next.partial.patches import Envelope
 from next.requests import Purpose, next_of
 from next.router import Cut, CutKind, Divergence, router_clear, router_cleared
@@ -55,6 +56,7 @@ from next.router.navigation import (
     routing,
     stale,
     stamp,
+    stamp_action,
     visit_envelope,
     zone_marking,
 )
@@ -710,11 +712,18 @@ class TestPassed:
         router_clear(request, "logout")
         redirect = HttpResponseRedirect("next/")
         redirect.set_cookie("kept", "1")
+        redirect["X-Gate"] = "shut"
+        redirect["Vary"] = "Accept-Language"
+        redirect["Cache-Control"] = "public, max-age=60"
         response = passed(redirect, request)
         assert response.status_code == 200
         assert ops(response) == [{"op": "visit", "href": "/x/next/"}]
         assert response["X-Next-Router"] == CLEAR
         assert response.cookies["kept"].value == "1"
+        assert response["X-Gate"] == "shut"
+        assert response["Vary"] == ", ".join([*VARY_HEADERS, "Accept-Language"])
+        assert response["Cache-Control"] == "private, no-store"
+        assert "Location" not in response
 
     def test_a_rotated_token_rides_a_visit(self, rf) -> None:
         request = rf.get("/x/")
@@ -863,16 +872,27 @@ class TestDirectives:
         request.session = mock.Mock(session_key="new")
         assert directives(request) == ()
 
-    def test_stamp_needs_the_router(self) -> None:
+    @pytest.mark.parametrize(
+        ("stamping", "enabled", "directive"),
+        [
+            pytest.param(stamp, True, CLEAR, id="page-on"),
+            pytest.param(stamp, False, None, id="page-off"),
+            pytest.param(stamp_action, True, CLEAR, id="action-on"),
+            pytest.param(stamp_action, False, CLEAR, id="action-off"),
+        ],
+    )
+    def test_only_the_stamp_of_a_page_needs_the_router(
+        self,
+        stamping: Callable[[HttpResponse, HttpRequest], HttpResponseBase],
+        directive: str | None,
+        *,
+        enabled: bool,
+    ) -> None:
         request = HttpRequest()
         router_clear(request)
-        response = HttpResponse()
-        with override_next_settings(ROUTER={"ENABLED": False}):
-            stamp(response, request)
-        assert not response.has_header("X-Next-Router")
-        with override_next_settings(ROUTER={"ENABLED": True}):
-            stamp(response, request)
-        assert response["X-Next-Router"] == CLEAR
+        with override_next_settings(ROUTER={"ENABLED": enabled}):
+            response = stamping(HttpResponse(), request)
+        assert response.get("X-Next-Router") == directive
 
     def test_no_stale_version_without_one(self, rf) -> None:
         request = rf.get("/", headers={"X-Next-Request": "1"})
@@ -885,8 +905,8 @@ class TestDirectives:
         assert (answer and answer.status_code) == status
 
     @pytest.mark.django_db()
-    @pytest.mark.usefixtures("router_on")
-    def test_an_action_that_logs_in_clears(self, rf) -> None:
+    @pytest.mark.parametrize("enabled", [True, False], ids=["on", "off"])
+    def test_an_action_that_logs_in_clears(self, rf, *, enabled: bool) -> None:
         request = rf.post("/_next/form/x/")
         user = mock.Mock(last_login=None)
 
@@ -894,8 +914,11 @@ class TestDirectives:
             user_logged_in.send(sender=type(user), request=request, user=user)
             return HttpResponse()
 
-        with mock.patch.object(
-            FormActionDispatch, "_transported", side_effect=transported
+        with (
+            override_next_settings(ROUTER={"ENABLED": enabled}),
+            mock.patch.object(
+                FormActionDispatch, "_transported", side_effect=transported
+            ),
         ):
             response = FormActionDispatch.dispatch(
                 mock.Mock(), request, "x", mock.Mock()
@@ -903,14 +926,16 @@ class TestDirectives:
         assert response["X-Next-Router"] == CLEAR
 
     @pytest.mark.django_db()
+    @pytest.mark.parametrize("enabled", [True, False], ids=["on", "off"])
     def test_a_sign_out_action_visits_and_clears_in_one_answer(
-        self, tmp_path: Path
+        self, tmp_path: Path, *, enabled: bool
     ) -> None:
         root = tmp_path / "pages"
-        load_page_module(write_page(root, "account", _SIGN_OUT, body="<p>x</p>"))
-        with routed(root, ROUTER={"ENABLED": True}):
+        page = write_page(root, "account", _SIGN_OUT, body="<p>x</p>")
+        load_page_module(page)
+        with routed(root, ROUTER={"ENABLED": enabled}):
             response = client_as("visitor").post_action(
-                "sign_out", {}, origin="/account/", partial=True
+                "sign_out", {}, origin="/account/", page=page, partial=True
             )
         assert ops(response) == [{"op": "visit", "href": "/"}]
         assert response["X-Next-Router"] == CLEAR

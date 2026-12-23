@@ -5,6 +5,7 @@ import { between, fireRemoved, morph, morphRange } from "./morph";
 import type { Bounds, MorphOptions } from "./morph";
 import { readPatch } from "./head";
 import type { HeadPatch } from "./head";
+import type { Act } from "./leave";
 import type { Intent, Navigation } from "./navigation";
 import {
   ATTR_ACTION,
@@ -249,7 +250,7 @@ export interface AssetBridge {
   loadCss(manifest: readonly Asset[], done: () => void, zones?: string[]): void;
   loadJs(manifest: readonly Asset[]): void;
   stale(version: string): boolean;
-  renew(version: string, zones?: string[]): void;
+  renew(version: string, zones?: string[], load?: Act["refuse"]): void;
 }
 
 /** A mount callback run over every inserted subtree, the DOMContentLoaded stand-in. */
@@ -287,6 +288,7 @@ interface ApplyState {
   zones: string[] | undefined;
   isCurrent: ApplyOptions["isCurrent"];
   visit: NonNullable<ApplyOptions["visit"]>;
+  late: boolean;
   styled: boolean;
   touched: Element[];
   // The meta and url ops, held for the commit phase so their order in the envelope
@@ -310,6 +312,10 @@ export interface ApplyOptions {
   layer?: Element | null | undefined;
   // Take the target of a visit op. Absent, the page leaves on its own account.
   visit?: ((href: string, refused: boolean) => void) | undefined;
+  // Load the page an envelope of another release needs. Absent, the page owes the load.
+  load?: Act["refuse"] | undefined;
+  // Whether the action it answers still leads the page. A later one keeps its address.
+  leads?: Act["leads"] | undefined;
   zones?: string[] | undefined;
   // Nodes a snapshot keeps with the styles the page applied, see MorphOptions.styled.
   styled?: boolean | undefined;
@@ -538,8 +544,8 @@ export class Applier {
     },
     // An href without a zone names no container, the same rule the server
     // builder enforces, so the malformed op stays a no-op.
-    "layer.open"(applier, patch) {
-      if (patch.href !== undefined && patch.zone === undefined) return;
+    "layer.open"(applier, patch, state) {
+      if (state.late || (patch.href !== undefined && patch.zone === undefined)) return;
       const href = patch.href === undefined ? undefined : applier.#url(patch.href);
       applier.#layers().open(null, href, patch.zone);
     },
@@ -563,7 +569,7 @@ export class Applier {
     },
     // History from a server-validated href: push or replace, never authored.
     url(applier, patch, state) {
-      if (patch.href === undefined) return;
+      if (state.late || patch.href === undefined) return;
       const action = patch.action === "replace" ? "replace" : "push";
       state.intents.push({ href: applier.#url(patch.href), action });
     },
@@ -666,6 +672,7 @@ export class Applier {
       zones,
       isCurrent,
       visit: options.visit ?? this.#visit,
+      late: options.leads?.() === false,
       styled: options.styled === true,
       touched: [],
       intents: [],
@@ -698,7 +705,7 @@ export class Applier {
       },
     } satisfies BeforeApply;
     // A version mismatch loads the page instead of an apply, once per version.
-    if (mismatch) assets.renew(envelope.version, zones);
+    if (mismatch) assets.renew(envelope.version, zones, options.load);
     else {
       for (const hook of this.#hooks.before) hook(detail);
       options.inspect?.(detail);

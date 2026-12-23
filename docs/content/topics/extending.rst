@@ -525,7 +525,7 @@ A port is the narrow surface one subsystem calls another through.
    * - ``route_access_slot``
      - Builds page backends and managers, answers the URL pattern parser, and the kwargs of a page trail.
    * - ``router_stamp_slot``
-     - Sets the ``X-Next-Router`` directives of the client router, a login or logout clear among them, on a form or action response.
+     - Sets ``X-Next-Router: clear`` on the response of a form or an action that ended or changed the session, with the client router on or off.
    * - ``zone_marking_slot``
      - Opens the active-link pass over the zone HTML an action response renders, for the page the form lives on or for the path a ``morph_url`` names.
    * - ``seo_routes_slot``

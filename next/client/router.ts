@@ -219,6 +219,9 @@ export type RouterKernel = Pick<
   | "bounded"
   | "act"
   | "leave"
+  | "leaving"
+  | "once"
+  | "touched"
   | "move"
   | "uid"
   | "webUrl"
@@ -255,12 +258,23 @@ interface Trip {
   // Whether router:before let it through, which it hears of once. No pop asks.
   passed: boolean;
   replace: boolean;
-  // The attempt under way, none while a mutation holds the visit back.
+  // The attempt under way, none while the visit waits for a mutation.
   controller?: AbortController | undefined;
-  // Whether a mutation has held it back, as none does so twice.
+  // The mutations in flight whose write its page may lack, and how those that ended did,
+  // LEFT for one that takes the page away.
+  waits: Set<Act>;
+  ended: string[];
+  // Whether a mutation has stopped it, and whether one it was asked beside had it asked
+  // for again. Each happens once, so no run of mutations holds a visit back for good.
   held?: boolean;
-  // The envelopes landed, none while the page on screen is still the one it leaves.
-  lands: number;
+  redone?: boolean;
+  // Whether an envelope of it is on screen, in place of the page it leaves.
+  landed?: boolean;
+  // The answer that holds the whole page once it came, and whether that page is shown.
+  whole?: Response | undefined;
+  shown?: boolean;
+  // The fields touched as its first envelope landed, so a later one keeps the newer.
+  touched: number;
 }
 
 // One attempt of a visit at its page and what it learnt so far.
@@ -270,6 +284,8 @@ interface Visit {
   signal: AbortSignal;
   // The epoch it was asked in.
   asked: number;
+  // Whether an envelope of it has come, on screen once its styles have loaded.
+  came?: boolean;
   // The URL the answer came from, a redirect moving it off the target.
   url: URL;
   // The entry the visit leaves, whose snapshot and scroll it saves.
@@ -284,6 +300,7 @@ const IDLE = 2000;
 const SETTLE = 5000;
 const DROPPED: Outcome = { status: "dropped", applied: false };
 const BUSY = "aria-busy";
+const LEFT = "left";
 // The links the router leaves alone, the ones Speculation Rules leaves to it among them.
 const OFF = `[${ATTR_LAYER}],[${ATTR_MERGE}],[${ATTR_FETCH}],[${ATTR_RETRY}],${ROUTER_OFF}`;
 
@@ -334,6 +351,8 @@ export function createRouter(
   // The mutations and cleared sessions so far, and the mutations in flight.
   let changes = 0;
   let writes = 0;
+  // The mutations in flight the visitor started.
+  const acts = new Set<Act>();
   // Stop the scroll restore still waiting for the page to grow.
   let unscroll = nothing;
   // Clears the progress marks of the visits since the last commit.
@@ -341,7 +360,12 @@ export function createRouter(
   const emitRouter = (name: string, detail: Record<string, unknown>): void =>
     void kernel.fire(`router:${name}`, detail);
 
-  function plan(ops: readonly Steered[], replace: boolean, hash: string): Plan {
+  function plan(
+    ops: readonly Steered[],
+    replace: boolean,
+    hash: string,
+    under: boolean,
+  ): Plan {
     const found: Plan = { broken: false, layer: false };
     for (const op of ops) {
       if (!isRecord(op)) continue;
@@ -363,6 +387,8 @@ export function createRouter(
         }
         case "url":
           if (replace) op.action = "replace";
+          // The address bar belongs to the layer over the page.
+          if (under) delete op.href;
           if (typeof op.href === "string") op.href += hash;
           break;
         case "context":
@@ -373,9 +399,12 @@ export function createRouter(
     return found;
   }
 
-  function leaveFor(href: string, act: Act): void {
+  // A page left unfinished on screen is loaded even after a later action moved it.
+  function leaveFor(href: string, { act, landed }: Trip): void {
     const url = kernel.webUrl(href, document);
-    if (url) act.leave(url);
+    if (!url) return;
+    if (landed && !act.leads()) kernel.once("", url);
+    else act.leave(url);
   }
 
   // Whether a URL names a place on the page on screen, an empty fragment its top.
@@ -508,11 +537,16 @@ export function createRouter(
 
   function visitHard(visit: Visit, error?: unknown, away?: string): void {
     if (visit.signal.aborted) return;
-    const { act, target } = visit.trip;
-    if (error !== undefined) emitRouter("error", { url: target.href, error });
-    visit.status = "hard";
     visit.controller.abort();
-    leaveFor(away ?? target.href, act);
+    fail(visit, error, away);
+  }
+
+  function fail(visit: Visit, error?: unknown, away?: string): void {
+    const { trip } = visit;
+    const { href } = trip.target;
+    if (error !== undefined) emitRouter("error", { url: href, error });
+    visit.status = "hard";
+    leaveFor(away ?? href, trip);
   }
 
   // Record what a landed navigation envelope says about the page now on screen.
@@ -520,17 +554,20 @@ export function createRouter(
     record: Record<string, unknown>,
     layouts: Sent[],
     keepable: boolean,
+    under: boolean,
   ): void {
     chain = layouts.map(([id, digest, responseId], index) => [
       id,
       digest,
       responseId ?? chain[index]?.[2] ?? "",
     ]);
-    if (record.shared === true) history.share(pathOf(location));
     snap = keepable;
-    shown = pathOf(location);
-    key = entryKey();
     kernel.sweep();
+    // The entry on screen is the one of the layer over the page.
+    if (under) return;
+    shown = pathOf(location);
+    if (record.shared === true) history.share(shown);
+    key = entryKey();
   }
 
   // A scroll the page is too short for lands as the page grows, until the deadline, a
@@ -573,26 +610,30 @@ export function createRouter(
       );
     if (pop || scroll === false || !(focus ?? history.focus)(nodes))
       (announce ?? history.announce)(document.title);
-    visit.disarm();
     unmark();
     emitRouter("commit", { url: visit.url.href });
   }
 
   // Land one envelope of the visit. The first one swaps the slot and moves focus and
-  // scroll, a later one (the full page behind a prefetched shell) only fills it.
+  // scroll, a later one (the whole page behind a prefetched shell) only fills it.
   function landEnvelope(
     visit: Visit,
     raw: unknown,
     response: Response,
+    whole: boolean,
     inspect?: (detail: BeforeApply) => void,
   ): Promise<Outcome> {
     const { trip } = visit;
     const { act, target } = trip;
     const { pop } = trip.how;
     return new Promise((resolve) => {
-      // A mutation answered since moved the page elsewhere.
-      if (!act.leads()) visit.controller.abort();
-      const first = !trip.lands++;
+      const first = !trip.landed && !visit.came;
+      const under = !first && kernel.partial.layers.size() > 0;
+      visit.came = true;
+      // A later action moved the page this visit was to replace.
+      if (first && !act.leads()) visit.controller.abort();
+      // An answer of an attempt a mutation stopped leaves the next one to bring the page.
+      if (whole && !visit.signal.aborted) trip.whole = response;
       const record: Record<string, unknown> = isRecord(raw) ? raw : {};
       const layouts = readChain(record.layouts);
       const keepable = !says(response, ROUTER_NO_SNAPSHOT);
@@ -600,8 +641,12 @@ export function createRouter(
         Array.isArray(record.ops) ? (record.ops as Steered[]) : [],
         trip.replace || !first,
         target.hash,
+        under,
       );
-      const shaped = layouts ?? (layer && cfg.intercept === "links");
+      // A new body would drop the dialogs of the layers, which hang off it.
+      const shaped =
+        (layouts ?? (layer && cfg.intercept === "links")) &&
+        !(under && slotted?.target.body);
       if (visit.signal.aborted || broken || !isRecord(raw) || !shaped) {
         if (says(response, ROUTER_CLEAR)) clear();
         // Only a DEBUG server names the script that made it send the page to load.
@@ -622,7 +667,8 @@ export function createRouter(
             : undefined;
         kernel.partial.apply(raw, {
           response,
-          owner: pop ? pathOf(target) : undefined,
+          owner: pop || under ? pathOf(target) : undefined,
+          snapshot: first ? undefined : trip.touched,
           isCurrent: () => !visit.signal.aborted,
           // The slot is saved and the transition held before the ops replace it.
           inspect: (detail) => {
@@ -643,11 +689,16 @@ export function createRouter(
             }
             // An error page lands like any other, keeping the status it answered with.
             resolve({ status: response.ok ? "ok" : "error", applied: true, envelope });
+            // The deadline of a shell goes on for the whole page behind it.
+            if (whole || !layouts) visit.disarm();
+            if (first) trip.touched = kernel.touched();
+            trip.landed = true;
             act.land();
             if (layouts) {
               if (envelope.csrf) flush();
               const kept = keepable && response.ok && visit.asked === epoch();
-              commit(record, layouts, kept);
+              commit(record, layouts, kept, under);
+              if (whole) trip.shown = true;
               if (first) arrive(visit, nodes);
             }
             release(trip);
@@ -708,13 +759,15 @@ export function createRouter(
           signal,
           open: () => undefined,
           land: (_body, parse, inspect) =>
-            landEnvelope(visit, parse(), response, inspect),
+            landEnvelope(visit, parse(), response, true, inspect),
         });
-      else if (!plainly && type === (cfg.type ?? CONTENT_TYPE))
-        await landEnvelope(visit, kernel.parse(type, await response.text()), response);
-      else if (markup) {
+      else if (!plainly && type === (cfg.type ?? CONTENT_TYPE)) {
+        const raw = kernel.parse(type, await response.text());
+        await landEnvelope(visit, raw, response, true);
+      } else if (markup) {
         if (!failed) history.share(path);
-        await landEnvelope(visit, history.extract(await response.text(), at), response);
+        const raw = history.extract(await response.text(), at);
+        await landEnvelope(visit, raw, response, true);
       } else if (!failed) {
         if (!streamed) history.remember(at);
         visitHard(visit);
@@ -732,18 +785,23 @@ export function createRouter(
   async function navigate(trip: Trip): Promise<void> {
     const { target } = trip;
     const { trigger, pop } = trip.how;
-    const hit = pop ? undefined : intent()?.take(target.href);
+    const again = trip.landed === true;
+    const hit = pop || again ? undefined : intent()?.take(target.href);
     // A vetoed or an overtaken visit stops what the prefetch still has on its way.
     const drop = (): void => {
       hit?.flight?.stop();
       hit?.pending?.stop();
     };
-    if (!passes(trip, !!hit)) {
+    const passed = passes(trip, !!hit);
+    // The document on its way would replace this page, and only another one stops it.
+    const late = passed && !pop && !again && kernel.leaving();
+    if (late) leaveFor(target.href, trip);
+    if (late || !passed) {
       close(trip);
       return drop();
     }
     const controller = attempt(trip);
-    unscroll();
+    if (!again) unscroll();
     const { signal } = controller;
     signal.addEventListener("abort", drop);
     const visit: Visit = {
@@ -758,18 +816,17 @@ export function createRouter(
       disarm: kernel.arm(controller),
     };
     signal.addEventListener("abort", () => {
-      if ((signal.reason as Error).name !== "TimeoutError") return;
-      emitRouter("error", { url: target.href, error: signal.reason });
-      visit.status = "hard";
-      leaveFor(target.href, trip.act);
+      const reason = signal.reason as Error;
+      if (reason.name === "TimeoutError") fail(visit, reason);
     });
-    // Its entry takes the place of what the layers wrote, also when asked for again.
-    while (kernel.partial.layers.size() > 0) {
+    // Its entry takes the place of what the layers wrote, also when asked for again. A
+    // layer over a page already on screen was opened from it and stays.
+    while (!again && kernel.partial.layers.size() > 0) {
       trip.replace = true;
       kernel.partial.layers.close({ dismiss: true, reason: "navigate" });
     }
     emitRouter("start", { url: target.href });
-    markProgress(trigger);
+    if (!again) markProgress(trigger);
     try {
       const { raw, response, flight, pending } = hit ?? {};
       const whole = raw?.complete === true;
@@ -787,17 +844,18 @@ export function createRouter(
         kernel.bounded(pending.answer, adoption.signal).then(
           (kept) => {
             if (!kept) return undefined;
-            if (kept.raw.complete === true) {
+            const complete = kept.raw.complete === true;
+            if (complete) {
               page.abort();
               flight?.stop();
             }
-            return landEnvelope(visit, kept.raw, kept.response);
+            return landEnvelope(visit, kept.raw, kept.response, complete);
           },
           () => undefined,
         );
       // A kept shell lands at once while the page request runs beside it.
       await Promise.all([
-        raw && response && landEnvelope(visit, raw, response),
+        raw && response && landEnvelope(visit, raw, response, whole),
         adopted,
         whole ||
           fetchPage(visit, hit, page.signal, () => {
@@ -821,7 +879,17 @@ export function createRouter(
     const act = kernel.act();
     const passed = how.pop === true;
     const replace = passed || how.replace === true;
-    return { target, how, act, open: [act], passed, replace, lands: 0 };
+    return {
+      target,
+      how,
+      act,
+      open: [act],
+      passed,
+      replace,
+      waits: new Set(),
+      ended: [],
+      touched: 0,
+    };
   }
 
   // Whether the page lets a visit go on, asked through router:before.
@@ -844,6 +912,7 @@ export function createRouter(
     going = trip;
     if (last) halt(last);
     if (last && last !== trip) trip.open.push(...last.open.splice(0));
+    if (!trip.held && !trip.redone) trip.waits = new Set(acts);
     return (trip.controller = new AbortController());
   }
 
@@ -866,30 +935,69 @@ export function createRouter(
     await routing;
     if (trip.controller !== controller) return;
     if (owned(trip.target, trip.how.trigger)) return navigate(trip);
-    leaveFor(trip.target.href, trip.act);
+    leaveFor(trip.target.href, trip);
     close(trip);
   }
 
-  // A mutation holds back the visit still on its way, which is asked for again once the
-  // mutation left the visitor in place, so the page shows what it wrote. A failed one
-  // keeps them on the page of its message, but for a pop, whose address moved already.
+  // Ask again for a visit the mutations it waits for left in place, so the page shows
+  // what they wrote. A failed one keeps the visitor on the page of its message, but for a
+  // pop, whose address moved already, and a prefetched shell, which never stays one.
+  function proceed(trip: Trip): void {
+    const { act, ended, how, landed } = trip;
+    const { layers } = kernel.partial;
+    const left = ended.includes(LEFT);
+    // What asked to leave may end in a download, so the shell loads by itself then.
+    if (left && landed) kernel.once("");
+    const failed = !how.pop && ended.some((status) => status !== "ok");
+    if (left || (!landed && (failed || !act.leads()))) return close(trip);
+    if (landed) {
+      trip.target = new URL(location.href);
+      if (layers.size() > 0)
+        trip.target = new URL(layers.urlFor(doc.body), location.href);
+      trip.replace = true;
+    }
+    void (trip.passed ? navigate : decide)(trip);
+  }
+
+  // Stop the attempt of a visit for the mutations around it.
+  function hold(trip: Trip): void {
+    halt(trip);
+    trip.waits.clear();
+    trip.ended = [];
+  }
+
+  // A mutation stops the visit whose page has not come, which waits for it and for those
+  // that start before the first of them ends. A page asked for beside a mutation that
+  // wrote meanwhile is asked for again too, but never once it is on screen, where its
+  // scripts and the visitor may have changed it.
   function onMutation(act: Act | undefined): (outcome: Outcome) => void {
-    const trip = going;
-    const held = act && trip?.controller && !trip.held && !trip.lands;
     writes += 1;
     changes += 1;
-    if (held) {
-      trip.held = true;
-      halt(trip);
+    if (act) {
+      acts.add(act);
+      if (going && !going.whole) {
+        if (going.controller && !going.held) {
+          hold(going);
+          going.held = true;
+        }
+        if (!going.controller && !going.ended[0]) going.waits.add(act);
+      }
     }
     flush();
     return ({ status }) => {
       writes -= 1;
       flush(!act?.left);
-      if (!held || going !== trip || trip.controller) return;
-      const stays = status === "ok" || status === "dropped" || trip.how.pop;
-      if (!stays || act.left || !trip.act.leads()) close(trip);
-      else void (trip.passed ? navigate : decide)(trip);
+      const trip = going;
+      if (!act || !acts.delete(act) || !trip?.waits.delete(act) || trip.whole) return;
+      if (act.left) trip.ended.push(LEFT);
+      else if (status !== "dropped") trip.ended.push(status);
+      if (trip.waits.size > 0) return;
+      if (trip.controller) {
+        if (trip.ended.includes(LEFT) || !trip.ended.includes("ok")) return;
+        hold(trip);
+        trip.redone = true;
+      }
+      proceed(trip);
     };
   }
 
@@ -1017,13 +1125,14 @@ export function createRouter(
     if (!says(response, ROUTER_CLEAR)) return;
     clear();
     snap = false;
-    // A visit asked for before the session changed goes on as a document. One landing
-    // now has counted its land already, so an answer that clears never stops itself.
+    // A visit asked for before the session changed goes on as a document, unless its page
+    // is on screen or is the one landing now, as an answer never stops itself.
     const trip = going;
-    if (!trip?.controller || trip.lands) return;
+    const { whole } = trip ?? {};
+    if (!trip?.controller || (whole && (trip.shown || whole === response))) return;
     halt(trip);
     trip.act.over = true;
-    if (passes(trip)) leaveFor(trip.target.href, trip.act);
+    if (passes(trip)) leaveFor(trip.target.href, trip);
     close(trip);
   });
   kernel.serve("mutation", onMutation);

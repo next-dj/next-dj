@@ -1,7 +1,15 @@
 from collections.abc import Callable
 
 import pytest
-from e2e_support.browser import hold_requests, wait_for_runtime
+from e2e_support.browser import (
+    PageProbe,
+    assert_same_document,
+    centre,
+    history_entries,
+    hold_requests,
+    mark_document,
+    wait_for_runtime,
+)
 from playwright.sync_api import Locator, Page, Request, expect
 
 from next.testing import boundary_gate
@@ -160,6 +168,62 @@ def test_a_filter_applied_after_a_click_asks_the_clicked_page_again(
     expect_ready(page)
     assert "x-next-prefetch" not in repeated.value.headers
     assert router_requests[-1] == repeated.value
+
+
+def test_a_refresh_picked_on_the_prefetched_shell_still_brings_the_page(
+    page: Page, base_url: str
+) -> None:
+    open_stats(page, base_url)
+    mark_document(page)
+    link = overview_link(page)
+    shell = is_depth(base_url, "1")
+    with page.expect_response(lambda response: shell(response.request)):
+        link.hover()
+
+    whole = is_depth(base_url, "full")
+    opening = hold_requests(page, f"{base_url}/", whole)
+    with page.expect_request(whole):
+        link.click()
+    expect(page).to_have_url(f"{base_url}/")
+    expect(latency(page)).to_contain_text(LOADING)
+
+    picker = page.get_by_role("group", name="Auto-refresh")
+    choice = picker.get_by_role("button", name="30s", exact=True)
+    choice.click()
+    expect(page).to_have_url(f"{base_url}/?refresh=30s")
+    opening.release()
+
+    expect_ready(page)
+    expect(choice).to_have_attribute("aria-pressed", "true")
+    expect(page).to_have_url(f"{base_url}/?refresh=30s")
+    assert_same_document(page)
+    assert history_entries(page) == ["/stats/", "/?refresh=30s"]
+
+
+def test_a_link_clicked_while_a_form_redirect_loads_keeps_its_page(
+    page: Page, base_url: str, next_probe: PageProbe
+) -> None:
+    page.goto(f"{base_url}/stats/components/")
+    wait_for_runtime(page)
+    overview = f"{base_url}/"
+    filtered = f"{base_url}/stats/?window=1h"
+    redirected = hold_requests(page, filtered)
+    page.get_by_label("Window").select_option("1h")
+    link = centre(overview_link(page))
+    with page.expect_request(lambda request: request.url == filtered):
+        page.get_by_role("button", name="Apply").click()
+
+    with page.expect_request(
+        lambda request: request.url == overview and request.resource_type == "document"
+    ):
+        page.mouse.click(*link)
+    redirected.release()
+
+    expect(page.get_by_role("heading", name="Overview", exact=True)).to_be_visible()
+    expect(latency(page)).to_have_attribute("data-next-state", "ready")
+    expect(page).to_have_url(overview)
+    assert history_entries(page) == ["/stats/components/", "/"]
+    assert filtered not in [response.url for response in next_probe.responses]
 
 
 def test_a_press_released_off_the_link_aborts_the_request_and_stays(

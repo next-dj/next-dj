@@ -45,8 +45,10 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``action_dispatched``
      - ``FormActionDispatch``
      - ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``duration_ms``, ``response_status``, ``dep_cache``
-     - After an action handler runs and the response is coerced, once per stored wizard step, and once for the last step of a completed run.
+     - After an action handler runs and its answer is built, once per stored wizard step, and once for the last step of a completed run.
        A refusal through ``ValidationError`` sends nothing.
+       ``response_status`` is the status of the answer.
+       A render that raises after the action has run sends the signal too, with the status its exception answers with.
        ``form`` is the bound form, or ``None`` for handler-only actions.
        ``duration_ms`` times the handler call and is ``0.0`` on a wizard step advance, which runs no handler.
        ``dep_cache`` is a copy of the dispatch dependency-injection cache.
@@ -345,7 +347,8 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``reason``, ``request``
      - Once per request whose response tells the client router to drop its snapshots and its prefetched answers with ``X-Next-Router: clear``.
        ``reason`` is ``login`` or ``logout`` from the auth signals, ``session`` for a session key that changed during the request, or what ``router_clear(request, reason)`` passed, ``policy`` by default.
-       The framework clears on a login, a logout and a changed session key only while the router is on, and a ``router_clear`` call from project code sends the signal even while the router is off.
+       A login, a logout, and a ``router_clear`` call send it whether the router is on or off.
+       With the router off a changed session key sends it only from an action.
    * - ``routes_reloaded``
      - The route manager class
      - none

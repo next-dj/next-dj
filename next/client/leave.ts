@@ -18,26 +18,26 @@ export interface SessionStore {
   set(key: string, value: string): void;
 }
 
-/** One action of the visitor, a mutation or a visit, open until its answer is in. */
+/** One action of the visitor, open until its answer is in. */
 export interface Act {
   /** Whether its answer asked to leave the page. */
   left?: boolean;
   /** Whether its answer ended the session, so its leave waits for no other action. */
   over?: boolean;
   /** Whether no later action has moved the page. */
-  leads(): boolean;
+  leads: () => boolean;
   /** Take the page as moved in place, dropping older leaves and the load owed. */
   land(): void;
   /** Leave for href, the page itself without one, after the later actions open now. */
   leave(href?: string): void;
   /**
-   * Leave for the page the server sent the visitor to instead of running the action.
+   * Load what the server answered in place of the action, once per cause as in once.
    *
    * It yields to what may have caused it, the actions open and the leave of a session
-   * that ended, and to a later action that moved the page. looped is called as in once.
+   * that ended, and to what came later, an action that moved the page or a native leave.
    */
-  refuse(href: string, looped: () => void): void;
-  /** Close it, the page loading again if it moved on in a session its answer ended. */
+  refuse: (...load: Load) => void;
+  /** Close it, the page loading again if its answer ended the session and lost. */
   end(): void;
 }
 
@@ -46,21 +46,30 @@ export interface Leaves {
   act(): Act;
   /** Leave for a new action, over as it leaves. */
   leave(href?: string): void;
+  /** Whether a document may still be on its way, as nothing reports a download. */
+  leaving(): boolean;
   /**
    * Load a document on the page's own account, once per cause, false while it waits.
    *
-   * looped is called in place of a load that would loop. An empty cause never loops.
+   * looped is called in place of a load that would loop. An empty cause never loops, and
+   * the last of several with an address leads, as a stream moves its screen at will.
    */
-  once(cause: string, href?: string, looped?: () => void): boolean;
+  once(...load: Load): boolean;
   /** Take a cause as over, so the page may load for it again. */
   heal(cause: string): void;
   /** Harness seam, absent from the shipped bundles: forget every leave that waits. */
   _reset(): void;
 }
 
-// One load as once takes it, and whether it is over a session that ended. Such a load
-// stays owed whatever moves the page, as what is on screen was served in the session.
-type Debt = [...Parameters<Leaves["once"]>, over?: boolean | undefined];
+type Load = [
+  cause: string,
+  href?: string | undefined,
+  looped?: (() => void) | undefined,
+];
+
+// One load, and whether it is over a session that ended. Such a load stays owed whatever
+// moves the page, as what is on screen was served in the session.
+type Debt = [...Load, over?: boolean | undefined];
 
 export interface LeavesDeps {
   navigate: Navigate;
@@ -94,11 +103,15 @@ export function createLeaves({
   let began = -Infinity;
   // When the last leave an ended session caused began.
   let ended = -Infinity;
+  // When the last leave the browser made by itself began.
+  let native = -Infinity;
+  // Whether the leave under way is one of a stream, which its next one takes over.
+  let streamed = false;
   // Wakes a debt that waits for nothing but the time the leave under way is given.
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The leave of an action, waiting for the open turns between its own and until.
   let held: [turn: number, until: number, due: Debt] | undefined;
-  let refused: [turn: number, due: Debt] | undefined;
+  let refused: [turn: number, since: number, due: Debt] | undefined;
   let owed: Debt | undefined;
 
   const write = (): string => {
@@ -107,6 +120,17 @@ export function createLeaves({
     return state;
   };
   session.set(LEFT, "");
+
+  // Note the start of a leave, a native one included.
+  const start = (): void => {
+    began = performance.now();
+    streamed = false;
+  };
+
+  // The rest of the time of a request that a leave begun at since is given, as no event
+  // tells a download from a slow page.
+  const rest = (since: number): number =>
+    since + (timeout() || REQUEST_TIMEOUT_MS) - performance.now();
 
   const load = (...[cause, href, looped, over]: Debt): void => {
     if (cause) {
@@ -117,10 +141,13 @@ export function createLeaves({
       // A store that keeps nothing could stop no loop, so nothing leaves over it.
       if (ends || session.get(LEFT) !== state) return looped?.();
     }
-    began = performance.now();
+    start();
     if (over) ended = began;
+    // The browser reports this load as it starts, just as it does a native one.
+    const seen = native;
     if (href === undefined) reload();
     else navigate(href);
+    native = seen;
   };
 
   // The page shows it is on its way while the leave of an action waits.
@@ -141,23 +168,30 @@ export function createLeaves({
       load(...due);
     }
     if (refused && refused[0] < won) refused = undefined;
-    const due = refused?.[1] ?? owed;
+    const due = refused?.[2] ?? owed;
     if (!due || open.size > 0) return;
-    // No event tells a download from a slow page, so a leave has the time of a request.
-    const since = refused ? ended : began;
-    const rest = since + (timeout() || REQUEST_TIMEOUT_MS) - performance.now();
-    if (rest > 0) {
-      timer = setTimeout(settle, rest);
+    let since = began;
+    if (refused) since = native > refused[1] ? Math.max(native, ended) : ended;
+    // Every refusal names a cause and a reload no address, so this is a visit of a stream.
+    const screen = !due[0] && due[1] !== undefined;
+    const wait = screen && streamed ? 0 : rest(since);
+    if (wait > 0) {
+      timer = setTimeout(settle, wait);
       return;
     }
     if (refused) refused = undefined;
     else owed = undefined;
     load(...due);
+    streamed = screen;
     settle();
   };
 
+  // The turn no older action leaves over, of the last move or of the leave that waits.
+  const lead = (): number => Math.max(won, held?.[0] ?? 0);
+
   const act = (): Act => {
     const turn = ++last;
+    const since = performance.now();
     open.add(turn);
     const own: Act = {
       leads: () => turn >= won,
@@ -168,19 +202,19 @@ export function createLeaves({
       },
       leave(href) {
         own.left = true;
-        if (turn < Math.max(won, held?.[0] ?? 0)) return;
+        if (turn < lead()) return;
         hold([turn, own.over ? turn : last, ["", href, undefined, own.over]]);
         settle();
       },
-      refuse(href, looped) {
+      refuse(...due) {
         own.left = true;
         if (turn < Math.max(won, refused?.[0] ?? 0)) return;
-        refused = [turn, [href, href, looped]];
+        refused = [turn, since, due];
         settle();
       },
       end() {
         open.delete(turn);
-        if (own.over && turn < won) owed = ["", undefined, undefined, true];
+        if (own.over && turn < lead()) owed = ["", undefined, undefined, true];
         settle();
       },
     };
@@ -195,14 +229,16 @@ export function createLeaves({
         !destination.sameDocument &&
         downloadRequest === null &&
         destination.url.startsWith("http")
-      )
-        began = performance.now();
+      ) {
+        start();
+        native = began;
+      }
     },
   );
   addEventListener("pageshow", ({ persisted }) => {
     if (!persisted) return;
     clearTimeout(timer);
-    began = ended = -Infinity;
+    began = ended = native = -Infinity;
     if (held ?? refused ?? owed) reload();
   });
 
@@ -213,6 +249,7 @@ export function createLeaves({
       own.leave(href);
       own.end();
     },
+    leaving: () => rest(began) > 0,
     once(...load) {
       if (!owed?.[3]) owed = load;
       settle();
@@ -227,7 +264,7 @@ export function createLeaves({
   TEST: exposed._reset = () => {
     clearTimeout(timer);
     held = refused = owed = undefined;
-    began = ended = -Infinity;
+    began = ended = native = -Infinity;
     open.clear();
   };
 

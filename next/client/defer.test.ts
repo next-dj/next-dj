@@ -656,7 +656,9 @@ describe("retry", () => {
     const h = harness();
     document.querySelector("button")!.click();
     await drain();
-    expect(h.requests).toEqual([{ url: resolved("/list/?q=1"), zone: "z" }]);
+    expect(h.requests).toEqual([
+      { url: resolved("/list/?q=1"), zone: "z", turn: "zone" },
+    ]);
   });
 
   it("reloads the page when nothing smaller can be addressed", async () => {

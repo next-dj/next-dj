@@ -389,8 +389,9 @@ Answering a submission from a layer
 
 A form in a layer takes its turn among the actions of the visitor like any other form, and closing the layer does not cancel it.
 Its ``visit`` therefore gives way to a link or a form the visitor chose later, see :ref:`topics-router-browser-leads`.
-A plain link that opens a layer under ``ROUTER["INTERCEPT"] = "links"`` counts as such a link, so the late redirect of an earlier form does not close that layer.
-A ``data-next-layer`` link takes no turn, and the ``visit`` of an earlier form still leads.
+A ``data-next-layer`` link counts as such a link, and so does a plain link that opens a layer under ``ROUTER["INTERCEPT"] = "links"``.
+Once the content of the layer has arrived, the late redirect of an earlier form does not close that layer.
+A layer that opens without a link, by an operation of the server or by page code, takes no turn, and the ``visit`` of an earlier form still leads.
 
 A POST names two pages, the form page that rendered the form and the return page the user stands on, see :doc:`/content/ref/forms`.
 The runtime stamps ``X-Next-Origin`` on a POST only for a form submitted inside a layer, and ``return_path(request)`` answers that host, query string included.

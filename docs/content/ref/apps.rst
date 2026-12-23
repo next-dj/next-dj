@@ -37,7 +37,7 @@ The codes of those checks live in the codes module each manifest names in its ``
 #. ``SEO_ROUTES.move()``
 #. ``deferrals_slot.set(inline_sink)``
 #. ``server_load_slot.set(defer_manager)``
-#. ``router_stamp_slot.set(stamp)``
+#. ``router_stamp_slot.set(stamp_action)``
 #. ``zone_marking_slot.set(action_marking)``
 #. ``page_views_slot.set(page_view)``
 #. ``template_pass_slot.set(mark_containers)``

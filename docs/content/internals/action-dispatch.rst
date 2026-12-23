@@ -296,8 +296,10 @@ A redirect while it is false has the kind ``DENIED``, whether the handler never 
 An action under ``atomic=False`` has no block to roll back, so a guard step that stops it midway answers ``DENIED`` while the rows written before that stay.
 A guard step that redirects in the render after the commit denies nothing, so its redirect has the kind ``RESULT``.
 The success signals and the success message then follow that answer, as they follow any other.
+A render after the commit that raises sends the same signals with the status of its exception before the exception goes on, and an error status brings no success message.
 
-The response of an ``on_invalid`` hook is no denial and passes as it is, a redirect included.
+The response of an ``on_invalid`` hook is no denial.
+A redirect of the hook leaves through ``shape_response`` with the kind ``RESULT``, and any other response passes as it is.
 Without the runtime both kinds answer the redirect itself, and `Outcome taxonomy`_ describes the envelopes of a partial request.
 
 Transaction
@@ -381,7 +383,8 @@ The shapes below cover every partial answer, the ``ActionOutcomeKind`` members p
    The resolved case renders the next step's zone directly, overriding the hidden origin field with the next step URL, and pushes that URL to history only when the wizard opts in.
 
 ``RESULT``.
-   A handler response that is already a patch envelope passes through untouched.
+   A handler response, or the redirect of an ``on_invalid`` hook.
+   One that is already a patch envelope passes through untouched.
    A redirect of any ``3xx`` status becomes a ``visit`` patch, marked ``external`` when the target is not same-host.
    A ``307`` or ``308`` to the origin of the request passes as it is, since a ``visit`` is a ``GET`` and drops the body such a redirect asks to send again.
    The envelope takes over the cookies of the redirect and its headers, except the ``Location`` and the headers that describe a body, and joins the ``Vary`` of both.
@@ -452,7 +455,7 @@ The forms subsystem sends the signals below.
 - ``action_registered`` fires at import time, once per registration when the registry stores the action target, and again for every declared action when the backends are rebuilt from a change to ``NEXT_FRAMEWORK``.
   The target is a handler, a form class, or a wizard class.
 - ``form_validation_failed`` fires at request time, once per failing submission, including a failing wizard step and a refusal through ``ValidationError``.
-- ``action_dispatched`` fires at request time, once per successful handler invocation, once per stored wizard step, and once for the last step of a completed run, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
+- ``action_dispatched`` fires at request time, once per successful handler invocation even when its answer fails to render, once per stored wizard step, and once for the last step of a completed run, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
   A wizard step advance runs no handler and reports ``duration_ms`` as ``0.0``.
 - ``wizard_step_submitted`` fires at request time after a wizard step validates and is stored, and for the last step once the run completes, with the wizard class as the sender and the step name plus a copy of its cleaned data in the payload.
 - ``wizard_completed`` fires at request time once the wizard ``done`` method returned and the action transaction committed, whatever status its response carries, with the wizard class as the sender and the merged cleaned data in the payload.

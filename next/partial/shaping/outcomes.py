@@ -1,6 +1,7 @@
 """Routing of one action outcome to the patch envelope that answers it."""
 
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from django.contrib.messages import get_messages
 from django.http import HttpResponse, HttpResponseBase, HttpResponseRedirect
@@ -12,13 +13,7 @@ from next.forms.uid import FORM_ORIGIN_OVERRIDE_KEY
 from next.pages import page as page_manager
 from next.pages.access import PageRefusal
 from next.partial import keys
-from next.partial.headers import (
-    carried,
-    partial_intent,
-    set_partial_vary,
-    split_names,
-    vary_on,
-)
+from next.partial.headers import carried_redirect, partial_intent, set_partial_vary
 from next.partial.intercept import served_page
 from next.partial.patches import Patches, PatchResponse, finished_zone, redirected
 from next.partial.render import render_zone
@@ -247,12 +242,13 @@ def _shape_result(
 def _sends_body_again(request: "HttpRequest", redirect: HttpResponseBase) -> bool:
     """Whether a 307 or a 308 has the runtime post the body again to this origin.
 
-    A visit is a GET and drops the body, but it alone reaches another origin.
+    A visit is a GET and drops the body, but it alone reaches another host or scheme.
     """
     if redirect.status_code not in _RESENT:
         return False
     (visit,) = redirected(request, redirect["Location"]).envelope().ops
-    return str(visit.extras["href"]).startswith("/")
+    sent = visit.extras
+    return "external" not in sent and not urlsplit(str(sent["href"])).scheme
 
 
 def _shape_denied(
@@ -264,7 +260,7 @@ def _shape_denied(
     """
     if partial_intent(request).validate_fields:
         sent = envelope_response(Patches(request), request=request, rotated=rotated)
-        return _in_place_of(outcome.raw, sent)
+        return carried_redirect(sent, outcome.raw)
     return _redirect_as_visit(request, outcome.raw, rotated=rotated, refused=True)
 
 
@@ -281,15 +277,7 @@ def _redirect_as_visit(
     """
     patches = redirected(request, redirect["Location"], refused=refused)
     sent = envelope_response(patches, request=request, rotated=rotated)
-    return _in_place_of(redirect, sent)
-
-
-def _in_place_of(redirect: HttpResponseBase, sent: HttpResponse) -> HttpResponse:
-    """Return the envelope with what the redirect carried, the `Vary` of both joined."""
-    vary_on(sent, split_names(redirect.get("Vary")))
-    carried(sent, redirect)
-    del sent["Location"]
-    return sent
+    return carried_redirect(sent, redirect)
 
 
 def _success_funnel(

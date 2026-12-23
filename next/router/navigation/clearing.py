@@ -37,7 +37,7 @@ def _clear_reason(request: HttpRequest) -> str | None:
 def router_clear(request: HttpRequest, reason: str = "policy") -> None:
     """Tell the client router to flush every prefetch and snapshot on this response.
 
-    While the router is on, login, logout and a session key cycle send it on their own.
+    A login, a logout and a session key cycle send it on their own.
     """
     if _clear_reason(request) is not None:
         return
@@ -48,14 +48,12 @@ def router_clear(request: HttpRequest, reason: str = "policy") -> None:
 
 def clear_on_login(*, request: HttpRequest, **kwargs: object) -> None:
     """Mark the request a user logged in on, as `user_logged_in` reports it."""
-    if router_enabled():
-        router_clear(request, "login")
+    router_clear(request, "login")
 
 
 def clear_on_logout(*, request: HttpRequest, **kwargs: object) -> None:
     """Mark the request a user logged out on, as `user_logged_out` reports it."""
-    if router_enabled():
-        router_clear(request, "logout")
+    router_clear(request, "logout")
 
 
 def _cycled(request: HttpRequest) -> bool:
@@ -99,6 +97,16 @@ def stamp(
     return response
 
 
+def stamp_action(response: HttpResponseBase, request: HttpRequest) -> HttpResponseBase:
+    """Set the `clear` of `request` on the response of an action, the router on or off.
+
+    The runtime reads the end of a session from it, and a form works without the router.
+    """
+    if clearing(request):
+        response[ROUTER] = CLEAR
+    return response
+
+
 __all__ = [
     "CLEAR",
     "NO_SNAPSHOT",
@@ -108,4 +116,5 @@ __all__ = [
     "directives",
     "router_clear",
     "stamp",
+    "stamp_action",
 ]

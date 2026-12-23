@@ -50,6 +50,7 @@ A navigation that finds a prefetched answer marked ``complete`` applies it at on
 A prefetched answer that is not complete, the shell of a page with deferred boundaries, is applied and committed at once while the request for the page leaves at the click.
 The first frame of the fresh render morphs over the shell and refills its boundaries, so a prefetched page never stays on screen stale.
 That morph runs no second transition, snapshot, scroll, or focus move.
+The deadline of the request goes on until the whole page has landed, and a whole page that never comes loads as a document.
 A navigation to a URL whose prefetch is still in flight sends its own request at once and takes the answer that comes first, see :doc:`prefetch`.
 A press of a link sends the page request before the click, and the navigation adopts that response and sends no request of its own, see :doc:`prefetch`.
 
@@ -85,8 +86,14 @@ A form, a link, and a prefetch can be on their way at the same time, and more th
 The latest action of the visitor decides which page is shown.
 When a form and a prefetch cross, the form wins, because a prefetch never moves the page.
 
-An action is a form or ``@action`` submit, a navigation of the router, or a Back or Forward step.
-Everything else is background work, such as a poll, a deferred boundary, a stream, or an inline validation.
+An action is something the visitor asked for.
+
+- A form or ``@action`` submit.
+- A navigation of the router, or a Back or Forward step.
+- A click on a ``data-next-layer`` link, a pagination link, or a ``data-next-fetch`` or ``data-next-retry`` control.
+- A change or a submit of a filter form.
+
+Everything else is background work, such as a poll, a pagination sentinel, a ``load`` or ``visible`` boundary, a stream, an inline validation, or a layer the server opened.
 Background work waits until the action is over and its page has opened.
 
 .. list-table::
@@ -102,7 +109,9 @@ Background work waits until the action is over and its page has opened.
      - The page of the link.
        A redirect of the form waits for that page, and is not followed once it opens.
        A second click takes the place of the first, so the last link clicked opens.
-       A layer the router opens for the link stays open the same way.
+       A layer the link opens stays open the same way.
+   * - A form, then a filter, a pagination link, or a fetch control
+     - The page the form asks for, once the later answer has filled its zone.
    * - Two forms
      - The page the later form asks for.
        When the later form stays on its page, a redirect of the earlier one is followed.
@@ -113,33 +122,49 @@ Background work waits until the action is over and its page has opened.
      - The page of the action.
        The background answer waits until no action is open, and a navigation that lands drops it.
 
-A background answer asks for another page when a poll meets a login redirect, a deferred boundary is refused, the server runs a new release, or a stream sends a ``visit``.
+A background answer asks for another page when a poll meets a login redirect, a ``load`` or ``visible`` boundary is refused, the server runs a new release, or a stream sends a ``visit``.
+When a stream sends several ``visit`` operations, the last one leads, and it also takes the place of a page an earlier one is still loading.
 While the redirect of a form waits for a later action, ``<html>`` carries ``data-next-navigating``.
 
 A mutation page code sends with ``background: true`` is background work too, a fit for an autosave, see :doc:`/content/ref/client`.
 
 A form the server refuses instead of running, such as one sent after the session ended, leads to the login page.
+A layer link, a filter, or another click that asks for a part of the page leads there the same way when it meets a login redirect, and reloads the page the same way when another release of the server answers it.
 That page opens once no other action is open, and not at all when a newer action has moved the page.
 When a logout in the same tab caused the refusal, the page the logout leads to stays.
+That holds for a logout an action performs, since the runtime reads the end of the session from the answer of that action.
+
+An answer can also write the address or open a layer, through a ``url`` or a ``layer.open`` operation.
+Once a newer action has moved the page, those operations of an older action are ignored, and its other operations still apply.
 
 When the navigation runs again
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A form stops only a navigation that has shown nothing yet.
-The router asks for that navigation again under the conditions below.
+A form stops a navigation whose page is not on screen in full, a prefetched shell included.
+A navigation that has shown nothing yet waits for every form submitted after its click and before the first of them is answered.
+A form stops a navigation once and lets its second run go on, so a mutation on a timer never holds a link back for good.
+The router asks for the page again under the conditions below.
 
-- The form was answered with no error, or it was never sent, because the same form was already in flight or a newer submit replaced it.
-- The answer asked for no other page.
+- Each form was answered with no error, or it was never sent, because the same form was already in flight or a newer submit replaced it.
+- No answer asked for another page.
 - No newer action has moved the page or started a navigation of its own.
 
-An invalid form or a failed request leaves the visitor on the page with its message, and the link is forgotten.
+When one of the forms is invalid or fails, the visitor stays on the page with its message, and the link is forgotten.
 A Back or Forward step runs again after those answers too, because the browser has already changed the address.
+The second run replaces the history entry when the first run did, such as one that started from an open layer.
 
-A navigation runs again once.
-When several forms are in flight, it waits for the first one that stopped it, and no other form stops it again, so a mutation on a timer never holds a link back for good.
-The second run fires ``router:start`` and ``router:end`` of its own.
-It replaces the history entry when the first run did, such as one that started from an open layer.
+A prefetched shell a form found on screen is completed after the form, an invalid or a failed one included.
 
+- The page now in the address bar is asked for whole, and a field the visitor has changed in the shell keeps its value.
+- A layer opened over the shell stays open and keeps the address bar, unless the answer replaces the whole body, which loads the page as a document.
+- The fresh render morphs over the shell, with no history entry, no scroll or focus move, and no second ``router:commit``.
+- A form that asks for another page leaves the shell as it is, and when that page turns out to be a file, the shell loads as a document after the deadline of a request.
+
+A link clicked while a form is in flight asks for its page at once.
+When every such form is answered before the whole page comes, the router asks for the page once more, provided that one of the forms succeeded and none asked for another page.
+A whole page that comes first is shown and stays as it is, so it may lack what the form wrote.
+
+Each further request fires ``router:start`` and ``router:end`` of its own.
 ``router:before`` fires once for each navigation, however often its page is requested.
 A listener that cancels it ends the navigation for good, one that waited for the route table or for a form included.
 
@@ -147,7 +172,7 @@ An answer that ends the session
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A form answer that carries ``X-Next-Router: clear``, such as the answer to a logout, waits for no other action.
-A navigation still on its way was asked in the old session, so its target loads as a new document.
+A navigation still on its way was asked in the old session, so its target loads as a new document, unless its whole page is already on screen.
 When a newer action has already moved the page, the runtime loads the page on screen again, and no later action cancels that load, see :doc:`sessions`.
 
 Pages the browser loads itself
@@ -156,12 +181,20 @@ Pages the browser loads itself
 A link the router does not own loads as the browser loads it, and background answers wait for that page as well.
 A form answer that comes before the new page replaces it.
 
+While a document is on its way, such as a link of that kind or the page a form redirects to, a link or a ``GET`` form of the router loads as a document too, so the last click wins.
+``router:before`` still fires for it once, and ``router:start`` and ``router:end`` do not.
+
 The browser does not tell the runtime whether a page is slow to open or the link ended in a file download.
-A background answer therefore waits for the deadline of a request, 30 seconds unless ``$timeout`` sets another one, and then opens its page by itself.
-A ``$timeout`` of ``0`` keeps the wait at 30 seconds.
-Forms and links keep working all that time, and a refused form still leads to the login page at once.
+The runtime therefore counts a document as on its way for the deadline of a request, 30 seconds unless ``$timeout`` sets another one.
+A ``$timeout`` of ``0`` keeps that time at 30 seconds.
+
+- A background answer waits that long and then opens its page by itself.
+- The first link of the router clicked within that time after a download loads as a document.
+- Forms, filters, and layer links work as usual.
+- A login redirect one of them meets waits that long for a link the browser loads when the visitor clicked it after the form or the filter, and a link clicked before does not hold it.
+
 A link with a ``download`` attribute causes no such wait.
-A browser without the Navigation API does not report these loads at all, so a background answer may replace one there.
+A browser without the Navigation API does not report the loads it starts itself, so a background answer may replace one there.
 
 Progress styling
 ----------------
@@ -440,10 +473,10 @@ Only the document event of ``router:before`` can cancel a navigation.
        ``layouts`` is the new chain, ``nodes`` the nodes on screen the swap replaces, and ``hold()`` returns a release function the swap waits for, so an exit animation of ``nodes`` finishes first.
    * - ``router:commit``
      - ``{url}``
-     - After the new content, the address, and the title are in place.
+     - Once for each navigation, after its first content, the address, and the title are in place.
    * - ``router:end``
      - ``{url, status}``
-     - Once the navigation settled, with ``status`` ``complete``, ``error``, ``hard``, or ``superseded``.
+     - Once a request of the navigation settled, with ``status`` ``complete``, ``error``, ``hard``, or ``superseded``.
        ``superseded`` means that a later navigation, a form, or an answer that ended the session stopped it.
        It also fires once when the router boots, with ``initial: true``.
    * - ``router:error``

@@ -160,6 +160,8 @@ export interface WireRequest {
   wait?: boolean | "latest";
   navigate?: boolean;
   background?: boolean;
+  // The turn a GET the visitor asked for takes, a page one moving the page as it lands.
+  turn?: "zone" | "page" | undefined;
   boundaries?: Element[];
   // Sends the request in place of the fetch seam, a prefetched answer standing in.
   send?: SendAdapter | undefined;
@@ -181,6 +183,8 @@ export interface EnvelopeOptions {
   // The dialog the request was sent from, absent for a caller that named none.
   layer: Element | null | undefined;
   visit: NonNullable<ApplyOptions["visit"]>;
+  load: ApplyOptions["load"];
+  leads: ApplyOptions["leads"];
   zones: string[];
   isCurrent: (zone?: string) => boolean;
   inspect?: ((detail: BeforeApply) => void) | undefined;
@@ -470,11 +474,14 @@ export class Wire {
 
   /** Shape, queue or lock, send, and classify a single request. */
   async fetch(request: WireRequest): Promise<Outcome> {
-    if (SAFE_METHODS.has((request.method ?? "GET").toUpperCase()) || request.abortable)
-      return this.#settle(request, (zones) => this.#send(request, zones));
-    // A mutation no visitor started takes no turn, so it never leads the page.
-    const act = request.background ? undefined : this.#leaves.act();
-    const done = this.#mutation(act);
+    const safe =
+      request.abortable === true ||
+      SAFE_METHODS.has((request.method ?? "GET").toUpperCase());
+    // What no visitor started takes no turn, so it never leads the page.
+    const act = (safe ? request.turn : !request.background)
+      ? this.#leaves.act()
+      : undefined;
+    const done = safe ? undefined : this.#mutation(act);
     let outcome = none("error");
     try {
       outcome = await this.#settle(request, (zones) => this.#send(request, zones, act));
@@ -601,9 +608,10 @@ export class Wire {
       }
       if (held.size === 0 && zones.length > 0) return none("dropped");
       if (entry) this.#fills.set(entry, targets);
-      // A background request waits out an overload in its queue, so the poll ticks that
-      // find it still waiting are dropped and the poller backs off with the breaker.
-      if (background && this.backoff(target) > 0)
+      // A background GET waits out an overload in its queue, so the poll ticks that find
+      // it still waiting are dropped and the poller backs off with the breaker. What a
+      // mutation carries is sent at once, as its lock would hold back a submit.
+      if (background && safe && this.backoff(target) > 0)
         try {
           await bounded(
             new Promise<void>((go) => this.#clock.setTimeout(go, this.backoff(target))),
@@ -794,11 +802,12 @@ export class Wire {
       // A safe-GET response that a newer request superseded is dropped unreported.
       if (!isCurrent()) return none("dropped");
       const safe = SAFE_METHODS.has(method);
+      const quiet = safe || request.abortable === true;
       const navigates = request.boundaries === undefined && (redirected || safe);
       // A 409 on a safe method means an asset version mismatch with an empty body. The
       // runtime then loads the current URL and nothing else.
       if (response.status === 409 && safe && navigates)
-        return this.#leave(zones, where);
+        return this.#leave(zones, where, act, true);
       const crashed = response.status >= 500;
       const baseType = mime(response);
       const hook = this.#parseHooks.get(baseType);
@@ -812,12 +821,11 @@ export class Wire {
         // An unfollowed redirect hides its target, so the page itself loads again.
         const away = opaque ? undefined : where;
         const left =
-          request.navigate === false ? none("ok") : this.#leave(zones, away, act);
+          request.navigate === false
+            ? none("ok")
+            : this.#leave(zones, away, act, quiet);
         // The outcome of a mutation says what the server answered, not when it leaves.
-        return {
-          ...(safe || request.abortable ? left : none("ok")),
-          location: away,
-        };
+        return { ...(quiet ? left : none("ok")), location: away };
       }
       // A body the hook or JSON cannot parse, or an envelope apply rejects, is a parse
       // error rather than an unhandled rejection of a fire-and-forget fetch.
@@ -840,16 +848,22 @@ export class Wire {
               away = href;
               refusal = refused;
               if (request.navigate === false) return;
-              if (refused && act) act.refuse(href, () => this.#loop(zones));
-              else this.#leave(zones, href, act);
+              this.#leave(zones, href, act, quiet || refused);
             },
+            // The page a mutation answers from another release owes the load, so the
+            // visit the mutation stopped is asked for first.
+            load: quiet ? act?.refuse : undefined,
+            leads: act?.leads,
             zones,
             isCurrent,
             inspect,
           });
           if (stale === true) return none("dropped");
           nodes?.forEach(stamp);
-          if (envelope.ops.some(({ op }) => op === "url" || op === "layer.open"))
+          if (
+            request.turn === "page" ||
+            envelope.ops.some(({ op }) => op === "url" || op === "layer.open")
+          )
             act?.land();
           const invalid = envelope.form?.valid === false;
           return {
@@ -884,7 +898,7 @@ export class Wire {
           status: response.status,
           body,
         });
-        if (foreign && navigates) this.#leave(zones, where);
+        if (foreign && navigates) this.#leave(zones, where, act, true);
         return failed;
       }
       return await land(body, () =>
@@ -920,23 +934,22 @@ export class Wire {
   // that keeps replying with a non-envelope (login redirect, WAF stub, maintenance)
   // cannot loop, since a `defer="load"` trigger requests again on every page. The page
   // a load for this address produced fires a partial:error for it and stays in place.
-  #leave(zones: string[], href?: string, act?: Act): Outcome {
-    if (act) {
+  // What came instead of an answer, a refusal or the redirect of a GET, may loop too.
+  #leave(zones: string[], href?: string, act?: Act, instead = false): Outcome {
+    if (act && !instead) {
       act.leave(href);
       return none("ok");
     }
     let failed: Outcome | undefined;
-    const settled = this.#leaves.once(
+    const settled = (act?.refuse ?? this.#leaves.once)(
       href ?? bare(this.#document.URL),
       href,
-      () => (failed = this.#loop(zones)),
-    );
-    return failed ?? none(settled ? "ok" : "dropped");
-  }
-
-  #loop(zones: string[]): Outcome {
-    const error = new Error("no envelope after a navigation");
-    return this.#fail(zones, { kind: "network", error });
+      () => {
+        const error = new Error("no envelope after a navigation");
+        failed = this.#fail(zones, { kind: "network", error });
+      },
+    ) as boolean | undefined;
+    return failed ?? none(settled === true ? "ok" : "dropped");
   }
 
   // Headers, not a plain record, so a caller writing a name in another case still

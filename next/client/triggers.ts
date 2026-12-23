@@ -72,6 +72,7 @@ export interface TriggerRequest {
   layer?: Element | null;
   transport?: WireTransport;
   background?: boolean;
+  turn?: "zone" | undefined;
 }
 
 /** A form submit, its url resolved as the browser would, as spelled if unparsable. */
@@ -182,14 +183,14 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   if (landed) adopt(landed);
 
   // A pagination link or sentinel GETs the next page with a merge intent.
-  function paginate(el: Element, zone: string): Sent {
+  function paginate(el: Element, zone: string, turn?: "zone"): Sent {
     const href = el.getAttribute("href");
     if (href === null || href === "") return;
     // Resolved as the link is read, since a pager may push before a retry sends it.
     const url = linkUrl(href, doc);
     if (url === undefined) return;
     const merge = String(el.getAttribute(ATTR_MERGE));
-    const request = { url, zone, headers: { [HEADER_MERGE]: merge } };
+    const request = { url, zone, headers: { [HEADER_MERGE]: merge }, turn };
     return deps.page(el, request);
   }
 
@@ -315,7 +316,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const zone = link.getAttribute(ATTR_TARGET);
     if (zone !== null && zone !== "") {
       event.preventDefault();
-      void paginate(link, zone);
+      void paginate(link, zone, "zone");
     }
   }
 

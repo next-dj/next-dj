@@ -2719,7 +2719,7 @@ describe("an envelope of another release", () => {
     const done = vi.fn<NonNullable<ApplyOptions["done"]>>();
     const applied = h.applier.apply(envelope([swap], { version: "v2" }), { done });
     expect(zone()).toBe("old");
-    expect(h.renew).toHaveBeenCalledExactlyOnceWith("v2", undefined);
+    expect(h.renew).toHaveBeenCalledExactlyOnceWith("v2", undefined, undefined);
     expect([h.seen, h.manifests]).toEqual([[], []]);
     expect(done).toHaveBeenCalledExactlyOnceWith({ envelope: applied, ok: false });
   });

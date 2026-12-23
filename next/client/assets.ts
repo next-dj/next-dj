@@ -4,7 +4,7 @@
 
 import { defaultClock } from "./adapters";
 import type { Asset, AssetLoad } from "./apply";
-import type { Leaves } from "./leave";
+import type { Act, Leaves } from "./leave";
 import { ATTR_STREAMED, assetKey, scriptNonce } from "./protocol";
 import type { PartialError } from "./protocol";
 import type { Clock } from "./wire";
@@ -65,8 +65,12 @@ export interface Assets {
   release(current: boolean): void;
   /** Whether an envelope comes from another release than the page. */
   stale(version: string): boolean;
-  /** Load the page of the release an envelope came from, or report one that stays. */
-  renew(version: string, zones?: string[]): void;
+  /**
+   * Load the page of the release an envelope came from, or report one that stays.
+   *
+   * load is the one of the action it answers, absent for a load the page owes.
+   */
+  renew(version: string, zones?: string[], load?: Act["refuse"]): void;
   /** Harness seam, absent from the shipped bundles. */
   _reset(): void;
 }
@@ -292,8 +296,12 @@ export function createAssets(deps: AssetsDeps): Assets {
     version !== "" && knownVersion !== "" && version !== knownVersion;
 
   // The page this load produces still mismatches when a stale CDN serves the old one.
-  function renew(version: string, zones?: string[]): void {
-    leaves.once(`version ${version}`, undefined, () =>
+  function renew(
+    version: string,
+    zones?: string[],
+    load: Act["refuse"] = leaves.once,
+  ): void {
+    load(`version ${version}`, undefined, () =>
       fail("version mismatch after reload", zones),
     );
   }

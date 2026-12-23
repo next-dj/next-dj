@@ -4,7 +4,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from functools import partial
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from django.core.exceptions import BadRequest
 from django.db.models import Model
@@ -15,6 +15,7 @@ from django.http import (
     HttpResponseRedirect,
 )
 
+from next.boundaries.failures import kind_of
 from next.conf.settings import refuse_mistyped
 from next.deps import UnboundObjectError, bind_dep_cache
 from next.deps.resolver import current_resolver
@@ -80,7 +81,7 @@ from .wizard import dispatch_wizard, maybe_validate_only
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from django import forms as django_forms
@@ -99,6 +100,8 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+_SERVER_ERROR: Final = 500
 
 
 class FormActionDispatch:
@@ -586,8 +589,8 @@ class DispatchState:
     """
     prelude: list[Effect] = field(default_factory=list)
     """Effects the response waits on, the end of a wizard run and an in-place flash."""
-    reports: "list[Callable[[HttpResponseBase], None]]" = field(default_factory=list)
-    """Effects that read the response, the signals and what a success leaves."""
+    reports: "list[Callable[[int], None]]" = field(default_factory=list)
+    """Effects that read the status of the answer, the signals and a success flash."""
     aborts: list[Effect] = field(default_factory=list)
     """Effects owed when the action block exits by an exception, a refusal included."""
 
@@ -599,22 +602,39 @@ class DispatchState:
     ) -> "HttpResponseBase":
         """Shape the committed outcome, its effects run once every transaction commits.
 
-        A guard step the render asks again may answer, and the effects read that answer.
+        An action whose answer fails to render still ran, so its reports are sent first.
         """
         if outcome.kind == ActionOutcomeKind.INVALID:
             answered = self.answer_invalid(request, outcome.form)
             if answered is not None:
-                return answered
-        prelude, reports = self.prelude, self.reports
-        waiting = open_transactions() if prelude or reports else ()
-        after_commit(prelude, waiting)
+                name, kind = outcome.action_name, ActionOutcomeKind.RESULT
+                return self._sent(backend, request, name, answered, kind)
+        waiting = open_transactions() if self.prelude or self.reports else ()
+        after_commit(self.prelude, waiting)
         try:
-            response = backend.shape_response(request, outcome)
+            response = self._shaped(backend, request, outcome)
+        except Exception as error:
+            self._report(kind_of(error).status or _SERVER_ERROR, waiting)
+            raise
+        self._report(response.status_code, waiting)
+        return response
+
+    def _shaped(
+        self,
+        backend: "FormActionBackend",
+        request: "HttpRequest",
+        outcome: ActionOutcome,
+    ) -> "HttpResponseBase":
+        """Shape the outcome, or the answer of a guard step the render asks again."""
+        try:
+            return backend.shape_response(request, outcome)
         except GuardAnswer as answer:
             name = outcome.action_name
-            response = self.answer_denial(backend, request, name, answer.response)
-        after_commit([partial(report, response) for report in reports], waiting)
-        return response
+            return self.answer_denial(backend, request, name, answer.response)
+
+    def _report(self, status: int, waiting: "Sequence[str]") -> None:
+        """Run the reports of an answer of `status` once `waiting` commits."""
+        after_commit([partial(report, status) for report in self.reports], waiting)
 
     def answer_denial(
         self,
@@ -623,13 +643,24 @@ class DispatchState:
         action_name: str,
         response: "HttpResponseBase",
     ) -> "HttpResponseBase":
-        """Shape a redirect that came in place of an outcome, another response as is.
+        """Send the response that came in place of an outcome.
 
         A guard step that redirects after the commit answers the action it follows.
         """
+        kind = ActionOutcomeKind.RESULT if self.committed else ActionOutcomeKind.DENIED
+        return self._sent(backend, request, action_name, response, kind)
+
+    def _sent(
+        self,
+        backend: "FormActionBackend",
+        request: "HttpRequest",
+        action_name: str,
+        response: "HttpResponseBase",
+        kind: ActionOutcomeKind,
+    ) -> "HttpResponseBase":
+        """Shape a redirect as an outcome of `kind`, another response passing as is."""
         if not redirects(response):
             return response
-        kind = ActionOutcomeKind.RESULT if self.committed else ActionOutcomeKind.DENIED
         outcome = ActionOutcome(
             kind=kind,
             action_name=action_name,
@@ -658,8 +689,8 @@ class DispatchState:
             self.prelude.append(flash)
             return
 
-        def flash_success(response: "HttpResponseBase") -> None:
-            if response.status_code < HTTP_ERROR_FLOOR:
+        def flash_success(status: int) -> None:
+            if status < HTTP_ERROR_FLOOR:
                 flash()
 
         self.reports.append(flash_success)
@@ -771,7 +802,7 @@ class DispatchState:
         action_name: str,
         form: "django_forms.Form | None",
         duration_ms: float,
-        response: "HttpResponseBase",
+        status: int,
     ) -> None:
         """Send `action_dispatched` to every receiver of this sender."""
         announce(
@@ -783,7 +814,7 @@ class DispatchState:
             form=form,
             url_kwargs=dict(self.url_kwargs),
             duration_ms=duration_ms,
-            response_status=response.status_code,
+            response_status=status,
             dep_cache=dict(self.dep_cache),
         )
 

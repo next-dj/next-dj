@@ -7,7 +7,7 @@ from django.test import override_settings
 
 from next.forms.signals import action_dispatched
 from next.pages.loaders import load_page_module
-from next.partial.headers import CONTENT_TYPE, REQUEST_FLAG, VALIDATE
+from next.partial.headers import CONTENT_TYPE, REQUEST_FLAG, ROUTER, VALIDATE
 from next.testing import NextClient, capture_signals, envelope_of
 from tests.support import routed, write_page
 from tests.support.access import client_as
@@ -18,6 +18,7 @@ pytestmark = pytest.mark.django_db
 
 _OPEN = """
 from django import forms
+from django.contrib.auth import logout
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.middleware.csrf import rotate_token
 
@@ -100,8 +101,11 @@ def moved(request: HttpRequest) -> HttpResponse:
 class DivertedForm(Form):
     age = forms.IntegerField()
 
-    def on_invalid(self) -> HttpResponse:
-        return HttpResponseRedirect("/help/")
+    def on_invalid(self, request: HttpRequest) -> HttpResponse:
+        logout(request)
+        response = HttpResponseRedirect("/help/")
+        response.set_cookie("hint", "age")
+        return response
 
 
 class ResentForm(Form):
@@ -436,6 +440,12 @@ class TestARedirectOfAnyStatus:
                 id="resent-other-host",
             ),
             pytest.param(
+                307,
+                "//shop.example.com/pay/",
+                {"href": "//shop.example.com/pay/", "external": True},
+                id="resent-other-host-without-a-scheme",
+            ),
+            pytest.param(
                 308,
                 "https://testserver/new/",
                 {"href": "https://testserver/new/"},
@@ -450,21 +460,40 @@ class TestARedirectOfAnyStatus:
         assert envelope_of(response).ops == [{"op": "visit", **visit}]
 
     @pytest.mark.parametrize("status", [307, 308])
-    @pytest.mark.parametrize("to", ["/new/", "http://testserver/new/"])
+    @pytest.mark.parametrize(
+        "to", ["/new/", "http://testserver/new/", "//testserver/new/"]
+    )
     def test_a_body_sent_again_to_this_host_keeps_its_redirect(
         self, site: Path, status: int, to: str
     ) -> None:
         response = _post(site, "moved", "/open/", status=status, to=to)
         assert (response.status_code, response["Location"]) == (status, to)
 
-    def test_the_redirect_of_an_invalid_hook_passes_as_it_is(self, site: Path) -> None:
-        response = _post(site, "diverted_form", "/open/")
-        assert (response.status_code, response["Location"]) == (302, "/help/")
-
     def test_a_denied_action_sends_its_body_nowhere(self, site: Path) -> None:
         assert envelope_of(_post(site, "resent_form", "/open/")).ops == [
             {"op": "visit", "href": "/paywall/", "refused": True}
         ]
+
+
+class TestARedirectOfAnInvalidHook:
+    """A redirect `on_invalid` chose is an ordinary visit that refuses nothing."""
+
+    def test_the_runtime_gets_a_visit_and_all_it_carried(self, site: Path) -> None:
+        response = _post(site, "diverted_form", "/open/")
+        assert response.status_code == 200
+        assert envelope_of(response).ops == [{"op": "visit", "href": "/help/"}]
+        assert response[ROUTER] == "clear"
+        assert response.cookies["hint"].value == "age"
+
+    def test_without_the_runtime_the_redirect_stays(self, site: Path) -> None:
+        response = _post(site, "diverted_form", "/open/", partial=False)
+        assert (response.status_code, response["Location"]) == (302, "/help/")
+
+    def test_a_background_check_never_asks_the_hook(self, site: Path) -> None:
+        response = _post(site, "diverted_form", "/open/", headers={VALIDATE: "age"})
+        assert response.status_code == 200
+        assert "visit" not in {op["op"] for op in envelope_of(response).ops}
+        assert ROUTER not in response
 
 
 class TestAnActionThatKeptNothing:

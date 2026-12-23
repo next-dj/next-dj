@@ -8,6 +8,7 @@ from .clearing import (
     directives,
     router_clear,
     stamp,
+    stamp_action,
 )
 from .cuts import Foreseen, cleared, foresee
 from .envelopes import (
@@ -73,6 +74,7 @@ __all__ = [
     "shed",
     "stale",
     "stamp",
+    "stamp_action",
     "visit_envelope",
     "zone_marking",
 ]

@@ -93,7 +93,7 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - After the backend stores an action target for a name.
    * - ``action_dispatched``
      - Forms
-     - After an action handler runs and the response is coerced, once per stored wizard step, and once for the last step of a completed run.
+     - After an action handler runs and its answer is built or fails to render, once per stored wizard step, and once for the last step of a completed run.
    * - ``form_validation_failed``
      - Forms
      - When a bound form fails validation during dispatch, or a ``ValidationError`` from a handler, ``on_valid``, or ``done`` refuses it.

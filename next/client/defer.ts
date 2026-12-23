@@ -115,7 +115,14 @@ export function createDefer(
       ":",
     );
     const headers: Record<string, string> = { [HEADER_ZONE]: el.id };
-    const sent: WireRequest = { url: page, headers, queue: el.id, boundaries: [el] };
+    const turn = auto ? undefined : "zone";
+    const sent: WireRequest = {
+      url: page,
+      headers,
+      queue: el.id,
+      boundaries: [el],
+      turn,
+    };
     if (place === "query") {
       const url = new URL(page);
       url.searchParams.set(field, token);
@@ -147,7 +154,7 @@ export function createDefer(
     if (url === undefined) return Promise.resolve(dropped());
     if (token !== null) return boundary(el, url, token, auto);
     if (zone === null) return Promise.resolve(dropped());
-    return settled(el, { url, zone });
+    return settled(el, { url, zone, turn: auto ? undefined : "zone" });
   }
 
   function retry(control: Element): void {

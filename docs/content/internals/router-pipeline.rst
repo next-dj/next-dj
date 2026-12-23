@@ -156,24 +156,47 @@ Each visit is an action with a turn of its own, see :ref:`internals-client-runti
 An applied envelope lands that action, one that opens a layer included, which drops the leaves of older actions and the load the page owes.
 
 A ``Trip`` is the visit from its activation to its end, and a ``Visit`` is one attempt at its page.
-The trip holds what outlives an attempt, the action with its turn, whether ``router:before`` let it through, and whether it replaces the history entry.
+The trip holds what outlives an attempt.
+
+- The action with its turn.
+- Whether ``router:before`` let it through, and whether it replaces the history entry.
+- ``waits``, the mutations in flight whose write its page may lack, and ``ended``, how those that ended did.
+- ``held``, whether a mutation has stopped it, and ``redone``, whether one it was asked beside had it asked for again.
+- ``landed``, whether an envelope of it is on screen, ``whole``, the answer that holds the whole page, and ``shown``, whether that page is on screen.
+- ``touched``, the count of touched fields read as its first envelope landed.
 
 ``onMutation`` serves the ``mutation`` handler of the kernel, which the wire calls as a mutation starts.
-It halts the attempt of a trip with no envelope landed, one that still waits in ``decide`` included, and returns a function the wire calls with the ``Outcome``.
-That function starts a new attempt when each of these holds, and closes the trip otherwise.
+It halts the attempt of a trip whose whole page has not come, one that still waits in ``decide`` or shows a shell included, and returns a function the wire calls with the ``Outcome``.
+``held`` keeps every later mutation from halting it once more.
+A halted trip waits for that mutation and for those that start before the first of them ends.
+The first attempt takes the mutations already in flight into ``waits`` and runs beside them.
+When the last of them ends before the whole page has come, one of them ended ``ok``, and none asked to leave, ``hold`` stops that attempt and ``redone`` keeps it from happening again.
+A trip whose whole page has come ignores the mutations that end after it.
 
-- The outcome is ``ok`` or ``dropped``, or the trip is a Back or Forward step, whose address has moved already.
-- The answer did not ask to leave.
-- No later action has moved the page.
+``proceed`` then decides for a trip whose attempt was stopped, once ``waits`` is empty.
+
+- A trip a mutation halted with nothing landed asks again when each mutation ended ``ok`` or ``dropped`` and no later action has moved the page.
+  A Back or Forward step, whose address has moved already, asks again after an invalid or a failed one too.
+- A trip that ``redone`` marks asks again while no later action has moved the page.
+- A trip that shows a shell asks for the whole page in place, whatever the outcomes.
+- A mutation that asked to leave closes the trip in each case, and ``once`` with an empty cause then owes a reload to a trip that shows a shell.
+
+The whole page behind a shell morphs with ``touched``, so a field touched later keeps its value.
+The deadline of an attempt is disarmed by the whole page and not by its shell.
+A trip that asks again in place takes the address of the page under the layers, replaces its history entry, and closes no layer.
+A body morph under an open layer goes to ``visitHard``, since a new body would drop the dialog.
 
 A newer visit takes the place of a halted trip, which then never starts again.
-The mutation that halted a trip is the one that restarts it, and ``held`` on the trip keeps every other mutation from halting it once more.
 A mutation marked ``background`` passes no action and halts nothing.
+
+``navigate`` asks ``leaving`` of the kernel before the first attempt, and while a document is on its way the trip leaves for its URL without an attempt.
+A Back or Forward step skips that question.
 
 ``passes`` fires ``router:before`` and remembers a yes on the trip, so a later attempt does not ask again, and a no closes the trip.
 A trip halted in ``decide`` was not asked yet, so its question comes with the new attempt.
 
-An answer with ``X-Next-Router: clear`` halts a trip with nothing landed and leaves for its URL, so the target is asked in the new session.
+An answer with ``X-Next-Router: clear`` halts the attempt of a trip whose whole page is not shown and leaves for its URL, so the target is asked in the new session.
+The answer that holds the whole page of the trip itself never halts it.
 It asks ``passes`` first when the trip has not been asked, and a no loads nothing.
 
 The epoch

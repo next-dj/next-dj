@@ -21,7 +21,11 @@ it("debounces on the platform clock and writes the bar through the history", () 
   input.dispatchEvent(new Event("input", { bubbles: true }));
   expect(fetch).not.toHaveBeenCalled();
   vi.advanceTimersByTime(50);
-  expect(fetch).toHaveBeenCalledWith({ url: resolved("/list/?q=a"), zone: "list" });
+  expect(fetch).toHaveBeenCalledWith({
+    url: resolved("/list/?q=a"),
+    zone: "list",
+    turn: "zone",
+  });
   expect(location.pathname + location.search).toBe("/list/?q=a");
   detach();
 });
@@ -117,6 +121,7 @@ it("leaves the address of another page alone for a form that outlived its own", 
   expect(fetch).toHaveBeenCalledWith({
     url: resolved("/products/?q=abc"),
     zone: "grid",
+    turn: "zone",
   });
 });
 
@@ -160,7 +165,7 @@ it.each([
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
     detach();
-    expect(fetch).toHaveBeenCalledWith({ url, zone: "list" });
+    expect(fetch).toHaveBeenCalledWith({ url, zone: "list", turn: "zone" });
     expect(replace).not.toHaveBeenCalled();
     expect(location.pathname + location.search).toBe("/list/");
   },

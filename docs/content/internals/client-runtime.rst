@@ -116,7 +116,7 @@ ESLint refuses ``location.assign``, ``location.replace``, ``location.reload``, a
 
 ``act()``
    Opens an action and gives it a turn, a number that grows with each one.
-   The wire opens one per mutation and the router one per visit, and ``end()`` closes it once its answer is in.
+   The wire opens one per mutation and per GET with a ``turn``, the router one per visit, and ``end()`` closes it once its answer is in.
    The caller sets ``over`` on an action whose answer ended the session, and ``end()`` then owes a reload when a later action has moved the page.
    No later action and no other cause takes that reload back, since the page on screen was served in the session that ended.
 
@@ -125,21 +125,25 @@ ESLint refuses ``location.assign``, ``location.replace``, ``location.reload``, a
    It waits for the later actions open at that moment, and a leave with a later turn replaces it.
    The leave of an action marked ``over`` waits for none.
 
-``act.refuse(href, looped)``
-   Leaves for the page the server sent the visitor to instead of running the action.
-   It waits until no action is open and yields to the leave of a session that ended, for the deadline of a request.
-   Any other leave under way, a download included, does not hold it, and a later action that moved the page drops it.
+``act.refuse(cause, href, looped)``
+   Loads what the server answered in place of the action, the target of a refused ``visit``, or the redirect or the other release a GET with a ``turn`` meets.
+   It waits until no action is open and yields, for the deadline of a request, to the leave of a session that ended and to a leave the browser made by itself after the action began.
+   Any other leave under way, an earlier download included, does not hold it, and a later action that moved the page drops it.
 
 ``act.land()``
-   Records that the action moved the page in place, by a navigation that lands or opens a layer, a snapshot, or a ``url`` or ``layer.open`` operation of a mutation.
+   Records that the action moved the page in place, by a navigation that lands or opens a layer, a snapshot, a GET whose ``turn`` is ``"page"``, or a ``url`` or ``layer.open`` operation in the answer of an action.
    It drops the leaves of earlier turns and the load the page owes, but for the reload of an ended session.
 
 ``leave(href)``
    Leaves for a new action that is over at once, for the visitor's own choice, such as a layer link without its bundle or a consent change that reloads.
 
 ``once(cause, href, looped)``
-   Asks for a load on the page's own account, such as a redirected poll or a new release.
+   Asks for a load on the page's own account, such as a redirected poll or a new release, the one the answer of a mutation reports included.
    The page owes one such load at a time, the last one asked.
+   A ``visit`` of a stream names an address and an empty cause, and it waits for no earlier ``visit`` of a stream that is still loading.
+
+``leaving()``
+   Tells whether a leave has begun within the deadline of a request, a native one included, so the router sends the next visit as a document.
 
 ``heal(cause)``
    Forgets a cause, so the page may load for it again.
@@ -159,6 +163,9 @@ The wire opens an action for each unsafe request but one marked ``abortable`` or
 It then calls the ``mutation`` handler of the kernel with that action, or with ``undefined`` for a background mutation, and the router serves the handler.
 The function the handler returns receives the ``Outcome`` before the action closes, see :doc:`router-pipeline`.
 A ``visit`` marked ``refused`` leaves through ``act.refuse``, and through ``once`` when a background mutation, which has no action, was refused.
+
+A safe request opens an action only when it carries a ``turn``, which the trigger of a click or a filter sets and a poll, a sentinel, and a ``refresh`` operation leave out.
+The ``mutation`` handler never hears of it, so it stops no visit.
 
 .. _internals-client-runtime-click-order:
 

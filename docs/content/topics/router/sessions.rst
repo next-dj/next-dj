@@ -30,8 +30,8 @@ A changed session key.
    A request whose session cookie names another key by the time the response leaves, as :meth:`~django.contrib.sessions.backends.base.SessionBase.cycle_key` does after a privilege change, clears it with the reason ``session``.
    The signed-cookie session engine is left out, because its key changes on every write.
 
-The directive is set on every response a request produces while the router is on, so a login or a logout inside an action carries it as well.
-That covers a document, a navigation, a prefetch, a zone, a denial of the access rules, and the response of a form or an ``@action``.
+While the router is on, the directive is set on every response of a page, be it a document, a navigation, a prefetch, a zone, or a denial of the access rules.
+The response of a form or an ``@action`` carries it with the router off as well, since the runtime reads the end of a session from it to decide which answer leads the page.
 The router drops its snapshots and its prefetched answers when it reads the directive on a navigation answer, a prefetch answer, or any partial answer, the response of a form action included.
 Apart from the directive, every mutation empties both as it starts and as it ends, since a write can make them stale, see :doc:`browser`.
 
@@ -61,8 +61,9 @@ Requests sent before the change
 A request that left before a logout carries the old session, so its answer may show what the visitor may no longer see.
 The runtime handles each of them when a partial answer, such as the answer of a form action, carries the directive.
 
-A navigation still on its way
+A navigation whose whole page is not on screen yet
    The router stops it and loads its target as a new document, which the server answers under the new session.
+   A prefetched shell on screen does not count as the whole page.
    A navigation the form itself holds back follows the rules in :ref:`topics-router-browser-leads` instead.
 
 A page that a newer action opened while the logout was in flight
@@ -79,7 +80,7 @@ Redirects after a session change
 
 The fetch of a navigation follows a redirect unseen, so the router would never read the headers or the token the redirect carries.
 A navigation whose page answers with a redirect while the request logged in, logged out, changed its session key, called ``router_clear``, or rotated the CSRF token is therefore answered with a ``visit`` envelope instead.
-The envelope carries the cookies of the redirect, ``X-Next-Router``, and the target of the redirect, and the router loads that target as a new document, so the new session and the new token reach a fresh page.
+The envelope names the target of the redirect and carries ``X-Next-Router``, the cookies of the redirect, and every header that does not describe its body, and the router loads that target as a new document, so the new session and the new token reach a fresh page.
 A redirect to another origin rides the same envelope as an external visit.
 Every other redirect is followed by the fetch.
 

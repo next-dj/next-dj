@@ -125,6 +125,26 @@ describe("the order of the actions", () => {
     expect(page.loads).toEqual([RELOAD]);
   });
 
+  it.each([
+    ["moves the page", true, [RELOAD]],
+    ["stays", false, ["/b/"]],
+  ])(
+    "gives way to the leave that waits, as the last action %s",
+    (_name, moves, loads) => {
+      const page = made();
+      const [out, newer, last] = [page.act(), page.act(), page.act()];
+      newer.leave("/b/");
+      newer.end();
+      out.over = true;
+      out.leave("/login/");
+      out.end();
+      expect(page.loads).toEqual([]);
+      if (moves) last.land();
+      last.end();
+      expect(page.loads).toEqual(loads);
+    },
+  );
+
   it.each<[string, (page: ReturnType<typeof made>, later: Act) => void]>([
     ["a later action moving the page again", (_page, later) => later.land()],
     ["a cause of the page's own", (page) => page.once("x", "/x/")],
@@ -313,6 +333,35 @@ describe("the load the page owes", () => {
     expect(page.loads).toEqual(["/file/", "/x/"]);
   });
 
+  it("lets the last visit of a stream lead over the one under way", () => {
+    const page = made();
+    expect(page.once("", "/a/")).toBe(true);
+    expect(page.once("", "/b/")).toBe(true);
+    expect(page.loads).toEqual(["/a/", "/b/"]);
+  });
+
+  it.each<[string, (page: ReturnType<typeof made>) => void]>([
+    ["of an action", (page) => page.leave("/a/")],
+    ["the browser made", (page) => page.seen()],
+  ])("holds a visit of a stream back for a leave %s", (_name, start) => {
+    const page = made();
+    page.once("", "/first/");
+    start(page);
+    const before = page.loads.length;
+    expect(page.once("", "/b/")).toBe(false);
+    expect(page.loads).toHaveLength(before);
+  });
+
+  it("tells that a document is on its way until the deadline", () => {
+    const page = made();
+    expect(page.leaving()).toBe(false);
+    page.leave("/file/");
+    pass(REQUEST_TIMEOUT_MS - 1);
+    expect(page.leaving()).toBe(true);
+    pass(1);
+    expect(page.leaving()).toBe(false);
+  });
+
   it("never overtakes the leave of an action", () => {
     const page = made();
     const [out, saved] = [page.act(), page.act()];
@@ -330,7 +379,7 @@ describe("an action the server refused", () => {
 
   function refused(page: Page, looped = vi.fn()): () => void {
     const act = page.act();
-    act.refuse(LOGIN, looped);
+    act.refuse(LOGIN, LOGIN, looped);
     expect(act.left).toBe(true);
     return () => act.end();
   }
@@ -368,12 +417,34 @@ describe("an action the server refused", () => {
     signedOut(page);
     refused(page)();
     pass(REQUEST_TIMEOUT_MS - 1);
-    page.seen();
     page.act().end();
     expect(page.loads).toEqual(["/login/"]);
     pass(1);
     page.act().end();
     expect(page.loads).toEqual(["/login/", LOGIN]);
+  });
+
+  it("yields to a native leave that began after it, until the deadline", () => {
+    const page = made();
+    const act = page.act();
+    pass(1);
+    page.seen();
+    act.refuse(LOGIN, LOGIN);
+    act.end();
+    expect(page.loads).toEqual([]);
+    pass(REQUEST_TIMEOUT_MS);
+    expect(page.loads).toEqual([LOGIN]);
+  });
+
+  it("goes at once over the leave of an older action that began after it", () => {
+    const page = made();
+    const [older, act] = [page.act(), page.act()];
+    older.leave("/done/");
+    older.end();
+    pass(1);
+    act.refuse(LOGIN, LOGIN);
+    act.end();
+    expect(page.loads).toEqual(["/done/", LOGIN]);
   });
 
   it("yields to the reload of a page moved in the session that ended", () => {
@@ -414,11 +485,11 @@ describe("an action the server refused", () => {
   ])("is dropped for a later action that %s", (_name, first, leaves) => {
     const page = made();
     const [act, later] = [page.act(), page.act()];
-    if (first) act.refuse(LOGIN, vi.fn());
+    if (first) act.refuse(LOGIN, LOGIN, vi.fn());
     if (leaves) later.leave("/b/");
     else later.land();
     later.end();
-    if (!first) act.refuse(LOGIN, vi.fn());
+    if (!first) act.refuse(LOGIN, LOGIN, vi.fn());
     act.end();
     expect(page.loads).toEqual(leaves ? ["/b/"] : []);
   });
@@ -429,7 +500,7 @@ describe("an action the server refused", () => {
     refused(page)();
     moving.land();
     moving.end();
-    older.refuse("/old/", vi.fn());
+    older.refuse("/old/", "/old/");
     older.end();
     expect(page.loads).toEqual([LOGIN]);
   });
@@ -442,7 +513,7 @@ describe("an action the server refused", () => {
     page.seen();
     const act = page.act();
     if (owedFirst) page.once("x", "/x/");
-    act.refuse(LOGIN, vi.fn());
+    act.refuse(LOGIN, LOGIN, vi.fn());
     if (!owedFirst) page.once("x", "/x/");
     act.end();
     expect(page.loads).toEqual([LOGIN]);

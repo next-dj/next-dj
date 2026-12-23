@@ -1922,6 +1922,104 @@ describe("Wire and the leaves of the page", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  describe("a GET the visitor asked for", () => {
+    const LAYER = { zone: "z", turn: "page" } as const;
+    const FILTER = { zone: "z", turn: "zone" } as const;
+    const away = () => redirected(LOGIN);
+
+    it.each<[string, Partial<PartialRequest>, () => Response, string]>([
+      ["a login redirect", LAYER, away, LOGIN],
+      ["a filter sent to the login", FILTER, away, LOGIN],
+      ["a visit", LAYER, () => patches([visit("/done/")]), "/done/"],
+      ["markup of no envelope", LAYER, () => redirected("/p/"), "/p/"],
+    ])(
+      "leaves for %s over a download under way",
+      async (_name, request, reply, href) => {
+        const h = page();
+        h.leaves.leave("/export");
+        const sent = h.send("/p/", request);
+        await h.reply("/p/", reply());
+        await expect(sent).resolves.toMatchObject({ location: href });
+        expect(h.loads).toEqual(["/export", href]);
+      },
+    );
+
+    it("loads the page of another release at once", async () => {
+      const h = page();
+      h.leaves.leave("/export");
+      const sent = h.send("/p/", LAYER);
+      await h.reply("/p/", new Response(null, { status: 409 }));
+      await expect(sent).resolves.toMatchObject({ status: "dropped" });
+      expect(h.loads).toHaveLength(2);
+    });
+
+    it("loads the page again for a boundary it reloads, redirected elsewhere", async () => {
+      const h = page();
+      h.leaves.leave("/export");
+      void h.send("/p/", { boundaries: [boundary()], turn: "zone" });
+      await h.reply("/p/", opaque());
+      expect(h.loads).toEqual(["/export", "reload"]);
+    });
+
+    it("yields to the leave of the session that ended", async () => {
+      const h = page();
+      void h.send("/out/");
+      const sent = h.send("/p/", LAYER);
+      await h.reply("/p/", away());
+      await expect(sent).resolves.toMatchObject({ status: "dropped" });
+      await h.reply("/out/", patches([visit("/login/")], CLEAR));
+      expect(h.loads).toEqual(["/login/"]);
+    });
+
+    it("stays put on the page its redirect led to, reporting it", async () => {
+      const first = page();
+      void first.send("/p/", LAYER);
+      await first.reply("/p/", away());
+      const login = page(first.session);
+      void login.send("/p/", LAYER);
+      await login.reply("/p/", away());
+      expect(login.loads).toEqual([]);
+      expect(login.errors).toEqual([expect.objectContaining({ kind: "network" })]);
+    });
+
+    it.each([
+      ["a layer keeps the page", LAYER, []],
+      ["a filter gives way", FILTER, ["/done/"]],
+    ])("%s to the redirect of an older form", async (_name, request, loads) => {
+      const h = page();
+      void h.send("/a/");
+      void h.send("/p/", request);
+      await h.reply("/a/", patches([visit("/done/")]));
+      expect(h.loads).toEqual([]);
+      await h.reply("/p/", patches([]));
+      expect(h.loads).toEqual(loads);
+    });
+
+    it("is no mutation, whatever turn it takes", async () => {
+      const h = page();
+      void h.send("/p/", LAYER);
+      await h.reply("/p/", patches([]));
+      expect(h.heard).toEqual([]);
+    });
+  });
+
+  it("hands the load of another release to a GET of the visitor alone", async () => {
+    const seen: unknown[] = [];
+    const wire = new PlainWire({
+      fetch: () => Promise.resolve(patches([])),
+      dispatch: () => undefined,
+      onEnvelope: (raw, { load }) => {
+        seen.push(typeof load);
+        return Promise.resolve({ envelope: raw as Envelope, ok: true });
+      },
+      csrf: { current: () => undefined, ensure: async () => undefined },
+    });
+    await wire.fetch({ url: "/a/", turn: "zone" });
+    await wire.fetch({ url: "/a/" });
+    await wire.fetch({ url: "/a/", ...POST });
+    expect(seen).toEqual(["function", "undefined", "undefined"]);
+  });
+
   describe("a visit the server marks refused", () => {
     const refusal = () => patches([visit(LOGIN, { refused: true })]);
 
@@ -3511,6 +3609,17 @@ describe("Wire overload breaker", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect((await tick).status).toBe("ok");
     expect(h.calls).toHaveLength(2);
+  });
+
+  it("sends a mutation at once, as its lock would hold back a submit", async () => {
+    const h = await answered(
+      busy(429, { "Retry-After": "300" }),
+      envelopeResponse(ENVELOPE),
+    );
+    await h.send();
+    const request = { url: "/p/", method: "POST", uid: "u", background: true };
+    await expect(h.wire.fetch(request)).resolves.toMatchObject({ status: "ok" });
+    expect(h.wire.locked(request)).toBe(false);
   });
 
   it("abortWithin drops a held background request filling the root before it sends", async () => {

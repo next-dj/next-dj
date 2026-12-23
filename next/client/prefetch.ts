@@ -298,6 +298,7 @@ export function createPrefetch(
       freshEntry(cache.get(key))?.raw.complete === true ||
       (queued?.controller && url.includes(" ")) ||
       refused.has(url) ||
+      url === bare(location.href) ||
       writing() ||
       overloaded(url)
     )

@@ -170,17 +170,17 @@ When the backends were rebuilt since the snapshot, it drops them instead, and th
 Shaping the response
 ~~~~~~~~~~~~~~~~~~~~
 
-Every outcome of the dispatch pipeline leaves through exactly one call to the backend's ``shape_response(request, outcome)``.
-An ``INVALID`` outcome whose form's ``on_invalid`` hook returns a value answers the request without that call, see :ref:`topics-forms-actions-on-invalid`.
+Every outcome of the dispatch pipeline leaves through a call to the backend's ``shape_response(request, outcome)``.
+A value an ``on_invalid`` hook returns answers in place of the ``INVALID`` outcome, a redirect as a ``RESULT`` outcome and any other value without that call, see :ref:`topics-forms-actions-on-invalid`.
 A denial makes an outcome only when it is a redirect, so a 403 or another response of a guard step or a permission hook skips the call as well.
 The ``outcome`` is an ``ActionOutcome``, a frozen keyword-only dataclass whose ``kind`` field is an ``ActionOutcomeKind`` member.
-``RESULT`` marks a handler return value, ``INVALID`` marks a failed validation or a refusal through ``ValidationError``, and ``WIZARD_ADVANCE`` marks a wizard step that moved forward.
+``RESULT`` marks a handler return value or the redirect of an ``on_invalid`` hook, ``INVALID`` marks a failed validation or a refusal through ``ValidationError``, and ``WIZARD_ADVANCE`` marks a wizard step that moved forward.
 ``DENIED`` marks a redirect sent in place of an action that never ran or did not run to its end, such as the login redirect of a guard, and ``raw`` holds that redirect.
 A successful submission is always a ``RESULT`` outcome, including a handler that returns ``None``, so a backend keying off ``INVALID`` only ever sees a form that carries errors.
 The other fields carry what each kind needs.
 
 - The ``action_name`` and ``uid``.
-- The ``raw`` handler return value, or the redirect of a denial.
+- The ``raw`` handler return value, or the redirect of a denial or of an ``on_invalid`` hook.
 - The bound failing ``form``.
 - The resolved ``url_kwargs``.
 - The wizard ``redirect_to`` target.
@@ -397,7 +397,8 @@ A custom ``dispatch`` that drives the pipeline by hand reuses one static helper 
    Any other return type raises ``TypeError``, which names the action when ``action_name`` is passed.
    The ``None`` re-render follows the behaviour under `Shaping the response`_, through ``backend.render_invalid_page`` and never re-entering ``shape_response``.
 
-Every outcome funnels into the single ``shape_response`` call described under `Shaping the response`_, so a layer that must reshape responses globally overrides that one hook, and only an ``on_invalid`` hook that returns a value answers ahead of it.
+Every outcome funnels into the single ``shape_response`` call described under `Shaping the response`_, so a layer that must reshape responses globally overrides that one hook.
+Only a response other than a redirect that an ``on_invalid`` hook or a denial answers with goes past it.
 
 Backend vs signal
 -----------------

@@ -213,6 +213,7 @@ describe("trigger delegation", () => {
       url: resolved("/p2/"),
       zone: "list",
       headers: { "X-Next-Merge": "prepend" },
+      turn: "zone",
     });
   });
 
@@ -2142,7 +2143,7 @@ describe("the forms chunk", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(requests).toEqual([{ url: resolved("/?q="), zone: "z" }]);
+    expect(requests).toEqual([{ url: resolved("/?q="), zone: "z", turn: "zone" }]);
     triggers._reset();
   });
 

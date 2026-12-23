@@ -945,7 +945,8 @@ describe("asset bridge pipeline", () => {
     expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe("new");
   });
 
-  it("skips the apply on a version mismatch", () => {
+  it("skips the apply on a version mismatch, the load left to the action", () => {
+    const load = vi.fn();
     document.body.innerHTML = '<div data-next-zone="z">old</div>';
     const renew = vi.fn<AssetBridge["renew"]>();
     const assets: AssetBridge = {
@@ -957,8 +958,9 @@ describe("asset bridge pipeline", () => {
     const { applier } = makeApplier({ assets: () => assets });
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]), {
       zones: ["z"],
+      load,
     });
     expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe("old");
-    expect(renew).toHaveBeenCalledExactlyOnceWith("v1", ["z"]);
+    expect(renew).toHaveBeenCalledExactlyOnceWith("v1", ["z"], load);
   });
 });

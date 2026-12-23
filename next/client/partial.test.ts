@@ -2952,6 +2952,7 @@ describe("the router seams of the surface", () => {
       url: resolved("/list/?page=2"),
       zone: "list",
       headers: { "X-Next-Merge": "append" },
+      turn: "zone",
     });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
