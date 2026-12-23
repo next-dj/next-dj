@@ -56,23 +56,27 @@ def clear_on_logout(*, request: HttpRequest, **kwargs: object) -> None:
     router_clear(request, "logout")
 
 
-def _cycled(request: HttpRequest) -> bool:
-    """Whether the session of `request` changed its key during the request.
+def _cycled(request: HttpRequest, session: object) -> bool:
+    """Whether `session` changed its key during `request`.
 
     A signed-cookie session names its data, so its key moves on every write.
     """
-    session = getattr(request, "session", None)
-    if session is None or issubclass(store_class(session), SignedStore):
-        return False
     sent = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
-    return sent is not None and getattr(session, "session_key", None) != sent
+    if sent is None or getattr(session, "session_key", None) == sent:
+        return False
+    return not issubclass(store_class(session), SignedStore)
 
 
 def clearing(request: HttpRequest) -> bool:
     """Whether the response to `request` clears the router, a cycled session too."""
-    if _clear_reason(request) is None and _cycled(request):
-        router_clear(request, "session")
-    return _clear_reason(request) is not None
+    held = held_next(request)
+    if held is not None and held.router_clear is not None:
+        return True
+    session = getattr(request, "session", None)
+    if session is None or not _cycled(request, session):
+        return False
+    router_clear(request, "session")
+    return True
 
 
 def directives(request: HttpRequest, *, snapshot: bool = True) -> tuple[str, ...]:
