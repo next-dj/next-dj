@@ -56,7 +56,8 @@ The declaration is in a `page.py` and loads its row by the URL kwarg named after
 `model_name` of the model. The route of a page the declaration binds, its own or one
 below under `inherit=True`, does not capture it, so every request to that page raises
 `UnboundObjectError`. The message names the declaring file, the page, and the kwargs its
-route captures, and a page whose `public()` lifts the declaration is not judged. An
+route captures, and a page whose `public()` lifts the declaration is not judged. A tree
+included several times is judged under each include of every served URLconf. An
 `obj=DObject[Model]` of an intercept page is judged against the route of its target,
 including the kwargs of a `pages()` mount.
 """
@@ -68,9 +69,10 @@ The callable is a page `render`, a `@context` callable or guard step, a metadata
 callable, a `@component.context` callable, a form handler or hook, or a named
 dependency. No marker or provider claims the parameter, and its name is not `request`,
 no context key a context callable of the page provides, and no URL kwarg the full route
-of the page captures. A `render` receives no page context. A site whose keys or kwargs
-are open, a component or a form handler, has only the names it can never receive judged.
-At runtime the call raises `UnansweredParameterError` instead of passing `None`.
+of the page captures. A page of a tree included several times is judged at each address.
+A `render` receives no page context. A site whose keys or kwargs are open, a component
+or a form handler, has only the names it can never receive judged. At runtime the call
+raises `UnansweredParameterError` instead of passing `None`.
 """
 
 E_DEPS_MARKER_TYPE_UNREADABLE: Final = CheckCode("next.deps.E009")
@@ -98,10 +100,11 @@ bracket segments of the page and each kwarg the includes around the tree capture
 as extra kwargs, the `path()` that includes a `pages()` tree and the one that includes
 `next.urls` alike. A `DObject` named `wallet` under `path("w/<int:wallet>/",
 pages("wallets"))` therefore draws no warning, and the message quotes the full route,
-like `/w/<int:wallet>/ops/`. A tree that `pages()` includes twice is judged by the
-include the URLconf lists first. It is a warning rather than an error, since the walk
-cannot read an include hidden behind a lazy pattern sequence, and at runtime a missing
-kwarg raises `UnboundObjectError` on the first request that reaches the page.
+like `/w/<int:wallet>/ops/`. A tree included several times, in one URLconf or in several
+served ones, is judged under each include, and the message quotes the route that lacks
+the kwarg. It is a warning rather than an error, since the walk cannot read an include
+hidden behind a lazy pattern sequence, and at runtime a missing kwarg raises
+`UnboundObjectError` on the first request that reaches the page.
 """
 
 __all__ = [

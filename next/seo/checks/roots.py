@@ -8,8 +8,12 @@ from next.conf.scopes import scope_value
 from next.discovery import get_route_manager
 from next.pages import page
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
+from next.seo.discovery import mounted_roots
 from next.seo.manager import ROBOTS, SEO_SCOPE, seo_manager, valid_robots
 from next.seo.robots import DeclaredRobots
+from next.seo.views import robots_view, sitemap_view
+from next.urlconfs import routed_views, served_urlconfs
+from next.urls.urlconf import project_mounts
 
 
 if TYPE_CHECKING:
@@ -17,8 +21,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from next.seo.discovery import SeoRoot
+    from next.seo.discovery import MountedRoot, SeoRoot
     from next.seo.robots import RobotsSource
+    from next.urlconfs import Urlconf
 
 
 def loaded_seo_roots() -> tuple[SeoRoot, ...]:
@@ -47,9 +52,32 @@ def declares_sitemap(roots: tuple[SeoRoot, ...]) -> bool:
     return any(root.sitemap is not None for root in roots)
 
 
-def serves_sitemap() -> bool:
-    """Whether `/sitemap.xml` is mounted, as the route decides it."""
-    return seo_manager.serves_sitemap()
+def _reaches_crawlers(urlconf: Urlconf) -> bool:
+    """Whether `urlconf` includes a page tree or routes an SEO view."""
+    return any(point.at.urlconf == urlconf for point in project_mounts().points) or any(
+        view in {robots_view, sitemap_view} for view in routed_views(urlconf)
+    )
+
+
+def seo_urlconfs() -> tuple[Urlconf, ...]:
+    """Return `ROOT_URLCONF` and each other URLconf with a page tree or an SEO route.
+
+    A URLconf without either, like the one of an API host, has nothing to check.
+    """
+    served = served_urlconfs()
+    return (*served[:1], *filter(_reaches_crawlers, served[1:]))
+
+
+def mounted_trees() -> Iterator[tuple[Urlconf, tuple[MountedRoot, ...]]]:
+    """Yield every URLconf the SEO checks judge with the page trees it includes."""
+    roots = loaded_seo_roots()
+    for urlconf in seo_urlconfs():
+        yield urlconf, mounted_roots(roots, urlconf)
+
+
+def serves_sitemap(urlconf: Urlconf | None = None) -> bool:
+    """Whether `urlconf` has a sitemap, or the route is mounted at all without one."""
+    return seo_manager.serves_sitemap(urlconf)
 
 
 def serves_robots() -> bool:
@@ -94,7 +122,9 @@ __all__ = [
     "declares_sitemap",
     "items_trails",
     "loaded_seo_roots",
+    "mounted_trees",
     "robots_source",
+    "seo_urlconfs",
     "serves_robots",
     "serves_sitemap",
     "sitemap_roots",

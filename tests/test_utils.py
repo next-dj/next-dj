@@ -30,6 +30,7 @@ from next.testing import capture_signals, of_request
 from next.urls.dispatcher import scan_pages_tree
 from next.utils import (
     PageRoot,
+    TreeMount,
     TreeSource,
     app_holding,
     child_nodelists,
@@ -247,41 +248,28 @@ class TestResolveBaseDir:
             assert resolve_base_dir() is None
 
 
-class TestPageRootTrails:
-    """A tree answers routes under the prefix of the include that mounts it."""
+class TestPageTreeAddress:
+    """A tree answers routes under the trail of the include that mounts it."""
 
     @pytest.mark.parametrize(
-        ("prefix", "trail", "route"),
+        ("head", "trail", "route"),
         [
-            (None, "ops", "ops"),
-            (None, "", ""),
-            ("org/<int:org>/audit/", "log", "org/[int:org]/audit/log"),
-            ("staff/", "", "staff"),
+            ("", "ops", "ops"),
+            ("", "", ""),
+            ("org/[int:org]/audit", "log", "org/[int:org]/audit/log"),
+            ("staff", "", "staff"),
         ],
-        ids=["assembled", "assembled_index", "included", "included_index"],
+        ids=["root", "root_index", "included", "included_index"],
     )
-    def test_route_trails(self, prefix: str | None, trail: str, route: str) -> None:
-        root = PageRoot(path=Path(), label="x", prefix=prefix)
+    def test_route_trails(self, head: str, trail: str, route: str) -> None:
+        at = TreeMount("site_urls", "ignored/", head)
 
-        assert root.route_trail(trail) == route
+        assert at.route_trail(trail) == route
 
-    def test_a_walked_trail_wins_over_the_prefix(self) -> None:
-        root = PageRoot(
-            path=Path(), label="x", prefix=r"^org/(?P<org>\d+)/", trail="org/[org]"
-        )
-
-        assert root.route_trail("log") == "org/[org]/log"
-
-    def test_the_defaults_describe_an_auto_assembled_tree(self) -> None:
-        root = PageRoot(path=Path(), label="Root")
-
-        assert (root.prefix, root.namespace) == (None, "next")
-        assert root.route_trail() == ""
-
-    def test_a_root_built_without_a_key_has_none_and_is_well_shaped(self) -> None:
+    def test_a_root_of_a_path_and_a_label_alone_is_well_shaped(self) -> None:
         root = PageRoot(Path(), "Third party")
 
-        assert root.key is None
+        assert (root.key, root.mounts) == (None, ())
         assert page_roots_shape_error("Router", [root]) is None
 
 

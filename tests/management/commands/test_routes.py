@@ -81,6 +81,47 @@ class TestRoutesCommand:
 
         assert str(tmp_path / "site" / "contact" / "page.py") in lines[3]
 
+    @pytest.mark.parametrize(
+        ("listed", "rows"),
+        [
+            pytest.param(
+                [],
+                [
+                    ["URL", "Name", "File", "Access"],
+                    ["/a/", "blog:page_", "blog/pages/page.py", "-"],
+                ],
+                id="root-alone",
+            ),
+            pytest.param(
+                ["press_urls"],
+                [
+                    ["URLconf", "URL", "Name", "File", "Access"],
+                    ["blog_urls", "/a/", "blog:page_", "blog/pages/page.py", "-"],
+                    ["press_urls", "/b/", "blog:page_", "blog/pages/page.py", "-"],
+                ],
+                id="listed",
+            ),
+        ],
+    )
+    def test_several_urlconfs_lead_with_a_column_of_their_own(
+        self, tmp_path, listed, rows
+    ) -> None:
+        write_app(tmp_path, "blog")
+        main = write_urlconf(tmp_path, "blog_urls", 'path("a/", pages("blog"))')
+        write_urlconf(tmp_path, "press_urls", 'path("b/", pages("blog"))')
+        out = StringIO()
+
+        with installed_apps(
+            tmp_path,
+            "blog",
+            urlconf=main,
+            framework={"URLCONFS": listed},
+            BASE_DIR=tmp_path,
+        ):
+            call_command("routes", stdout=out)
+
+        assert [line.split() for line in out.getvalue().splitlines()] == rows
+
     def test_a_project_without_pages_prints_the_header_alone(self, tmp_path) -> None:
         out = StringIO()
 
@@ -141,7 +182,7 @@ class TestRoutesRouteGroups:
         [row] = out.getvalue().splitlines()[1:]
         assert row.split() == [
             "/login/",
-            "next:page_login",
+            "page_login",
             "site/(auth)/login/page.py",
             "-",
         ]
@@ -172,12 +213,12 @@ class TestRoutesIntercepts:
 
         assert self._lines(tmp_path) == [
             (
-                "URL           Name                  "
+                "URL           Name             "
                 "File                        Access                     Intercept"
             ),
-            ("/feed/photo/  next:page_feed_photo  site/feed/photo/page.py     login"),
+            ("/feed/photo/  page_feed_photo  site/feed/photo/page.py     login"),
             (
-                "/feed/photo/  -                     "
+                "/feed/photo/  -                "
                 "site/feed/(.)photo/page.py  login, perm auth.add_user  peek, info"
             ),
         ]

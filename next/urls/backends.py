@@ -30,7 +30,7 @@ from next.utils import (
 from .dispatcher import FilesystemTreeDispatcher
 from .parser import default_url_parser
 from .signals import intercept_registered, route_registered
-from .urlconf import urlconf_mounts
+from .urlconf import project_mounts
 
 
 if TYPE_CHECKING:
@@ -41,9 +41,10 @@ if TYPE_CHECKING:
     from django.urls import URLPattern, URLResolver
 
     from next.grammar import InterceptPage
+    from next.utils import TreeMount
 
     from .scope import ScopeRow
-    from .urlconf import MountPoint, UrlconfMounts
+    from .urlconf import Mount, MountPoint, ProjectMounts
 
 
 logger = logging.getLogger(__name__)
@@ -208,7 +209,7 @@ class FilePageBackend(PageBackend):
         self._root_patterns_cache: list[URLPattern | URLResolver] | None = None
         self._root_pages_paths_cache: list[Path] | None = None
         self._page_roots_cache: (
-            tuple[_InstalledApps | None, UrlconfMounts, list[PageRoot]] | None
+            tuple[_InstalledApps | None, ProjectMounts, list[PageRoot]] | None
         ) = None
         self._url_parser = default_url_parser
 
@@ -276,11 +277,11 @@ class FilePageBackend(PageBackend):
 
     @override
     def page_roots(self) -> list[PageRoot]:
-        """Report the app trees, the root trees and the trees a URLconf mounts.
+        """Report the app trees, the root trees and the trees the URLconfs mount.
 
         Kept per app snapshot and URLconf walk, since the finder and reloader ask often.
         """
-        mounts = urlconf_mounts()
+        mounts = project_mounts()
         directories = _installed_app_directories() if self.app_dirs else None
         held = self._page_roots_cache
         if held is not None and held[0] is directories and held[1] is mounts:
@@ -296,7 +297,7 @@ class FilePageBackend(PageBackend):
             )
             for index, path in enumerate(self._get_root_pages_paths())
         )
-        roots.extend(self._mounted_root(point) for point in mounts.points)
+        roots.extend(self._mounted_roots(mounts.points))
         self._page_roots_cache = (directories, mounts, roots)
         return list(roots)
 
@@ -337,17 +338,22 @@ class FilePageBackend(PageBackend):
             for app_name, path in self._app_trees(directories, claimed)
         ]
 
-    def _mounted_root(self, point: MountPoint) -> PageRoot:
-        """Return the page tree a `pages()` include of the URLconf mounts."""
-        mount = point.mount
-        return PageRoot(
-            path=mount.path,
-            label=self._tree_label(mount.name, mount.subdir),
-            prefix=point.prefix,
-            namespace=point.namespace,
-            trail=point.trail,
-            key=_tree_key(mount.app, Path(mount.subdir).as_posix()),
-        )
+    def _mounted_roots(self, points: Iterable[MountPoint]) -> list[PageRoot]:
+        """Return each tree the `pages()` includes mount once, with every address."""
+        trees: dict[Path, tuple[Mount, list[TreeMount]]] = {}
+        for point in points:
+            mount = point.mount
+            if mount is not None:
+                trees.setdefault(mount.path, (mount, []))[1].append(point.at)
+        return [
+            PageRoot(
+                path=path,
+                label=self._tree_label(mount.name, mount.subdir),
+                key=_tree_key(mount.app, Path(mount.subdir).as_posix()),
+                mounts=tuple(addresses),
+            )
+            for path, (mount, addresses) in trees.items()
+        ]
 
     def _generate_app_urls(self) -> list[URLPattern | URLResolver]:
         """Return patterns from each installed app's `pages_dir` tree.
@@ -355,9 +361,17 @@ class FilePageBackend(PageBackend):
         One snapshot serves the pass, because reading it per app name rebuilds the map.
         """
         directories = _installed_app_directories()
-        claimed = urlconf_mounts().claimed
+        mounts = project_mounts()
+        if not mounts.complete:
+            # A tree claimed further down that URLconf would route at the root as well.
+            msg = (
+                "next.urls is read while a served URLconf is still importing or has "
+                "no urlpatterns, so the trees its pages() calls mount are unknown. "
+                "Use reverse_lazy() for a URL that a URLconf module reverses."
+            )
+            raise ImproperlyConfigured(msg)
         urls: list[URLPattern | URLResolver] = []
-        for _app, path in self._app_trees(directories, claimed):
+        for _app, path in self._app_trees(directories, mounts.claimed):
             urls.extend(self._tree_urls(path))
         return urls
 
@@ -511,7 +525,7 @@ class FilePageBackend(PageBackend):
         """
         generation = intercepts.generation
         for root in self.page_roots():
-            if (root.prefix is None or mounts) and not intercepts.holds(root.path):
+            if (mounts or not root.mounts) and not intercepts.holds(root.path):
                 self._publish(root.path, self._walked_rules(root.path), generation)
 
     def _walked_rules(self, pages_path: Path) -> tuple[Intercept, ...]:

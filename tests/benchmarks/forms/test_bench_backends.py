@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import pytest
+from django.conf import settings
 
+from next.checks.urlconfs import active_urlconf
 from next.forms.backends import ActionRegistration, RegistryFormActionBackend
 from next.forms.signals import action_registered
 from tests.benchmarks.factories import noop_form_handler, noop_signal_receiver
@@ -62,6 +64,16 @@ class TestBenchFormActionBackend:
         self, populated_form_backend: RegistryFormActionBackend, benchmark
     ) -> None:
         benchmark(populated_form_backend.get_meta, "nonexistent")
+
+    @pytest.mark.benchmark(group="forms.backends")
+    def test_get_action_url_warm(
+        self, populated_form_backend: RegistryFormActionBackend, benchmark
+    ) -> None:
+        """The address a rendered form posts to, held per URLconf, prefix and language."""
+        name = f"act_{_BULK // 2}"
+        with active_urlconf(settings.ROOT_URLCONF):
+            url = populated_form_backend.get_action_url(name)
+            assert benchmark(populated_form_backend.get_action_url, name) is url
 
     @pytest.mark.benchmark(group="forms.backends")
     def test_generate_urls_with_actions(

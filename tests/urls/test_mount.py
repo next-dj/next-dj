@@ -1,12 +1,14 @@
+import sys
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 from django.test import Client
-from django.urls import URLResolver, reverse
+from django.urls import URLResolver, path, reverse
 
-from next.urls import page_reverse, pages, route_manager
+from next.urls import UndeclaredUrlconfError, page_reverse, pages, route_manager
 from next.urls.backends import _installed_app_directories
 from next.urls.manager import _RoutedPages, routed_pages
 from next.urls.mount import MountedTree
@@ -43,6 +45,14 @@ def _roots() -> list[PageRoot]:
     return [root for router in route_manager.backends for root in router.page_roots()]
 
 
+def _routes(root: PageRoot) -> list[str]:
+    return [at.route for at in root.mounts]
+
+
+def _audit_urlconf(root: Path) -> str:
+    return write_urlconf(root, "audit_urls", 'path("audit/", pages("audit", "pages"))')
+
+
 def _status(*urls: str) -> list[int]:
     client = Client()
     return [client.get(url).status_code for url in urls]
@@ -61,10 +71,10 @@ class TestAutoAssembledAppTrees:
             roots = _roots()
 
         assert [route for route, _name in routed] == ["about/", "pay/", "contact/"]
-        assert [(root.label, root.prefix, root.namespace) for root in roots] == [
-            ("App 'blog'", None, "next"),
-            ("App 'corp.billing'", None, "next"),
-            ("Root", None, "next"),
+        assert [(root.label, root.mounts) for root in roots] == [
+            ("App 'blog'", ()),
+            ("App 'corp.billing'", ()),
+            ("Root", ()),
         ]
 
     def test_a_plain_directory_map_routes_the_app_tree(self, tmp_path) -> None:
@@ -78,8 +88,26 @@ class TestAutoAssembledAppTrees:
             (root,) = router.page_roots()
             routed = [str(pattern.pattern) for pattern in router.generate_urls()]
 
-        assert (root.label, root.prefix) == ("App 'corp.billing'", None)
+        assert (root.label, root.mounts) == ("App 'corp.billing'", ())
         assert routed == ["pay/"]
+
+    def test_the_trees_wait_for_every_served_urlconf(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        write_app(tmp_path, "blog", {"pages": ("about",)})
+        write_app(tmp_path, "audit", {"pages": ("log",)})
+        half = ModuleType("half_claiming_urls")
+        monkeypatch.setitem(sys.modules, half.__name__, half)
+
+        with installed_apps(
+            tmp_path, "blog", "audit", framework={"URLCONFS": [half.__name__]}
+        ):
+            with pytest.raises(ImproperlyConfigured, match="still importing"):
+                _routed()
+            half.urlpatterns = [path("audit/", pages("audit"))]
+            routed = _routed()
+
+        assert routed == [("about/", "page_about")]
 
 
 class TestUnprefixedProjects:
@@ -106,11 +134,7 @@ class TestUnprefixedProjects:
             ("cart/", "page_cart"),
             ("contact/", "page_contact"),
         ]
-        assert [(root.prefix, root.namespace) for root in roots] == [
-            (None, "next"),
-            (None, "next"),
-            (None, "next"),
-        ]
+        assert [root.mounts for root in roots] == [(), (), ()]
 
     def test_an_auto_assembled_view_carries_its_trail(self, tmp_path) -> None:
         names = self._project(tmp_path)
@@ -256,9 +280,12 @@ class TestPagesInTheUrlconf:
             statuses = _status("/crew/team/", "/team/", "/ops/")
 
         assert routed == [("ops/", "page_ops")]
-        assert [(root.label, root.prefix, root.namespace) for root in roots] == [
-            ("App 'wallets'", None, "next"),
-            ("App 'wallets' (staff_pages)", "crew/", "crew"),
+        assert [
+            (root.label, [(at.route, at.namespace) for at in root.mounts])
+            for root in roots
+        ] == [
+            ("App 'wallets'", []),
+            ("App 'wallets' (staff_pages)", [("crew/", "crew")]),
         ]
         assert statuses == [200, 404, 200]
 
@@ -280,9 +307,9 @@ class TestPagesInTheUrlconf:
 
         with installed_apps(tmp_path, "corp.wallets", urlconf=urlconf):
             _status("/ops/")
-            keys = [(root.prefix, root.key) for root in _roots()]
+            keys = [(_routes(root), root.key) for root in _roots()]
 
-        assert keys == [(None, "purse/pages"), ("crew/", "purse/staff_pages")]
+        assert keys == [([], "purse/pages"), (["crew/"], "purse/staff_pages")]
 
     def test_a_mount_over_an_auto_assembled_tree_leaves_one_root(
         self, tmp_path
@@ -299,8 +326,8 @@ class TestPagesInTheUrlconf:
             _status("/audit/log/")
             roots = _roots()
 
-        assert [(root.prefix, root.key) for root in roots] == [
-            ("audit/", "audit/pages")
+        assert [(_routes(root), root.key) for root in roots] == [
+            (["audit/"], "audit/pages")
         ]
 
     def test_an_undeclared_tree_leaves_the_auto_assembly(self, tmp_path) -> None:
@@ -322,8 +349,9 @@ class TestPagesInTheUrlconf:
 
     def test_the_tree_names_its_pages_without_the_outer_prefix(self, tmp_path) -> None:
         write_app(tmp_path, "audit", {"pages": ("", "log/[int:entry]")})
+        urlconf = _audit_urlconf(tmp_path)
 
-        with installed_apps(tmp_path, "audit"):
+        with installed_apps(tmp_path, "audit", urlconf=urlconf):
             tree, app_name, namespace = pages("audit")
             inner = tree[0].url_patterns
             names = [(str(pattern.pattern), pattern.name) for pattern in inner]
@@ -394,8 +422,9 @@ class TestMountedTree:
 
     def test_one_resolver_per_router_version(self, tmp_path) -> None:
         write_app(tmp_path, "audit", {"pages": ("", "log")})
+        urlconf = _audit_urlconf(tmp_path)
 
-        with installed_apps(tmp_path, "audit"):
+        with installed_apps(tmp_path, "audit", urlconf=urlconf):
             tree, _app, _namespace = pages("audit")
             first = tree[0]
             again = list(tree)
@@ -409,10 +438,56 @@ class TestMountedTree:
         assert size == 1
         assert rebuilt is not first
 
-    def test_the_tree_patterns_are_a_lazy_sequence(self, tmp_path) -> None:
-        write_app(tmp_path, "audit", {"pages": ("", "log")})
+    def test_a_tree_no_served_urlconf_mounts_builds_nothing(self, tmp_path) -> None:
+        write_app(tmp_path, "audit")
 
         with installed_apps(tmp_path, "audit"):
+            tree, _app, _namespace = pages("audit")
+            with pytest.raises(
+                UndeclaredUrlconfError,
+                match=r"mounts pages\('audit', 'pages'\), read while 'next\.urls' is",
+            ):
+                list(tree)
+
+    def test_a_urlconf_still_importing_is_asked_on_every_read(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        write_app(tmp_path, "audit")
+        half = ModuleType("half_mount_urls")
+        monkeypatch.setitem(sys.modules, half.__name__, half)
+
+        with installed_apps(tmp_path, "audit", urlconf=half.__name__):
+            tree, _app, _namespace = pages("audit")
+            early = tree[0]
+            half.urlpatterns = [path("audit/", pages("audit"))]
+            later = tree[0]
+            again = tree[0]
+
+        assert isinstance(early, URLResolver)
+        assert later is not early
+        assert again is later
+
+    def test_a_urlconf_imported_without_the_tree_refuses_it(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        write_app(tmp_path, "audit")
+        half = ModuleType("half_refused_urls")
+        monkeypatch.setitem(sys.modules, half.__name__, half)
+
+        with installed_apps(tmp_path, "audit", urlconf=half.__name__):
+            tree, _app, _namespace = pages("audit")
+            early = tree[0]
+            half.urlpatterns = []
+            with pytest.raises(UndeclaredUrlconfError, match="half_refused_urls"):
+                list(tree)
+
+        assert isinstance(early, URLResolver)
+
+    def test_the_tree_patterns_are_a_lazy_sequence(self, tmp_path) -> None:
+        write_app(tmp_path, "audit", {"pages": ("", "log")})
+        urlconf = _audit_urlconf(tmp_path)
+
+        with installed_apps(tmp_path, "audit", urlconf=urlconf):
             tree, _app, _namespace = pages("audit")
             inner = tree[0].url_patterns
             patterns = list(inner)
@@ -427,7 +502,9 @@ class TestMountedTree:
 
     def test_without_a_file_router_the_tree_routes_nothing(self, tmp_path) -> None:
         write_app(tmp_path, "audit", {"pages": ("", "log")})
-        with installed_apps(tmp_path, "audit"):
+        urlconf = _audit_urlconf(tmp_path)
+
+        with installed_apps(tmp_path, "audit", urlconf=urlconf):
             tree, _app, _namespace = pages("audit")
             with routers_from(ENTRY_ROUTER):
                 inner = list(tree[0].url_patterns)

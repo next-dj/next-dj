@@ -27,6 +27,9 @@ A run that names apps, such as ``manage.py check notes``, keeps only the message
 A framework check that meets a ``SettingError`` of ``next.errors``, a value outside its shape, a dotted path that does not import, or one that names no subclass, returns no message, since the check of that value already names it.
 While it runs, a read of a mistyped top-level value raises such an error too, so a check never reports on the default standing in for it.
 
+A check that reads addresses judges ``ROOT_URLCONF`` and every URLconf of :ref:`NEXT_FRAMEWORK["URLCONFS"] <ref-settings-urlconfs>`, and its message names the URLconf once the project serves several.
+A served URLconf that fails to import has no code of its own, and its error leaves ``manage.py check`` as Django lets out the one of a broken ``ROOT_URLCONF``.
+
 .. autodata:: next.apps.areas.CHECK_MODULES
    :no-value:
 
@@ -348,6 +351,7 @@ Apps
 
 ``next.apps.checks`` reports the template engine wiring and a silenced id no check declares, and it holds the checks of the wiring a response leaves the server by.
 Django's ``get_token`` must set the request state a read token is told by (:checkcode:`next.apps.E003`), and ``CSRF_HEADER_NAME`` must be a ``META`` key a request header sets (:checkcode:`next.apps.E004`).
+An admin that stands below ``next`` in ``INSTALLED_APPS`` and lost the URLs of its models by that is reported as :checkcode:`next.apps.E008`.
 
 .. automodule:: next.apps.checks
    :members:

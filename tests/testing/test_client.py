@@ -1,4 +1,5 @@
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import override
 
@@ -11,6 +12,7 @@ from django.db import connection
 from django.http import HttpRequest, HttpResponse
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import Resolver404
 
 from next.csrf import csrf_url
 from next.forms.uid import ORIGIN_FIELD_NAME
@@ -24,9 +26,11 @@ from next.testing import (
     override_next_settings,
 )
 from tests.forms import actions
-from tests.support import TWIN_ACTION, routed, write_page
+from tests.support import TWIN_ACTION, routed, write_app, write_page, write_urlconf
 from tests.support.access import COMPONENTS
+from tests.support.checks import write_files
 from tests.support.forms import post_without_origin
+from tests.support.urlconfs import MAIN_HOST, two_hosts
 
 
 # Importing `actions` registers the baseline form actions, so keep it bound.
@@ -439,6 +443,67 @@ def trip_pages(tmp_path: Path) -> Path:
         body='{% component "card" sku="a" %}',
     )
     return root
+
+
+_SHOP_URLCONF = "boundary_shop_urls"
+
+
+def _as_is(call: Callable[..., object]) -> Callable[..., object]:
+    return call
+
+
+@pytest.fixture()
+def second_host(tmp_path: Path) -> Iterator[None]:
+    """Answer the host of the clients from the second URLconf, which mounts a card."""
+    write_app(tmp_path, "shop", {"pages": ()})
+    write_files(
+        tmp_path / "shop" / "pages",
+        {
+            "layout.djx": "<html><body>{% template %}</body></html>",
+            "cart/page.py": "from next import page\n\npage.public()\n",
+            "cart/template.djx": '{% component "card" sku="a" %}',
+            "_components/card/component.py": _CARD,
+            "_components/card/component.djx": "<p>card {{ sku }}</p>",
+        },
+    )
+    include = 'path("", include("next.urls"))'
+    main = write_urlconf(tmp_path, "boundary_main_urls", include)
+    sub = write_urlconf(tmp_path, _SHOP_URLCONF, 'path("s/", pages("shop"))', include)
+    with (
+        two_hosts(
+            tmp_path,
+            "shop",
+            main=main,
+            sub=sub,
+            framework={"COMPONENT_BACKENDS": COMPONENTS},
+        ),
+        override_settings(HOST_URLCONFS={MAIN_HOST: sub}),
+    ):
+        yield
+
+
+@pytest.mark.django_db()
+@pytest.mark.usefixtures("second_host")
+@pytest.mark.parametrize(
+    ("factory", "called"),
+    [
+        pytest.param(NextClient, _as_is, id="sync"),
+        pytest.param(AsyncNextClient, async_to_sync, id="async"),
+    ],
+)
+class TestBoundaryOfAnotherUrlconf:
+    """A token is minted under the URLconf named, which no middleware picks."""
+
+    def test_the_component_reloads(self, factory, called) -> None:
+        reloaded = called(factory().get_boundary)(
+            "/s/cart/", "card", urlconf=_SHOP_URLCONF, sku="b"
+        )
+
+        assert reloaded.html == "<p>card b</p>"
+
+    def test_the_active_urlconf_is_the_default(self, factory, called) -> None:
+        with pytest.raises(Resolver404):
+            called(factory().boundary_token)("/s/cart/", "card", sku="b")
 
 
 @pytest.mark.django_db()

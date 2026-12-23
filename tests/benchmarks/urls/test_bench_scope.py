@@ -1,22 +1,29 @@
 from __future__ import annotations
 
+from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import pytest
+from django.http import HttpResponse
+from django.test import override_settings
+from django.urls import path
 
 from next.caches import ROUTES
-from next.urls.scope import visitor_scope
+from next.urls.scope import route_scope, visitor_scope
 from tests.support import QuietHolder, plain_get, routed, write_page
 from tests.support.access import page_source, restored_declarations
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
     from django.http import HttpRequest
+    from django.urls import URLPattern
 
 
+_PAGES = 1000
+_SECTIONS = 100
 _PERMS = (
     "auth.view_user",
     "auth.add_user",
@@ -46,6 +53,64 @@ def gated(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[int]:
     _write_tree(tmp_path, sets)
     with restored_declarations(), routed(tmp_path):
         yield sets
+
+
+class _PageView:
+    """A view marked as a page the way the file router marks one."""
+
+    next_page_path = Path("bench/page.py")
+
+    def __call__(self, request: HttpRequest, **kwargs: object) -> HttpResponse:
+        return HttpResponse(b"page")
+
+
+def _plain(request: HttpRequest, **kwargs: object) -> HttpResponse:
+    return HttpResponse(b"plain")
+
+
+def _crowded(others: int) -> list[URLPattern]:
+    """Return `others` plain routes, half of them beside a page, then the pages."""
+    page = _PageView()
+    return [
+        *(
+            path(f"section-{index % _SECTIONS}/item-{index}/feed/", _plain)
+            if index % 2
+            else path(f"api/resource-{index}/<int:pk>/", _plain)
+            for index in range(others)
+        ),
+        *(
+            path(f"section-{index % _SECTIONS}/item-{index}/<slug:part>/", page)
+            if index % 2
+            else path(f"section-{index % _SECTIONS}/topic-{index}/", page)
+            for index in range(_PAGES)
+        ),
+    ]
+
+
+@pytest.fixture(params=[100, 1000], ids=["others_100", "others_1000"])
+def crowded(request: pytest.FixtureRequest) -> Iterator[int]:
+    """Serve 1000 pages beside 100 or 1000 routes that are no page."""
+    others: int = request.param
+    module = ModuleType("bench_crowded_urls")
+    module.urlpatterns = _crowded(others)
+    with override_settings(ROOT_URLCONF=module):
+        yield others
+
+
+class TestBenchRouteTable:
+    """The table of a large URLconf, walked and pruned anew once its routes move."""
+
+    @pytest.mark.benchmark(group="urls.scope")
+    def test_route_table_cold(self, crowded: int, benchmark) -> None:
+        def forgotten() -> tuple[tuple[()], dict[str, object]]:
+            ROUTES.move()
+            return (), {}
+
+        table = benchmark.pedantic(
+            route_scope, setup=forgotten, rounds=20, iterations=1
+        )
+        assert sum(row.page for row in table.rows) == _PAGES
+        assert len(table.others) == crowded // 2
 
 
 class TestBenchVisitorScope:

@@ -281,7 +281,7 @@ With this configuration the router serves every page under ``<BASE_DIR>/pages/``
 
 You can use both sources at once.
 URL patterns are built in this order, first from application directories then from each entry in ``DIRS``, and a tree that ``pages()`` places under a prefix leads both, as :ref:`topics-file-router-tree-order` describes.
-If two routes convert to exactly the same Django path string the system check :checkcode:`next.urls.E007` reports the conflict, whether they come from one tree or several.
+If two routes of one URLconf convert to exactly the same Django path string the system check :checkcode:`next.urls.E007` reports the conflict, whether they come from one tree or several.
 The comparison is string equality after bracket conversion, so semantic overlap between typed converters stays silent, and ``posts/[int:id]`` next to ``posts/[id]`` is not reported.
 
 .. code-block:: python
@@ -356,12 +356,12 @@ Placing application trees
 An application page tree routes at one of the places below.
 
 Root.
-   By default the ``PAGES_DIR`` tree of every installed application routes from the point where the root URLconf includes ``next.urls``, so the first directory of the tree is the first URL segment.
+   By default the ``PAGES_DIR`` tree of every installed application routes from the point where the URLconf includes ``next.urls``, so the first directory of the tree is the first URL segment.
 
 URLconf.
    The project places one tree anywhere in a ``urls.py`` through ``pages()``, and that tree leaves ``next.urls``.
 
-``manage.py routes`` prints the result, one row per routed page with its URL, name, file, and access, see :doc:`/content/ref/management`.
+``manage.py routes`` prints the result, one row per address of a page with its URL, name, file, and access, see :doc:`/content/ref/management`.
 
 The pages() include
 ~~~~~~~~~~~~~~~~~~~
@@ -409,11 +409,42 @@ A layout, a context, an access declaration, or a breadcrumb of one tree never re
 
 One tree may be included twice, each include under a namespace of its own, such as ``pages("audit", namespace="one")`` under ``one/`` and ``pages("audit", namespace="two")`` under ``two/``.
 Its pages then answer under both prefixes, while the sitemap lists the tree as one section, built from the include the URLconf lists first, so only the URLs under ``one/`` appear in it.
-The checks :checkcode:`next.deps.W001`, :checkcode:`next.deps.E002`, and :checkcode:`next.deps.E007` judge such a tree by that first include alone, its route and the kwargs it captures.
+The checks that compare a page with the kwargs of its route, such as :checkcode:`next.deps.W001`, :checkcode:`next.deps.E007`, and :checkcode:`next.deps.E008`, judge such a tree under every include, so a kwarg that one include captures and another does not is reported.
 
-The router finds every ``pages()`` include by walking the URLconf ``ROOT_URLCONF`` names, nested ``include()`` calls included, so an include in a module that URLconf does not reach takes no tree out of ``next.urls``.
+The router finds every ``pages()`` include by walking ``ROOT_URLCONF`` and each URLconf :ref:`NEXT_FRAMEWORK["URLCONFS"] <ref-settings-urlconfs>` lists, nested ``include()`` calls included.
+An include in a module none of them reaches takes no tree out of ``next.urls``.
 Under :func:`~django.conf.urls.i18n.i18n_patterns` the walk reads the language prefix in ``LANGUAGE_CODE``, so the routes it records, and the URLs ``manage.py routes`` prints, carry the prefix of that language.
 The routes of ``include("next.urls")`` follow a new ``ROOT_URLCONF`` only once the routers reload, which :func:`~django.test.override_settings` triggers and pytest-django's ``@pytest.mark.urls`` does not, see :ref:`topics-testing-urlconf`.
+
+.. _topics-file-router-urlconfs:
+
+Several URLconfs
+~~~~~~~~~~~~~~~~
+
+A middleware may set ``request.urlconf`` to serve a host, such as a subdomain, from a URLconf of its own, see :doc:`django:topics/http/urls`.
+Django reads that attribute per request and keeps no list of its values, so the project names each such URLconf in the ``URLCONFS`` setting.
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   ROOT_URLCONF = "config.urls"
+   NEXT_FRAMEWORK = {"URLCONFS": ["config.blog_urls"]}
+
+The framework then reads the ``pages()`` includes of ``config.urls`` and ``config.blog_urls`` alike, so the pages of both have their access, their actions, their assets, and their checks.
+``manage.py routes`` shows which URLconf serves which address in a ``URLconf`` column.
+
+The rules below decide where a tree answers.
+
+- A tree that ``pages()`` places in any of these URLconfs leaves ``next.urls`` on every host, so a tree wanted on two hosts has a ``pages()`` include in both URLconfs.
+- A tree no ``pages()`` names answers under each of these URLconfs that includes ``next.urls``.
+- Each URLconf with a ``pages()`` include also includes ``next.urls``, which carries the action, CSRF, and route table endpoints of its pages, and :checkcode:`next.urls.W001` reports one that does not.
+- Two trees may answer at one path in different URLconfs, and :checkcode:`next.urls.E007` reports only the conflicts inside one.
+
+The first resolve under a URLconf whose ``pages()`` tree none of these URLconfs mounts raises ``UndeclaredUrlconfError``, and the error names the setting to extend.
+A URLconf built per request, as multi-tenant packages do, needs no entry of its own while a listed URLconf mounts the same trees.
+
+A reversed address belongs to the URLconf of the request and to its language, the action URL of a form included, see :ref:`topics-url-reversing-urlconf` for a link to another host.
+:ref:`ref-urls-served` states the contract in full, and :doc:`/content/howto/serve-a-subdomain-from-its-own-urlconf` builds a project with two hosts.
 
 .. _topics-file-router-tree-order:
 
@@ -670,7 +701,7 @@ Each invocation then emits a ``routes_reloaded`` signal with the manager class a
 A receiver of that signal that rebuilds again calls ``route_manager.reload(notify=False)``, which skips ``page_backend_loaded``, the URL-cache clear, and ``routes_reloaded``, so the receiver does not re-enter itself.
 
 A reload also happens without an explicit call.
-The framework holds a :data:`~django.test.signals.setting_changed` receiver that reloads every router when ``INSTALLED_APPS``, ``ROOT_URLCONF``, or ``BASE_DIR`` moves, because a file router caches its patterns per application name, reads its ``pages()`` includes from the root URLconf, and places its relative ``DIRS`` roots under ``BASE_DIR``.
+The framework holds a :data:`~django.test.signals.setting_changed` receiver that reloads every router when ``INSTALLED_APPS``, ``ROOT_URLCONF``, or ``BASE_DIR`` moves, because a file router caches its patterns per application name, reads the ``pages()`` includes of the served URLconfs, and places its relative ``DIRS`` roots under ``BASE_DIR``.
 A test that swaps the application list or the URLconf with :func:`~django.test.override_settings` therefore gets the routes of the swapped value rather than the ones built before it.
 See :doc:`/content/internals/url-router` for the full reload order and :doc:`/content/ref/signals` for the signal payloads.
 

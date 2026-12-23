@@ -13,6 +13,7 @@ from django.urls import NoReverseMatch, Resolver404, resolve
 from next.caches import FRAMEWORK
 from next.checks import NEXT, SEO, register
 from next.checks.common import WALK_HINT
+from next.checks.urlconfs import active_urlconf, in_urlconf, urlconf_name
 from next.conf import import_class_cached, next_framework_settings
 from next.conf.checks import errors_for_unknown_keys
 from next.conf.imports import class_problem
@@ -22,7 +23,8 @@ from next.forms.uid import URL_NAME_FORM_ACTION, reverse_form_action
 from next.grammar import is_route_group
 from next.pages.access import routed_pages
 from next.ports import form_routes_slot
-from next.utils import UNMOUNTED, PageRoot, missing_dirs_trees, resolve_base_dir
+from next.urlconfs import served_urlconfs
+from next.utils import TreeMount, missing_dirs_trees, resolve_base_dir
 
 from .backends import (
     FILE_ROUTER_CONFIG_KEYS,
@@ -54,6 +56,7 @@ from .codes import (
     E_URLS_ROUTE_VISIBILITY_UNUSABLE,
     E_URLS_ROUTER_FAILED_TO_START,
     E_URLS_ROUTER_LISTING_FAILED,
+    W_URLS_MOUNT_WITHOUT_NEXT_URLS,
 )
 from .dispatcher import scan_pages_tree
 from .errors import (
@@ -62,13 +65,16 @@ from .errors import (
     URLParameterError,
 )
 from .parser import RESERVED_ROUTE_NAMES, default_url_parser
-from .urlconf import NO_MOUNTS, UrlconfMounts, outer_kwargs, tree_route, urlconf_mounts
+from .urlconf import NOWHERE, project_mounts, tree_mounts
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Iterator
 
     from django.urls import ResolverMatch
+
+    from next.urlconfs import Urlconf
+    from next.utils import PageRoot
 
     from .manager import RouteManager
 
@@ -83,6 +89,7 @@ _NON_FILE_ROUTER_PAGE_CONFIG_KEYS = frozenset({"BACKEND"})
 class _CollectedPattern(NamedTuple):
     """One route as the URL checks compare it, and whether its page sits in a group."""
 
+    urlconf: Urlconf
     pattern: str
     url_path: str
     source: str
@@ -110,8 +117,8 @@ _RESERVED_SEGMENT_HINT = (
     f"{', '.join(sorted(RESERVED_ROUTE_NAMES))}."
 )
 
-type _TreeKey = tuple[Path, str, str]
-"""A mounted tree by its path, the route it is included under and its namespace."""
+type _TreeKey = tuple[Path, TreeMount]
+"""A tree by its path and one of its addresses."""
 
 
 def _backend_class(backend_path: str) -> type[PageBackend] | None:
@@ -429,16 +436,15 @@ def check_reverse_name_collisions(
     all_patterns = _collect_all_patterns(route_manager).patterns
 
     # reverse() picks by arguments, so a collision needs name and parameters both.
-    grouped: dict[tuple[str, str, frozenset[str]], dict[str, list[str]]] = {}
-    for _pattern, url_path, source, parameters, namespace, _grouped in all_patterns:
+    grouped: dict[tuple[Urlconf, str, str, frozenset[str]], dict[str, list[str]]] = {}
+    for found in all_patterns:
         full_name = next_framework_settings.URL_NAME_TEMPLATE.format(
-            name=default_url_parser.prepare_url_name(url_path)
+            name=default_url_parser.prepare_url_name(found.url_path)
         )
-        grouped.setdefault((namespace, full_name, parameters), {}).setdefault(
-            url_path, []
-        ).append(source)
+        key = (found.urlconf, found.namespace, full_name, found.parameters)
+        grouped.setdefault(key, {}).setdefault(found.url_path, []).append(found.source)
 
-    for (_namespace, full_name, _signature), routes in grouped.items():
+    for (urlconf, _namespace, full_name, _signature), routes in grouped.items():
         # One trail from several trees is a `next.urls.E007` path conflict, not this.
         if len(routes) == 1:
             continue
@@ -447,9 +453,10 @@ def check_reverse_name_collisions(
         )
         errors.append(
             E_URLS_REVERSE_NAME_COLLISION.emit(
-                f'Reverse URL name collision: "{full_name}" is produced by '
-                f"multiple routes: {sources}. reverse() resolves only one of "
-                "them. Rename the conflicting directories.",
+                f"Reverse URL name collision{in_urlconf(urlconf)}: "
+                f'"{full_name}" is produced by multiple routes: {sources}. '
+                "reverse() resolves only one of them. Rename the conflicting "
+                "directories.",
                 obj=settings,
             )
         )
@@ -507,15 +514,11 @@ def _answered_by(match: ResolverMatch) -> str:
     return f"{_view_path(match.func)} (route {match.route!r})"
 
 
-@register(Tags.urls, NEXT)
-def check_framework_routes_reachable(
-    *args: object, **kwargs: object
-) -> list[CheckMessage]:
-    """Report a framework endpoint another view answers (`next.urls.E020`).
+def _unreachable_routes(where: str) -> Iterator[CheckMessage]:
+    """Yield an error per framework endpoint of the active URLconf another view answers.
 
-    It compares views, not URL names, so a project view reusing the name fails.
+    `where` names that URLconf.
     """
-    errors: list[CheckMessage] = []
     for label, address, views in _framework_routes():
         try:
             url = address()
@@ -528,18 +531,56 @@ def check_framework_routes_reachable(
         if match is not None and match.func in views:
             continue
         answered = "nothing" if match is None else _answered_by(match)
-        errors.append(
-            E_URLS_FRAMEWORK_ROUTES_UNREACHABLE.emit(
-                f"The {label} reverses to {url}, but ROOT_URLCONF resolves that "
-                f"address to {answered}, so the runtime never reaches the endpoint.",
-                hint=(
-                    "List path('', include('next.urls')) above that pattern in "
-                    "ROOT_URLCONF, or move the page off that route."
-                ),
-                obj=settings,
-            )
+        yield E_URLS_FRAMEWORK_ROUTES_UNREACHABLE.emit(
+            f"The {label} reverses to {url}, but {where} resolves that "
+            f"address to {answered}, so the runtime never reaches the endpoint.",
+            hint=(
+                "List path('', include('next.urls')) above that pattern in "
+                f"{where}, or move the page off that route."
+            ),
+            obj=settings,
         )
+
+
+@register(Tags.urls, NEXT)
+def check_framework_routes_reachable(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Report a framework endpoint another view answers (`next.urls.E020`).
+
+    It compares views, not URL names, so a project view reusing the name fails.
+    """
+    errors: list[CheckMessage] = []
+    for urlconf in served_urlconfs():
+        with active_urlconf(urlconf):
+            errors.extend(_unreachable_routes(urlconf_name(urlconf)))
     return errors
+
+
+@register(Tags.urls, NEXT)
+def check_mounts_beside_next_urls(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Warn of a `pages()` tree in a URLconf without `next.urls` (`next.urls.W001`)."""
+    mounts = project_mounts()
+    complete = {at.urlconf for at in mounts.includes}
+    alone: dict[Urlconf, dict[str, None]] = {}
+    for point in mounts.points:
+        mount = point.mount
+        if mount is not None and point.at.urlconf not in complete:
+            call = f"pages({mount.app!r}, {mount.subdir!r})"
+            alone.setdefault(point.at.urlconf, {})[call] = None
+    return [
+        W_URLS_MOUNT_WITHOUT_NEXT_URLS.emit(
+            f"{', '.join(calls)} routes pages in {urlconf_name(urlconf)}, which does "
+            "not include next.urls, so the form actions, the CSRF token endpoint and "
+            "the route table have no address there and a page that renders a form "
+            "raises NoReverseMatch.",
+            hint=f"Add path('', include('next.urls')) to {urlconf_name(urlconf)}.",
+            obj=settings,
+        )
+        for urlconf, calls in alone.items()
+    ]
 
 
 def reset_collected_patterns_cache(**kwargs: object) -> None:
@@ -587,6 +628,20 @@ def _collect_all_patterns_uncached(route_manager: RouteManager) -> _Collection:
     return _Collection(all_patterns, errors, reserved)
 
 
+def _new_mounts(root: PageRoot, seen: set[_TreeKey]) -> list[TreeMount]:
+    """Return the addresses of `root` that `seen` lacks, recording each.
+
+    Two routers report one `pages()` tree, while a tree both route is a true conflict.
+    """
+    held = seen if root.mounts else set()
+    new: list[TreeMount] = []
+    for at in tree_mounts(root) or (NOWHERE,):
+        if (root.path, at) not in held:
+            held.add((root.path, at))
+            new.append(at)
+    return new
+
+
 def _collect_router_patterns(
     router: PageBackend,
     all_patterns: list[_CollectedPattern],
@@ -594,25 +649,18 @@ def _collect_router_patterns(
     reserved: list[CheckMessage],
     seen: set[_TreeKey],
 ) -> None:
-    """Append patterns from every page tree `router` reports.
-
-    Each file router labels a mounted tree its own way, so its route keys it once.
-    """
+    """Append patterns from every page tree `router` reports, under each address."""
     skip_dir_names = page_tree_skip_names(router)
-    mounts = urlconf_mounts()
     for root in get_page_roots(router):
-        if root.prefix is not None:
-            key = (root.path, root.prefix, root.namespace)
-            if key in seen:
-                continue
-            seen.add(key)
+        mounts = _new_mounts(root, seen)
+        if not mounts:
+            continue
         all_patterns.extend(
             _collect_url_patterns(
                 root.path,
                 root.label,
                 errors,
                 skip_dir_names=skip_dir_names,
-                root=root,
                 mounts=mounts,
                 reserved=reserved,
             )
@@ -622,19 +670,19 @@ def _collect_router_patterns(
 def _check_url_conflicts(
     all_patterns: list[_CollectedPattern], errors: list[CheckMessage]
 ) -> None:
-    """Report an error when the same Django path string comes from multiple sources."""
-    pattern_dict: dict[str, list[_CollectedPattern]] = {}
+    """Report an error when several sources give one URLconf the same Django path."""
+    routes: dict[tuple[Urlconf, str], list[_CollectedPattern]] = {}
     for collected in all_patterns:
-        pattern_dict.setdefault(collected.pattern, []).append(collected)
+        routes.setdefault((collected.urlconf, collected.pattern), []).append(collected)
 
-    for pattern, clashing in pattern_dict.items():
+    for (urlconf, pattern), clashing in routes.items():
         if len(clashing) > 1:
             sources = ", ".join(collected.source for collected in clashing)
             grouped = any(collected.grouped for collected in clashing)
             errors.append(
                 E_URLS_PATTERN_CONFLICT.emit(
-                    f'URL pattern conflict: "{pattern}" is defined in '
-                    f"multiple locations: {sources}",
+                    f'URL pattern conflict{in_urlconf(urlconf)}: "{pattern}" is '
+                    f"defined in multiple locations: {sources}",
                     hint=_GROUP_CLASH_HINT if grouped else None,
                     obj=settings,
                 )
@@ -647,11 +695,10 @@ def _collect_url_patterns(
     errors: list[CheckMessage],
     skip_dir_names: Iterable[str] = (),
     *,
-    root: PageRoot = UNMOUNTED,
-    mounts: UrlconfMounts = NO_MOUNTS,
+    mounts: Iterable[TreeMount],
     reserved: list[CheckMessage],
 ) -> list[_CollectedPattern]:
-    """Collect one `_CollectedPattern` per route from one pages root.
+    """Collect one `_CollectedPattern` per route and address from one pages root.
 
     It matches the router walk and keys each route from the URLconf root.
     """
@@ -660,8 +707,6 @@ def _collect_url_patterns(
     if not pages_path.exists():
         return patterns
 
-    head = tree_route(root, mounts.include_point or "")
-    prefix_names = outer_kwargs(root, mounts)
     for url_path, page_file in routed_pages(
         scan_pages_tree(pages_path, skip_dir_names)
     ):
@@ -674,31 +719,36 @@ def _collect_url_patterns(
             else:
                 errors.append(refusal)
             continue
-        clash = sorted(prefix_names.intersection(parameters))
-        if clash:
-            errors.append(_prefix_clash_error(head, clash, page_file))
-            continue
         relative = page_file.relative_to(pages_path)
-        patterns.append(
-            _CollectedPattern(
-                f"{head}{django_pattern}",
-                url_path,
-                f"{context}: {relative}",
-                frozenset(parameters),
-                root.namespace,
-                any(is_route_group(part) for part in relative.parts),
+        grouped = any(is_route_group(part) for part in relative.parts)
+        for at in mounts:
+            clash = sorted(at.kwargs.intersection(parameters))
+            if clash:
+                errors.append(_prefix_clash_error(at, clash, page_file))
+                continue
+            patterns.append(
+                _CollectedPattern(
+                    at.urlconf,
+                    f"{at.route}{django_pattern}",
+                    url_path,
+                    f"{context}: {relative}",
+                    frozenset(parameters),
+                    at.namespace,
+                    grouped,
+                )
             )
-        )
 
     return patterns
 
 
-def _prefix_clash_error(head: str, names: list[str], page_file: Path) -> CheckMessage:
+def _prefix_clash_error(
+    at: TreeMount, names: list[str], page_file: Path
+) -> CheckMessage:
     """Report a page parameter that the include over its tree already passes."""
     return E_URLS_INCLUDE_KWARG_CLASH.emit(
-        f"The page {page_file} captures {names}, which the include {head!r} of its "
-        "tree passes already, as a captured or an extra kwarg, so one value would "
-        "overwrite the other.",
+        f"The page {page_file} captures {names}, which the include {at.route!r} of "
+        f"its tree{in_urlconf(at.urlconf)} passes already, as a captured or an extra "
+        "kwarg, so one value would overwrite the other.",
         hint="Rename the bracket directory, or the kwarg the include passes.",
         obj=str(page_file),
     )
@@ -729,6 +779,7 @@ FRAMEWORK.attach(reset_collected_patterns_cache)
 
 
 __all__ = [
+    "check_mounts_beside_next_urls",
     "check_next_pages_configuration",
     "check_reserved_url_parameters",
     "check_reverse_name_collisions",

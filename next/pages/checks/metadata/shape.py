@@ -5,14 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
-from django.conf import settings
-from django.conf.urls.i18n import is_language_prefix_patterns_used
 from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, SEO, register
 from next.checks.common import RegistrationSubject, registration_file_errors
+from next.checks.urlconfs import urlconf_name
 from next.deps.markers import unwrap_annotated
 from next.introspect import callable_name, signature_of
+from next.pages.checks.addresses import urlconfs_of
 from next.pages.checks.contexts import annotation_mismatch, load_routed_pages
 from next.pages.codes import (
     E_METADATA_CALLABLE_RETURN_INVALID,
@@ -28,6 +28,7 @@ from next.pages.manager import page
 from next.pages.metadata import Metadata
 from next.site import site_url
 from next.site.config import indexable_without_request, url_declared_per_request
+from next.urlconfs import language_prefixes
 
 from .links import foreign_origin
 from .pages import MetadataPage, folded_pages, loaded_metadata_pages
@@ -272,28 +273,19 @@ def check_metadata_hreflang_patterns(
 
     Without a language prefix every code translates to the same URL.
     """
-    pages = loaded_metadata_pages()
-    warnings: list[CheckMessage] = []
-    urlconf = str(getattr(settings, "ROOT_URLCONF", ""))
-    prefixed: bool | None = None
-    for entry, meta in folded_pages(pages):
-        if meta.alternates is None or meta.alternates.languages is not True:
-            continue
-        if prefixed is None:
-            prefixed = is_language_prefix_patterns_used(urlconf)[0]
-        if prefixed:
-            continue
-        warnings.append(
-            W_METADATA_HREFLANG_WITHOUT_I18N.emit(
-                f"{entry.page_path} asks for hreflang alternates with "
-                f"alternates.languages=True, but ROOT_URLCONF "
-                f"{urlconf!r} uses no i18n_patterns(), so every "
-                "language points at the same URL. Wrap the page routes in "
-                "i18n_patterns(), or list the alternates as a mapping.",
-                obj=str(entry.page_path),
-            )
+    return [
+        W_METADATA_HREFLANG_WITHOUT_I18N.emit(
+            f"{entry.page_path} asks for hreflang alternates with "
+            f"alternates.languages=True, but {urlconf_name(urlconf, path=True)} uses "
+            "no i18n_patterns(), so every language points at the same URL. Wrap the "
+            "page routes in i18n_patterns(), or list the alternates as a mapping.",
+            obj=str(entry.page_path),
         )
-    return warnings
+        for entry, meta in folded_pages(loaded_metadata_pages())
+        if meta.alternates is not None and meta.alternates.languages is True
+        for urlconf in urlconfs_of([entry.page_path])
+        if not language_prefixes(urlconf)[0]
+    ]
 
 
 @register(Tags.templates, NEXT, SEO)

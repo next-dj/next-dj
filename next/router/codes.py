@@ -71,31 +71,36 @@ layout morphs on its own, or moving it into the page slot clears it.
 """
 
 W_ROUTER_EXCLUDE_PREFIX_UNSERVED: Final = CheckCode("next.router.W005")
-"""A `ROUTER['EXCLUDE']` prefix starts no path that a route of the URLconf serves.
+"""A `ROUTER['EXCLUDE']` prefix starts no path that a route of a served URLconf serves.
 
 `ROUTER['ENABLED']` is on, and the cause is usually a typo or a renamed route. The check
-reads the literal start of each route, so a converter or a regex group past it counts as
-serving anything, and it skips a prefix outside the script prefix or overlapping the
-paths of `STATIC_URL` and `MEDIA_URL`. Correcting or dropping the prefix clears it, and
-a prefix a server outside Django answers is silenced through `SILENCED_SYSTEM_CHECKS`.
+reads `ROOT_URLCONF` and every URLconf of `URLCONFS`, and one that serves the prefix is
+enough. It reads the literal start of each route, so a converter or a regex group past
+it counts as serving anything, and it skips a prefix outside the script prefix or
+overlapping the paths of `STATIC_URL` and `MEDIA_URL`. A route under `i18n_patterns()`
+starts with its language prefix, so a prefix without one draws the warning unless the
+default language goes unprefixed. Correcting or dropping the prefix clears it, and a
+prefix a server outside Django answers is silenced through `SILENCED_SYSTEM_CHECKS`.
 """
 
 W_ROUTER_SCOPE_ALL_NON_PAGE_ROUTES: Final = CheckCode("next.router.W006")
-"""`ROUTER['SCOPE']` is `"all"` and the URLconf serves routes that are no page.
+"""`ROUTER['SCOPE']` is `"all"` and a served URLconf serves routes that are no page.
 
 The routes lie outside `ROUTER['EXCLUDE']` and the derived exclusions, and the message
-names the first path segments of up to five and counts the rest. The router fetches each
-such link before it loads it as a document, so a plain view answers twice and a view
-with an effect on `GET` runs from a hover prefetch. Dropping `SCOPE` for the default
-`"pages"` clears it, and so does adopting the `EXCLUDE` list the hint writes out.
+names the first path segments of up to five and counts the rest. Each URLconf reports
+its own routes, by name once `URLCONFS` lists another. The router fetches each such link
+before it loads it as a document, so a plain view answers twice and a view with an
+effect on `GET` runs from a hover prefetch. Dropping `SCOPE` for the default `"pages"`
+clears it, and so does adopting the `EXCLUDE` list the hint writes out.
 """
 
 W_ROUTER_SCOPE_PAGES_STRANDED: Final = CheckCode("next.router.W007")
 r"""`ROUTER['SCOPE']` is `"pages"` and the route table cannot own some pages.
 
-The message names up to five pages with their reasons and counts the rest. Either the
-route of the page uses a converter or a regex the table cannot carry, or a route before
-it reads wider in the table and may take its paths. The router loads each link to such a
+The message names up to five pages with their reasons and counts the rest. Each served
+URLconf reports its own pages, by name once `URLCONFS` lists another. Either the route
+of the page uses a converter or a regex the table cannot carry, or a route before it
+reads wider in the table and may take its paths. The router loads each link to such a
 page as a document, so the page works but without a soft navigation. A built-in
 converter, a regex with ASCII classes such as `[0-9]` in place of `\d`, moving the page
 ahead of the route in its way, or `data-next-router` on its links clears it.

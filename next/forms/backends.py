@@ -17,7 +17,7 @@ from typing import (
 from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import ImproperlyConfigured
 from django.http import Http404
-from django.urls import get_script_prefix, path
+from django.urls import path
 from django.utils.module_loading import import_string
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
@@ -25,6 +25,7 @@ from django.views.decorators.http import require_http_methods
 from next.caches import SETTINGS, BoundedCache
 from next.conf.merge import FROZEN_DEFAULTS
 from next.transactions import AtomicOverride, skip_atomic_requests
+from next.urlconfs import UrlPlace, url_place
 
 from .dispatch import FormActionDispatch
 from .dispatch.responses import ActionOutcome
@@ -414,7 +415,7 @@ class RegistryFormActionBackend(FormActionBackend):
         self._registry: dict[tuple[str, str], ActionMeta] = {}
         self._uid_to_name: dict[str, tuple[str, str]] = {}
         self._name_index: dict[str, tuple[str, str]] = {}
-        self._url_cache: BoundedCache[tuple[str, str], str] = BoundedCache(
+        self._url_cache: BoundedCache[tuple[UrlPlace, str], str] = BoundedCache(
             depends=(SETTINGS,)
         )
 
@@ -541,8 +542,8 @@ class RegistryFormActionBackend(FormActionBackend):
         if meta is None:
             meta = self._fallback_meta(action_name, scoped=page_path is not None)
         if meta is not None:
-            # The script prefix is request-scoped and reverse() bakes it into the URL.
-            cache_key = (get_script_prefix(), meta.uid)
+            # An address follows its place, and only a settings change moves a URLconf.
+            cache_key = (url_place(), meta.uid)
             url = self._url_cache.get(cache_key)
             if url is None:
                 url = reverse_form_action(meta.uid)

@@ -10,7 +10,10 @@ import hashlib
 import itertools
 import json
 import re
-from dataclasses import dataclass, field
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
+from functools import cached_property
+from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -23,7 +26,6 @@ from django.urls import (
     URLResolver,
     get_resolver,
     get_script_prefix,
-    get_urlconf,
     reverse,
 )
 from django.urls.converters import (
@@ -42,6 +44,7 @@ from next.bridge.routes import require_route_contract, route_language, translate
 from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache, LruCache, Memo, memo
 from next.pages.access import access_stamp
 from next.permissions.access import open_view
+from next.urlconfs import Urlconf, current_urlconf, walk
 from next.utils import middleware_installed
 
 from .backends import PageRuleVisibility, RouteVisibility
@@ -310,12 +313,13 @@ def _part(entry: URLPattern | URLResolver) -> _Part:
     return _regex_part(pattern, endpoint=isinstance(entry, URLPattern))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class ScopeRow:
     """One row of the table, its regex past the script prefix and whether it is a page.
 
-    `exact` holds while the regex matches what Django matches, and `files` names the
-    `page.py` of every route the row stands for, empty while one of them has none.
+    `exact` holds while the regex matches what Django matches, `spelled` while `heads`
+    are every path it matches, and `files` names the `page.py` of every route the row
+    stands for, empty while one of them has none.
     """
 
     source: str
@@ -324,12 +328,17 @@ class ScopeRow:
     heads: tuple[str, ...]
     literal: bool
     whole: bool
+    spelled: bool
     exact: bool
     page: bool
-    regex: re.Pattern[str] = field(compare=False, repr=False)
     framework: bool = False
     lost: tuple[str, ...] = ()
     files: tuple[Path, ...] = ()
+
+    @cached_property
+    def regex(self) -> re.Pattern[str]:
+        """Return the regex, compiled on the first match, as most rows never need it."""
+        return re.compile(self.source)
 
     def matches(self, path: str) -> bool:
         """Return whether the row matches `path`, read past the script prefix."""
@@ -360,9 +369,9 @@ def _row(
         heads=part.heads,
         literal=part.literal,
         whole=whole,
+        spelled=whole and part.growing,
         exact=part.exact,
         page=page,
-        regex=re.compile(source),
         framework=framework,
         lost=lost,
         files=files,
@@ -387,90 +396,127 @@ def _files(found: Sequence[Path | None]) -> tuple[Path, ...]:
     return () if None in found else tuple(file for file in found if file is not None)
 
 
-def _owner(
-    source: object, entry: URLPattern | URLResolver, backend: PageBackend | None
-) -> PageBackend | None:
-    """Return the backend that built `entry`, else the one around it."""
-    if isinstance(source, MountedPatterns):
-        return source.owner(entry) or backend
-    return backend
+@dataclass(frozen=True, slots=True)
+class _Above:
+    """What the includes over an entry add up to, the patterns it is in and their owner.
+
+    `backend` is the page backend that built the innermost of the includes one built.
+    """
+
+    part: _Part
+    source: object = None
+    backend: PageBackend | None = None
+
+    def owner(self, entry: URLPattern | URLResolver) -> PageBackend | None:
+        """Return the backend that built `entry`, else the one around it."""
+        if isinstance(self.source, MountedPatterns):
+            return self.source.owner(entry) or self.backend
+        return self.backend
+
+    def stretch(self, entry: URLPattern | URLResolver) -> _Part:
+        """Return what `entry` adds, cut where the route would backtrack too far."""
+        part = _part(entry)
+        return part.cut() if self.part.spans + part.spans > _SPANS else part
+
+    def under(self, include: URLResolver, part: _Part) -> _Above:
+        """Return what stands over the entries of `include`, which adds `part`."""
+        return _Above(self.part.then(part), include.urlconf_name, self.owner(include))
 
 
-def _held(
-    entries: Iterable[URLPattern | URLResolver],
-    route: str,
-    source: object,
-    backend: PageBackend | None,
-) -> Iterator[tuple[str, Path | None] | None]:
-    """Yield the route and file of each page under an include, `None` for a view."""
-    for entry in entries:
-        owner = _owner(source, entry, backend)
-        here = route + str(entry.pattern)
-        if isinstance(entry, URLPattern):
-            yield (here, _page_file(entry)) if _serves(entry, owner) else None
-        else:
-            yield from _held(entry.url_patterns, here, entry.urlconf_name, owner)
+def _enter(above: _Above, include: URLResolver) -> _Above | None:
+    """Return what stands over the entries of `include`, `None` for one to cut."""
+    part = above.stretch(include)
+    return above.under(include, part) if part.exact and part.bounded else None
 
 
-def _walk(
-    entries: Iterable[URLPattern | URLResolver],
-    above: _Part,
-    source: object,
-    backend: PageBackend | None,
-) -> Iterator[ScopeRow]:
-    """Yield the rows of `entries` in resolution order, each route one row.
+def _through(above: _Above, include: URLResolver) -> _Above:
+    """Return what stands over the entries of a cut include, its route read alone."""
+    return above.under(include, _Part(route=str(include.pattern)))
+
+
+def _held(above: _Above, include: URLResolver) -> list[tuple[str, Path | None] | None]:
+    """Return the route and file of each page under `include`, `None` for a view."""
+    return [
+        (inner.part.route + str(entry.pattern), _page_file(entry))
+        if _serves(entry, inner.owner(entry))
+        else None
+        for inner, entry in walk(include, _through(above, include), _through)
+        if isinstance(entry, URLPattern)
+    ]
+
+
+def _walk(resolver: URLResolver) -> Iterator[ScopeRow]:
+    """Yield the rows of `resolver` in resolution order, each route one row.
 
     A route the table cannot carry, or one that backtracks past a square, is cut to its
     literal start as a row that is no page, an include standing for all it holds.
     """
-    for entry in entries:
-        part = _part(entry)
-        if above.spans + part.spans > _SPANS:
-            part = part.cut()
-        owner = _owner(source, entry, backend)
-        if isinstance(entry, URLPattern):
-            page = _serves(entry, owner)
-            module = getattr(entry.callback, "__module__", None) or ""
-            framework = module.startswith(_OURS)
-            files = _files([_page_file(entry) if page else None])
-            if part.exact:
-                yield _row(
-                    above.then(part), page=page, framework=framework, files=files
-                )
-            else:
-                lost: tuple[str, ...] = (above.route + part.route,) if page else ()
-                yield _row(above.then(part.cut()), page=False, lost=lost, files=files)
-        elif part.exact and part.bounded:
-            yield from _walk(
-                entry.url_patterns, above.then(part), entry.urlconf_name, owner
-            )
-        else:
-            route = above.route + part.route
-            held = list(_held(entry.url_patterns, route, entry.urlconf_name, owner))
+    for above, entry in walk(resolver, _Above(_Part()), _enter):
+        part = above.stretch(entry)
+        if isinstance(entry, URLResolver):
+            held = _held(above, entry)
             lost = tuple(found[0] for found in held if found is not None)
             files = _files([None if found is None else found[1] for found in held])
-            yield _row(above.then(part.cut()), page=False, lost=lost, files=files)
+            yield _row(above.part.then(part.cut()), page=False, lost=lost, files=files)
+            continue
+        page = _serves(entry, above.owner(entry))
+        files = _files([_page_file(entry) if page else None])
+        if part.exact:
+            module = getattr(entry.callback, "__module__", None) or ""
+            yield _row(
+                above.part.then(part),
+                page=page,
+                framework=module.startswith(_OURS),
+                files=files,
+            )
+        else:
+            lost = (above.part.route + part.route,) if page else ()
+            yield _row(above.part.then(part.cut()), page=False, lost=lost, files=files)
 
 
-def _related(one: ScopeRow, two: ScopeRow) -> bool:
-    """Return whether a literal start of one row is a prefix of a start of the other."""
-    return any(
-        first.startswith(second) or second.startswith(first)
-        for first in one.heads
-        for second in two.heads
-    )
+class _Starts:
+    """Rows by their literal starts, so a row finds each one it may share a path with.
+
+    A path a row matches opens with a start of the row, so two rows neither of whose
+    starts is a prefix of a start of the other match no path in common.
+    """
+
+    def __init__(self, rows: Iterable[tuple[int, ScopeRow]]) -> None:
+        """Index `rows`, each with its place in the resolution order."""
+        self._at: dict[str, list[tuple[int, ScopeRow]]] = {}
+        for index, row in rows:
+            for head in row.heads:
+                self._at.setdefault(head, []).append((index, row))
+        self._order = sorted(self._at)
+
+    def _related(self, head: str) -> Iterator[str]:
+        """Yield each start that is a prefix of `head` or opens with it."""
+        yield from (head[:end] for end in range(len(head)) if head[:end] in self._at)
+        # Sorted text keeps every start that opens with `head` in one run.
+        opened = itertools.islice(self._order, bisect_left(self._order, head), None)
+        yield from itertools.takewhile(lambda start: start.startswith(head), opened)
+
+    def near(self, row: ScopeRow, *, past: int = -1) -> Iterator[tuple[int, ScopeRow]]:
+        """Yield each row past the place `past` that may match a path `row` matches.
+
+        A row of several starts may come more than once.
+        """
+        for start in itertools.chain.from_iterable(map(self._related, row.heads)):
+            found = self._at[start]
+            yield from found[bisect_right(found, past, key=itemgetter(0)) :]
 
 
-def _takes(other: ScopeRow, page: ScopeRow, *, later: bool, slash: bool) -> bool:
+def _bare(row: ScopeRow, *, slash: bool) -> bool:
+    """Return whether the server may add a slash to a path `row` matches."""
+    return slash and not (row.whole and row.source.endswith(_SLASH + _END))
+
+
+def _takes(other: ScopeRow, page: ScopeRow, *, later: bool, bare: bool) -> bool:
     """Return whether `page` may answer a path `other` matches, `True` where unknown.
 
-    A later page may take the path, and with `slash` any page the path plus its slash.
+    A page near `other` is asked, of the path once it is later and of the path plus its
+    slash once `other` is `bare`.
     """
-    if not _related(other, page):
-        return False
-    bare = slash and not (other.whole and other.source.endswith(_SLASH + _END))
-    if not (later or bare):
-        return False
     if other.literal and other.whole:
         head = other.heads[0]
         return (later and page.matches(head)) or (bare and page.matches(head + _SLASH))
@@ -482,39 +528,40 @@ def _takes(other: ScopeRow, page: ScopeRow, *, later: bool, slash: bool) -> bool
     return True
 
 
-def _pruned(rows: Sequence[ScopeRow], *, slash: bool) -> list[ScopeRow]:
-    """Keep the pages and each other row a page could take a path from."""
-    pages = [(index, row) for index, row in enumerate(rows) if row.page]
-    return [
-        row
-        for index, row in enumerate(rows)
-        if row.page
-        or any(_takes(row, page, later=at > index, slash=slash) for at, page in pages)
-    ]
+def _pruned(rows: Sequence[ScopeRow], pages: _Starts, *, slash: bool) -> list[ScopeRow]:
+    """Keep the pages and each other row one of `pages` could take a path from."""
+    kept: list[ScopeRow] = []
+    for index, row in enumerate(rows):
+        bare = _bare(row, slash=slash)
+        if row.page or any(
+            _takes(row, page, later=at > index, bare=bare)
+            for at, page in pages.near(row, past=-1 if bare else index)
+        ):
+            kept.append(row)
+    return kept
 
 
 def _shares(other: ScopeRow, page: ScopeRow) -> bool:
     """Return whether a link the URL pattern of `page` matches may reach `other`."""
-    if page.literal and page.whole:
-        return other.matches(page.heads[0])
-    return _related(other, page)
+    return not (page.literal and page.whole) or other.matches(page.heads[0])
 
 
-def _others(rows: Sequence[ScopeRow], *, slash: bool) -> tuple[str, ...]:
+def _others(
+    rows: Sequence[ScopeRow], pages: _Starts, *, slash: bool
+) -> tuple[str, ...]:
     """Return the URL pattern of each route that is no page a page pattern may reach.
 
     A page pattern is wider than its regex, so the routes come from every row by their
     literal starts, and a slash the server appends is matched as well.
     """
-    pages = [row for row in rows if row.page]
     found = [
         row.glob
         for row in rows
-        if not row.page and any(_shares(row, page) for page in pages)
+        if not row.page and any(_shares(row, page) for _at, page in pages.near(row))
     ]
     if slash and any(
-        not (page.glob.endswith(_SLASH) or (page.literal and page.whole))
-        for page in pages
+        row.page and not (row.glob.endswith(_SLASH) or (row.literal and row.whole))
+        for row in rows
     ):
         found += [glob[:-1] for glob in found if glob.endswith(_SLASH)]
     return tuple(dict.fromkeys(found))
@@ -568,53 +615,61 @@ def _slashed() -> bool:
     return bool(settings.APPEND_SLASH) and middleware_installed(_COMMON)
 
 
-def _rows(urlconf: str | None) -> list[ScopeRow]:
-    """Return every row of the URLconf `urlconf` names, in resolution order."""
-    return list(_walk(get_resolver(urlconf).url_patterns, _Part(), None, None))
-
-
-def _translated(entries: Iterable[URLPattern | URLResolver]) -> bool:
-    """Return whether a route or regex among `entries`, at any depth, is translated."""
-    for entry in entries:
-        pattern = entry.pattern
-        if isinstance(pattern, _WORDED) and translated_route(pattern):
-            return True
-        if isinstance(entry, URLResolver) and _translated(entry.url_patterns):
-            return True
-    return False
+def _worded(entry: URLPattern | URLResolver) -> bool:
+    """Return whether the route or the regex of `entry` is translated."""
+    pattern = entry.pattern
+    return isinstance(pattern, _WORDED) and translated_route(pattern)
 
 
 @memo(SETTINGS, ROUTES, maxsize=64)
-def _translated_urlconf(urlconf: str | None) -> bool:
+def _translated_urlconf(urlconf: Urlconf | None) -> bool:
     """Return whether a route of the URLconf `urlconf` names reads per language."""
     require_route_contract()
-    return _translated(get_resolver(urlconf).url_patterns)
-
-
-def _language(urlconf: str | None) -> str | None:
-    """Return the language the routes of `urlconf` read in, the key the trie shares."""
-    return route_language(translated=_translated_urlconf(urlconf))
+    # A translated include decides by itself, so the walk stops at it.
+    routes = walk(
+        get_resolver(urlconf),
+        (),
+        lambda state, include: None if _worded(include) else state,
+    )
+    return any(_worded(entry) for _state, entry in routes)
 
 
 @memo(SETTINGS, ROUTES, maxsize=64)
-def _walked(urlconf: str | None, language: str | None) -> tuple[ScopeRow, ...]:
+def moves_with_language(urlconf: Urlconf | None) -> bool:
+    """Return whether an address of `urlconf` differs between the active languages.
+
+    Django takes a language prefix at the top of a URLconf alone.
+    """
+    top = get_resolver(urlconf).url_patterns
+    prefixed = any(isinstance(entry.pattern, LocalePrefixPattern) for entry in top)
+    return prefixed or _translated_urlconf(urlconf)
+
+
+def _language(urlconf: Urlconf | None) -> str | None:
+    """Return the language the routes of `urlconf` read in, the key the trie shares."""
+    return route_language(translated=True) if _translated_urlconf(urlconf) else None
+
+
+@memo(SETTINGS, ROUTES, maxsize=64)
+def _walked(urlconf: Urlconf | None, language: str | None) -> tuple[ScopeRow, ...]:
     """Return every row of the URLconf in `language`, held until the routes move."""
     if language is None:
-        return tuple(_rows(urlconf))
+        return tuple(_walk(get_resolver(urlconf)))
     with translation.override(language):
-        return tuple(_rows(urlconf))
+        return tuple(_walk(get_resolver(urlconf)))
 
 
 def _table(prefix: str, every: Sequence[ScopeRow]) -> RouteScope:
     """Build the table of `every` row under the script prefix, pruned and encoded."""
     slash = _slashed()
-    rows = _pruned(every, slash=slash)
+    pages = _Starts((index, row) for index, row in enumerate(every) if row.page)
+    rows = _pruned(every, pages, slash=slash)
     table = {"base": prefix, "slash": slash, "routes": [row.encoded() for row in rows]}
     body = json.dumps(table, separators=(",", ":")).encode()
     digest = hashlib.sha256(body).hexdigest()[:_DIGEST]
     return RouteScope(
         rows=tuple(rows),
-        others=_others(every, slash=slash),
+        others=_others(every, pages, slash=slash),
         base=prefix,
         slash=slash,
         body=body,
@@ -623,7 +678,7 @@ def _table(prefix: str, every: Sequence[ScopeRow]) -> RouteScope:
 
 
 @memo(SETTINGS, ROUTES, maxsize=64)
-def _scope(prefix: str, urlconf: str | None, language: str | None) -> RouteScope:
+def _scope(prefix: str, urlconf: Urlconf | None, language: str | None) -> RouteScope:
     """Build the table of the URLconf in `language` under the script prefix."""
     return _table(prefix, _walked(urlconf, language))
 
@@ -656,7 +711,7 @@ _VISIBILITY: Final = Memo[RouteVisibility](depends=(SETTINGS,))
 
 
 def _read_gates(
-    urlconf: str | None, language: str | None, stamp: AccessStamp | None
+    urlconf: Urlconf | None, language: str | None, stamp: AccessStamp | None
 ) -> _Gates:
     """Read the gate of every row of the URLconf in `language`."""
     rows = _walked(urlconf, language)
@@ -667,7 +722,7 @@ def _read_gates(
     return _Gates(rows, gates, sets, public=public, stamp=stamp)
 
 
-type _Table = tuple[str | None, str | None]
+type _Table = tuple[Urlconf | None, str | None]
 """The URLconf a table is built from and the language its routes read in."""
 
 _GATES: Final = BoundedCache[_Table, _Gates](
@@ -695,9 +750,9 @@ def _gates(table: _Table) -> _Gates:
     return held
 
 
-def _current() -> _Table:
-    """Return the URLconf of this thread and the language its routes read in."""
-    urlconf = get_urlconf()
+def _table_of(urlconf: Urlconf | None = None) -> _Table:
+    """Return `urlconf`, the active one by default, and the language it reads in."""
+    urlconf = urlconf or current_urlconf()
     return urlconf, _language(urlconf)
 
 
@@ -727,9 +782,9 @@ def _visible(
     return held[1]
 
 
-def route_rows() -> list[ScopeRow]:
-    """Return every row of the URLconf of this thread, none of them pruned."""
-    return _rows(get_urlconf())
+def route_rows(urlconf: Urlconf | None = None) -> tuple[ScopeRow, ...]:
+    """Return every row of `urlconf`, the active one by default, none of them pruned."""
+    return _walked(*_table_of(urlconf))
 
 
 def route_scope() -> RouteScope:
@@ -737,10 +792,10 @@ def route_scope() -> RouteScope:
 
     A visitor gets it only while every row shows to everyone, see `visitor_scope`.
     """
-    return _scope(get_script_prefix(), *_current())
+    return _scope(get_script_prefix(), *_table_of())
 
 
-def public_routes(urlconf: str | None) -> bool:
+def public_routes(urlconf: Urlconf | None) -> bool:
     """Return whether every row of the URLconf `urlconf` names shows to everyone."""
     return _gates((urlconf, _language(urlconf))).public
 
@@ -750,32 +805,34 @@ def visitor_scope(request: HttpRequest | None) -> RouteScope:
 
     A row shows when `ROUTE_VISIBILITY` admits the visitor, and the rest are pruned.
     """
-    table = _current()
+    table = _table_of()
     return _visible(request, get_script_prefix(), table, _gates(table))
 
 
-def stranded_pages() -> list[Stranded]:
-    """Return each page of the URLconf of this thread the router loads as a document.
+def stranded_pages(urlconf: Urlconf | None = None) -> list[Stranded]:
+    """Return each page of `urlconf` the router loads as a document.
 
     The table cannot carry the route of the page, or a row before it is wider than the
-    route it stands for and may take a path of the page.
+    route it stands for and may take a path of the page. The active URLconf is default.
     """
-    rows = route_rows()
+    rows = route_rows(urlconf)
     slash = _slashed()
+    wider = _Starts((index, row) for index, row in enumerate(rows) if not row.exact)
     found = [Stranded(route) for row in rows for route in row.lost]
     for index, page in enumerate(rows):
         if not page.page:
             continue
-        by = next(
+        first = min(
             (
-                other.route
-                for other in rows[:index]
-                if not other.exact and _takes(other, page, later=True, slash=slash)
+                at
+                for at, other in wider.near(page)
+                if at < index
+                and _takes(other, page, later=True, bare=_bare(other, slash=slash))
             ),
-            None,
+            default=None,
         )
-        if by is not None:
-            found.append(Stranded(page.route, by))
+        if first is not None:
+            found.append(Stranded(page.route, rows[first].route))
     return found
 
 
@@ -799,7 +856,7 @@ def scope_view(request: HttpRequest, digest: str) -> HttpResponse:
 
     Only a table that shows every row to everyone is public, another digest revalidates.
     """
-    table = _current()
+    table = _table_of()
     gates = _gates(table)
     found = _visible(request, get_script_prefix(), table, gates)
     response = HttpResponse(found.body, content_type="application/json")
@@ -820,6 +877,7 @@ __all__ = [
     "RouteScope",
     "ScopeRow",
     "Stranded",
+    "moves_with_language",
     "public_routes",
     "regex_head",
     "route_rows",

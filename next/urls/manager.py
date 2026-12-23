@@ -26,7 +26,7 @@ from .backends import PageBackend
 from .resolver import TrieURLResolver
 from .scope import SCOPE_URL_NAME, scope_view
 from .signals import page_backend_loaded, routes_reloaded
-from .urlconf import MountedPatterns
+from .urlconf import APP_NAME, MountedPatterns
 
 
 if TYPE_CHECKING:
@@ -313,7 +313,7 @@ class _LazyResolverSlot(MountedPatterns):
         return 1
 
 
-app_name = "next"
+app_name = APP_NAME
 urlpatterns = _LazyResolverSlot()
 FRAMEWORK.attach(urlpatterns.reset)
 

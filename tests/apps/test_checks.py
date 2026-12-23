@@ -1,14 +1,21 @@
 from __future__ import annotations
 
+import sys
+from types import ModuleType
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 from django.conf import settings
+from django.contrib import admin
+from django.contrib.admin.apps import AdminConfig
+from django.contrib.auth import get_user_model
 from django.core.checks import ERROR, WARNING, Warning as DjangoWarning
 from django.test import override_settings
+from django.urls import path
 
 from next.apps.checks import (
+    check_admin_order,
     check_csrf_header_name,
     check_csrf_token_state,
     check_silenced_checks_known,
@@ -20,9 +27,13 @@ from next.apps.codes import W_APPS_SILENCED_CHECK_UNKNOWN
 from next.checks import CheckCode
 from next.csrf import token_contract
 from tests.support import check_ids
+from tests.support.urlconfs import run_cold, two_hosts
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from django.core.checks import CheckMessage
     from django.http import HttpRequest
 
 
@@ -302,3 +313,113 @@ class TestCsrfHeaderName:
         assert repr(name) in error.msg
         assert "HTTP_X_CSRFTOKEN" in error.hint
         assert error.obj is settings
+
+
+class ProjectAdminConfig(AdminConfig):
+    """A project admin app that discovers the admin modules like the stock one."""
+
+
+_ADMIN = "django.contrib.admin"
+_SIMPLE_ADMIN = "django.contrib.admin.apps.SimpleAdminConfig"
+_PROJECT_ADMIN = f"{__name__}.{ProjectAdminConfig.__name__}"
+_ADMIN_URLCONF = """
+from django.contrib import admin
+from django.urls import include, path
+
+urlpatterns = [path("admin/", admin.site.urls), path("", include("next.urls"))]
+"""
+_CHANGELIST = """
+from django.urls import NoReverseMatch, reverse
+
+from next.apps.checks import check_admin_order
+
+try:
+    print(reverse("admin:auth_user_changelist"))
+except NoReverseMatch:
+    print("lost")
+print(*(message.id for message in check_admin_order(app_configs=None)))
+"""
+
+
+class TestAdminOrder:
+    """`next.apps.E008` reports the admin URLs `next` above the admin app loses."""
+
+    @pytest.fixture(autouse=True)
+    def _undiscovered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(admin, "autodiscover", lambda: None)
+
+    @staticmethod
+    def _found(
+        monkeypatch: pytest.MonkeyPatch, above: list[str], below: list[str], *steps: str
+    ) -> list[CheckMessage]:
+        """Check a project whose URLconf reads the admin and registers in `steps`."""
+        urlconf = ModuleType("admin_order_urls")
+        urlconf.urlpatterns = []
+        monkeypatch.setitem(sys.modules, urlconf.__name__, urlconf)
+        installed = [*above, *settings.INSTALLED_APPS, *below]
+        with override_settings(INSTALLED_APPS=installed, ROOT_URLCONF="next.urls"):
+            site = admin.AdminSite()
+            for step in steps:
+                if step == "register":
+                    site.register(get_user_model())
+                else:
+                    urlconf.urlpatterns.append(path("admin/", site.urls))
+            with override_settings(ROOT_URLCONF=urlconf.__name__):
+                return check_admin_order(app_configs=None)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [pytest.param(_ADMIN, id="stock"), pytest.param(_PROJECT_ADMIN, id="subclass")],
+    )
+    def test_a_registered_model_without_routes_is_an_error(
+        self, monkeypatch: pytest.MonkeyPatch, entry: str
+    ) -> None:
+        [error] = self._found(monkeypatch, [], [entry], "route", "register")
+
+        assert (error.id, error.level, error.obj) == ("next.apps.E008", ERROR, settings)
+        assert f"'next' above {_ADMIN!r}" in error.msg
+        assert "the admin routes no page of auth.User." in error.msg
+        assert error.hint == f"Move {_ADMIN!r} above 'next' in INSTALLED_APPS."
+
+    @pytest.mark.parametrize(
+        ("above", "below", "steps"),
+        [
+            pytest.param([_ADMIN], [], ("route", "register"), id="admin-above"),
+            pytest.param([_PROJECT_ADMIN], [], ("route", "register"), id="subclass"),
+            pytest.param([], [_SIMPLE_ADMIN], ("route", "register"), id="simple"),
+            pytest.param([], [_ADMIN], ("register", "route"), id="routed-in-time"),
+            pytest.param([], [_ADMIN], ("register",), id="admin-not-routed"),
+            pytest.param([], [], (), id="no-admin"),
+        ],
+    )
+    def test_any_other_setup_is_silent(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        above: list[str],
+        below: list[str],
+        steps: tuple[str, ...],
+    ) -> None:
+        assert self._found(monkeypatch, above, below, *steps) == []
+
+    @pytest.mark.parametrize(
+        ("above", "below", "found"),
+        [
+            pytest.param([_ADMIN], [], ["/admin/auth/user/"], id="admin-above"),
+            pytest.param([], [_ADMIN], ["lost", "next.apps.E008"], id="next-above"),
+        ],
+    )
+    def test_the_order_decides_the_admin_urls_of_a_fresh_process(
+        self, tmp_path: Path, above: list[str], below: list[str], found: list[str]
+    ) -> None:
+        (tmp_path / "ordered_admin_urls.py").write_text(_ADMIN_URLCONF)
+
+        with (
+            override_settings(
+                INSTALLED_APPS=[*above, *settings.INSTALLED_APPS, *below]
+            ),
+            two_hosts(tmp_path, main="ordered_admin_urls", sub="ordered_admin_urls"),
+        ):
+            completed = run_cold(tmp_path, _CHANGELIST)
+
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout.split() == found

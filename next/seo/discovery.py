@@ -17,6 +17,7 @@ from next.pages.access import routed_pages
 from next.pages.responses import cache_control
 from next.stamps import all_fresh, snapshot
 from next.urls.manager import SEO_ROUTES, route_manager
+from next.urls.urlconf import mount_in
 from next.utils import TreeSource, app_holding, load_tree_source, walk_page_tree
 
 from .errors import SeoSourceImportError
@@ -29,8 +30,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from next.pages.responses import CacheControl
+    from next.urlconfs import Urlconf
     from next.urls import RouteManager
-    from next.utils import PageRoot
+    from next.utils import PageRoot, TreeMount
 
     from .registry import SitemapItemsEntry
 
@@ -72,7 +74,6 @@ class SeoRoot:
 
     root: PageRoot
     label: str
-    section: str
     trails: Mapping[str, Path]
     sitemap: SeoSource | None = None
     skip_names: frozenset[str] = frozenset()
@@ -100,6 +101,15 @@ class SeoRoot:
     def stale(self) -> bool:
         """Whether a source file was created, deleted or modified since discovery."""
         return not all_fresh(self.stamps)
+
+
+@dataclass(frozen=True, slots=True)
+class MountedRoot:
+    """One page tree under its first address in a URLconf, with its section there."""
+
+    root: SeoRoot
+    at: TreeMount
+    section: str
 
 
 def source_stamps(tree: Path) -> tuple[tuple[Path, int | None], ...]:
@@ -174,23 +184,35 @@ def discover_seo_roots(manager: RouteManager) -> tuple[SeoRoot, ...]:
     found = routed_page_trees(manager)
     stamps = [source_stamps(root.path) for root, _skip in found]
     sitemaps = [load_source(root.path / SITEMAP_MODULE) for root, _skip in found]
-    labels = [
-        section_label(root.path, None if source is None else source.module)
-        for (root, _skip), source in zip(found, sitemaps, strict=True)
-    ]
     return tuple(
         SeoRoot(
             root=root,
-            label=label,
-            section=section,
+            label=section_label(root.path, None if sitemap is None else sitemap.module),
             trails=dict(sorted(routed_pages(walk_page_tree(root.path, skip_names)))),
             sitemap=sitemap,
             skip_names=skip_names,
             stamps=stamp,
         )
-        for (root, skip_names), stamp, sitemap, label, section in zip(
-            found, stamps, sitemaps, labels, unique_labels(labels), strict=True
+        for (root, skip_names), stamp, sitemap in zip(
+            found, stamps, sitemaps, strict=True
         )
+    )
+
+
+def mounted_roots(
+    roots: Iterable[SeoRoot], urlconf: Urlconf | None
+) -> tuple[MountedRoot, ...]:
+    """Return the trees with an address in `urlconf`, in router order.
+
+    A shared label is numbered among them alone, so no other host moves a section.
+    """
+    held = [
+        (root, at) for root in roots if (at := mount_in(root.root, urlconf)) is not None
+    ]
+    sections = unique_labels(root.label for root, _at in held)
+    return tuple(
+        MountedRoot(root, at, section)
+        for (root, at), section in zip(held, sections, strict=True)
     )
 
 
@@ -222,6 +244,7 @@ __all__ = [
     "SLUG",
     "SOURCE_NAMES",
     "BrokenSource",
+    "MountedRoot",
     "SeoRoot",
     "SeoSource",
     "declared_cache",
@@ -229,6 +252,7 @@ __all__ = [
     "discover_seo_roots",
     "forget_page_tree_roots",
     "load_source",
+    "mounted_roots",
     "page_tree_roots",
     "section_label",
     "source_stamps",

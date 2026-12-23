@@ -5,7 +5,15 @@ from next.pages.loaders import reset_module_memo
 from next.pages.responses import NO_STORE, cache_control
 from next.seo import PageTreeSitemapBackend, SitemapBackend
 from next.seo.backends import shortest_cache
-from tests.support import POSTS_ITEMS, routed, write_page, write_tree
+from tests.support import (
+    POSTS_ITEMS,
+    routed,
+    write_app,
+    write_page,
+    write_tree,
+    write_urlconf,
+)
+from tests.support.urlconfs import two_hosts
 
 
 class _Bare(SitemapBackend):
@@ -133,3 +141,48 @@ class TestPageTreeSitemapBackend:
             write_page(root, "late")
             reset_module_memo()
             assert backend.static_trails(seo_root, options) is not listed
+
+
+class _Idle(_Bare):
+    """A backend that serves nowhere."""
+
+    def serves(self) -> bool:
+        """Answer that no URLconf has a section."""
+        return False
+
+
+class TestServesIn:
+    """A backend serves a URLconf as it serves at all, the page trees by address."""
+
+    @pytest.mark.parametrize(
+        ("backend", "expected"),
+        [
+            pytest.param(_Bare, True, id="serving"),
+            pytest.param(_Idle, False, id="idle"),
+        ],
+    )
+    def test_the_default_follows_serves(self, backend, expected) -> None:
+        assert backend({}).serves_in("any_urls") is expected
+
+    @pytest.mark.parametrize(
+        ("urlconf", "expected"),
+        [
+            pytest.param("sitemap_urls", True, id="with-a-sitemap"),
+            pytest.param("plain_urls", False, id="without-a-sitemap"),
+            pytest.param("empty_urls", False, id="without-a-tree"),
+        ],
+    )
+    def test_a_page_tree_serves_where_it_is_included(
+        self, tmp_path, urlconf, expected
+    ) -> None:
+        for app in ("shop", "press"):
+            write_app(tmp_path, app)
+        (tmp_path / "shop" / "pages" / "sitemap.py").write_text("")
+        main = write_urlconf(tmp_path, "sitemap_urls", 'path("s/", pages("shop"))')
+        sub = write_urlconf(tmp_path, "plain_urls", 'path("p/", pages("press"))')
+        empty = write_urlconf(tmp_path, "empty_urls")
+
+        with two_hosts(
+            tmp_path, "shop", "press", main=main, sub=sub, declared=[sub, empty]
+        ):
+            assert PageTreeSitemapBackend({}).serves_in(urlconf) is expected

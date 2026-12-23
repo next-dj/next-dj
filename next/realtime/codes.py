@@ -207,7 +207,8 @@ E_REALTIME_INTROSPECTION_TOKEN_MISSING: Final = CheckCode("next.realtime.E042")
 
 The endpoint uses its stock caller check, and `REALTIME['GATEWAY_TOKEN']` is no
 non-empty string. `None` refuses every gateway, and any other value raises at the first
-call. Setting a long random token, or overriding `authorize` in a subclass, clears it.
+call. Each served URLconf is read, and the message names it when the project serves
+several. A long random token, or an `authorize` overridden in a subclass, clears it.
 """
 
 E_REALTIME_HANDLERS_INVALID: Final = CheckCode("next.realtime.E043")
@@ -313,7 +314,7 @@ W_REALTIME_BROKER_PROCESS_LOCAL: Final = CheckCode("next.realtime.W007")
 
 The configured broker class is `MemoryBroker` or a subclass of it. Realtime is in use
 when `NEXT_FRAMEWORK` sets a non-empty `REALTIME` mapping, an `@on` handler is
-registered, the URLconf routes the ticket introspection view, or a routed `page.py`
+registered, a served URLconf routes the ticket introspection view, or a routed `page.py`
 holds a `TopicStream`. A project that never touches realtime gets no warning. With
 several workers or hosts a publish reaches only its own process. The check carries
 `deploy=True`. Selecting `next.realtime.RedisBroker` or another shared `BrokerBackend`

@@ -354,11 +354,15 @@ App order in ``INSTALLED_APPS``
 
 Django runs every ``AppConfig.ready`` during application population, in ``INSTALLED_APPS`` order, so an app listed above ``next`` registers before ``NextFrameworkConfig.ready`` runs and an app listed below it registers after.
 For the registries on this page that ordering does not change the outcome.
-``NextFrameworkConfig.ready`` connects the framework receivers, binds the port slots, imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` modules of every app outside Django and next.dj, so upstream handlers register there, then installs the components and runs component discovery, and none of those steps read the kind, stem, placeholder, provider, named-dependency, or patch-verb registries.
+``NextFrameworkConfig.ready`` connects the framework receivers, binds the port slots, imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` modules of every app outside Django and next.dj, so upstream handlers register there, then imports the served URLconfs, every routed ``page.py``, and every ``component.py``, and none of those steps read the kind, stem, placeholder, provider, named-dependency, or patch-verb registries.
 Each of those registries is read on the first render, the first dispatch, or the first ``manage.py check``, and the watch specs are resolved when the autoreload watcher starts, all of which happen after application population finishes.
 What matters is that the call sits in ``ready`` rather than in request-time code, not where the app sits in the list.
 
-One conflict does depend on the order.
+An app whose ``ready`` registers what a URLconf reads as it imports does depend on the order, and it belongs above ``next``.
+The Django admin is such an app, because ``admin.site.urls`` lists the models registered by then, and :checkcode:`next.apps.E008` reports an admin below ``next`` whose models have no URL.
+With ``LAZY_COMPONENT_MODULES`` on, startup imports no URLconf, and the order is free there as well.
+
+One conflict depends on the order too.
 ``default_kinds`` and ``default_placeholders`` reject a second registration of an existing name with different parameters, and the framework registers ``css``, ``js``, ``module``, ``styles``, and ``scripts`` from its own ``ready``.
 An app that reuses one of those names with different parameters fails at startup either way, and its position in ``INSTALLED_APPS`` only decides which ``ready`` call raises.
 
@@ -801,7 +805,8 @@ Position the app relative to ``next`` in ``INSTALLED_APPS`` by what it registers
    ]
 
 For every registry on this page the position does not change the outcome, as *App order in* ``INSTALLED_APPS`` above explains.
-A port wrapper is the case that does, because ``NextFrameworkConfig.ready()`` binds every port slot and the wrapper reads that binding, so a package that wraps a port has to be listed after ``next``.
+A port wrapper is a case that does, because ``NextFrameworkConfig.ready()`` binds every port slot and the wrapper reads that binding, so a package that wraps a port has to be listed after ``next``.
+A package whose ``ready`` registers what a URLconf reads as it imports, as the Django admin does, is listed above ``next``.
 A package that reuses an existing kind or placeholder name with different parameters fails at startup either way, and its position only decides which ``ready`` call raises.
 
 Declare the dependency on next.dj under its distribution name, with the release the extension was developed against as its lower bound.

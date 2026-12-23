@@ -14,9 +14,11 @@ from next.defer.checks.calls import (
     mints_tokens,
 )
 from next.pages.checks.composed import component_templates
+from tests.support import write_app, write_urlconf
 from tests.support.access import COMPONENTS
 from tests.support.checks import run_check, write_files
 from tests.support.trees import routed
+from tests.support.urlconfs import two_hosts
 
 
 _PAGE = "from next import page\n\npage.public()\n"
@@ -416,6 +418,44 @@ class TestDeclaredProps:
         module = _PROPS.replace("def title(n: str)", "def title(n: str, team: int)")
         files = {"[int:team]/page.py": _PAGE, "[int:team]/template.djx": "<p></p>"}
         assert self._messages(tmp_path, module, "{{ title }}", **files) == []
+
+    @pytest.mark.parametrize(
+        "several",
+        [pytest.param(False, id="one-urlconf"), pytest.param(True, id="two-urlconfs")],
+    )
+    @pytest.mark.parametrize(
+        ("route", "ids"),
+        [
+            pytest.param("t/<int:team>/", [], id="captured"),
+            pytest.param("other/", ["next.defer.W003"], id="uncaptured"),
+        ],
+    )
+    def test_every_address_of_a_tree_gives_its_kwargs(
+        self, tmp_path: Path, route: str, ids: list[str], *, several: bool
+    ) -> None:
+        module = _PROPS.replace("def title(n: str)", "def title(n: str, team: int)")
+        write_app(tmp_path, "cards", {"pages": ("home",)})
+        write_files(
+            tmp_path / "cards" / "pages" / "_components" / "box",
+            {"component.py": module, "component.djx": "{{ title }}"},
+        )
+        first = ('path("a/", pages("cards"))',)
+        second = (f'path("{route}", pages("cards", namespace="b"))',)
+        main = write_urlconf(
+            tmp_path, "cards_main_urls", *first, *(() if several else second)
+        )
+        sub = write_urlconf(tmp_path, "cards_sub_urls", *second) if several else main
+
+        with two_hosts(
+            tmp_path,
+            "cards",
+            main=main,
+            sub=sub,
+            framework={"COMPONENT_BACKENDS": COMPONENTS},
+        ):
+            messages = check_declared_props()
+
+        assert [message.id for message in messages] == ids
 
     def test_a_refused_route_captures_nothing(self, tmp_path: Path) -> None:
         module = _PROPS.replace("def title(n: str)", "def title(n: str, team: int)")

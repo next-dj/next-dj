@@ -18,8 +18,8 @@ Every command runs the system checks first like any Django command, so ``--skip-
 routes
 ------
 
-``manage.py routes`` prints one row per routed page, in resolution order, with the columns below.
-``Loading`` and ``Error`` appear only when a listed page has a boundary file in its layout chain, and ``Intercept`` only when an intercepting page is listed.
+``manage.py routes`` prints one row per address of every routed page, in resolution order, with the columns below.
+``Loading`` and ``Error`` appear only when a listed page has a boundary file in its layout chain, ``Intercept`` only when an intercepting page is listed, and ``URLconf`` only when :ref:`NEXT_FRAMEWORK["URLCONFS"] <ref-settings-urlconfs>` adds a URLconf to ``ROOT_URLCONF``.
 
 .. list-table::
    :header-rows: 1
@@ -27,8 +27,11 @@ routes
 
    * - Column
      - Content
+   * - ``URLconf``
+     - The URLconf the address belongs to.
+       The rows of ``ROOT_URLCONF`` come first, then those of each ``URLCONFS`` entry in its order.
    * - ``URL``
-     - The absolute route in Django :func:`~django.urls.path` syntax, from the root URLconf.
+     - The absolute route in Django :func:`~django.urls.path` syntax, from the top of its URLconf.
    * - ``Name``
      - The namespaced reverse name.
    * - ``File``
@@ -58,7 +61,8 @@ An intercepting page is listed right after the row of the page it sits over, in 
 Its row repeats the ``URL`` of that page, reads ``-`` under ``Name`` because the page has no route of its own, names its own ``page.py`` or ``template.djx`` under ``File``, and shows under ``Access`` the rule of the target joined with the chain of its own file.
 A page inside a route group shows the group in its ``File`` path, while its ``URL`` and ``Name`` leave the group out.
 
-A tree of ``next.urls`` is listed only when the root URLconf includes ``next.urls``.
+A page has a row for each include that routes its tree, whether one URLconf holds the includes or several do.
+A tree of ``next.urls`` is listed under each served URLconf that includes ``next.urls``.
 Apart from intercepting pages, the table lists exactly the routed pages, so a page whose route the URL parser refuses and a ``page.py`` with no body source to render are left out.
 Under :func:`~django.conf.urls.i18n.i18n_patterns` a URL carries the prefix of ``LANGUAGE_CODE``.
 :ref:`topics-file-router-trees` covers where each tree routes.
@@ -66,7 +70,8 @@ Under :func:`~django.conf.urls.i18n.i18n_patterns` a URL carries the prefix of `
 permissions
 -----------
 
-``manage.py permissions`` prints the access rule of every page, every intercepting page, every action, every component whose ``component.py`` declares access, and every other view of the URLconf, with the columns below.
+``manage.py permissions`` prints the access rule of every page, every intercepting page, every action, every component whose ``component.py`` declares access, and every other view of the served URLconfs, with the columns below.
+``URLconf`` appears only when the project serves several.
 
 .. list-table::
    :header-rows: 1
@@ -74,6 +79,8 @@ permissions
 
    * - Column
      - Content
+   * - ``URLconf``
+     - The URLconf a page, an intercepting page, or a view answers in, and ``-`` for an action or a component, which belongs to none.
    * - ``Kind``
      - ``page``, ``intercept``, ``action``, ``component``, or ``view``.
    * - ``Endpoint``
@@ -160,7 +167,7 @@ Its ``Sources`` names the files of the target chain first and the files of its o
 The target alone decides the default login, so an intercepting page that declares nothing over a public target reads ``public``.
 A zone GET that the intercepting page serves checks this one rule.
 
-The ``view`` rows walk the patterns of ``django.urls.get_resolver()`` through every include in URLconf order and leave out the patterns of the page trees, which already have ``page`` rows.
+The ``view`` rows walk the patterns of each served URLconf through every include in URLconf order and leave out the patterns of the page trees, which already have ``page`` rows.
 They show without the middleware too, as ``?`` for a view that decides access in its own code, a view behind Django's :func:`~django.contrib.auth.decorators.login_required` among them, so the table lists everything the project answers.
 ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` closes the pages and the actions alone, so ``/exports/`` above reads ``?`` under the key, and a listed ``LoginRequiredMiddleware`` would make it ``login (middleware)``.
 ``/sw.js`` reads ``no login`` rather than ``public``, since ``login_not_required`` tells only that the middleware lets the view through, while ``/_next/csrf/`` is a view of the framework that answers anyone.
@@ -170,6 +177,9 @@ The dispatch view carries a ``next_access_kind`` attribute naming the kind of ro
 
 ``manage.py permissions <url>`` narrows the table to the page the URL resolves to, the intercepting pages over it, the actions declared in its directory or beside those intercepting pages, and the declaring components its composed template renders, nested ones included.
 A URL that resolves to a view outside the page trees prints the row of that view alone, and a URL that resolves to nothing is a ``CommandError``.
+The URL resolves in ``ROOT_URLCONF``, and ``--urlconf <dotted path>`` picks another served URLconf.
+The page and its intercepting pages are listed at their addresses in that URLconf alone.
+``--urlconf`` without a URL, or with a URLconf the project does not serve, is a ``CommandError``.
 The rule of an action is its owner rule and its ``Meta`` guard, the same rule the dispatcher enforces, since the rules of the posted origin page and of an intercepting page serving the POST join only per request, see :doc:`/content/security/actions`.
 The owner rule of an action declared beside an intercepting page is the joined rule its ``intercept`` row shows.
 
@@ -192,6 +202,7 @@ Each ``@page.metadata`` callable of the page follows under ``*``, since a callab
 Every file is named by its absolute path.
 The path resolves under the language its prefix names, ``LANGUAGE_CODE`` without one, so a translated path under :func:`~django.conf.urls.i18n.i18n_patterns` reaches its page.
 A path that resolves to no URL, or to a view that is no page, is a ``CommandError``.
+``--urlconf <dotted path>`` names the served URLconf the path resolves in, ``ROOT_URLCONF`` by default.
 
 ``--zone <name>`` shows the intercepting page that a zone GET of that zone on the path serves, picked as the view picks it.
 Its chain runs the chain of the target, then each ``page.py`` from the marked directory down, then the intercepting page itself, and leaves out every ``page.py`` above the marked directory.

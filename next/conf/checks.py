@@ -26,7 +26,7 @@ from .merge import (
     UNSET,
     WARNED_KEYS,
     accepted_value,
-    expected_type,
+    misfit_sentence,
 )
 from .settings import NextFrameworkSettings, user_settings
 from .shapes import misfits, text
@@ -125,8 +125,7 @@ def _wrong_type_errors(raw: dict[str, Any]) -> list[CheckMessage]:
     """
     return [
         E_CONF_WRONG_SHAPE.emit(
-            f"NEXT_FRAMEWORK[{key!r}] must be {expected_type(key)}, "
-            f"got {type(raw[key]).__name__!r}. The settings keep its default and "
+            f"{misfit_sentence(key, raw[key])} The settings keep its default and "
             "every page and action request raises ImproperlyConfigured until it "
             "is fixed.",
             hint=_SILENCE_HINT,

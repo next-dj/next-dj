@@ -27,6 +27,7 @@ VALID_TYPED_VALUES: dict[str, object] = {
     "COMPONENT_BACKENDS": [],
     "ASSET_BACKENDS": [],
     "TEMPLATE_LOADERS": [],
+    "URLCONFS": ["next.urls"],
     "URL_NAME_TEMPLATE": "page_{name}",
     "URL_RESOLVER": "next.urls.TrieURLResolver",
     "ROUTE_VISIBILITY": "next.urls.PageRuleVisibility",
@@ -74,6 +75,7 @@ class TestValueTypeErrors:
             ("COMPONENT_BACKENDS", {}),
             ("ASSET_BACKENDS", {}),
             ("TEMPLATE_LOADERS", {}),
+            ("URLCONFS", "next.urls"),
             ("URL_NAME_TEMPLATE", []),
             ("URL_RESOLVER", []),
             ("DEPENDENCY_RESOLVER", []),
@@ -93,6 +95,7 @@ class TestValueTypeErrors:
             "list_key_given_dict",
             "list_key_given_dict_static",
             "list_key_given_dict_loaders",
+            "path_list_key_given_str",
             "str_key_given_list",
             "str_key_given_list_resolver",
             "str_key_given_list_deps_resolver",
@@ -259,26 +262,35 @@ class TestSilencing:
 class TestMessageWording:
     """Golden message texts stay stable for the documentation phase."""
 
-    def test_error_message_text(self) -> None:
-        with written({"PAGE_BACKENDS": "x"}):
+    @pytest.mark.parametrize(
+        ("written_settings", "sentence"),
+        [
+            pytest.param(
+                {"PAGE_BACKENDS": "x"},
+                "NEXT_FRAMEWORK['PAGE_BACKENDS'] must be a list or a tuple, got 'str'.",
+                id="list",
+            ),
+            pytest.param(
+                {"STRICT_CONTEXT": "False"},
+                "NEXT_FRAMEWORK['STRICT_CONTEXT'] must be a bool, got 'str'.",
+                id="bool",
+            ),
+            pytest.param(
+                {"URLCONFS": ["next.urls", 5]},
+                "NEXT_FRAMEWORK['URLCONFS'][1] must be a dotted path, got 5.",
+                id="path-in-a-list",
+            ),
+        ],
+    )
+    def test_error_message_text(
+        self, written_settings: dict[str, object], sentence: str
+    ) -> None:
+        with written(written_settings):
             (message,) = check_next_framework_value_types()
+        assert message.id == "next.conf.E005"
         assert message.msg == (
-            "NEXT_FRAMEWORK['PAGE_BACKENDS'] must be a list or a tuple, got 'str'. "
-            "The settings keep its default and every page and action request "
-            "raises ImproperlyConfigured until it is fixed."
-        )
-        assert message.hint == (
-            "Fix the value in settings.NEXT_FRAMEWORK, or silence this check "
-            "by adding its id to SILENCED_SYSTEM_CHECKS."
-        )
-
-    def test_bool_message_text(self) -> None:
-        with written({"STRICT_CONTEXT": "False"}):
-            (message,) = check_next_framework_value_types()
-        assert message.msg == (
-            "NEXT_FRAMEWORK['STRICT_CONTEXT'] must be a bool, got 'str'. "
-            "The settings keep its default and every page and action request "
-            "raises ImproperlyConfigured until it is fixed."
+            f"{sentence} The settings keep its default and every page and action "
+            "request raises ImproperlyConfigured until it is fixed."
         )
         assert message.hint == (
             "Fix the value in settings.NEXT_FRAMEWORK, or silence this check "

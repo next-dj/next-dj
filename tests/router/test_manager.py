@@ -9,6 +9,7 @@ from django.http import HttpRequest
 from django.test import RequestFactory, override_settings
 from django.test.utils import override_script_prefix
 from django.urls import NoReverseMatch
+from django.utils import translation
 
 from next.pages import page
 from next.partial.headers import CONTENT_TYPE
@@ -36,8 +37,9 @@ from next.router.manager import (
 from next.testing import capture_signals, override_next_settings
 from next.urls import route_manager
 from next.urls.scope import RouteScope, route_scope, scope_url
-from tests.support import I18N_ROUTED, PermissionHolder
+from tests.support import I18N, I18N_ROUTED, PermissionHolder, write_urlconf
 from tests.support.races import LockWonByAnotherThread
+from tests.support.urlconfs import two_hosts, write_language_urlconf
 
 
 class _Cut(NavigationCut):
@@ -258,6 +260,20 @@ class TestEntry:
         with override_settings(MEDIA_URL=""), override_script_prefix("/app/"):
             assert "/app/" not in exclude_prefixes()
 
+    @pytest.mark.parametrize(
+        ("media_url", "expected"),
+        [
+            pytest.param("", ("/static/",), id="unset"),
+            pytest.param("media/", ("/static/", "/app/media/"), id="relative"),
+        ],
+    )
+    def test_the_asset_paths_under_a_script_prefix(self, media_url, expected) -> None:
+        with (
+            override_settings(STATIC_URL="/static/", MEDIA_URL=media_url),
+            override_script_prefix("/app/"),
+        ):
+            assert router_module.asset_prefixes() == expected
+
     def test_an_unset_static_url_adds_nothing(self) -> None:
         with override_settings(STATIC_URL=None, MEDIA_URL="/media/"):
             assert router_module.asset_prefixes() == ("/media/",)
@@ -288,7 +304,7 @@ class TestEntry:
         first = manager.entry(request)
         with override_script_prefix("/kept/"):
             kept = manager.entry(request)
-        for index in range(router_module._PLACES - 1):
+        for index in range(router_module._DOCUMENTS - 1):
             with override_script_prefix(f"/p{index}/"):
                 manager.entry(request)
             if index == 0:
@@ -375,6 +391,49 @@ class TestRoutedScope:
         assert read.call_count == 1
         assert json.loads(entry)["routes"] == scope_url(table)
         assert "/blog/{:p0}/" in rules
+
+
+class TestDocumentPerLanguage:
+    """A language holds a document of its own only where it moves an address."""
+
+    @pytest.mark.parametrize(
+        ("prefixed", "tables"),
+        [
+            pytest.param(False, ["/_next/routes/"], id="no-i18n-routes"),
+            pytest.param(
+                True, ["/en/_next/routes/", "/de/_next/routes/"], id="i18n-routes"
+            ),
+        ],
+    )
+    def test_the_documents_of_two_languages(
+        self, rf: RequestFactory, tmp_path, prefixed, tables
+    ) -> None:
+        include = 'path("", include("next.urls"))'
+        urlconf = (
+            write_language_urlconf(tmp_path, include)
+            if prefixed
+            else write_urlconf(tmp_path, "one_table_urls", include)
+        )
+        manager = ClientRouterManager()
+        request = rf.get("/")
+        documents = []
+
+        with (
+            two_hosts(
+                tmp_path,
+                main=urlconf,
+                sub=urlconf,
+                framework={"ROUTER": {"ENABLED": True}},
+            ),
+            override_settings(**I18N),
+        ):
+            for code in ("en", "de", "en", "de"):
+                with translation.override(code):
+                    documents.append(manager.document(request))
+
+        distinct = list({id(found): found for found in documents}.values())
+        named = [json.loads(entry)["routes"] for entry, _rules in distinct]
+        assert [url.rpartition("routes/")[0] + "routes/" for url in named] == tables
 
 
 class TestSpeculation:

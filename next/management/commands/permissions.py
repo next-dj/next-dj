@@ -6,6 +6,7 @@ from typing import Any, override
 
 from django.core.management.base import BaseCommand, CommandError
 
+from next.checks.urlconfs import in_urlconf, several_urlconfs
 from next.conf import next_framework_settings
 from next.management.endpoints import (
     Endpoint,
@@ -15,9 +16,13 @@ from next.management.endpoints import (
     resolve_view,
     view_endpoints,
 )
+from next.management.options import add_urlconf_option, chosen_urlconf
 from next.management.table import relative, write_table
 from next.permissions.access import login_middleware
 from next.utils import resolve_base_dir
+
+
+_HEADER = ("Kind", "Endpoint", "Access", "Sources")
 
 
 class Command(BaseCommand):
@@ -34,30 +39,53 @@ class Command(BaseCommand):
         parser.add_argument(
             "url", nargs="?", help="The path of one page or view, as /notes/1/."
         )
+        add_urlconf_option(parser)
 
     @override
     def handle(self, *args: Any, **options: Any) -> None:
-        """Write one aligned row per endpoint under a header."""
+        """Write one aligned row per endpoint under a header.
+
+        The URLconf column joins only when the project serves several.
+        """
         base_dir = resolve_base_dir()
         middleware = _middleware_name()
         default = _default_name(middleware)
-        url = options["url"]
-        found: tuple[Endpoint, ...] = ()
-        views: tuple[ViewEndpoint, ...] = ()
-        if url is None:
-            found, views = endpoints(), view_endpoints()
-        elif (page_path := resolve_page(url)) is not None:
-            found = endpoints(page_path)
-        elif (view := resolve_view(url)) is not None:
-            views = (view,)
-        else:
-            msg = f"No page or view answers the URL {url!r}."
-            raise CommandError(msg)
+        found, views = _listed(options["url"], options["urlconf"])
         rows = [
-            *(_row(endpoint, base_dir, default) for endpoint in found),
-            *(_view_row(view, middleware) for view in views),
+            *((item.urlconf, _row(item, base_dir, default)) for item in found),
+            *((view.urlconf, _view_row(view, middleware)) for view in views),
         ]
-        write_table(self, ("Kind", "Endpoint", "Access", "Sources"), rows)
+        if several_urlconfs():
+            write_table(
+                self,
+                ("URLconf", *_HEADER),
+                [(urlconf or "-", *cells) for urlconf, cells in rows],
+            )
+        else:
+            write_table(self, _HEADER, [cells for _urlconf, cells in rows])
+
+
+def _listed(
+    url: str | None, named: str | None
+) -> tuple[tuple[Endpoint, ...], tuple[ViewEndpoint, ...]]:
+    """Return the endpoints and the views to list, all of them without a URL.
+
+    `named` is the URLconf the URL resolves in, and it picks nothing without one.
+    """
+    if url is None:
+        if named is not None:
+            msg = "--urlconf names where a URL resolves, so pass the URL too."
+            raise CommandError(msg)
+        return endpoints(), view_endpoints()
+    urlconf = chosen_urlconf(named)
+    page_path = resolve_page(url, urlconf)
+    if page_path is not None:
+        return endpoints(page_path, urlconf), ()
+    view = resolve_view(url, urlconf)
+    if view is None:
+        msg = f"No page or view answers the URL {url!r}{in_urlconf(urlconf)}."
+        raise CommandError(msg)
+    return (), (view,)
 
 
 def _middleware_name() -> str:

@@ -11,9 +11,10 @@ class TestRouteAccessPort:
 
     def test_the_port_declares_the_expected_methods(self) -> None:
         assert port_methods(RouteAccess) == [
+            "answers_in",
             "create_backend",
             "create_manager",
-            "page_kwargs",
+            "page_routes",
             "publish_intercepts",
             "url_parser",
         ]
@@ -21,9 +22,10 @@ class TestRouteAccessPort:
     @pytest.mark.parametrize(
         "name",
         [
+            "answers_in",
             "create_backend",
             "create_manager",
-            "page_kwargs",
+            "page_routes",
             "publish_intercepts",
             "url_parser",
         ],

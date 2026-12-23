@@ -55,7 +55,7 @@ Without it, selecting the backend is reported by ``manage.py check`` as :checkco
 
 The in-memory backend is process-local.
 A multi-process production deployment must use a shared backend such as Redis, because the framework does not infer process count from the server configuration.
-``manage.py check --deploy`` reports a ``MemoryBroker`` or a subclass of it as :checkcode:`next.realtime.W007` once realtime is in use, meaning ``NEXT_FRAMEWORK`` sets a non-empty ``REALTIME`` mapping, an ``@on`` handler is registered, the URLconf routes the ticket introspection view, or a routed ``page.py`` holds a ``TopicStream``.
+``manage.py check --deploy`` reports a ``MemoryBroker`` or a subclass of it as :checkcode:`next.realtime.W007` once realtime is in use, meaning ``NEXT_FRAMEWORK`` sets a non-empty ``REALTIME`` mapping, an ``@on`` handler is registered, a served URLconf routes the ticket introspection view, or a routed ``page.py`` holds a ``TopicStream``.
 A project that never touches realtime gets no warning, and a single-process deployment silences the code.
 
 ``OPTIONS.CLIENT`` is a mapping of keyword arguments passed whole to the Redis ``from_url`` call, for the synchronous and the asynchronous client.
@@ -979,6 +979,8 @@ The server takes from the handshake every header except the hop-by-hop and ``sec
 The scheme is ``https`` for a ``wss`` socket, so ``SECURE_PROXY_SSL_HEADER`` and ``USE_X_FORWARDED_HOST`` behave as over HTTP.
 
 A reply carries its status, the ``content-type``, ``location``, and ``x-next-*`` headers with repeated values joined by ``", "``, and the body decoded as UTF-8 with replacement.
+The path of a frame has to resolve to the form action dispatch in some served URLconf, ``ROOT_URLCONF`` or one of :ref:`NEXT_FRAMEWORK["URLCONFS"] <ref-settings-urlconfs>`, since the middleware that picks the URLconf of the request has not run at that point.
+When the URLconf it picks routes the path to another view, that view runs with the cookies and the CSRF token of the visitor, as an ordinary ``POST`` runs it.
 Only a reply to a request that reached ``FormActionDispatch`` passes, so a middleware that swaps ``request.urlconf`` or answers on its own never leaks another view through the socket.
 Such a reply is the answer of the action, so a ``PermissionDenied`` or ``Http404`` raised by a guard or a handler arrives with its ``403`` or ``404`` as over HTTP.
 A redirect a handler or an ``on_invalid`` hook returns, or one that denies an action, such as the login redirect of its guard, arrives as the ``visit`` envelope the runtime gets over HTTP, see :doc:`partial-protocol`.
@@ -1026,7 +1028,7 @@ A refusal has ``status`` ``0``, an ``error`` code, and ``retry``.
        The client then reconnects the socket for fresh cookies and sends the request over HTTP.
    * - ``transport``
      - ``true``
-     - The path does not resolve to the form action dispatch, the action answered ``421`` with ``X-Next-Transport: http``, or another reply below ``500`` came before the request reached the dispatch.
+     - The path resolves to the form action dispatch in no served URLconf, the action answered ``421`` with ``X-Next-Transport: http``, or another reply below ``500`` came before the request reached the dispatch.
    * - ``http_only``
      - ``false``
      - The reply sets a cookie the socket cannot deliver, such as a flashed message in a cookie or a new cookie.

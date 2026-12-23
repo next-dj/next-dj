@@ -28,6 +28,7 @@ from next.discovery import (
     reset_route_manager_cache,
     routed_page_trees,
 )
+from next.errors import SettingShapeError
 from next.pages import page
 from next.pages.checks.modules import check_page_module_imports
 from next.pages.ports import PageScanImpl
@@ -35,7 +36,7 @@ from next.ports import PortSlot
 from next.urls import FilePageBackend, PageBackend, PageRoot, RouteManager
 from next.urls.dispatcher import scan_pages_tree
 from next.urls.ports import RouteAccessImpl
-from next.utils import walk_page_tree
+from next.utils import TreeMount, walk_page_tree
 from tests.support import (
     MalformedRootsRouter,
     OddSkipNamesRouter,
@@ -444,7 +445,8 @@ class TestScannedPageTrees:
     ) -> None:
         tree = tmp_path / "w"
         write_page(tree, "ops")
-        root = PageRoot(path=tree, label="App", prefix="w/<int:wallet>/")
+        at = TreeMount("site_urls", "w/<int:wallet>/", "w/[int:wallet]", "app")
+        root = PageRoot(path=tree, label="App", mounts=(at,))
         router = _RootTreeRouter([])
 
         with patch.object(router, "page_roots", return_value=[root, root]):
@@ -461,7 +463,7 @@ class TestScannedPageTrees:
         with patch("next.discovery.get_pages_directories", return_value=[tmp_path]):
             ((root, url_path, _page),) = iter_scanned_pages(router)
 
-        assert (root.path, root.prefix, url_path) == (tmp_path, None, "ops")
+        assert (root.path, root.mounts, url_path) == (tmp_path, (), "ops")
 
 
 class TestScannedInterceptPages:
@@ -1009,6 +1011,18 @@ class TestFailingPageRootsRead:
         assert "RaisingRootsRouter" in str(caught.value)
         assert isinstance(caught.value.__cause__, RuntimeError)
         assert str(caught.value.__cause__) == "database is down"
+
+    def test_a_mistyped_setting_is_left_to_its_own_check(self) -> None:
+        error = SettingShapeError(("URLCONFS must be a list",))
+        router = _RootTreeRouter([])
+
+        with (
+            patch.object(router, "page_roots", side_effect=error),
+            pytest.raises(SettingShapeError) as caught,
+        ):
+            read_page_roots(router)
+
+        assert caught.value is error
 
     def test_a_healthy_router_raises_nothing(self, tmp_path: Path) -> None:
         write_page(tmp_path, "blog")

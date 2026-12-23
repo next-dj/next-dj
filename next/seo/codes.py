@@ -27,7 +27,7 @@ urlpattern of the project answering the address first is `next.seo.W005`.
 """
 
 E_SITEMAP_SECTION_COLLISION: Final = CheckCode("next.seo.E007")
-"""Two sources serve one sitemap section name, and only the first is listed.
+"""Two sources of one URLconf serve one sitemap section name, the first one listed.
 
 The sources are two page trees, an `@sitemap.items(section=...)`, or a backend.
 """
@@ -113,9 +113,10 @@ closed to search, since such a site serves no sitemap.
 W_SEO_ROUTE_BEHIND_URLCONF: Final = CheckCode("next.seo.W005")
 """A served SEO route does not resolve to the framework view at the host root.
 
-The route is `/sitemap.xml` or `/robots.txt` under the `ROOT_URLCONF` of the project.
-The cause is that `include("next.urls")` sits under a prefix or inside `i18n_patterns`,
-or that a pattern of the project answers the address first.
+The route is `/sitemap.xml` or `/robots.txt` under `ROOT_URLCONF`, or under a URLconf of
+`URLCONFS` that includes a page tree or an SEO route. `/sitemap.xml` counts only where
+the URLconf has a sitemap. The cause is that `include("next.urls")` sits under a prefix
+or inside `i18n_patterns`, or that a pattern of the project answers the address first.
 """
 
 W_ROBOTS_DISALLOWS_SITEMAP_URLS: Final = CheckCode("next.seo.W006")
@@ -129,7 +130,7 @@ group alone, and the check is silent while the site is closed to search.
 """
 
 W_SITEMAP_SECTION_LABEL_SHARED: Final = CheckCode("next.seo.W010")
-"""Two page roots take the same sitemap section label.
+"""Two page roots of one URLconf take the same sitemap section label.
 
 The trees then serve as numbered sections in router order, and the message lists the
 sections actually served. Routing them from differently named directories or from
@@ -145,9 +146,9 @@ own fix, setting the option it needs or dropping the one not read.
 """
 
 W_SITEMAP_I18N_WITHOUT_PATTERNS: Final = CheckCode("next.seo.W012")
-"""A `sitemap.py` sets `i18n = True` while `ROOT_URLCONF` holds no `i18n_patterns()`.
+"""A `sitemap.py` sets `i18n = True` under a URLconf without `i18n_patterns()`.
 
-Every language then lists the same URL.
+Every language then lists the same URL. Each URLconf that includes the tree is judged.
 """
 
 W_SITEMAP_ITEMS_EXCLUDED: Final = CheckCode("next.seo.W013")

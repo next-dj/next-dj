@@ -361,6 +361,40 @@ def test_translated_action_routes_under_the_language_of_its_path(
         assert tunnel.routes_to_action(path) is routes
 
 
+def _plain_view(request: HttpRequest) -> HttpResponse:
+    return HttpResponse()
+
+
+@pytest.mark.parametrize(
+    ("path", "routes"),
+    [
+        pytest.param("/main/x/", True, id="root-action"),
+        pytest.param("/sub/x/", True, id="second-action"),
+        pytest.param("/shared/", True, id="plain-in-the-root"),
+        pytest.param("/plain/", False, id="no-action"),
+        pytest.param("/missing/", False, id="missed-by-both"),
+    ],
+)
+def test_an_action_of_any_served_urlconf_is_routed(
+    monkeypatch: pytest.MonkeyPatch, path: str, *, routes: bool
+) -> None:
+    main, sub = ModuleType("tunnel_main_urls"), ModuleType("tunnel_sub_urls")
+    main.urlpatterns = [route("main/x/", _action_view), route("shared/", _plain_view)]
+    sub.urlpatterns = [
+        route("sub/x/", _action_view),
+        route("shared/", _action_view),
+        route("plain/", _plain_view),
+    ]
+    for module in (main, sub):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    tunnel = DjangoTunnel(_App(), websocket_scope(_CSRF_COOKIE), _limits())
+
+    with override_settings(
+        ROOT_URLCONF=main.__name__, NEXT_FRAMEWORK={"URLCONFS": [sub.__name__]}
+    ):
+        assert tunnel.routes_to_action(path) is routes
+
+
 async def test_handshake_without_the_csrf_cookie_is_stale() -> None:
     app = _App()
     scope = websocket_scope([(b"cookie", b"sessionid=k")])

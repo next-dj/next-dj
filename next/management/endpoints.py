@@ -3,7 +3,7 @@
 `manage.py permissions` and `manage.py routes` print it, and tools read it the same way.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -35,6 +35,7 @@ from next.pages.paths import page_template_path
 from next.partial.registry import zones_served
 from next.permissions.access import declared, login_middleware
 from next.permissions.markers import AccessRule, Requirement, joined
+from next.urlconfs import Urlconf, current_urlconf, served_urlconfs, walk
 from next.urls.routes import collect_routes, with_intercepts
 
 
@@ -53,7 +54,8 @@ type Includes = Sequence[URLResolver]
 class Endpoint:
     """A page, an action or a component with the access rule it answers to.
 
-    `closed` marks what the default login refuses to an anonymous user.
+    `closed` marks what the default login refuses to an anonymous user, and `urlconf`
+    is where a page answers at its name.
     """
 
     kind: EndpointKind
@@ -62,6 +64,7 @@ class Endpoint:
     rule: AccessRule
     closed: bool = False
     broken: Path | None = None
+    urlconf: Urlconf | None = None
 
     @property
     def access(self) -> str:
@@ -110,7 +113,7 @@ def _words(requirement: Requirement) -> tuple[str, ...]:
 
 @dataclass(frozen=True, slots=True)
 class ViewEndpoint:
-    """A view of the URLconf outside the page trees, as the login middleware sees it.
+    """A view of a URLconf outside the page trees, as the login middleware sees it.
 
     `exempt` is `login_not_required`, and `open` marks a framework view open to anyone.
     """
@@ -121,6 +124,7 @@ class ViewEndpoint:
     closed: bool
     open: bool = False
     deferred: str | None = None
+    urlconf: Urlconf | None = None
 
     @property
     def access(self) -> str:
@@ -144,7 +148,9 @@ def _route_piece(pattern: URLResolver | URLPattern) -> str:
     return str(pattern.pattern).removeprefix("^").removesuffix("$")
 
 
-def _view_endpoint(includes: Includes, pattern: URLPattern) -> ViewEndpoint | None:
+def _view_endpoint(
+    includes: Includes, pattern: URLPattern, urlconf: Urlconf | None
+) -> ViewEndpoint | None:
     """Return the view a pattern under `includes` routes to, `None` for a page."""
     callback = pattern.callback
     if getattr(callback, "next_page_path", None) is not None:
@@ -159,25 +165,23 @@ def _view_endpoint(includes: Includes, pattern: URLPattern) -> ViewEndpoint | No
         closed,
         open=exempt and getattr(callback, "next_open", False),
         deferred=getattr(callback, "next_access_kind", None),
+        urlconf=urlconf,
     )
 
 
-def _patterns(
-    patterns: Sequence[URLResolver | URLPattern], includes: Includes = ()
-) -> Iterator[tuple[Includes, URLPattern]]:
-    """Yield each view pattern with the includes leading from the URLconf root to it."""
-    for pattern in patterns:
-        if isinstance(pattern, URLResolver):
-            yield from _patterns(pattern.url_patterns, (*includes, pattern))
-        else:
-            yield includes, pattern
+def _inside(includes: Includes, include: URLResolver) -> Includes:
+    """Return the includes leading to what `include` holds, from the URLconf root."""
+    return (*includes, include)
 
 
 def view_endpoints() -> tuple[ViewEndpoint, ...]:
-    """Return every view the URLconf routes outside the page trees, in its order."""
+    """Return every view the served URLconfs route outside the page trees, in order."""
+    root: Includes = ()
     found = (
-        _view_endpoint(includes, pattern)
-        for includes, pattern in _patterns(get_resolver().url_patterns)
+        _view_endpoint(includes, pattern, urlconf)
+        for urlconf in served_urlconfs()
+        for includes, pattern in walk(get_resolver(urlconf), root, _inside)
+        if isinstance(pattern, URLPattern)
     )
     return tuple(view for view in found if view is not None)
 
@@ -193,12 +197,16 @@ def page_endpoint(route: "Route") -> Endpoint:
     An intercept row is named by its target and zones and answers to the joined rule.
     """
     held = page_access(_page_path(route))
-    rule = held.rule
-    closed = default_login(rule)
-    if route.intercept is None:
-        return Endpoint("page", route.url, route.file, rule, closed, held.broken)
-    name = f"{route.url} ({served_zones(route)})"
-    return Endpoint("intercept", name, route.file, rule, closed, held.broken)
+    intercepts = route.intercept is not None
+    return Endpoint(
+        kind="intercept" if intercepts else "page",
+        name=f"{route.url} ({served_zones(route)})" if intercepts else route.url,
+        file=route.file,
+        rule=held.rule,
+        closed=default_login(held.rule),
+        broken=held.broken,
+        urlconf=route.urlconf,
+    )
 
 
 def served_zones(route: "Route") -> str:
@@ -277,8 +285,8 @@ def _owned(meta: "ActionMeta", page_path: Path) -> bool:
     return Path(meta.file_path).parent == page_path.parent
 
 
-def _match(url: str) -> ResolverMatch | None:
-    """Return what the URLconf resolves the path of `url` to, `None` for a 404.
+def _match(url: str, urlconf: Urlconf | None) -> ResolverMatch | None:
+    """Return what `urlconf` resolves the path of `url` to, `None` for a 404.
 
     The path reads with or without its leading slash and the script prefix.
     """
@@ -287,36 +295,46 @@ def _match(url: str) -> ResolverMatch | None:
     if prefix != "/" and path.startswith(prefix):
         path = "/" + path.removeprefix(prefix)
     try:
-        return resolve(path)
+        return resolve(path, urlconf)
     except Resolver404:
         return None
 
 
-def resolve_page(url: str) -> Path | None:
-    """Return the `page.py` path the URL resolves to, `None` for no page."""
-    match = _match(url)
+def resolve_page(url: str, urlconf: Urlconf | None = None) -> Path | None:
+    """Return the `page.py` path the URL resolves to, `None` for no page.
+
+    It resolves in `urlconf`, the active one by default.
+    """
+    match = _match(url, urlconf)
     found = None if match is None else getattr(match.func, "next_page_path", None)
     return found if isinstance(found, Path) else None
 
 
-def resolve_view(url: str) -> ViewEndpoint | None:
+def resolve_view(url: str, urlconf: Urlconf | None = None) -> ViewEndpoint | None:
     """Return the view the URL resolves to, `None` for a page or a 404.
 
     The last tried chain of a match is the one that matched, the URLconf root left out.
     """
-    match = _match(url)
+    match = _match(url, urlconf)
     if match is None or not match.tried:
         return None
     *includes, pattern = match.tried[-1]
-    return _view_endpoint(includes, pattern)
+    return _view_endpoint(includes, pattern, urlconf or current_urlconf())
 
 
-def endpoints(page_path: Path | None = None) -> tuple[Endpoint, ...]:
+def endpoints(
+    page_path: Path | None = None, urlconf: Urlconf | None = None
+) -> tuple[Endpoint, ...]:
     """Return every page, action and declaring component, or those of one page.
 
-    A page keeps its intercepts, the actions beside it or them, and its components.
+    A page keeps its intercepts, the actions beside it or them, and its components. A
+    `urlconf` leaves out the page rows of every other one.
     """
-    routes = with_intercepts(collect_routes())
+    routes = [
+        route
+        for route in with_intercepts(collect_routes())
+        if urlconf is None or route.urlconf == urlconf
+    ]
     if page_path is None:
         pages = tuple(page_endpoint(route) for route in routes)
         actions = _actions()

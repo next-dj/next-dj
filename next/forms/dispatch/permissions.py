@@ -9,7 +9,14 @@ from django.forms import BaseModelForm
 from django.http import HttpResponse, HttpResponseRedirect
 from django.http.response import HttpResponseBase
 
-from next.caches import BoundedCache, PageCache
+from next.caches import (
+    DEFAULT_CACHE_SIZE,
+    ROUTES,
+    SETTINGS,
+    BoundedCache,
+    PageCache,
+    memo,
+)
 from next.discovery import iter_pages_roots_with_components_folder_names
 from next.forms.build import resolve_and_call
 from next.forms.origin import return_path
@@ -28,7 +35,8 @@ from next.pages.loaders import PAGE_MODULE, in_page_tree
 from next.permissions.access import declared, login_redirect, signed_in
 from next.permissions.manager import permission_manager
 from next.permissions.markers import OPEN, AccessRule, Requirement, joined
-from next.ports import served_page_slot
+from next.ports import route_access_slot, served_page_slot
+from next.urlconfs import current_urlconf
 
 
 if TYPE_CHECKING:
@@ -45,6 +53,7 @@ if TYPE_CHECKING:
     from next.pages.access import PageRefusal
     from next.permissions.access import Lookup
     from next.permissions.markers import AccessObject
+    from next.urlconfs import Urlconf
 
     from . import DispatchState
 
@@ -298,6 +307,12 @@ def unowned(meta: "ActionMeta") -> bool:
     return owner.page is None and owner.own.undeclared
 
 
+@memo(SETTINGS, ROUTES, maxsize=DEFAULT_CACHE_SIZE)
+def _answers(owner_page: Path, urlconf: "Urlconf | None") -> bool:
+    """Return whether the tree of an action's page has an address in `urlconf`."""
+    return route_access_slot.get().answers_in(owner_page.parent, urlconf)
+
+
 def _owner_refusal(
     request: "HttpRequest",
     meta: "ActionMeta",
@@ -307,12 +322,16 @@ def _owner_refusal(
 ) -> HttpResponseBase | None:
     """Return the response the file of an action owes, raising a 403 or a 404.
 
-    A page-scoped action asks the guard steps of its page, a public one no default.
+    A page-scoped action asks the guard steps of its page, a public one no default. It
+    runs only under a URLconf its page answers in, so no host takes one of another's.
     """
     if unowned(meta):
         raise PermissionDenied
     owner = _owner(meta.file_path)
     own, owner_page = owner.own, owner.page
+    paged = meta.scope == "page" and owner_page is not None
+    if paged and not _answers(cast("Path", owner_page), current_urlconf()):
+        raise PermissionDenied
     kwargs = origin_match.url_kwargs
     public = meta.public
     if owner_page is None or own.requirements:

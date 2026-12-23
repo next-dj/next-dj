@@ -7,10 +7,11 @@ Module summary
 --------------
 
 ``next.urls`` exposes the page backends ``PageBackend`` and ``FilePageBackend``, and ``RouteVisibility`` with its default ``PageRuleVisibility``, the seam ``ROUTE_VISIBILITY`` names for the rows of the route table a visitor gets, see :ref:`topics-router-visibility`.
-It re-exports ``PageRoot`` from :doc:`utils`, the labelled page tree a backend reports from ``page_roots`` for the system checks to walk and for the development watcher to observe.
+It re-exports ``PageRoot`` from :doc:`utils`, the labelled page tree a backend reports from ``page_roots`` for the system checks to walk and for the development watcher to observe, and ``TreeMount``, one address of such a tree.
 It also exposes the ``RouteManager`` that builds and owns them.
 The ``URLPatternParser`` for bracket-segment parsing is part of the public surface, together with the ``URLParameterError`` base and its ``DuplicateURLParameterError``, ``InvalidURLParameterError``, and ``ReservedURLParameterError`` refusals.
 ``ParameterValueError`` is the ``400`` a ``DUrl`` or ``DQuery`` parameter raises for a value its type cannot read.
+``UndeclaredUrlconfError`` refuses a ``pages()`` tree that no served URLconf mounts, see :ref:`ref-urls-served`.
 
 It also exposes the ``page_reverse``, ``page_reverse_in``, ``page_reverse_lazy``, and ``with_query`` reverse helpers, the ``get_multi_values`` query reader, the Django integration name ``app_name``, and ``pages``, which places one application page tree from a ``urls.py``.
 The ``TrieURLResolver`` that dispatches URL resolution through a route trie completes the routing surface.
@@ -22,9 +23,9 @@ Public API
 Backends
 ~~~~~~~~
 
-``FilePageBackend`` routes the ``PAGES_DIR`` tree of every installed application that is not Django's own or ``next`` from the point where the root URLconf includes ``next.urls``, and leaves out each tree a ``pages()`` include claims.
+``FilePageBackend`` routes the ``PAGES_DIR`` tree of every installed application that is not Django's own or ``next`` from each point where a served URLconf includes ``next.urls``, and leaves out each tree a ``pages()`` include of any served URLconf claims, see :ref:`ref-urls-served`.
 
-``page_roots`` reports every tree the router serves, the ``pages()`` trees of the root URLconf included, as ``PageRoot`` values.
+``page_roots`` reports every tree the router serves, the ``pages()`` trees of every served URLconf included, as ``PageRoot`` values.
 
 .. list-table::
    :header-rows: 1
@@ -36,19 +37,35 @@ Backends
      - The directory of the tree.
    * - ``label``
      - The name a report gives the tree, such as ``App 'notes'``.
-   * - ``prefix``
-     - The full route from the root URLconf that a ``pages()`` include places the tree under, in Django :func:`~django.urls.path` syntax, and ``None`` for a tree ``next.urls`` routes.
-   * - ``namespace``
-     - The URL namespace of the tree, ``next`` for a tree ``next.urls`` routes, and for a ``pages()`` tree the application label or the ``namespace`` the call passes.
-   * - ``trail``
-     - The include route of a ``pages()`` tree as a trail, ``[name]`` for each named group, and ``None`` for a tree of ``next.urls``.
    * - ``key``
      - The name the co-located ``layout`` and ``template`` assets of the tree are published under, such as ``blog/pages``.
        ``None`` serves none of them and draws :checkcode:`next.assets.W014`, see :ref:`topics-assets-name-resolution-colocated`.
+   * - ``mounts``
+     - A ``TreeMount`` per ``pages()`` include of the tree, in the order the served URLconfs list them, and an empty tuple for a tree ``next.urls`` routes.
 
-``prefix``, ``namespace``, ``trail``, and ``key`` default, so ``PageRoot(path=..., label=...)`` from a custom backend reports a tree of ``next.urls``.
-``route_trail(trail)`` returns the trail a page at the tree-relative ``trail`` routes by, prefix included, read from ``trail`` when it is set and from ``prefix`` otherwise.
-The walk builds ``trail`` from a :func:`~django.urls.path` segment by its converters and from a :func:`~django.urls.re_path` segment the way Django reverses it, a named group becoming ``[name]`` and a pattern Django cannot reverse becoming a catch-all.
+``key`` and ``mounts`` default, so ``PageRoot(path=..., label=...)`` from a custom backend reports a tree of ``next.urls``.
+
+``TreeMount`` is one address of a tree, the include of one URLconf it answers under.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Field
+     - Meaning
+   * - ``urlconf``
+     - The URLconf that holds the include, as ``ROOT_URLCONF`` or ``URLCONFS`` names it.
+   * - ``route``
+     - The full route from the top of that URLconf the tree starts at, in Django :func:`~django.urls.path` syntax.
+   * - ``trail``
+     - The same route as a trail, ``[name]`` for each named group.
+   * - ``namespace``
+     - The namespaces of the enclosing includes and of the tree itself, joined by a colon as :func:`~django.urls.reverse` reads them.
+   * - ``kwargs``
+     - The names of the URL kwargs the enclosing includes pass, captured and extra ones alike.
+
+``route_trail(trail)`` returns the trail a page at the tree-relative ``trail`` routes by at that address, the include route first.
+The walk builds the ``trail`` field from a :func:`~django.urls.path` segment by its converters and from a :func:`~django.urls.re_path` segment the way Django reverses it, a named group becoming ``[name]`` and a pattern Django cannot reverse becoming a catch-all.
 A tree under a prefix Django cannot reverse lists no static page in the sitemap.
 
 Every page view the file router generates carries a ``next_page_path`` attribute naming the page source, including the synthesised ``page.py`` location of a virtual ``template.djx`` route.
@@ -69,13 +86,63 @@ The application name of the triple is the application label, and the namespace d
 The include target builds its patterns on first read through the first ``FilePageBackend`` of ``route_manager``, with the same walk, skip names, component registration, and ``route_registered`` signal as ``next.urls``, wraps them in the ``URL_RESOLVER`` class, and rebuilds them when the router version moves.
 Its pattern names stay relative to the tree, so ``page_reverse("log", namespace="audit")`` reverses ``audit/pages/log/page.py``.
 
-The router finds each ``pages()`` include by walking ``ROOT_URLCONF``, nested includes included, see :doc:`/content/internals/url-router`.
+The router finds each ``pages()`` include by walking every served URLconf, nested includes included, see :doc:`/content/internals/url-router`.
 The patterns of ``next.urls`` are cached per router version, so they follow a new ``ROOT_URLCONF`` only after ``route_manager.reload()``, which the ``setting_changed`` receiver ``reload_app_routers`` runs, see :ref:`topics-testing-urlconf`.
 A tree found there leaves the auto-assembly of ``next.urls``.
 A subdirectory other than ``PAGES_DIR`` routes only through a ``pages()`` include.
 :ref:`topics-file-router-trees` covers both places together.
 
 .. autofunction:: next.urls.pages
+
+.. _ref-urls-served:
+
+pages() and request.urlconf
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Django resolves a request in the URLconf a middleware sets on ``request.urlconf``, and in ``ROOT_URLCONF`` otherwise, see :doc:`django:topics/http/urls`.
+The served URLconfs of a project are ``ROOT_URLCONF`` and each dotted path :ref:`NEXT_FRAMEWORK["URLCONFS"] <ref-settings-urlconfs>` lists.
+A URLconf that holds a ``pages()`` include belongs in that list.
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   ROOT_URLCONF = "config.urls"
+   NEXT_FRAMEWORK = {"URLCONFS": ["config.blog_urls"]}
+
+.. code-block:: python
+   :caption: config/blog_urls.py
+
+   from django.urls import include, path
+
+   from next.urls import pages
+
+   urlpatterns = [
+       path("", pages("blog")),
+       path("", include("next.urls")),
+   ]
+
+Whether a tree exists and where it answers are separate questions.
+
+- Whether a file belongs to a page tree is answered by all served URLconfs together.
+  The access declarations, the actions, the co-located assets, the autoreload watcher, the system checks, and the management commands therefore cover the trees of each of them.
+- The address a page answers at belongs to one URLconf.
+  The action URLs of the forms, the CSRF endpoint, the ``$router`` entry, the sitemap, and ``page_reverse`` therefore follow the URLconf and the language of the request.
+  A page-scoped action answers 403 under a URLconf its page has no address in, and a shared action runs under every one.
+
+A ``pages()`` include in any served URLconf takes its tree out of ``next.urls`` in all of them.
+A tree that answers in two URLconfs is therefore mounted through ``pages()`` in both.
+A tree no ``pages()`` names routes in every served URLconf that includes ``next.urls``.
+Each URLconf with a ``pages()`` include needs an ``include("next.urls")`` of its own, because the framework endpoints live there, and :checkcode:`next.urls.W001` reports one without it.
+
+``UndeclaredUrlconfError`` is raised when a ``pages()`` tree that no served URLconf mounts builds its routes, on the first resolve or reverse that reads them.
+The error names the ``pages()`` call and the active URLconf.
+An include inside a lazy pattern sequence raises it too, because the walk reads plain lists and tuples alone.
+The comparison is by tree rather than by URLconf, so a URLconf module built per request works while a served URLconf mounts the same tree, under any prefix.
+
+A served URLconf that fails to import raises its own error out of each request that reads the page trees, and out of ``manage.py check`` and ``collectstatic``.
+A module of a served URLconf passes :func:`~django.urls.reverse_lazy` or ``page_reverse_lazy`` rather than an address it reverses while it imports, because a read of ``next.urls`` before the module has its ``urlpatterns`` raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
+
+:doc:`/content/howto/serve-a-subdomain-from-its-own-urlconf` walks through a project with two hosts.
 
 Manager
 ~~~~~~~
@@ -154,10 +221,11 @@ Errors
 ``DuplicateURLParameterError`` covers a normalised parameter name repeated within one route and a second ``[[wildcard]]`` segment.
 ``InvalidURLParameterError`` covers a name that is no Python identifier once a hyphen is read as an underscore, which :func:`~django.urls.path` refuses while it compiles the route.
 ``ReservedURLParameterError`` subclasses it for a name dependency injection reserves, the ``RESERVED_KEYS`` of :doc:`deps` and the receiver names ``self`` and ``cls``.
+``UndeclaredUrlconfError`` stands apart as well, an :exc:`~django.core.exceptions.ImproperlyConfigured` whose message names the ``pages()`` call and the URLconf that was active.
 The render pipeline carries the URL kwargs as one mapping, so a name such as ``file_path`` or ``namespace`` stays free for a route.
 
 Every error above is exported from ``next.urls``.
-The refusals share the ``URLParameterError`` base, so a caller catches one on its own or every one through the base, and ``with_file`` clones the refusal past its constructor so a parser subclass is free to declare one of its own shape.
+The bracket-segment refusals share the ``URLParameterError`` base, so a caller catches one on its own or every one through the base, and ``with_file`` clones the refusal past its constructor so a parser subclass is free to declare one of its own shape.
 
 .. automodule:: next.urls.errors
    :members:
@@ -178,6 +246,8 @@ Reverse helpers
 .. autofunction:: next.urls.reverse.page_reverse
 
 .. autofunction:: next.urls.reverse.page_reverse_in
+
+``page_reverse`` and ``page_reverse_lazy`` read the active URLconf alone, and the ``urlconf`` argument of ``page_reverse_in`` names another one, see :ref:`topics-url-reversing-urlconf`.
 
 .. py:function:: next.urls.reverse.page_reverse_lazy(path_template="", /, *, namespace=app_name, **kwargs)
 
@@ -345,8 +415,8 @@ Checks
 
 ``check_url_patterns``.
    Collects patterns from every configured tree, application pages and root ``DIRS`` alike.
-   Fails with :checkcode:`next.urls.E007` when two file routes convert to exactly the same Django path string.
-   Routes are compared from the URLconf root, the prefixes of ``pages()`` includes too, so two trees placed onto one URL conflict as well.
+   Fails with :checkcode:`next.urls.E007` when two file routes of one served URLconf convert to exactly the same Django path string.
+   Routes are compared from the top of their URLconf, the prefixes of ``pages()`` includes too, so two trees placed onto one URL conflict as well.
    Fails with :checkcode:`next.urls.E013` when a route repeats a captured parameter name, listing every conflicting name.
    Fails with :checkcode:`next.urls.E021` when a page captures a name that an include around its tree, the one of ``next.urls`` among them, already passes as a captured or an extra kwarg.
    Fails with :checkcode:`next.urls.E015` for any other refusal the parser raises for a bracket segment, so a page the router left unrouted for a name the route compiler would reject is named at check time.
@@ -357,12 +427,17 @@ Checks
    ``check_url_patterns`` leaves that refusal to this check, so it surfaces once.
 
 ``check_reverse_name_collisions``.
-   Fails with :checkcode:`next.urls.E014` when distinct routes with the same captured parameters collapse to one reverse URL name within one namespace.
+   Fails with :checkcode:`next.urls.E014` when distinct routes with the same captured parameters collapse to one reverse URL name within one namespace of one served URLconf.
    Routes of one name that capture different parameters are not reported, since ``reverse()`` tells them apart by the arguments.
    It reuses the same pattern collection but leaves collection errors to ``check_url_patterns``, so :checkcode:`next.urls.E008` surfaces only once.
 
 ``check_framework_routes_reachable``.
-   Fails with :checkcode:`next.urls.E020` when ``ROOT_URLCONF`` resolves a framework endpoint such as ``_next/csrf/`` to another view.
+   Fails with :checkcode:`next.urls.E020` when a served URLconf resolves a framework endpoint such as ``_next/csrf/`` to another view.
+
+``check_mounts_beside_next_urls``.
+   Warns with :checkcode:`next.urls.W001` when a served URLconf holds a ``pages()`` include and no include of ``next.urls``.
+
+The message of a check that judges each served URLconf names the URLconf once the project serves several.
 
 .. automodule:: next.urls.checks
    :members:
@@ -384,7 +459,7 @@ The ``version`` of ``InterceptTable`` moves on every clear and every publish tha
 Ports
 -----
 
-``next.urls.ports`` holds ``RouteAccessImpl``, which binds router construction, manager construction, the URL pattern parser, the URL kwargs of a page, and the publishing of the intercepts to the ``RouteAccess`` port of :doc:`ports`.
+``next.urls.ports`` holds ``RouteAccessImpl``, which binds router construction, manager construction, the URL pattern parser, the routes of a page, and the publishing of the intercepts to the ``RouteAccess`` port of :doc:`ports`.
 The page watcher and the system checks need routers while ``next.urls`` itself imports ``next.pages``, so they read the port rather than importing back across that edge.
 
 See also

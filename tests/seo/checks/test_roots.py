@@ -43,7 +43,7 @@ class TestLoadedSeoRoots:
             roots = loaded_seo_roots()
         assert [entry.path for entry in roots] == [root]
         assert set(roots[0].trails) == {"", "about"}
-        assert roots[0].section == "pages"
+        assert roots[0].label == "pages"
 
     def test_the_roots_are_the_ones_the_routes_serve(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", sitemap="")

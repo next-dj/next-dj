@@ -45,7 +45,6 @@ from next.grammar import (
     is_intercept_name,
     join_trail,
     parse_intercept,
-    prefix_trail,
     resolve_intercept,
 )
 from next.stamps import fresh, settled, snapshot
@@ -58,6 +57,8 @@ if TYPE_CHECKING:
     from django.http import HttpRequest, HttpResponse
     from django.http.response import HttpResponseBase
     from django.template.base import Node
+
+    from next.urlconfs import Urlconf
 
 
 logger = logging.getLogger(__name__)
@@ -177,28 +178,36 @@ def load_tree_source[E: Exception](
 
 
 @dataclass(frozen=True, slots=True)
+class TreeMount:
+    """One address of a page tree, the include of one URLconf it answers under.
+
+    `route` is in Django's spelling and `trail` in the bracket one. The namespace and
+    the kwargs join those of every include on the way.
+    """
+
+    urlconf: Urlconf
+    route: str = ""
+    trail: str = ""
+    namespace: str = ""
+    kwargs: frozenset[str] = frozenset()
+
+    def route_trail(self, trail: str = "") -> str:
+        """Return the trail of the route a page at the tree-relative `trail` answers."""
+        return join_trail(self.trail, trail)
+
+
+@dataclass(frozen=True, slots=True)
 class PageRoot:
     """A page tree a router routes, with the label a report names it by.
 
-    A `pages()` tree carries its include route, in Django's spelling and as a trail.
-    The key names the tree in co-located static names, and none serves no assets.
+    The key names the tree in co-located static names, and none serves no assets. The
+    mounts are its `pages()` includes, and a tree without any routes with `next.urls`.
     """
 
     path: Path
     label: str
-    prefix: str | None = None
-    namespace: str = "next"
-    trail: str | None = None
     key: str | None = None
-
-    def route_trail(self, trail: str = "") -> str:
-        """Return the trail of the route a page at the tree-relative `trail` answers."""
-        head = prefix_trail(self.prefix or "") if self.trail is None else self.trail
-        return join_trail(head, trail)
-
-
-UNMOUNTED: Final = PageRoot(path=Path(), label="")
-"""A tree with no `pages()` include, whose pages route by their own trail."""
+    mounts: tuple[TreeMount, ...] = ()
 
 
 def page_roots_shape_error(source: str, roots: list[Any]) -> str | None:

@@ -1,12 +1,16 @@
 import re
 from collections.abc import Iterator
+from types import ModuleType
 
 import pytest
+from django.conf.urls.i18n import i18n_patterns
 from django.test import override_settings
 from django.test.utils import override_script_prefix
+from django.urls import path
 
-from next.router.checks import check_exclude_prefixes, prefixes as router_checks
+from next.router.checks import check_exclude_prefixes
 from next.testing import override_next_settings
+from tests.router.urls_exclude import view
 
 
 HOLDS = re.compile(r"holds '([^']*)', which")
@@ -43,7 +47,6 @@ class TestExcludePrefixes:
             "/col",
             "/color/",
             "/raw/any/depth/",
-            "/shop/",
             "/de/shop/",
             "/static/admin/",
             "/uploads/",
@@ -58,6 +61,32 @@ class TestExcludePrefixes:
     )
     def test_a_prefix_no_route_serves_warns(self, prefix: str) -> None:
         assert _unmatched(prefix) == [prefix]
+
+    @pytest.mark.parametrize(
+        ("prefixed", "warned"),
+        [
+            pytest.param(True, ["/shop/"], id="default-prefixed"),
+            pytest.param(False, [], id="default-unprefixed"),
+        ],
+    )
+    def test_a_prefix_without_its_language_follows_the_default_one(
+        self, prefixed, warned
+    ) -> None:
+        module = ModuleType("exclude_language_urls")
+        module.urlpatterns = i18n_patterns(
+            path("shop/", view), prefix_default_language=prefixed
+        )
+
+        with override_settings(ROOT_URLCONF=module):
+            assert _unmatched("/shop/") == warned
+
+    @pytest.mark.parametrize("media_url", ["", None], ids=["empty", "none"])
+    def test_an_unset_media_url_covers_no_prefix(self, media_url) -> None:
+        with override_settings(MEDIA_URL=media_url):
+            assert _unmatched("/legacy/", "/legcy/", "/uploads/") == [
+                "/legcy/",
+                "/uploads/",
+            ]
 
     def test_the_message(self) -> None:
         with override_next_settings(ROUTER={"ENABLED": True, "EXCLUDE": ["/legcy/"]}):
@@ -79,21 +108,3 @@ class TestExcludePrefixes:
             assert _unmatched("/app/legacy/", "/app/legcy/", "/elsewhere/") == [
                 "/app/legcy/"
             ]
-
-
-class TestRegexHead:
-    """The literal start of a pattern regex stops where the regex stops being literal."""
-
-    @pytest.mark.parametrize(
-        ("regex", "head", "rest"),
-        [
-            pytest.param(r"^a\.b/\Z", "a.b/", r"\Z", id="escaped"),
-            pytest.param(r"^ab?c/$", "a", "b?c/$", id="quantified"),
-            pytest.param(r"^a\-?b/$", "a", r"\-?b/$", id="quantified-escape"),
-            pytest.param(r"^a/(?P<x>\d+)/$", "a/", r"(?P<x>\d+)/$", id="group"),
-            pytest.param(r"^a/\d+/$", "a/", r"\d+/$", id="class-escape"),
-            pytest.param(r"^a/$|^b/$", "", r"^a/$|^b/$", id="alternation"),
-        ],
-    )
-    def test_the_head_and_the_rest(self, regex: str, head: str, rest: str) -> None:
-        assert router_checks._regex_head(regex) == (head, rest)

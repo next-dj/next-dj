@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from itertools import dropwhile
 from typing import TYPE_CHECKING, Final
 
+from django.apps import apps
 from django.conf import settings
 from django.core.checks import CheckMessage, Tags
 from django.core.exceptions import ImproperlyConfigured
+from django.utils.module_loading import import_string
 
 from next.checks import NEXT, CheckCode, declared_codes, register
 from next.csrf import csrf_header_name, token_contract
@@ -19,9 +22,11 @@ from next.djx import (
     backend,
     backends,
 )
+from next.urlconfs import routed_views, served_urlconfs
 
 from .areas import CODE_MODULES
 from .codes import (
+    E_APPS_ADMIN_AFTER_NEXT,
     E_APPS_CSRF_HEADER_UNSENDABLE,
     E_APPS_CSRF_TOKEN_STATE_UNREADABLE,
     E_APPS_TEMPLATES_BACKEND_MISSING,
@@ -34,9 +39,15 @@ from .codes import (
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from django.apps import AppConfig
+    from django.contrib.admin import AdminSite
+    from django.db.models import Model
     from django.template import Library
 
 
+_NEXT: Final = "next"
+_ADMIN: Final = "django.contrib.admin"
+_ADMIN_CONFIG: Final = "django.contrib.admin.apps.AdminConfig"
 _LOADER_HINT: Final = (
     f"List only {FILESYSTEM_LOADER}, {APP_DIRECTORIES_LOADER} and {CACHED_LOADER}, "
     f"or drop the loaders option. {CACHED_LOADER} may wrap any other loader, as "
@@ -180,7 +191,55 @@ def check_csrf_header_name(*args: object, **kwargs: object) -> list[CheckMessage
     ]
 
 
+def _late_admin() -> AppConfig | None:
+    """Return the app config that discovers the admin after `next` started, if any.
+
+    `SimpleAdminConfig` discovers nothing, so its order changes no admin URL.
+    """
+    if not apps.is_installed(_ADMIN):
+        return None
+    discovering = import_string(_ADMIN_CONFIG)
+    after = dropwhile(lambda config: config.name != _NEXT, apps.get_app_configs())
+    return next((config for config in after if isinstance(config, discovering)), None)
+
+
+def _unrouted_model() -> type[Model] | None:
+    """Return a model a routed admin site registers and routes no view of, if any."""
+    views = [view for urlconf in served_urlconfs() for view in routed_views(urlconf)]
+    # Django marks each admin view with the site and the model admin it belongs to.
+    sites: set[AdminSite | None] = {getattr(view, "admin_site", None) for view in views}
+    admins = {getattr(view, "model_admin", None) for view in views}
+    routed = {held.model for held in admins if held is not None}
+    lost = (
+        model
+        for site in sites
+        if site is not None
+        for model in apps.get_models()
+        if site.is_registered(model) and model not in routed
+    )
+    return next(lost, None)
+
+
+@register(NEXT)
+def check_admin_order(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Report the admin URLs `next` above the admin app loses (`next.apps.E008`)."""
+    late = _late_admin()
+    lost = None if late is None else _unrouted_model()
+    if late is None or lost is None:
+        return []
+    return [
+        E_APPS_ADMIN_AFTER_NEXT.emit(
+            f"INSTALLED_APPS lists 'next' above {late.name!r}, which registers the "
+            "admin models as it starts. next.dj imported the URLconf before that, so "
+            f"the admin routes no page of {lost._meta.label}.",
+            hint=f"Move {late.name!r} above 'next' in INSTALLED_APPS.",
+            obj=settings,
+        )
+    ]
+
+
 __all__ = [
+    "check_admin_order",
     "check_csrf_header_name",
     "check_csrf_token_state",
     "check_silenced_checks_known",

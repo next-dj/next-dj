@@ -15,8 +15,9 @@ Sections
 
 Each page root with a ``sitemap.py`` is one section, served at ``/sitemap-<section>.xml``.
 The name is the ``section`` attribute of the file when it declares one, else the label of the innermost installed application whose directory holds the root, else the slugified directory name.
-Two trees that would take one name get numbered sections in router order, ``pages`` and ``pages-2``, and :checkcode:`next.seo.W010` warns until each declares a ``section`` of its own, since the number depends on router order.
+Two trees of one URLconf that would take one name get numbered sections in router order, ``pages`` and ``pages-2``, and :checkcode:`next.seo.W010` warns until each declares a ``section`` of its own, since the number depends on router order.
 A tree a URLconf includes twice through ``pages()`` is still one section, which lists the URLs of the include the URLconf names first, see :ref:`topics-file-router-trees`.
+A URLconf that includes ``next.urls`` twice lists the trees of ``next.urls`` under the include that keeps the ``next`` namespace, and under the first one while none does.
 
 ``@sitemap.items(..., section="products")`` moves the URLs of one route into a section of their own, so a large catalog pages separately from the static pages.
 
@@ -34,7 +35,18 @@ A tree a URLconf includes twice through ``pages()`` is still one section, which 
        return Product.objects.live().order_by("pk")
 
 The tree serves ``/sitemap-shop.xml`` for its static pages and ``/sitemap-products.xml`` for the products.
-Two sources serving one section name, an ``@sitemap.items`` section and a tree section or a backend section, list only the first, and :checkcode:`next.seo.E007` reports the collision.
+Two sources serving one section name in one URLconf, an ``@sitemap.items`` section and a tree section or a backend section, list only the first, and :checkcode:`next.seo.E007` reports the collision.
+
+One sitemap per URLconf
+~~~~~~~~~~~~~~~~~~~~~~~
+
+A project whose middleware sets ``request.urlconf`` serves a sitemap per URLconf, see :ref:`topics-file-router-urlconfs`.
+``/sitemap.xml`` lists the page trees that have an address in the URLconf of the request, each URL reversed there.
+The section names and their numbers are counted among those trees alone, and so is the ``cache`` the responses carry.
+A ``sitemap.py`` that fails to import answers 404 on the hosts that include its tree, and the other hosts keep their sitemap.
+A host without a tree to list answers 404 on ``/sitemap.xml``, and its ``/robots.txt`` carries no ``Sitemap:`` line of the framework.
+
+The origin of the URLs comes from ``SITE["URL"]``, so a project with several hosts sets it to a callable that answers the origin of the request, see :doc:`site`.
 
 Route groups and intercepts
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -88,7 +100,9 @@ A backend subclasses ``SitemapBackend`` and answers fresh Django sitemaps keyed 
                pages = pages.filter(site__hostname=request.get_host())
            return {"cms": GenericSitemap({"queryset": pages, "date_field": "updated_at"})}
 
-``serves()`` tells the route whether the backend has anything, ``True`` by default, and ``cache_control()`` names the cache its responses ask for as a ``next.pages.CacheControl``, ``None`` by default.
+``serves()`` tells the route whether the backend has anything, ``True`` by default, and ``serves_in(urlconf)`` whether it has anything under one URLconf, by default the answer of ``serves()``.
+A backend whose sections belong to one host overrides ``serves_in()``, so the ``/robots.txt`` of the other hosts names no sitemap.
+``cache_control()`` names the cache its responses ask for as a ``next.pages.CacheControl``, ``None`` by default.
 The sections of every backend merge in list order, the first holder of a name winning.
 Each backend built sends ``sitemap_backend_loaded``.
 

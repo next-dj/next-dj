@@ -648,7 +648,11 @@ class TestResolveView:
 
     def test_a_view_url(self, views_project) -> None:
         assert resolve_view("/sw.js?v=1") == ViewEndpoint(
-            "/sw.js", "tests.permissions.urls_views.worker", exempt=False, closed=False
+            "/sw.js",
+            "tests.permissions.urls_views.worker",
+            exempt=False,
+            closed=False,
+            urlconf=_VIEWS_URLCONF,
         )
 
     def test_a_view_under_an_include(self, views_project) -> None:

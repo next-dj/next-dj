@@ -8,6 +8,8 @@ from django.urls import NoReverseMatch
 from next.seo.checks import check_robots_disallow
 from next.seo.checks.robots import route_path, route_paths
 from next.seo.checks.roots import loaded_seo_roots
+from next.seo.discovery import mounted_roots
+from next.utils import TreeMount
 from tests.support import (
     NAMESPACED_URLCONF,
     NOINDEX,
@@ -220,8 +222,8 @@ def _paths(
     """Return the URL paths `route_paths` reads for a tree of `pages` at `root`."""
     write_tree(root, pages=pages)
     with routed(root, urlconf=urlconf):
-        roots = loaded_seo_roots()
-        return route_paths(roots[0])
+        [tree] = mounted_roots(loaded_seo_roots(), urlconf)
+        return route_paths(tree)
 
 
 class TestRoutePaths:
@@ -256,7 +258,7 @@ class TestRoutePaths:
 
     @pytest.mark.parametrize("trail", ["[2fa]", "[int:a:b]"])
     def test_a_trail_the_parser_refuses_has_no_path(self, trail: str) -> None:
-        assert route_path(trail) is None
+        assert route_path(trail, TreeMount(NAMESPACED_URLCONF)) is None
 
     def test_a_trail_that_does_not_reverse_is_skipped(self, tmp_path: Path) -> None:
         with patch(
@@ -296,7 +298,8 @@ class TestMountedTreeRobots:
 
         with installed_apps(tmp_path, "shop", "wallets", "audit", urlconf=urlconf):
             paths = {
-                root.root.namespace: route_paths(root) for root in loaded_seo_roots()
+                tree.at.namespace: route_paths(tree)
+                for tree in mounted_roots(loaded_seo_roots(), urlconf)
             }
 
         assert paths == {

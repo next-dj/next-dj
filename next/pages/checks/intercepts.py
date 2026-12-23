@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 
 from next.checks import NEXT, register
 from next.checks.common import RunMemo
+from next.checks.urlconfs import in_urlconf
 from next.discovery import get_route_manager, iter_scanned_pages
 from next.grammar import (
     ROUTE_BRACKET_PATTERN,
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from django.core.checks import CheckMessage
 
     from next.urls import RouteManager
+    from next.urls.routes import PageRoute
 
     from .walk import TreeIntercept
 
@@ -278,32 +280,37 @@ def check_intercept_render(*args: object, **kwargs: object) -> list[CheckMessage
     ]
 
 
-def _kwarg_errors(served: ServedIntercept) -> list[CheckMessage]:
-    """Return the error for the URL kwargs an intercept sits under and its target lacks.
+def _address(route: PageRoute) -> str:
+    """Return the words placing a finding at one address of a page."""
+    return f" at {route.url}{in_urlconf(route.urlconf)}"
 
-    Both sides are read by the router's own parser, so a mixed segment counts.
+
+def _kwarg_errors(served: ServedIntercept) -> list[CheckMessage]:
+    """Return an error per set of URL kwargs an intercept sits under and a target lacks.
+
+    An include may pass one, so each address is judged and named where they differ.
     """
     hit = served.hit
     access = route_access_slot.get()
-    captured = access.page_kwargs(hit.root, hit.target_trail)
-    if captured is None:
-        return []
-    own = access.page_kwargs(hit.root, _own_trail(hit.raw_trail))
-    missing = frozenset() if own is None else own - captured
-    if not missing:
-        return []
+    targets = access.page_routes(hit.root, hit.target_trail)
+    own = access.page_routes(hit.root, _own_trail(hit.raw_trail))
+    lacking: dict[frozenset[str], PageRoute] = {}
+    for target, under in zip(targets, own, strict=False):
+        lacking.setdefault(under.kwargs - target.kwargs, target)
     return [
         E_INTERCEPT_KWARG_MISSING.emit(
             f"The intercept page {hit.file} sits under the bracket directories "
             f"{joined(missing)}, which its target trail {hit.target_trail!r} "
-            "does not capture, so a zone request passes no such kwarg to its "
-            "context or its access.",
+            f"does not capture{_address(target) if len(lacking) > 1 else ''}, so a "
+            "zone request passes no such kwarg to its context or its access.",
             hint=(
                 "Target a page whose URL captures them, or move the intercept "
                 "out from under those directories."
             ),
             obj=str(hit.file),
         )
+        for missing, target in lacking.items()
+        if missing
     ]
 
 

@@ -205,9 +205,9 @@ Form post without ``_next_form_origin``.
    The dispatcher answers HTTP 400 before any access check, guard, or handler runs, for every action.
    Always use ``{% form %}`` or include the field manually.
 
-Language switch between render and submit.
-   Under :func:`django.conf.urls.i18n.i18n_patterns` the origin resolves under the language active on the POST.
-   A user who changes the language in between posts an origin whose prefix no longer resolves, so the POST answers HTTP 400.
+Action endpoint outside the language prefix.
+   Under :func:`django.conf.urls.i18n.i18n_patterns` the origin resolves under the language active on the POST, which the prefix of the action URL carries.
+   With ``include("next.urls")`` outside ``i18n_patterns`` the action URL has no prefix, so a visitor whose own language differs from the one of the page gets HTTP 400.
 
 Stale token in a cached page.
    A page served from a cache with the token in its HTML posts a token that may no longer match the visitor's cookie.

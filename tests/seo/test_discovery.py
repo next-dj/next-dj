@@ -17,6 +17,7 @@ from next.seo.discovery import (
     discover_seo_roots,
     forget_page_tree_roots,
     load_source,
+    mounted_roots,
     page_tree_roots,
     section_label,
     source_stamps,
@@ -26,8 +27,11 @@ from next.seo.discovery import (
 from next.seo.manager import seo_manager
 from next.seo.registry import sitemap_items_registry
 from next.urls.manager import SEO_ROUTES
+from next.utils import PageRoot, TreeMount
 from tests.support import (
+    NAMESPACED_URLCONF,
     POSTS_ITEMS,
+    PREFIX_ONLY_URLCONF,
     importable_dir,
     rewrite_in_tick,
     routed,
@@ -99,7 +103,7 @@ class TestDiscoverSeoRoots:
         second = write_tree(tmp_path / "b")
         with routed(first, second):
             roots = _roots()
-        assert [root.section for root in roots] == ["a", "b"]
+        assert [root.label for root in roots] == ["a", "b"]
         assert roots[0].sitemap is not None
         assert roots[0].sitemap.path == first / "sitemap.py"
         assert roots[0].sitemap_module is roots[0].sitemap.module
@@ -112,12 +116,11 @@ class TestDiscoverSeoRoots:
             roots = _roots()
         assert [r.path for r in roots] == [root]
 
-    def test_two_trees_named_alike_get_distinct_sections(self, tmp_path) -> None:
+    def test_two_trees_named_alike_share_a_label(self, tmp_path) -> None:
         first = write_tree(tmp_path / "a" / "pages")
         second = write_tree(tmp_path / "b" / "pages")
         with routed(first, second):
             roots = _roots()
-        assert [root.section for root in roots] == ["pages", "pages-2"]
         assert [root.label for root in roots] == ["pages", "pages"]
 
     def test_a_declared_section_names_the_tree(self, tmp_path) -> None:
@@ -125,7 +128,7 @@ class TestDiscoverSeoRoots:
         second = write_tree(tmp_path / "b" / "pages", sitemap="")
         with routed(first, second):
             roots = _roots()
-        assert [root.section for root in roots] == ["blog", "pages"]
+        assert [root.label for root in roots] == ["blog", "pages"]
 
     def test_the_trails_are_walked_at_discovery(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", pages=("", "about"))
@@ -250,6 +253,61 @@ class TestSourceStamps:
             [seo_root] = _roots()
             rewrite_in_tick(path, "section = 'new'\n")
             assert seo_root.stale()
+
+
+def _seo_root(name: str, label: str, *mounts: TreeMount) -> SeoRoot:
+    root = PageRoot(Path(name), name, mounts=mounts)
+    return SeoRoot(root=root, label=label, trails={})
+
+
+class TestMountedRoots:
+    """A URLconf holds the trees with an address in it, numbered among them alone."""
+
+    @pytest.mark.parametrize(
+        ("urlconf", "expected"),
+        [
+            pytest.param(
+                NAMESPACED_URLCONF,
+                [
+                    ("shop", "shop/", "pages"),
+                    ("site", "", "pages-2"),
+                    ("both", "main/", "docs"),
+                ],
+                id="root",
+            ),
+            pytest.param(
+                PREFIX_ONLY_URLCONF,
+                [
+                    ("press", "press/", "pages"),
+                    ("site", "prefix/", "pages-2"),
+                    ("both", "sub/", "docs"),
+                ],
+                id="listed",
+            ),
+            pytest.param(None, [], id="none"),
+        ],
+    )
+    def test_the_first_address_and_the_section(self, urlconf, expected) -> None:
+        main, sub = NAMESPACED_URLCONF, PREFIX_ONLY_URLCONF
+        roots = (
+            _seo_root("shop", "pages", TreeMount(main, "shop/")),
+            _seo_root("press", "pages", TreeMount(sub, "press/")),
+            _seo_root("site", "pages"),
+            _seo_root(
+                "both",
+                "docs",
+                TreeMount(main, "main/"),
+                TreeMount(main, "again/"),
+                TreeMount(sub, "sub/"),
+            ),
+        )
+
+        with override_settings(ROOT_URLCONF=main, NEXT_FRAMEWORK={"URLCONFS": [sub]}):
+            found = mounted_roots(roots, urlconf)
+
+        assert [
+            (tree.root.path.name, tree.at.route, tree.section) for tree in found
+        ] == expected
 
 
 class TestPageTreeRoots:

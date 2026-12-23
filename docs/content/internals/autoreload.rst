@@ -77,8 +77,9 @@ The system checks walk exactly that set and no tree beyond it.
 A ``pages`` directory beside the working directory that no router routes is neither watched nor walked, and :checkcode:`next.pages.W002` names it instead.
 
 Every read of a router here is guarded, and the guard drops a value of the wrong type instead of passing it on.
-``runserver`` boots, ``collectstatic`` runs, and the staticfiles finder answers even when a backend raises from ``page_roots`` or ``components_folder_name``, and equally when it answers the wrong shape.
+``runserver`` boots and the staticfiles finder answers a path even when a backend raises from ``page_roots`` or ``components_folder_name``, and equally when it answers the wrong shape.
 The failure costs that backend its trees and nothing else.
+``collectstatic`` is the exception, since it asks every router for its trees first and stops with the error of one that raises, so it publishes no incomplete set.
 It is logged per backend and subject at the ``FailureLog`` rate rather than per tick, see :ref:`topics-failure-containment`.
 
 - Each page root contributes a ``**/page.py`` spec.

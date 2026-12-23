@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from next.intercept import intercepts
-from next.urls.urlconf import urlconf_mounts
+from next.urls.urlconf import project_mounts
 from tests.benchmarks.factories import build_pages_tree
 from tests.support import file_router, importable_dir, write_page
 from tests.support.cases.intercepts import zone_body
@@ -227,10 +227,10 @@ class TestBenchPrivateFolders:
         benchmark(lambda: _app_dirs_router().page_roots())
 
 
-class TestBenchUrlconfMounts:
+class TestBenchProjectMounts:
     """`page_roots` reads the URLconf walk on every call, so a memo hit is hot."""
 
     @pytest.mark.benchmark(group="urls.backends")
-    def test_urlconf_mounts_memo_hit(self, benchmark) -> None:
-        urlconf_mounts()
-        benchmark(urlconf_mounts)
+    def test_project_mounts_memo_hit(self, benchmark) -> None:
+        found = project_mounts()
+        assert benchmark(project_mounts) is found

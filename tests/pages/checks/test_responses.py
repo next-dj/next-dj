@@ -25,10 +25,15 @@ from tests.support import (
     RootPagesRouter,
     check_ids,
     routed,
+    write_app,
     write_page,
+    write_urlconf,
 )
 from tests.support.checks import written
+from tests.support.urlconfs import two_hosts, write_language_urlconf
 
+
+_NEXT_URLS = 'path("", include("next.urls"))'
 
 LOCALE = {
     "MIDDLEWARE": [
@@ -269,6 +274,82 @@ class TestCsrfEndpoint:
             CSRF_DELIVERY="never",
         ):
             assert check_csrf_endpoint_reversible() == []
+
+
+_CACHED = "template = 'x'\ncache = 60\n"
+
+
+class TestCsrfEndpointPerUrlconf:
+    """`next.pages.E039` judges each URLconf that routes a page deferring its token."""
+
+    @pytest.mark.parametrize(
+        ("delivery", "source", "named"),
+        [
+            pytest.param("auto", _CACHED, True, id="auto-shared"),
+            pytest.param("auto", "template = 'x'\n", False, id="auto-private"),
+            pytest.param("lazy", "template = 'x'\n", True, id="lazy-private"),
+            pytest.param("lazy", None, False, id="lazy-without-a-page"),
+        ],
+    )
+    def test_a_second_urlconf_without_the_endpoint(
+        self, tmp_path, delivery, source, named
+    ) -> None:
+        write_app(tmp_path, "home", {"pages": ()})
+        write_page(tmp_path / "home" / "pages", source=_CACHED)
+        write_app(tmp_path, "subs", {"link": ()})
+        if source is not None:
+            write_page(tmp_path / "subs" / "link", source=source)
+        main = write_urlconf(tmp_path, "endpoint_urls", _NEXT_URLS)
+        sub = write_urlconf(
+            tmp_path, "endpointless_urls", 'path("link/", pages("subs", "link"))'
+        )
+
+        with two_hosts(
+            tmp_path,
+            "home",
+            "subs",
+            main=main,
+            sub=sub,
+            framework={"CSRF_DELIVERY": delivery},
+        ):
+            messages = check_csrf_endpoint_reversible()
+
+        where = "the URLconf 'endpointless_urls'"
+        assert check_ids(messages) == ["next.pages.E039"] * named
+        assert all(f"but {where} does not route it" in m.msg for m in messages)
+        assert all(m.hint.endswith(f"to {where}.") for m in messages)
+
+
+class TestLanguagesPerUrlconf:
+    """`next.pages.W018` names each URLconf that serves a shared page at one URL."""
+
+    @pytest.mark.parametrize(
+        "flat",
+        [
+            pytest.param(("main",), id="root"),
+            pytest.param(("sub",), id="second"),
+            pytest.param(("main", "sub"), id="both"),
+            pytest.param((), id="neither"),
+        ],
+    )
+    def test_each_urlconf_without_a_language_prefix_is_named(
+        self, tmp_path, flat
+    ) -> None:
+        write_app(tmp_path, "home", {"pages": ()})
+        write_page(tmp_path / "home" / "pages", source=_CACHED)
+        urlconfs = {
+            place: write_urlconf(tmp_path, f"flat_{place}_urls", _NEXT_URLS)
+            if place in flat
+            else write_language_urlconf(tmp_path, _NEXT_URLS)
+            for place in ("main", "sub")
+        }
+
+        with two_hosts(tmp_path, "home", **urlconfs), override_settings(**LOCALE):
+            messages = check_shared_page_responses()
+
+        assert check_ids(messages) == ["next.pages.W018"] * len(flat)
+        for place, message in zip(flat, messages, strict=True):
+            assert f"i18n_patterns() in the URLconf 'flat_{place}_urls'," in message.msg
 
 
 class TestSharedPagePaths:

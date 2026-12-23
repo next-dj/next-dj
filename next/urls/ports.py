@@ -13,13 +13,17 @@ from next.ports import RouteAccess
 from .backends import PageBackend
 from .manager import RouteManager
 from .parser import default_url_parser
-from .routes import page_route, publish_intercepts
+from .routes import answers_in, page_routes, publish_intercepts
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from next.urlconfs import Urlconf
     from next.utils import PageRoot
 
     from .parser import URLPatternParser
+    from .routes import PageRoute
 
 
 class RouteAccessImpl(RouteAccess):
@@ -43,10 +47,14 @@ class RouteAccessImpl(RouteAccess):
         return default_url_parser
 
     @override
-    def page_kwargs(self, root: PageRoot, trail: str) -> frozenset[str] | None:
-        """Return the kwargs a page at `trail` of `root` answers, `None` if refused."""
-        route = page_route(root, trail)
-        return None if route is None else route.kwargs
+    def page_routes(self, root: PageRoot, trail: str) -> tuple[PageRoute, ...]:
+        """Return the route of the page under each address of its tree."""
+        return page_routes(root, trail)
+
+    @override
+    def answers_in(self, directory: Path, urlconf: Urlconf | None) -> bool:
+        """Return whether a page tree over `directory` has an address in `urlconf`."""
+        return answers_in(directory, urlconf)
 
     @override
     def publish_intercepts(self) -> None:

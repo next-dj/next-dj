@@ -40,7 +40,7 @@ A site closed to search answers 404 for every sitemap address, see :doc:`site`.
 Static routes
 -------------
 
-Every route of the tree without a bracket segment is listed automatically, reversed through ``page_reverse_in`` in the namespace of its tree at render time.
+Every route of the tree without a bracket segment is listed automatically, reversed through ``page_reverse_in`` at render time, in the namespace of its tree and the URLconf of the request.
 A route whose static metadata is ``noindex`` is left out, because a sitemap invites the crawler to a page the tag then turns away.
 A route an anonymous visitor cannot reach is left out too, whether its access rule has a requirement or the default login closes it because it declares no rule and no ``page.public()``, see :ref:`topics-access-default-login`.
 A page whose ``page.py`` chain failed to import is left out as well.
