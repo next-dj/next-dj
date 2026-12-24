@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from django.contrib.auth.models import AnonymousUser, User
 from django.core.asgi import get_asgi_application
+from django.core.checks import run_checks
 from django.core.management import call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -220,6 +221,19 @@ class TestSettings:
         assert response.status_code == 302
         board.refresh_from_db()
         assert board.title == "New title"
+
+    @pytest.mark.parametrize("archived", [False, True], ids=["active", "archived"])
+    def test_the_archive_switch_shows_the_stored_flag(
+        self, next_client: NextClient, board: Board, archived
+    ) -> None:
+        board.archived = archived
+        board.save(update_fields=["archived"])
+        form = find_form(_settings_html(next_client, board), contains='role="switch"')
+        switch = re.search(r'<input[^>]*role="switch"[^>]*>', form)
+        assert switch is not None
+        assert 'name="archived"' in switch.group(0)
+        assert bool(re.search(r"\schecked(?=[\s>])", switch.group(0))) is archived
+        assert not re.search(r"\svalue=", switch.group(0))
 
     def test_archive_form_toggles(self, next_client: NextClient, board: Board) -> None:
         response = next_client.post_action(
@@ -933,6 +947,19 @@ class TestBoardStream:
 
     def test_an_unknown_board_has_no_stream(self, next_client: NextClient) -> None:
         assert next_client.get("/board/9999/stream/").status_code == 404
+
+    def test_the_stream_address_is_no_origin_of_an_action(
+        self, next_client: NextClient, board: Board, ada: User
+    ) -> None:
+        _sign_in(next_client, ada)
+        response = next_client.post_action(
+            "sign_out_form", {}, origin=f"/board/{board.pk}/stream/"
+        )
+        assert response.status_code == 400
+        assert "_auth_user_id" in next_client.session
+
+    def test_the_checks_stay_clean(self) -> None:
+        assert not [m for m in run_checks() if m.id.startswith("next.")]
 
 
 class TestBoardBroadcast:

@@ -43,8 +43,7 @@
         {% form "archive_board_form" %}
           <div class="space-y-2">
             <label class="inline-flex items-center gap-2 text-sm">
-              <input type="checkbox" name="archived" value="1"
-                {% if board.archived %}checked{% endif %}>
+              {{ form.archived }}
               Archived
             </label>
             {% component "button" type="submit" text="Apply" variant="outline" size="sm" extra="ml-3" %}

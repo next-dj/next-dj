@@ -1,8 +1,11 @@
 from django import forms as django_forms
 from django.http import HttpRequest
 
+from next.forms import ComponentCheckboxInput
+
 
 POLICY_FIELD = "policy_acknowledged"
+EXPIRY_CHOICES = ((7, "7 days"), (14, "14 days"), (30, "30 days"), (90, "90 days"))
 
 
 class AcknowledgedStep(django_forms.Form):
@@ -12,9 +15,7 @@ class AcknowledgedStep(django_forms.Form):
     """
 
     policy_acknowledged = django_forms.BooleanField(
-        required=False,
-        initial=True,
-        widget=django_forms.CheckboxInput(attrs={"class": "mt-0.5"}),
+        required=False, initial=True, widget=ComponentCheckboxInput("switch")
     )
 
     @classmethod

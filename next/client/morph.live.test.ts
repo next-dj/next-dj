@@ -1,9 +1,76 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDirtyTracker } from "./dirty";
 import { morph } from "./morph";
+import type { MorphOptions } from "./morph";
 
 function mount(html: string): Element {
   document.body.innerHTML = html;
   return document.body.firstElementChild!;
+}
+
+type Pick = [value: string, on?: boolean];
+
+function toggle(type: "radio" | "checkbox", name: string, ...picks: Pick[]): string {
+  return picks
+    .map(
+      ([value, on], index) =>
+        `<input type="${type}" id="${name}_${index}" name="${name}" value="${value}"` +
+        `${on ? " checked" : ""}>`,
+    )
+    .join("");
+}
+
+const radios = (...picks: Pick[]): string => toggle("radio", "city", ...picks);
+const boxes = (...picks: Pick[]): string => toggle("checkbox", "city", ...picks);
+
+function select(attrs: string, ...picks: Pick[]): string {
+  const options = picks.map(
+    ([value, on]) =>
+      `<option value="${value}"${on ? " selected" : ""}>${value}</option>`,
+  );
+  return `<select id="city" name="city"${attrs}>${options.join("")}</select>`;
+}
+
+function field(selector: string): HTMLInputElement {
+  return document.querySelector<HTMLInputElement>(selector)!;
+}
+
+function tick(selector: string, on = true): void {
+  const box = field(selector);
+  box.checked = on;
+  box.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function pick(...values: string[]): void {
+  const el = document.querySelector<HTMLSelectElement>("#city")!;
+  for (const option of el.options) option.selected = values.includes(option.value);
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function posted(form = "#f"): FormDataEntryValue[] {
+  return new FormData(document.querySelector<HTMLFormElement>(form)!).getAll("city");
+}
+
+// The visitor acts after the request left, then the answer lands on the target.
+function race(
+  before: string,
+  act: () => void,
+  after: string,
+  options: MorphOptions & { target?: string } = {},
+): void {
+  const { target = "#f", ...rest } = options;
+  const wrap = (html: string): string =>
+    target === "#f" ? `<form id="f">${html}</form>` : html;
+  document.body.innerHTML = wrap(before);
+  const dirty = createDirtyTracker();
+  dirty.install(document);
+  const snapshot = dirty.snapshot();
+  act();
+  morph(field(target), wrap(after), {
+    isDirty: dirty.isDirtySince(snapshot),
+    ...rest,
+  });
+  dirty._reset();
 }
 
 beforeEach(() => {
@@ -161,6 +228,233 @@ describe("checked and selected sync together on inactive controls", () => {
     );
     expect(target.querySelector<HTMLInputElement>("#c")!.checked).toBe(true);
     expect(target.querySelector<HTMLSelectElement>("#s")!.value).toBe("y");
+  });
+});
+
+describe("a reused box carries the value the server gave it", () => {
+  it.each(["radio", "checkbox"] as const)("posts the new key of a %s", (type) => {
+    const before = toggle(type, "city", ["paris"], ["lyon"]);
+    race(before, () => undefined, toggle(type, "city", ["berlin"], ["bonn"]));
+    field("#city_0").click();
+    expect(posted()).toEqual(["berlin"]);
+  });
+
+  it("drops a value the server no longer names and adds none of its own", () => {
+    race(
+      '<input type="checkbox" id="c" name="city" value="old">',
+      () => undefined,
+      '<input type="checkbox" id="c" name="city">',
+    );
+    expect(field("#c").hasAttribute("value")).toBe(false);
+  });
+
+  it("a cancelled next:morph-attribute keeps the old value and the choice", () => {
+    race(
+      radios(["paris"], ["lyon"]),
+      () => {
+        tick("#city_1");
+        field("#f").addEventListener("next:morph-attribute", (event) => {
+          if ((event as CustomEvent).detail.name === "value") event.preventDefault();
+        });
+      },
+      radios(["berlin", true], ["bonn"]),
+      { events: true },
+    );
+    expect(posted()).toEqual(["lyon"]);
+  });
+});
+
+describe("a choice made after the request left belongs to its value", () => {
+  const single = (...picks: Pick[]): string => select("", ...picks);
+  const several = (...picks: Pick[]): string => select(" multiple", ...picks);
+
+  it.each([
+    ["the old choice", radios(["a", true], ["b"])],
+    ["a new option first", radios(["new"], ["a", true], ["b"])],
+    ["another order", radios(["b"], ["a", true])],
+  ])("a radio group survives an answer with %s", (_name, after) => {
+    const act = (): void => {
+      tick("#city_0");
+      tick("#city_1");
+    };
+    race(radios(["a"], ["b"]), act, after);
+    expect(posted()).toEqual(["b"]);
+  });
+
+  it.each([
+    ["the old choice", single(["a", true], ["b"], ["c"])],
+    ["another choice", single(["a"], ["b", true], ["c"])],
+    ["a new option first", single(["new"], ["a", true], ["b"], ["c"])],
+    ["fewer options", single(["c"], ["a", true])],
+  ])("a select survives an answer with %s", (_name, after) => {
+    race(single(["a", true], ["b"], ["c"]), () => pick("c"), after);
+    expect(posted()).toEqual(["c"]);
+  });
+
+  it.each([
+    ["radio group", radios, () => tick("#city_1")],
+    ["checkbox group", boxes, () => tick("#city_1")],
+    ["select", single, () => pick("b")],
+    ["multiple select", several, () => pick("b")],
+  ])("a %s takes the answer once the chosen value is gone", (_name, draw, act) => {
+    race(draw(["a"], ["b"]), act, draw(["a", true], ["c"]));
+    expect(posted()).toEqual(["a"]);
+  });
+
+  it.each([
+    ["the options it had", ["a", "c"], several(["a"], ["b", true], ["c"])],
+    [
+      "an option it never saw",
+      ["new", "a"],
+      several(["new", true], ["a"], ["b", true]),
+    ],
+    ["nothing chosen", [], several(["a", true], ["b", true])],
+  ])("a multiple select survives an answer with %s", (_name, expected, after) => {
+    const chosen = expected.filter((value) => value !== "new");
+    race(several(["a"], ["b", true], ["c"]), () => pick(...chosen), after);
+    expect(posted()).toEqual(expected);
+  });
+
+  it("keeps the whole group unticked against an answer in another order", () => {
+    const act = (): void => {
+      tick("#city_0", false);
+      tick("#city_1", false);
+    };
+    race(
+      boxes(["a", true], ["b", true]),
+      act,
+      boxes(["new"], ["b", true], ["a", true]),
+    );
+    expect(posted()).toEqual([]);
+  });
+
+  it("leaves the boxes the visitor never touched to the server", () => {
+    const after = boxes(["a", true], ["b"], ["new", true]);
+    race(boxes(["a"], ["b"]), () => tick("#city_1"), after);
+    expect(posted()).toEqual(["a", "b", "new"]);
+  });
+
+  it("follows the value onto a new element", () => {
+    const act = (): void => tick("#city_1");
+    race(radios(["a"], ["b"]), act, `<div>${radios(["a", true], ["b"])}</div>`);
+    expect(posted()).toEqual(["b"]);
+  });
+});
+
+describe("focus on a group of choices", () => {
+  it("lets the server fill a radio group without a choice", () => {
+    const act = (): void => field("#city_0").focus();
+    race(radios(["a"], ["b"]), act, radios(["a"], ["b", true]));
+    expect(posted()).toEqual(["b"]);
+  });
+
+  it("pins the choice the focused group already holds", () => {
+    const act = (): void => field("#city_0").focus();
+    race(radios(["a", true], ["b"]), act, radios(["a"], ["b", true]));
+    expect(posted()).toEqual(["a"]);
+  });
+});
+
+describe("a choice never leaks into a foreign field", () => {
+  const row = (id: string, on = false): string =>
+    `<li id="${id}"><input type="checkbox" name="city"${on ? " checked" : ""}></li>`;
+
+  it("ticks one of the boxes that share a value", () => {
+    const list = row("x") + row("y");
+    race(list, () => tick("#x input"), row("new") + list);
+    expect(field("#x input").checked).toBe(true);
+    expect(posted()).toEqual(["on"]);
+  });
+
+  it("drops the tick of a removed row", () => {
+    race(row("x") + row("y"), () => tick("#x input"), row("y"));
+    expect(posted()).toEqual([]);
+  });
+
+  it.each([
+    ["radio", radios, () => tick("#city_1"), "input:checked"],
+    [
+      "select",
+      (...picks: Pick[]) => select("", ...picks),
+      () => pick("b"),
+      "option:checked",
+    ],
+  ])("a %s reused under another name takes the answer", (_name, draw, act, chosen) => {
+    const after = draw(["a", true], ["b"]).replaceAll('name="city"', 'name="other"');
+    race(draw(["a"], ["b"]), act, after);
+    expect(field(chosen).value).toBe("a");
+  });
+
+  it("an unnamed radio stands alone", () => {
+    const unnamed = (...picks: Pick[]): string =>
+      radios(...picks).replaceAll(' name="city"', "");
+    const act = (): void => tick("#city_0");
+    race(unnamed(["a"], ["b"]), act, unnamed(["a"], ["b", true]));
+    expect(field("#city_0").checked).toBe(true);
+    expect(field("#city_1").checked).toBe(true);
+  });
+
+  it("groups by the form an input names, wherever it stands", () => {
+    const draw = (...picks: Pick[]): string =>
+      '<div id="zone"><form id="f"></form>' +
+      radios(...picks).replaceAll("<input", '<input form="f"') +
+      `<form id="g">${radios(...picks).replaceAll("city_", "town_")}</form></div>`;
+    race(draw(["a"], ["b"]), () => tick("#city_1"), draw(["a", true], ["b"]), {
+      target: "#zone",
+    });
+    expect(posted()).toEqual(["b"]);
+    expect(posted("#g")).toEqual(["a"]);
+  });
+});
+
+describe("a group the patch covers only in part", () => {
+  const outside = '<input type="radio" id="out" name="city" value="out">';
+
+  it.each([
+    ["outside a form", "div"],
+    ["in a form", "form"],
+  ])("keeps the choice next to the patched zone %s", (_name, tag) => {
+    document.body.innerHTML = `<${tag}>${outside}<div id="zone"></div></${tag}>`;
+    field("#out").checked = true;
+    const isDirty = (el: Element): boolean => el.id === "out";
+    morph(field("#zone"), `<div id="zone">${radios(["a", true])}</div>`, { isDirty });
+    expect(field("input:checked").id).toBe("out");
+  });
+
+  it("restores a kept box its patched peer has unchecked", () => {
+    const draw = (peer: Pick): string =>
+      `<div id="k" data-next-keep>${outside}</div>${radios(peer)}`;
+    race(draw(["a"]), () => tick("#out"), draw(["a", true]));
+    expect(posted()).toEqual(["out"]);
+  });
+
+  it("holds the choice of a pair next:morph-element cancelled", () => {
+    const act = (): void => {
+      tick("#city_1");
+      field("#city_1").addEventListener("next:morph-element", (event) =>
+        event.preventDefault(),
+      );
+    };
+    race(radios(["a"], ["b"]), act, radios(["a", true], ["c"]), { events: true });
+    expect(posted()).toEqual(["b"]);
+  });
+
+  it("holds a select whose options alone are the patched zone", () => {
+    race(
+      select("", ["a", true], ["b"]),
+      () => pick("b"),
+      '<option value="new">new</option><option value="a" selected>a</option>' +
+        '<option value="b">b</option>',
+      { target: "#city", mode: "children" },
+    );
+    expect(field("#city").value).toBe("b");
+  });
+
+  it("does not read the page for a patch without a choice in it", () => {
+    document.body.innerHTML = `<div id="zone"><b>1</b></div>${radios(["a"])}`;
+    const read = vi.spyOn(document, "querySelectorAll");
+    morph(field("#zone"), '<div id="zone"><b>2</b></div>');
+    expect(read).not.toHaveBeenCalled();
   });
 });
 

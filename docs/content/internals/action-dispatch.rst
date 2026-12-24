@@ -149,7 +149,7 @@ Modules
    The ``X-Next-Idempotency-Key`` replay that runs a resent submission once, see :ref:`topics-forms-actions-idempotency`.
 
 ``next.forms.widgets``.
-   ``ComponentWidget`` and the ``bind_component_widgets`` binder the ``{% form %}`` tag calls before rendering.
+   ``ComponentWidget``, its choice, checkbox, and file subclasses, and the ``bind_component_widgets`` binder the ``{% form %}`` tag calls before rendering.
 
 ``next.forms.markers``.
    ``DForm`` annotation plus the ``FormProvider`` and ``CleanedDataProvider`` classes.

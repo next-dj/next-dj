@@ -93,7 +93,7 @@ The tag also emits the CSRF token and the hidden ``_next_form_origin`` field on 
 .. note::
 
    The walkthrough renders the file input through the plain Django widget, ``{{ form.file }}``.
-   To render the file control through a component, give the field ``ComponentFileWidget`` rather than ``ComponentWidget``, a pairing the :checkcode:`next.forms.W003` system check warns about at startup.
+   To render the file control through a component, give the field ``ComponentFileInput``, since the :checkcode:`next.forms.W003` system check warns about a plain ``ComponentWidget`` on a file field.
    The file widget makes the form multipart on its own, so the ``{% form %}`` tag still needs no ``enctype`` argument.
    See :ref:`topics-forms-field-components-files` for the widget and its component contract.
 

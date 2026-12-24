@@ -21,7 +21,7 @@ The module ``next.forms.serializers`` exposes the frozen specs below, the ``Fiel
 
 FieldSpec.
    Render-time descriptor for one ``BoundField``.
-   Includes the field kind, the input type, the current value, and, for a ``select_multi`` field only, the tuple of selected values, plus an ``is_extra`` flag.
+   Includes the field kind, the input type, the current value, the tuple of selected values of a choice widget, and an ``is_extra`` flag.
    The ``bound`` attribute is the underlying Django ``BoundField`` and is Django-only.
 
 FormsetRowSpec.
@@ -95,12 +95,33 @@ Use them when the standard ``{% form %}`` tag does not match the layout a page n
            <textarea name="{{ field.bound.name }}">{{ field.value }}</textarea>
          {% elif field.kind == "checkbox" %}
            <input type="checkbox" name="{{ field.bound.name }}" {% if field.value %}checked{% endif %}>
+         {% elif field.kind == "radio" or field.kind == "checkbox_multi" %}
+           {% for value, label in field.bound.field.choices %}
+             {% with key=value|stringformat:"s" %}
+               <label>
+                 <input type="{% if field.kind == 'radio' %}radio{% else %}checkbox{% endif %}" name="{{ field.bound.name }}" value="{{ key }}" {% if key in field.selected %}checked{% endif %}>
+                 {{ label }}
+               </label>
+             {% endwith %}
+           {% endfor %}
+         {% elif field.kind == "select" or field.kind == "select_multi" %}
+           <select name="{{ field.bound.name }}" {% if field.kind == "select_multi" %}multiple{% endif %}>
+             {% for value, label in field.bound.field.choices %}
+               {% with key=value|stringformat:"s" %}
+                 <option value="{{ key }}" {% if key in field.selected %}selected{% endif %}>{{ label }}</option>
+               {% endwith %}
+             {% endfor %}
+           </select>
          {% else %}
            <input type="{{ field.input_type }}" name="{{ field.bound.name }}" value="{{ field.value }}">
          {% endif %}
        {% endfor %}
      </fieldset>
    {% endfor %}
+
+A spec holds no options, so the template reads them from ``field.bound.field.choices``.
+``selected`` holds strings, and the ``stringformat`` filter turns the key of an option into one before the comparison.
+The template above expects a flat list, while a field with option groups yields a group name and a list of pairs instead.
 
 Non-Django engine notes
 -----------------------
@@ -111,8 +132,9 @@ A renderer running outside Django templates handles them explicitly.
 ``FieldSpec.bound`` is a Django ``BoundField``.
    Call ``str(spec.bound)`` to get the default widget HTML, or ``spec.bound.as_widget(...)`` to render with custom attributes.
    The plain-data attributes (``kind``, ``input_type``, ``value``, ``selected``) cover most layouts without touching ``bound``, so a custom control can be built from those alone.
-   ``selected`` is populated only when ``kind`` is ``select_multi``.
-   A single ``select`` carries its chosen option in ``value``, which the template compares against each option key.
+   ``selected`` holds the chosen values as strings for every choice widget, a single one included, and is empty for any other widget.
+   A single choice without a value holds the empty string, which marks the empty option.
+   A ``checkbox`` keeps its state in ``value``.
 
 ``FormsetSpec.management_form`` is a Django form.
    Its hidden inputs (``TOTAL_FORMS``, ``INITIAL_FORMS``, and the rest) must be rendered into the POSTed markup, or Django raises a ``ManagementForm`` error and the whole formset fails validation.
@@ -136,6 +158,10 @@ Each field carries a ``FieldKind`` literal that classifies the widget.
      - ``Textarea`` widget.
    * - ``checkbox``
      - ``CheckboxInput`` widget.
+   * - ``checkbox_multi``
+     - ``CheckboxSelectMultiple`` widget.
+   * - ``radio``
+     - ``RadioSelect`` widget.
    * - ``select``
      - ``Select`` widget.
    * - ``select_multi``
@@ -143,6 +169,9 @@ Each field carries a ``FieldKind`` literal that classifies the widget.
    * - ``input``
      - Every other widget.
        ``input_type`` carries the HTML input type.
+
+A subclass takes the kind of the widget it extends, so ``ComponentRadioSelect`` is a ``radio`` and ``ComponentCheckboxInput`` is a ``checkbox``, see :doc:`field-components`.
+A plain ``ComponentWidget`` is an ``input``.
 
 Admin ``RelatedFieldWidgetWrapper`` widgets are unwrapped to their inner widget before classification.
 

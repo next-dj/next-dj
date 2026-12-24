@@ -2,6 +2,7 @@ from typing import Any
 
 from access.forms import POLICY_FIELD
 from django import forms as django_forms
+from django.forms.utils import pretty_name
 
 from next import component
 from next.forms import FormWizard
@@ -86,7 +87,7 @@ def _field_labels(wizard: FormWizard) -> dict[str, str]:
         form_class = wizard.step_form_class(name)
         for field_name in _declared(wizard, name):
             label = form_class.base_fields[field_name].label
-            labels[field_name] = str(label or field_name.replace("_", " ").title())
+            labels[field_name] = str(label or pretty_name(field_name))
     return labels
 
 

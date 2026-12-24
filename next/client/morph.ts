@@ -3,7 +3,7 @@
 // scroll survive a patch. Matching runs on id-sets, then a child walk reuses.
 
 import { defaultMove } from "./adapters";
-import { ATTR_BUSY, ATTR_KEEP, ATTR_KEY, isBusy } from "./protocol";
+import { ATTR_BUSY, ATTR_KEEP, ATTR_KEY, isBusy, matching } from "./protocol";
 
 /** Whether a morph replaces the target itself or only its children. */
 export type MorphMode = "node" | "children";
@@ -212,18 +212,17 @@ function discard(ctx: Ctx, node: Node): void {
   (node as ChildNode).remove();
 }
 
-// Sync the live value/checked/selected. The attribute twin belongs to the attribute
-// pass, the live property is set only when the field is neither active nor dirty.
+// Sync the live value/checked/selected. A typed value stays when the field is active or
+// dirty, while a choice always follows the server here and holdChoices puts it back.
 function syncLive(ctx: Ctx, oldEl: Element, newEl: Element): void {
   const tag = oldEl.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA") {
     const o = oldEl as HTMLInputElement;
     const n = newEl as HTMLInputElement;
-    const type = o.type;
-    if (type === "file") return;
-    if (type === "checkbox" || type === "radio") {
-      o.defaultChecked = n.defaultChecked;
-      if (!isActiveOrDirty(ctx, o)) o.checked = n.checked;
+    if (o.type === "file") return;
+    if (o.matches(CONTROLS)) {
+      // A parsed tree ignores the form attribute, so its live state may lose a radio.
+      o.defaultChecked = o.checked = n.defaultChecked;
       return;
     }
     o.defaultValue = n.defaultValue;
@@ -233,22 +232,18 @@ function syncLive(ctx: Ctx, oldEl: Element, newEl: Element): void {
   if (tag === "OPTION") {
     const o = oldEl as HTMLOptionElement;
     const n = newEl as HTMLOptionElement;
-    const select = o.closest("select");
-    const locked = select !== null && isActiveOrDirty(ctx, select);
-    // defaultSelected reflects the selected attribute and can perturb the live
-    // selection, so a dirty select pins the live selected.
-    const wasSelected = o.selected;
     o.defaultSelected = n.defaultSelected;
-    o.selected = locked ? wasSelected : n.selected;
+    o.selected = n.selected;
   }
 }
 
 // Attributes owned by syncLive rather than the generic pass, the value/checked and
 // selected twins, a touched <details> open, and a layer-owned <dialog> open.
-function skipAttribute(ctx: Ctx, el: Element, name: string): boolean {
+function skipAttribute(ctx: Ctx, el: Element, newEl: Element, name: string): boolean {
   if (name === ATTR_BUSY || name === "aria-busy") return isBusy(el);
   const tag = el.tagName;
-  if (name === "value" || name === "checked") return tag === "INPUT";
+  if (name === "value") return tag === "INPUT" && !newEl.matches(CONTROLS);
+  if (name === "checked") return tag === "INPUT";
   if (name === "selected") return tag === "OPTION";
   if (name === "open") {
     if (tag === "DIALOG") return true;
@@ -282,7 +277,7 @@ function styles(
 function syncAttributes(ctx: Ctx, oldEl: Element, newEl: Element): void {
   const newAttrs = newEl.attributes;
   for (const attr of Array.from(newAttrs)) {
-    if (skipAttribute(ctx, oldEl, attr.name)) continue;
+    if (skipAttribute(ctx, oldEl, newEl, attr.name)) continue;
     const style = attr.name === "style" ? styles(ctx, oldEl, newEl) : undefined;
     if (
       style
@@ -308,7 +303,7 @@ function syncAttributes(ctx: Ctx, oldEl: Element, newEl: Element): void {
   // a fixed list keeps the pass stable while it removes.
   const oldNames = Array.from(oldEl.attributes, (attr) => attr.name);
   for (const name of oldNames) {
-    if (newEl.hasAttribute(name) || skipAttribute(ctx, oldEl, name)) continue;
+    if (newEl.hasAttribute(name) || skipAttribute(ctx, oldEl, newEl, name)) continue;
     if (emit(ctx, oldEl, "next:morph-attribute", { name, mutationType: "remove" })) {
       oldEl.removeAttribute(name);
     }
@@ -331,6 +326,8 @@ function morphNode(
     return;
   }
 
+  // A checked radio that takes a new name would uncheck the group it enters.
+  if (oldEl instanceof HTMLInputElement) oldEl.checked = false;
   syncAttributes(ctx, oldEl, newEl);
   syncLive(ctx, oldEl, newEl);
 
@@ -397,6 +394,62 @@ function applyMatch(
   }
 }
 
+type Control = HTMLInputElement | HTMLSelectElement;
+type Choice = Element & { value: string; checked?: boolean; selected?: boolean };
+type Held = [item: Choice, value: string, on: boolean];
+
+const CONTROLS = "select,input[type=radio],input[type=checkbox]";
+const isOn = ([, , on]: Held): boolean => on;
+
+// Remember what the visitor chose by value, since the morph may hand the element another
+// value, and return the way to put it back. A patch with a choice in it reads the whole
+// page, as a radio it inserts also unchecks a peer outside of it.
+function holdChoices(ctx: Ctx, doc: Document, trees: Element[]): () => void {
+  const controls = (): Control[] => [...doc.querySelectorAll<Control>(CONTROLS)];
+  let all = trees.some((el) => matching(el, `option,${CONTROLS}`).length)
+    ? controls()
+    : [];
+  const held = all.flatMap((el) => {
+    if (!isActiveOrDirty(ctx, el)) return [];
+    const { form, type, name, multiple } = el;
+    const box = type === "checkbox";
+    const live = "options" in el ? "selected" : "checked";
+    const offered = (): Choice[] =>
+      all
+        .filter(
+          (peer) =>
+            (peer === el || (name && live === "checked")) &&
+            peer.form === form &&
+            peer.type === type &&
+            peer.name === name,
+        )
+        .flatMap<Choice>((peer) => ("options" in peer ? [...peer.options] : [peer]));
+    const before = offered();
+    // Boxes of one name are ticked apart, so the clean ones still follow the server.
+    const kept = before
+      .filter((item) => (box ? item === el : multiple || item[live]))
+      .map((item): Held => [item, item.value, item[live] === true]);
+    // Rows of boxes with one shared value are told apart by the element alone.
+    const shared = box && before.filter((peer) => peer.value === el.value)[1];
+    return () => {
+      const after = offered();
+      const byValue = new Map(after.map((item) => [item.value, item]));
+      const found = kept.flatMap(([item, value, on]): Held[] => {
+        const same = item.value === value && after.includes(item);
+        const target = same ? item : shared ? undefined : byValue.get(value);
+        return target ? [[target, value, on]] : [];
+      });
+      // Once every chosen value is gone from the list, the answer of the server stands.
+      if (found.some(isOn) === kept.some(isOn))
+        found.forEach(([target, , on]) => (target[live] = on));
+    };
+  });
+  return () => {
+    if (held.length > 0) all = controls();
+    for (const restore of held) restore();
+  };
+}
+
 type TextField = HTMLInputElement | HTMLTextAreaElement;
 
 interface FocusSnapshot {
@@ -443,13 +496,6 @@ function parseContent(
   return template.content;
 }
 
-function firstElement(fragment: DocumentFragment): Element | null {
-  for (const node of Array.from(fragment.childNodes)) {
-    if (isElement(node)) return node;
-  }
-  return null;
-}
-
 function prepare(
   doc: Document,
   olds: Iterable<Element>,
@@ -479,7 +525,9 @@ function prepare(
     styled: options.styled === true,
   };
   const snap = snapshotFocus(doc);
+  const restoreChoices = holdChoices(ctx, doc, [...olds, ...fresh]);
   body(ctx, persistent);
+  restoreChoices();
   restoreFocus(doc, snap);
 }
 
@@ -494,7 +542,8 @@ export function morph(
     morphRange([target, null, null], content, options);
     return target;
   }
-  const root = content instanceof DocumentFragment ? firstElement(content) : content;
+  const root =
+    content instanceof DocumentFragment ? content.firstElementChild : content;
   if (root === null) return target;
   let result: Element = target;
   prepare(target.ownerDocument, [target], [root], options, (ctx, persistent) => {

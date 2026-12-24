@@ -104,7 +104,15 @@ from .serializers import (
     form_spec,
     formset_spec,
 )
-from .widgets import ComponentFileWidget, ComponentWidget
+from .widgets import (
+    ComponentCheckboxInput,
+    ComponentCheckboxSelectMultiple,
+    ComponentFileInput,
+    ComponentRadioSelect,
+    ComponentSelect,
+    ComponentSelectMultiple,
+    ComponentWidget,
+)
 from .wizard import FormWizard
 
 
@@ -142,7 +150,12 @@ __all__ = [
     "CheckboxSelectMultiple",
     "ChoiceField",
     "ClearableFileInput",
-    "ComponentFileWidget",
+    "ComponentCheckboxInput",
+    "ComponentCheckboxSelectMultiple",
+    "ComponentFileInput",
+    "ComponentRadioSelect",
+    "ComponentSelect",
+    "ComponentSelectMultiple",
     "ComponentWidget",
     "DForm",
     "DateField",

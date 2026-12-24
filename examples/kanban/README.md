@@ -246,6 +246,8 @@ The demo has no accounts, so `BoardQuerySet.visible_to` in [`kanban/models.py`](
 
 `RenameBoardForm` and `ArchiveBoardForm` are `ModelForm`s over the board the operator is already looking at. Both inherit `get_initial` from `BoardSettingsForm`, a base marked `Meta.abstract = True` so it registers no action of its own, and that `get_initial` takes `board: DObject[Board]` and returns it, so the dispatcher binds the instance from the `board` kwarg of the posted origin URL and neither form carries a hidden id. `Meta.instance_from_url` would load the same row with a plain `get_object_or_404`, past `visible_to`, which is why both forms ask the resolver instead. `CreateColumnForm` creates a row under the board rather than editing one, so its `on_valid` takes `board: DObject[Board]` directly and the form carries no board field at all.
 
+`ArchiveBoardForm` draws its one field through `ComponentCheckboxInput("switch")`, so the settings template writes `{{ form.archived }}` inside a `<label>` and the shared [`switch`](../_shared/_components/switch/component.djx) component reads the stored flag as a boolean `value`. The widget reads the POST the way Django's own `CheckboxInput` does, so a switch turned off, which a browser leaves out of the POST, restores an archived board.
+
 The React island sends both actions through `Next.partial.submit`, and `move_card_form` carries the origin of the board page, which `Next.partial.submit` adds, only so its reply can patch the client context, so neither action has a URL kwarg of its own to look a row up by and `DObject` does not apply. `MoveCardForm` names its card in POST `card_id`, which `CardProvider` resolves for `on_valid` as `card: DCard[Card]`, the key both sides read off the shared `CARD_PARAM` constant. The target column needs the card earlier, while the form validates, so `MoveCardForm.get_form_kwargs` hands the constructor the columns of the visible board the posted card sits on:
 
 ```python
@@ -301,6 +303,9 @@ The modal opens at the click, before the summary arrives, and [`loading.board-pe
 Every open board is a subscriber of one topic. The template ends with `<div data-next-stream="/board/{{ board_object.pk }}/stream/" hidden>`, and [`stream/page.py`](kanban/pages/board/%5Bint%3Aboard%5D/stream/page.py) answers that URL with the stream:
 
 ```python
+page.protocol(enabled=False)
+
+
 def render(request: HttpRequest, board: DObject[Board]) -> TopicStream:
     return TopicStream(
         request,
@@ -311,6 +316,8 @@ def render(request: HttpRequest, board: DObject[Board]) -> TopicStream:
 ```
 
 `DObject[Board]` loads the board through `visible_to` as every board page does, so an unknown board answers `404` before a subscription opens. `can_watch_board` repeats that check by topic name, because the socket and the SSE stream call it again once per heartbeat, and it is importable, which is what lets the page issue a WebSocket ticket at all.
+
+The address answers a stream and never a document, so `page.protocol(enabled=False)` takes it out of the next.dj protocol. A form POST that names it as its origin answers `400`. Without the call the page would take such a POST, since the root layout brings it the `account` zone, and the POST would never meet the `404` of `render()`. `manage.py check` reports a page left that way as `next.pages.E060`. The SSE stream and the WebSocket negotiation do not depend on the protocol.
 
 **Who is watching.** `presence` is a dotted path to `identify_member` in [`kanban/realtime.py`](kanban/realtime.py):
 

@@ -103,6 +103,14 @@ def _badge_texts(html: str) -> list[str]:
     return BADGE_RE.findall(html)
 
 
+def _flag_row(html: str) -> tuple[str, str]:
+    match = re.search(
+        r'<label[^>]*>\s*(<input type="checkbox"[^>]*>)(.*?)</label>', html, re.DOTALL
+    )
+    assert match is not None
+    return match.group(1), match.group(2)
+
+
 class TestAdminBulkToggle:
     """Bulk-toggle form updates flags and invalidates each cached entry on save."""
 
@@ -115,6 +123,43 @@ class TestAdminBulkToggle:
         assert 'value="beta"' in body
         form = find_form(body, action=resolve_action_url("bulk_toggle_form"))
         assert 'name="enabled_names"' in form
+        assert re.search(r"<fieldset.*<legend[^>]*>\s*Enabled flags", form, re.DOTALL)
+
+    @pytest.mark.parametrize("enabled", [False, True], ids=["off", "on"])
+    def test_a_checkbox_is_ticked_when_its_flag_is_on(
+        self, next_client, make_flag, enabled
+    ) -> None:
+        make_flag("beta", label="Beta", enabled=enabled)
+        box, _text = _flag_row(next_client.get("/admin/").content.decode())
+        assert bool(re.search(r"\schecked(?=[\s>])", box)) is enabled
+
+    @pytest.mark.parametrize(
+        ("description", "titles"),
+        [("", []), ('Gate for "beta".', ["Gate for &quot;beta&quot;."])],
+        ids=["without", "with"],
+    )
+    def test_an_option_carries_the_label_and_the_description_of_its_flag(
+        self, next_client, make_flag, description, titles
+    ) -> None:
+        make_flag("beta", label="Beta flag", description=description)
+        box, text = _flag_row(next_client.get("/admin/").content.decode())
+        assert re.findall(r'\stitle="([^"]*)"', box) == titles
+        assert re.findall(r">([^<>\s][^<>]*)</", text) == ["Beta flag", "beta", *titles]
+
+    def test_an_unknown_name_is_refused_and_nothing_toggles(
+        self, next_client, write_gate, make_flag
+    ) -> None:
+        write_gate(enabled=True)
+        make_flag("beta", label="Beta")
+
+        response = next_client.post_action(
+            "bulk_toggle_form", {"enabled_names": ["beta", "ghost"]}, origin="/admin/"
+        )
+
+        assert response.status_code == 200
+        body = response.content.decode()
+        assert "Select a valid choice. ghost is not one of" in body
+        assert Flag.objects.get(name="beta").enabled is False
 
     def test_toggle_preview_reads_the_flag_state(self, make_flag) -> None:
         on_badge = render_component_by_name(

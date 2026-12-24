@@ -439,10 +439,18 @@ class TestSparklineStaysOutsideEveryZone:
 class TestFilterFormDispatch:
     """Submitting the filter form fires `action_dispatched` and redirects."""
 
-    def test_select_renders_with_seeded_window(self, next_client) -> None:
-        body = next_client.get("/stats/?window=1h").content.decode()
-        assert '<select name="window"' in body
-        assert 'value="1h" selected' in body
+    @pytest.mark.parametrize(
+        ("query", "chosen"),
+        [("", ["5m"]), ("?window=1h", ["1h"]), ("?window=2d", [])],
+        ids=["default", "from_the_url", "unknown"],
+    )
+    def test_the_select_opens_on_the_window_of_the_page(
+        self, next_client, query, chosen
+    ) -> None:
+        body = next_client.get(f"/stats/{query}").content.decode()
+        select = re.search(r'<select\s+name="window".*?</select>', body, re.DOTALL)
+        assert select is not None
+        assert re.findall(r'value="([^"]+)" selected', select.group(0)) == chosen
 
     def test_post_redirects_with_window_querystring(
         self, next_client, django_capture_on_commit_callbacks

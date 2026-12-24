@@ -17,6 +17,7 @@ examples/_shared/
 │   ├── card/{component.djx}
 │   ├── badge/{component.djx,component.py}
 │   ├── input/    textarea/    label/    field/
+│   ├── select/    segmented/    switch/          # widget targets for choice and boolean fields
 │   ├── alert/{component.djx,component.py}
 │   ├── flash_messages/{component.djx,component.py}
 │   ├── table/    nav/    nav_link/{component.djx,component.py}
@@ -175,8 +176,11 @@ Every entry below is a void call (`{% component "name" prop=value %}`) or a bloc
 | `card` | `title`, `description`, `extra` | `content`, `footer` |
 | `badge` | `variant` (default/secondary/outline/destructive/success/warning/info/muted), `text`, `extra` | `content` (falls back to `{{ text }}`) |
 | `input` / `textarea` | `type`, `name`, `id`, `value`, `placeholder`, `autocomplete`, `required`, `disabled`, `autofocus`, `rows` (textarea), `errors` (truthy list flips the border to destructive), `aria_invalid`, `aria_describedby`, `extra` | None |
+| `select` | `options` (filled by the widget), `name`, `id`, `multiple`, `required`, `disabled`, `autofocus`, `errors`, `aria_invalid`, `aria_describedby`, `extra` | None |
+| `segmented` | `options` (filled by the widget), `name`, `errors`, `extra`. A radio group or a checkbox group drawn as one row of buttons | None |
+| `switch` | `value` (a boolean), `name`, `id`, `required`, `disabled`, `autofocus`, `errors`, `aria_invalid`, `aria_describedby`, `extra` | None |
 | `label` | `for_id`, `text`, `extra` | `content` (falls back to `{{ text }}`) |
-| `field` | `label`, `for_id`, `required`, `help`, `error`, `extra` | `control` |
+| `field` | `label`, `for_id`, `use_fieldset` (a `<fieldset>` with a `<legend>` instead of a `<label>`), `required`, `help`, `error`, `extra` | `control` |
 | `alert` | `variant` (default/info/success/warning/destructive), `title`, `text`, `extra` | `content` (falls back to `{{ text }}`) |
 | `flash_messages` | None (drains `django.contrib.messages` off the request and maps each level tag onto an `alert` variant) | None |
 | `table` | `extra`, `wrapper_extra` | `content` (write raw `<thead>`/`<tbody>`/`<tr>` inside) |
@@ -192,6 +196,16 @@ Every entry below is a void call (`{% component "name" prop=value %}`) or a bloc
 | `markdown_textarea` | every `textarea` prop, passed through to the control it renders above the preview pane | None |
 
 The `input` and `textarea` primitives double as `ComponentWidget` targets: `next.forms.ComponentWidget("input")` renders the bound field through the component, filling `name`, `id`, `value`, `errors`, `aria_invalid`, and `aria_describedby` from the field's state on every render and re-render. The forms examples (shortener, wiki, multi-tenant, kanban, audit-forms) all bind their fields this way. A widget render is a full render frame of its own, so a widget target may compose: `markdown_textarea` calls both `{% component "textarea" %}` and `{% component "markdown_preview" %}` from inside the widget render, and the nested components' co-located CSS and JS land in the same document as the page's own assets. The contract is documented in [`docs/content/topics/forms/field-components.rst`](../../docs/content/topics/forms/field-components.rst).
+
+`select`, `segmented` and `switch` are targets for the widgets of choice and boolean fields. The class of the widget names the element the component draws, which is how Django learns where a `<label>` points and when a group needs a `<legend>`:
+
+| Component | Widget class | Used by |
+| --- | --- | --- |
+| `select` | `ComponentSelect`, `ComponentSelectMultiple` | the window filter of [`observability`](../observability/) |
+| `segmented` | `ComponentRadioSelect`, `ComponentCheckboxSelectMultiple` | the expiry of [`audit-forms`](../audit-forms/) |
+| `switch` | `ComponentCheckboxInput` | the archive switch of [`kanban`](../kanban/), the acknowledgement of [`audit-forms`](../audit-forms/) |
+
+`select` and `segmented` read `options`, and `{{ option.attrs_html }}` prints the attributes Django puts on each option, the `id`, `checked` or `selected`, `required` and `disabled` among them. `select` walks `options.groups`, so grouped choices become `<optgroup>`. `segmented` keeps a real input under every button, hidden from sight and not from the keyboard, so the arrow keys move the choice and the button shows the focus ring. `switch` is a native checkbox with `role="switch"`, toggled with Space and ringed on focus by `base.css`. It prints no `value` attribute on purpose, since `value="False"` on a ticked box would post as unticked.
 
 ## Quick recipes
 
@@ -222,6 +236,14 @@ A form field with a server-side error and a Django widget passed in as the contr
 ```django
 {% #component "field" label="Slug" for_id="id_slug" error=form.slug.errors|join:" " %}
   {% #slot "control" %}{{ form.slug }}{% /slot %}
+{% /component %}
+```
+
+A group of radios or checkboxes, which a `<label>` cannot name. `use_fieldset` of the bound field answers for its widget, so the same call fits every field of a form:
+
+```django
+{% #component "field" label="Expiry" for_id=form.expiry.id_for_label use_fieldset=form.expiry.use_fieldset error=form.expiry.errors.0 %}
+  {% #slot "control" %}{{ form.expiry }}{% /slot %}
 {% /component %}
 ```
 

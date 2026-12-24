@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from admin_audit.models import AdminActivityLog
+from django import forms as django_forms
 from django.conf import settings
 from django.contrib import admin
 from django.contrib.admin.models import CHANGE, LogEntry
@@ -23,6 +24,7 @@ from library.demo import DEMO_BOOKS, seed_demo
 from library.models import Book, Chapter, Tag
 from shadcn_admin.forms import AdminFormSpec, AdminInlineSpec, InlineRights
 
+from next.forms import field_spec
 from next.forms.manager import form_action_manager
 from next.router import CutKind
 from next.testing import (
@@ -34,6 +36,7 @@ from next.testing import (
     form_action,
     form_fields,
     hidden_fields,
+    render_component_by_name,
 )
 from next.urls import page_reverse
 
@@ -1050,6 +1053,56 @@ class TestWidgetAttributes:
         )
         assert r.status_code == 302
         assert str(Book.objects.get(title="Priced").price) == "12.50"
+
+
+class ShelvingForm(django_forms.Form):
+    CHOICES = ((1, "Front"), (2, "Back"), (3, "Annex"))
+
+    room = django_forms.ChoiceField(choices=CHOICES)
+    shelf = django_forms.ChoiceField(choices=CHOICES, widget=django_forms.RadioSelect)
+    copies = django_forms.MultipleChoiceField(
+        choices=CHOICES, widget=django_forms.CheckboxSelectMultiple
+    )
+
+
+def form_field_html(name: str, *, is_extra: bool = False) -> str:
+    """Render one field of a filled `ShelvingForm` through the `form_field` component."""
+    form = ShelvingForm(initial={"room": 2, "shelf": 2, "copies": [1, 3]})
+    return render_component_by_name(
+        "form_field",
+        at=EXAMPLE_DIR / "shadcn_admin" / "pages" / "template.djx",
+        props={"info": field_spec(form[name], is_extra=is_extra)},
+    )
+
+
+def chosen_values(html: str) -> list[str]:
+    """Return the value of every option the fragment marks as chosen."""
+    return re.findall(r'value="([^"]*)"[^>]*\s(?:checked|selected)>', html)
+
+
+class TestChoiceFields:
+    @pytest.mark.parametrize(
+        ("name", "chosen"),
+        [("room", ["2"]), ("shelf", ["2"]), ("copies", ["1", "3"])],
+        ids=["select", "radio", "checkbox_multi"],
+    )
+    def test_the_stored_choice_is_marked_and_an_extra_row_stays_blank(
+        self, name, chosen
+    ):
+        assert chosen_values(form_field_html(name)) == chosen
+        assert chosen_values(form_field_html(name, is_extra=True)) == []
+
+    @pytest.mark.parametrize(
+        ("name", "input_type", "required"),
+        [("shelf", "radio", 3), ("copies", "checkbox", 0)],
+    )
+    def test_a_group_is_named_by_a_legend(self, name, input_type, required):
+        html = form_field_html(name)
+        assert re.search(rf"<fieldset.*<legend[^>]*>\s*{name.title()}", html, re.DOTALL)
+        assert "<label for=" not in html
+        assert element_ids(html) == [f"id_{name}_{index}" for index in range(3)]
+        assert html.count(f'type="{input_type}"') == 3
+        assert len(re.findall(r"<input[^>]*\srequired\s", html)) == required
 
 
 class TestInlineFieldIds:

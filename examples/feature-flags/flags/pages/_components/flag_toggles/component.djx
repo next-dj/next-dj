@@ -1,0 +1,20 @@
+<ul class="space-y-2">
+  {% for option in options %}
+    <li class="flex items-start justify-between gap-4 rounded-md border border-border bg-card p-4 shadow-sm">
+      <label class="flex flex-1 items-start gap-3 cursor-pointer">
+        <input type="{{ option.type }}" name="{{ name }}" value="{{ option.value }}"{{ option.attrs_html }}
+               class="mt-1 h-4 w-4 rounded border-border text-primary">
+        <span>
+          <span class="block font-medium">{{ option.label }}</span>
+          <span class="block text-xs text-muted-foreground"><code>{{ option.value }}</code></span>
+          {% if option.attrs.title %}
+            <span class="mt-1 block text-sm text-muted-foreground">{{ option.attrs.title }}</span>
+          {% endif %}
+        </span>
+      </label>
+      <div class="shrink-0">
+        {% component "toggle_preview" flag_name=option.value %}
+      </div>
+    </li>
+  {% endfor %}
+</ul>

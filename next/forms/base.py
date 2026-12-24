@@ -342,7 +342,11 @@ def is_self_registered(cls: type) -> bool:
 
 
 def _auto_register_form_class(cls: type) -> None:
-    """Register a form subclass with form_action_manager once a file owns it."""
+    """Register a form subclass once a file owns it, or note an abstract one."""
+    if declares_abstract(cls):
+        key = (cls.__module__, cls.__qualname__)
+        registration_diagnostics.abstract_forms[key] = cls
+        return
     when_owned(cls, _register_form_class)
 
 

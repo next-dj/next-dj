@@ -176,41 +176,57 @@ def state(flag: DFlag[Flag]) -> dict[str, str]:
 
 Two composites, two render strategies. `CompositeComponentRenderer` prefers `render()` when present, otherwise it loads the sibling `component.djx` and evaluates `@component.context` callables before rendering. Both paths share the DI chain, so `flag: DFlag[Flag]` works identically in each.
 
-Inside the admin `template.djx` the `for`-loop binds `flag` to each Flag row. `{% component "toggle_preview" flag_name=flag.name %}` passes that name as a literal prop, flattening the parent's `flag` variable out of the child context so `DFlag[Flag]` resolves via the prop rather than via `ContextByNameProvider` matching on the parameter name.
+The [`flag_toggles`](flags/pages/_components/flag_toggles/component.djx) component of the next section loops over the options of the form field and calls `{% component "toggle_preview" flag_name=option.value %}` per row. The value of an option is the name of its flag, so `DFlag[Flag]` resolves through the `flag_name` prop.
 
 ### 6. Bulk-toggle form
 
-[`flags/pages/admin/page.py`](flags/pages/admin/page.py) declares a single self-registering `BulkToggleForm` (auto-name `bulk_toggle_form`, rendered with `{% form "bulk_toggle_form" %}`) handling a checkbox grid. `on_valid` hands the submitted names to `set_enabled_flags` in [`flags/services.py`](flags/services.py):
+[`flags/pages/admin/page.py`](flags/pages/admin/page.py) declares a single self-registering `BulkToggleForm` (auto-name `bulk_toggle_form`, rendered with `{% form "bulk_toggle_form" %}`) handling a group of checkboxes. `on_valid` hands the submitted names to `set_enabled_flags` in [`flags/services.py`](flags/services.py):
 
 ```python
 class BulkToggleForm(Form):
-    enabled_names = forms.MultipleChoiceField(
-        required=False, widget=forms.CheckboxSelectMultiple(attrs={"class": "hidden"})
+    enabled_names = forms.ModelMultipleChoiceField(
+        queryset=services.all_flags(),
+        to_field_name="name",
+        required=False,
+        widget=FlagCheckboxes("flag_toggles"),
     )
 
     class Meta:
         success_url = page_reverse_lazy("admin")
         success_message = "Flag toggles saved."
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["enabled_names"].choices = [
-            (name, name) for name in services.flag_names()
-        ]
+    @classmethod
+    def get_initial(cls) -> dict[str, list[Flag]]:
+        return {"enabled_names": services.flags_in_state(enabled=True)}
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
-        services.set_enabled_flags(enabled_names=self.cleaned_data["enabled_names"])
+        chosen = self.cleaned_data["enabled_names"]
+        services.set_enabled_flags(enabled_names=[flag.name for flag in chosen])
         return super().on_valid(request)
 ```
 
-Three details worth noting:
+Details worth noting:
 
-- `choices` is populated in `__init__` rather than at class-define time so the field reflects the current set of flags on every request.
+- `services.all_flags()` returns a queryset, and Django copies it for every form, so the field reflects the current set of flags on every request. `to_field_name="name"` keeps flag names on the wire instead of primary keys.
+- `get_initial` ticks the flags that are on, so no template compares a row with the stored state.
 - The write and every read of the pages live in `flags/services.py`, since a page tree reads through `visible_to(...)` or a function of `services.py` and writes through a form or a service. Flags have no owner to narrow them by, so the pages ask the service functions.
 - Only **changed** flags are saved. Untouched rows do not fire `post_save`, so the cache-invalidation receiver invalidates nothing unless there is a real state transition.
 - The redirect and the flash come from the declarative success contract. `Meta.success_url` and `Meta.success_message` let the overridden `on_valid` end with `super().on_valid(request)` instead of a hand-built `HttpResponseRedirect`. The base method redirects to the URL `page_reverse_lazy("admin")` resolves once the URLconf is ready, and flashes "Flag toggles saved." through Django's messages framework. The admin template calls the shared `flash_messages` component, which drains the queue and maps each level tag onto an `alert` variant.
 
-The widget has Tailwind `class="hidden"` so each checkbox is visually replaced by an inline `<input type="checkbox">` in the template. The label wraps the whole row so the entire card is clickable.
+The rows are drawn by the widget. `FlagCheckboxes` is a `ComponentCheckboxSelectMultiple` that overrides one Django method, `create_option`, where the choice still carries its row as `value.instance`:
+
+```python
+class FlagCheckboxes(ComponentCheckboxSelectMultiple):
+    def create_option(self, name, value, *args, **kwargs):
+        option = super().create_option(name, value, *args, **kwargs)
+        flag = value.instance
+        option["label"] = flag.label
+        if flag.description:
+            option["attrs"]["title"] = flag.description
+        return option
+```
+
+`flag_toggles` receives the result as `options` and walks it. `{{ option.attrs_html }}` prints every attribute of a checkbox escaped, the `id`, the `checked` mark and the `title` among them, and `{{ option.attrs.title }}` prints the same description under the label. The `<label>` wraps the checkbox and its text, so a click anywhere on it toggles the flag. The page template hands the field to the shared `field` component with `use_fieldset=form.enabled_names.use_fieldset`, which draws a `<fieldset>` and a `<legend>`, so the group has an accessible name. A forged name fails the field, and the same `field` component prints the error.
 
 ### 7. Flag-gated `check_permissions`: a feature flag guards the action
 
@@ -314,7 +330,7 @@ A dict is inherited by every page below it, so [`admin/metrics/page.py`](flags/p
 
 ### `{% component %}` props resolve against the template context
 
-`{% component "feature_guard" flag_name="beta_checkout" %}` passes the literal `"beta_checkout"`. Inside a loop, use the parent variable binding instead: `flag_name=flag.name` resolves to the loop-iteration value because Django evaluates the expression during template rendering. The admin template uses this pattern.
+`{% component "feature_guard" flag_name="beta_checkout" %}` passes the literal `"beta_checkout"`. Inside a loop, use the parent variable binding instead: `flag_name=option.value` resolves to the loop-iteration value because Django evaluates the expression during template rendering. The `flag_toggles` component uses this pattern.
 
 ### `manage.py check` enforces the "one body source" rule
 

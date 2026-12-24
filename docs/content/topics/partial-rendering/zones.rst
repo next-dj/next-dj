@@ -282,6 +282,9 @@ Preserved state
 The morph never rewrites the live selection of an ``<input type="file">``, so a file the user already chose survives a morph of the surrounding zone.
 A multipart selection is never reset by a re-render of the form around it.
 
+A choice in a ``<select>``, a radio group, or a checkbox made after the request left survives the morph by its value, so it stays on the same option when the list around it changes.
+When the new list no longer offers the chosen value, the choice of the server stands.
+
 A ``<details>`` the user toggled keeps its open state across a morph, because a ``toggle`` event marks the element touched and the morph then skips its ``open`` attribute for the life of the page.
 The ``open`` state has no live focus signal a form field relies on, so once the user has toggled it the state is theirs even against a poll or stream patch they never asked for.
 A ``<details>`` the user never touched takes whatever ``open`` state the server sends.

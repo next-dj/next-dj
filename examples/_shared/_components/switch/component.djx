@@ -1,0 +1,16 @@
+<span class="relative inline-flex h-6 w-11 shrink-0 {{ extra }}">
+  <input
+    type="checkbox"
+    role="switch"
+    name="{{ name }}"
+    {% if id %}id="{{ id }}"{% endif %}
+    {% if value %}checked{% endif %}
+    {% if autofocus %}autofocus{% endif %}
+    {% if required %}required{% endif %}
+    {% if disabled %}disabled{% endif %}
+    {% if aria_invalid %}aria-invalid="{{ aria_invalid }}"{% endif %}
+    {% if aria_describedby %}aria-describedby="{{ aria_describedby }}"{% endif %}
+    class="peer h-6 w-11 cursor-pointer appearance-none rounded-full border {% if errors %}border-destructive{% else %}border-transparent{% endif %} bg-muted-foreground/40 transition-colors checked:bg-primary disabled:cursor-not-allowed disabled:opacity-50"
+  />
+  <span aria-hidden="true" class="pointer-events-none absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-background shadow-sm transition-transform peer-checked:translate-x-5"></span>
+</span>

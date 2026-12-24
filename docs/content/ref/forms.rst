@@ -41,7 +41,7 @@ Advanced.
       * - Wizard storage
         - ``FormWizardBackend``, ``SessionFormWizardBackend``, ``CacheFormWizardBackend``
       * - Rendering and formsets
-        - ``ComponentWidget``, ``ComponentFileWidget``, ``cleanup_extra_initial``
+        - ``ComponentWidget``, ``ComponentSelect``, ``ComponentRadioSelect``, ``ComponentSelectMultiple``, ``ComponentCheckboxSelectMultiple``, ``ComponentCheckboxInput``, ``ComponentFileInput``, ``cleanup_extra_initial``
       * - Permissions and signals
         - ``PermissionOutcome`` for the dynamic permission hooks, and the ``signals`` submodule
 
@@ -56,7 +56,7 @@ Framework machinery.
    ``wire_errors``, ``error_message_count``, and ``error_field_names`` live in ``next.forms.formsets`` and name the errors of a form or a formset the way the signals and the partial form meta report them.
    The ``wizard_backend_manager`` instance lives in ``next.forms.wizard``.
    ``FormProvider`` and ``CleanedDataProvider`` live in ``next.forms.markers``.
-   ``bind_component_widgets`` lives in ``next.forms.widgets``.
+   ``bind_component_widgets``, ``ComponentChoiceWidget``, ``WidgetOptions``, ``WidgetOptionGroup``, and ``WidgetOption`` live in ``next.forms.widgets``.
    ``render_form_page_with_errors`` and the ``ErrorRenderParams`` bundle it takes live in ``next.forms.rendering``.
    ``FormNode``, the node ``{% form %}`` compiles to, and ``anchor_lookup_from_context`` live in ``next.forms.nodes``, which is where the partial checks reach the node without importing the tag library.
    ``RegistrationDiagnostics`` and the ``registration_diagnostics`` instance live in ``next.forms.registration``.
@@ -300,15 +300,72 @@ The submodules ``next.forms.widgets`` and ``next.forms.formsets`` carry the same
 ``ComponentWidget`` renders a field through a registered next.dj component instead of a Django widget template.
 See :doc:`/content/topics/forms/field-components` for the topic guide.
 
+``field_context`` is the extension point of a component widget.
+It returns the names that describe the state of the field, ``value`` on the base class, and ``render`` adds ``name`` and ``errors`` to them.
+These names win over a prop or an attribute of the same name.
+The ``attrs`` it receives resolve their ``{{ ... }}`` strings after the call, so an override that needs them reads the dict later, when the template asks.
+:checkcode:`next.forms.W003` skips a widget whose ``field_context`` or ``value_from_datadict`` is defined outside Django and next.dj.
+
 .. autoclass:: next.forms.ComponentWidget
    :members:
 
-``ComponentFileWidget`` is the ``ComponentWidget`` of a :class:`~django.forms.FileField` or :class:`~django.forms.ImageField`.
+``ComponentChoiceWidget`` is the base of the choice widgets and adds ``options``, a ``WidgetOptions``, to the field context.
+It mixes with a Django choice widget, which decides how the posted data is read and which markup the component draws.
+The classes below cover the common ones, and a project mixes the base with another one the same way.
+
+.. code-block:: python
+   :caption: app/widgets.py, a component over another Django choice widget
+
+   from django.forms import NullBooleanSelect
+
+   from next.forms.widgets import ComponentChoiceWidget
+
+   class ComponentNullBooleanSelect(ComponentChoiceWidget, NullBooleanSelect):
+       pass
+
+``ComponentChoiceWidget`` stands first among the bases, so the constructor takes the component name.
+Without ``choices=`` the widget keeps the options the Django class builds itself.
+
+.. autoclass:: next.forms.widgets.ComponentChoiceWidget
+   :members:
+
+.. autoclass:: next.forms.ComponentSelect
+   :members:
+
+.. autoclass:: next.forms.ComponentRadioSelect
+   :members:
+
+.. autoclass:: next.forms.ComponentSelectMultiple
+   :members:
+
+.. autoclass:: next.forms.ComponentCheckboxSelectMultiple
+   :members:
+
+``WidgetOptions`` is the lazy iterable a component reads as ``options``.
+It calls ``optgroups`` of the Django widget on the first read and keeps the result, so iterating it, taking its length, and reading ``groups`` share one pass over the choices.
+See :ref:`topics-forms-field-components-choices` for the attributes a template reads.
+
+.. autoclass:: next.forms.widgets.WidgetOptions
+   :members:
+
+.. autoclass:: next.forms.widgets.WidgetOptionGroup
+   :members:
+
+.. autoclass:: next.forms.widgets.WidgetOption
+   :members:
+
+``ComponentCheckboxInput`` is the ``ComponentWidget`` of a :class:`~django.forms.BooleanField`.
+It passes ``value`` as ``True`` or ``False``, see :ref:`topics-forms-field-components-booleans`.
+
+.. autoclass:: next.forms.ComponentCheckboxInput
+   :members:
+
+``ComponentFileInput`` is the ``ComponentWidget`` of a :class:`~django.forms.FileField` or :class:`~django.forms.ImageField`.
 It reads its value from the uploaded files and sets ``needs_multipart_form``, so the ``{% form %}`` tag emits the multipart enctype on its own.
 A stored file reaches the component as ``value``, and the ``required`` attribute is dropped once one is stored.
 See :ref:`topics-forms-field-components-files` for the component contract.
 
-.. autoclass:: next.forms.ComponentFileWidget
+.. autoclass:: next.forms.ComponentFileInput
    :members:
 
 ``bind_component_widgets`` puts one render frame on every ``ComponentWidget`` of a form before rendering, plus the field errors when they are asked for.
@@ -464,7 +521,7 @@ The rendered HTML flows through the asset pipeline, so co-located CSS and JS lan
 Registration diagnostics
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-``RegistrationDiagnostics`` buffers registration problems for the forms system checks, exposed as the module-level ``registration_diagnostics`` instance.
+``RegistrationDiagnostics`` buffers registration problems and the abstract forms for the forms system checks, exposed as the module-level ``registration_diagnostics`` instance.
 The registration paths write into it and ``next.forms.checks`` reads it when ``manage.py check`` runs.
 Both import from ``next.forms.registration`` directly.
 ``registration_diagnostics.snapshot()`` returns the buffers and ``override_form_action`` restores them when its block ends.

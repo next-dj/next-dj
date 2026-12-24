@@ -1,14 +1,19 @@
 from typing import Any, ClassVar
 
 from access.backends import note_filing
-from access.forms import POLICY_FIELD, AcknowledgedStep
+from access.forms import EXPIRY_CHOICES, POLICY_FIELD, AcknowledgedStep
 from access.models import AccessRequest
 from access.services import create_access_request
 from django import forms as django_forms
 from django.http import HttpRequest, HttpResponse
 
 from next import page
-from next.forms import ComponentWidget, FormWizard, PermissionOutcome
+from next.forms import (
+    ComponentRadioSelect,
+    ComponentWidget,
+    FormWizard,
+    PermissionOutcome,
+)
 from next.pages import MetadataDict
 from next.partial import Patches, PatchResponse, partial_intent
 from next.urls import page_reverse, with_query
@@ -35,13 +40,16 @@ class IdentityStep(AcknowledgedStep, django_forms.ModelForm):
 class ScopeStep(AcknowledgedStep, django_forms.ModelForm):
     """Second wizard step capturing what access is requested and for how long."""
 
+    expires_in_days = django_forms.TypedChoiceField(
+        choices=EXPIRY_CHOICES, coerce=int, widget=ComponentRadioSelect("segmented")
+    )
+
     class Meta:
         model = AccessRequest
         fields: ClassVar = ["project_slug", "reason", "expires_in_days"]
         widgets: ClassVar = {
             "project_slug": ComponentWidget("input"),
             "reason": ComponentWidget("textarea", rows=4),
-            "expires_in_days": ComponentWidget("input", type="number"),
         }
 
 

@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
+from access.forms import EXPIRY_CHOICES
 from access.models import AccessRequest, AuditEntry
 from access.services import create_access_request
 
@@ -39,7 +40,7 @@ def _file(number: int) -> AccessRequest:
         team=team,
         project_slug=PROJECTS[number % len(PROJECTS)],
         reason=f"Read access for the review number {number:02d}.",
-        expires_in_days=7 + number,
+        expires_in_days=EXPIRY_CHOICES[number % len(EXPIRY_CHOICES)][0],
         approver_email=f"lead.{team.lower()}@example.com",
     )
 

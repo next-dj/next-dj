@@ -77,13 +77,14 @@ Terms used throughout the next.dj documentation.
       A reusable template fragment under the components root.
       Has a template and optional Python module.
 
-   ComponentFileWidget
+   ComponentFileInput
       A ``ComponentWidget`` for a ``FileField`` or ``ImageField`` that reads its value from the uploaded files and makes the form multipart.
       A stored file reaches the component as ``value``, and an in-flight upload never does.
 
    ComponentWidget
       A form widget that renders a field through a registered next.dj component instead of a Django widget template.
       One field maps to one component, and the component owns the markup.
+      Its subclasses bind a choice, a boolean, and a file, see :ref:`topics-forms-field-components-widgets`.
 
    consent category
       A name in ``NEXT_FRAMEWORK["CONSENT"]["CATEGORIES"]`` a script or a ``{% #consented %}`` block waits for, ``necessary`` always granted and every other one denied until the visitor chooses.

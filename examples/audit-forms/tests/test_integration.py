@@ -181,13 +181,24 @@ def _form_action_url(block: str) -> str:
     return match.group(1)
 
 
-_POLICY_INPUT = re.compile(r'<input[^>]*name="policy_acknowledged"[^>]*>')
+_CHECKED = re.compile(r"\schecked(?=[\s>])")
+_VALUE = re.compile(r'\svalue="([^"]*)"')
 
 
-def _policy_input(html: str) -> str:
-    match = _POLICY_INPUT.search(html)
-    assert match is not None
-    return match.group(0)
+def _inputs(html: str, name: str) -> list[str]:
+    return re.findall(rf'<input[^>]*name="{name}"[^>]*>', html)
+
+
+def _is_acknowledged(html: str) -> bool:
+    [switch] = _inputs(html, "policy_acknowledged")
+    return _CHECKED.search(switch) is not None
+
+
+def _expiries(html: str) -> dict[str, bool]:
+    return {
+        _VALUE.search(option).group(1): _CHECKED.search(option) is not None
+        for option in _inputs(html, "expires_in_days")
+    }
 
 
 class TestFullSubmission:
@@ -1236,21 +1247,21 @@ class TestAcknowledgementRoundTrip:
 
     def test_the_first_render_ticks_the_acknowledgement(self, next_client) -> None:
         body = next_client.get("/request/identity/").content.decode()
-        assert "checked" in _policy_input(body)
+        assert _is_acknowledged(body) is True
 
     def test_a_blur_zone_morph_returns_an_unticked_box_unticked(
         self, next_client
     ) -> None:
         response = _validate_field(next_client, "identity", "email", IDENTITY)
         html = envelope_of(response).html_for_zone("access-wizard")
-        assert "checked" not in _policy_input(html)
+        assert _is_acknowledged(html) is False
 
     def test_a_blur_zone_morph_returns_a_ticked_box_ticked(self, next_client) -> None:
         response = _validate_field(
             next_client, "identity", "email", {**IDENTITY, "policy_acknowledged": "on"}
         )
         html = envelope_of(response).html_for_zone("access-wizard")
-        assert "checked" in _policy_input(html)
+        assert _is_acknowledged(html) is True
 
     def test_an_invalid_step_morph_keeps_the_acknowledgement_ticked(
         self, next_client
@@ -1259,7 +1270,7 @@ class TestAcknowledgementRoundTrip:
             next_client, "identity", {**IDENTITY, "email": ""}
         )
         html = envelope_of(response).html_for_zone("access-wizard")
-        assert "checked" in _policy_input(html)
+        assert _is_acknowledged(html) is True
 
     def test_the_acknowledgement_stays_out_of_the_audit_payload(
         self, next_client
@@ -1270,6 +1281,37 @@ class TestAcknowledgementRoundTrip:
         )
         assert "policy_acknowledged" not in row.payload
         assert row.payload["email"] == ["ada@example.com"]
+
+
+class TestExpiryChoice:
+    """The expiry is a radio group named by a legend that keeps the choice posted."""
+
+    def test_the_group_opens_named_and_unchosen(self, next_client) -> None:
+        body = next_client.get("/request/scope/").content.decode()
+        group = re.search(r"<fieldset.*?</fieldset>", body, re.DOTALL)
+        assert group is not None
+        assert re.search(r"<legend[^>]*>\s*Expires in days\s*</legend>", group.group(0))
+        assert _expiries(group.group(0)) == dict.fromkeys(
+            ("7", "14", "30", "90"), False
+        )
+
+    @pytest.mark.parametrize(
+        ("posted", "chosen"),
+        [("30", ["30"]), ("45", []), ("", [])],
+        ids=["offered", "not-offered", "nothing"],
+    )
+    def test_a_blur_zone_morph_keeps_the_option_posted(
+        self, next_client, posted, chosen
+    ) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        response = _validate_field(
+            next_client, "scope", "project_slug", {**SCOPE, "expires_in_days": posted}
+        )
+        html = envelope_of(response).html_for_zone("access-wizard")
+        assert 'data-step-section="scope" data-state="active"' in html
+        options = _expiries(html)
+        assert list(options) == ["7", "14", "30", "90"]
+        assert [value for value, checked in options.items() if checked] == chosen
 
 
 class TestPageMetadata:

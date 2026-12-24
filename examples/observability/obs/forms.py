@@ -3,7 +3,7 @@ from typing import cast
 from django import forms as django_forms
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDict
 
-from next.forms import Form, OriginMatch, form_origin
+from next.forms import ComponentSelect, Form, OriginMatch, form_origin
 from next.partial import Patches, zone_requested
 from next.realtime import publish
 from next.urls import page_reverse, with_query
@@ -41,15 +41,7 @@ class WindowFilterForm(Form):
     """Pick the time window the dashboard aggregates over."""
 
     window = django_forms.ChoiceField(
-        choices=WINDOW_CHOICES,
-        widget=django_forms.Select(
-            attrs={
-                "class": (
-                    "rounded-md border border-slate-300 bg-white px-3 py-2 "
-                    "text-sm focus:outline-none focus:ring-2 focus:ring-slate-400"
-                )
-            }
-        ),
+        choices=WINDOW_CHOICES, widget=ComponentSelect("select")
     )
 
     class Meta:

@@ -4,6 +4,7 @@ Field components
 ================
 
 ``ComponentWidget`` is a form widget that renders a registered component instead of a Django widget template.
+Its subclasses do the same for a choice, a boolean, and a file, see `Picking the widget`_.
 One field maps to one component, so the markup and styling of an input live in one ``component.djx`` that every form reuses.
 A field without a ``ComponentWidget`` renders through the project-wide ``FORM_RENDERER`` setting as in any Django form, see :ref:`topics-forms-overview-renderer`.
 
@@ -67,6 +68,38 @@ A string in ``attrs`` or in a component prop may carry ``{{ ... }}``, which reso
 ``ComponentWidget("input", placeholder="Enter {{ name }}")`` hands the component ``Enter slug`` for a field named ``slug``, and a filter such as ``{{ name|upper }}`` applies inside the braces.
 A string that holds one expression and nothing else passes the value as it is, so its type survives.
 
+.. _topics-forms-field-components-widgets:
+
+Picking the widget
+------------------
+
+The class of the widget decides how the field reads the submitted data and which state the component receives.
+Each class below mixes ``ComponentWidget`` with the Django widget it is named after, so the submitted value, the ``required`` attribute, and the target of the ``<label>`` follow that Django widget.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 42 58
+
+   * - Field
+     - Widget
+   * - ``CharField`` and any other field with one text-like control
+     - ``ComponentWidget``
+   * - ``ChoiceField``, ``TypedChoiceField``, ``FilePathField``, ``ModelChoiceField``
+     - ``ComponentSelect`` or ``ComponentRadioSelect``, see `Select or radio group`_
+   * - ``MultipleChoiceField``, ``TypedMultipleChoiceField``, ``ModelMultipleChoiceField``
+     - ``ComponentSelectMultiple`` or ``ComponentCheckboxSelectMultiple``
+   * - ``BooleanField``
+     - ``ComponentCheckboxInput``, or a single choice widget with ``choices=``, see `A boolean drawn as a choice`_
+   * - ``NullBooleanField``
+     - ``ComponentRadioSelect`` or ``ComponentSelect`` with ``choices=`` for each state
+   * - ``FileField``, ``ImageField``
+     - ``ComponentFileInput``, see `File fields`_
+   * - ``MultiValueField``
+     - None, see `When not to use it`_
+
+Every class takes the arguments of ``ComponentWidget`` and imports from ``next.forms``.
+A choice widget also takes ``choices=``, for a field that declares no options of its own.
+
 The context contract
 --------------------
 
@@ -74,8 +107,12 @@ When a field renders, the component template receives the values the bound field
 
 ``name`` and ``value``.
    The field's HTML name and current value.
-   ``value`` is the formatted display value, the result of the widget's :meth:`~django.forms.Widget.format_value`, and is ``None`` when the field is empty.
-   These are authoritative and a component template should bind ``name`` and ``value`` to the rendered control.
+   ``value`` of a ``ComponentWidget`` is the formatted display value, the result of the widget's :meth:`~django.forms.Widget.format_value`, and is ``None`` when the field is empty.
+   A choice widget passes the chosen value as a string or ``None``, and a multiple choice widget passes a list of strings.
+   ``ComponentCheckboxInput`` passes ``True`` or ``False``, and ``ComponentFileInput`` passes the stored file or ``None``.
+
+``options``.
+   The options of the field, present on a choice widget only, see `Choice fields`_.
 
 ``errors``.
    The bound field's errors as a list, empty on an unbound form.
@@ -104,7 +141,7 @@ Ambient keys.
    They belong to the reserved render keys rather than to the props of the call, so an unkeyed ``@component.context`` that returns one raises ``ValueError`` while the component body composes from them.
    The request is not seeded with them, the render stamps it instead, so a body reading ``request`` or spelling ``{% csrf_token %}`` needs the request the ``{% form %}`` tag passes to ``bind_component_widgets``.
 
-``name``, ``value``, ``errors``, and ``attrs`` are reserved context keys.
+``name``, ``value``, ``errors``, and ``attrs`` are reserved context keys, and so is ``options`` on a choice widget.
 The widget writes them last, so they always win over a same-named entry from ``attrs=`` or an extra keyword argument.
 
 .. warning::
@@ -112,7 +149,7 @@ The widget writes them last, so they always win over a same-named entry from ``a
    ``value`` is user-supplied input.
    On a bound form it carries what the visitor posted, so a component template must let Django auto-escape it.
    Rendering it through ``{{ value|safe }}`` or inside ``{% autoescape off %}`` turns the posted value into HTML, and the widget then wraps the whole render in a ``SafeString``, which produces a stored or reflected cross-site scripting vector.
-   Bind ``value`` plainly, as ``value="{{ value }}"``.
+   A text control binds ``value`` plainly, as ``value="{{ value }}"``.
 
    The ``attrs`` props and the extra keyword arguments are developer-supplied, not request input, so the same caution does not apply to them.
 
@@ -127,6 +164,270 @@ The widget writes them last, so they always win over a same-named entry from ``a
      {% if required %}required{% endif %}
      class="flex h-10 w-full rounded-md border px-3 py-2 text-sm"
    />
+
+.. _topics-forms-field-components-choices:
+
+Choice fields
+-------------
+
+A choice widget hands the component the options of the field as ``options``.
+The options come from the form instance that renders, so ``choices`` or a ``queryset`` narrowed in ``__init__`` reaches the component, see :doc:`plain-forms`.
+
+.. code-block:: python
+   :caption: billing/forms.py, a radio group and a checkbox group
+
+   from next.forms import (
+       ChoiceField,
+       ComponentCheckboxSelectMultiple,
+       ComponentRadioSelect,
+       Form,
+       MultipleChoiceField,
+   )
+
+   class SubscribeForm(Form):
+       plan = ChoiceField(
+           choices=[("free", "Free"), ("pro", "Pro")],
+           widget=ComponentRadioSelect("segmented"),
+       )
+       channels = MultipleChoiceField(
+           choices=[("email", "Email"), ("sms", "SMS")],
+           widget=ComponentCheckboxSelectMultiple("segmented"),
+           required=False,
+       )
+
+.. code-block:: jinja
+   :caption: segmented/component.djx, one component for both groups
+
+   <div class="inline-flex rounded-md border">
+     {% for option in options %}
+       <label>
+         <input class="peer sr-only" type="{{ option.type }}" name="{{ name }}" value="{{ option.value }}"{{ option.attrs_html }}>
+         <span class="px-3 py-1 peer-checked:bg-primary">{{ option.label }}</span>
+       </label>
+     {% endfor %}
+   </div>
+
+Iterating ``options`` yields every option in order, whatever group holds it, and ``options|length`` counts them.
+Each option carries the attributes below.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Attribute
+     - Content
+   * - ``value``
+     - The submitted value as a string, so a template never localizes a number in it.
+   * - ``label``
+     - The label the field declares, with its type kept.
+   * - ``selected``
+     - Whether the option is chosen.
+       A single choice marks at most one option.
+   * - ``disabled``
+     - Whether the attributes of the option disable it.
+   * - ``id``
+     - The ``id`` of the option in a radio or checkbox group, such as ``id_plan_0``, and an empty string in a ``<select>``.
+   * - ``type``
+     - ``"radio"``, ``"checkbox"``, or ``"select"``.
+   * - ``attrs``
+     - The HTML attributes of the option as a dict, the ``checked`` or ``selected`` one included.
+   * - ``attrs_html``
+     - The same attributes as escaped HTML with a leading space.
+
+``options.groups`` holds the same options in the groups the field declares, each group with a ``label`` and its own ``options``.
+An option outside any group sits alone in a group whose ``label`` is ``None``.
+
+.. code-block:: jinja
+   :caption: select/component.djx, a select with groups
+
+   <select
+     name="{{ name }}"
+     {% if id %}id="{{ id }}"{% endif %}
+     {% if multiple %}multiple{% endif %}
+     {% if required %}required{% endif %}
+     {% if disabled %}disabled{% endif %}
+     {% if aria_invalid %}aria-invalid="{{ aria_invalid }}"{% endif %}
+     {% if aria_describedby %}aria-describedby="{{ aria_describedby }}"{% endif %}
+   >
+     {% for group in options.groups %}
+       {% if group.label %}<optgroup label="{{ group.label }}">{% endif %}
+       {% for option in group.options %}
+         <option value="{{ option.value }}"{{ option.attrs_html }}>{{ option.label }}</option>
+       {% endfor %}
+       {% if group.label %}</optgroup>{% endif %}
+     {% endfor %}
+   </select>
+
+``ComponentSelectMultiple`` adds ``multiple`` to the attributes, so the same component draws both kinds of ``<select>``.
+
+A submitted value outside the options stays in ``value``, no option is selected, and the message of the field arrives in ``errors``.
+
+.. warning::
+
+   A template prints either ``option.attrs_html`` or the ``id``, ``checked``, and other attributes by hand.
+   Both together write the same attribute twice on one element.
+
+Select or radio group
+~~~~~~~~~~~~~~~~~~~~~
+
+The widget never reads the markup of the component, so its class names the element the component draws.
+A component with one control, a combobox included, takes ``ComponentSelect``.
+A component with one ``<input>`` per option takes ``ComponentRadioSelect``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Aspect
+     - ``ComponentSelect``
+     - ``ComponentRadioSelect``
+   * - Label
+     - A ``<label>`` whose ``for`` names the ``id`` of the control.
+     - A ``<fieldset>`` with a ``<legend>``, since ``use_fieldset`` is true and the label has no ``for``.
+   * - ``required`` on a required field
+     - Set only when the first option is empty, because HTML asks for such an option there.
+     - Set on every option.
+   * - ``disabled`` and ``aria-invalid``
+     - Read from the top level and printed on the ``<select>``.
+     - Part of ``attrs`` of every option.
+   * - Empty option of a ``ModelChoiceField``
+     - Present, unless ``empty_label`` is ``None`` or a required field has an ``initial``.
+     - Absent, unless the field sets ``blank=True``, which brings the rule of ``ComponentSelect`` back.
+
+``ComponentSelectMultiple`` and ``ComponentCheckboxSelectMultiple`` differ the same way in the label and in the place of the attributes.
+A checkbox group never gets ``required``, because the browser would then demand every box.
+
+A model field with ``choices`` adds an empty option for either widget when the field is ``blank`` or has no default.
+
+The page draws the label, so a radio or checkbox group needs a ``<fieldset>`` around the field.
+
+.. code-block:: jinja
+   :caption: billing/pages/subscribe/template.djx, a group with an accessible name
+
+   {% form "subscribe_form" %}
+     <fieldset>
+       {{ form.plan.legend_tag }}
+       {{ form.plan }}
+     </fieldset>
+     <button type="submit">Subscribe</button>
+   {% endform %}
+
+Django leaves ``aria-describedby`` off the options of such a group, so a page that draws a help text names it on the ``<fieldset>``.
+
+Attributes of one option
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+A subclass adds attributes to an option through ``create_option``, the hook a Django choice widget calls for each option.
+Its ``value`` is the value before the conversion to a string.
+For a ``ModelChoiceField`` it is a ``ModelChoiceIteratorValue``, whose ``instance`` is the row behind the option.
+
+.. code-block:: python
+   :caption: billing/forms.py, a price on every plan
+
+   from billing.models import Plan
+
+   from next.forms import ComponentRadioSelect, Form, ModelChoiceField
+
+   class PlanRadioSelect(ComponentRadioSelect):
+       def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+           option = super().create_option(name, value, label, selected, index, subindex, attrs)
+           if value:
+               option["attrs"]["data-price"] = value.instance.price
+               if value.instance.sold_out:
+                   option["attrs"]["disabled"] = True
+           return option
+
+   class UpgradeForm(Form):
+       plan = ModelChoiceField(Plan.objects.all(), widget=PlanRadioSelect("segmented"))
+
+An empty option has no row, which is what the ``if value`` test covers.
+``option.attrs_html`` prints the added attributes escaped, and a template that writes its own markup reads them from ``option.attrs``.
+``disabled`` binds the browser alone, so a value the server must refuse leaves the ``queryset`` or fails in a ``clean`` method.
+The label and the attributes of an option are data, so a ``{{ ... }}`` in them prints as written.
+
+When a queryset is read
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The options of a ``ModelChoiceField`` or a ``ModelMultipleChoiceField`` come from a lazy iterator over the queryset.
+The widget builds ``options`` when the template first reads them and keeps the result for that render.
+
+- A template that reads ``options``, ``options.groups``, or both runs one query.
+- A template that reads neither runs no query, so a combobox that searches on the server takes ``ComponentSelect`` over a large table.
+- Every further render of the field runs a query of its own.
+
+A test such as ``{% if options %}`` reads the options as well.
+A callable in ``choices=`` of a ``ChoiceField`` runs at the same moment, and ``ComponentSelect`` also calls it to decide on ``required``.
+
+.. _topics-forms-field-components-booleans:
+
+Boolean fields
+--------------
+
+``ComponentCheckboxInput`` passes the state of the box as a boolean ``value``.
+
+.. code-block:: python
+   :caption: account/forms.py, a boolean field drawn as a switch
+
+   from next.forms import BooleanField, ComponentCheckboxInput, Form
+
+   class NotificationsForm(Form):
+       notify = BooleanField(required=False, widget=ComponentCheckboxInput("switch"))
+
+.. code-block:: jinja
+   :caption: switch/component.djx
+
+   <input
+     type="checkbox"
+     role="switch"
+     name="{{ name }}"
+     {% if id %}id="{{ id }}"{% endif %}
+     {% if value %}checked{% endif %}
+     {% if required %}required{% endif %}
+     {% if disabled %}disabled{% endif %}
+     {% if aria_invalid %}aria-invalid="{{ aria_invalid }}"{% endif %}
+     {% if aria_describedby %}aria-describedby="{{ aria_describedby }}"{% endif %}
+   >
+
+.. warning::
+
+   A switch template never prints ``value`` as an attribute.
+   A ticked box with ``value="False"`` submits the string ``False``, which the widget reads as an unticked box.
+
+A browser leaves an unticked box out of the submission, and the widget reads the missing name as ``False``.
+A ``ModelForm`` therefore stores ``False`` for an unticked box even when the model field defaults to ``True``.
+
+A boolean drawn as a choice
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A boolean field declares no options, so a choice widget takes them through ``choices=``.
+
+.. code-block:: python
+   :caption: catalog/forms.py, boolean fields drawn as radio groups
+
+   from next.forms import BooleanField, ComponentRadioSelect, Form, NullBooleanField
+
+   class ProductFilterForm(Form):
+       in_stock = NullBooleanField(
+           widget=ComponentRadioSelect(
+               "segmented",
+               choices=[("", "Any"), (True, "Yes"), (False, "No")],
+           ),
+       )
+       compact = BooleanField(
+           required=False,
+           initial=False,
+           widget=ComponentRadioSelect(
+               "segmented",
+               choices=[(True, "Compact"), (False, "Full")],
+           ),
+       )
+
+The ``BooleanField`` needs ``required=False``, because a required one rejects ``False``.
+``value`` is then the string of the chosen option, as on any choice widget, so the template reads ``option.selected`` instead of testing ``value``.
+``ComponentCheckboxInput`` does not fit a ``NullBooleanField``, since the first save would turn an unknown value into ``False``.
+
+A field that has options of its own, such as a ``ChoiceField``, replaces the ``choices=`` of its widget.
+On a plain ``ComponentWidget`` the ``choices`` keyword is a component prop like any other.
 
 Scope and registration
 ----------------------
@@ -154,11 +455,8 @@ A page-local component placed in the page's own component folder also works when
        ]
    }
 
-The :checkcode:`next.forms.W002` system check warns at startup when a ``ComponentWidget`` references a component that does not resolve.
-It is a warning rather than an error because the component may come from an app imported later in the boot sequence.
-Both :checkcode:`next.forms.W002` and the field-pairing check :checkcode:`next.forms.W003` described under `When not to use it`_ walk the registered form-class actions only, so a ``ComponentWidget`` on a wizard step form or on a form marked ``Meta.abstract = True`` is never inspected and surfaces at render time instead.
-A form built by a ``form_class`` factory is out of reach for the same reason, because the registry holds the callable rather than the class it returns.
-A reference that still fails to resolve at render time raises ``next.forms.UnregisteredComponentError``, a ``LookupError`` subclass whose message names the search anchor and the closest visible component names.
+A reference that fails to resolve at render time raises ``next.forms.UnregisteredComponentError``, a ``LookupError`` subclass whose message names the search anchor and the closest visible component names.
+The :checkcode:`next.forms.W002` system check reports such a reference before that, see `What the system checks read`_.
 
 .. _topics-forms-field-components-composition:
 
@@ -224,7 +522,7 @@ Every form that wants the same look copies the constant.
 File fields
 -----------
 
-A :class:`~django.forms.FileField` or :class:`~django.forms.ImageField` takes ``ComponentFileWidget``, a ``ComponentWidget`` that mixes in Django's :class:`~django.forms.FileInput`.
+A :class:`~django.forms.FileField` or :class:`~django.forms.ImageField` takes ``ComponentFileInput``, a ``ComponentWidget`` that mixes in Django's :class:`~django.forms.FileInput`.
 The widget therefore binds like the stock file control, reading its value from the uploaded files instead of the posted data and reporting the field as omitted only when no upload arrived under its name.
 An :class:`~django.forms.ImageField` adds its ``accept="image/*"`` attribute as usual, and a subclass that sets ``allow_multiple_selected`` collects every upload under the name.
 It sets ``needs_multipart_form``, so the ``{% form %}`` tag emits ``enctype="multipart/form-data"`` on its own.
@@ -232,11 +530,11 @@ It sets ``needs_multipart_form``, so the ``{% form %}`` tag emits ``enctype="mul
 .. code-block:: python
    :caption: a file field rendered through a component
 
-   from next.forms import CharField, ComponentFileWidget, ComponentWidget, FileField, Form
+   from next.forms import CharField, ComponentFileInput, ComponentWidget, FileField, Form
 
    class AttachmentForm(Form):
        title = CharField(widget=ComponentWidget("input", placeholder="Title"))
-       file = FileField(widget=ComponentFileWidget("file-input"))
+       file = FileField(widget=ComponentFileInput("file-input"))
 
 The component receives the same context as with ``ComponentWidget``.
 ``value`` is the stored file when there is one, an object with a ``url`` such as the :class:`~django.db.models.fields.files.FieldFile` of a model instance, and ``None`` otherwise.
@@ -259,24 +557,45 @@ The ``required`` attribute is dropped once a file is stored, so editing an insta
 Clearing a stored file is out of scope.
 The checkbox that :class:`~django.forms.ClearableFileInput` adds has no counterpart here, so a field that needs it keeps the stock widget.
 
+.. _topics-forms-field-components-checks:
+
+What the system checks read
+---------------------------
+
+:checkcode:`next.forms.W002` warns about a widget that names a component nothing registered.
+:checkcode:`next.forms.W003` warns about a widget that does not bind the kind of value its field takes, by the pairs under `Picking the widget`_.
+Both name the form and the field.
+
+Both checks read the same forms.
+
+- The form class of every registered action.
+- Every step a registered wizard lists in ``Meta.steps``.
+- Every form with ``Meta.abstract = True``.
+
+:checkcode:`next.forms.W002` searches from the page for an action of a ``page.py`` and for the steps of its wizard.
+A shared action, a form of a ``component.py``, and an abstract form may render on any page, so for them the check warns only when no component of that name is registered anywhere.
+It is a warning rather than an error because the component may come from an app imported later in the boot sequence.
+
+:checkcode:`next.forms.W003` skips a widget whose ``value_from_datadict`` or ``field_context`` is defined outside Django and next.dj, because that code decides how the value binds.
+Neither check reads the options of a field, so neither runs a query of a ``queryset`` nor calls a function in ``choices=``.
+
+The checks cannot see the cases below, and a mismatch there surfaces when the form renders or validates.
+
+- A step that only an overridden ``get_steps`` returns.
+- A form that a ``form_class`` factory builds.
+- The member form of a formset class, unless that form is an action or abstract itself.
+- A field or a widget replaced in ``__init__``.
+- A plain Django form that only a view of the project uses.
+- A form in a module nothing imports.
+
 When not to use it
 ------------------
 
 Reach for a plain Django widget when it is simpler.
 A hidden field, a checkbox, or a select with no custom styling needs no component, and a stock widget keeps the form shorter.
 
-``ComponentWidget`` does not support :class:`~django.forms.MultiWidget` composition.
-A field that splits across several controls, such as a split date and time input, stays on a Django ``MultiWidget``.
-One ``ComponentWidget`` renders one component, so model a multi-control field with a regular widget instead.
-
-The field shapes below stay unsupported because their value semantics need behaviour the widgets do not implement.
-
-- A :class:`~django.forms.MultiValueField` such as a split date and time needs value decompression across several controls.
-- A :class:`~django.forms.SelectMultiple` and a checkbox or boolean field need multi-value or omitted-value handling the widgets do not perform.
-
-The :checkcode:`next.forms.W003` system check warns at startup for the file and multi-value pairings, where the mismatch silently loses data.
-It reports a widget without multipart binding on a :class:`~django.forms.FileField`, a multipart widget such as ``ComponentFileWidget`` on a field that is not one, and any ``ComponentWidget`` on a :class:`~django.forms.MultiValueField`.
-A file field takes ``ComponentFileWidget``, see `File fields`_.
+A component widget renders one component and does not support :class:`~django.forms.MultiWidget` composition.
+A :class:`~django.forms.MultiValueField` such as a split date and time splits its value over several controls, so it stays on a Django ``MultiWidget``.
 
 The widget renders through next.dj's component runtime and bypasses Django's form renderer, so the project's ``FORM_RENDERER`` theming does not apply, and widget introspection through ``subwidgets`` or a ``BoundWidget`` does not reflect the rendered output.
 This is the intended contract, since the component is itself the rendering and theming layer.

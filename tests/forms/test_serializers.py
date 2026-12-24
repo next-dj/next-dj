@@ -6,10 +6,19 @@ from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.forms import BoundField, formset_factory
 
 from next.forms import (
+    CheckboxSelectMultiple,
+    ComponentCheckboxInput,
+    ComponentCheckboxSelectMultiple,
+    ComponentRadioSelect,
+    ComponentSelect,
+    ComponentSelectMultiple,
+    ComponentWidget,
     FormSectionSpec,
     FormsetRowSpec,
     FormsetSpec,
     FormSpec,
+    RadioSelect,
+    Select,
     field_spec,
     form_spec,
     formset_spec,
@@ -85,6 +94,52 @@ class TestFieldSpec:
     def test_multi_select_missing_value_yields_empty_selected(self) -> None:
         spec = field_spec(_SampleForm()["tags"])
         assert spec.selected == ()
+
+    @pytest.mark.parametrize(
+        ("widget", "initial", "kind", "selected"),
+        [
+            pytest.param(Select(), "a", "select", ("a",), id="select"),
+            pytest.param(RadioSelect(), "a", "radio", ("a",), id="radio"),
+            pytest.param(RadioSelect(), None, "radio", ("",), id="radio-empty"),
+            pytest.param(
+                CheckboxSelectMultiple(),
+                ["a", "b"],
+                "checkbox_multi",
+                ("a", "b"),
+                id="checkboxes",
+            ),
+            pytest.param(
+                django_forms.NullBooleanSelect(), True, "select", ("true",), id="null"
+            ),
+            pytest.param(ComponentSelect("x"), 1, "select", ("1",), id="c-select"),
+            pytest.param(ComponentRadioSelect("x"), "a", "radio", ("a",), id="c-radio"),
+            pytest.param(
+                ComponentSelectMultiple("x"), ["a"], "select_multi", ("a",), id="c-many"
+            ),
+            pytest.param(
+                ComponentCheckboxSelectMultiple("x"),
+                None,
+                "checkbox_multi",
+                (),
+                id="c-checkboxes",
+            ),
+            pytest.param(ComponentCheckboxInput("x"), True, "checkbox", (), id="c-box"),
+            pytest.param(ComponentWidget("x"), "a", "input", (), id="c-plain"),
+        ],
+    )
+    def test_choice_widgets_name_their_kind_and_selection(
+        self,
+        widget: django_forms.Widget,
+        initial: object,
+        kind: str,
+        selected: tuple[str, ...],
+    ) -> None:
+        field = django_forms.Field(widget=widget, initial=initial)
+        form = type("_F", (django_forms.Form,), {"value": field})()
+
+        spec = field_spec(form["value"])
+
+        assert (spec.kind, spec.selected) == (kind, selected)
 
     def test_unknown_widget_falls_back_to_input_kind(self) -> None:
         class _CustomWidget(django_forms.Widget):

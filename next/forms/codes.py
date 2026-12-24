@@ -156,13 +156,22 @@ It will not be registered automatically.
 """
 
 W_FORMS_WIDGET_COMPONENT_UNREGISTERED: Final = CheckCode("next.forms.W002")
-"""A `ComponentWidget` names a component that does not resolve."""
+"""A `ComponentWidget` names a component that does not resolve.
+
+The search runs from the page of a page action or of its wizard. A shared action, a form
+of a `component.py` and an abstract form render on any page, so for them the component
+is missing only when nothing registered its name anywhere.
+"""
 
 W_FORMS_WIDGET_FIELD_TYPE: Final = CheckCode("next.forms.W003")
-"""A `ComponentWidget` is attached to a field its multipart binding does not fit.
+"""A component widget does not bind the kind of value its field takes.
 
-It is a `ComponentWidget` without multipart binding on a `FileField`, one with it like
-`ComponentFileWidget` on another field, or any `ComponentWidget` on a `MultiValueField`.
+A file field takes a file widget, a choice field a widget of one choice and a multiple
+choice field a widget of many. A `BooleanField` takes a checkbox or one choice, a
+`NullBooleanField` one choice alone, and a `MultiValueField` no component widget. The
+check reads the forms of actions, the steps in `Meta.steps` and abstract forms. It skips
+a widget whose `value_from_datadict` or `field_context` comes from outside Django and
+next.dj, since that widget answers for its own binding.
 """
 
 W_FORMS_WIZARD_SESSIONS_MISSING: Final = CheckCode("next.forms.W004")
