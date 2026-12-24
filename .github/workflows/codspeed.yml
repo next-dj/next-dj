@@ -67,6 +67,7 @@ jobs:
         uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
         with:
           mode: ${{ matrix.mode }}
+          exclude-allocations: ${{ matrix.mode == 'simulation' }}
           run: >-
             uv run --no-sync pytest tests/benchmarks
             -m "perf and not walltime"

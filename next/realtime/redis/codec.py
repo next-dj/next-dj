@@ -6,7 +6,7 @@ JSON escapes a line feed, so a frame splits back into the lines it was joined fr
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from typing import Any, Final, cast
+from typing import Any, Final
 
 from next.realtime.messages import Message
 from next.realtime.roster import Member, Presence, decode_member, snapshot_message
@@ -61,16 +61,12 @@ def _decoded(payload: object) -> Message:
         raise TypeError(msg)
     first, second, rest = payload.split("\n", 2)
     if first == _PRESENCE:
-        return _decoded_presence(_line(second), rest.split("\n"))
-    body = _line(rest)
+        head: Any = loads(second)
+        return _decoded_presence(head, rest.split("\n"))
+    body: Any = loads(rest)
     seq = int(first)
     position = {"seq": seq, "epoch": second} if seq else {}
     return Message.from_dict({**body, **position})
-
-
-def _line(text: str) -> Mapping[str, object]:
-    """Read one line as `_dumped` wrote it, a value of another type failing later."""
-    return cast("Mapping[str, object]", loads(text))
 
 
 def _decoded_presence(head: Mapping[str, object], row: Sequence[str]) -> Message:
@@ -95,7 +91,7 @@ def decode_presence(row: Sequence[Any]) -> Presence:
 def _members(payloads: Sequence[Any]) -> tuple[Member, ...]:
     """Decode the stored members in one call, one by one when any row is malformed."""
     try:
-        decoded = cast("list[Any]", loads(f"[{','.join(payloads)}]"))
+        decoded: Any = loads(f"[{','.join(payloads)}]")
     except (TypeError, ValueError):
         decoded = []
     if len(decoded) == len(payloads) and all(isinstance(m, dict) for m in decoded):

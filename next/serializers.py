@@ -169,7 +169,7 @@ def _require_utf8(text: str) -> None:
 
 def _shallow(text: str, limit: int) -> bool:
     """Whether `text` opens too few lists and dicts to nest past `limit`."""
-    return text.count("[") + text.count("{") <= limit
+    return len(text) <= limit or text.count("[") + text.count("{") <= limit
 
 
 def _require_depth(data: object, limit: int) -> None:
@@ -238,7 +238,7 @@ def _read(text: str, limit: int) -> object:
     if not _shallow(text, limit):
         _require_depth(data, limit)
     _require_utf8(text)
-    if _ESCAPED_SURROGATE.search(text) is not None:
+    if "\\u" in text and _ESCAPED_SURROGATE.search(text) is not None:
         # A pair decodes to one character, so only a half left alone fails to encode.
         _require_utf8(dumps(data))
     return data
