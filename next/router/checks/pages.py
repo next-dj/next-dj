@@ -9,7 +9,7 @@ from next.checks import NEXT, register
 from next.checks.common import DeclaringCall, misplaced_errors
 from next.conf.router import router_enabled
 from next.pages.checks.intercepts import routed_trails
-from next.pages.checks.protocol import bare_pages
+from next.pages.checks.protocol import BACK_HINT, bare_pages
 from next.pages.loaders import PAGE_MODULE, load_python_module_memo
 from next.pages.protocol import page_protocol
 from next.pages.responses import cache_control
@@ -18,7 +18,7 @@ from next.router.codes import (
     W_ROUTER_PAGE_NO_STORE,
     W_ROUTER_PAGE_OUTSIDE_PROTOCOL,
 )
-from next.router.declarations import DEFAULT_OPTIONS, page_router, router_declaration
+from next.router.declarations import router_declaration
 
 
 if TYPE_CHECKING:
@@ -68,19 +68,18 @@ def check_router_outside_protocol(
 ) -> list[CheckMessage]:
     """Warn about `page.router()` of a page outside the protocol (`next.router.W008`).
 
-    A call with every default counts too, as only a page without one reads the default.
+    A call with every default counts too, since the page itself makes it.
     """
     return [
         W_ROUTER_PAGE_OUTSIDE_PROTOCOL.emit(
             f"{page_path} calls page.router() while the page is outside the protocol, "
             "where it answers a navigation and a prefetch as any other request, so "
             "the call changes nothing.",
-            hint="Remove the page.router() call, or bring the page back with "
-            "page.protocol(enabled=True).",
+            hint=f"Remove the page.router() call, or {BACK_HINT}",
             obj=str(page_path),
         )
         for page_path in bare_pages()
-        if page_router(page_path) is not DEFAULT_OPTIONS
+        if router_declaration.declared(page_path)
     ]
 
 

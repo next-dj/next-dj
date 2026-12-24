@@ -132,6 +132,8 @@ Steps
    A request no participant claims is a ``page``.
    A page outside the protocol takes ``bare_request`` instead, which answers ``bare`` and asks no claim.
    The view picks one of the two when it is built, so a request tests nothing.
+   The exception is a page whose module, or a ``page.py`` above it, fails to import at that point.
+   ``page_classifier`` then reads the declaration on every request, see :ref:`ref-pages-protocol`.
 2. Admit.
    The gates of the kind run before the page is read and before any transaction opens.
    Each ``pick`` runs first, then the page access, then each ``preempt``.
@@ -283,7 +285,7 @@ A zone request reads the page ``headers`` alone, so a callable ``cache`` is neve
 The view of a page in the protocol then stamps the partial ``Vary`` set on the finished response, whether or not the project declares a single zone.
 A page outside the protocol sends none of it.
 The header names ``X-Next-Request``, ``X-Next-Zone``, ``X-Next-Merge``, ``X-Next-Version``, ``X-Next-Boundary``, ``X-Next-Navigate``, ``X-Next-Layouts``, and ``X-Next-Prefetch``, because a full page and a zone envelope answer the same URL and a shared cache that ignores those headers would serve one where the other belongs.
-A project using no partial rendering therefore still ships those names on every file-routed HTML response, which narrows what a shared cache may reuse across clients that send different values.
+A project using no partial rendering therefore still ships those names on every file-routed HTML response of a page in the protocol, which narrows what a shared cache may reuse across clients that send different values.
 A response a ``render`` function returns itself receives the stamp only when it succeeds and carries ``Cache-Control``, because a browser could otherwise serve a stored copy in place of a zone fetch, while a redirect or an uncached answer is left alone.
 See :doc:`/content/ref/partial-protocol` for the request headers behind that set and what a shared cache does with them.
 

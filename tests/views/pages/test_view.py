@@ -23,6 +23,7 @@ from tests.support import (
     write_page,
 )
 from tests.support.cases.bare import PROBES, Probe
+from tests.support.cases.protocol import HIDING_GUARD
 from tests.support.views import ZONE_HTML, ZONED_BODY, write_dynamic_page
 
 
@@ -362,26 +363,12 @@ class TestViewFollowsTheRouteDecision:
         assert response.content == b"<p>dynamic</p>"
 
 
-_HIDDEN = """
-from django.http import Http404
-
-from next.pages import context, page
-
-page.public()
-
-
-@context("gate", guard=True)
-def gate() -> str:
-    raise Http404
-"""
-
-
 @pytest.mark.usefixtures("router_on")
 @pytest.mark.parametrize("probe", PROBES, ids=lambda probe: probe.id)
 def test_a_404_of_a_guard_is_announced_before_it_is_raised(
     tmp_path, rf, probe: Probe
 ) -> None:
-    page_file = write_page(tmp_path, "", _HIDDEN, body=ZONED_BODY)
+    page_file = write_page(tmp_path, "", HIDING_GUARD, body=ZONED_BODY)
     view = unified_view(page, page_file)
     with capture_signals(page_access_denied) as recorder, pytest.raises(Http404):
         view(rf.get("/", headers=probe.headers))

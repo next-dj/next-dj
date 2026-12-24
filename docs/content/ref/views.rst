@@ -63,6 +63,8 @@ A token in the URL counts only beside ``X-Next-Request``, so a link that carries
 A request with ``X-Next-Request: 1`` takes the most specific kind a participant claims, ``boundary`` before ``zone`` before ``navigate``, and any other request is a ``page``.
 ``bare_request`` answers ``bare`` for every request to a page outside the protocol and replaces the partial intent of the request with that of a plain one.
 ``unified_view`` picks one of the two once a page through ``page_classifier``.
+The exception is a page whose module, or a ``page.py`` above it, fails to import when the view is built.
+Its classifier reads the declaration and picks on every request, see :ref:`ref-pages-protocol`.
 
 .. autoclass:: next.requests.RequestKind
    :no-special-members:

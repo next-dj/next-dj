@@ -170,7 +170,7 @@ Origin spoofing.
 
 Caching and content negotiation.
    A full page response and a partial response can answer the same URL with different bodies, so the framework declares what it negotiated on.
-   Every page the routed view renders carries ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, stamped by ``set_partial_vary``, and the partial responses and navigation envelopes carry the same set.
+   Every page in the protocol the routed view renders carries ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, stamped by ``set_partial_vary``, and the partial responses and navigation envelopes carry the same set.
    A shared cache keyed on the URL alone must honour ``Vary`` or it can store a patch envelope under the URL and hand it to a plain browser visit.
    A ``render`` function that returns its own response short-circuits before the stamp, so a page that answers that way and is cached publicly sets the header itself.
    A page gated by a login, a permission, a guard step, or a ``DObject`` row its admission loads is always sent private, whatever ``cache`` it declares, and :checkcode:`next.pages.E059` reports a shared one.
@@ -279,7 +279,7 @@ The table below separates what such a page hides from what any Django view and a
      - The ``next.min.js`` script, ``Next._init``, and ``data-next-*`` attributes in a document.
    * - Its entry in the sitemap, when it is outside the protocol or ``exclude`` names it.
      - ``Vary: Cookie`` when its code reads the session.
-     - ``Vary`` over the ``X-Next-*`` headers on other pages.
+     - ``Vary`` over the ``X-Next-*`` headers and the refusals of the protocol on other pages.
    * - Its address as the origin of a form action or of a link that opens a layer.
      - The redirect of ``LocaleMiddleware`` to the language prefix.
      - The uid of an action whose file and name a client guesses.

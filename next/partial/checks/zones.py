@@ -13,7 +13,7 @@ from next.conf import next_framework_settings
 from next.deps.providers import ContextReads
 from next.pages import page
 from next.pages.checks.composed import iter_composed_pages
-from next.pages.checks.protocol import bare_templates, protocol_templates
+from next.pages.checks.protocol import BACK_HINT, bare_templates, protocol_templates
 from next.pages.loaders import PAGE_MODULE, layout_chain
 from next.pages.paths import page_template_path
 from next.pages.skeletons import PAGE_BODY, SKELETON_GLOB, declared_zones, skeleton_zone
@@ -113,7 +113,7 @@ def check_zone_outside_protocol(*args: object, **kwargs: object) -> list[CheckMe
                 f"{', and poll= repeats that on every interval' if polled else ''}.",
                 hint="Render the content without a zone. For a zone of a layout, cut "
                 "the layout away with a layout.djx marked {% layout root %} beside the "
-                "page, or bring the page back with page.protocol(enabled=True).",
+                f"page, or {BACK_HINT}",
                 obj=str(page_path),
             )
         )

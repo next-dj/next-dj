@@ -62,7 +62,7 @@ Framework machinery.
    ``RegistrationDiagnostics`` and the ``registration_diagnostics`` instance live in ``next.forms.registration``.
    ``next.forms.transport`` holds the ``Transport`` alias, the ``TRANSPORTS`` it admits, the ``data-next-transport`` and ``X-Next-Transport`` names, and the tunnel refusals ``http_only`` and ``rotation_refused`` the dispatch answers with.
    ``next.forms.idempotency`` holds ``submission_key``, which reads the ``X-Next-Idempotency-Key`` of a submission, and ``run_once``, which runs a keyed submission once and replays its answer to each resend, see :ref:`topics-forms-actions-idempotency`.
-   The forms system checks live in ``next.forms.checks``, a package of one-word submodules, ``actions``, ``config``, ``csrf``, ``idempotency``, ``tags``, ``widgets``, and ``wizards`` for the checks themselves and ``sources`` for the registration readers they share.
+   The forms system checks live in ``next.forms.checks``, a package of one-word submodules, ``actions``, ``config``, ``csrf``, ``idempotency``, ``protocol``, ``tags``, ``widgets``, and ``wizards`` for the checks themselves and ``sources`` for the registration readers they share.
    The framework application config imports the package at startup, and the forms package re-exports it, so ``next.forms.checks`` names the same package either way.
    ``next.forms.ports`` holds ``ActionOwnersImpl``, which binds the ``action_owners`` reader of ``sources`` to the ``ActionOwners`` port of :doc:`ports`.
    ``FormActionNotFoundError``, ``SessionRotationError``, and ``UnregisteredComponentError`` live in ``next.forms.errors`` and are re-exported at the package level.

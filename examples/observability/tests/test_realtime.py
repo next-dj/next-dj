@@ -5,6 +5,7 @@ from collections.abc import Iterator
 
 import pytest
 from django.core.asgi import get_asgi_application
+from django.core.checks import run_checks
 from django.test import override_settings
 from obs.exporter import (
     MESSAGES_PUBLISHED,
@@ -43,6 +44,17 @@ pytestmark = pytest.mark.django_db
 STREAM_URL = "/realtime/stream/"
 METRICS_URL = "/metrics/"
 SCRAPE_TOKEN = "scrape-secret"
+PROTOCOL_CHECKS = frozenset(
+    {
+        "next.defer.W018",
+        "next.forms.E032",
+        "next.pages.E060",
+        "next.pages.E061",
+        "next.pages.E062",
+        "next.partial.E024",
+        "next.router.W008",
+    }
+)
 WS_HEADERS = [(b"origin", b"http://testserver"), (b"host", b"testserver")]
 
 
@@ -273,17 +285,47 @@ class TestMetricsEndpoint:
         assert next_client.get(METRICS_URL, headers=headers).status_code == 403
 
     @override_settings(OBS_METRICS_TOKEN=SCRAPE_TOKEN)
-    def test_an_action_naming_the_endpoint_as_its_origin_meets_the_same_guard(
-        self, next_client
+    @pytest.mark.parametrize(
+        "headers",
+        [{}, {"Authorization": f"Bearer {SCRAPE_TOKEN}"}],
+        ids=["anonymous", "scraper"],
+    )
+    def test_an_action_naming_the_endpoint_as_its_origin_is_a_bad_request(
+        self, next_client, headers
     ) -> None:
-        refused = next_client.post_action("pulse_form", origin=METRICS_URL)
-        assert refused.status_code == 403
-        admitted = next_client.post_action(
-            "pulse_form",
-            origin=METRICS_URL,
-            headers={"Authorization": f"Bearer {SCRAPE_TOKEN}"},
-        )
-        assert admitted.status_code != 403
+        with memory_broker(), capture_published(PULSE_TOPIC) as published:
+            response = next_client.post_action(
+                "pulse_form", origin=METRICS_URL, headers=headers
+            )
+        assert response.status_code == 400
+        assert published.messages == []
+
+    @override_settings(DEBUG=True)
+    @pytest.mark.parametrize(
+        "send",
+        [
+            lambda client: client.get_zones(METRICS_URL, REALTIME_TOTALS_ZONE),
+            lambda client: client.navigate(METRICS_URL).response,
+            lambda client: client.navigate(METRICS_URL, prefetch=True).response,
+            lambda client: client.reload_boundary(METRICS_URL, "stale"),
+        ],
+        ids=["zone", "navigate", "prefetch", "boundary"],
+    )
+    def test_a_request_of_the_protocol_gets_the_plain_exposition(
+        self, next_client, send
+    ) -> None:
+        response = send(next_client)
+        assert response.status_code == 200
+        assert response["Content-Type"] == CONTENT_TYPE_LATEST
+        assert "X-Next" not in response.get("Vary", "")
+        assert b"next_realtime_streams_open" in response.content
+
+    def test_the_address_without_its_slash_is_missing(self, next_client) -> None:
+        assert next_client.get(METRICS_URL.rstrip("/")).status_code == 404
+
+    def test_the_page_outside_the_protocol_raises_no_check(self) -> None:
+        found = {message.id for message in run_checks()}
+        assert not found & PROTOCOL_CHECKS
 
     @override_settings(OBS_METRICS_TOKEN=SCRAPE_TOKEN)
     @pytest.mark.parametrize("scheme", ["Bearer", "bearer", "BEARER"])

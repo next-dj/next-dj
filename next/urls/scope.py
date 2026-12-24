@@ -42,10 +42,10 @@ from django.utils.cache import patch_cache_control
 from next.backends import resolve_setting_class
 from next.bridge.routes import require_route_contract, route_language, translated_route
 from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache, LruCache, Memo, memo
-from next.conf.router import RouterScope, router_enabled, router_settings
+from next.conf.router import RouterScope, router_settings
 from next.pages.access import access_stamp
 from next.permissions.access import open_view
-from next.urlconfs import Urlconf, current_urlconf, in_protocol, walk
+from next.urlconfs import Urlconf, admin_site, current_urlconf, in_protocol, walk
 from next.utils import middleware_installed
 
 from .backends import PageRuleVisibility, RouteVisibility
@@ -395,7 +395,7 @@ def _mounts_admin(include: URLResolver) -> bool:
     Every site answers under one application namespace and marks the views it wraps.
     """
     return include.app_name == _ADMIN and any(
-        isinstance(entry, URLPattern) and hasattr(entry.callback, "admin_site")
+        isinstance(entry, URLPattern) and admin_site(entry.callback) is not None
         for entry in include.url_patterns
     )
 
@@ -914,7 +914,8 @@ def scope_view(request: HttpRequest, digest: str) -> HttpResponse:
     Only a table that shows every row to everyone is public, another digest revalidates.
     It answers 404 while no document of the project names a table.
     """
-    if not router_enabled() or router_settings().scope is not RouterScope.PAGES:
+    router = router_settings()
+    if not router.enabled or router.scope is not RouterScope.PAGES:
         raise Http404
     table = _table_of()
     gates = _gates(table)

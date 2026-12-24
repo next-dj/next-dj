@@ -1,6 +1,9 @@
+import types
 from pathlib import Path
 
 import pytest
+from django.http import HttpRequest, HttpResponse
+from django.urls import include, path, re_path
 
 from next.router.checks import (
     check_inline_scripts,
@@ -9,7 +12,6 @@ from next.router.checks import (
     check_no_store_pages,
     check_root_layout_paths,
     check_router_outside_protocol,
-    check_router_scope,
     check_stranded_pages,
 )
 from tests.support import write_page
@@ -20,6 +22,7 @@ from tests.support.cases.protocol import (
     INSIDE,
     LEAF,
     OUTSIDE,
+    SIDES,
     ProtocolCase,
 )
 from tests.support.checks import located, run_check, write_files
@@ -30,13 +33,19 @@ _SCRIPT = "<script>go()</script>"
 _KEYED = (
     '\nfrom next.pages import context\n\n\n@context("tab")\ndef tab():\n    return 1\n'
 )
-_SIDES = pytest.mark.parametrize(
-    ("head", "flagged"),
-    [
-        pytest.param(PAGE_HEAD, True, id="inside"),
-        pytest.param(OUTSIDE, False, id="outside"),
-    ],
-)
+
+
+def plain(request: HttpRequest, **kwargs: object) -> HttpResponse:
+    return HttpResponse(b"plain")
+
+
+def _behind_a_wider_route() -> types.ModuleType:
+    module = types.ModuleType("protocol_wider_urls")
+    module.urlpatterns = [
+        re_path(r"^blog/\d+/$", plain),
+        path("", include("next.urls")),
+    ]
+    return module
 
 
 class TestRouterOutsideProtocol:
@@ -82,7 +91,7 @@ class TestRouterOutsideProtocol:
 class TestPageChecks:
     """The checks of what a navigation meets skip a page outside the protocol."""
 
-    @_SIDES
+    @SIDES
     def test_a_no_store_cache(self, root: Path, head: str, *, flagged: bool) -> None:
         write_page(root, "home", f"{head}cache = False\n", body="<p>x</p>")
 
@@ -90,7 +99,7 @@ class TestPageChecks:
 
         assert [m.id for m in messages] == (["next.router.W003"] if flagged else [])
 
-    @_SIDES
+    @SIDES
     def test_an_inline_script(self, root: Path, head: str, *, flagged: bool) -> None:
         write_page(root, "home", head, body=_SCRIPT)
 
@@ -98,21 +107,22 @@ class TestPageChecks:
 
         assert [m.id for m in messages] == (["next.router.W002"] if flagged else [])
 
-    @pytest.mark.parametrize("scope", ["pages", "all"])
-    @pytest.mark.parametrize(
-        "check",
-        [check_router_scope, check_stranded_pages],
-        ids=lambda check: check.__name__,
-    )
-    def test_no_scope_check_names_a_hidden_address(
-        self, root: Path, check, scope: str
+    @SIDES
+    def test_a_page_behind_a_wider_route(
+        self, root: Path, head: str, *, flagged: bool
     ) -> None:
-        write_page(root, "covert-entry", OUTSIDE, body="<p>x</p>")
-        write_page(root, "[[rest]]", PAGE_HEAD, body="<p>x</p>")
+        write_page(root, "blog/[slug]", head, body="<p>x</p>")
 
-        messages = run_check(check, root, ROUTER={**_ON, "SCOPE": scope})
+        messages = run_check(
+            check_stranded_pages,
+            root,
+            urlconf=_behind_a_wider_route(),
+            ROUTER={**_ON, "SCOPE": "pages"},
+        )
 
-        assert all("covert-entry" not in message.msg for message in messages)
+        assert ["'blog/<str:slug>/' (behind" in m.msg for m in messages] == (
+            [True] if flagged else []
+        )
 
 
 class TestLayoutChecks:

@@ -18,19 +18,19 @@ from next.pages.loaders import load_python_module_memo
 from tests.support import routed, write_app, write_page, write_urlconf
 from tests.support.access import COMPONENTS, PAGE_HEAD
 from tests.support.cases.intercepts import zone_body
-from tests.support.cases.protocol import LEAF, OUTSIDE, PROTOCOL_CASES, ProtocolCase
+from tests.support.cases.protocol import (
+    ACTING,
+    LEAF,
+    OUTSIDE,
+    PROTOCOL_CASES,
+    ProtocolCase,
+)
 from tests.support.checks import located, run_check, write_files
 from tests.support.urlconfs import two_hosts
 
 
 _REFUSING = (
     "\nfrom django.http import Http404\n\n\ndef render(request):\n    raise Http404\n"
-)
-_ACTING = (
-    "\nfrom next.forms import action\n\n\n"
-    '@action("save_note")\n'
-    "def save_note():\n"
-    "    return None\n"
 )
 _ANSWERING = (
     "\nfrom django.http import Http404\n\n"
@@ -213,7 +213,7 @@ class TestRenderRefusals:
             pytest.param(PAGE_HEAD, _REFUSING, "a zone", id="inside"),
             pytest.param(OUTSIDE, _REFUSING, None, id="outside"),
             pytest.param(
-                OUTSIDE, f"{_ACTING}{_REFUSING}", "a form action", id="outside-action"
+                OUTSIDE, f"{ACTING}{_REFUSING}", "a form action", id="outside-action"
             ),
         ],
     )

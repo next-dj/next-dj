@@ -15,7 +15,7 @@ from next.defer.codes import (
     W_DEFER_PAGE_OUTSIDE_PROTOCOL,
 )
 from next.pages.checks.access import load_declarations
-from next.pages.checks.protocol import bare_pages, protocol_templates
+from next.pages.checks.protocol import BACK_HINT, bare_pages, protocol_templates
 from next.pages.defer import defer_declaration, page_defer
 from next.pages.loaders import PAGE_MODULE
 from next.pages.nodes import PageBoundaryNode
@@ -81,8 +81,7 @@ def check_defer_outside_protocol(*args: object, **kwargs: object) -> list[CheckM
             f"{page_path} calls page.defer() while the page is outside the protocol, "
             "where a page boundary renders in place and queues no job, so the call "
             "changes nothing.",
-            hint="Remove the page.defer() call, or bring the page back with "
-            "page.protocol(enabled=True).",
+            hint=f"Remove the page.defer() call, or {BACK_HINT}",
             obj=str(page_path),
         )
         for page_path in bare_pages()

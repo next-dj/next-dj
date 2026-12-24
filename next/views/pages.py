@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from next.pages.manager.bodies import BodyResolution
     from next.pages.responses import ResponsePolicy
 
-    type Classify = Callable[[HttpRequest], RequestKind]
+    from .kinds import Classify
 
 
 _SUCCESS: Final = range(200, 300)
@@ -169,34 +169,30 @@ def _denied(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | None
     refusal of an intercept over the page tells that it hides.
     """
     visit = gates.visit
+    visit_url = UNSET if visit is None else visit(call)
     served = call.served
+    request = call.request
     outcome = page.admits(
-        served,
-        call.request,
-        call.kwargs,
-        call.dep_cache,
-        visit_url=UNSET if visit is None else visit(call),
+        served, request, call.kwargs, call.dep_cache, visit_url=visit_url
     )
     if isinstance(outcome, Admitted):
         return None
-    page.announce(call.request, outcome)
+    page.announce(request, outcome)
     own = served == call.file_path
-    if not own:
-        intercept_refused(call.request, call.file_path, outcome)
-    hidden = outcome.error if own else _target_error(page, call)
-    if isinstance(hidden, Http404):
-        forget_kind(call.request)
+    if own:
+        hidden = outcome.missing
+    else:
+        intercept_refused(request, call.file_path, outcome)
+        hidden = page.hidden(
+            call.file_path, request, call.kwargs, call.dep_cache, visit_url=visit_url
+        )
+    if hidden is not None:
+        forget_kind(request)
         raise hidden
-    denial = page.refusal_response(call.request, outcome)
+    denial = page.refusal_response(request, outcome)
     if not own:
         set_partial_vary(denial)
     return _refusal(call, gates, denial)
-
-
-def _target_error(page: Page, call: PageCall) -> Exception | None:
-    """Return the error the page under a refusing intercept raises for its access."""
-    target = page.admits(call.file_path, call.request, call.kwargs, call.dep_cache)
-    return None if isinstance(target, Admitted) else target.error
 
 
 def _refusal(

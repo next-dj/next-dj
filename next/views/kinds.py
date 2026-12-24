@@ -15,6 +15,9 @@ from next.requests import Purpose, RequestKind, mark_purpose
 
 _SPECULATIVE: Final = "prefetch"
 
+type Classify = Callable[[HttpRequest], RequestKind]
+"""What tells the kind of one request to a page."""
+
 
 def note_purpose(request: HttpRequest, route: RequestKind) -> None:
     """Set `request.next` to why the view renders, a browser prefetch a speculation."""
@@ -54,9 +57,7 @@ def forget_kind(request: HttpRequest) -> None:
     mark_purpose(request, Purpose.DOCUMENT)
 
 
-def page_classifier(
-    file_path: Path, *, settled: bool
-) -> Callable[[HttpRequest], RequestKind]:
+def page_classifier(file_path: Path, *, settled: bool) -> Classify:
     """Return what tells the kind of a request to the page at `file_path`.
 
     A page is in or out of the protocol for good, unless its modules are not `settled`.
@@ -74,6 +75,7 @@ def page_classifier(
 
 
 __all__ = [
+    "Classify",
     "bare_request",
     "forget_kind",
     "note_purpose",

@@ -231,8 +231,7 @@ class FormActionDispatch:
     ) -> "HttpResponseBase":
         """Answer the outcome of the action, or the denial that came in place of one.
 
-        The `Meta` login is asked before the origin, so it reads no row and answers an
-        anonymous POST alike whatever origin it names.
+        The `Meta` login comes before the origin, so an anonymous POST gets one answer.
         """
         guard = guard_rule(meta)
         login = check_login(request, guard)

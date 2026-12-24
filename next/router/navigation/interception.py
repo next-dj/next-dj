@@ -4,13 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from django.http import Http404
-
 from next.conf.router import InterceptMode, router_settings
 from next.forms.origin import resolve_url_to_match
 from next.intercept import Intercept, intercepts
 from next.pages import page
-from next.pages.access import PageRefusal
 from next.partial.headers import partial_intent
 from next.partial.patches import Patches
 from next.partial.registry import zones_served
@@ -53,8 +50,8 @@ def _layer_zone(
 
 def _hidden(request: HttpRequest, source: Path, match: OriginMatch) -> bool:
     """Whether the page a client names as its origin answers this visitor a 404."""
-    outcome = page.admits(source, request, match.url_kwargs, {}, visit_url=match.origin)
-    return isinstance(outcome, PageRefusal) and isinstance(outcome.error, Http404)
+    hidden = page.hidden(source, request, match.url_kwargs, {}, visit_url=match.origin)
+    return hidden is not None
 
 
 def intercepted(request: HttpRequest, file_path: Path) -> HttpResponseBase | None:

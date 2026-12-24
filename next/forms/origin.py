@@ -125,8 +125,7 @@ def form_origin(request: "HttpRequest") -> "OriginMatch | None":
 def return_path(request: "HttpRequest") -> str | None:
     """Return the same-site path a POST sends its user back to, `None` for any other.
 
-    A POST from a layer names its host in `X-Next-Origin`, any other the form page. A
-    page outside the protocol reads no such header.
+    A layer names its host in `X-Next-Origin`, unread for a page outside the protocol.
     """
     if request.method != "POST":
         return None

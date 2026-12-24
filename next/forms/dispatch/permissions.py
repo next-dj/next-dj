@@ -425,14 +425,14 @@ def _hides(
     origin_page = origin_match.page_path
     if origin_page is None or served == origin_page:
         return False
-    outcome = page.admits(
+    hidden = page.hidden(
         origin_page,
         request,
         origin_match.url_kwargs,
         dep_cache,
         visit_url=origin_match.origin,
     )
-    return not isinstance(outcome, Admitted) and isinstance(outcome.error, Http404)
+    return hidden is not None
 
 
 def _announce_intercept(

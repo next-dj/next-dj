@@ -6,11 +6,8 @@ from django.core.exceptions import ImproperlyConfigured
 from next.pages.loaders import load_page_module
 from next.pages.protocol import page_protocol
 from tests.support import write_page_chain
-
-
-_PAGE = "from next.pages import page\n\n"
-_OUT = f"{_PAGE}page.protocol(enabled=False)\n"
-_BACK = f"{_PAGE}page.protocol(enabled=True)\n"
+from tests.support.access import PAGE_HEAD
+from tests.support.cases.protocol import INSIDE, OUTSIDE
 
 
 @pytest.mark.usefixtures("fresh_declarations")
@@ -20,10 +17,12 @@ class TestPageProtocol:
     @pytest.mark.parametrize(
         ("sources", "spoken"),
         [
-            pytest.param([_PAGE], [True], id="undeclared"),
-            pytest.param([_OUT, _PAGE], [False, False], id="below"),
-            pytest.param([_PAGE, _OUT], [True, False], id="never-above"),
-            pytest.param([_OUT, _BACK, _PAGE], [False, True, True], id="brought-back"),
+            pytest.param([PAGE_HEAD], [True], id="undeclared"),
+            pytest.param([OUTSIDE, PAGE_HEAD], [False, False], id="below"),
+            pytest.param([PAGE_HEAD, OUTSIDE], [True, False], id="never-above"),
+            pytest.param(
+                [OUTSIDE, INSIDE, PAGE_HEAD], [False, True, True], id="brought-back"
+            ),
         ],
     )
     def test_each_page_of_a_chain(
@@ -38,7 +37,7 @@ class TestPageProtocol:
         self, tmp_path: Path, value: str
     ) -> None:
         (page_file,) = write_page_chain(
-            tmp_path, [("level", f"{_PAGE}page.protocol(enabled={value})\n")]
+            tmp_path, [("level", f"{PAGE_HEAD}page.protocol(enabled={value})\n")]
         )
         module, error = load_page_module(page_file)
         assert module is None

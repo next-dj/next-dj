@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.test import AsyncClient, Client, override_settings
 
@@ -11,6 +12,7 @@ from next.requests import Purpose, purpose_of
 from tests.support import routed, touch_later, write_page
 from tests.support.access import COMPONENTS, PAGE_HEAD, write_guard
 from tests.support.cases.bare import (
+    LAYOUT,
     PROBE_REQUESTS,
     PROBES,
     ROBOTS_SITE,
@@ -19,20 +21,15 @@ from tests.support.cases.bare import (
     Probe,
     SiteCase,
 )
+from tests.support.cases.protocol import HIDING_GUARD, INSIDE, OUTSIDE
 from tests.support.components import write_component
 from tests.support.streams import streaming
+from tests.urls import urls_namespaced
 
 
 pytestmark = pytest.mark.django_db()
 
 
-_OUT = f"{PAGE_HEAD}page.protocol(enabled=False)\n"
-_BACK = f"{PAGE_HEAD}page.protocol(enabled=True)\n"
-_LAYOUT = (
-    "<!DOCTYPE html><html><head>{% metadata %}{% collect_styles %}</head><body>"
-    '{% zone "flash" %}<p>flash</p>{% endzone %}'
-    "{% template %}{% collect_scripts %}</body></html>"
-)
 _RAISES = """
 from django.http import Http404
 
@@ -65,18 +62,6 @@ from next.urls import DUrl
 def render(id: DUrl[int]) -> str:
     return f"row {id}"
 """
-_GUARD = """
-from django.http import Http404
-
-from next.pages import context, page
-
-page.public()
-
-
-@context("gate", guard=True)
-def gate() -> str:
-    raise Http404
-"""
 _MEMBERS = f"{PAGE_HEAD}page.login_required()\n"
 
 _ABSENT = "/absent/"
@@ -99,7 +84,7 @@ type _Shown = tuple[int, bytes, tuple[tuple[str, str], ...], str]
 def root(tmp_path: Path) -> Path:
     pages = tmp_path / "pages"
     pages.mkdir()
-    (pages / "layout.djx").write_text(_LAYOUT)
+    (pages / "layout.djx").write_text(LAYOUT)
     write_guard(pages / "out", "page.protocol(enabled=False)\n")
     write_page(pages, "out/raises", _RAISES)
     write_page(pages, "out/gone", _ANSWERS_404)
@@ -108,9 +93,9 @@ def root(tmp_path: Path) -> Path:
     write_page(pages, "out/async", _ASYNC)
     write_page(pages, "out/rows/[int:id]", _ROW)
     write_page(pages, "out/members", _MEMBERS, body="<p>members</p>")
-    write_page(pages, "out/guarded", _GUARD, body="<p>guarded</p>")
-    write_page(pages, "hidden", _GUARD, body="<p>hidden</p>")
-    unkept = f"{_GUARD}\npage.router(prefetch=False, snapshot=False)\n"
+    write_page(pages, "out/guarded", HIDING_GUARD, body="<p>guarded</p>")
+    write_page(pages, "hidden", HIDING_GUARD, body="<p>hidden</p>")
+    unkept = f"{HIDING_GUARD}\npage.router(prefetch=False, snapshot=False)\n"
     write_page(pages, "unkept", unkept, body="<p>unkept</p>")
     return pages
 
@@ -145,7 +130,7 @@ class TestOnEverySite:
                 (method, probe.id)
                 for method, probe in PROBE_REQUESTS
                 if _sent(client, method, url, probe)
-                != _sent(client, method, url, probe, probed=False)
+                != _sent(Client(), method, url, probe, probed=False)
             ]
         assert told == []
 
@@ -159,7 +144,7 @@ class TestOnEverySite:
                 (method, probe.id)
                 for method, probe in PROBE_REQUESTS
                 if _sent(client, method, url, probe)
-                != _sent(client, method, _ABSENT, probe, probed=False)
+                != _sent(Client(), method, _ABSENT, probe, probed=False)
             ]
             missing = client.get(_ABSENT)
         assert told == []
@@ -224,13 +209,21 @@ def test_an_intercept_over_a_hidden_page_answers_the_404_of_a_missing_address(
 
 @pytest.mark.parametrize("url", [*_HIDDEN, _ABSENT])
 def test_a_handler404_reads_the_request_as_one_of_a_missing_address(
-    root: Path, url: str, client
+    root: Path, url: str, client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    read: list[tuple[bool, Purpose]] = []
+
+    def missing(
+        request: HttpRequest, exception: Exception | None = None
+    ) -> HttpResponse:
+        read.append((is_partial_request(request), purpose_of(request)))
+        return HttpResponse(b"missing", status=404)
+
+    monkeypatch.setattr(urls_namespaced, "handler404", missing, raising=False)
     headers = {"X-Next-Request": "1", "X-Next-Navigate": "1"}
     with routed(root, **ROUTED):
-        request = client.get(url, headers=headers).wsgi_request
-    assert is_partial_request(request)
-    assert purpose_of(request) is Purpose.DOCUMENT
+        client.get(url, headers=headers)
+    assert read == [(True, Purpose.DOCUMENT)]
 
 
 _FOREIGN_NAVIGATION = {
@@ -249,7 +242,7 @@ class TestInheritance:
         write_page(pages, "open", "x = 1\n", body="<p>open</p>")
         write_guard(pages / "out", "page.protocol(enabled=False)\n")
         write_page(pages, "out/plain", "x = 1\n", body="<p>plain</p>")
-        write_page(pages, "out/back", _BACK, body="<p>back</p>")
+        write_page(pages, "out/back", INSIDE, body="<p>back</p>")
         for trail in ("out/lone", "out/back/lone"):
             folder = pages / trail
             folder.mkdir()
@@ -292,7 +285,7 @@ class TestBrokenAtBuild:
         client = Client(raise_request_exception=False)
         with routed(pages, **ROUTED):
             failed = client.get("/late/leaf/")
-            touch_later(module, _OUT)
+            touch_later(module, OUTSIDE)
             fixed = client.get("/late/leaf/", headers=_FOREIGN_NAVIGATION)
         assert failed.status_code == 500
         assert fixed.status_code == 200
@@ -344,7 +337,7 @@ class TestDeferredParts:
     ) -> Path:
         pages = tmp_path / "pages"
         pages.mkdir()
-        (pages / "layout.djx").write_text(_LAYOUT)
+        (pages / "layout.djx").write_text(LAYOUT)
         write_component(pages, "slow", module=_SLOW, body="<p>{{ waited }}</p>")
         write_component(pages, "card", module=_CARD, body="<p>card</p>")
         write_component(

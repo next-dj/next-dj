@@ -152,11 +152,11 @@ Each command prints nothing when the two answers differ in the date alone.
 .. code-block:: bash
    :caption: shell
 
-   diff <(curl -si http://127.0.0.1:8000/internal/ | grep -v '^Date:') \
-        <(curl -si http://127.0.0.1:8000/missing/ | grep -v '^Date:')
+   diff <(curl -si http://127.0.0.1:8000/internal/ | grep -iv '^date:') \
+        <(curl -si http://127.0.0.1:8000/missing/ | grep -iv '^date:')
 
-   diff <(curl -si -H 'X-Next-Request: 1' -H 'X-Next-Navigate: 1' 'http://127.0.0.1:8000/internal/?_nb=1' | grep -v '^Date:') \
-        <(curl -si -H 'X-Next-Request: 1' -H 'X-Next-Navigate: 1' 'http://127.0.0.1:8000/missing/?_nb=1' | grep -v '^Date:')
+   diff <(curl -si -H 'X-Next-Request: 1' -H 'X-Next-Navigate: 1' 'http://127.0.0.1:8000/internal/?_nb=1' | grep -iv '^date:') \
+        <(curl -si -H 'X-Next-Request: 1' -H 'X-Next-Navigate: 1' 'http://127.0.0.1:8000/missing/?_nb=1' | grep -iv '^date:')
 
 A ``404.html`` that prints the path of the request differs in that path too.
 ``/drafts/`` compares the same way as an anonymous visitor.

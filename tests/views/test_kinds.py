@@ -131,7 +131,11 @@ class TestPageClassifier:
         return held
 
     @pytest.mark.parametrize(
-        ("enabled", "expected"), [(True, route_request), (False, bare_request)]
+        ("enabled", "expected"),
+        [
+            pytest.param(True, route_request, id="inside"),
+            pytest.param(False, bare_request, id="outside"),
+        ],
     )
     def test_a_settled_page_gets_its_classifier(
         self, declared: dict[str, bool], enabled, expected

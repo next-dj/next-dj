@@ -23,18 +23,18 @@ from next.partial.checks import (
 from tests.support import write_page
 from tests.support.access import PAGE_HEAD
 from tests.support.cases.intercepts import guarded_zone_body, zone_body
-from tests.support.cases.protocol import LEAF, OUTSIDE, PROTOCOL_CASES, ProtocolCase
+from tests.support.cases.protocol import (
+    ACTING,
+    LEAF,
+    OUTSIDE,
+    PROTOCOL_CASES,
+    ProtocolCase,
+)
 from tests.support.checks import located, run_check, write_files
 
 
 _ZONE = zone_body("rows")
 _MORE = '{% more zone="rows" next=n prune=10 %}More{% endmore %}'
-_ACTING = (
-    "\nfrom next.forms import action\n\n\n"
-    '@action("save_note")\n'
-    "def save_note():\n"
-    "    return None\n"
-)
 _GUARDED_ACTION = (
     "\nfrom next.forms import action\n"
     "from next.pages import context\n\n\n"
@@ -189,7 +189,7 @@ class TestPartialRenderChecks:
         flagged: bool,
     ) -> None:
         write_files(root, files)
-        write_page(root, "hidden", f"{head}{_ACTING}", body=body)
+        write_page(root, "hidden", f"{head}{ACTING}", body=body)
 
         assert bool(run_check(check, root)) is flagged
 

@@ -151,6 +151,10 @@ class PageDeclaration[**P, T]:
             held = self._held[file_path] = (stamp, self._read(file_path))
         return held[1]
 
+    def declared(self, file_path: Path) -> bool:
+        """Return whether the latest load of the `page.py` at `file_path` calls it."""
+        return self._current(file_path) is not _MISSING
+
     def outside(self) -> tuple[Path, ...]:
         """Return each module other than a `page.py` that made the call."""
         return tuple(self._outside)

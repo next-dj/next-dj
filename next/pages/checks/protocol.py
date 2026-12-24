@@ -30,6 +30,9 @@ _PROTOCOL_CALL: Final = DeclaringCall(
     "page.protocol()", E_PAGE_PROTOCOL_OUTSIDE_PAGE, PAGE_MODULE, "page"
 )
 
+BACK_HINT: Final = "bring the page back with page.protocol(enabled=True)."
+"""The close of every hint about a page outside the protocol."""
+
 
 @register(NEXT)
 def check_protocol_declarations(*args: object, **kwargs: object) -> list[CheckMessage]:
@@ -85,6 +88,7 @@ def protocol_templates() -> Iterator[tuple[Path, Template]]:
 
 
 __all__ = [
+    "BACK_HINT",
     "bare_pages",
     "bare_templates",
     "check_protocol_declarations",

@@ -16,7 +16,7 @@ The page tree is `obs/pages/`. The components live next to the pages that use th
 | `/stats/assets/` | Asset, dedup, and HTML-injection totals. |
 | `/realtime/` | Live streams per transport, publications, upstream nudges, and unsubscribes by reason, read back from the Prometheus registry. The page holds its own topic stream, so opening it moves the numbers it shows. |
 | `/realtime/stream/` | The `TopicStream` of the `obs:pulse` topic the realtime page subscribes to, over a WebSocket under ASGI and over SSE otherwise. |
-| `/metrics/` | The Prometheus exposition. Open under `DEBUG`, a 404 otherwise, and a bearer token once `OBS_METRICS_TOKEN` is set. |
+| `/metrics/` | The Prometheus exposition, a page outside the next.dj protocol. Open under `DEBUG`, a 404 otherwise, and a bearer token once `OBS_METRICS_TOKEN` is set. |
 | `POST` to `window_filter_form` | Re-aggregates under the chosen window. A partial apply from `/stats/` morphs the `live-totals` zone plus the `stats-window` heading label and emits the custom `metric-pulse` verb, otherwise it redirects with `?window=...`. |
 | `POST` to `auto_refresh_form` | Picks the overview auto-refresh, `off`, `5s` or `30s`. A partial apply from `/` morphs the `overview-totals` zone under the new interval or none plus the `overview-refresh` picker, and replaces the address bar with `?refresh=<choice>`. Otherwise it redirects to that URL with a `303`. |
 
@@ -115,7 +115,7 @@ obs/
     │   ├── template.djx      <- totals zone, pulse form, Nudge button, data-next-stream
     │   ├── template.js       <- Nudge sends the upstream event, co-located
     │   └── stream/page.py    <- TopicStream on obs:pulse
-    ├── metrics/page.py       <- the `exposition` dependency behind check_scrape
+    ├── metrics/page.py       <- page.protocol(enabled=False), the `exposition` dependency
     └── stats/
         ├── layout.djx        <- nested layout, tabs, filter form chrome
         ├── page.py           <- @context live_stats, live_zone, scripts=[chart.js cdn, chart_theme name]
@@ -370,7 +370,7 @@ The `name` label of the upstream counter stays bounded for a different reason. `
 
 #### The `/metrics/` endpoint
 
-[`metrics/page.py`](obs/pages/metrics/page.py) answers with `generate_latest(REGISTRY)` and `CONTENT_TYPE_LATEST`, so the output also holds the process and garbage-collector series `prometheus_client` registers by default. The check that keeps it closed outside development is not in the body of `render()`. [`obs/deps.py`](obs/deps.py) registers the named dependency `exposition`, which runs `check_scrape` and then returns `generate_latest(REGISTRY)`, and `render(exposition=Depends("exposition"))` wraps what it is given, so a refused scrape never reaches the body. `render()` runs only when the page itself is visited, so an action or a morph that names `/metrics/` as its origin never calls it. Those entries meet the `@context("scrape_admitted", guard=True)` step of the page, which runs the same `check_scrape`.
+[`metrics/page.py`](obs/pages/metrics/page.py) answers with `generate_latest(REGISTRY)` and `CONTENT_TYPE_LATEST`, so the output also holds the process and garbage-collector series `prometheus_client` registers by default. The check that keeps it closed outside development is not in the body of `render()`. [`obs/deps.py`](obs/deps.py) registers the named dependency `exposition`, which runs `check_scrape` and then returns `generate_latest(REGISTRY)`, and `render(exposition=Depends("exposition"))` wraps what it is given, so a refused scrape never reaches the body.
 
 - Without `OBS_METRICS_TOKEN` the endpoint answers under `DEBUG` and is a 404 otherwise.
 - With `OBS_METRICS_TOKEN` set in the environment it answers only `Authorization: Bearer <token>`, the scheme matched without regard to case as RFC 9110 asks and the token compared in constant time, and refuses anything else with 403.
@@ -384,6 +384,8 @@ scrape_configs:
     static_configs:
       - targets: ["obs.internal:8000"]
 ```
+
+A scrape speaks plain HTTP, so the page calls `page.protocol(enabled=False)` at the top of its `page.py` and leaves the next.dj protocol. Its view answers every request as a plain view does, whatever `X-Next-*` headers or `_nb` field it carries. A zone request, a client router navigation, a prefetch and a boundary reload all get the same exposition through the same `render()`, so `check_scrape` decides each of them, and no response varies on the `X-Next-*` headers. An action POST that names `/metrics/` as its origin answers 400, as one naming an address no route matches, and its handler never runs. `CommonMiddleware` does not redirect `/metrics` to `/metrics/`, so the scrape config names the path with its slash. The route table of the client router leaves the address out, so a link from `/realtime/` loads it as a document. The page renders no zone and no form and calls no `page.router()` or `page.defer()`, so `manage.py check` reports nothing about the declaration. `TestMetricsEndpoint` pins the plain answer to each protocol request, the 400 of the action, the missing address without the slash, and the clean check run.
 
 The exposition runs to tens of kilobytes of text, and Prometheus asks for it with `Accept-Encoding: gzip`, so `next.middleware.CompressionMiddleware`, second in `MIDDLEWARE` right after `SecurityMiddleware`, sends every scrape compressed with no code in the view, which `TestMetricsEndpoint` checks.
 

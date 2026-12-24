@@ -32,7 +32,15 @@ _NAVIGATION: Final = {
     ORIGIN: "/open/",
     SEC_FETCH_SITE: "same-origin",
 }
-_ZONE: Final = {**_FLAG, ZONE: "flash"}
+_FLASH: Final = "flash"
+_ZONE: Final = {**_FLAG, ZONE: _FLASH}
+
+LAYOUT: Final = (
+    "<!DOCTYPE html><html><head>{% metadata %}{% collect_styles %}</head><body>"
+    f'{{% zone "{_FLASH}" %}}<p>flash</p>{{% endzone %}}'
+    "{% template %}{% collect_scripts %}</body></html>"
+)
+"""The root layout of a probed page, declaring the zone a probe names."""
 _BOUNDARY: Final = {**_FLAG, ZONE: "b-0a0b0c0d-0"}
 
 
@@ -135,6 +143,7 @@ SITE_CASES: Final = (
 
 
 __all__ = [
+    "LAYOUT",
     "PROBES",
     "PROBE_REQUESTS",
     "ROBOTS_SITE",

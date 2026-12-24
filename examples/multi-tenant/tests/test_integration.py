@@ -270,7 +270,7 @@ class TestNoteEditForm:
 
 
 class TestNoteEditFormPermissionHooks:
-    """The dynamic view and object hooks gate the edit form beyond the 404."""
+    """The dynamic view and object hooks gate the edit form beyond the tenant scope."""
 
     @override_settings(DEBUG=False)
     def test_active_tenant_edits_unlocked_note(

@@ -10,7 +10,7 @@ from django.core.checks import CheckMessage, Tags
 from next.checks import NEXT, register
 from next.forms.codes import E_FORMS_PAGE_OUTSIDE_PROTOCOL
 from next.forms.nodes import FormNode
-from next.pages.checks.protocol import bare_pages, bare_templates
+from next.pages.checks.protocol import BACK_HINT, bare_pages, bare_templates
 from next.pages.loaders import PAGE_MODULE
 
 from .sources import iter_registered_actions
@@ -64,8 +64,7 @@ def check_forms_outside_protocol(*args: object, **kwargs: object) -> list[CheckM
             "no action runs.",
             hint="Move the form and its action to a page in the protocol. For a form "
             "of a layout, cut the layout away with a layout.djx marked "
-            "{% layout root %} beside the page, or bring the page back with "
-            "page.protocol(enabled=True).",
+            f"{{% layout root %}} beside the page, or {BACK_HINT}",
             obj=str(page_path),
         )
         for page_path, found in _unanswered()

@@ -17,17 +17,16 @@ from next.defer.connections import ConnectionState
 from tests.support import routed, write_page
 from tests.support.access import COMPONENTS, PAGE_HEAD
 from tests.support.cases.intercepts import zone_body
-from tests.support.cases.protocol import DECLARING_CASES, LEAF, OUTSIDE, ProtocolCase
+from tests.support.cases.protocol import (
+    DECLARING_CASES,
+    LEAF,
+    OUTSIDE,
+    SIDES,
+    ProtocolCase,
+)
 from tests.support.checks import located, run_check, write_files
 
 
-_SIDES = pytest.mark.parametrize(
-    ("head", "flagged"),
-    [
-        pytest.param(PAGE_HEAD, True, id="inside"),
-        pytest.param(OUTSIDE, False, id="outside"),
-    ],
-)
 _CARD_HEAD = "from next.components import component\n\n"
 _CARD_TEMPLATE = "<b>{{ n }}</b>"
 
@@ -81,7 +80,7 @@ class TestDeferOutsideProtocol:
 class TestPageBoundaryChecks:
     """The checks of a page boundary job skip a page that renders it in place."""
 
-    @_SIDES
+    @SIDES
     def test_an_idle_call(self, root: Path, head: str, *, flagged: bool) -> None:
         write_page(root, "home", f"{head}page.defer()\n", body="<p>x</p>")
 
@@ -89,7 +88,7 @@ class TestPageBoundaryChecks:
 
         assert [m.id for m in messages] == (["next.defer.W016"] if flagged else [])
 
-    @_SIDES
+    @SIDES
     def test_a_durable_block(self, root: Path, head: str, *, flagged: bool) -> None:
         source = (
             "\nfrom django.db import transaction\n\n"
@@ -110,7 +109,7 @@ class TestPageBoundaryChecks:
 class TestTokenChecks:
     """The checks of a boundary token skip a page that mints none."""
 
-    @_SIDES
+    @SIDES
     def test_a_guarded_call(self, root: Path, head: str, *, flagged: bool) -> None:
         body = '{% if a %}{% component "card" n=1 %}{% endif %}'
         _write_card(root, head, body, 'component.defer("load", props=("n",))\n')
@@ -130,7 +129,7 @@ class TestTokenChecks:
 
         assert [message.id for message in messages] == ["next.defer.E004"]
 
-    @_SIDES
+    @SIDES
     def test_a_constant_prop(self, root: Path, head: str, *, flagged: bool) -> None:
         module = (
             'component.props("n")\n\n\n'
@@ -144,7 +143,7 @@ class TestTokenChecks:
 
         assert [m.id for m in messages] == (["next.defer.E011"] if flagged else [])
 
-    @_SIDES
+    @SIDES
     def test_a_snapshot_option(self, root: Path, head: str, *, flagged: bool) -> None:
         module = 'component.defer("stream", props=("n",), snapshot=False)\n'
         _write_card(root, head, '{% component "card" n=1 defer="load" %}', module)
@@ -153,14 +152,14 @@ class TestTokenChecks:
 
         assert [m.id for m in messages] == ([] if flagged else ["next.defer.W017"])
 
-    @_SIDES
+    @SIDES
     def test_a_call_site_mode(self, root: Path, head: str, *, flagged: bool) -> None:
         _write_card(root, head, '{% component "card" defer="load" %}', "")
 
         with routed(root, COMPONENT_BACKENDS=COMPONENTS):
             assert mints_tokens() is flagged
 
-    @_SIDES
+    @SIDES
     def test_a_shell_lifetime(self, root: Path, head: str, *, flagged: bool) -> None:
         cache = 'cache = {"public": True, "max_age": 600}\n'
         write_page(root, "home", f"{head}{cache}", body="<p>x</p>")
@@ -170,7 +169,7 @@ class TestTokenChecks:
 
         assert ("next.defer.W007" in [m.id for m in messages]) is flagged
 
-    @_SIDES
+    @SIDES
     def test_a_bundle_a_zone_needs(
         self, root: Path, head: str, *, flagged: bool
     ) -> None:

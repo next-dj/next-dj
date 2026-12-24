@@ -107,6 +107,8 @@ An anonymous visitor can tell that a deployment runs next.dj from the answers be
 - ``/_next/form/<uid>/`` answers the action endpoint, and ``/_next/routes/<digest>/`` answers the route table while the router is on under the ``"pages"`` scope.
 - A document carries the ``next.min.js`` script, the ``Next._init`` payload, and ``data-next-*`` attributes.
 - A page in the protocol sends ``Vary`` over the ``X-Next-*`` request headers and answers the refusals of the protocol.
+- The uid of a form action is a digest of its scope and its name, so a client that guesses the file and the name of an action finds that it exists, see :ref:`topics-forms-actions-uid`.
+  The endpoint of an unknown uid answers 404, and that of an action answers 405 to a ``GET``.
 
 A single page answers as a missing address through ``page.protocol(enabled=False)`` or a guard step that raises ``Http404``, see :doc:`/content/howto/hide-a-page`.
 Compare such a page with an address no route matches, with ``DEBUG`` off.
