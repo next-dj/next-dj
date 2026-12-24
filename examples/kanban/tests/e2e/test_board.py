@@ -315,7 +315,7 @@ def test_renaming_and_archiving_keep_the_header_count_agreed_everywhere(
 
     page.goto(f"{base_url}/board/{other_board.pk}/settings/")
     wait_for_runtime(page)
-    page.get_by_role("checkbox").check()
+    page.get_by_role("switch", name="Archived").check()
     page.get_by_role("button", name="Apply").click()
 
     expect(page.get_by_role("heading", name="Boards")).to_be_visible()

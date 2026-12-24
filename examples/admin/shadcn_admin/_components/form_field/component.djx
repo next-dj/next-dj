@@ -1,6 +1,10 @@
 {% with required=info.bound.field.required field_value=info.value %}
-<div class="space-y-1.5{% if info.bound.errors %} text-destructive{% endif %}">
-  {% if info.kind != "checkbox" %}
+<{% if is_group %}fieldset{% else %}div{% endif %} class="space-y-1.5{% if info.bound.errors %} text-destructive{% endif %}">
+  {% if is_group %}
+    <legend class="text-sm font-medium text-foreground">
+      {{ info.bound.label }}{% if required and not info.is_extra %} <span class="text-destructive">*</span>{% endif %}
+    </legend>
+  {% elif info.kind != "checkbox" %}
     <label for="{{ info.bound.id_for_label }}" class="block text-sm font-medium text-foreground">
       {{ info.bound.label }}{% if required and not info.is_extra %} <span class="text-destructive">*</span>{% endif %}
     </label>
@@ -21,14 +25,28 @@
     {% elif info.kind == "select" %}
       <select name="{{ info.bound.html_name }}" id="{{ info.bound.id_for_label }}"
               class="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
-        {% for value, label in info.bound.field.choices %}
-          <option value="{{ value }}" {% if not info.is_extra and field_value|stringformat:'s' == value|stringformat:'s' %}selected{% endif %}>{{ label }}</option>
+        {% for value, label in info.bound.field.widget.choices %}
+          <option value="{{ value }}" {% if not info.is_extra and value|stringformat:'s' in info.selected %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
+    {% elif is_group %}
+      <div class="space-y-2">
+        {% for value, label in info.bound.field.widget.choices %}
+          <label class="flex items-center gap-2 text-sm text-foreground">
+            <input type="{% if info.kind == 'radio' %}radio{% else %}checkbox{% endif %}"
+                   name="{{ info.bound.html_name }}" id="{{ info.bound.auto_id }}_{{ forloop.counter0 }}" value="{{ value }}"
+                   class="h-4 w-4 border-input"
+                   {{ widget_attrs }}
+                   {% if info.kind == "radio" and required and not info.is_extra %}required{% endif %}
+                   {% if not info.is_extra and value|stringformat:'s' in info.selected %}checked{% endif %}>
+            <span>{{ label }}</span>
+          </label>
+        {% endfor %}
+      </div>
     {% elif info.kind == "select_multi" %}
       <select name="{{ info.bound.html_name }}" id="{{ info.bound.id_for_label }}" multiple size="8"
               class="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
-        {% for value, label in info.bound.field.choices %}
+        {% for value, label in info.bound.field.widget.choices %}
           <option value="{{ value }}" {% if not info.is_extra and value|stringformat:'s' in info.selected %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
@@ -51,5 +69,5 @@
       {% endfor %}
     </ul>
   {% endif %}
-</div>
+</{% if is_group %}fieldset{% else %}div{% endif %}>
 {% endwith %}

@@ -31,7 +31,13 @@ from next.deps.objects import (
     unscoped_reason,
 )
 from next.deps.resolver import current_resolver
-from next.introspect import ModuleLoad, current_load, refuse_async
+from next.introspect import (
+    ModuleLoad,
+    class_address,
+    class_file,
+    current_load,
+    refuse_async,
+)
 from next.transactions import AtomicOverride
 
 from .backends import ActionGuard, ActionRegistration, build_action_guard
@@ -185,11 +191,9 @@ def _module_file_of(cls: type) -> str | None:
 
     Neither the program module nor the module of a metaclass declares a form of the app.
     """
-    name = cls.__module__
-    if name in (_PROGRAM_MODULE, _builder_module(type(cls))):
+    if cls.__module__ in (_PROGRAM_MODULE, _builder_module(type(cls))):
         return None
-    found: object = getattr(sys.modules.get(name), "__file__", None)
-    return found if isinstance(found, str) and found else None
+    return class_file(cls)
 
 
 def _register_owned[C: type](
@@ -234,7 +238,7 @@ def when_owned[C: type](cls: C, register: Callable[[C, str], None]) -> None:
     load = current_load()
     if load is None:
         _register_owned(cls, _module_file_of(cls), register)
-    elif cls.__module__ == load.module_name:
+    elif load.declares(cls):
         register(cls, str(load.file))
     else:
         load.defer(
@@ -242,17 +246,21 @@ def when_owned[C: type](cls: C, register: Callable[[C, str], None]) -> None:
         )
 
 
+def outside_base_dir(file_path: str) -> bool:
+    """Return whether `file_path` lies outside the `BASE_DIR` the project sets."""
+    base = getattr(settings, "BASE_DIR", None)
+    if base is None:
+        return False
+    resolved = resolved_path(file_path)
+    base_root = resolved_path(str(base))
+    return resolved != base_root and not resolved.startswith(_root_prefix(base_root))
+
+
 def registration_gate(cls: type, file_path: str) -> tuple[str, str, str] | None:
     """Run the shared registration policy, returning (scope, name, file_path)."""
-    base = getattr(settings, "BASE_DIR", None)
-    if base is not None:
-        resolved = resolved_path(file_path)
-        base_root = resolved_path(str(base))
-        if resolved != base_root and not resolved.startswith(_root_prefix(base_root)):
-            registration_diagnostics.outside_base_dir.append(
-                (cls.__qualname__, file_path)
-            )
-            return None
+    if outside_base_dir(file_path):
+        registration_diagnostics.outside_base_dir.append((cls.__qualname__, file_path))
+        return None
 
     meta_scope = getattr(getattr(cls, "Meta", None), "scope", None)
     if meta_scope is not None and meta_scope not in ("page", "shared"):
@@ -342,8 +350,11 @@ def is_self_registered(cls: type) -> bool:
 
 
 def _auto_register_form_class(cls: type) -> None:
-    """Register a form subclass with form_action_manager once a file owns it."""
-    when_owned(cls, _register_form_class)
+    """Register a form subclass once a file owns it, or note an abstract one."""
+    if not declares_abstract(cls):
+        when_owned(cls, _register_form_class)
+        return
+    registration_diagnostics.abstract_forms[class_address(cls)] = cls
 
 
 def _register_form_class(cls: type, file_path: str) -> None:

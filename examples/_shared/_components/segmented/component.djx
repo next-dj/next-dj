@@ -1,0 +1,8 @@
+<div class="flex w-fit max-w-full flex-wrap gap-1 rounded-md border {% if errors %}border-destructive{% else %}border-input{% endif %} bg-background p-1 {{ extra }}">
+  {% for option in options %}
+    <label class="relative">
+      <input type="{{ option.type }}" name="{{ name }}" value="{{ option.value }}"{{ option.attrs_html }} class="peer sr-only">
+      <span class="block cursor-pointer rounded-sm px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-disabled:cursor-not-allowed peer-disabled:opacity-50">{{ option.label }}</span>
+    </label>
+  {% endfor %}
+</div>

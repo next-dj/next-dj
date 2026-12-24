@@ -1,0 +1,17 @@
+<select
+  name="{{ name }}"
+  {% if id %}id="{{ id }}"{% endif %}
+  {% if multiple %}multiple{% endif %}
+  {% if autofocus %}autofocus{% endif %}
+  {% if required %}required{% endif %}
+  {% if disabled %}disabled{% endif %}
+  {% if aria_invalid %}aria-invalid="{{ aria_invalid }}"{% endif %}
+  {% if aria_describedby %}aria-describedby="{{ aria_describedby }}"{% endif %}
+  class="flex {% if multiple %}min-h-24{% else %}h-10{% endif %} w-full rounded-md border {% if errors %}border-destructive{% else %}border-input{% endif %} bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 {{ extra }}"
+>
+  {% for group in options.groups %}
+    {% if group.label %}<optgroup label="{{ group.label }}">{% endif %}
+    {% for option in group.options %}<option value="{{ option.value }}"{{ option.attrs_html }}>{{ option.label }}</option>{% endfor %}
+    {% if group.label %}</optgroup>{% endif %}
+  {% endfor %}
+</select>

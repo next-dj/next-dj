@@ -19,7 +19,7 @@ from next.seeding import (
     RenderFrame,
 )
 from next.testing import override_component_backends
-from tests.support.components import components_config
+from tests.support.components import components_config, serve_components
 from tests.support.forms import echo_form, register_page_action
 
 
@@ -71,23 +71,15 @@ def serializing_component(tmp_path: Path) -> Generator[Path, None, None]:
 @pytest.fixture()
 def anchored_component(tmp_path: Path) -> Generator[Path, None, None]:
     """Register an `anchored` component echoing the anchor it rendered under."""
-    root = tmp_path / "_components"
-    root.mkdir()
-    (root / "anchored.djx").write_text(_ANCHOR_TEMPLATE)
-
-    with override_component_backends(components_config(root)):
-        yield tmp_path / "page.djx"
+    with serve_components(tmp_path, {"anchored": _ANCHOR_TEMPLATE}) as page:
+        yield page
 
 
 @pytest.fixture()
 def acting_component(tmp_path: Path) -> Generator[Path, None, None]:
     """Register a `linked` component whose body asks for a page-scoped action."""
-    root = tmp_path / "_components"
-    root.mkdir()
-    (root / "linked.djx").write_text(_ACTION_TEMPLATE)
-
-    with override_component_backends(components_config(root)):
-        yield tmp_path / "page.djx"
+    with serve_components(tmp_path, {"linked": _ACTION_TEMPLATE}) as page:
+        yield page
 
 
 class TestComponentWidgetComposition:

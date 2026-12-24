@@ -7,16 +7,29 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from django import forms as django_forms
 from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
+from django.forms.widgets import ChoiceWidget
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
-    from django.forms import BaseForm, BoundField
+    from django.forms import BaseForm, BoundField, Widget
     from django.forms.formsets import BaseFormSet
 
 
-FieldKind = Literal["textarea", "checkbox", "select", "select_multi", "input"]
+FieldKind = Literal[
+    "textarea", "checkbox", "checkbox_multi", "radio", "select", "select_multi", "input"
+]
+
+# The first match wins, so a widget stands before the Django class it extends.
+_WIDGET_KINDS: tuple[tuple[type[Widget], FieldKind], ...] = (
+    (django_forms.Textarea, "textarea"),
+    (django_forms.CheckboxInput, "checkbox"),
+    (django_forms.CheckboxSelectMultiple, "checkbox_multi"),
+    (django_forms.RadioSelect, "radio"),
+    (django_forms.SelectMultiple, "select_multi"),
+    (django_forms.Select, "select"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,37 +84,29 @@ class FormSpec:
     non_field_errors: tuple[str, ...]
 
 
+def _selected(widget: Widget, value: object) -> tuple[str, ...]:
+    """Return the option values `widget` marks chosen, none for any other widget."""
+    if not isinstance(widget, ChoiceWidget):
+        return ()
+    chosen: Any = widget.format_value(value)
+    return (chosen,) if isinstance(chosen, str) else tuple(chosen)
+
+
 def field_spec(bound: BoundField, *, is_extra: bool = False) -> FieldSpec:
     """Classify a `BoundField` into a `FieldSpec`."""
     widget = bound.field.widget
     if isinstance(widget, RelatedFieldWidgetWrapper):
         widget = widget.widget
-    if isinstance(widget, django_forms.Textarea):
-        kind: FieldKind = "textarea"
-        input_type = ""
-    elif isinstance(widget, django_forms.CheckboxInput):
-        kind, input_type = "checkbox", ""
-    elif isinstance(widget, django_forms.SelectMultiple):
-        kind, input_type = "select_multi", ""
-    elif isinstance(widget, django_forms.Select):
-        kind, input_type = "select", ""
-    else:
-        kind = "input"
-        input_type = getattr(widget, "input_type", "text")
-
+    kind = next(
+        (kind for base, kind in _WIDGET_KINDS if isinstance(widget, base)), None
+    )
     value = bound.value()
-    selected: tuple[str, ...] = ()
-    if kind == "select_multi":
-        raw = value if value is not None else []
-        if not isinstance(raw, (list, tuple)):
-            raw = [raw]
-        selected = tuple(str(v) for v in raw)
     return FieldSpec(
         bound=bound,
-        kind=kind,
-        input_type=input_type,
+        kind=kind or "input",
+        input_type=getattr(widget, "input_type", "text") if kind is None else "",
         value=value,
-        selected=selected,
+        selected=_selected(widget, value),
         is_extra=is_extra,
     )
 

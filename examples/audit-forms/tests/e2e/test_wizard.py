@@ -7,6 +7,7 @@ from e2e_support.browser import (
     PageProbe,
     applied_count,
     assert_same_document,
+    hold_requests,
     mark_document,
     wait_for_apply,
     wait_for_chunk,
@@ -56,10 +57,27 @@ def fill_identity(page: Page, dialog: Locator) -> None:
     fill_field(page, dialog, "#id_team", "Computing")
 
 
-def fill_scope(page: Page, dialog: Locator) -> None:
+def expiry(dialog: Locator) -> Locator:
+    return dialog.get_by_role("group", name="Expires in days")
+
+
+def expiry_option(dialog: Locator, label: str) -> Locator:
+    return expiry(dialog).get_by_role("radio", name=label, exact=True)
+
+
+def choose_expiry(dialog: Locator, label: str) -> None:
+    expiry(dialog).get_by_text(label, exact=True).click()
+
+
+def fill_scope_text(page: Page, dialog: Locator) -> None:
     fill_field(page, dialog, "#id_project_slug", "engine")
     fill_field(page, dialog, "#id_reason", "Need read access for analysis.")
-    fill_field(page, dialog, "#id_expires_in_days", "14")
+
+
+def fill_scope(page: Page, dialog: Locator) -> None:
+    fill_scope_text(page, dialog)
+    choose_expiry(dialog, "14 days")
+    blur_and_settle(page, expiry_option(dialog, "14 days"))
 
 
 def section(dialog: Locator, step: str) -> Locator:
@@ -118,8 +136,7 @@ def test_a_bad_email_blur_marks_only_that_field(
 
     fill_field(page, dialog, "#id_email", "not-an-email")
 
-    email_label = dialog.locator("label").filter(has=page.locator("#id_email"))
-    expect(email_label).to_contain_text(EMAIL_ERROR)
+    expect(dialog.locator("div:has(> #id_email)")).to_contain_text(EMAIL_ERROR)
     expect(dialog.get_by_text(REQUIRED_ERROR)).to_have_count(0)
     expect(section(dialog, "identity")).to_have_attribute("data-state", "errors")
     assert dialog.evaluate("element => element.open") is True
@@ -177,6 +194,41 @@ def test_walking_every_step_closes_the_dialog_and_refreshes_the_list(
     assert access_request.email == "ada@example.com"
     assert access_request.expires_in_days == 14
     expect(page.locator(f"[data-next-key='{access_request.pk}']")).to_have_count(1)
+
+
+def test_a_second_quick_choice_outlives_the_blur_answer_of_the_first(
+    page: Page, base_url: str
+) -> None:
+    page.goto(base_url)
+    wait_for_runtime(page)
+    dialog = open_wizard(page)
+    fill_identity(page, dialog)
+    dialog.get_by_role("button", name="Continue").click()
+    expect(section(dialog, "scope")).to_have_attribute("data-state", "active")
+    fill_scope_text(page, dialog)
+
+    probe = hold_requests(page, "**/_next/form/**")
+    choose_expiry(dialog, "7 days")
+    with page.expect_request("**/_next/form/**") as blurred:
+        choose_expiry(dialog, "30 days")
+    assert blurred.value.headers["x-next-validate"] == "expires_in_days"
+    expect(expiry_option(dialog, "30 days")).to_be_checked()
+
+    seen = applied_count(page)
+    probe.release()
+    wait_for_apply(page, seen)
+
+    expect(expiry_option(dialog, "30 days")).to_be_checked()
+    expect(expiry_option(dialog, "7 days")).not_to_be_checked()
+    dialog.get_by_role("button", name="Continue").click()
+
+    expect(section(dialog, "approval")).to_have_attribute("data-state", "active")
+    fill_field(page, dialog, APPROVER, "grace@example.com")
+    dialog.get_by_role("button", name="Submit request").click()
+
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page.locator(f"{REQUEST_LIST} li")).to_have_count(1)
+    assert AccessRequest.objects.get().expires_in_days == 30
 
 
 def test_a_self_approval_is_refused_in_place_and_a_corrected_approver_files_it(

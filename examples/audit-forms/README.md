@@ -10,7 +10,7 @@ The example focuses on the form-action subsystem of next-dj: a custom backend wi
 | --- | --- |
 | `/` | Landing page. "Start a new request" opens the wizard in a modal layer and refreshes the recent-requests list when it closes. Each recent request opens its audit trail as a modal peek over the landing, with the honest `/request/<id>/audit/` URL in the address bar. A peek that waits for the filing closes itself once it lands and refreshes the list (section 12). |
 | `/request/identity/` | Step 1: full name, email, team. Saved sections show "✓ saved" pills. |
-| `/request/scope/` | Step 2: project slug, free-form reason, expiry days. |
+| `/request/scope/` | Step 2: project slug, free-form reason, and a choice of how many days the access lasts. |
 | `/request/approval/` | Step 3: confirmation summary and the approver's email. A requester named as their own approver gets this step back with the error (section 4a). |
 | `/request/<id>/audit/` | Per-request audit trail, opened on submit with a "✅ Submitted" banner. Once the filing is recorded, "View the receipt" opens the receipt as a modal. |
 | `/request/<id>/receipt/` | The receipt of a filed request, a page whose body comes from `render()`. `?format=txt` downloads it as plain text. The page only reads, the `receipt_issued` row is written with the filing (section 13). |
@@ -116,7 +116,7 @@ class AccessRequestWizard(next.forms.FormWizard):
 
 `check_permissions` is a DI-resolved classmethod the framework runs on **every step POST, before the step form binds**. It declares only what it reads, here the `request` and its POST data. Return `None` or `True` to allow, `False` or `raise PermissionDenied` to deny with a 403, or return an `HttpResponse` to answer in place of the step. A redirect returned there reaches the runtime as a `visit` operation marked `refused`, stays a redirect without the runtime, and any other response goes out as it is. A denied step writes no draft, so the wizard storage stays untouched.
 
-The gate is the retention-policy acknowledgement. Every step form inherits it from `AcknowledgedStep` in [`access/forms.py`](access/forms.py), a `BooleanField(required=False, initial=True)` that the step template renders as `{{ form.policy_acknowledged }}` inside the `data-policy-notice` block. A normal submission therefore carries the field and passes, while a replayed action URL that never rendered the form omits it and is denied. Making it a real field rather than raw markup is what keeps the tick honest: every zone morph, an invalid step submit and a blur probe alike, re-renders the bound form inside the `access-wizard` zone, so the box comes back exactly as the visitor left it instead of a hardcoded tick. The field verdict also rides in the envelope's `form` meta, so the client has the errors without parsing the markup. The field is a control field, not user data, so `_RESERVED_FORM_KEYS` in `access/backends.py` strips it from the captured payload and `done` drops it before the model create. It is also not owned by any step section, so `step_section` filters it out of the fields it renders per step. That denial is exactly the kind of event an audit example should capture.
+The gate is the retention-policy acknowledgement. Every step form inherits it from `AcknowledgedStep` in [`access/forms.py`](access/forms.py), a `BooleanField(required=False, initial=True)` drawn by `ComponentCheckboxInput("switch")`, which the step template renders as `{{ form.policy_acknowledged }}` inside the `data-policy-notice` block. A normal submission therefore carries the field and passes, while a replayed action URL that never rendered the form omits it and is denied. Making it a real field rather than raw markup is what keeps the tick honest: every zone morph, an invalid step submit and a blur probe alike, re-renders the bound form inside the `access-wizard` zone, so the box comes back exactly as the visitor left it instead of a hardcoded tick. The field verdict also rides in the envelope's `form` meta, so the client has the errors without parsing the markup. The field is a control field, not user data, so `_RESERVED_FORM_KEYS` in `access/backends.py` strips it from the captured payload and `done` drops it before the model create. It is also not owned by any step section, so `step_section` filters it out of the fields it renders per step. That denial is exactly the kind of event an audit example should capture.
 
 One kind of POST passes ahead of the gate. A blur-validation probe (`validate="blur"` on the `{% form %}` tag, section 10) asks only whether one named field is well formed and saves no step data, so the hook returns early when `partial_intent(request).validate_fields` is set. Denying it would break inline validation on the very first field, long before the user has scrolled to the acknowledgement.
 
@@ -146,7 +146,7 @@ Because the denied step writes no draft and no `dispatched` row, this `access_de
 
 The acknowledgement lives on all three steps on purpose, and the framework warns about exactly that shape. `next.forms.W017` fires when two static `Meta.steps` declare the same field name, because the merged mapping `get_all_cleaned_data()` returns keeps only the value from the last step that declared it, so the earlier steps' answers are gone.
 
-Nothing in this example reads the acknowledgement out of that merged mapping, so the collapse costs nothing. `check_permissions` reads the tick per step straight from the POST being dispatched (`AcknowledgedStep.is_acknowledged(request)`, which asks the field's own `CheckboxInput` so the gate cannot disagree with the bound form), and that is the per-step read `get_cleaned_data_for_step()` exists to give, one step earlier in the request. `done` drops the key before `create_access_request`, and `step_section` filters it out of the fields each section renders, so the merged value is never user data anyone consumes. A real per-step answer, a value each step must keep, would call for `wizard.get_cleaned_data_for_step("identity")` instead.
+Nothing in this example reads the acknowledgement out of that merged mapping, so the collapse costs nothing. `check_permissions` reads the tick per step straight from the POST being dispatched (`AcknowledgedStep.is_acknowledged(request)`, which asks the field's own widget, a Django `CheckboxInput` underneath, so the gate cannot disagree with the bound form), and that is the per-step read `get_cleaned_data_for_step()` exists to give, one step earlier in the request. `done` drops the key before `create_access_request`, and `step_section` filters it out of the fields each section renders, so the merged value is never user data anyone consumes. A real per-step answer, a value each step must keep, would call for `wizard.get_cleaned_data_for_step("identity")` instead.
 
 Because the warning describes the shape correctly and the shape is intended, the wizard says so itself:
 
@@ -173,6 +173,30 @@ Each step is a bare `django.forms.ModelForm` (or `Form`). The wizard owns dispat
 - `ScopeStep`: a `ModelForm` on `["project_slug", "reason", "expires_in_days"]`.
 - `ApprovalStep`: a `ModelForm` on `["approver_email"]`, rendered under the summary of the two earlier steps.
 
+`expires_in_days` is a plain `PositiveSmallIntegerField` on the model, and `ScopeStep` narrows it to a few usual lengths:
+
+```python
+# access/forms.py
+EXPIRY_CHOICES = ((7, "7 days"), (14, "14 days"), (30, "30 days"), (90, "90 days"))
+
+
+# access/pages/request/[step]/page.py
+class ScopeStep(AcknowledgedStep, django_forms.ModelForm):
+    expires_in_days = django_forms.TypedChoiceField(
+        choices=EXPIRY_CHOICES, coerce=int, widget=ComponentRadioSelect("segmented")
+    )
+
+    class Meta:
+        model = AccessRequest
+        fields = ["project_slug", "reason", "expires_in_days"]
+        widgets = {
+            "project_slug": ComponentWidget("input"),
+            "reason": ComponentWidget("textarea", rows=4),
+        }
+```
+
+The choices sit on the form field, so one list draws the buttons and validates the answer: a hand-made POST with 45 days fails the step. `coerce=int` hands `done` the number the model field stores. Choices given to the widget alone, through its `choices=`, would draw the same buttons and let the 45 through.
+
 The wizard binds the current step's form to the POST and validates only that step's fields. On a non-final step it stores the posted data through the wizard backend and 302-redirects to the next step's URL, computed by swapping the `[step]` segment of the origin path. The final step is never stored. Its validated form stays in the request, and the wizard calls `done(request, cleaned_data)` with the merged dict of every step, so one `create_access_request` call in [`access/services.py`](access/services.py) builds the row once, past the acknowledgement control field every step carries. No per-step `.save()`, no hidden id fields, no hand-written routing.
 
 ### 4a. A filing the service refuses
@@ -195,7 +219,7 @@ The example ships five composite components, each pairing one `.djx` with a `com
 
 - **`progress_bar/`: synthesised state from wizard truth.** Lives at `pages/request/[step]/_components/progress_bar/`. Its `@component.context` functions take the `wizard` instance (pushed into the template context by the `{% form %}` tag) and read `current_step()`, `step_names()`, and `completed_steps()`. A step is `current` when it is the active step, `saved` when it has stored data, otherwise `pending`. No page-level step context is needed, because all step knowledge lives in the wizard.
 
-- **`step_section/`: one context callable driving a loop in the template.** Lives next to `progress_bar`. Its `sections` context takes `form` and `wizard` via DI and returns one dict per step: the state (`active`, `errors`, `saved`, `pending`), the border classes, the badge props, the bound fields to render, and the stored values to list. The `.djx` walks that list and owns every tag, so the shared `badge` component draws the pill and `|truncatechars` shortens a long saved value. Field labels are read off the step form classes rather than restated, and the page template calls `{% component "step_section" %}` once for all three steps.
+- **`step_section/`: one context callable driving a loop in the template.** Lives next to `progress_bar`. Its `sections` context takes `form` and `wizard` via DI and returns one dict per step: the state (`active`, `errors`, `saved`, `pending`), the border classes, the badge props, the bound fields to render, and the stored values to list. The `.djx` walks that list and owns every tag, so the shared `badge` component draws the pill and `|truncatechars` shortens a long saved value. Each bound field goes through the shared `field` component with `use_fieldset=field.use_fieldset`, so a text input gets a `<label>` and the radio group of the expiry a `<fieldset>` named by its `<legend>`. Field labels are read off the step form classes rather than restated, and the page template calls `{% component "step_section" %}` once for all three steps.
 
 - **`audit_row/`: `@component.context` deriving display data.** Lives at `pages/_components/audit_row/` (one scope above the admin and per-request pages so both can use it). Takes an `AuditEntry` from the parent loop and exposes `kind_class`, `source_class`, `summary`, `payload_keys`, `request_link`, and `data_attrs`. The template stays markup-only, and its `<tr>` carries `data-next-key`, the key a batch appended to the log is deduplicated by. The admin log passes `peek="audit-log-peek"`, which turns the request link into a modal opener (section 12), and the per-request trail passes nothing, since every row there links to the page already open.
 
@@ -337,6 +361,8 @@ The landing page and the wizard wire together into one interaction that needs no
   {% endform %}
 {% endzone %}
 ```
+
+Blur validation answers with the whole zone, so an answer can arrive after the requester has moved on. Picking "7 days" and then "30 days" sends the blur of the first option with the old value, and the morph of its answer keeps the second choice, because the runtime restores the chosen value of a group the visitor is editing. `test_a_second_quick_choice_outlives_the_blur_answer_of_the_first` in [`tests/e2e/test_wizard.py`](tests/e2e/test_wizard.py) holds that answer back until the second choice is made and then files the request.
 
 The page module did not change for routing or steps. The only Python edit is the wizard's `done`, which now closes the layer and toasts instead of returning a bare redirect:
 

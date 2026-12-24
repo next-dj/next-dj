@@ -154,13 +154,16 @@ export function createForms(deps: FormsDeps): Forms {
     defer(form, trigger, () => submitFilter(form, zone));
   }
 
-  function onBlur(event: Event): void {
+  function onBlur(event: FocusEvent): void {
     const el = event.target;
     if (!(el instanceof HTMLElement)) return;
     const form = el.closest(`form[${ATTR_VALIDATE}]`);
     if (!(form instanceof HTMLFormElement)) return;
     const name = el.getAttribute("name");
     if (name === null || name === "") return;
+    // The focus among the boxes of one field, moved by a morph or a key, never leaves it.
+    const to = event.relatedTarget;
+    if (to instanceof HTMLInputElement && to.form === form && to.name === name) return;
     defer(
       form,
       form,

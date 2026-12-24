@@ -51,7 +51,7 @@ from .plan import (
     empty_async_plan,
     replay,
 )
-from .registry import _Address, _address, provider_registry
+from .registry import _address, provider_registry
 from .runner import bridge, run_isolated
 
 
@@ -59,6 +59,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from django.http import HttpRequest
+
+    from next.introspect import ClassAddress
 
     from .plan import AsyncParameterFiller, AwaitedEntry, Source
     from .providers import ParameterProvider, RegisteredParameterProvider
@@ -383,7 +385,7 @@ class DependencyResolver:
         self._explicit = bool(providers)
         self._registry_seen = -1
         # Addresses `remove_provider` dropped, keyed like the registry.
-        self._suppressed: set[_Address] = set()
+        self._suppressed: set[ClassAddress] = set()
         self._syncing = False
         # Bumped on every `_providers` mutation, so stale plans recompile.
         self._providers_version = 0

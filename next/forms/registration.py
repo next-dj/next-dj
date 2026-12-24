@@ -4,14 +4,16 @@ import copy
 from dataclasses import dataclass, field, fields
 
 from next.conf.transactions import atomic_choice
+from next.introspect import ClassAddress
 from next.transactions import AtomicOverride
 from next.transactions.policy import override_of, override_problem
 
 
 @dataclass(slots=True)
 class RegistrationDiagnostics:
-    """Registration problems collected for the forms system checks."""
+    """What form registration leaves behind for the forms system checks."""
 
+    abstract_forms: dict[ClassAddress, type] = field(default_factory=dict)
     outside_base_dir: list[tuple[str, str]] = field(default_factory=list)
     invalid_meta_scope: list[tuple[str, str]] = field(default_factory=list)
     invalid_action_scope: list[tuple[str, str]] = field(default_factory=list)

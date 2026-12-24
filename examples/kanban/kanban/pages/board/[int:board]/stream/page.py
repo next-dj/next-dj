@@ -2,8 +2,12 @@ from django.http import HttpRequest
 from kanban.models import Board
 from kanban.realtime import board_topic, can_watch_board
 
+from next import page
 from next.deps import DObject
 from next.realtime import TopicStream
+
+
+page.protocol(enabled=False)
 
 
 def render(request: HttpRequest, board: DObject[Board]) -> TopicStream:

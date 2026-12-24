@@ -1,13 +1,14 @@
 from collections.abc import Iterable
 
 from django.db import transaction
+from django.db.models import QuerySet
 
 from flags.models import Flag
 
 
-def all_flags() -> list[Flag]:
-    """Return every flag in name order."""
-    return list(Flag.objects.all())
+def all_flags() -> QuerySet[Flag]:
+    """Return every flag in name order, lazy so a form field reads it per request."""
+    return Flag.objects.all()
 
 
 def flags_in_state(*, enabled: bool) -> list[Flag]:
@@ -18,11 +19,6 @@ def flags_in_state(*, enabled: bool) -> list[Flag]:
 def flags_named(names: Iterable[str]) -> dict[str, Flag]:
     """Return the flags among `names` that exist, keyed by name."""
     return {flag.name: flag for flag in Flag.objects.filter(name__in=list(names))}
-
-
-def flag_names() -> list[str]:
-    """Return the name of every flag in name order."""
-    return list(Flag.objects.values_list("name", flat=True))
 
 
 def set_enabled_flags(*, enabled_names: Iterable[str]) -> None:

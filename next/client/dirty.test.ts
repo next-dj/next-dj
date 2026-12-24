@@ -91,6 +91,28 @@ describe("createDirtyTracker", () => {
     expect(tracker.isDirtySince(2)(el)).toBe(false);
   });
 
+  it("carries each stamp to the new element of its field, two of them trading places", () => {
+    const tracker = createDirtyTracker();
+    tracker.install(document);
+    const field = (): Element =>
+      document.body.appendChild(document.createElement("input"));
+    const fields = [field(), field(), field(), field()] as const;
+    const [a, b, c, clean] = fields;
+    touch(a);
+    touch(b);
+    touch(c);
+    tracker.carry([
+      [a, b],
+      [b, a],
+      [c, undefined],
+      [clean, c],
+    ]);
+    const isDirty = tracker.isDirtySince(1);
+    const isTouched = (el: Element): boolean => tracker.isTouched(el);
+    expect(fields.map(isDirty)).toEqual([true, false, false, false]);
+    expect(fields.map(isTouched)).toEqual([true, true, false, false]);
+  });
+
   it("_reset clears stamps and the counter", () => {
     const tracker = createDirtyTracker();
     tracker.install(document);

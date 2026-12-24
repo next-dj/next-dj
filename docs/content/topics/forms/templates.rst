@@ -47,7 +47,7 @@ A backend whose meta stores no ``uid`` renders the form without the attribute.
 An action that opts in with ``transport="any"`` also gets ``data-next-transport="any"``, which lets the client runtime send the submission through an open WebSocket, see :ref:`topics-forms-actions-transport`.
 
 A multipart form gets ``enctype="multipart/form-data"`` automatically.
-The tag asks the form instance through ``is_multipart()``, so a ``FileField`` rendered with a stock widget or with ``ComponentFileWidget`` needs no extra argument.
+The tag asks the form instance through ``is_multipart()``, so a ``FileField`` rendered with a stock widget or with ``ComponentFileInput`` needs no extra argument.
 
 HTML attributes
 ---------------

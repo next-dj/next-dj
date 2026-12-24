@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from types import CodeType
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, Final, override
 
 from next.caches import Registry
+from next.introspect import class_address
 
 from .signals import provider_registered
 
@@ -13,27 +13,24 @@ from .signals import provider_registered
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
+    from next.introspect import ClassAddress
+
     from .providers import RegisteredParameterProvider
 
 
-type _Address = tuple[str | None, str, str]
+_ADDRESS_ATTR: Final = "_provider_address"
 
 
-def _body_file(cls: type) -> str | None:
-    """Return the file the body of `cls` was compiled from, or `None` for none.
+def _address(cls: type) -> ClassAddress:
+    """Return the address `cls` was declared at.
 
-    The router execs each `page.py` under one module name, so the module is not enough.
+    The class keeps it, because only the load that declares a page class names its file.
     """
-    for value in vars(cls).values():
-        code = getattr(value, "__code__", None)
-        if isinstance(code, CodeType):
-            return code.co_filename
-    return None
-
-
-def _address(cls: type) -> _Address:
-    """Return the identity a re-executed declaration of `cls` registers under."""
-    return (_body_file(cls), cls.__module__, cls.__qualname__)
+    held: ClassAddress | None = vars(cls).get(_ADDRESS_ATTR)
+    if held is None:
+        held = class_address(cls)
+        setattr(cls, _ADDRESS_ATTR, held)
+    return held
 
 
 class ProviderRegistry(Registry):
@@ -48,7 +45,7 @@ class ProviderRegistry(Registry):
         """Start empty at a fresh version."""
         super().__init__()
         self._ordered: list[type[RegisteredParameterProvider]] = []
-        self._index: dict[_Address, int] = {}
+        self._index: dict[ClassAddress, int] = {}
 
     def add(self, cls: type[RegisteredParameterProvider]) -> None:
         """Register `cls`, replacing an earlier class of the same address."""

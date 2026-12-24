@@ -107,7 +107,7 @@ Registry
 
 ``provider_registry`` is the ordered list of provider classes that register themselves, and ``version`` is a read-only number drawn from the process-wide ``SERIALS`` source on every registration.
 A class registering under an address another class already holds replaces it in place, so a dev reload of the module declaring a provider adds no duplicate.
-The address joins the module and the qualified name of the class with the file its body was compiled from, because every ``page.py`` is loaded under one module name and two page files declaring the same provider name are two providers, not one.
+The address joins the module and the qualified name of the class with the file that declares it, because every ``page.py`` is loaded under one module name and two page files declaring the same provider name are two providers, not one.
 A resolver compares that version before it replays a plan, so a provider class imported after the first resolve joins the auto-registered instances on the next one and the plans compiled without it recompile.
 Registering a provider also sends ``provider_registered``.
 

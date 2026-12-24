@@ -22,6 +22,13 @@ TEMPLATE_OWNED = frozenset(
         "value",
     }
 )
+GROUP_KINDS = frozenset({"radio", "checkbox_multi"})
+
+
+@component.context("is_group")
+def is_group(info: FieldSpec) -> bool:
+    """Tell a field drawn as several inputs, which a legend names, not a label."""
+    return info.kind in GROUP_KINDS
 
 
 @component.context("widget_attrs")

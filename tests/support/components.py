@@ -1,4 +1,5 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Generator, Iterable, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -6,6 +7,7 @@ from django.http import HttpRequest
 
 from next.components import ComponentContextManager, ComponentInfo, render_component
 from next.components.info import BoundaryFiles
+from next.testing import override_component_backends
 
 
 CALLS: list[str] = []
@@ -15,6 +17,19 @@ CALLS: list[str] = []
 def components_config(root: Path) -> dict[str, object]:
     """Build a `FileComponentsBackend` config rooted at `root`."""
     return {"DIRS": [str(root)], "COMPONENTS_DIR": "_components"}
+
+
+@contextmanager
+def serve_components(
+    directory: Path, templates: Mapping[str, str]
+) -> Generator[Path, None, None]:
+    """Serve `templates` as simple components and yield a page path that sees them."""
+    root = directory / "_components"
+    root.mkdir()
+    for name, source in templates.items():
+        (root / f"{name}.djx").write_text(source)
+    with override_component_backends(components_config(root)):
+        yield directory / "page.djx"
 
 
 def write_colocated_component_assets(sources: Iterable[Path]) -> None:

@@ -93,13 +93,24 @@ class TestWidgetsModuleMirror:
 
     def test_own_names_stay_first(self) -> None:
         assert next_widgets.ComponentWidget.__module__ == "next.forms.widgets"
-        assert next_widgets.ComponentFileWidget.__module__ == "next.forms.widgets"
+        assert next_widgets.ComponentFileInput.__module__ == "next.forms.widgets"
         assert callable(next_widgets.bind_component_widgets)
 
-    def test_component_file_widget_is_exported_from_forms(self) -> None:
-        assert "ComponentFileWidget" in next_forms.__all__
-        assert next_forms.ComponentFileWidget is next_widgets.ComponentFileWidget
-        assert "ComponentFileWidget" in dir(next_forms)
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "ComponentCheckboxInput",
+            "ComponentCheckboxSelectMultiple",
+            "ComponentFileInput",
+            "ComponentRadioSelect",
+            "ComponentSelect",
+            "ComponentSelectMultiple",
+            "ComponentWidget",
+        ],
+    )
+    def test_component_widget_is_exported_from_forms(self, name: str) -> None:
+        assert name in next_forms.__all__
+        assert getattr(next_forms, name) is getattr(next_widgets, name)
 
     def test_unknown_name_raises_attribute_error(self) -> None:
         with pytest.raises(AttributeError, match="no attribute 'NotAWidget'"):
@@ -114,7 +125,7 @@ class TestWidgetsModuleMirror:
         django_public = {n for n in dir(django_widgets) if not n.startswith("_")}
         assert django_public <= listed
         assert "ComponentWidget" in listed
-        assert "ComponentFileWidget" in listed
+        assert "ComponentFileInput" in listed
 
 
 class TestFormsetsModuleMirror:

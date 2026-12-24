@@ -16,7 +16,7 @@ from next.csrf import defer_token
 from next.diagnostics import degraded, degraded_status, watch_degraded
 from next.forms import (
     ActionRegistration,
-    ComponentFileWidget,
+    ComponentFileInput,
     Form,
     FormActionBackend,
     FormActionNotFoundError,
@@ -1143,10 +1143,10 @@ class TestFormTagMarkupIdentity:
         )
         assert 'enctype="multipart/form-data">' in html
 
-    def test_auto_enctype_for_component_file_widget_form(
+    def test_auto_enctype_for_component_file_input_form(
         self, form_engine, csrf_request
     ) -> None:
-        """A form whose only file field uses ComponentFileWidget is multipart too."""
+        """A form whose only file field uses ComponentFileInput is multipart too."""
 
         class ComponentUploadForm(Form):
             class Meta:
@@ -1154,7 +1154,7 @@ class TestFormTagMarkupIdentity:
 
                 public = True
 
-            doc = django_forms.FileField(widget=ComponentFileWidget("echo"))
+            doc = django_forms.FileField(widget=ComponentFileInput("echo"))
 
         html = self._render(
             form_engine,

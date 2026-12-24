@@ -18,7 +18,7 @@ from kanban.services import (
 )
 from kanban.snapshots import board_snapshot
 from next.deps import Depends, DObject
-from next.forms import ComponentWidget, Form, ModelForm
+from next.forms import ComponentCheckboxInput, ComponentWidget, Form, ModelForm
 from next.partial import Patches, is_partial_request
 from next.urls import page_reverse, with_query
 
@@ -197,6 +197,7 @@ class ArchiveBoardForm(BoardSettingsForm):
     class Meta:
         model = Board
         fields: ClassVar = ["archived"]
+        widgets: ClassVar = {"archived": ComponentCheckboxInput("switch")}
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
         """Set the archived flag through the service and redirect."""

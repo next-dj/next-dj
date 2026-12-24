@@ -30,7 +30,7 @@ Read :doc:`overview` first, then the page that matches the layer being extended.
    Use a plain ``Form`` for filter, search, voting, and bulk-operation pages.
 
 :doc:`field-components`
-   Render a field through a next.dj component with ``ComponentWidget``.
+   Render a text, choice, boolean, or file field through a next.dj component with ``ComponentWidget`` and its subclasses.
 
 :doc:`formsets`
    Render and validate Django formsets through the same dispatch pipeline.

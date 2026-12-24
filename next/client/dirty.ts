@@ -2,15 +2,20 @@
 // dirty relative to a response when its stamp is later than the snapshot taken at
 // fetch time, so an answer for one field never wipes what the user typed elsewhere.
 
+/** The element a field left and the one it stands on now, undefined once it is gone. */
+export type Handover = readonly [from: Element, to: Element | undefined];
+
 /** Tracks which elements the user touched, keyed against per-request snapshots. */
 export interface DirtyTracker {
   /** The current counter, captured at fetch time. */
   snapshot(): number;
   /** An element is dirty when its stamp is later than the request snapshot. */
   isDirtySince(snapshot: number): (el: Element) => boolean;
-  // A <details> open state has no focus-like "user is here" signal, so once
-  // toggled its openness belongs to the user for the life of the page.
+  // Whether the user touched an element at all, whatever the snapshot. A toggled
+  // <details> has no focus to tell it by, so its open state stays theirs for good.
   isTouched(el: Element): boolean;
+  /** Move the stamps along with their fields, all at once as two fields may swap. */
+  carry(moves: readonly Handover[]): void;
   install(doc: Document): void;
   /** Harness seam, absent from the shipped bundles. */
   _reset(): void;
@@ -48,6 +53,11 @@ export function createDirtyTracker(): DirtyTracker {
       };
     },
     isTouched: (el) => stamps.has(el),
+    carry(moves) {
+      const taken = moves.map(([from, to]) => [to, stamps.get(from)] as const);
+      for (const [from] of moves) stamps.delete(from);
+      for (const [to, at] of taken) if (to && at) stamps.set(to, at);
+    },
     install,
   } satisfies Omit<DirtyTracker, "_reset"> as DirtyTracker;
 

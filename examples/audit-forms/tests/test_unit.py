@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -37,6 +38,7 @@ _audit_totals = loaded_module(_COMPONENTS / "audit_totals" / "component.py")
 
 WIZARD_ACTION = "access_request_wizard"
 STEP_NAMES = ("identity", "scope", "approval")
+_CHECKED = re.compile(r"\schecked(?=[\s>])")
 FILING = {
     "full_name": "Ada Lovelace",
     "email": "ada@example.com",
@@ -54,6 +56,10 @@ def _wizard_class():
 
 def _step_form(name: str):
     return dict(_wizard_class().Meta.steps)[name]
+
+
+def _is_ticked(html: str) -> bool:
+    return _CHECKED.search(html) is not None
 
 
 def _wizard(step: str, stored: dict[str, dict[str, object]] | None = None):
@@ -222,10 +228,10 @@ class TestWizardSteps:
         self, posted, expected
     ) -> None:
         form = _step_form("identity")(data=posted)
-        assert ("checked" in str(form[POLICY_FIELD])) is expected
+        assert _is_ticked(str(form[POLICY_FIELD])) is expected
 
     def test_an_unbound_step_renders_the_acknowledgement_ticked(self) -> None:
-        assert "checked" in str(_step_form("identity")()[POLICY_FIELD])
+        assert _is_ticked(str(_step_form("identity")()[POLICY_FIELD])) is True
 
     def test_the_acknowledgement_is_not_owned_by_any_section(self) -> None:
         wizard = _wizard("identity")
@@ -456,6 +462,19 @@ class TestStepFormValidation:
         )
         assert form.is_valid()
         assert form.cleaned_data["project_slug"] == "engine"
+        assert form.cleaned_data["expires_in_days"] == 7
+
+    @pytest.mark.parametrize(
+        ("days", "valid"),
+        [("30", True), ("45", False), ("-1", False), ("soon", False), ("", False)],
+        ids=["offered", "not-offered", "negative", "text", "empty"],
+    )
+    def test_the_scope_step_takes_an_offered_expiry_alone(self, days, valid) -> None:
+        form = _step_form("scope")(
+            data={"project_slug": "engine", "reason": "reads", "expires_in_days": days}
+        )
+        assert form.is_valid() is valid
+        assert ("expires_in_days" in form.errors) is not valid
 
     @pytest.mark.parametrize(
         ("data", "valid"),

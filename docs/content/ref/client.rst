@@ -1098,7 +1098,8 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``wire.ts``
      - Request shaping, intent and CSRF headers, response classification, the per-target GET queues, and the mutation lock held per uid and key.
    * - ``morph.ts``
-     - The morph engine that reuses live nodes so focus, caret, typed values, and scroll survive a patch.
+     - The morph engine that reuses live nodes so focus, caret, typed values, choices, and scroll survive a patch.
+       See :doc:`/content/topics/partial-rendering/zones` for the state a choice keeps.
    * - ``layers.ts``
      - Modal layers over the native ``<dialog>`` and top-down target resolution, shipped in the layers chunk.
    * - ``triggers.ts``
@@ -1116,7 +1117,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``leave.ts``
      - The order of the visitor's actions, every load of another document the runtime starts, and the guard against a loop of such loads.
    * - ``dirty.ts``
-     - The touched-element tracker whose snapshots keep a response from overwriting what the user typed.
+     - The touched-element tracker whose snapshots keep a response from overwriting what the user typed or chose.
    * - ``adapters.ts``
      - Default platform adapters over the browser globals a test harness replaces.
    * - ``events.ts``

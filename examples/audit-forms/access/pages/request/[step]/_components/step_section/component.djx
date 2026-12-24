@@ -24,13 +24,9 @@
       </dl>
     {% endif %}
     {% for field in section.fields %}
-      <label class="block">
-        <span class="block text-sm font-medium text-slate-700">{{ field.label }}</span>
-        {{ field }}
-        {% if field.errors %}
-          <span class="mt-1 block text-xs text-rose-600">{{ field.errors|first }}</span>
-        {% endif %}
-      </label>
+      {% #component "field" label=field.label for_id=field.id_for_label use_fieldset=field.use_fieldset error=field.errors.0 %}
+        {% #slot "control" %}{{ field }}{% /slot %}
+      {% /component %}
     {% endfor %}
   </section>
 {% endfor %}

@@ -387,8 +387,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       ...adapters,
       dev: readDev,
       diagnostics: readDiagnostics,
-      dirtySince: (snapshot) => dirty.isDirtySince(snapshot),
-      isTouched: (el) => dirty.isTouched(el),
+      dirty,
       // Every seam _configure rebuilds is read through a call, so the order in which
       // it rebuilds the stack and the applier cannot decide what this one sees.
       layers: () => layers,
