@@ -1,10 +1,10 @@
 """Form widgets that render through next-component runtime."""
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property, partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, cast, override
+from typing import TYPE_CHECKING, Any, Final, cast, overload, override
 
 from django import forms as django_forms, template
 from django.forms import widgets as _django_widgets
@@ -44,10 +44,12 @@ def project_anchor() -> Path:
     return (resolve_base_dir() or Path.cwd()) / _UNBOUND_ANCHOR_NAME
 
 
-def _interpolate(values: dict[str, Any], own: dict[str, Any]) -> dict[str, Any]:
-    """Resolve each `{{ expr }}` string of `values` in place against `own`.
+def _interpolate(
+    values: dict[str, Any], own: Callable[[], dict[str, Any]]
+) -> dict[str, Any]:
+    """Resolve each `{{ expr }}` string of `values` in place against what `own` returns.
 
-    Most fields carry none, so the scope is built for the first one found.
+    Most fields carry none, so `own` is called for the first one found.
     """
     scope: template.Context | None = None
     for key, item in values.items():
@@ -55,7 +57,7 @@ def _interpolate(values: dict[str, Any], own: dict[str, Any]) -> dict[str, Any]:
         if interpolation is None:
             continue
         if scope is None:
-            scope = scoped(own)
+            scope = scoped(own())
         values[key] = interpolation.resolve(scope)
     return values
 
@@ -121,10 +123,20 @@ class ComponentWidget(django_forms.Widget):
     ) -> dict[str, Any]:
         """Return the names that describe the state of the field to the component.
 
-        `attrs` resolves its `{{ expr }}` strings after this call, so read it lazily.
+        `attrs` is resolved, save for the extra call its own `{{ expr }}` strings read.
         """
         del name, attrs
         return {"value": self.format_value(value)}
+
+    def _own_context(
+        self, name: str, value: object, attrs: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Return the names this widget sets, which win over a prop or an attribute."""
+        return {
+            **self.field_context(name, value, attrs),
+            "name": name,
+            "errors": self._errors,
+        }
 
     @override
     def render(
@@ -145,12 +157,9 @@ class ComponentWidget(django_forms.Widget):
             )
         assets_slot.get().collect_component_assets(info, frame.collector)
         merged = self.build_attrs(self.attrs, attrs or {})
-        own = {
-            **self.field_context(name, value, merged),
-            "name": name,
-            "errors": self._errors,
-        }
-        _interpolate(merged, own)
+        # Options keep the attributes they are built from, so an expression gets a copy.
+        _interpolate(merged, lambda: self._own_context(name, value, merged.copy()))
+        own = self._own_context(name, value, merged)
         # Hyphenated keys like aria-invalid alias to underscores unless already taken.
         aliased = {
             k.replace("-", "_"): v
@@ -161,7 +170,7 @@ class ComponentWidget(django_forms.Widget):
         context = {
             **merged,
             **aliased,
-            **_interpolate(self.extra_kwargs.copy(), own),
+            **_interpolate(self.extra_kwargs.copy(), lambda: own),
             "attrs": merged,
             **own,
         }
@@ -239,7 +248,7 @@ def _widget_option(row: dict[str, Any]) -> WidgetOption:
     )
 
 
-class WidgetOptions:
+class WidgetOptions(Sequence[WidgetOption]):
     """The options of a choice field, built once and only when a template reads them."""
 
     def __init__(self, optgroups: Callable[[], Iterable[Any]]) -> None:
@@ -259,13 +268,28 @@ class WidgetOptions:
         """Return every option in order, whatever group holds it."""
         return tuple(option for group in self.groups for option in group.options)
 
+    @override
     def __iter__(self) -> Iterator[WidgetOption]:
         """Yield every option in order, whatever group holds it."""
         return iter(self._flat)
 
+    @override
     def __len__(self) -> int:
         """Return how many options the field offers."""
         return len(self._flat)
+
+    @overload
+    def __getitem__(self, key: int, /) -> WidgetOption: ...
+
+    @overload
+    def __getitem__(self, key: slice, /) -> tuple[WidgetOption, ...]: ...
+
+    @override
+    def __getitem__(
+        self, key: int | slice, /
+    ) -> WidgetOption | tuple[WidgetOption, ...]:
+        """Return the option at an index or a slice, so a template filter reads them."""
+        return self._flat[key]
 
 
 class ComponentChoiceWidget(ComponentWidget, _django_widgets.ChoiceWidget):

@@ -208,6 +208,7 @@ The options come from the form instance that renders, so ``choices`` or a ``quer
    </div>
 
 Iterating ``options`` yields every option in order, whatever group holds it, and ``options|length`` counts them.
+An index such as ``options.0``, the ``first`` and ``slice`` filters, and a ``reversed`` loop work as on a list.
 Each option carries the attributes below.
 
 .. list-table::
@@ -353,6 +354,7 @@ The widget builds ``options`` when the template first reads them and keeps the r
 
 - A template that reads ``options``, ``options.groups``, or both runs one query.
 - A template that reads neither runs no query, so a combobox that searches on the server takes ``ComponentSelect`` over a large table.
+- A ``{{ ... }}`` string in ``attrs`` that reads ``options`` runs a query of its own.
 - Every further render of the field runs a query of its own.
 
 A test such as ``{% if options %}`` reads the options as well.

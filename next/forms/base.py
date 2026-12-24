@@ -344,8 +344,12 @@ def is_self_registered(cls: type) -> bool:
 def _auto_register_form_class(cls: type) -> None:
     """Register a form subclass once a file owns it, or note an abstract one."""
     if declares_abstract(cls):
-        key = (cls.__module__, cls.__qualname__)
-        registration_diagnostics.abstract_forms[key] = cls
+        owner = cls.__module__
+        load = current_load()
+        # Every `page.py` runs under one module name, so its file tells it apart.
+        if load is not None and owner == load.module_name:
+            owner = str(load.file)
+        registration_diagnostics.abstract_forms[owner, cls.__qualname__] = cls
         return
     when_owned(cls, _register_form_class)
 

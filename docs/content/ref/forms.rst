@@ -303,7 +303,8 @@ See :doc:`/content/topics/forms/field-components` for the topic guide.
 ``field_context`` is the extension point of a component widget.
 It returns the names that describe the state of the field, ``value`` on the base class, and ``render`` adds ``name`` and ``errors`` to them.
 These names win over a prop or an attribute of the same name.
-The ``attrs`` it receives resolve their ``{{ ... }}`` strings after the call, so an override that needs them reads the dict later, when the template asks.
+The ``attrs`` it receives hold their ``{{ ... }}`` strings resolved.
+When an attribute carries such a string, an extra call that gets the strings as written supplies the names the string resolves against.
 :checkcode:`next.forms.W003` skips a widget whose ``field_context`` or ``value_from_datadict`` is defined outside Django and next.dj.
 
 .. autoclass:: next.forms.ComponentWidget
@@ -341,8 +342,8 @@ Without ``choices=`` the widget keeps the options the Django class builds itself
 .. autoclass:: next.forms.ComponentCheckboxSelectMultiple
    :members:
 
-``WidgetOptions`` is the lazy iterable a component reads as ``options``.
-It calls ``optgroups`` of the Django widget on the first read and keeps the result, so iterating it, taking its length, and reading ``groups`` share one pass over the choices.
+``WidgetOptions`` is the lazy sequence a component reads as ``options``.
+It calls ``optgroups`` of the Django widget on the first read and keeps the result, so iterating it, indexing it, taking its length, and reading ``groups`` share one pass over the choices.
 See :ref:`topics-forms-field-components-choices` for the attributes a template reads.
 
 .. autoclass:: next.forms.widgets.WidgetOptions

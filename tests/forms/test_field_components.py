@@ -39,9 +39,11 @@ from next.forms.widgets import (
     project_anchor,
 )
 from next.forms.wizard import FormWizard
+from next.pages.loaders import load_page_module
 from next.requests import next_of
 from next.seeding import RenderFrame
 from next.testing import override_component_backends
+from tests.support import write_page
 from tests.support.components import component_info, components_config
 from tests.support.forms import echo_form, register_page_action, serve_form_backends
 
@@ -848,6 +850,18 @@ def _declare_abstract_with_heir() -> None:
         pass
 
 
+_ABSTRACT_PAGE = """
+from next.forms import CharField, ComponentWidget, Form
+
+
+class SettingsForm(Form):
+    title = CharField(widget=ComponentWidget("{component}"))
+
+    class Meta:
+        abstract = True
+"""
+
+
 class TestCheckedForms:
     """Both widget checks read wizard steps and abstract forms."""
 
@@ -880,6 +894,18 @@ class TestCheckedForms:
         declare()
 
         assert [message.id for message in check()] == [expected]
+
+    def test_abstract_forms_of_one_name_on_two_pages_are_both_read(
+        self, tmp_path: Path, echo_component: Path
+    ) -> None:
+        for component in ("missing_one", "missing_two"):
+            source = _ABSTRACT_PAGE.format(component=component)
+            load_page_module(write_page(tmp_path, component, source, body="ok"))
+
+        found = " ".join(message.msg for message in check_component_widget_components())
+
+        assert "'missing_one'" in found
+        assert "'missing_two'" in found
 
 
 class TestCheckComponentWidgetFieldTypes:

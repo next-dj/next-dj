@@ -52,6 +52,10 @@ _TEMPLATES = {
     "toggle": "{{ name }} {% if value is True %}on{% elif value is False %}off{% endif %}",
     "silent": "{{ name }}{% if multiple %} multiple{% endif %}{% if required %} required{% endif %}",
     "twice": "{% for option in options %}{% endfor %}{{ options.groups|length }}",
+    "indexed": "{{ options.1.value }}",
+    "first": "{% with option=options|first %}{{ option.value }}{% endwith %}",
+    "sliced": "{% for option in options|slice:':1' %}{{ option.value }}{% endfor %}",
+    "reversed": "{% for option in options reversed %}{{ option.value }} {% endfor %}",
 }
 _LETTERS = [("a", "A"), ("b", "B")]
 _GROUPS = [("", "Pick"), ("Audio", [("v", "Vinyl"), ("c", "CD")]), ("x", "Other")]
@@ -198,6 +202,24 @@ class TestSingleChoice:
         )
 
         assert str(_form(field, anchor)["field"]) == "[-: ][Audio:v c* ][-:x ]4"
+
+    @pytest.mark.parametrize(
+        ("component", "expected"),
+        [
+            pytest.param("indexed", "b", id="index"),
+            pytest.param("first", "a", id="first"),
+            pytest.param("sliced", "a", id="slice"),
+            pytest.param("reversed", "b a ", id="reversed"),
+        ],
+    )
+    def test_options_read_as_a_sequence(
+        self, anchor: Path, component: str, expected: str
+    ) -> None:
+        field = django_forms.ChoiceField(
+            choices=_LETTERS, widget=ComponentSelect(component)
+        )
+
+        assert str(_form(field, anchor)["field"]) == expected
 
     def test_options_narrowed_in_init_reach_the_component(self, anchor: Path) -> None:
         field = django_forms.ChoiceField(
@@ -432,15 +454,22 @@ class TestOptionAttributes:
             " disabled required>B;"
         )
 
+    @pytest.mark.parametrize(
+        ("expression", "resolved"),
+        [
+            pytest.param("{{ name }}", "field", id="name"),
+            pytest.param("{{ options|length }}", "1", id="options"),
+        ],
+    )
     def test_shared_attribute_resolves_before_it_reaches_an_option(
-        self, anchor: Path
+        self, anchor: Path, expression: str, resolved: str
     ) -> None:
         field = django_forms.ChoiceField(
             choices=[("a", "A")],
-            widget=ComponentRadioSelect("options", attrs={"data-of": "{{ name }}"}),
+            widget=ComponentRadioSelect("options", attrs={"data-of": expression}),
         )
 
-        assert 'data-of="field"' in str(_form(field, anchor)["field"])
+        assert f'data-of="{resolved}"' in str(_form(field, anchor)["field"])
 
     @pytest.mark.parametrize("widget_class", _CHOICE_WIDGETS)
     def test_prop_never_replaces_the_options(

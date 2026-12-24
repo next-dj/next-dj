@@ -13,7 +13,7 @@ class RegistrationDiagnostics:
     """What form registration leaves behind for the forms system checks."""
 
     abstract_forms: dict[tuple[str, str], type] = field(default_factory=dict)
-    """Forms that serve no action, by module and qualified name, so a reload wins."""
+    """Forms that serve no action, by module or page file and by qualified name."""
     outside_base_dir: list[tuple[str, str]] = field(default_factory=list)
     invalid_meta_scope: list[tuple[str, str]] = field(default_factory=list)
     invalid_action_scope: list[tuple[str, str]] = field(default_factory=list)
