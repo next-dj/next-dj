@@ -352,6 +352,8 @@ fixture-parentheses = true
 extend-immutable-calls = ["next.Depends", "next.deps.Depends"]
 
 [tool.ruff.format]
+# The skill shows code the way the manual does, and docs/snippet_lint.py checks both
+exclude = ["next/.agents/**"]
 quote-style = "double"
 indent-style = "space"
 skip-magic-trailing-comma = true

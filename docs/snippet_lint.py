@@ -13,9 +13,11 @@ from dataclasses import dataclass
 
 
 DOCS_CONTENT = pathlib.Path(__file__).resolve().parent / "content"
+SUFFIXES = frozenset({".rst", ".md"})
 
 DIRECTIVE = re.compile(r"^(\s*)\.\.\s+(?:code-block|code|sourcecode)::\s*(\S+)?\s*$")
 OPTION = re.compile(r"^\s+:([\w-]+):\s*(.*)$")
+FENCE = re.compile(r"^(\s*)```(\S*)\s*$")
 SETTINGS_BLOCK = re.compile(r"NEXT_FRAMEWORK\s*=\s*\{(.*?)\n\}", re.DOTALL)
 SETTINGS_KEY = re.compile(r'^\s{4}"([A-Z_]+)"\s*:', re.MULTILINE)
 TAG = re.compile(r"\{%-?\s*(#?/?[\w:]+)")
@@ -76,12 +78,12 @@ RUFF_CONFIG = "lint.isort.lines-after-imports=1"
 
 @dataclass(frozen=True, slots=True)
 class Block:
-    """One code block lifted out of a reStructuredText page."""
+    """One code block lifted out of a page, its indent `None` for a Markdown fence."""
 
     path: pathlib.Path
     line: int
     lang: str
-    indent: int
+    indent: int | None
     source: str
 
 
@@ -117,8 +119,30 @@ def _read_body(lines: list[str], start: int, base: int) -> tuple[list[str], int,
     return body, first, cursor
 
 
-def iter_blocks(path: pathlib.Path) -> Iterator[Block]:
-    """Yield every directive-introduced code block in one page."""
+def iter_fences(path: pathlib.Path) -> Iterator[Block]:
+    """Yield every fenced code block in one Markdown page."""
+    opened: tuple[int, str] | None = None
+    body: list[str] = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        match = FENCE.match(line)
+        if opened is None:
+            if match is not None:
+                opened = (number, match.group(2).lower())
+                body = []
+        elif match is not None and not match.group(2):
+            start, lang = opened
+            source = textwrap.dedent("\n".join(body))
+            yield Block(path=path, line=start, lang=lang, indent=None, source=source)
+            opened = None
+        else:
+            body.append(line)
+    if opened is not None:
+        msg = f"{path}:{opened[0]}: the fence never closes"
+        raise ValueError(msg)
+
+
+def iter_directives(path: pathlib.Path) -> Iterator[Block]:
+    """Yield every directive-introduced code block in one reStructuredText page."""
     lines = path.read_text(encoding="utf-8").splitlines()
     index = 0
     while index < len(lines):
@@ -136,6 +160,11 @@ def iter_blocks(path: pathlib.Path) -> Iterator[Block]:
             indent=indent - base,
             source=textwrap.dedent("\n".join(body)),
         )
+
+
+def iter_blocks(path: pathlib.Path) -> Iterator[Block]:
+    """Yield every code block in one page, by the markup its suffix names."""
+    return iter_fences(path) if path.suffix == ".md" else iter_directives(path)
 
 
 def parses_standalone(source: str) -> bool:
@@ -325,7 +354,7 @@ def block_findings(block: Block) -> list[str]:
     found: list[str] = []
     if "\t" in block.source:
         found.append("tab in a code block")
-    if block.indent not in BODY_INDENTS:
+    if block.indent is not None and block.indent not in BODY_INDENTS:
         found.append(f"block indented {block.indent} under its directive, pages use 3")
     if block.lang in PY_LANGS:
         found.extend(_python_findings(block))
@@ -338,7 +367,11 @@ def check(paths: list[pathlib.Path]) -> list[str]:
     """Return every finding across the pages under `paths`."""
     findings: list[str] = []
     for root in paths:
-        pages = sorted(root.rglob("*.rst")) if root.is_dir() else [root]
+        pages = (
+            sorted(page for page in root.rglob("*") if page.suffix in SUFFIXES)
+            if root.is_dir()
+            else [root]
+        )
         for page in pages:
             for block in iter_blocks(page):
                 findings.extend(block_findings(block))

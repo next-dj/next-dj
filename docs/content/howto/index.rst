@@ -165,6 +165,9 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 
 .. rubric:: Integration and operations
 
+:doc:`develop-with-a-coding-agent`
+   Link the official skill of the package into a project, so a coding agent writes current next.dj code.
+
 :doc:`enable-response-compression`
    Compress responses and streamed pages, keep a page plain, and decide who compresses behind a proxy.
 
@@ -310,6 +313,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    test-a-page-with-actions
    test-a-component-in-isolation
    test-a-page-with-deferred-boundaries
+   develop-with-a-coding-agent
    enable-response-compression
    integrate-django-admin
    scope-requests-per-tenant

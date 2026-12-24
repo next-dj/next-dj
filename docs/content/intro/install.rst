@@ -361,6 +361,16 @@ The framework checks that carry Django's ``deploy`` flag stay silent until a dep
 
    uv run python manage.py check --deploy
 
+A skill for coding agents
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The package ships a skill that teaches a coding agent the framework, and one command links it into the project, see :doc:`/content/howto/develop-with-a-coding-agent`.
+
+.. code-block:: bash
+   :caption: shell
+
+   uvx library-skills install --skill next-dj-development --yes
+
 Next steps
 ----------
 

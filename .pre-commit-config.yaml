@@ -25,7 +25,7 @@ repos:
         name: documentation code snippets
         entry: uv run python docs/snippet_lint.py
         language: system
-        files: ^docs/content/.*\.rst$
+        files: ^(docs/content/.*\.rst|next/\.agents/.*\.md)$
       - id: prettier
         name: prettier
         entry: npm run format:check

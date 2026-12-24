@@ -18,6 +18,10 @@ A next-gen framework based on Django without the tears.
 
 Full documentation is available at https://next-dj.readthedocs.io/.
 
+## Coding agents
+
+The package ships an official [Agent Skill](https://agentskills.io) that matches the installed version. Link it into a project with `uvx library-skills install --skill next-dj-development --yes`, and see the [guide](https://next-dj.readthedocs.io/en/latest/content/howto/develop-with-a-coding-agent.html) for the options.
+
 ## Contributing
 
 Contributions are welcome. `next.dj` aims to make Django development accessible to frontend developers. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and the review process.
