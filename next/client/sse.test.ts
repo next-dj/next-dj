@@ -209,18 +209,33 @@ describe("createSse", () => {
     expect(opened).toEqual([]);
   });
 
-  it("ignores removed containers whose stream attribute disappeared before cleanup", async () => {
-    const root = document.createElement("div");
-    const owner = document.createElement("div");
-    root.append(owner);
-    document.body.append(root);
-    makeSse(mockSource().adapter, manualVisibility()).scan(document);
-
-    owner.setAttribute("data-next-stream", "/never-opened/");
-    owner.remove();
-    owner.removeAttribute("data-next-stream");
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(owner.isConnected).toBe(false);
+  it.each<[string, (owner: Element, sse: Sse) => void, string[]]>([
+    [
+      "is morphed to another stream",
+      (owner, sse) => {
+        owner.setAttribute("data-next-stream", "/next/");
+        sse.scan(document);
+      },
+      ["/next/"],
+    ],
+    [
+      "leaves without its stream attribute",
+      (owner) => {
+        owner.removeAttribute("data-next-stream");
+        owner.remove();
+      },
+      [],
+    ],
+  ])("closes the stream of a container that %s", async (_label, change, left) => {
+    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+    const { adapter, opened } = mockSource();
+    const sse = makeSse(adapter, manualVisibility());
+    sse.scan(document);
+    change(document.body.firstElementChild!, sse);
+    await Promise.resolve();
+    expect(opened[0]!.closed).toBe(true);
+    expect(opened.filter(({ closed }) => !closed).map(({ url }) => url)).toEqual(left);
+    expect(sse.size()).toBe(left.length);
   });
 
   it("applies each event on behalf of the page the stream subscribed from", () => {
@@ -664,6 +679,55 @@ describe("createSse", () => {
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq } } }),
     );
     expect(refreshed).toEqual(expected);
+  });
+
+  // An idle topic and one whose replay TTL passed both read as never published.
+  it.each([
+    ["the zones once after a long pause", [5000], ["alpha"]],
+    ["the zones once when it hides again before the hello", [5000, 100], ["alpha"]],
+    ["nothing after a flicker", [500], []],
+  ])("an idle topic shown again refreshes %s", (_label, spans, expected) => {
+    document.body.innerHTML =
+      '<div data-next-stream="/stream/"></div><div data-next-zone="alpha"></div>';
+    const { adapter, opened } = mockSource();
+    const visibility = manualVisibility();
+    let clock = 0;
+    const sse = makeSse(adapter, visibility, { now: () => clock });
+    const idle = (): void =>
+      opened
+        .at(-1)!
+        .control(
+          "next-hello",
+          JSON.stringify({ protocol: 2, topics: { room: { epoch: "", seq: 0 } } }),
+        );
+    sse.scan(document);
+    idle();
+    for (const span of spans) {
+      visibility.setHidden(true);
+      clock += span;
+      visibility.setHidden(false);
+    }
+    expect(refreshed).toEqual([]);
+    idle();
+    idle();
+    expect(refreshed).toEqual(expected);
+    expect(dispatched.some(({ event }) => event === "next:stream-gap")).toBe(false);
+  });
+
+  it("re-GETs for a lost reply whose echo was dropped before the tab hid", () => {
+    document.body.innerHTML =
+      '<div data-next-stream="/stream/"></div><div data-next-zone="alpha"></div>';
+    const { adapter, opened } = mockSource();
+    const visibility = manualVisibility();
+    const sse = makeSse(adapter, visibility);
+    sse.scan(document);
+    sse.remember("own");
+    opened[0]!.message(envelope([{ op: "refresh", zone: "alpha" }], "own"));
+    visibility.setHidden(true);
+    visibility.setHidden(false);
+    expect(refreshed).toEqual([]);
+    sse.forget("own");
+    expect(refreshed).toEqual(["alpha"]);
   });
 
   it("works with a document that has no browser window", () => {
@@ -1229,6 +1293,15 @@ describe("createSse", () => {
     expect(gaps()).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 1, to: 2 } },
     ]);
+  });
+
+  it("adopts a restarted topic again once its resync has settled", async () => {
+    const { source } = emptyHello();
+    source.message(topicEnvelope([], "room", 2, 1000, "E"));
+    await Promise.resolve();
+    source.message(topicEnvelope([], "room", 1, 1000, "G"));
+    expect(refreshed).toEqual(["poll"]);
+    expect(gaps()).toHaveLength(1);
   });
 
   it("resyncs a skip under a new epoch and reads a missing epoch as empty", () => {

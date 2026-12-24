@@ -15,7 +15,6 @@ import {
   ATTR_DISMISS,
   ATTR_ZONE,
   HEADER_ORIGIN,
-  HEADER_ZONE,
   absolute,
   currentUrl as pageUrl,
   fire,
@@ -104,7 +103,7 @@ export interface LayerDeps {
     send?: SendAdapter | undefined;
   }) => Promise<unknown>;
   // Mark comma-joined zone names stale, the zones an accepted layer changed.
-  refresh: (names: string) => void;
+  refresh: (names: string) => unknown;
   // The hand-over of a prefetched layer body, undefined until the prefetch serves it.
   take?: (href: PageUrl, zone: string) => SendAdapter | undefined;
   // Abort a queued fetch, so a closed layer drops its body in flight.
@@ -363,7 +362,7 @@ export function createLayers(deps: LayerDeps): Layers {
           url: seed.url,
           zone: seed.zone,
           queue: layer.key,
-          headers: { [HEADER_ZONE]: seed.zone, [HEADER_ORIGIN]: host },
+          headers: { [HEADER_ORIGIN]: host },
           // A layer the server or page code opened is no action of the visitor.
           turn: opener ? "page" : undefined,
           send,

@@ -17,8 +17,8 @@ import {
 } from "./protocol";
 import type { PartialError } from "./protocol";
 
-// A visibility flip shorter than this reconnects the stream but skips the zone
-// re-GETs, so flicking between tabs does not storm the server.
+// A shorter flip re-GETs nothing for a stream that cannot tell what it missed, so
+// flicking between tabs does not storm the server.
 const RESUME_REVALIDATE_MS = 3000;
 // The server refuses a subscribe frame whose cursor names more topics than this.
 const MAX_CURSOR = 64;
@@ -123,6 +123,8 @@ interface Connection {
   cursor: Map<string, Cursor>;
   // Set once this socket's hello lands, so a frame is known to follow the live cursor.
   live?: boolean;
+  // The tab was hidden past the threshold and no hello has landed since.
+  away: boolean;
 }
 
 interface Gap extends Record<string, unknown> {
@@ -159,9 +161,9 @@ export function createStream(deps: StreamDeps): Stream {
   const pageUrl = deps.pageUrl ?? (() => currentUrl(doc));
   // Keyed by url so a re-scan of a re-inserted container opens no second stream.
   const connections = new Map<string, Connection>();
-  // A ring of the last ECHO_LIMIT own ids, each mapped to the connection that
-  // dropped its echo. A Map keeps insertion order, so its first key is the oldest.
-  const echo = new Map<string, Connection | undefined>();
+  // A ring of the last ECHO_LIMIT own ids, true once an echo was dropped for the id.
+  // A Map keeps insertion order, so its first key is the oldest.
+  const echo = new Map<string, boolean>();
   // A tab loaded in the background starts paused, so its first show opens the sockets.
   let paused = visibility.hidden();
   // The clock at the last pause, so resume measures the hidden span.
@@ -172,23 +174,7 @@ export function createStream(deps: StreamDeps): Stream {
   const offsets: number[] = [];
   const listeners = new Set<Listener>();
   let currentMeta: StreamMeta | undefined;
-  const observer = new MutationObserver((records) => {
-    for (const record of records) {
-      for (const node of record.removedNodes) {
-        if (!(node instanceof Element)) continue;
-        const removed = Array.from(node.querySelectorAll(STREAM_SELECTOR));
-        if (node.matches(STREAM_SELECTOR)) removed.unshift(node);
-        for (const owner of removed) {
-          if (owner.isConnected) continue;
-          const connection = connections.get(streamUrl(owner));
-          connection?.owners.delete(owner);
-          if (connection?.owners.size === 0) {
-            detachConnection(connection);
-          }
-        }
-      }
-    }
-  });
+  const observer = new MutationObserver(prune);
   observer.observe(doc.documentElement, { childList: true, subtree: true });
 
   function offset(): number {
@@ -236,8 +222,19 @@ export function createStream(deps: StreamDeps): Stream {
     connections.delete(connection.url);
   }
 
-  // Whatever the lost messages named, a refresh reaches every zone of the document, so
-  // all of them are stale. With a page only its own zones are.
+  // Drop the containers that left the document or name another stream now, and close a
+  // connection with its last one.
+  function prune(): void {
+    for (const connection of connections.values()) {
+      const { owners, url } = connection;
+      for (const el of owners)
+        if (!el.isConnected || streamUrl(el) !== url) owners.delete(el);
+      if (owners.size === 0) detachConnection(connection);
+    }
+  }
+
+  // The lost messages may have named any zone, so all of them are stale, or those of
+  // one page when it is given.
   function resync(gaps: Gap[], page?: string): void {
     const names = matching(doc, `[${ATTR_ZONE}]`)
       .filter((el) => page === undefined || pageUrl(el) === page)
@@ -322,15 +319,22 @@ export function createStream(deps: StreamDeps): Stream {
       if (!isSeq(seq)) continue;
       const epoch = asString(position[EPOCH]) ?? "";
       const previous = connection.cursor.get(topic);
-      if (previous?.[0] === epoch && previous[1] === seq) continue;
+      if (previous?.[0] === epoch && previous[1] === seq) {
+        // An idle topic reads as never published once its replay TTL passes, so its
+        // equal position hides a message that came and expired while the tab was away.
+        missed ||= connection.away && epoch === "";
+        continue;
+      }
       track(connection, topic, [epoch, seq]);
       missed ||= previous !== undefined;
       if (previous !== undefined || seq > 0)
         gaps.push({ topic, from: previous?.[1] ?? 0, to: seq });
     }
+    connection.away = false;
     // A first hello covers the time between the render of its page and the subscription,
-    // so it leaves the zones of every other page alone.
-    if (gaps.length > 0) resync(gaps, missed ? undefined : pageOf(connection));
+    // so it names the zones of that page only.
+    if (missed || gaps.length > 0)
+      resync(gaps, missed ? undefined : pageOf(connection));
   }
 
   function onSkip(connection: Connection, data: string): void {
@@ -344,7 +348,7 @@ export function createStream(deps: StreamDeps): Stream {
   function remember(id: string): void {
     // Re-inserting renews the id, so its newest use decides its age.
     echo.delete(id);
-    echo.set(id, undefined);
+    echo.set(id, false);
     if (echo.size <= ECHO_LIMIT) return;
     for (const oldest of echo.keys()) {
       echo.delete(oldest);
@@ -352,18 +356,18 @@ export function createStream(deps: StreamDeps): Stream {
     }
   }
 
-  function isEcho(connection: Connection, id: string | undefined): boolean {
+  function isEcho(id: string | undefined): boolean {
     if (id === undefined || !echo.has(id)) return false;
-    echo.set(id, connection);
+    echo.set(id, true);
     return true;
   }
 
   // A mutation with no reply may have committed, and an echo already dropped for it
-  // left the page behind, so its zones re-GET. An echo still to come applies itself.
+  // left the zones behind, so they re-GET. An echo still to come applies itself.
   function forget(id: string): void {
     const dropped = echo.get(id);
     echo.delete(id);
-    if (dropped !== undefined && isCurrent(dropped)) resync([]);
+    if (dropped === true) resync([]);
   }
 
   // A frame that fails to parse or apply fires partial:error and the stream lives on.
@@ -391,7 +395,7 @@ export function createStream(deps: StreamDeps): Stream {
         // The gap check runs first, so an own echo cannot hide a lost frame.
         if (
           (isSeq(seq) && !advance(connection, topic, epoch, seq)) ||
-          isEcho(connection, asString(raw.request_id))
+          isEcho(asString(raw.request_id))
         )
           return;
         currentMeta = {
@@ -422,7 +426,7 @@ export function createStream(deps: StreamDeps): Stream {
         }
         return;
       }
-      if (isEcho(connection, asString(raw.request_id))) return;
+      if (isEcho(asString(raw.request_id))) return;
     }
     deps.apply(raw, pageOf(connection));
   }
@@ -442,6 +446,7 @@ export function createStream(deps: StreamDeps): Stream {
     url: string,
     owners: Iterable<Element>,
     cursor?: Map<string, Cursor>,
+    away = false,
   ): void {
     const connection: Connection = {
       url,
@@ -449,6 +454,7 @@ export function createStream(deps: StreamDeps): Stream {
       state: "closed",
       owners: new Set(owners),
       cursor: new Map(cursor),
+      away,
     };
     connections.set(url, connection);
     // A container scanned while hidden registers but defers its socket to resume.
@@ -486,6 +492,7 @@ export function createStream(deps: StreamDeps): Stream {
   }
 
   function scan(root: ParentNode): void {
+    prune();
     for (const el of matching(root, STREAM_SELECTOR)) {
       // A container a patch removed while the chunk was loading opens no stream.
       if (!el.isConnected) continue;
@@ -513,7 +520,7 @@ export function createStream(deps: StreamDeps): Stream {
 
   // On returning visibility every paused connection reopens. A stream with topics learns
   // from its hello what it missed. One without a cursor cannot, so past the threshold
-  // the zones re-GET.
+  // the zones re-GET. A tab hidden again before the hello stays away.
   function resume(): void {
     // A second visible event must not reopen live sockets over the open ones.
     if (!paused) return;
@@ -521,7 +528,8 @@ export function createStream(deps: StreamDeps): Stream {
     const revalidate = now() - pausedAt >= RESUME_REVALIDATE_MS;
     const pending = [...connections.values()];
     connections.clear();
-    for (const { url, owners, cursor } of pending) openConnection(url, owners, cursor);
+    for (const { url, owners, cursor, away } of pending)
+      openConnection(url, owners, cursor, revalidate || away);
     if (revalidate && pending.some(({ cursor }) => cursor.size === 0)) resync([]);
   }
 

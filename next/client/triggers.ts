@@ -122,9 +122,14 @@ export interface TriggerDeps {
 export interface Triggers {
   // Bind the delegated listeners once, the lifecycle of the layer stack.
   install(doc: Document): () => void;
-  // Arm the sentinels and start the polls of a freshly inserted subtree.
+  // Arm the sentinels and start the polls of a freshly inserted subtree, and look again
+  // for the zones a refresh waits for.
   scan(root: ParentNode): void;
-  /** Mark comma-joined zone names stale, settled once the GETs they caused are. */
+  /**
+   * Mark comma-joined zone names stale, settled once the GETs they caused are.
+   *
+   * A failed load of the zones chunk settles it too, and a later landing sends the GETs.
+   */
   refresh(names: string): Promise<void>;
   submission(form: HTMLFormElement, submitter?: Element | null): Submission;
   /** Carry the pending marks of a form through one send, the submit events around it. */
@@ -405,7 +410,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     }
     // The inserted subtree may hold a zone a refresh waits for.
     void zones?.refresh();
-    // A page with no poll zone never fetches the poller.
+    // A subtree with no poll zone fetches no chunk for one.
     const polled = matching(root, `[${ATTR_POLL}]`);
     if (polled.length > 0)
       withZones((built) => {
@@ -440,7 +445,10 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     install,
     scan,
     refresh: (names) =>
-      new Promise((resolve) => withZones((built) => resolve(built.refresh(names)))),
+      new Promise((resolve) => {
+        withZones((built) => resolve(built.refresh(names)));
+        void deps.zones.load().then((factory) => factory ?? resolve());
+      }),
     submission,
     pending,
     sender,

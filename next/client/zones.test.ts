@@ -5,6 +5,7 @@ import { createPartial } from "./partial";
 import type { PartialDeps, Runtime } from "./partial";
 import {
   chunkModules,
+  flush,
   manualPollClock,
   manualVisibility,
   memorySession,
@@ -36,10 +37,6 @@ const frame = (seq: number, ops: unknown[]): string =>
 const hello = (seq: number): string =>
   JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq } } });
 
-async function flush(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 function answered(
   body: string,
   url: string,
@@ -52,16 +49,18 @@ function answered(
 }
 
 // Answers a zone GET as the server does, fresh HTML for each name the page declares and
-// a 400 for a request that names none of them.
+// a 400 for a request that names none of them. A zone may hold more than its text.
 function serve(
   url: string,
   names: string[],
   declared: Record<string, string[]>,
+  bodies: Record<string, string>,
 ): Response {
   const page = new URL(url);
   const known = names.filter((name) => declared[page.pathname]?.includes(name));
   if (known.length === 0) return answered("unknown zone", url, 400, "text/plain");
-  const html = (name: string) => zone(name, `${name}${page.search} fresh`);
+  const html = (name: string) =>
+    zone(name, bodies[name] ?? `${name}${page.search} fresh`);
   return answered(
     JSON.stringify(
       envelope(
@@ -89,6 +88,9 @@ describe("zone refresh", () => {
   let clock: ReturnType<typeof manualPollClock>;
   let css: (() => void) | undefined;
   let declared: Record<string, string[]>;
+  let bodies: Record<string, string>;
+  // Holds the answers back while it is pending.
+  let gate: Promise<void> | undefined;
 
   function build(over: Partial<PartialDeps> = {}): void {
     runtime = createPartial({
@@ -118,7 +120,8 @@ describe("zone refresh", () => {
         const names = new Headers(init.headers).get("X-Next-Zone")!;
         const { pathname, search } = new URL(url);
         calls.push(`${pathname}${search} ${names}`);
-        return serve(url, names.split(","), declared);
+        await gate;
+        return serve(url, names.split(","), declared, bodies);
       },
     });
   }
@@ -129,7 +132,8 @@ describe("zone refresh", () => {
     calls = [];
     events = [];
     opened = [];
-    css = undefined;
+    css = gate = undefined;
+    bodies = {};
     navigate = vi.fn();
     visibility = manualVisibility();
     clock = manualPollClock();
@@ -145,15 +149,13 @@ describe("zone refresh", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  const { apply, open, texts } = {
-    apply: (ops: unknown[], extra?: Record<string, unknown>) =>
-      runtime.partial.apply(envelope(ops, extra)),
-    open: () => runtime.partial.layers.open(null, "/photo/", "photo"),
-    texts: (name: string) =>
-      [...document.querySelectorAll(`[data-next-zone="${name}"]`)].map(
-        (el) => el.textContent,
-      ),
-  };
+  const apply = (ops: unknown[], extra?: Record<string, unknown>) =>
+    runtime.partial.apply(envelope(ops, extra));
+  const open = () => runtime.partial.layers.open(null, "/photo/", "photo");
+  const texts = (name: string) =>
+    [...document.querySelectorAll(`[data-next-zone="${name}"]`)].map(
+      (el) => el.textContent,
+    );
 
   it("neither requests a zone the page lacks nor loads the page again", async () => {
     document.body.innerHTML = STREAM + zone("a");
@@ -185,6 +187,30 @@ describe("zone refresh", () => {
     expect(calls).toEqual([]);
     await flush();
     expect(calls).toEqual(expected);
+  });
+
+  it("asks for a zone and one nested in it with one GET", async () => {
+    document.body.innerHTML = zone("a", zone("b"));
+    apply(refresh("a", "b"));
+    await flush();
+    expect(calls).toEqual(["/feed/ a,b"]);
+  });
+
+  it("sends again over a GET still in flight, which a poll tick does not", async () => {
+    document.body.innerHTML = '<div data-next-zone="a" data-next-poll="5000"></div>';
+    runtime.partial.ready();
+    let answer!: () => void;
+    gate = new Promise((resolve) => (answer = resolve));
+    for (let turn = 0; turn < 2; turn += 1) {
+      apply(refresh("a"));
+      await flush();
+    }
+    expect(calls).toEqual(["/feed/ a", "/feed/ a"]);
+    // The poll timer is older than the deadline of the GET, so it fires over it.
+    clock.tick();
+    await flush();
+    expect(calls).toHaveLength(2);
+    answer();
   });
 
   it("refreshes same-named zones of a layer and the page, each from its own page", async () => {
@@ -265,14 +291,27 @@ describe("zone refresh", () => {
 
     it("waits for a zone inside the body of a loading layer", async () => {
       document.body.innerHTML = zone("a");
+      bodies.photo = zone("notes");
       const loading = open();
       apply(refresh("notes"));
+      await flush();
       await loading;
       await flush();
-      expect(calls).toEqual(["/photo/ photo"]);
-      apply([{ op: "append", target: { zone: "photo" }, html: zone("notes") }]);
-      await flush();
       expect(calls).toEqual(["/photo/ photo", "/photo/ notes"]);
+      expect(texts("notes")).toEqual(["notes fresh"]);
+    });
+
+    it("reads the page that brings the zone, not the one the refresh came on", async () => {
+      document.body.innerHTML = zone("a");
+      declared["/next/"] = ["late"];
+      apply(refresh("late"));
+      await flush();
+      apply([
+        { op: "url", href: "/next/", action: "push" },
+        { op: "append", target: { zone: "a" }, html: zone("late") },
+      ]);
+      await flush();
+      expect(calls).toEqual(["/next/ late"]);
     });
   });
 

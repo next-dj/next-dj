@@ -36,6 +36,11 @@ export const resolved = (url: string): PageUrl =>
     new URL(url.startsWith("/") ? location.origin + url : url, document.baseURI),
   );
 
+// Lets every promise already settled run its callbacks.
+export async function flush(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 // The store of the loop guard over a map, which a suite hands from page to page.
 export function memorySession(): SessionStore {
   const store = new Map<string, string>();

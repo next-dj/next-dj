@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createZones } from "./zones";
 import type { ZonesFactory } from "./zones";
-import { CHUNK_TIMEOUT } from "./chunks";
+import { CHUNK_ATTEMPTS, CHUNK_TIMEOUT } from "./chunks";
 import {
   chunkModules,
+  flush,
   manualPollClock,
   manualVisibility,
   resolved,
@@ -83,10 +84,6 @@ function viewObserver(): IntersectionAdapter & {
     },
     live: () => cb !== null,
   };
-}
-
-async function flush(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function makeTriggers(over: Partial<TriggerDeps> = {}): {
@@ -1459,6 +1456,24 @@ describe("zone polling", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("settles a refresh whose chunk fails and sends its GET on a later landing", async () => {
+    document.body.innerHTML = '<div data-next-zone="t"></div>';
+    document.head.innerHTML = "";
+    const zones = unloaded<ZonesFactory>("zones");
+    const { triggers, requests } = makeTriggers({ zones });
+    for (let attempt = 0; attempt < CHUNK_ATTEMPTS; attempt += 1) {
+      const refreshed = triggers.refresh("t");
+      document.head.querySelector("script")!.dispatchEvent(new Event("error"));
+      await refreshed;
+    }
+    await triggers.refresh("t");
+    expect(zones.tags()).toBe(0);
+    expect(requests).toEqual([]);
+    zones.land(createZones);
+    await flush();
+    expect(requests.map((r) => r.zone)).toEqual(["t"]);
   });
 
   it("a zones chunk landing after a reset starts no poller for the dead instance", () => {

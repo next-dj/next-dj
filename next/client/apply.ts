@@ -363,7 +363,7 @@ export interface ApplyDeps {
   // The mount registry, run over inserted subtrees.
   mount: MountRegistry;
   // Mark a zone name stale, which the zones chunk re-GETs once the ops have run.
-  refresh: (zone: string) => void;
+  refresh: (zone: string) => unknown;
   slot: (target: Target) => Bounds | undefined;
   // The token store a csrf meta rotates with the form inputs.
   rotate: (csrf: NonNullable<Envelope["csrf"]>) => void;

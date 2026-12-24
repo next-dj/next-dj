@@ -28,7 +28,8 @@ The core bundle loads on every page, and the lazy chunks below load only for a p
    * - ``csrf``
      - The fetch of a deferred CSRF token, fetched on the first need of a page that shipped only the endpoint.
    * - ``zones``
-     - The zone refresh and the zone poller, fetched once a scan finds a ``data-next-stream`` container or a ``data-next-poll`` zone, an envelope holds a ``refresh`` op, or a layer whose link carries ``data-next-accepted`` is accepted.
+     - The zone refresh and the zone poller, fetched once a scan finds a ``data-next-stream`` container or a ``data-next-poll`` zone.
+       A ``refresh`` op and an accepted layer whose link carries ``data-next-accepted`` fetch it too.
        A refresh asked for before it lands is sent once it does.
    * - ``forms``
      - Inline validation and filter forms, fetched once a scan finds a ``form[data-next-validate]`` or a ``data-next-trigger`` element.

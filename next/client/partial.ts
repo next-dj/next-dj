@@ -339,7 +339,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   let detachTriggers = triggers.install(document);
   let detachCsrf = csrf.install(document);
 
-  // The one way a zone is re-GET, for a refresh op, an accepted layer and a stream gap.
+  // Shared by the refresh op, an accepted layer and a stream gap.
   function refresh(names: string): Promise<void> {
     return triggers.refresh(names);
   }
@@ -403,7 +403,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       // The server moves the screens of a stream as it likes, so its visits never loop.
       visit: (href) => void leaves.once("", href),
       mount: { run: runMount },
-      refresh: (zone) => void refresh(zone),
+      refresh,
       slot: (target) => handlers.slot?.(target),
       rotate: (token) => surface.setCsrf(token),
       hooks: hooks satisfies ApplyHooks,
@@ -422,7 +422,7 @@ export function createPartial(deps: PartialDeps): Runtime {
           // The applier's navigation, whose commit announces the push a layer holds.
           navigation,
           fetch: (request: WireRequest) => wire.fetch(request),
-          refresh: (names: string) => void refresh(names),
+          refresh,
           abort: (key: string) => wire.abort(key),
           abortWithin: (root: Element) => wire.abortWithin(root),
           take: (href: PageUrl, zone: string) => handlers.take?.(href, zone),

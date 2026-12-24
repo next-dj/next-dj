@@ -193,7 +193,7 @@ A background tab closes the stream and the runtime reconnects on return, see :re
 A ``PatchEventStream`` numbers no messages, so the runtime cannot tell what the tab missed.
 When the tab becomes visible the runtime re-fetches every zone the document holds, in one GET per page.
 A tab hidden for less than three seconds reconnects the stream and skips the re-fetch.
-A ``TopicStream`` numbers its messages, and its tab re-fetches only when the ``hello`` of the reopened stream shows a gap.
+A ``TopicStream`` numbers its messages, so the ``hello`` of the reopened stream decides instead, see :ref:`topics-realtime`.
 Events missed while paused are not lost, because the re-fetch brings the current state however many fan-outs were missed.
 
 Stream telemetry

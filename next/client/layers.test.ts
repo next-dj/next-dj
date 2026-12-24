@@ -6,7 +6,7 @@ import { createStack } from "./stack";
 import type { Stack } from "./stack";
 import { landed, navigationOf, resolved } from "./test-doubles";
 import type { Navigation } from "./navigation";
-import { HEADER_ORIGIN, HEADER_ZONE, markBusy, pageKey } from "./protocol";
+import { HEADER_ORIGIN, markBusy, pageKey } from "./protocol";
 
 interface Dispatched {
   event: string;
@@ -750,7 +750,7 @@ describe("layer requests carry the host origin", () => {
     const { layers, requests } = makeOriginStack();
     await layers.open(null, "/wizard/identity/", "access-wizard");
     expect(requests[0]!.headers?.[HEADER_ORIGIN]).toBe("/host/page/");
-    expect(requests[0]!.headers?.[HEADER_ZONE]).toBe("access-wizard");
+    expect(requests[0]!.zone).toBe("access-wizard");
   });
 
   it("keeps the host query string in the origin", async () => {

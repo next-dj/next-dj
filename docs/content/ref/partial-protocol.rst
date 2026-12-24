@@ -78,7 +78,8 @@ A WebSocket carries the hello, skip, and patches frames as JSON objects with a `
 
 The client keeps an ``(epoch, seq)`` cursor per topic and ignores duplicates.
 It requests every zone the document holds after a gap in the same epoch, a change between two non-empty epochs, or a changed position on reconnect.
-A nonzero sequence on the first hello requests the zones of the page the stream belongs to.
+A tab shown again after three seconds or more also requests them when a hello repeats the empty epoch of a topic, since a message that came and expired meanwhile leaves the same position.
+A nonzero sequence on the first hello requests the zones the page of the stream names.
 A live connection with no resync in flight adopts a new epoch that starts at ``seq`` ``1`` without a request, see :ref:`ref-client-stream`.
 An epoch change means the broker counter started again, so the client resets that topic's cursor to the new position.
 A reconnect replays only what the broker's bounded log still holds, see :doc:`/content/topics/realtime`.
@@ -162,6 +163,7 @@ Each method settles its arguments at the call, a lazy string in the language act
      - Tell the client that the zone is stale, so it re-fetches the zone with its own cookies.
        The safe default of an SSE fan-out.
        The client sends the GETs after the last operation of the envelope, one per page, for every zone of that name, a layer and the page under it included.
+       When the URLs of the layer and of the page differ only in the query, the later GET cancels the earlier one, and one of the two zones stays stale.
        A name with no zone on the page sends nothing and waits, and the GET goes out once the zone appears.
      - none
    * - ``context``
@@ -400,6 +402,7 @@ The headers of a client router navigation are in :doc:`router`, and the ``X-Next
 An inline-validation POST sends ``X-Next-Zone`` only when its form carries ``data-next-target``, and otherwise the server answers with the extract default.
 A batch renders every declared name it carries and drops the rest, so one stale name never poisons a sweep.
 Only a batch in which no name is declared is a 400.
+The zones of a batch share one context, so a provider that raises fails every zone of the batch and not only the zone that reads its key.
 
 Response headers
 ----------------

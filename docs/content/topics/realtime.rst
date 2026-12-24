@@ -411,7 +411,8 @@ Each GET runs the access rule, the guards, and the context of the page as a visi
 The client sends the GET as the frame arrives, with no jitter and no delay.
 A random delay would make every tab show the change late to soften a burst that only a large topic causes.
 The server sheds that burst instead, as the end of this section describes.
-A newer refresh of the same zone in one tab cancels the GET still in flight, although the server may already be rendering it.
+A newer refresh of the same zone in one tab takes the zone over from the GET still in flight.
+That GET is cancelled once it holds no other zone, although the server may already be rendering it.
 A hidden tab holds no stream and fetches nothing until it shows again, see `Known limitations`_.
 
 These choices lower the cost.
@@ -468,8 +469,9 @@ Known limitations
 The browser client closes its streams while the tab is hidden and opens them again on return.
 A WebSocket closes after a brief drain, once the tunneled requests and acknowledged ``up`` frames already sent on it get their replies.
 A page loaded in a hidden tab opens its streams on the first show.
-Over SSE that is a new ``EventSource``, which sends no ``Last-Event-ID``, so a stream resumed after a visibility change resynchronises instead of replaying.
-The ``hello`` of the reopened stream decides, so a tab that missed no message sends no GET.
+Over SSE that is a new ``EventSource``, which sends no ``Last-Event-ID``, so nothing is replayed.
+The ``hello`` of the reopened stream decides whether the zones are stale, and an unchanged position of a published topic sends no GET.
+A topic idle past ``REPLAY["TTL"]`` reads as never published, so its position cannot tell what a tab hidden for three seconds or more missed, and that tab re-fetches its zones.
 Content that changes without a publication does not refresh on return, and such a zone polls with ``poll=``.
 
 .. _topics-realtime-presence:
