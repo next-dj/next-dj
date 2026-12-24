@@ -1,11 +1,9 @@
 import asyncio
-import datetime as dt
 import logging
 import math
 import threading
 from collections.abc import Awaitable, Callable, Iterator
 from decimal import Decimal
-from uuid import UUID
 
 import pytest
 from django.db import transaction
@@ -32,6 +30,8 @@ from next.realtime.roster import announce
 from next.realtime.signals import message_published, publish_failed
 from next.serializers import MAX_DEPTH
 from next.testing import SignalRecorder
+from tests.support.cases.serializers import ACCEPTED, PAST_RECURSION
+from tests.support.serializers import cycle, nested
 
 
 def _envelope(*patches: Patch, **metadata) -> Envelope:
@@ -219,37 +219,24 @@ _SENDERS = pytest.mark.parametrize(
 
 
 @_SENDERS
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        pytest.param(gettext_lazy("Yes"), "Ja", id="lazy-text"),
-        pytest.param(dt.date(2026, 1, 2), "2026-01-02", id="date"),
-        pytest.param(Decimal("1.50"), "1.50", id="decimal"),
-        pytest.param(UUID(int=7), str(UUID(int=7)), id="uuid"),
-    ],
-)
-async def test_a_builder_value_is_published_in_the_publishers_language(
+@pytest.mark.parametrize(("value", "expected"), ACCEPTED)
+async def test_a_builder_value_is_published_as_plain_data(
     memory_broker: MemoryBroker,
     send: Callable[[str, object], Awaitable[Message]],
     value: object,
-    expected: str,
+    expected: object,
 ) -> None:
-    with override("de"):
-        message = await send("room:1", Patches(None).event("saved", {"v": value}))
+    message = await send("room:1", Patches(None).event("saved", {"v": value}))
     assert message.envelope.ops[0].extras["detail"] == {"v": expected}
 
 
-def _cycle() -> list[object]:
-    rows: list[object] = []
-    rows.append(rows)
-    return rows
-
-
-def _nested() -> list[object]:
-    rows: list[object] = []
-    for _ in range(200_000):
-        rows = [rows]
-    return rows
+@_SENDERS
+async def test_a_text_is_published_in_the_publishers_language(
+    memory_broker: MemoryBroker, send: Callable[[str, object], Awaitable[Message]]
+) -> None:
+    with override("de"):
+        message = await send("room:1", Patches(None).toast(gettext_lazy("Yes")))
+    assert message.envelope.ops[0].extras["text"] == "Ja"
 
 
 @_SENDERS
@@ -259,8 +246,10 @@ def _nested() -> list[object]:
         pytest.param(lambda: Decimal("1.50"), "Decimal is not JSON", id="decimal"),
         pytest.param(lambda: math.nan, "not JSON compliant", id="nan"),
         pytest.param(lambda: "\ud800", "surrogates not allowed", id="surrogate"),
-        pytest.param(_cycle, "Circular reference", id="cycle"),
-        pytest.param(_nested, "JSON cannot carry", id="too-deep"),
+        pytest.param(cycle, "Circular reference", id="cycle"),
+        pytest.param(
+            lambda: nested(PAST_RECURSION), "JSON cannot carry", id="too-deep"
+        ),
     ],
 )
 async def test_a_hand_built_value_json_cannot_carry_is_refused_with_its_cause(

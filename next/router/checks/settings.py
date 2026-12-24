@@ -64,7 +64,8 @@ def check_router_seams(*args: object, **kwargs: object) -> list[CheckMessage]:
                     dotted,
                     problem,
                     cost,
-                    f"Name a concrete subclass of {base.__name__}.",
+                    f"Name a concrete subclass of {base.__name__} that builds without "
+                    "arguments.",
                 )
             )
     return errors

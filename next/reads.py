@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, cast, override
+from typing import TYPE_CHECKING, Final, cast, override
 
 from django.template import Template, TemplateDoesNotExist, TemplateSyntaxError
 from django.template.base import (
@@ -65,6 +65,10 @@ from next import djx
 from next.caches import Registry
 from next.interpolation import Interpolation
 from next.utils import child_nodelists
+
+
+if TYPE_CHECKING:
+    from next.components.manager import ComponentsManager
 
 
 _BINDING_ATTRS: Final = frozenset(
@@ -412,13 +416,15 @@ class Walk:
     """What the reads of one batch share, whichever template path they start from.
 
     `held` keeps the reads of each finished template, `partial` the templates whose
-    walk met one of their callers again, and `files` every source file it read.
+    walk met one of their callers again, and `files` every source file it read. A call
+    resolves over `components`, by default the live ones, which a check runs ahead of.
     """
 
     held: dict[_Key, Reads] = field(default_factory=dict)
     stack: list[_Key] = field(default_factory=list)
     partial: set[_Key] = field(default_factory=set)
     files: set[Path] = field(default_factory=set)
+    components: "ComponentsManager | None" = None
 
 
 class Reading:

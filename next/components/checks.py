@@ -169,8 +169,8 @@ def check_component_template_loader(
             dotted,
             problem,
             "the first component render raises ImproperlyConfigured",
-            "Name a concrete ComponentTemplateLoader subclass, such as "
-            "'next.components.CachedComponentTemplateLoader'.",
+            "Name a concrete ComponentTemplateLoader subclass that builds without "
+            "arguments, such as 'next.components.CachedComponentTemplateLoader'.",
         )
     ]
 

@@ -371,8 +371,8 @@ def check_route_visibility(*args: object, **kwargs: object) -> list[CheckMessage
         E_URLS_ROUTE_VISIBILITY_UNUSABLE.emit(
             f"NEXT_FRAMEWORK['ROUTE_VISIBILITY'] {dotted!r} {problem}, so every "
             "routed document and route table fetch raises ImproperlyConfigured.",
-            hint="Name a concrete RouteVisibility subclass, such as "
-            "'next.urls.PageRuleVisibility'.",
+            hint="Name a concrete RouteVisibility subclass that builds without "
+            "arguments, such as 'next.urls.PageRuleVisibility'.",
             obj=settings,
         )
     ]

@@ -190,7 +190,8 @@ A request without the ``MessageMiddleware`` gets the 303 alone, see :ref:`partia
 Accepted arguments
 ~~~~~~~~~~~~~~~~~~
 
-Each method of ``Patches`` settles its arguments at the call and records plain data.
+The methods of ``Patches`` settle the arguments below at the call and record plain data.
+``head``, ``navigation``, ``replace_context``, ``set_csrf``, and ``set_form`` serve the framework, which passes them values that are plain already.
 A lazy string becomes text in the language active at that moment, and a later change of a list or a dict never reaches the client.
 
 .. list-table::
@@ -201,7 +202,7 @@ A lazy string becomes text in the language active at that moment, and a later ch
      - Arguments
      - Accepts
    * - Text
-     - The ``text`` and ``variant`` of ``toast``, the ``text`` of ``title``, the ``name`` of ``event`` and ``op``, ``dismiss``, zone names, form uids, ``html``, and ``inline``.
+     - The ``text`` and ``variant`` of ``toast``, the ``text`` of ``title``, the ``name`` of ``event`` and ``op``, ``dismiss``, zone names, form uids, ``html``, ``dedupe``, ``history``, the ``kind`` and ``inline`` of ``add_asset``, and the ``version`` and ``echo_of`` of the builder.
      - A string or a lazy string.
    * - URL
      - ``href``, the ``url`` of ``add_asset``, a ``page`` named by its URL, and ``fallback``.
@@ -218,8 +219,9 @@ The ``detail`` of ``event`` is a mapping or a value the serializer writes as an 
 ``op`` takes its name by position only, so a payload may carry a field called ``name``.
 ``title`` decodes the HTML entities of a :func:`~django.utils.safestring.mark_safe` string and takes any other string as written.
 
-Any other argument raises ``PatchValueError`` at the call, a ``ValueError`` with the argument in ``where`` and the cause in ``reason``.
-Its subclass ``PatchArgumentError`` in ``next.partial.errors`` reports an argument of the wrong kind, such as a number passed to ``toast``.
+Anything else in these arguments raises ``PatchValueError`` at the call, a ``ValueError`` with the argument in ``where`` and the cause in ``reason``.
+Its subclass ``PatchArgumentError`` in ``next.partial.errors`` reports an argument of the wrong kind, such as a number passed to ``toast`` or a selector string passed as ``target``.
+A text outside the choices of ``dedupe`` raises ``UnknownDedupeError``, and one outside those of ``history`` a plain ``ValueError``.
 
 Custom verbs
 ~~~~~~~~~~~~

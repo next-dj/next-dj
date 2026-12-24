@@ -1,6 +1,5 @@
 """The request-bound patch envelope builder and its PatchResponse."""
 
-import html
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
@@ -21,7 +20,6 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 from django.utils.functional import Promise
-from django.utils.safestring import SafeData
 
 from next.assets.assets import default_kinds
 from next.assets.collector import default_placeholders
@@ -47,8 +45,8 @@ from next.pages.metadata.scope import contain_site_refusal, site_segment
 from next.pages.visits import visiting
 from next.ports import marked_zones
 from next.seeding import JS_CONTEXT_KEY, JS_SERIALIZERS_KEY
-from next.serializers import BUILTIN, plain, resolve_serializer
-from next.utils import redirect_or_fallback, text_of
+from next.serializers import BUILTIN
+from next.utils import redirect_or_fallback
 
 from . import keys
 from .envelope import Asset, Envelope, FormMeta, Patch
@@ -59,8 +57,6 @@ from .errors import (
     ForeignPageNotAuthorizedError,
     LayerHrefWithoutZoneError,
     OriginUnavailableError,
-    PatchArgumentError,
-    PatchValueError,
     RelativeHrefError,
     ReservedContextKeyError,
     ReservedEventNameError,
@@ -82,6 +78,7 @@ from .intercept import pick_intercept
 from .manager import asset_version, partial_backend_manager
 from .registry import BUILTIN_OPS, patch_op_registry, zones_served
 from .render import render_zone
+from .values import as_detail, as_target, as_text, as_value, unescaped
 
 
 if TYPE_CHECKING:
@@ -131,7 +128,7 @@ _TARGET_ROUTE: frozenset[str] = frozenset()
 # The navigation fields a value of the project may reach, the rest being literals.
 _PROJECT_FIELDS: frozenset[str] = frozenset({keys.SCRIPTS, keys.CONSENT})
 
-_TEXT = "a string or a lazy string"
+_EVENT_DETAIL = "Patches.event(detail=...)"
 _ZONE_CONTEXT = "Patches.morph(context={{'{}': ...}})"
 
 type ZoneContext = Mapping[str, Any] | bool
@@ -154,67 +151,6 @@ _MORPH_KEYS: frozenset[str] = MorphRoute.__optional_keys__
 def _given(name: str, value: object) -> bool:
     """Whether a morph keyword was passed with a value other than its no-op."""
     return value is not True if name == "context" else bool(value)
-
-
-def _refused(value: object, takes: str, where: str) -> PatchArgumentError:
-    """Return the error of an argument that takes `takes` and was given `value`."""
-    return PatchArgumentError(where, f"{takes}, not {type(value).__name__}")
-
-
-def _text(where: str, value: object) -> str:
-    """Return the text of an argument, a lazy one evaluated in the current language."""
-    text = value if type(value) is str else text_of(value)
-    if text is None:
-        raise _refused(value, _TEXT, where)
-    if not text.isascii():
-        try:
-            text.encode()
-        except UnicodeEncodeError as error:
-            reason = f"text UTF-8 can carry, {error}"
-            raise PatchArgumentError(where, reason) from error
-    return text
-
-
-def _value(
-    where: str, value: object, serializer: "JsonSerializer | None" = None, key: str = ""
-) -> object:
-    """Return a value of the author as plain data, `key` filling the `{}` of `where`."""
-    active = resolve_serializer() if serializer is None else serializer
-    try:
-        return plain(value, active)
-    except (TypeError, ValueError) as error:
-        raise PatchValueError(where.format(key), error) from error
-
-
-def _address(where: str, target: "Mapping[str, Any]") -> dict[str, Any]:
-    """Return a copy of a target as plain data, ASCII text and flags taken as given."""
-    address = dict(target)
-    for name, value in address.items():
-        literal = value.isascii() if type(value) is str else type(value) is bool
-        if not literal or type(name) is not str or not name.isascii():
-            return cast("dict[str, Any]", _value(where, address, BUILTIN))
-    return address
-
-
-def _detail(detail: object) -> dict[str, Any]:
-    """Return the detail of an event as a plain object, an empty one without a value."""
-    if detail is None:
-        return {}
-    settled = _value(
-        "Patches.event(detail=...)",
-        dict(detail) if isinstance(detail, Mapping) else detail,
-    )
-    if not isinstance(settled, dict):
-        raise _refused(detail, "a mapping", "Patches.event(detail=...)")
-    return settled
-
-
-def _plain(text: "Text | None") -> str | None:
-    """Return head text as a plain string, decoding the entities of a safe string."""
-    if text is None:
-        return None
-    value = str(text)
-    return html.unescape(value) if isinstance(value, SafeData) else value
 
 
 def _head_fields(
@@ -241,13 +177,13 @@ def _head_fields(
 def _head_extras(resolved: "ResolvedMetadata") -> dict[str, object]:
     """Return the wire keys of a meta operation in envelope order."""
     extras = {
-        "title": _plain(resolved.title),
-        "description": _plain(resolved.description),
+        "title": unescaped(resolved.title),
+        "description": unescaped(resolved.description),
         "canonical": resolved.canonical,
         "robots": resolved.robots,
     }
     return {
-        key: None if text is None else _text(f"{_META_SOURCE}({key}=...)", text)
+        key: None if text is None else as_text(f"{_META_SOURCE}({key}=...)", text)
         for key, text in extras.items()
     }
 
@@ -330,14 +266,14 @@ class Patches:
         self._version = (
             asset_version()
             if version is None
-            else _text("Patches(version=...)", version)
+            else as_text("Patches(version=...)", version)
         )
         self._ops: list[Patch] = []
         self._assets: list[Asset] = []
         self._form: FormMeta | None = None
         self._csrf: Mapping[str, Any] | None = None
         self._request_id = (
-            None if echo_of is None else _text("Patches(echo_of=...)", echo_of)
+            None if echo_of is None else as_text("Patches(echo_of=...)", echo_of)
         )
         self._origin: OriginMatch | None = None
         self._origin_resolved = False
@@ -427,8 +363,8 @@ class Patches:
             msg = "morph() needs a target mapping, or a zone or form selector."
             raise TypeError(msg)
         return self._append_morph(
-            _address("Patches.morph(target=...)", target),
-            "" if html is None else _text("Patches.morph(html=...)", html),
+            as_target("Patches.morph(target=...)", target),
+            "" if html is None else as_text("Patches.morph(html=...)", html),
             extract=False,
         )
 
@@ -472,7 +408,7 @@ class Patches:
 
         Its client context follows as a zone GET's does, a mapping merged over it.
         """
-        zone = _text("Patches.morph(zone=...)", zone)
+        zone = as_text("Patches.morph(zone=...)", zone)
         self._authorize_origin()
         served = self._served_page(zone)
         if served is not None:
@@ -505,9 +441,9 @@ class Patches:
 
         A page named by path has no URL, so its visit keeps the path of the request.
         """
-        zone = _text("Patches.morph(zone=...)", zone)
+        zone = as_text("Patches.morph(zone=...)", zone)
         if not isinstance(page, Path):
-            page = _text("Patches.morph(page=...)", page)
+            page = as_text("Patches.morph(page=...)", page)
         request = self._require_request()
         foreign_path = self._foreign_page_path(page)
         kwargs = dict(url_kwargs or {})
@@ -551,13 +487,14 @@ class Patches:
 
         The address bar moves to `href` in the same envelope, so the page and URL agree.
         """
-        href = _text("Patches.morph_url(href=...)", href)
-        names = tuple(_text("Patches.morph_url(*zones)", zone) for zone in zones)
+        href = as_text("Patches.morph_url(href=...)", href)
+        names = tuple(as_text("Patches.morph_url(*zones)", zone) for zone in zones)
         if not names:
             msg = "morph_url() needs at least one zone."
             raise TypeError(msg)
-        if history not in _HISTORY_MODES:
-            msg = f"morph_url() got history={history!r}, expected 'push' or 'replace'."
+        action = as_text("Patches.morph_url(history=...)", history)
+        if action not in _HISTORY_MODES:
+            msg = f"morph_url() got history={action!r}, expected 'push' or 'replace'."
             raise ValueError(msg)
         request = self._require_request()
         target = self._local_href(href)
@@ -575,7 +512,7 @@ class Patches:
             _admit(page_path, visit, url_kwargs)
             result = render_zone(page_path, names, visit, url_kwargs=url_kwargs)
             bodies = [finished_zone(result.html[name]) for name in names]
-        self._history(history, target)
+        self._history(action, target)
         for name, body in zip(names, bodies, strict=True):
             self._append_morph({keys.ZONE: name}, body, extract=False)
         return self.absorb_zone_result(result)
@@ -583,22 +520,22 @@ class Patches:
     def morph_form(self, uid: "Text", html: "Text") -> "Patches":
         """Extract-morph the form addressed by its uid into the given HTML."""
         return self._append_morph(
-            {keys.FORM_SELECTOR: _text("Patches.morph(form=...)", uid)},
-            _text("Patches.morph(html=...)", html),
+            {keys.FORM_SELECTOR: as_text("Patches.morph(form=...)", uid)},
+            as_text("Patches.morph(html=...)", html),
             extract=True,
         )
 
     def replace(self, target: "Mapping[str, Any]", html: "Text") -> "Patches":
         """Replace the target node wholesale with the given HTML."""
-        address = _address("Patches.replace(target=...)", target)
-        markup = _text("Patches.replace(html=...)", html)
+        address = as_target("Patches.replace(target=...)", target)
+        markup = as_text("Patches.replace(html=...)", html)
         self._ops.append(Patch(op="replace", target=address, html=markup))
         return self
 
     def inner(self, target: "Mapping[str, Any]", html: "Text") -> "Patches":
         """Replace only the contents of the target with the given HTML."""
-        address = _address("Patches.inner(target=...)", target)
-        markup = _text("Patches.inner(html=...)", html)
+        address = as_target("Patches.inner(target=...)", target)
+        markup = as_text("Patches.inner(html=...)", html)
         self._ops.append(Patch(op="inner", target=address, html=markup))
         return self
 
@@ -606,40 +543,41 @@ class Patches:
         self, target: "Mapping[str, Any]", html: "Text", *, dedupe: DedupeMode = "key"
     ) -> "Patches":
         """Append children to the target, deduplicating by key or id."""
-        address = _address("Patches.append(target=...)", target)
+        address = as_target("Patches.append(target=...)", target)
         return self._merge(
-            "append", address, _text("Patches.append(html=...)", html), dedupe
+            "append", address, as_text("Patches.append(html=...)", html), dedupe
         )
 
     def prepend(
         self, target: "Mapping[str, Any]", html: "Text", *, dedupe: DedupeMode = "key"
     ) -> "Patches":
         """Prepend children to the target, deduplicating by key or id."""
-        address = _address("Patches.prepend(target=...)", target)
+        address = as_target("Patches.prepend(target=...)", target)
         return self._merge(
-            "prepend", address, _text("Patches.prepend(html=...)", html), dedupe
+            "prepend", address, as_text("Patches.prepend(html=...)", html), dedupe
         )
 
     def _merge(
         self, op: str, target: dict[str, Any], html: str, dedupe: DedupeMode
     ) -> "Patches":
         """Record a merge op appending or prepending deduplicated children."""
-        if dedupe not in _DEDUPE_MODES:
-            raise UnknownDedupeError(dedupe)
+        mode = as_text(f"Patches.{op}(dedupe=...)", dedupe)
+        if mode not in _DEDUPE_MODES:
+            raise UnknownDedupeError(mode)
         self._ops.append(
-            Patch(op=op, target=target, html=html, extras={"dedupe": str(dedupe)})
+            Patch(op=op, target=target, html=html, extras={"dedupe": mode})
         )
         return self
 
     def remove(self, target: "Mapping[str, Any]") -> "Patches":
         """Remove the target node."""
-        address = _address("Patches.remove(target=...)", target)
+        address = as_target("Patches.remove(target=...)", target)
         self._ops.append(Patch(op="remove", target=address))
         return self
 
     def refresh(self, *, zone: "Text") -> "Patches":
         """Ask the client to refetch the named zone with its own cookies."""
-        name = _text("Patches.refresh(zone=...)", zone)
+        name = as_text("Patches.refresh(zone=...)", zone)
         self._ops.append(Patch(op="refresh", extras={keys.ZONE: name}))
         return self
 
@@ -670,7 +608,8 @@ class Patches:
         for name, value in names.items():
             if name not in allowed:
                 raise UnknownContextNameError(name, tuple(sorted(allowed)))
-            data[str(name)] = _value(where, value, allowed[name], name)
+            key = as_text(where.format(name), name)
+            data[key] = as_value(where, value, allowed[name], key)
         return data
 
     def _add_context(self, data: "Mapping[str, Any]") -> "Patches":
@@ -698,7 +637,7 @@ class Patches:
 
     def title(self, text: "Text") -> "Patches":
         """Queue a meta op that sets the document title alone."""
-        title = _plain(_text("Patches.title(text=...)", text))
+        title = unescaped(as_text("Patches.title(text=...)", text))
         self._ops.append(Patch(op="meta", extras={"title": title}))
         return self
 
@@ -712,7 +651,7 @@ class Patches:
             msg = f"navigation() got unknown fields {unknown}."
             raise TypeError(msg)
         self._navigation = {
-            name: _value("Patches.navigation({}=...)", value, BUILTIN, name)
+            name: as_value("Patches.navigation({}=...)", value, BUILTIN, name)
             if name in _PROJECT_FIELDS and value is not None
             else value
             for name, value in fields.items()
@@ -728,9 +667,9 @@ class Patches:
         """
         extras: dict[str, Any] = {}
         if zone is not None:
-            extras[keys.ZONE] = _text("Patches.layer_open(zone=...)", zone)
+            extras[keys.ZONE] = as_text("Patches.layer_open(zone=...)", zone)
         if href is not None:
-            href = _text("Patches.layer_open(href=...)", href)
+            href = as_text("Patches.layer_open(href=...)", href)
             if zone is None:
                 raise LayerHrefWithoutZoneError(href)
             extras["href"] = self._local_href(href)
@@ -746,18 +685,18 @@ class Patches:
         """
         extras: dict[str, Any] = {}
         if result is not None:
-            extras["result"] = _value("Patches.layer_close(result=...)", result)
+            extras["result"] = as_value("Patches.layer_close(result=...)", result)
         if dismiss is not None:
             extras["dismiss"] = True
-            extras["reason"] = _text("Patches.layer_close(dismiss=...)", dismiss)
+            extras["reason"] = as_text("Patches.layer_close(dismiss=...)", dismiss)
         self._ops.append(Patch(op="layer.close", extras=extras))
         return self
 
     def toast(self, text: "Text", variant: "Text" = "info") -> "Patches":
         """Show a toast, an event the runtime displays in a built-in container."""
         extras = {
-            "text": _text("Patches.toast(text=...)", text),
-            "variant": _text("Patches.toast(variant=...)", variant),
+            "text": as_text("Patches.toast(text=...)", text),
+            "variant": as_text("Patches.toast(variant=...)", variant),
         }
         self._ops.append(Patch(op="toast", extras=extras))
         return self
@@ -768,10 +707,10 @@ class Patches:
         A framework-owned name raises, so an app cannot forge a lifecycle event. The
         detail is a mapping, or a value the project serializer writes as an object.
         """
-        name = _text("Patches.event(name=...)", name)
+        name = as_text("Patches.event(name=...)", name)
         if _is_reserved_event(name):
             raise ReservedEventNameError(name)
-        extras = {keys.EVENT_NAME: name, "detail": _detail(detail)}
+        extras = {keys.EVENT_NAME: name, "detail": as_detail(_EVENT_DETAIL, detail)}
         self._ops.append(Patch(op="event", extras=extras))
         return self
 
@@ -780,7 +719,7 @@ class Patches:
 
         A cross-site href raises `CrossSiteHrefError`, never falling back to the origin.
         """
-        url = _text("Patches.push_url(href=...)", href)
+        url = as_text("Patches.push_url(href=...)", href)
         return self._history("push", self._local_href(url))
 
     def replace_url(self, href: "Url") -> "Patches":
@@ -788,12 +727,12 @@ class Patches:
 
         The href must be same-site, as for `push_url`. No history entry is added.
         """
-        url = _text("Patches.replace_url(href=...)", href)
+        url = as_text("Patches.replace_url(href=...)", href)
         return self._history("replace", self._local_href(url))
 
-    def _history(self, action: HistoryMode, url: str) -> "Patches":
+    def _history(self, action: str, url: str) -> "Patches":
         """Record the URL op that moves the address bar to an already local URL."""
-        self._ops.append(Patch(op="url", extras={"action": str(action), "href": url}))
+        self._ops.append(Patch(op="url", extras={"action": action, "href": url}))
         return self
 
     def meta(self, metadata: "Text | MetadataDict") -> "Patches":
@@ -902,7 +841,7 @@ class Patches:
 
         An internal href resolves to a same-site local URL, an external one is http(s).
         """
-        href = _text("Patches.redirect(href=...)", href)
+        href = as_text("Patches.redirect(href=...)", href)
         if external:
             if not web(href):
                 raise UnsafeHrefError(href)
@@ -916,14 +855,14 @@ class Patches:
 
         A built-in verb is refused because its typed method owns the wire keys.
         """
-        name = _text("Patches.op(name)", name)
+        name = as_text("Patches.op(name)", name)
         if name in BUILTIN_OPS:
             raise BuiltinPatchOpError(name)
         if name not in patch_op_registry:
             raise UnknownPatchOpError(name)
         # A serializer may wrap what it writes, so only the values pass through it.
         extras = {
-            _text("Patches.op(**payload)", key): _value(
+            as_text("Patches.op(**payload)", key): as_value(
                 "Patches.op({}=...)", value, key=key
             )
             for key, value in payload.items()
@@ -938,11 +877,11 @@ class Patches:
 
         It passes the resolution a full render gives it, so both paths answer the same.
         """
-        url = _text("Patches.add_asset(url=...)", url)
+        url = as_text("Patches.add_asset(url=...)", url)
         if inline is not None:
-            inline = _text("Patches.add_asset(inline=...)", inline)
+            inline = as_text("Patches.add_asset(inline=...)", inline)
         return self._record_asset(
-            _text("Patches.add_asset(kind=...)", kind),
+            as_text("Patches.add_asset(kind=...)", kind),
             get_asset_manager().resolve_url(url) if url else url,
             inline=inline,
         )
@@ -1001,7 +940,7 @@ class Patches:
         and queues every toast as a `django.contrib.messages` flash for the next page.
         """
         if fallback is not None:
-            fallback = _text("Patches.response(fallback=...)", fallback)
+            fallback = as_text("Patches.response(fallback=...)", fallback)
         request = self._request
         if request is not None and is_partial_request(request):
             backend = partial_backend_manager.get()

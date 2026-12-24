@@ -156,7 +156,7 @@ Import from `next.partial`. Every method except `response` returns the builder, 
 
 `target` is a mapping such as `{"zone": "note-list"}` or `{"css": "#note-7"}`. Prefer a zone over handwritten `html`, because the builder inserts `html` without escaping.
 
-Text and URLs take a string or a lazy string, so `gettext_lazy` and `page_reverse_lazy` need no `str()`. The `detail` of `event` is a mapping. It, `result` and the values of `context` hold plain data, dates, `Decimal` and `UUID`, not a model or a `QuerySet`. Any other argument raises `PatchValueError` at the call.
+Text and URLs take a string or a lazy string, so `gettext_lazy` and `page_reverse_lazy` need no `str()`. The `detail` of `event` is a mapping. It, `result` and the values of `context` hold plain data, dates, `Decimal` and `UUID`, not a model or a `QuerySet`. Anything else in these arguments or in `target` raises `PatchValueError` at the call.
 
 ## Open a page in a modal
 

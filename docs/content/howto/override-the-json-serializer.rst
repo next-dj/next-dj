@@ -65,8 +65,7 @@ What the setting accepts
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 The value is a dotted path string, not a class object.
-A class object or ``None`` is reported as :checkcode:`next.conf.E005`, and every page view and form action view raises ``SettingShapeError`` until it is fixed.
-A path that names no usable class is reported as :checkcode:`next.conf.E004`, and a page that loads the runtime raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
+:ref:`ref-settings-json-serializer` describes what happens to any other value and to a path that names no usable class.
 
 Run ``uv run python manage.py check`` before deploying.
 

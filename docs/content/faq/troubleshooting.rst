@@ -283,7 +283,7 @@ The key takes a dotted path string, so write the path rather than the imported o
 next.conf.E004 JSON_SERIALIZER names no usable class
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The report carries the reason, and every page that loads the runtime raises :exc:`~django.core.exceptions.ImproperlyConfigured` until the path is fixed.
+The report carries the reason, and :ref:`ref-settings-json-serializer` lists what raises until the path is fixed.
 
 - The path does not import, so fix it.
 - The path names a function or an instance, so point it at the serializer class.

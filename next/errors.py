@@ -88,7 +88,7 @@ class SettingBuildError(SettingError):
     """Raised when the class one dotted-path settings key names fails to build."""
 
     def __init__(
-        self, setting: str, dotted: str, exc: Exception, *, scope: str | None = None
+        self, setting: str, dotted: object, exc: Exception, *, scope: str | None = None
     ) -> None:
         """Store the settings key, the scope holding it and the dotted path."""
         self.setting = setting

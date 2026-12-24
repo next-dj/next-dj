@@ -1,5 +1,6 @@
 import datetime as dt
-import json
+import enum
+import inspect
 import math
 import uuid
 from collections.abc import Callable
@@ -17,34 +18,47 @@ from django.utils.translation import gettext_lazy, override
 
 from next.partial import Patches, PatchValueError
 from next.partial.errors import PatchArgumentError
-from next.partial.patches import page_manager
+from next.partial.patches import MorphRoute, page_manager
 from next.testing import NextClient, init_payload, override_next_settings
 from tests.support import partial_request, plain_request, routed, write_page
+from tests.support.serializers import WRAPPING, Wrapping, cycle
 
 
-class Wrapping:
-    """A serializer that puts every value under a key of its own."""
-
-    def dumps(self, value: object) -> str:
-        return json.dumps({"data": value})
+_NAME_ONE = "Pass plain data, or name a serializer of the type in JSON_SERIALIZER."
 
 
 class _Size(TextChoices):
     SMALL = "s", gettext_lazy("Yes")
 
 
+# Members whose `str()` is their name and not their text.
+_Mixed = enum.Enum(
+    "_Mixed", {"X": "x", "ID": "id", "REPLACE": "replace", "FLAG": "flag"}, type=str
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Argument:
-    """One argument of a `Patches` method and what the envelope records of it."""
+    """One argument of a `Patches` method and what the envelope records of it.
+
+    `label` is how the error names it where the method is a route of `morph()` or the
+    argument has no keyword, and `note` tells two rows of one argument apart.
+    """
 
     method: str
     name: str
     record: Callable[[Patches, object], object]
     read: Callable[[Patches], object]
+    label: str = ""
+    note: str = ""
 
     @property
     def id(self) -> str:
-        return f"{self.method}-{self.name}"
+        return "-".join(filter(None, (self.method, self.name, self.note)))
+
+    @property
+    def where(self) -> str:
+        return self.label or f"Patches.{self.method}({self.name}=...)"
 
     def recorded(self, value: object) -> object:
         """Return the wire value of the argument, given on a builder of its own."""
@@ -87,12 +101,26 @@ TEXTS = (
         _extra("reason"),
     ),
     Argument("morph", "form", lambda p, v: p.morph(form=v, html="x"), _target("form")),
-    Argument("morph_form", "uid", lambda p, v: p.morph_form(v, "x"), _target("form")),
+    Argument(
+        "morph_form",
+        "uid",
+        lambda p, v: p.morph_form(v, "x"),
+        _target("form"),
+        label="Patches.morph(form=...)",
+    ),
 )
 MARKUP = (
     Argument("morph", "html", lambda p, v: p.morph({"id": "a"}, v), _html),
-    Argument("morph", "form-html", lambda p, v: p.morph(form="a", html=v), _html),
-    Argument("morph_form", "html", lambda p, v: p.morph_form("a", v), _html),
+    Argument(
+        "morph", "html", lambda p, v: p.morph(form="a", html=v), _html, note="form"
+    ),
+    Argument(
+        "morph_form",
+        "html",
+        lambda p, v: p.morph_form("a", v),
+        _html,
+        label="Patches.morph(html=...)",
+    ),
     Argument("replace", "html", lambda p, v: p.replace({"id": "a"}, v), _html),
     Argument("inner", "html", lambda p, v: p.inner({"id": "a"}, v), _html),
     Argument("append", "html", lambda p, v: p.append({"id": "a"}, v), _html),
@@ -106,18 +134,58 @@ MARKUP = (
 )
 ZONES = (
     Argument("morph", "zone", lambda p, v: p.morph(zone=v), _zone),
-    Argument("morph_zone", "zone", lambda p, v: p.morph_zone(v), _zone),
+    Argument(
+        "morph_zone",
+        "zone",
+        lambda p, v: p.morph_zone(v),
+        _zone,
+        label="Patches.morph(zone=...)",
+    ),
     Argument(
         "morph_foreign_zone",
         "zone",
         lambda p, v: p.morph_foreign_zone(v, "/zoned/"),
         _zone,
+        label="Patches.morph(zone=...)",
     ),
     Argument(
         "morph_url",
         "zones",
         lambda p, v: p.morph_url("/zoned/", v),
         lambda patches: patches.envelope().ops[1].target["zone"],
+        label="Patches.morph_url(*zones)",
+    ),
+)
+NAMES = (
+    Argument(
+        "add_asset", "kind", lambda p, v: p.add_asset(v, "/a.css"), _asset("kind")
+    ),
+    Argument(
+        "op",
+        "name",
+        lambda p, v: p.op(v),
+        lambda patches: patches.envelope().ops[-1].op,
+        label="Patches.op(name)",
+    ),
+)
+MODES = (
+    Argument(
+        "append",
+        "dedupe",
+        lambda p, v: p.append({"id": "a"}, "x", dedupe=v),
+        _extra("dedupe"),
+    ),
+    Argument(
+        "prepend",
+        "dedupe",
+        lambda p, v: p.prepend({"id": "a"}, "x", dedupe=v),
+        _extra("dedupe"),
+    ),
+    Argument(
+        "morph_url",
+        "history",
+        lambda p, v: p.morph_url("/zoned/", "alpha", history=v),
+        lambda patches: patches.envelope().ops[0].extras["action"],
     ),
 )
 URLS = (
@@ -139,7 +207,11 @@ URLS = (
     ),
 )
 EXTERNAL = Argument(
-    "redirect", "external", lambda p, v: p.redirect(v, external=True), _extra("href")
+    "redirect",
+    "href",
+    lambda p, v: p.redirect(v, external=True),
+    _extra("href"),
+    note="external",
 )
 PAGES = (
     Argument("morph", "page", lambda p, v: p.morph(zone="alpha", page=v), _html),
@@ -148,6 +220,7 @@ PAGES = (
         "page",
         lambda p, v: p.morph_foreign_zone("alpha", v),
         _html,
+        label="Patches.morph(page=...)",
     ),
 )
 FALLBACK = Argument(
@@ -159,12 +232,14 @@ VERSIONS = (
         "version",
         lambda _patches, v: Patches.versioned(v),
         lambda patches: patches.version,
+        label="Patches(version=...)",
     ),
     Argument(
         "versioned",
         "echo_of",
         lambda _patches, v: Patches.versioned("v1", echo_of=v),
         lambda patches: patches.envelope().request_id,
+        label="Patches(echo_of=...)",
     ),
 )
 VALUES = (
@@ -177,24 +252,42 @@ VALUES = (
     Argument(
         "layer_close", "result", lambda p, v: p.layer_close(result=v), _extra("result")
     ),
-    Argument("op", "payload", lambda p, v: p.op("confetti", v=v), _extra("v")),
+    Argument(
+        "op",
+        "payload",
+        lambda p, v: p.op("confetti", v=v),
+        _extra("v"),
+        label="Patches.op(v=...)",
+    ),
     Argument(
         "context",
-        "flag",
+        "names",
         lambda p, v: p.context(flag=v),
         lambda patches: patches.envelope().ops[-1].extras["data"]["flag"],
+        label="Patches.context(flag=...)",
     ),
     Argument(
         "morph",
         "context",
         lambda p, v: p.morph(zone="alpha", context={"flag": v}),
         lambda patches: patches.envelope().ops[-1].extras["data"]["flag"],
+        label="Patches.morph(context={'flag': ...})",
     ),
     Argument(
         "navigation",
-        "consent",
+        "fields",
         lambda p, v: p.navigation({"consent": v}),
         lambda patches: patches.envelope().navigation["consent"],
+        label="Patches.navigation(consent=...)",
+        note="consent",
+    ),
+    Argument(
+        "navigation",
+        "fields",
+        lambda p, v: p.navigation({"scripts": v}),
+        lambda patches: patches.envelope().navigation["scripts"],
+        label="Patches.navigation(scripts=...)",
+        note="scripts",
     ),
 )
 TARGETS = (
@@ -216,6 +309,8 @@ TABLE = (
     *TEXTS,
     *MARKUP,
     *ZONES,
+    *NAMES,
+    *MODES,
     *URLS,
     EXTERNAL,
     *PAGES,
@@ -224,6 +319,15 @@ TABLE = (
     *VALUES,
     *TARGETS,
 )
+UNRECORDED = {
+    ("morph", "overrides"): "a template variable of the render, which no op carries",
+    ("morph", "url_kwargs"): "the arguments of the foreign page, which no op carries",
+    ("morph_foreign_zone", "url_kwargs"): "the `url_kwargs` of `morph()`",
+    ("morph_zone", "context"): "the `context` of `morph()`",
+    ("morph_zone", "overrides"): "the `overrides` of `morph()`",
+    ("redirect", "external"): "a flag that chooses the check of the URL",
+    ("versioned", "request"): "the request the builder is bound to",
+}
 EXEMPT = {
     "absorb_zone_result": "a zone render already wrote its context through JSON",
     "envelope": "it takes no argument",
@@ -241,6 +345,7 @@ TEXT_FORMS = [
     pytest.param(lambda: "x", "x", id="text"),
     pytest.param(lambda: gettext_lazy("Yes"), "Ja", id="lazy-text"),
     pytest.param(lambda: _Size.SMALL, "s", id="choice"),
+    pytest.param(lambda: _Mixed.X, "x", id="mixed-in-enum"),
     pytest.param(lambda: SimpleLazyObject(lambda: "x"), "x", id="lazy-object"),
 ]
 NO_TEXTS = [
@@ -267,12 +372,6 @@ DATA = [
 ]
 
 
-def _cycle() -> list[object]:
-    loop: list[object] = []
-    loop.append(loop)
-    return loop
-
-
 NO_DATA = [
     pytest.param(lambda: {gettext_lazy("Yes"): 1}, id="lazy-key"),
     pytest.param(lambda: SimpleLazyObject(lambda: "x"), id="lazy-object"),
@@ -280,7 +379,7 @@ NO_DATA = [
     pytest.param(lambda: {1, 2}, id="set"),
     pytest.param(lambda: math.nan, id="nan"),
     pytest.param(lambda: "a\ud800b", id="lone-surrogate"),
-    pytest.param(_cycle, id="cycle"),
+    pytest.param(cycle, id="cycle"),
 ]
 
 
@@ -298,15 +397,29 @@ def _proxy(text: str) -> object:
 pytestmark = pytest.mark.usefixtures("custom_op")
 
 
-def test_every_public_method_stands_in_the_table() -> None:
+def _parameters(method: str) -> set[str]:
+    """Return the arguments a method takes, a selector of `morph()` as one each."""
+    names = set(inspect.signature(getattr(Patches, method)).parameters) - {"self"}
+    if method == "morph":
+        return names - {"route"} | MorphRoute.__optional_keys__
+    return names
+
+
+def test_every_argument_of_a_public_method_stands_in_the_table() -> None:
     public = {
         name
         for name, member in vars(Patches).items()
         if not name.startswith("_") and not isinstance(member, property)
     }
-    covered = {argument.method for argument in TABLE}
-    assert covered.isdisjoint(EXEMPT)
-    assert covered | EXEMPT.keys() == public
+    assert public >= EXEMPT.keys()
+    taken = {
+        (method, name)
+        for method in public - EXEMPT.keys()
+        for name in _parameters(method)
+    }
+    covered = {(argument.method, argument.name) for argument in TABLE}
+    assert covered.isdisjoint(UNRECORDED)
+    assert covered | UNRECORDED.keys() == taken
 
 
 class TestTexts:
@@ -322,7 +435,7 @@ class TestTexts:
         assert recorded == expected
         assert type(recorded) is str
 
-    @_each(*TEXTS, *MARKUP, *ZONES)
+    @_each(*TEXTS, *MARKUP, *ZONES, *NAMES, *MODES)
     @pytest.mark.parametrize(("build", "kind"), NO_TEXTS)
     def test_any_other_value_is_refused_at_the_call(
         self, argument, build, kind
@@ -333,8 +446,39 @@ class TestTexts:
         ) as caught:
             argument.record(patches, build())
         assert isinstance(caught.value, PatchValueError)
-        assert caught.value.where.startswith("Patches")
+        assert caught.value.where == argument.where
         assert patches.envelope().ops == ()
+
+    @pytest.mark.parametrize(
+        ("argument", "member"),
+        [
+            pytest.param(MODES[0], _Mixed.ID, id="append-dedupe"),
+            pytest.param(MODES[1], _Mixed.ID, id="prepend-dedupe"),
+            pytest.param(MODES[2], _Mixed.REPLACE, id="morph_url-history"),
+        ],
+    )
+    def test_a_mode_of_a_mixed_in_enum_is_recorded_as_its_text(
+        self, argument, member
+    ) -> None:
+        recorded = argument.recorded(member)
+        assert recorded == member.value
+        assert type(recorded) is str
+
+    @pytest.mark.parametrize(
+        "record",
+        [
+            pytest.param(lambda p: p.context(**{_Mixed.FLAG: 1}), id="context"),
+            pytest.param(
+                lambda p: p.morph(zone="alpha", context={_Mixed.FLAG: 1}), id="morph"
+            ),
+        ],
+    )
+    def test_a_context_name_of_a_mixed_in_enum_is_recorded_as_its_text(
+        self, record
+    ) -> None:
+        data = record(Patches(partial_request())).envelope().ops[-1].extras["data"]
+        assert data["flag"] == 1
+        assert {type(name) for name in data} == {str}
 
     @pytest.mark.parametrize("method", ["toast", "title"])
     def test_none_is_no_text(self, method) -> None:
@@ -423,8 +567,9 @@ class TestUrls:
     def test_any_other_value_is_refused_before_the_request_is_read(
         self, argument, build, kind
     ) -> None:
-        with pytest.raises(PatchArgumentError, match=f"not {kind}"):
+        with pytest.raises(PatchArgumentError, match=f"not {kind}") as caught:
             argument.record(Patches(None), build())
+        assert caught.value.where == argument.where
 
     def test_a_name_that_does_not_reverse_raises_at_the_call(self) -> None:
         patches = Patches(partial_request())
@@ -453,6 +598,7 @@ class TestValues:
             PatchValueError, match=r"^Patches\..* got a value JSON cannot carry\. "
         ) as caught:
             argument.record(Patches(partial_request()), build())
+        assert caught.value.where == argument.where
         assert isinstance(caught.value.reason, TypeError | ValueError)
         assert caught.value.__cause__ is caught.value.reason
 
@@ -473,27 +619,40 @@ class TestValues:
         assert patches.envelope().ops[0].target == {"id": "a"}
 
     @pytest.mark.parametrize(
-        ("call", "where"),
+        ("argument", "advice"),
         [
-            (lambda p: p.event("e", {"v": {1}}), "Patches.event(detail=...)"),
-            (lambda p: p.op("confetti", v={1}), "Patches.op(v=...)"),
-            (lambda p: p.context(flag={1}), "Patches.context(flag=...)"),
-            (
-                lambda p: p.morph(zone="alpha", context={"flag": {1}}),
-                "Patches.morph(context={'flag': ...})",
-            ),
+            pytest.param(VALUES[0], _NAME_ONE, id="project-serializer"),
+            pytest.param(VALUES[-1], "Pass plain data.", id="navigation-field"),
+            pytest.param(TARGETS[-1], "Pass plain data.", id="target"),
         ],
-        ids=["event", "op", "context", "morph"],
     )
-    def test_the_error_names_the_argument(self, call, where) -> None:
+    def test_the_error_advises_what_helps(self, argument, advice) -> None:
         with pytest.raises(PatchValueError) as caught:
-            call(Patches(partial_request()))
-        assert caught.value.where == where
+            argument.record(Patches(partial_request()), {1})
         assert str(caught.value) == (
-            f"{where} got a value JSON cannot carry. Object of type set is not JSON "
-            "serializable. Pass plain data, or name a serializer of the type in "
-            "JSON_SERIALIZER."
+            f"{argument.where} got a value JSON cannot carry. Object of type set is "
+            f"not JSON serializable. {advice}"
         )
+
+    @_each(*TARGETS)
+    def test_a_target_key_utf8_cannot_carry_is_refused(self, argument) -> None:
+        call = getattr(Patches(None), argument.method)
+        markup = () if argument.method == "remove" else ("x",)
+        with pytest.raises(PatchValueError, match="surrogates not allowed") as caught:
+            call({"\ud800": "x"}, *markup)
+        assert caught.value.where == argument.where
+
+    @_each(*TARGETS)
+    @pytest.mark.parametrize("target", ["#list", 5], ids=["selector", "number"])
+    def test_a_target_that_is_no_mapping_is_refused(self, argument, target) -> None:
+        call = getattr(Patches(None), argument.method)
+        markup = () if argument.method == "remove" else ("x",)
+        kind = type(target).__name__
+        with pytest.raises(
+            PatchArgumentError, match=f"takes a mapping, not {kind}"
+        ) as caught:
+            call(target, *markup)
+        assert caught.value.where == argument.where
 
 
 class TestEventDetail:
@@ -554,12 +713,27 @@ class TestOpPayload:
         assert type(op.op) is str
 
 
+def test_a_model_the_serializer_writes_as_an_object_is_a_detail() -> None:
+    pydantic = pytest.importorskip("pydantic")
+
+    class Order(pydantic.BaseModel):
+        id: int
+
+    dotted = "next.serializers.PydanticJsonSerializer"
+    with override_next_settings(JSON_SERIALIZER=dotted):
+        patches = Patches(None).event("saved", Order(id=1))
+        patches.layer_close(result=Order(id=2))
+    event, close = patches.envelope().ops
+    assert event.extras["detail"] == {"id": 1}
+    assert close.extras["result"] == {"id": 2}
+
+
 class TestProjectSerializer:
     """`JSON_SERIALIZER` writes the values, never the keys the framework reads."""
 
     @pytest.fixture(autouse=True)
     def _wrapping(self):
-        with override_next_settings(JSON_SERIALIZER=f"{__name__}.Wrapping"):
+        with override_next_settings(JSON_SERIALIZER=WRAPPING):
             yield
 
     @pytest.mark.parametrize(
@@ -598,7 +772,7 @@ class TestProjectSerializer:
 
 _STATS_PAGE = f"""
 from next.pages import context, page
-from {__name__} import Wrapping
+from {Wrapping.__module__} import Wrapping
 
 page.public()
 
@@ -629,6 +803,8 @@ def test_one_context_key_has_one_shape_on_every_path(
         document = init_payload(client.get("/stats/").content.decode())
         navigated = client.navigate("/stats/", origin="/stats/").envelope
         patched = Patches(partial_request(origin="/stats/")).context(stats=7)
+        with pytest.raises(PatchValueError, match=r"the serializer= of the key writes"):
+            Patches(partial_request(origin="/stats/")).context(stats={1})
     (sent,) = (op for op in navigated.ops if op["op"] == "context")
     assert document["stats"] == {"data": 7}
     assert sent["data"] == {"stats": {"data": 7}}

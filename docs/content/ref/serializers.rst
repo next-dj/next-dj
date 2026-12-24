@@ -64,7 +64,7 @@ The framework refuses the text of any serializer that holds one of these.
 - A value nests more lists and dicts than ``MAX_DEPTH`` allows.
 
 The default serializer also refuses every type outside the table.
-That covers a ``set``, ``bytes``, a plain ``Enum`` member, a ``time`` with a time zone, a queryset, a model instance, and a ``SimpleLazyObject``.
+That covers a ``set``, ``bytes``, a plain ``Enum`` member, a ``time`` with a time zone, a queryset, a model instance, and a ``SimpleLazyObject`` around a type JSON has of its own, such as a string or a dict.
 A dict key of another type, a lazy string included, and a value that contains itself are refused as well.
 A class of the project named in ``JSON_SERIALIZER`` adds a type, see :doc:`/content/howto/override-the-json-serializer`.
 
@@ -105,7 +105,7 @@ Public API
 
 .. automodule:: next.serializers
    :members:
-   :exclude-members: BUILTIN, pydantic_library
+   :exclude-members: BUILTIN
 
 .. autodata:: next.serializers.BUILTIN
    :no-value:

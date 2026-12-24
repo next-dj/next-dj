@@ -136,6 +136,14 @@ class TestWithQuery:
     def test_query_string_composition(self, base, overrides, expected) -> None:
         assert with_query(base, **overrides) == expected
 
+    @pytest.mark.parametrize(
+        "base", [None, b"/search/", 5], ids=["none", "bytes", "number"]
+    )
+    def test_a_base_that_is_no_text_is_refused(self, base) -> None:
+        kind = type(base).__name__
+        with pytest.raises(TypeError, match=f"takes a URL as text, not {kind}"):
+            with_query(base, page=2)
+
 
 class TestPageReverseLazy:
     """The lazy variant reverses at read time, not where the value is written."""

@@ -115,7 +115,7 @@ def build_setting[T](
     try:
         return klass()
     except Exception as exc:
-        dotted = f"{klass.__module__}.{klass.__qualname__}"
+        dotted, _default = _setting_value(setting, scope)
         raise SettingBuildError(setting, dotted, exc, scope=scope) from exc
 
 

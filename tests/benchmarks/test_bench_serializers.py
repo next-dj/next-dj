@@ -23,10 +23,13 @@ _TYPED = {
 }
 _WIDE = {f"k_{i}": i for i in range(20)}
 _ROWS = [{"id": i, "name": f"Чай {i}", "price": i + 0.5} for i in range(100)]
+# More lists and dicts than one value may nest, so the depth is counted.
+_TABLE = [{"id": i, "name": f"Чай {i}", "price": i + 0.5} for i in range(1000)]
 _DATA = [
     pytest.param(_EVENT, id="event"),
     pytest.param(_WIDE, id="wide"),
     pytest.param(_ROWS, id="rows"),
+    pytest.param(_TABLE, id="table"),
 ]
 
 

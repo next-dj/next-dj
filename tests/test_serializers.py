@@ -1,17 +1,11 @@
 from __future__ import annotations
 
-import datetime as dt
-import enum
 import json
 import math
 import sys
-import uuid
 from decimal import Decimal
 
 import pytest
-from django.core.serializers.json import DjangoJSONEncoder
-from django.db.models import IntegerChoices, TextChoices
-from django.utils.functional import lazy
 from django.utils.translation import gettext_lazy, override
 
 from next.errors import (
@@ -34,33 +28,9 @@ from next.serializers import (
     resolve_serializer,
 )
 from next.testing import override_next_settings
+from tests.support.cases.serializers import ACCEPTED, PAST_RECURSION, REFUSED, UUID
 from tests.support.imports import statements
-
-
-class _Loose:
-    """A project serializer that leaves NaN and every escape in its output."""
-
-    def dumps(self, value: object) -> str:
-        return json.dumps(value, cls=DjangoJSONEncoder)
-
-
-class _Wrapping:
-    """A project serializer that puts every value under a key of its own."""
-
-    def dumps(self, value: object) -> str:
-        return json.dumps({"data": value})
-
-
-class _Size(TextChoices):
-    SMALL = "s", "Small"
-
-
-class _Level(IntegerChoices):
-    LOW = 1, "Low"
-
-
-class _Color(enum.Enum):
-    RED = "red"
+from tests.support.serializers import LOOSE, WRAPPING, Loose, Wrapping, nested
 
 
 class _WithoutDumps:
@@ -82,67 +52,7 @@ class _Unfinished(JsonSerializer):
     """A serializer that inherits the protocol and writes nothing."""
 
 
-def _cycle() -> list[object]:
-    loop: list[object] = []
-    loop.append(loop)
-    return loop
-
-
-def _nested(depth: int) -> list[object]:
-    value: list[object] = []
-    for _ in range(depth):
-        value = [value]
-    return value
-
-
-_UUID = uuid.UUID("12345678-1234-5678-1234-567812345678")
-_PAST_RECURSION = 200_000
-
-ACCEPTED = [
-    pytest.param(gettext_lazy("Yes"), "Yes", id="lazy-text"),
-    pytest.param({"a": [gettext_lazy("Yes")]}, {"a": ["Yes"]}, id="nested-lazy-text"),
-    pytest.param(lazy(lambda: {"a": 1}, dict)(), "{'a': 1}", id="lazy-dict"),
-    pytest.param(dt.date(2026, 1, 2), "2026-01-02", id="date"),
-    pytest.param(
-        dt.datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=dt.UTC),
-        "2026-01-02T03:04:05.123Z",
-        id="microseconds-cut",
-    ),
-    pytest.param(dt.timedelta(days=1, seconds=5), "P1DT00H00M05S", id="timedelta"),
-    pytest.param(Decimal("1.50"), "1.50", id="decimal"),
-    pytest.param(_UUID, str(_UUID), id="uuid"),
-    pytest.param(_Size.SMALL, "s", id="text-choice"),
-    pytest.param(_Level.LOW, 1, id="integer-choice"),
-    pytest.param(
-        {1: "a", 1.5: "b", False: "c", None: "d"},
-        {"1": "a", "1.5": "b", "false": "c", "null": "d"},
-        id="scalar-keys",
-    ),
-    pytest.param(2**60, 2**60, id="past-a-safe-integer"),
-    pytest.param("\U0001f600", "\U0001f600", id="astral-character"),
-    pytest.param("\\ud800", "\\ud800", id="literal-backslash"),
-    pytest.param("NaN", "NaN", id="text-nan"),
-]
-# Builders, as pytest-lazy-fixtures recurses into a parametrized value at collection.
-REFUSED = [
-    pytest.param(lambda: math.nan, id="nan"),
-    pytest.param(lambda: {"a": [math.inf]}, id="nested-infinity"),
-    pytest.param(lambda: -math.inf, id="minus-infinity"),
-    pytest.param(lambda: "a\ud800b", id="lone-surrogate"),
-    pytest.param(lambda: {"\udfff": 1}, id="lone-surrogate-key"),
-    pytest.param(_cycle, id="cycle"),
-    pytest.param(lambda: _nested(_PAST_RECURSION), id="too-deep"),
-    pytest.param(lambda: _Color.RED, id="enum"),
-    pytest.param(lambda: {1, 2}, id="set"),
-    pytest.param(lambda: b"x", id="bytes"),
-    pytest.param(lambda: dt.time(1, tzinfo=dt.UTC), id="aware-time"),
-    pytest.param(lambda: {gettext_lazy("Yes"): 1}, id="lazy-key"),
-    pytest.param(lambda: {_UUID: 1}, id="uuid-key"),
-    pytest.param(lambda: {dt.date(2026, 1, 2): 1}, id="date-key"),
-]
-
-
-@pytest.fixture(params=[DjangoJsonSerializer, _Loose], ids=["strict", "loose"])
+@pytest.fixture(params=[DjangoJsonSerializer, Loose], ids=["strict", "loose"])
 def serializer(request: pytest.FixtureRequest) -> JsonSerializer:
     """Return a serializer that refuses NaN itself, then one that writes it."""
     return request.param()
@@ -172,7 +82,7 @@ class TestPlain:
         assert data == {"rows": [1]}
 
     def test_the_project_serializer_writes_without_an_explicit_one(self) -> None:
-        with override_next_settings(JSON_SERIALIZER=f"{__name__}._Wrapping"):
+        with override_next_settings(JSON_SERIALIZER=WRAPPING):
             assert plain(1) == {"data": 1}
             assert plain(1, BUILTIN) == 1
 
@@ -261,8 +171,8 @@ class TestDjangoJsonSerializer:
     """The default serializer writes compact UTF-8."""
 
     def test_the_form(self) -> None:
-        text = DjangoJsonSerializer().dumps({"a": 1, "b": "я", "c": _UUID})
-        assert text == f'{{"a":1,"b":"я","c":"{_UUID}"}}'
+        text = DjangoJsonSerializer().dumps({"a": 1, "b": "я", "c": UUID})
+        assert text == f'{{"a":1,"b":"я","c":"{UUID}"}}'
 
     def test_it_satisfies_the_protocol(self) -> None:
         assert isinstance(DjangoJsonSerializer(), JsonSerializer)
@@ -310,14 +220,14 @@ class TestResolveSerializer:
         assert type(resolve_serializer()) is DjangoJsonSerializer
 
     def test_a_named_class(self) -> None:
-        with override_next_settings(JSON_SERIALIZER=f"{__name__}._Wrapping"):
-            assert type(resolve_serializer()) is _Wrapping
+        with override_next_settings(JSON_SERIALIZER=WRAPPING):
+            assert type(resolve_serializer()) is Wrapping
 
     def test_one_instance_serves_until_a_reload(self) -> None:
-        with override_next_settings(JSON_SERIALIZER=f"{__name__}._Loose"):
+        with override_next_settings(JSON_SERIALIZER=LOOSE):
             first = resolve_serializer()
             assert resolve_serializer() is first
-        with override_next_settings(JSON_SERIALIZER=f"{__name__}._Loose"):
+        with override_next_settings(JSON_SERIALIZER=LOOSE):
             assert resolve_serializer() is not first
 
     @pytest.mark.parametrize("debug", [True, False], ids=["debug", "production"])
@@ -359,36 +269,60 @@ def _objects(depth: int) -> dict[str, object]:
 class TestDepth:
     """A value nests up to one limit, and the message around it fits under another."""
 
-    @pytest.mark.parametrize("serializer", [BUILTIN, _Loose()], ids=["shipped", "own"])
+    @pytest.mark.parametrize("serializer", [BUILTIN, Loose()], ids=["shipped", "own"])
     @pytest.mark.parametrize("write", [plain, encode])
     @pytest.mark.parametrize(
-        "nest", [lambda depth: _nested(depth - 1), _objects], ids=["lists", "objects"]
+        "nest", [lambda depth: nested(depth - 1), _objects], ids=["lists", "objects"]
     )
     def test_a_value_stops_at_the_limit(self, serializer, write, nest) -> None:
         write(nest(MAX_DEPTH), serializer)
         with pytest.raises(ValueError, match="nests too deep"):
             write(nest(MAX_DEPTH + 1), serializer)
 
-    @pytest.mark.parametrize("serializer", [BUILTIN, _Loose()], ids=["shipped", "own"])
+    @pytest.mark.parametrize("serializer", [BUILTIN, Loose()], ids=["shipped", "own"])
     def test_a_long_flat_value_is_no_deep_one(self, serializer) -> None:
         rows = [{"id": number, "tags": ["{["]} for number in range(MAX_DEPTH)]
         assert plain(rows, serializer) == rows
         assert loads(encode(rows, serializer)) == rows
 
+    @pytest.mark.parametrize("write", [plain, encode])
+    def test_a_tuple_nests_as_a_list_does(self, write) -> None:
+        deepest: tuple[object, ...] = ()
+        for _ in range(MAX_DEPTH - 1):
+            deepest = (deepest,)
+        write(deepest, BUILTIN)
+        with pytest.raises(ValueError, match="nests too deep"):
+            write((deepest,), BUILTIN)
+
+    def test_the_fields_of_a_model_count(self) -> None:
+        pydantic = pytest.importorskip("pydantic")
+
+        class Tree(pydantic.BaseModel):
+            rows: list[object]
+
+        # Pydantic itself stops at a model of some 250 levels, so lists wrap this one.
+        value: object = Tree(rows=nested(100))
+        for _ in range(MAX_DEPTH - 102):
+            value = [value]
+        serializer = PydanticJsonSerializer()
+        encode(value, serializer)
+        with pytest.raises(ValueError, match="nests too deep"):
+            encode([value], serializer)
+
     def test_text_full_of_brackets_is_no_deep_value(self) -> None:
         assert plain("[" * (MAX_DEPTH + 1)) == "[" * (MAX_DEPTH + 1)
 
     def test_a_message_nests_deeper_than_a_value(self) -> None:
-        text = dumps(_nested(2 * MAX_DEPTH - 1))
+        text = dumps(nested(2 * MAX_DEPTH - 1))
         assert dumps(loads(text)) == text
         with pytest.raises(ValueError, match="nests too deep"):
             loads(f"[{text}]")
 
     def test_data_past_the_recursion_of_the_interpreter(self) -> None:
         with pytest.raises(ValueError, match="nests too deep"):
-            dumps(_nested(_PAST_RECURSION))
+            dumps(nested(PAST_RECURSION))
         with pytest.raises(ValueError, match="nests too deep"):
-            loads("[" * _PAST_RECURSION + "]" * _PAST_RECURSION)
+            loads("[" * PAST_RECURSION + "]" * PAST_RECURSION)
 
 
 # Modules that import `json` for a form of their own, each with why. It only shrinks.

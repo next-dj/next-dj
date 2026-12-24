@@ -66,9 +66,7 @@ Set ``NEXT_FRAMEWORK["JSON_SERIALIZER"]`` to the dotted path of a serializer cla
 The framework builds one instance, which every render shares until the settings reload.
 The same instance writes the values of ``Patches`` operations, so a type it accepts travels in an event as it does in the context, see :doc:`/content/ref/serializers`.
 
-A path that names no class with a ``dumps`` method, or a class whose constructor raises, is :checkcode:`next.conf.E004` at ``manage.py check``.
-A page that loads the runtime raises :exc:`~django.core.exceptions.ImproperlyConfigured` until the path is fixed.
-``PydanticJsonSerializer`` fails this way when the optional pydantic package is absent.
+There is no fallback for a path that cannot serve, see :ref:`ref-settings-json-serializer`.
 
 Per-key serializer
 ------------------

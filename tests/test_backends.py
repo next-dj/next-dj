@@ -888,6 +888,9 @@ class _RaisingSeam(_Seam):
         raise RuntimeError(msg)
 
 
+_ReexportedSeam = _RaisingSeam
+
+
 class TestBuildSetting:
     """A dotted-path setting is built, a raising constructor named with its key."""
 
@@ -905,12 +908,15 @@ class TestBuildSetting:
     def test_the_named_class_is_built(self) -> None:
         assert type(self._build(f"{__name__}._Seam")) is _Seam
 
-    def test_a_raising_constructor_is_named_with_its_key(self) -> None:
+    @pytest.mark.parametrize("name", ["_RaisingSeam", "_ReexportedSeam"])
+    def test_a_raising_constructor_is_named_with_its_key(self, name) -> None:
         with pytest.raises(SettingBuildError, match="RuntimeError: boom") as caught:
-            self._build(f"{__name__}._RaisingSeam")
+            self._build(f"{__name__}.{name}")
 
-        assert "NEXT_FRAMEWORK['ROUTER']['CUT']" in str(caught.value)
+        assert f"NEXT_FRAMEWORK['ROUTER']['CUT'] '{__name__}.{name}'" in str(
+            caught.value
+        )
         assert caught.value.setting == "CUT"
         assert caught.value.scope == "ROUTER"
-        assert caught.value.dotted == f"{__name__}._RaisingSeam"
+        assert caught.value.dotted == f"{__name__}.{name}"
         assert isinstance(caught.value.__cause__, RuntimeError)

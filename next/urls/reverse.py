@@ -9,6 +9,7 @@ from django.urls import reverse
 from django.utils.functional import Promise, lazy
 
 from next.conf import next_framework_settings
+from next.utils import text_of
 
 from .manager import app_name
 from .parser import default_url_parser
@@ -59,7 +60,11 @@ def with_query(base: str | Promise, **overrides: object) -> str:
 
     A `None` or empty list drops its key and a non-empty one sets a multi-value key.
     """
-    parts = urlsplit(str(base) if isinstance(base, Promise) else base)
+    url = text_of(base)
+    if url is None:
+        msg = f"with_query() takes a URL as text, not {type(base).__name__}."
+        raise TypeError(msg)
+    parts = urlsplit(url)
     params = parse_qsl(parts.query, keep_blank_values=True)
     for key in overrides:
         params = [(k, v) for (k, v) in params if k != key]

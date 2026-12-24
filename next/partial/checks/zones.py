@@ -239,12 +239,13 @@ def check_zone_reads_declared(*args: object, **kwargs: object) -> list[CheckMess
     """
     warned: set[str] = set()
     messages: list[CheckMessage] = []
+    components = get_components_manager()
     for page_path, template in protocol_templates():
         zones = zones_of(template, page_path)
         for name, info in sorted(zones.items()):
             if not info.standalone:
                 continue
-            found, _stamps = batch_reads(template, page_path, (name,), zones)
+            found, _ = batch_reads(template, page_path, (name,), zones, components)
             fresh = found.opaque - warned
             if not fresh or not _narrows(page_path, found.names):
                 continue

@@ -29,18 +29,12 @@ from next.assets.collector import (
 from next.assets.runtime import BUNDLE_NOTE, URGENT_NOTE
 from next.seeding import COLLECTOR_KEY
 from next.serializers import DjangoJsonSerializer
+from tests.support.serializers import Loose
 
 
 CSS_URL = "https://example.com/a.css"
 BUNDLE_URL = "/static/next/next.reload.min.js"
 JS_URL = "https://example.com/a.js"
-
-
-class _Loose:
-    """A project serializer that leaves NaN and every escape in its output."""
-
-    def dumps(self, value: object) -> str:
-        return json.dumps(value)
 
 
 class TestAssetCollectorOrdering:
@@ -364,7 +358,7 @@ class TestJsContextPolicyIntegration:
             pytest.param({"\udfff": 1}, id="lone-surrogate-key"),
         ],
     )
-    @pytest.mark.parametrize("serializer", [None, _Loose()], ids=["strict", "loose"])
+    @pytest.mark.parametrize("serializer", [None, Loose()], ids=["strict", "loose"])
     def test_a_value_json_cannot_carry_names_its_key(
         self, collector: AssetCollector, serializer, value
     ) -> None:
@@ -373,7 +367,7 @@ class TestJsContextPolicyIntegration:
         assert "k" not in collector.js_context()
 
     def test_the_project_serializer_writes_a_key_without_one_of_its_own(self) -> None:
-        collector = AssetCollector(js_serializer=_Loose())
+        collector = AssetCollector(js_serializer=Loose())
         collector.add_js_context("k", [1, 2])
         assert collector.js_context() == {"k": [1, 2]}
         assert collector.js_context_encoded() == {"k": "[1, 2]"}

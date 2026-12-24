@@ -106,9 +106,6 @@ def _pydantic_encoder(module: ModuleType) -> json.JSONEncoder:
 BUILTIN: Final[JsonSerializer] = DjangoJsonSerializer()
 """The serializer of the keys the framework owns, which no setting replaces."""
 
-_STRICT: Final = frozenset({DjangoJsonSerializer, PydanticJsonSerializer})
-"""The classes whose output holds no NaN and no escape, a subclass not counting."""
-
 
 def _configured() -> JsonSerializer:
     """Build the serializer `JSON_SERIALIZER` names."""
@@ -151,6 +148,8 @@ MAX_DEPTH: Final = 500
 """The most lists and dicts one value nests, so every message around it still fits."""
 
 _DATA_DEPTH: Final = 2 * MAX_DEPTH
+_SCALARS: Final = frozenset({str, int, float, bool, type(None)})
+"""The types most values hold, told apart from a container at one lookup."""
 
 
 def _require_utf8(text: str) -> None:
@@ -171,8 +170,8 @@ def _require_depth(data: object, limit: int) -> None:
         level = [
             child
             for item in level
-            for child in (item.values() if type(item) is dict else item)
-            if type(child) is dict or type(child) is list
+            for child in (item.values() if isinstance(item, dict) else item)
+            if type(child) not in _SCALARS and isinstance(child, dict | list | tuple)
         ]
         if not level:
             return
@@ -218,10 +217,16 @@ def loads(text: str) -> object:
 def encode(value: object, serializer: JsonSerializer) -> str:
     """Return the text `serializer` writes for `value`, refusing what JSON cannot carry.
 
-    The shipped classes refuse NaN as they write, so only another one is read back.
+    The shipped classes refuse NaN as they write, so only another one is read back, and
+    a long text of pydantic models, whose nesting the value alone does not show.
     """
     text = _written(serializer.dumps, value)
-    if type(serializer) in _STRICT and _shallow(text, MAX_DEPTH):
+    kind = type(serializer)
+    if kind is DjangoJsonSerializer:
+        if not _shallow(text, MAX_DEPTH):
+            _require_depth(value, MAX_DEPTH)
+        _require_utf8(text)
+    elif kind is PydanticJsonSerializer and _shallow(text, MAX_DEPTH):
         _require_utf8(text)
     else:
         _read(text, MAX_DEPTH)
@@ -247,6 +252,5 @@ __all__ = [
     "encode",
     "loads",
     "plain",
-    "pydantic_library",
     "resolve_serializer",
 ]

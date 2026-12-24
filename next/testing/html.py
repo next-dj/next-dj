@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, cast, override
 
+from next.serializers import loads
+
 
 _INIT_CALL_RE = re.compile(r"Next\._init\(\s*(?=\{)")
 
@@ -224,6 +226,12 @@ def hidden_fields(fragment: str) -> dict[str, str]:
     return _input_fields(fragment, hidden_only=True)
 
 
+def leading_json(text: str, start: int) -> str:
+    """Return the JSON value `text` holds from `start` on, whatever follows it."""
+    _value, end = _DECODER.raw_decode(text, start)
+    return text[start:end]
+
+
 def init_payload(html: str) -> dict[str, Any]:
     """Return the payload of the `Next._init(...)` bootstrap call in a page.
 
@@ -234,8 +242,8 @@ def init_payload(html: str) -> dict[str, Any]:
         msg = "Next._init call not found"
         raise LookupError(msg)
     try:
-        payload, _ = _DECODER.raw_decode(html, match.end())
-    except json.JSONDecodeError as e:
+        payload = loads(leading_json(html, match.end()))
+    except ValueError as e:
         msg = f"Malformed object in the Next._init call: {e}"
         raise LookupError(msg) from e
     return cast("dict[str, Any]", payload)

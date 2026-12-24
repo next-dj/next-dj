@@ -251,6 +251,11 @@ class TestDecodedAndCustomStreams:
         assert [chunk.id for chunk in page.chunks] == ["b-1"]
         assert page.ended is True
 
+    def test_a_chunk_that_is_no_strict_json_is_refused(self) -> None:
+        chunk = _script(_chunk("b-1", "inner", "<p>a</p>", d={"n": math.nan}))
+        with pytest.raises(ValueError, match="NaN is not JSON"):
+            StreamedPage([_SHELL.encode(), chunk], StreamingHttpResponse(iter(())))
+
     def test_a_stream_without_a_push_is_refused(self) -> None:
         writes = [_SHELL.encode(), b"<script>q.add({})</script></body></html>"]
         with pytest.raises(AssertionError, match="no chunk and no end marker"):

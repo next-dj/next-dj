@@ -1,4 +1,3 @@
-import json
 import logging
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +19,7 @@ from next.utils import PageRoot
 from tests.scripts.trees import HEAD, NO_HEAD_TOKEN, get, names, payload, write_tree
 from tests.support import routed, touch_later
 from tests.support.logs import count_logged
+from tests.support.serializers import WRAPPING
 
 
 NEW_SCRIPTS = "from next.scripts import Script\nscripts = (Script('new', init='1'),)\n"
@@ -46,13 +46,6 @@ template = "<p>x</p>"
 def visits() -> int:
     return 3
 """
-
-
-class WrappingSerializer:
-    """A project serializer that puts every value under a key of its own."""
-
-    def dumps(self, value: object) -> str:
-        return json.dumps({"data": value})
 
 
 class TestServerRender:
@@ -87,7 +80,7 @@ class TestServerRender:
     ) -> None:
         root = write_tree(tmp_path / "pages", page=PUBLISHING)
         shipped = payload(get(root))
-        wrapped = payload(get(root, JSON_SERIALIZER=f"{__name__}.WrappingSerializer"))
+        wrapped = payload(get(root, JSON_SERIALIZER=WRAPPING))
         assert shipped["visits"] == 3
         assert wrapped["visits"] == {"data": 3}
         assert wrapped["$chunks"] == shipped["$chunks"] == LAZY_CHUNKS

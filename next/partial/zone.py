@@ -25,7 +25,7 @@ from next.pages.layouts import ZONE, enclosed, request_response_id
 from next.pages.skeletons import render_skeleton, zone_skeleton
 from next.reads import Reading, Reads, read_names
 from next.seeding import REQUEST_KEY, TEMPLATE_PATH_KEY
-from next.serializers import dumps, plain
+from next.serializers import encode, resolve_serializer
 from next.utils import child_nodelists
 from next.wire import CURRENT_ATTR
 
@@ -273,7 +273,7 @@ def _close_attr(
     if value is None or value is False or value == "":
         return ""
     try:
-        encoded = dumps(plain(value))
+        encoded = encode(value, resolve_serializer())
     except (TypeError, ValueError) as error:
         if fail_loudly():
             msg = f'{{% zone "{name}" %}} close= cannot serialize its value, {error}.'

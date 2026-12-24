@@ -99,16 +99,20 @@ class PatchValueError(ValueError):
     """
 
     template: ClassVar[str] = (
-        "{where} got a value JSON cannot carry. {reason}. Pass plain data, or name a "
-        "serializer of the type in JSON_SERIALIZER."
+        "{where} got a value JSON cannot carry. {reason}. {advice}"
     )
 
-    def __init__(self, where: str, reason: object) -> None:
-        """Store the argument as the call names it and why it was refused."""
+    def __init__(self, where: str, reason: object, advice: str = "") -> None:
+        """Store the argument as the call names it and why it was refused.
+
+        `advice` closes the message, as no setting reaches a value the framework writes.
+        """
         self.where = where
         self.reason = reason
         super().__init__(
-            self.template.format(where=where, reason=str(reason).rstrip("."))
+            self.template.format(
+                where=where, reason=str(reason).rstrip("."), advice=advice
+            )
         )
 
 

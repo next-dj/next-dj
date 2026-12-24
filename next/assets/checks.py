@@ -345,7 +345,8 @@ def check_json_serializer(*args: object, **kwargs: object) -> list[CheckMessage]
             "NEXT_FRAMEWORK['JSON_SERIALIZER']",
             dotted,
             problem,
-            "every page render raises ImproperlyConfigured",
+            "every page that loads the runtime and every Patches value raises "
+            "ImproperlyConfigured",
             "Name a class that builds without arguments and has a dumps(value) -> str "
             "method, such as 'next.serializers.DjangoJsonSerializer'.",
         )

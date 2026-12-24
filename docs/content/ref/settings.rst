@@ -661,7 +661,8 @@ A custom value names a class that builds without arguments and has a ``dumps(val
 The class is built once and built again on every settings reload.
 
 A path that does not import, names no such class, or names one whose constructor raises is reported as :checkcode:`next.conf.E004`.
-Every page that loads the runtime then raises :exc:`~django.core.exceptions.ImproperlyConfigured`, whatever ``DEBUG`` and ``STRICT_LOADING`` hold.
+``PydanticJsonSerializer`` is such a class while the optional ``pydantic`` package is absent.
+Every page that loads the runtime and every ``Patches`` method given a value then raise :exc:`~django.core.exceptions.ImproperlyConfigured`, whatever ``DEBUG`` and ``STRICT_LOADING`` hold.
 A value that is no string, ``None`` included, is :checkcode:`next.conf.E005`.
 
 See :doc:`/content/howto/override-the-json-serializer` for a serializer of your own.

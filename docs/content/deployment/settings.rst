@@ -89,7 +89,7 @@ Set the serializer when the values sent to client code include types beyond thos
 
    ``PydanticJsonSerializer`` requires the ``pydantic`` package, which is not a dependency of next.dj.
    Install it with ``uv add pydantic`` before enabling this serializer.
-   Without ``pydantic`` every page that loads the runtime raises :exc:`~django.core.exceptions.ImproperlyConfigured`, and ``manage.py check`` reports :checkcode:`next.conf.E004`.
+   ``manage.py check`` reports a missing package as :checkcode:`next.conf.E004`, see :ref:`ref-settings-json-serializer`.
 
 Page backends with context processors
 -------------------------------------
