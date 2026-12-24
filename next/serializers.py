@@ -103,6 +103,9 @@ def _pydantic_encoder(module: ModuleType) -> json.JSONEncoder:
     return _strict(_PydanticAwareEncoder)
 
 
+_SHIPPED: Final = frozenset({DjangoJsonSerializer, PydanticJsonSerializer})
+"""The classes that write plain data as it is, unlike one a project derives."""
+
 BUILTIN: Final[JsonSerializer] = DjangoJsonSerializer()
 """The serializer of the keys the framework owns, which no setting replaces."""
 
@@ -151,6 +154,12 @@ _DATA_DEPTH: Final = 2 * MAX_DEPTH
 _SCALARS: Final = frozenset({str, int, float, bool, type(None)})
 """The types most values hold, told apart from a container at one lookup."""
 
+_COPIED_DEPTH: Final = 32
+"""The nesting `_copied` walks, past which JSON tells a deep value from a cycle."""
+
+_COPIED_INT: Final = 2**63
+"""The bound of an int `_copied` takes, as the interpreter caps the digits it writes."""
+
 
 def _require_utf8(text: str) -> None:
     """Raise `UnicodeEncodeError` for a lone surrogate, which UTF-8 cannot carry."""
@@ -176,6 +185,40 @@ def _require_depth(data: object, limit: int) -> None:
         if not level:
             return
     raise ValueError(_TOO_DEEP)
+
+
+class _NotPlainError(Exception):
+    """Raised by `_copied` for a value only its JSON text can settle or refuse."""
+
+
+def _is_scalar(value: object) -> bool:
+    """Whether `value` is its own copy, a lone surrogate in a text raising."""
+    if type(value) is str:
+        return value.isascii() or bool(value.encode())
+    if type(value) is int:
+        return -_COPIED_INT < value < _COPIED_INT
+    if type(value) is float:
+        return math.isfinite(value)
+    return value is None or value is True or value is False
+
+
+def _copied(value: object, depth: int = _COPIED_DEPTH) -> object:
+    """Return the data `value` reads back as once written, without writing it."""
+    if depth and type(value) is dict:
+        for key in value:
+            if type(key) is not str or not (key.isascii() or key.encode()):
+                raise _NotPlainError
+        return {
+            key: item if _is_scalar(item) else _copied(item, depth - 1)
+            for key, item in value.items()
+        }
+    if depth and (type(value) is list or type(value) is tuple):
+        return [
+            item if _is_scalar(item) else _copied(item, depth - 1) for item in value
+        ]
+    if _is_scalar(value):
+        return value
+    raise _NotPlainError
 
 
 def _written(write: Callable[[object], str], value: object) -> str:
@@ -239,7 +282,21 @@ def plain(value: object, serializer: JsonSerializer | None = None) -> object:
     The copy fixes the text of a lazy string and shares nothing with the value.
     """
     active = resolve_serializer() if serializer is None else serializer
+    if type(active) in _SHIPPED:
+        try:
+            return _copied(value)
+        except _NotPlainError:
+            pass
     return _read(_written(active.dumps, value), MAX_DEPTH)
+
+
+def detach(data: object) -> object:
+    """Return a copy of plain `data`, refusing what `dumps` or `loads` refuses."""
+    try:
+        return _copied(data)
+    except _NotPlainError:
+        pass
+    return loads(dumps(data))
 
 
 __all__ = [
@@ -248,6 +305,7 @@ __all__ = [
     "DjangoJsonSerializer",
     "JsonSerializer",
     "PydanticJsonSerializer",
+    "detach",
     "dumps",
     "encode",
     "loads",

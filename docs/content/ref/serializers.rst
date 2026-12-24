@@ -96,6 +96,7 @@ Helpers
 ``resolve_serializer()`` returns the configured serializer, built once per settings reload.
 ``encode(value, serializer)`` returns the text a serializer writes and refuses a text that is no strict JSON.
 ``plain(value, serializer=None)`` returns a copy of a value as plain data, in which a lazy string is already text.
+``detach(data)`` returns a copy of data that is already plain and refuses what ``dumps`` or ``loads`` refuses.
 ``dumps(data)`` writes data that is already plain as compact JSON, and ``loads(text)`` reads strict JSON back.
 ``loads`` reads nesting up to twice ``MAX_DEPTH``, since a message wraps the values it carries.
 A custom serializer or a page script provider that writes plain data of its own calls ``dumps``.

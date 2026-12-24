@@ -62,6 +62,7 @@ REFUSED = [
     pytest.param(lambda: -math.inf, id="minus-infinity"),
     pytest.param(lambda: "a\ud800b", id="lone-surrogate"),
     pytest.param(lambda: {"\udfff": 1}, id="lone-surrogate-key"),
+    pytest.param(lambda: {"a": 10**5000}, id="endless-int"),
     pytest.param(cycle, id="cycle"),
     pytest.param(lambda: nested(PAST_RECURSION), id="too-deep"),
     pytest.param(lambda: _Color.RED, id="enum"),

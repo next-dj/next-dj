@@ -63,7 +63,7 @@ def as_value(
 
 def as_target(where: str, target: "Mapping[str, Any]") -> dict[str, Any]:
     """Return a copy of a target as plain data, ASCII text and flags taken as given."""
-    if not isinstance(target, Mapping):
+    if type(target) is not dict and not isinstance(target, Mapping):
         raise _refusal(target, "a mapping", where)
     address = dict(target)
     for name, value in address.items():
@@ -77,7 +77,9 @@ def as_detail(where: str, detail: object) -> dict[str, Any]:
     """Return the detail of an event as a plain object, an empty one without a value."""
     if detail is None:
         return {}
-    settled = as_value(where, dict(detail) if isinstance(detail, Mapping) else detail)
+    if type(detail) is not dict and isinstance(detail, Mapping):
+        detail = dict(detail)
+    settled = as_value(where, detail)
     if not isinstance(settled, dict):
         raise _refusal(detail, "a mapping", where)
     return settled

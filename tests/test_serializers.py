@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from collections import OrderedDict
 from decimal import Decimal
 
 import pytest
@@ -20,6 +21,7 @@ from next.serializers import (
     DjangoJsonSerializer,
     JsonSerializer,
     PydanticJsonSerializer,
+    detach,
     dumps,
     encode,
     loads,
@@ -85,6 +87,55 @@ class TestPlain:
         with override_next_settings(JSON_SERIALIZER=WRAPPING):
             assert plain(1) == {"data": 1}
             assert plain(1, BUILTIN) == 1
+
+
+class _Text(str):
+    """A text of a class of its own, which JSON writes as any other."""
+
+    __slots__ = ()
+
+
+_ALIKE = [
+    pytest.param("чай", id="text"),
+    pytest.param(-0.0, id="minus-zero"),
+    pytest.param(1e300, id="large-float"),
+    pytest.param(2**63, id="past-the-bound-of-an-int"),
+    pytest.param(-(2**63), id="past-the-lower-bound-of-an-int"),
+    pytest.param([None, True, False, 0, ""], id="scalars"),
+    pytest.param({"чай": {"tags": ("a", ["b"], {})}}, id="containers"),
+    pytest.param({"a": OrderedDict(b=(1,))}, id="dict-subclass"),
+    pytest.param([_Text("a"), {"b": _Text("c")}], id="text-subclass"),
+    pytest.param({1: "a", None: "b"}, id="scalar-keys"),
+    pytest.param(nested(31), id="last-copied-depth"),
+    pytest.param(nested(32), id="past-the-copied-depth"),
+]
+
+
+class TestCopy:
+    """A copy of plain data is what its JSON text reads back as, refusals included."""
+
+    @pytest.mark.parametrize("copy", [plain, detach])
+    @pytest.mark.parametrize("value", _ALIKE)
+    def test_the_copy_equals_the_text_read_back(self, copy, value) -> None:
+        # The repr tells a tuple from a list and `-0.0` from `0.0`.
+        assert repr(copy(value)) == repr(json.loads(json.dumps(value)))
+
+    @pytest.mark.parametrize("build", REFUSED)
+    def test_detach_refuses_a_value(self, build) -> None:
+        with pytest.raises((TypeError, ValueError)):
+            detach(build())
+
+    @pytest.mark.parametrize("copy", [plain, detach])
+    def test_no_container_is_shared(self, copy) -> None:
+        value = {"rows": [{"id": 1}]}
+        data = copy(value)
+        value["rows"][0]["id"] = 2
+        value["rows"].append({})
+        assert data == {"rows": [{"id": 1}]}
+
+    def test_detach_takes_no_value_of_the_project(self) -> None:
+        with pytest.raises(TypeError, match="Decimal"):
+            detach({"total": Decimal("1.50")})
 
 
 class TestEncode:

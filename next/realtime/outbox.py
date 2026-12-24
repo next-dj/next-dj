@@ -17,7 +17,7 @@ from next.partial.backends import PartialProtocolBackend
 from next.partial.envelope import Envelope
 from next.partial.headers import partial_intent
 from next.partial.patches import Patches
-from next.serializers import dumps, loads
+from next.serializers import detach
 
 from .deadlines import retrieved
 from .errors import TopicPayloadError
@@ -83,7 +83,7 @@ def _require_shareable(envelope: Envelope) -> None:
 def _detached(envelope: Envelope) -> Envelope:
     """Return a copy of `envelope`, refusing a value JSON cannot carry."""
     try:
-        snapshot = loads(dumps(envelope.as_dict()))
+        snapshot = detach(envelope.as_dict())
     except (TypeError, ValueError) as exc:
         reason = f"it holds a value JSON cannot carry. {exc}"
         raise TopicPayloadError(reason, _PLAIN_VALUES) from exc
