@@ -10,7 +10,6 @@ from django.test import override_settings
 from next.assets import AssetCollector
 from next.assets.assets import CollectedAsset
 from next.assets.runtime import BUNDLE_NOTE
-from next.assets.serializers import JsonJsContextSerializer
 from next.boundaries.calls import DeferredCall
 from next.boundaries.failures import BoundaryFailure, ErrorKind
 from next.defer import render as render_module
@@ -19,6 +18,7 @@ from next.defer.markers import Added, Delta, Merged, Noted
 from next.defer.render import Frame, Recording, current_frame, error_ui, run, unframed
 from next.diagnostics import degraded_status, mark_degraded, watch_degraded
 from next.seeding import COLLECTOR_KEY
+from next.serializers import DjangoJsonSerializer
 from tests.support.boundaries import make_call, open_session
 
 
@@ -81,7 +81,7 @@ class TestRecording:
 
     def test_every_accepted_change_is_a_step(self) -> None:
         collector = Recording()
-        serializer = JsonJsContextSerializer()
+        serializer = DjangoJsonSerializer()
         collector.add(_asset("/a.css"), prepend=True)
         collector.add(_asset("/a.css"))
         collector.note("k", 1)

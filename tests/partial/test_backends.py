@@ -16,7 +16,7 @@ from next.partial.manager import partial_backend_manager
 from next.partial.signals import partial_backend_loaded
 from next.partial.stream import StreamEnd, StreamHello, StreamMeta, StreamSkip
 from next.testing import capture_signals
-from tests.support.cases.realtime import TEXT_FRAME_CASES, TextFrameCase
+from tests.support.cases.realtime import LOOSE_VALUES, TEXT_FRAME_CASES, TextFrameCase
 from tests.support.codecs import MimeJsonCodec, sse_data_text
 
 
@@ -72,6 +72,13 @@ class TestDeserializeEnvelope:
         body = backend.serialize_envelope(_sample_envelope())
         read = backend.deserialize_envelope(body)
         assert [op.op for op in read.ops] == ["replace", "event"]
+
+    @pytest.mark.parametrize("value", LOOSE_VALUES.values(), ids=LOOSE_VALUES)
+    def test_a_body_that_is_not_strict_json_is_refused(self, value: str) -> None:
+        op = f'{{"op":"event","name":"e","detail":{value}}}'
+        body = f'{{"version":"v","ops":[{op}]}}'.encode()
+        with pytest.raises(ValueError, match=r"is not JSON|past the range|surrogates"):
+            JsonPartialProtocolBackend().deserialize_envelope(body)
 
 
 class TestSseEvent:

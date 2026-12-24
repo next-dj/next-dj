@@ -58,8 +58,8 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
 
     from next.assets import AssetCollector
-    from next.assets.serializers import JsContextSerializer
     from next.permissions.markers import AccessObject
+    from next.serializers import JsonSerializer
 
     from .context import ContextFunction
     from .info import ComponentInfo
@@ -477,7 +477,7 @@ class _ContextRun:
         self.guarded = _guarded_keys(context_data)
         self.cache = DependencyCache(backing_dict=dict(render_dep_cache(request)))
         self.stack: list[str] = []
-        self.serialized: list[tuple[str, object, JsContextSerializer | None]] = []
+        self.serialized: list[tuple[str, object, JsonSerializer | None]] = []
 
     def pending(self, key: str) -> bool:
         """Return whether a function not run yet registers under `key`."""

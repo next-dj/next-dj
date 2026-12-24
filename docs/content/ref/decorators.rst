@@ -26,7 +26,7 @@ Decorators
    Pass ``serialize=True`` to expose the return value to the browser under ``window.Next.context``.
    The value must be JSON-encodable by the active serializer.
    See :ref:`Serialization for the browser <topics-context-serialization>` for the contract.
-   Pass ``serializer=`` to route that key through a custom ``JsContextSerializer``.
+   Pass ``serializer=`` to route that key through a ``JsonSerializer`` of its own, see :doc:`serializers`.
    A full page render runs every callable, and a zone render runs only the callables its zones read, see :ref:`topics-context-zone-render`.
    Pass ``guard=True`` for a callable that answers 404, 403, or 400, which makes it a guard step of the page.
    A guard step may also return a response, a redirect, an ``HttpResponseForbidden``, or an ``HttpResponse(status=401)`` alike, which answers the request in place of the page, and the guard steps after it do not run.
@@ -57,7 +57,7 @@ Decorators
    Called as ``@component.context("greeting")`` it binds the function's return value to that key.
    Pass ``serialize=True`` to include the return value in ``window.Next.context``.
    The value must be JSON-encodable by the active serializer, the same contract documented under :ref:`Serialization for the browser <topics-context-serialization>`.
-   Pass ``serializer=`` to route that key through a custom ``JsContextSerializer``.
+   Pass ``serializer=`` to route that key through a ``JsonSerializer`` of its own, see :doc:`serializers`.
 
 @action
 ~~~~~~~

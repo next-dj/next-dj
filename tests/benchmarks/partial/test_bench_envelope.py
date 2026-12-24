@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import datetime as dt
 from typing import TYPE_CHECKING
 
 import pytest
 from django import forms
 from django.test import RequestFactory
+from django.utils.translation import gettext_lazy
 
 from next.forms import Form
 from next.forms.backends import ActionRegistration, RegistryFormActionBackend
@@ -21,6 +23,17 @@ if TYPE_CHECKING:
 
 _PARTIAL_META = {f"HTTP_{REQUEST_FLAG.upper().replace('-', '_')}": "1"}
 _INVALID_ACTION = "bench_partial_invalid_action"
+_LAZY = gettext_lazy("Yes")
+_ROWS = {"rows": [{"id": n, "at": dt.date(2026, 1, 2)} for n in range(20)]}
+_PAGE = "<p>строка</p>" * 1500
+_NAVIGATION = {
+    "layouts": [["0123456789abcdef", "f" * 32, "5ea1ed00"]] * 3,
+    "root": "0123456789abcdef",
+    "nonce": None,
+    "scripts": None,
+    "consent": {"categories": ["necessary"], "decided": False, "granted": []},
+    "shared": False,
+}
 
 
 class _RenameForm(Form):
@@ -52,6 +65,25 @@ class TestBenchEnvelopeBuild:
             return protocol.serialize_envelope(envelope)
 
         benchmark(run)
+
+    @pytest.mark.benchmark(group="partial.envelope")
+    @pytest.mark.parametrize(
+        "record",
+        [
+            pytest.param(lambda patches: patches.toast(_LAZY), id="lazy-text"),
+            pytest.param(lambda patches: patches.event("saved", _ROWS), id="detail"),
+            pytest.param(
+                lambda patches: patches.replace({"id": "cart"}, _PAGE), id="html"
+            ),
+            pytest.param(
+                lambda patches: patches.navigation(_NAVIGATION), id="navigation"
+            ),
+        ],
+    )
+    def test_record(self, benchmark, record) -> None:
+        """One call on a new builder, the cost of settling its argument."""
+        built = benchmark(lambda: record(Patches.versioned("9f3c2e1b")))
+        assert built.version == "9f3c2e1b"
 
     @pytest.mark.benchmark(group="partial.envelope")
     def test_meta_over_the_site_defaults(self, benchmark) -> None:

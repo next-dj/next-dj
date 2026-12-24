@@ -2,7 +2,7 @@
 
 A self-hosted dashboard that watches the framework from the inside. Signals from nine framework subsystems land in eighteen receivers, accumulate in an in-process counter store, and surface in a table, a Chart.js bar chart, or a React sparkline. Five more receivers turn the realtime signals into Prometheus series behind a `/metrics/` endpoint. Nothing here monkey-patches the framework, every hook is a documented extension point.
 
-The page tree is `obs/pages/`. The components live next to the pages that use them. The `JS_CONTEXT_SERIALIZER` setting points at a custom class. Two pages declare their CDN dependencies through page-level `scripts = [...]` lists so the framework collects them, dedupes them, and emits them through `{% collect_scripts %}` ahead of every widget's co-located file. One of those lists also holds a staticfiles name beside a vendor URL, and an opt-in profile runs the project on `ManifestStaticFilesStorage` so the name picks up a content hash the hardcoded path never would. Two co-located widgets read `window.Next.context.<key>`, the sparkline through a per-decorator serializer override that wraps the payload in a versioned envelope, the bar chart flat through the global default. The entire frontend arrives from CDNs, so the dashboard runs without `npm`. The asset collector picks up `.css`, `.js`, and `.jsx` files, the last through a custom `BabelJsxBackend` that emits `<script type="text/babel">` tags.
+The page tree is `obs/pages/`. The components live next to the pages that use them. The `JSON_SERIALIZER` setting points at a custom class. Two pages declare their CDN dependencies through page-level `scripts = [...]` lists so the framework collects them, dedupes them, and emits them through `{% collect_scripts %}` ahead of every widget's co-located file. One of those lists also holds a staticfiles name beside a vendor URL, and an opt-in profile runs the project on `ManifestStaticFilesStorage` so the name picks up a content hash the hardcoded path never would. Two co-located widgets read `window.Next.context.<key>`, the sparkline through a per-decorator serializer override that wraps the payload in a versioned envelope, the bar chart flat through the global default. The entire frontend arrives from CDNs, so the dashboard runs without `npm`. The asset collector picks up `.css`, `.js`, and `.jsx` files, the last through a custom `BabelJsxBackend` that emits `<script type="text/babel">` tags.
 
 ## What you will see
 
@@ -93,7 +93,7 @@ obs/
 ├── metrics.py                <- LocMemCache counter API, bucketed and cumulative, mean render times
 ├── backends.py               <- CountingComponentsBackend, BabelJsxBackend
 ├── asset_policies.py        <- InstrumentedDedup
-├── serializers.py            <- PydanticJsContextSerializer + WrappedJsContextSerializer
+├── serializers.py            <- ObsJsonSerializer + WrappedJsonSerializer
 ├── signals.py                <- eighteen counter receivers, four Prometheus receivers
 ├── exporter.py               <- Prometheus series, topic families, the scrape guard
 ├── realtime.py               <- obs:pulse topic, its authorizer, the `nudge` upstream handler
@@ -217,23 +217,23 @@ That manifest is also where the asset version of a partial response comes from, 
 
 `TestManifestStorage` in [`tests/test_integration.py`](tests/test_integration.py) runs `collectstatic` into a temporary root under that profile and asserts the rendered page against it, so the hashing path is exercised by `make test-examples` rather than described here and left to rot. It also asserts that the collected tree holds no Python module, which is what lets the command above run without ignore flags.
 
-### 5. The pluggable JS context serializer at three levels
+### 5. The pluggable JSON serializer at three levels
 
 ```python
 NEXT_FRAMEWORK = {
     ...,
-    "JS_CONTEXT_SERIALIZER": "obs.serializers.PydanticJsContextSerializer",
+    "JSON_SERIALIZER": "obs.serializers.ObsJsonSerializer",
 }
 ```
 
-The global default produces flat JSON for every key reaching `window.Next.context`. Two callables override it with `WrappedJsContextSerializer`, which wraps the payload in `{"v": 1, "data": ...}`. The first override sits on a page-level `@context` in `obs/pages/stats/page.py`:
+The global default produces flat JSON for every key reaching `window.Next.context`. Two callables override it with `WrappedJsonSerializer`, which wraps the payload in `{"v": 1, "data": ...}`. The first override sits on a page-level `@context` in `obs/pages/stats/page.py`:
 
 ```python
 @context(
     "live_stats",
     inherit_context=True,
     serialize=True,
-    serializer=WrappedJsContextSerializer(),
+    serializer=WrappedJsonSerializer(),
 )
 def live_stats(window: str = "5m") -> dict[str, Any]: ...
 ```
@@ -241,9 +241,7 @@ def live_stats(window: str = "5m") -> dict[str, Any]: ...
 The second sits on a `@component.context` in `_components/sparkline/component.py`:
 
 ```python
-@component.context(
-    "totals_chart", serialize=True, serializer=WrappedJsContextSerializer()
-)
+@component.context("totals_chart", serialize=True, serializer=WrappedJsonSerializer())
 def totals_chart(totals: dict[str, int]) -> dict[str, Any]: ...
 ```
 

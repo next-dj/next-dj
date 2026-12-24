@@ -101,7 +101,8 @@ Next.on("context-updated", () => {
 
 An in-place update that leaves the `<span>` alone still changes the value, so the second listener is needed.
 
-- The value must be JSON-encodable. Return a `dict`, a `list` or a scalar, not a model or a `QuerySet`.
+- The value must be JSON-encodable. Return a `dict`, a `list` or a scalar, not a model or a `QuerySet`. Dates, `Decimal`, `UUID` and lazy strings arrive as strings, and `NaN` raises `TypeError`. Send an integer id above 2**53 as a string, because JavaScript rounds it.
+- A pydantic model is refused by default. Set `"JSON_SERIALIZER": "next.serializers.PydanticJsonSerializer"` in `NEXT_FRAMEWORK`, and `serialize=True` and the values of `Patches` take models without `model_dump()`.
 - Read `Next.context` inside the callback. A navigation replaces its values, and a copy taken at load time goes stale. The `context-updated` callback receives `{ context, changed }`.
 - Everything serialized is visible in the page source, so publish no secrets and no fields the user may not see.
 

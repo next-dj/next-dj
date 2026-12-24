@@ -14,6 +14,7 @@ from next.pages import Context, Page, PageContextShapeError
 from next.pages.context import ContextByDefaultProvider
 from next.pages.graph import blaming
 from next.pages.registry import ContextBinding, PageContextEntry, PageContextRegistry
+from next.serializers import DjangoJsonSerializer
 from tests.support import inspect_parameter, record_path_calls
 from tests.support.graphs import (
     CARRIER,
@@ -629,31 +630,34 @@ class TestPageContextRegistrySerialize:
         result = registry.collect_context(path)
         assert result.js_context["shared"] == "from_dict"
 
-    def test_serialized_names_match_the_full_run(self, registry, tmp_path) -> None:
-        """The static names equal the js_context keys a full run publishes."""
+    def test_published_matches_the_full_run(self, registry, tmp_path) -> None:
+        """The static answer names the keys and serializers a full run publishes."""
         path = tmp_path / "page.py"
+        chosen = DjangoJsonSerializer()
         registry.register_context(path, "own", lambda: 1, serialize=True)
-        registry.register_context(path, "shared", lambda: 2, serialize=True)
+        registry.register_context(
+            path, "shared", lambda: 2, serialize=True, serializer=chosen
+        )
         registry.register_context(path, "plain", lambda: 3)
         registry.register_context(path, None, lambda: {"spread": 4})
-        names = registry.serialized_names(path)
-        assert names == frozenset({"own", "shared"})
-        assert names == frozenset(registry.collect_context(path).js_context)
+        published = registry.published(path)
+        result = registry.collect_context(path)
+        assert published == {"own": None, "shared": chosen}
+        assert published.keys() == result.js_context.keys()
+        assert result.js_context_serializers == {"shared": chosen}
 
-    def test_serialized_names_are_unknown_for_a_keyless_spread(
+    def test_published_is_unknown_for_a_keyless_spread(
         self, registry, tmp_path
     ) -> None:
         """A keyless serialized callable leaves the names to a run."""
         path = tmp_path / "page.py"
         registry.register_context(path, "own", lambda: 1, serialize=True)
         registry.register_context(path, None, lambda: {"spread": 2}, serialize=True)
-        assert registry.serialized_names(path) is None
+        assert registry.published(path) is None
 
-    def test_serialized_names_of_an_unregistered_page_are_empty(
-        self, registry, tmp_path
-    ) -> None:
+    def test_an_unregistered_page_publishes_nothing(self, registry, tmp_path) -> None:
         """A page with no callable serializes nothing."""
-        assert registry.serialized_names(tmp_path / "page.py") == frozenset()
+        assert registry.published(tmp_path / "page.py") == {}
 
     def test_js_context_empty_when_no_serialize(self, registry, tmp_path) -> None:
         """js_context is empty when no context function uses serialize=True."""

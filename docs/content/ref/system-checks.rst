@@ -150,6 +150,7 @@ The unknown-key probe behind :checkcode:`next.conf.E001`, ``errors_for_unknown_k
 ``RunMemo`` holds one value a check run builds once, kept while its key is the same object and dropped when the ``CHECK_RUN`` source of ``next.checks.common`` moves, which ``forget_run_memos`` and ``reset_framework`` do.
 
 ``class_problem(dotted, base)`` and ``callable_problem(dotted)`` answer why a dotted path of a setting names no subclass of ``base`` or no callable, which every check of a seam path words its error from.
+``instance_problem(dotted, base)`` asks the same and builds the class without arguments, for a setting whose class takes none.
 They live in ``next.conf.imports`` beside the imports they probe, so a runtime loader such as the compression manager reads them without the checks layer, and a checks module imports them from there.
 ``misplaced_errors`` reports each ``page.py`` or ``component.py`` declaration made outside its module kind, and ``misplaced_error`` words the error of one such call.
 
@@ -268,6 +269,7 @@ Assets
 ~~~~~~
 
 ``next.assets.checks`` owns :checkcode:`next.assets.E007` for the injection policy, :checkcode:`next.assets.E008` for a tag template ``.format`` cannot fill, :checkcode:`next.assets.E012` for two co-located page-tree or component files that share one static name, :checkcode:`next.assets.W011` for a runtime bundle the storage cannot serve, :checkcode:`next.assets.W014` for a page tree that has no static key, and :checkcode:`next.assets.W015` for the co-located assets of a layout above the page tree root.
+It also reports a ``JSON_SERIALIZER`` path that names no usable class as :checkcode:`next.conf.E004`.
 
 .. automodule:: next.assets.checks
    :members:

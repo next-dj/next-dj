@@ -675,7 +675,11 @@ async def test_websocket_shows_members_only_to_an_identifying_ticket(
     ]
 
 
-@pytest.mark.parametrize("malformed", ["not json", "[1]"])
+@pytest.mark.parametrize(
+    "malformed",
+    ["not json", "[1]", '{"id":NaN}', '{"id":"\\ud800"}'],
+    ids=["garbage", "array", "nan", "surrogate"],
+)
 def test_redis_snapshot_skips_a_malformed_member_and_keeps_the_others(
     server, clock: ServerClock, malformed: str, caplog
 ) -> None:

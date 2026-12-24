@@ -13,14 +13,16 @@ from django.test import override_settings
 
 from next import forms as next_forms
 from next.components import ComponentInfo, FileComponentsBackend
+from next.components.manager import components_manager
 from next.forms.backends import FormActionBackend, RegistryFormActionBackend
 from next.pages.manager import page
 from next.partial import Envelope, PartialProtocolBackend, checks
 from next.partial.registry import register_patch_op
-from next.testing import reset_framework
+from next.testing import override_next_settings, reset_framework
 from tests.support import (
     PARTIAL_ROUTER_MANAGER_TARGETS,
     RootPagesRouter,
+    default_page_router_config,
     next_framework_settings_stand_in,
     patch_checks_components_manager,
     patch_checks_route_manager_with_routers,
@@ -530,6 +532,21 @@ class TestZoneReadsCheck:
     ) -> None:
         page_file = _page_dir(tmp_path, "zone_ok")
         with _context_pages((page_file, source, body)):
+            assert checks.check_zone_reads_declared() == []
+
+    def test_a_component_of_the_page_tree_is_read_before_any_router_walk(
+        self, tmp_path: Path
+    ) -> None:
+        page_file = _page_dir(tmp_path, "zone_component")
+        folder = page_file.parent / "_components"
+        folder.mkdir()
+        (folder / "row.djx").write_text("<p>{{ rows }}</p>")
+        body = '{% zone "table" %}{% component "row" %}{% endzone %}'
+        page_file.write_text(_ROWS_AND_TITLE)
+        template_path = page_file.parent / "template.djx"
+        template_path.write_text(body)
+        with override_next_settings(PAGE_BACKENDS=default_page_router_config(tmp_path)):
+            assert components_manager.get_component("row", template_path) is None
             assert checks.check_zone_reads_declared() == []
 
 

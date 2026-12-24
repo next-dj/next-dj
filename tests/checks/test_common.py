@@ -22,7 +22,7 @@ from next.checks.common import (
     registration_file_errors,
     takes_request,
 )
-from next.conf.imports import callable_problem, class_problem
+from next.conf.imports import callable_problem, class_problem, instance_problem
 from next.deps import current_resolver
 from next.deps.introspect import introspect_key
 from next.deps.resolver import forget_dep_caches
@@ -30,7 +30,7 @@ from next.discovery import _page_backends_for_watch, _state, forget_watch_state
 from next.errors import AsyncCallableError
 from next.pages.codes import E_PAGE_CONTEXT_UNCOLLECTED
 from next.pages.loaders import _page_roots, forget_page_roots
-from next.router import NavigationCut
+from next.router import NavigationCut, VerifiedCut
 from next.testing import reset_framework
 from next.urls import PageBackend, PageRoot, checks as urls_checks
 from next.urls.checks import check_reverse_name_collisions, check_url_patterns
@@ -109,6 +109,14 @@ class TestRunMemo:
         assert memo.get(key, lambda: "after") == "after"
 
 
+class _UnbuildableCut(VerifiedCut):
+    """A concrete cut whose constructor raises."""
+
+    def __init__(self) -> None:
+        msg = "no cut"
+        raise RuntimeError(msg)
+
+
 class TestDottedPaths:
     """A dotted settings path is checked for what it names, never raising."""
 
@@ -130,6 +138,23 @@ class TestDottedPaths:
         else:
             assert found is not None
             assert found.startswith(problem)
+
+    @pytest.mark.parametrize(
+        ("dotted", "problem"),
+        [
+            ("next.router.VerifiedCut", None),
+            ("next.router.NavigationCut", "is an abstract class"),
+            (
+                f"{__name__}._UnbuildableCut",
+                "cannot be instantiated (RuntimeError: no cut)",
+            ),
+        ],
+        ids=["usable", "abstract", "raising"],
+    )
+    def test_a_path_built_without_arguments(
+        self, dotted: str, problem: str | None
+    ) -> None:
+        assert instance_problem(dotted, NavigationCut) == problem
 
     @pytest.mark.parametrize(
         ("dotted", "problem"),

@@ -23,8 +23,7 @@ from django.forms import (
 from django.forms.widgets import ChoiceWidget
 
 from next.checks import NEXT, register
-from next.components.facade import get_component
-from next.components.manager import components_manager
+from next.components.sources import get_components_manager
 from next.forms.codes import (
     W_FORMS_WIDGET_COMPONENT_UNREGISTERED,
     W_FORMS_WIDGET_FIELD_TYPE,
@@ -64,10 +63,9 @@ def check_component_widget_components(
 ) -> list[CheckMessage]:
     """Warn when a component widget names a component that does not resolve."""
     fields = list(_iter_component_fields())
+    manager = get_components_manager()
     registered = {
-        info.name
-        for backend in components_manager.backends
-        for info in backend.iter_components()
+        info.name for backend in manager.backends for info in backend.iter_components()
     }
     reported: set[int] = set()
     messages: list[CheckMessage] = []
@@ -76,7 +74,7 @@ def check_component_widget_components(
         # A subclass shares the field object, so an inherited field is reported once.
         if id(item.field) in reported or (item.anchor is None and name in registered):
             continue
-        if get_component(name, item.anchor or project_anchor()) is None:
+        if manager.get_component(name, item.anchor or project_anchor()) is None:
             reported.add(id(item.field))
             messages.append(
                 W_FORMS_WIDGET_COMPONENT_UNREGISTERED.emit(

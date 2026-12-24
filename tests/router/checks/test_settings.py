@@ -1,5 +1,6 @@
 import pytest
 
+from next.router import VerifiedCut
 from next.router.checks import (
     check_router_seams,
     check_router_settings,
@@ -39,6 +40,13 @@ class TestSettings:
         )
 
 
+class _UnbuildableCut(VerifiedCut):
+    """A concrete cut that the framework cannot build, as it takes an argument."""
+
+    def __init__(self, depth: int) -> None:
+        self.depth = depth
+
+
 class TestSeams:
     """`next.conf.E004` names a seam path that names no usable class."""
 
@@ -51,6 +59,7 @@ class TestSeams:
             ({"DIGEST": "next.router.VerifiedCut"}, "is no subclass of ChromeDigest"),
             ({"CUT": "next.router.NavigationCut"}, "is an abstract class"),
             ({"SHED": "next.router.ChromeDigest"}, "is no subclass of ZoneShed"),
+            ({"CUT": f"{__name__}._UnbuildableCut"}, "cannot be instantiated"),
         ],
     )
     def test_an_unusable_path(self, scope: dict[str, object], problem: str) -> None:

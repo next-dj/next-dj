@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import inspect
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from django.utils.module_loading import import_string
 
@@ -58,11 +58,21 @@ def import_backend_class(dotted_path: str) -> type[Any]:
         raise ImportError(msg) from exc
 
 
+def protocol_methods(base: type) -> tuple[str, ...]:
+    """Return the methods a protocol asks of a class, none for a base to subclass."""
+    if Protocol not in base.__bases__:
+        return ()
+    return tuple(sorted(getattr(base, "__abstractmethods__", ())))
+
+
 def class_fault(klass: object, base: type) -> str | None:
     """Return why `klass` is no concrete subclass of `base`, `None` when it is one."""
     if not isinstance(klass, type):
         return "names no class"
     if not issubclass(klass, base):
+        methods = protocol_methods(base)
+        if methods:
+            return f"defines no {', '.join(methods)}, which {base.__name__} asks for"
         return f"is no subclass of {base.__name__}"
     if inspect.isabstract(klass):
         return "is an abstract class"
@@ -76,6 +86,27 @@ def class_problem(dotted: str, base: type) -> str | None:
     except ImportError as exc:
         return import_problem(exc)
     return class_fault(klass, base)
+
+
+def _build(klass: Callable[[], object]) -> None:
+    """Build `klass` and drop it, any failure of the constructor a TypeError."""
+    try:
+        klass()
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}"
+        raise TypeError(msg) from exc
+
+
+def instance_problem(dotted: str, base: type) -> str | None:
+    """Return why `dotted` builds no `base` without arguments, `None` when it does."""
+    problem = class_problem(dotted, base)
+    if problem is not None:
+        return problem
+    try:
+        _build(import_backend_class(dotted))
+    except TypeError as exc:
+        return f"cannot be instantiated ({exc})"
+    return None
 
 
 def callable_problem(dotted: str) -> str | None:

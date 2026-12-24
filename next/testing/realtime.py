@@ -35,6 +35,7 @@ from next.realtime.messages import Message
 from next.realtime.signals import message_published
 from next.realtime.tickets import TicketGrant, issue_ticket
 from next.realtime.transports import announce_websocket, withdraw_websocket
+from next.serializers import loads
 
 from .capture import SignalRecorder
 from .patching import override_next_settings
@@ -45,7 +46,7 @@ _MEMORY_BROKER = "next.realtime.MemoryBroker"
 
 def _json_object(text: object) -> dict[str, object]:
     """Decode one text frame that must carry a JSON object."""
-    match json.loads(text) if isinstance(text, str) else text:
+    match loads(text) if isinstance(text, str) else text:
         case dict() as payload:
             return cast("dict[str, object]", payload)
         case other:
@@ -309,7 +310,7 @@ def _answer(
     if not isinstance(text, str):
         return None
     try:
-        frame = json.loads(text)
+        frame = loads(text)
     except ValueError:
         return None
     if (

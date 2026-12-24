@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, cast, override
 from next.backends import (
     BackendListManager,
     backend_entries,
+    build_setting,
     load_backends,
-    resolve_setting_class,
 )
 from next.caches import FRAMEWORK
 
@@ -32,9 +32,9 @@ if TYPE_CHECKING:
     from .info import ComponentInfo
 
 
-def _configured_template_loader_class() -> type[ComponentTemplateLoader]:
-    """Return the class named by `NEXT_FRAMEWORK["COMPONENT_TEMPLATE_LOADER"]`."""
-    return resolve_setting_class(
+def _configured_template_loader() -> ComponentTemplateLoader:
+    """Build the loader named by `NEXT_FRAMEWORK["COMPONENT_TEMPLATE_LOADER"]`."""
+    return build_setting(
         "COMPONENT_TEMPLATE_LOADER",
         base=ComponentTemplateLoader,
         # The import helper would hit a half-initialised `next.components` package.
@@ -58,7 +58,7 @@ class ComponentsManager(BackendListManager[ComponentsBackend]):
             return
 
         # Read here, not per render, because a settings reload drops the pipeline whole.
-        tl = _configured_template_loader_class()()
+        tl = _configured_template_loader()
         self._template_loader = tl
         simple = SimpleComponentRenderer(tl)
         composite = CompositeComponentRenderer(tl)

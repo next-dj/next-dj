@@ -1,6 +1,6 @@
 """Exceptions the partial pipeline raises when a caller breaks a wire contract."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from django.core.exceptions import DisallowedRedirect, PermissionDenied
 
@@ -90,6 +90,39 @@ class UnknownPatchOpError(LookupError):
             f'Patch op "{name}" is not registered. Register it with '
             "register_patch_op() before emitting it."
         )
+
+
+class PatchValueError(ValueError):
+    """Raised when a `Patches` method is given a value the envelope cannot carry.
+
+    The call raises rather than the response, so the traceback names the author's line.
+    """
+
+    template: ClassVar[str] = (
+        "{where} got a value JSON cannot carry. {reason}. {advice}"
+    )
+
+    def __init__(self, where: str, reason: object, advice: str = "") -> None:
+        """Store the argument as the call names it and why it was refused.
+
+        `advice` closes the message, as no setting reaches a value the framework writes.
+        """
+        self.where = where
+        self.reason = reason
+        super().__init__(
+            self.template.format(
+                where=where, reason=str(reason).rstrip("."), advice=advice
+            )
+        )
+
+
+class PatchArgumentError(PatchValueError):
+    """Raised when an argument of a `Patches` method is of the wrong kind.
+
+    Its `reason` says what the argument takes, as no serializer would help.
+    """
+
+    template = "{where} takes {reason}."
 
 
 class ReservedPatchKeyError(ValueError):
@@ -277,6 +310,8 @@ __all__ = [
     "ForeignPageNotAuthorizedError",
     "LayerHrefWithoutZoneError",
     "OriginUnavailableError",
+    "PatchArgumentError",
+    "PatchValueError",
     "RelativeHrefError",
     "ReservedContextKeyError",
     "ReservedEventNameError",

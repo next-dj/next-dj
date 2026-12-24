@@ -5,7 +5,6 @@ from django.conf import settings
 from django.core.checks import run_checks
 from django.test import override_settings
 
-from next.assets.checks import check_js_context_serializer
 from next.checks import NEXT
 from next.conf.checks import (
     _TYPED_KEYS,
@@ -34,6 +33,7 @@ VALID_TYPED_VALUES: dict[str, object] = {
     "DEPENDENCY_RESOLVER": "next.deps.DependencyResolver",
     "DEV_SERVER": "next.server.asgi.UvicornServer",
     "COMPONENT_TEMPLATE_LOADER": "next.components.CachedComponentTemplateLoader",
+    "JSON_SERIALIZER": "next.serializers.DjangoJsonSerializer",
     "CSRF_DELIVERY": "auto",
     "NEXT_JS_OPTIONS": {},
     "METADATA": {},
@@ -193,7 +193,6 @@ class TestKeysWithDedicatedRawChecks:
             "FORM_WIZARD_BACKEND",
             "FORM_ANCHOR_FILES",
             "FORM_ACTION_BACKENDS",
-            "JS_CONTEXT_SERIALIZER",
             "PARTIAL_BACKENDS",
         }
     )
@@ -212,7 +211,6 @@ class TestKeysWithDedicatedRawChecks:
                 "FORM_WIZARD_BACKEND": "oops",
                 "FORM_ANCHOR_FILES": 42,
                 "FORM_ACTION_BACKENDS": "oops",
-                "JS_CONTEXT_SERIALIZER": 42,
                 "PARTIAL_BACKENDS": "oops",
             }
         ):
@@ -222,7 +220,6 @@ class TestKeysWithDedicatedRawChecks:
             assert [m.id for m in check_form_action_backends_configuration()] == [
                 "next.forms.E028"
             ]
-            assert [m.id for m in check_js_context_serializer()] == ["next.assets.W003"]
             assert [m.id for m in check_partial_backends_is_a_list()] == [
                 "next.partial.E020"
             ]

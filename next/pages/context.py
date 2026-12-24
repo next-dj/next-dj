@@ -21,9 +21,9 @@ from next.deps.objects import names_object
 if TYPE_CHECKING:
     import inspect
 
-    from next.assets.serializers import JsContextSerializer
     from next.deps import ResolutionContext
     from next.deps.plan import ParameterFiller, Reach
+    from next.serializers import JsonSerializer
 
 
 _CONTEXT_DEFAULT_UNSET: object = object()
@@ -49,7 +49,7 @@ class ContextResult:
 
     context_data: dict[str, Any]
     js_context: dict[str, Any]
-    js_context_serializers: dict[str, JsContextSerializer] = field(default_factory=dict)
+    js_context_serializers: dict[str, JsonSerializer] = field(default_factory=dict)
 
 
 class ContextByDefaultProvider(RegisteredParameterProvider):

@@ -277,7 +277,7 @@ Its list of known exceptions is empty, so a new import that breaks a contract fa
    * - Layer
      - Areas
    * - foundation
-     - The flat cross-area modules (``next.backends``, ``next.caches``, ``next.connections``, ``next.diagnostics``, ``next.discovery``, ``next.djx``, ``next.errors``, ``next.grammar``, ``next.html``, ``next.identity``, ``next.intercept``, ``next.interpolation``, ``next.introspect``, ``next.lifecycle``, ``next.manifest``, ``next.marks``, ``next.paths``, ``next.ports``, ``next.reads``, ``next.requests``, ``next.seeding``, ``next.stamps``, ``next.streams``, ``next.urlconfs``, ``next.utils``, ``next.wire``), plus ``next.conf``, ``next.site``, and the check tags of ``next.checks``.
+     - The flat cross-area modules (``next.backends``, ``next.caches``, ``next.connections``, ``next.diagnostics``, ``next.discovery``, ``next.djx``, ``next.errors``, ``next.grammar``, ``next.html``, ``next.identity``, ``next.intercept``, ``next.interpolation``, ``next.introspect``, ``next.lifecycle``, ``next.manifest``, ``next.marks``, ``next.paths``, ``next.ports``, ``next.reads``, ``next.requests``, ``next.seeding``, ``next.serializers``, ``next.stamps``, ``next.streams``, ``next.urlconfs``, ``next.utils``, ``next.wire``), plus ``next.conf``, ``next.site``, and the check tags of ``next.checks``.
    * - kernel
      - ``next.bridge``, ``next.permissions``, ``next.csrf``, ``next.transactions``, and ``next.compression`` at the bottom, then ``next.deps``, ``next.boundaries``, ``next.components``, ``next.pages``, ``next.assets``, ``next.forms``, and ``next.urls`` in that order.
    * - protocol

@@ -9,7 +9,11 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 
 from next.checks import NEXT
-from next.components import ComponentInfo, FileComponentsBackend
+from next.components import (
+    ComponentInfo,
+    ComponentTemplateLoader,
+    FileComponentsBackend,
+)
 from next.components.checks import (
     check_component_context_registration_files,
     check_component_context_reserved_parameters,
@@ -582,6 +586,13 @@ class TestPageTreeComponentsReachTheChecks:
             assert manager._walk_registered_folders == set()
 
 
+class _UnbuildableLoader(ComponentTemplateLoader):
+    """A loader the framework cannot build, as it takes an argument."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+
 class TestTemplateLoaderPath:
     """`next.conf.E004` fires when `COMPONENT_TEMPLATE_LOADER` names no loader."""
 
@@ -590,8 +601,9 @@ class TestTemplateLoaderPath:
         [
             ("no.such.Loader", "does not import"),
             ("pathlib.Path", "is no subclass of ComponentTemplateLoader"),
+            (f"{__name__}._UnbuildableLoader", "cannot be instantiated"),
         ],
-        ids=["unimportable", "wrong_kind"],
+        ids=["unimportable", "wrong_kind", "unbuildable"],
     )
     def test_an_unusable_path_errors(self, dotted: str, problem: str) -> None:
         mock_ns = _stand_in(COMPONENT_TEMPLATE_LOADER=dotted)

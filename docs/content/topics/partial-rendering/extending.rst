@@ -49,6 +49,7 @@ Register the name once on the server.
 ``register_patch_op`` runs at import, so a page module or an app ``ready`` hook is a natural home.
 ``op(name, **payload)`` emits the verb with an open payload the handler reads on the client.
 A payload key may be anything except the structural keys ``op``, ``target``, and ``html``, which raise ``ReservedPatchKeyError``.
+A payload value is any the project serializer writes, see :ref:`ref-partial-values`.
 
 Supply the handler on the client through a co-located asset.
 
@@ -191,11 +192,12 @@ It is the seam for a server-authored signal that no morph expresses, a notificat
        order = form.save()
        return (
            Patches(request)
-           .event("order-placed", {"id": order.pk, "total": str(order.total)})
+           .event("order-placed", {"id": order.pk, "total": order.total})
            .toast("Order placed", variant="success")
            .response()
        )
 
+The detail is a mapping of the values :ref:`ref-serializers-values` lists, so the ``Decimal`` of ``order.total`` arrives as a string such as ``"9.50"``.
 Consume it with a delegated document listener or the ``Next.on`` bus.
 
 .. code-block:: javascript
@@ -273,9 +275,8 @@ The example below keeps compact JSON and wraps it in an object of its own, which
 .. code-block:: python
    :caption: wire/backends.py
 
-   import json
-
    from next.partial import Envelope, JsonPartialProtocolBackend
+   from next.serializers import dumps, loads
 
    class WrappedJsonBackend(JsonPartialProtocolBackend):
        """Carry every envelope inside a versioned wrapper object."""
@@ -283,11 +284,10 @@ The example below keeps compact JSON and wraps it in an object of its own, which
        content_type = "application/vnd.example.patches+json"
 
        def serialize_envelope(self, envelope: Envelope) -> bytes:
-           payload = {"wire": 1, "envelope": envelope.as_dict()}
-           return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+           return dumps({"wire": 1, "envelope": envelope.as_dict()}).encode()
 
        def deserialize_envelope(self, body: bytes) -> Envelope:
-           return Envelope.from_dict(json.loads(body.decode("utf-8"))["envelope"])
+           return Envelope.from_dict(loads(body.decode())["envelope"])
 
 
 .. code-block:: python
@@ -311,18 +311,17 @@ The ``PARTIAL_BACKENDS`` entry then names ``wire.streaming.StreamingWrappedJsonB
 .. code-block:: python
    :caption: wire/streaming.py, carrying stream metadata
 
-   import json
-
    from wire.backends import WrappedJsonBackend
 
    from next.partial import Envelope, StreamMeta
+   from next.serializers import dumps
 
    class StreamingWrappedJsonBackend(WrappedJsonBackend):
        """Carry the stream metadata inside the same wrapper."""
 
        def stream_data(self, envelope: Envelope, meta: StreamMeta) -> str:
            payload = {"wire": 1, "envelope": envelope.as_dict(), "meta": meta.as_dict()}
-           return json.dumps(payload, separators=(",", ":"))
+           return dumps(payload)
 
 Every SSE frame reaches ``Next.partial.parseHook`` registered for the backend's ``content_type``.
 A WebSocket ``patches`` frame reaches it too when its ``data`` is text.

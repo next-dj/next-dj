@@ -6,8 +6,10 @@ from django.test import RequestFactory, override_settings
 
 from next.assets import AssetCollector, CollectedAsset
 from next.assets.manager import get_asset_manager
+from next.urls import page_reverse_lazy
 from tests.support import (
     EMPTY_ASSET_CASES,
+    NAMESPACED_URLCONF,
     PREFIXED_BACKENDS,
     STATIC_NAME_CASES,
     EmptyAssetCase,
@@ -200,9 +202,30 @@ class TestUseTagsResolveNames:
         )
         assert [a.url for a in coll.assets_in_slot("styles")] == [reference]
 
-    def test_an_empty_value_never_reaches_the_backend(self) -> None:
-        _, coll = _render("{% load next_static %}{% use_style ref %}", {"ref": ""})
+    @pytest.mark.parametrize("case", EMPTY_ASSET_CASES, ids=lambda case: case.id)
+    def test_an_empty_value_never_reaches_the_backend(
+        self, case: EmptyAssetCase
+    ) -> None:
+        _, coll = _render(
+            "{% load next_static %}{% use_style ref %}", {"ref": case.reference}
+        )
         assert coll.assets_in_slot("styles") == ()
+
+    @pytest.mark.parametrize(
+        ("tag", "slot"),
+        [("use_style", "styles"), ("use_script", "scripts"), ("use_module", "scripts")],
+    )
+    def test_a_lazy_url_reaches_the_collector_as_a_plain_string(
+        self, tag: str, slot: str
+    ) -> None:
+        with override_settings(ROOT_URLCONF=NAMESPACED_URLCONF):
+            _, coll = _render(
+                "{% load next_static %}{% " + tag + " ref %}",
+                {"ref": page_reverse_lazy("zoned")},
+            )
+        (collected,) = coll.assets_in_slot(slot)
+        assert collected.url == "/zoned/"
+        assert type(collected.url) is str
 
     def test_two_spellings_of_one_asset_collapse_to_one(self) -> None:
         _, coll = _render(
@@ -224,6 +247,14 @@ class TestAssetTag:
     def test_a_ready_url_round_trips_byte_identical(self, reference: str) -> None:
         out, _ = _render("{% load next_static %}{% asset ref %}", {"ref": reference})
         assert out == reference
+
+    def test_a_lazy_url_renders_its_text(self) -> None:
+        with override_settings(ROOT_URLCONF=NAMESPACED_URLCONF):
+            out, _ = _render(
+                "{% load next_static %}{% asset ref %}",
+                {"ref": page_reverse_lazy("zoned")},
+            )
+        assert out == "/zoned/"
 
     def test_nothing_lands_on_the_collector(self) -> None:
         _, coll = _render('{% load next_static %}{% asset "css/app.css" %}')

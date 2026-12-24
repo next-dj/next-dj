@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from decimal import Decimal
 from functools import partial
 from pathlib import PurePosixPath
@@ -27,13 +28,13 @@ from next.assets.runtime import (
     payload_entry,
     payload_in_script,
 )
-from next.assets.serializers import resolve_serializer
+from next.serializers import resolve_serializer
 
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from next.assets.serializers import JsContextSerializer
+    from next.serializers import JsonSerializer
 
 
 URL = "/static/next/next.min.js"
@@ -41,8 +42,7 @@ BREAKOUT_URL = '/static/next.min.js"><script>alert(1)</script>'
 
 
 def _reference_init_payload(
-    js_context: Mapping[str, Any],
-    key_serializers: Mapping[str, JsContextSerializer] | None,
+    js_context: Mapping[str, Any], key_serializers: Mapping[str, JsonSerializer] | None
 ) -> str:
     """Reproduce the whole-dict or per-key init payload for byte-parity checks."""
     if not key_serializers:
@@ -111,6 +111,18 @@ class TestNextScriptBuilderDefaults:
         builder = NextScriptBuilder(URL)
         out = builder.init_script({"price": Decimal("1.00")})
         assert '"1.00"' in out
+
+    @pytest.mark.parametrize(
+        "key_serializers",
+        [None, {"x": _RawSeparatorSerializer()}],
+        ids=["default", "own"],
+    )
+    def test_init_script_refuses_a_value_json_cannot_carry(
+        self, key_serializers: dict[str, JsonSerializer] | None
+    ) -> None:
+        builder = NextScriptBuilder(URL)
+        with pytest.raises(ValueError, match="not JSON"):
+            builder.init_script({"x": math.nan}, key_serializers=key_serializers)
 
     def test_default_policy_is_auto(self) -> None:
         builder = NextScriptBuilder(URL)
@@ -368,7 +380,7 @@ class TestInitScriptGoldenParity:
         self,
         js_context: Mapping[str, Any],
         *,
-        key_serializers: Mapping[str, JsContextSerializer],
+        key_serializers: Mapping[str, JsonSerializer],
         encoded: Mapping[str, str],
     ) -> str:
         builder = NextScriptBuilder(URL)

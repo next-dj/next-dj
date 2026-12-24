@@ -37,6 +37,7 @@ _CURATED = frozenset(
         "PartialProtocolBackend",
         "PatchEventStream",
         "PatchResponse",
+        "PatchValueError",
         "Patches",
         "WindowPlan",
         "StreamMeta",

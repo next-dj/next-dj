@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -26,8 +25,10 @@ from next.partial.keys import (
     STATE_ATTR,
 )
 from next.partial.stream import END_EVENT, HELLO_EVENT
+from next.serializers import loads
 from next.testing.boundaries import HeldFailures, page_boundary, release_gates
 from next.testing.capture import SignalRecorder, capture_signals
+from next.testing.html import leading_json
 from next.testing.realtime import sse_events
 
 
@@ -41,7 +42,6 @@ if TYPE_CHECKING:
 
 _PUSH: Final = re.compile(r"\$nx(?:\|\|=\[\]\))?\.push\(")
 _PAD: Final = re.compile(r"(?:<!--[ A-Za-z0-9._]*-->)+\Z")
-_JSON: Final = json.JSONDecoder()
 _OPENING: Final = r'<(?P<tag>[A-Za-z][A-Za-z0-9-]*)\b[^>]*\sid="{ident}"[^>]*>'
 _KEYED: Final = re.compile(
     rf'id="(?P<id>b-[^"]+)" {BOUNDARY_ATTR}="[^"]+" '
@@ -180,8 +180,7 @@ def _pushed(text: str) -> object:
     found = _PUSH.search(text)
     if found is None:
         return None
-    payload, _end = _JSON.raw_decode(text, found.end())
-    return payload
+    return loads(leading_json(text, found.end()))
 
 
 def decoded(response: HttpResponseBase, writes: Sequence[bytes]) -> list[bytes]:
@@ -249,7 +248,7 @@ class StreamedPage:
         events, pending = sse_events(text)
         for event in events:
             name = event.event
-            payload = json.loads(event.data)
+            payload = cast("dict[str, Any]", loads(event.data))
             if name == HELLO_EVENT:
                 self.hello = payload
             elif name == END_EVENT:

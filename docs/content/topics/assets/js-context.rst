@@ -26,7 +26,7 @@ A component whose access check refuses the user publishes none of its ``serializ
 
 A value the active serializer cannot encode raises ``TypeError`` during rendering, when the collector registers it.
 The error names the offending key.
-See :ref:`Serialization for the browser <topics-context-serialization>` for the accepted shapes and the common materialisation patterns.
+See :ref:`ref-serializers-values` for the accepted values and :ref:`Serialization for the browser <topics-context-serialization>` for the common materialisation patterns.
 
 .. note::
 
@@ -37,15 +37,15 @@ Serializers
 -----------
 
 A serializer turns a Python value into JSON text.
-It implements the ``JsContextSerializer`` protocol, which has one method, ``dumps``.
+It implements the ``JsonSerializer`` protocol of ``next.serializers``, which has one method, ``dumps``.
 
 The framework ships the implementations below.
 
-``JsonJsContextSerializer``.
+``DjangoJsonSerializer``.
    The process-wide default.
    Encodes through Django ``DjangoJSONEncoder``.
 
-``PydanticJsContextSerializer``.
+``PydanticJsonSerializer``.
    Encodes Pydantic models through ``model_dump``.
    Falls back to ``DjangoJSONEncoder`` for plain values.
    Requires the ``pydantic`` package.
@@ -54,48 +54,26 @@ The framework ships the implementations below.
 Project-wide serializer
 -----------------------
 
-Set ``NEXT_FRAMEWORK["JS_CONTEXT_SERIALIZER"]`` to the dotted path of a serializer class.
+Set ``NEXT_FRAMEWORK["JSON_SERIALIZER"]`` to the dotted path of a serializer class.
 
 .. code-block:: python
    :caption: config/settings.py
 
    NEXT_FRAMEWORK = {
-       "JS_CONTEXT_SERIALIZER": "next.assets.PydanticJsContextSerializer",
+       "JSON_SERIALIZER": "next.serializers.PydanticJsonSerializer",
    }
 
-``resolve_serializer`` reads the setting on every call and builds one instance per dotted path, which every render shares until the settings reload.
-When the key is absent or set to an empty string the framework uses ``JsonJsContextSerializer``.
-Outside ``DEBUG`` and ``STRICT_LOADING`` a path that does not import, a class whose constructor raises, or an instance without ``dumps`` gives way to ``JsonJsContextSerializer`` with a logged error and a degraded render, see :ref:`topics-failure-containment`.
-Under ``DEBUG`` or ``STRICT_LOADING`` the same failure raises out of the render with a note naming ``JS_CONTEXT_SERIALIZER``.
+The framework builds one instance, which every render shares until the settings reload.
+The same instance writes the values of ``Patches`` operations, so a type it accepts travels in an event as it does in the context, see :doc:`/content/ref/serializers`.
 
-System checks
-~~~~~~~~~~~~~
-
-The warnings below cover ``JS_CONTEXT_SERIALIZER`` at startup, one condition per id.
-
-:checkcode:`next.assets.W003`.
-   The value is not a dotted-path string.
-
-:checkcode:`next.assets.W007`.
-   The dotted path cannot be imported.
-
-:checkcode:`next.assets.W008`.
-   The path imports into something that is not a class.
-
-:checkcode:`next.assets.W009`.
-   The class refuses to instantiate with no arguments.
-   ``PydanticJsContextSerializer`` reports here when the optional pydantic package is absent, because its constructor raises ``ImportError``.
-
-:checkcode:`next.assets.W010`.
-   The instance does not implement the ``JsContextSerializer`` protocol, a ``dumps(value) -> str`` method.
-
-Every one of them is skipped when the key is absent or set to an empty string.
+There is no fallback for a path that cannot serve, see :ref:`ref-settings-json-serializer`.
 
 Per-key serializer
 ------------------
 
 Pass ``serializer=`` on a single ``@context`` decorator to route one key through a custom serializer.
 The override applies only to that key.
+``Patches.context()`` writes the key through the same serializer, so the key keeps one form on a page render and in a patch.
 
 .. code-block:: python
    :caption: notes/pages/page.py
@@ -103,9 +81,9 @@ The override applies only to that key.
    from notes.serialization import load_featured_note
 
    from next import context
-   from next.assets import PydanticJsContextSerializer
+   from next.serializers import PydanticJsonSerializer
 
-   @context("featured", serialize=True, serializer=PydanticJsContextSerializer())
+   @context("featured", serialize=True, serializer=PydanticJsonSerializer())
    def featured() -> object:
        return load_featured_note()
 
@@ -113,13 +91,13 @@ The override applies only to that key.
 The collector routes the ``featured`` key through the supplied serializer and every other key through the project default.
 
 The ``serializer=`` parameter takes an already-instantiated object.
-``JS_CONTEXT_SERIALIZER`` in settings takes a dotted import path instead.
+``JSON_SERIALIZER`` in settings takes a dotted import path instead.
 
 .. note::
 
-   ``PydanticJsContextSerializer()`` imports pydantic at instantiation time.
-   Creating an instance at module level raises ``ImportError`` on startup when pydantic is not installed.
-   Use the ``JS_CONTEXT_SERIALIZER`` setting for a process-wide override that keeps the import lazy.
+   ``PydanticJsonSerializer()`` imports pydantic at instantiation time.
+   Creating an instance at module level raises ``ImportError`` when the module loads and pydantic is not installed.
+   Use the ``JSON_SERIALIZER`` setting for a process-wide override that keeps the import lazy.
 
 Writing a serializer
 --------------------
@@ -134,7 +112,7 @@ A serializer is any class with a ``dumps`` method.
    from django.core.serializers.json import DjangoJSONEncoder
 
    class CompactSerializer:
-       """Serialise context values with sorted keys for stable output."""
+       """Serialise values with sorted keys for stable output."""
 
        def dumps(self, value: object) -> str:
            return json.dumps(
@@ -144,8 +122,9 @@ A serializer is any class with a ``dumps`` method.
                sort_keys=True,
            )
 
-Point ``JS_CONTEXT_SERIALIZER`` at the dotted path of the class.
-The framework instantiates it once through ``resolve_serializer`` and shares that instance across renders, so it must hold no per-render state.
+Point ``JSON_SERIALIZER`` at the dotted path of the class.
+The framework instantiates it once and shares that instance across threads and renders, so it must hold no per-render state.
+The framework reads the text back and refuses one that is no strict JSON, such as a ``NaN`` that :func:`json.dumps` writes by default.
 
 Key conflict policy
 -------------------
@@ -429,6 +408,7 @@ Pass the result of ``collector.js_context_payload(reserved=RESERVED_PAYLOAD_KEYS
        NextScriptBuilder,
    )
    from next.conf import next_framework_settings
+   from next.serializers import dumps
 
    register = Library()
 
@@ -454,7 +434,7 @@ Pass the result of ``collector.js_context_payload(reserved=RESERVED_PAYLOAD_KEYS
            + builder.init_script(
                {**values, "$chunks": chunks},
                key_serializers=serializers,
-               encoded=encoded,
+               encoded={**encoded, "$chunks": dumps(chunks)},
                nonce=nonce,
            )
        )
@@ -463,6 +443,7 @@ A payload built this way carries no other reserved entry, because the asset mana
 A payload built from ``js_context()`` alone also keeps a project key of a reserved name, which is why the example reads ``js_context_payload`` instead.
 
 The example adds ``$chunks`` for the keys of ``LISTED_CHUNK_KEYS``, since without it the runtime has no URL for any chunk of the table above and ``Next.ready("scripts")`` rejects.
+It encodes that entry with ``dumps`` of ``next.serializers``, because ``init_script`` passes an entry without a fragment through ``JSON_SERIALIZER``.
 ``CHUNK_STATIC_PATHS`` also holds the declared needs ``boundaries``, ``reload``, ``more``, ``router``, and ``intent``, whose bundles a page loads by its own ``<script>`` tag or the router names, and which never belong in ``$chunks``.
 ``init_script`` writes the entries its ``shared`` argument holds after ``$chunks``, and only when the payload carries ``$chunks``.
 The example passes none, so its payload lacks ``$version``, ``$protocol``, ``$realtime`` and ``$stream``, which the page script providers add to a page under ``AUTO``, see :ref:`topics-extending-page-scripts`.
@@ -501,5 +482,5 @@ See also
 
    :doc:`/content/topics/context` for the ``@context`` decorator.
    :doc:`backends` for the ``JS_CONTEXT_POLICY`` option.
-   :doc:`/content/howto/override-the-js-context-serializer` for a recipe.
-   :doc:`/content/ref/assets` for the serializer API.
+   :doc:`/content/howto/override-the-json-serializer` for a recipe.
+   :doc:`/content/ref/serializers` for the serializer API and the accepted values.

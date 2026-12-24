@@ -44,6 +44,7 @@ LAYERS: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = (
                     "requests",
                     "ports",
                     "seeding",
+                    "serializers",
                     "site",
                     "stamps",
                     "streams",

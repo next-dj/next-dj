@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 from collections.abc import Callable
 from pathlib import Path
 
@@ -250,6 +251,11 @@ class TestDecodedAndCustomStreams:
         assert [chunk.id for chunk in page.chunks] == ["b-1"]
         assert page.ended is True
 
+    def test_a_chunk_that_is_no_strict_json_is_refused(self) -> None:
+        chunk = _script(_chunk("b-1", "inner", "<p>a</p>", d={"n": math.nan}))
+        with pytest.raises(ValueError, match="NaN is not JSON"):
+            StreamedPage([_SHELL.encode(), chunk], StreamingHttpResponse(iter(())))
+
     def test_a_stream_without_a_push_is_refused(self) -> None:
         writes = [_SHELL.encode(), b"<script>q.add({})</script></body></html>"]
         with pytest.raises(AssertionError, match="no chunk and no end marker"):
@@ -316,6 +322,10 @@ class TestStreamedPartial:
         )
         (chunk,) = page.chunks
         assert (chunk.state, chunk.kind, chunk.digest) == ("error", "error", "d")
+
+    def test_a_frame_that_is_not_strict_json_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="NaN is not JSON"):
+            _partial(_event("patch", {"e": math.nan}))
 
     def test_a_stream_cut_before_its_envelope_holds_no_shell(self) -> None:
         page = _partial(_event("hello", {"protocol": 2, "streamed": True}))

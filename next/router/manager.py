@@ -12,7 +12,7 @@ from django.conf import settings
 from django.urls import NoReverseMatch, get_script_prefix, reverse
 from django.utils.translation import get_language
 
-from next.backends import BackendRoot, resolve_setting_class
+from next.backends import BackendRoot, build_setting
 from next.caches import FORK, FRAMEWORK, ROUTES, SETTINGS, LruCache, lock
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.router import (
@@ -183,9 +183,9 @@ def _seam[T](
     """Build the backend a seam path names, read from `router_settings()`."""
     if dotted == FROZEN_DEFAULTS[SCOPE][key]:
         return shipped()
-    return resolve_setting_class(
+    return build_setting(
         key, scope=SCOPE, base=base, shipped=shipped, base_path=base_path
-    )()
+    )
 
 
 @dataclass(frozen=True, slots=True)

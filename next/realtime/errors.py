@@ -1,5 +1,7 @@
 """Errors raised while configuring realtime brokers and topics."""
 
+from typing import Final
+
 
 class InvalidTopicError(ValueError):
     """Raised when a topic name is malformed or uses a reserved prefix."""
@@ -13,16 +15,23 @@ class InvalidTopicError(ValueError):
         )
 
 
-class TopicPayloadError(ValueError):
-    """Raised when an envelope could expose subscriber-specific content."""
+_LOCAL_REFRESH: Final = (
+    "Topics accept only refresh, event, toast, and remove patches. Send "
+    "refresh(zone=...) so each subscriber loads its own HTML."
+)
 
-    def __init__(self, reason: str) -> None:
-        """Describe the rejected part and recommend a subscriber-local refresh."""
+
+class TopicPayloadError(ValueError):
+    """Raised when an envelope holds subscriber-specific content or an unusable value.
+
+    `reason` names the rejected part, with the cause JSON gave for a value.
+    """
+
+    def __init__(self, reason: str, advice: str = _LOCAL_REFRESH) -> None:
+        """Store why the envelope was refused and close the message with `advice`."""
         self.reason = reason
         super().__init__(
-            "Realtime topics accept only refresh, event, toast, and remove patches. "
-            f"Rejected because {reason}. Send refresh(zone=...) so each subscriber "
-            "loads its own HTML."
+            f"A realtime topic cannot carry this envelope because {reason}. {advice}"
         )
 
 

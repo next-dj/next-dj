@@ -17,6 +17,7 @@ Names and URLs
 --------------
 
 Every tag that takes an asset reference reads it as a Django staticfiles name when it has the shape of one and as a finished URL otherwise, see :doc:`name-resolution`.
+A context variable may hold a string or a lazy string, such as a URL from :func:`~django.urls.reverse_lazy`.
 
 .. warning::
 

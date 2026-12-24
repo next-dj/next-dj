@@ -20,11 +20,16 @@ from next.partial import Patches
 from next.realtime import BrokerConnectionError, Position, Presence, RedisBroker
 from next.realtime.hub import BrokerFeed
 from next.realtime.redis.codec import decode_message
-from tests.support.cases.realtime import INVALID_CONNECTION_LIMITS, INVALID_REDIS_URLS
+from tests.support.cases.realtime import (
+    INVALID_CONNECTION_LIMITS,
+    INVALID_REDIS_URLS,
+    LOOSE_VALUES,
+)
 from tests.support.logs import count_logged, logged
 from tests.support.realtime import (
     FakeServerBroker,
     ServerClock,
+    event_body,
     message_payload,
     refresh_envelope,
     silent_schedule,
@@ -537,6 +542,14 @@ _BODY = json.dumps(message_payload())
         pytest.param(
             'presence\n{"topic":"a","version":"v","published_at":1}\nx', id="count"
         ),
+        pytest.param(
+            'presence\n{"topic":"a","version":"v","published_at":NaN}\n1', id="head-nan"
+        ),
+        *(
+            pytest.param(f"3\ne1\n{event_body(value)}", id=f"body-{name}")
+            for name, value in LOOSE_VALUES.items()
+        ),
+        pytest.param(f"3\ne1\n{event_body('[' * 100_000)}", id="body-too-deep"),
     ],
 )
 def test_a_frame_no_broker_wrote_is_skipped_and_logged(

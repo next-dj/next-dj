@@ -58,17 +58,13 @@ STR_KEYS: Final[frozenset[str]] = frozenset(
         "CSRF_DELIVERY",
         "DEPENDENCY_RESOLVER",
         "DEV_SERVER",
+        "JSON_SERIALIZER",
         "ROUTE_VISIBILITY",
         "URL_NAME_TEMPLATE",
         "URL_RESOLVER",
     }
 )
-OPTIONAL_STR_KEYS: Final[frozenset[str]] = frozenset(
-    {"JS_CONTEXT_SERIALIZER", "ASSET_VERSION"}
-)
-WARNED_KEYS: Final[frozenset[str]] = frozenset({"JS_CONTEXT_SERIALIZER"})
-"""Keys whose reader falls back to its default and logs, so a misfit only warns."""
-
+OPTIONAL_STR_KEYS: Final[frozenset[str]] = frozenset({"ASSET_VERSION"})
 BOOL_KEYS: Final[frozenset[str]] = frozenset(
     {
         "STRICT_CONTEXT",
@@ -192,7 +188,6 @@ def mistyped(
         for key in defaults
         if user
         and key in user
-        and key not in WARNED_KEYS
         and _merged_value(key, user[key], defaults[key]) is UNSET
     }
 
@@ -206,7 +201,6 @@ __all__ = [
     "PATH_LIST_KEYS",
     "STR_KEYS",
     "UNSET",
-    "WARNED_KEYS",
     "accepted_value",
     "merge_user_settings",
     "misfit_sentence",

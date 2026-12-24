@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import AsyncIterator, Generator
 from dataclasses import dataclass, field
@@ -44,6 +43,7 @@ from next.router.markers import MAX_LAYOUTS, CutKind, Divergence
 from next.router.navigation import DECLARATION_BYTES
 from next.router.render import LAYOUTS_ATTR
 from next.router.signals import navigation_rendered
+from next.serializers import loads
 
 from .actions import resolve_action_url
 from .boundaries import HeldFailures, RecordedFailure, raise_first
@@ -310,7 +310,7 @@ def declared_layouts(document: str) -> str:
     if found is None:
         msg = "the document carries no layouts block, as the client router is off"
         raise LookupError(msg)
-    return _declaration(json.loads(found["chain"]))
+    return _declaration(cast("list[list[object]]", loads(found["chain"])))
 
 
 @dataclass(frozen=True, slots=True)

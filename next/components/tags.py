@@ -806,7 +806,8 @@ def component_reads(node: Node, reading: Reading) -> Reads:
     call = cast("ComponentNode", node)
     found = own_reads(node, reading)
     path = reading.path
-    info = None if path is None else get_component(call.name, path)
+    manager = reading.walk.components or components_manager
+    info = None if path is None else manager.get_component(call.name, path)
     if info is None:
         return found | opaque(node)
     inner = _body_reads(node, info, reading) | _boundary_reads(node, info, reading)

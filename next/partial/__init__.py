@@ -7,6 +7,7 @@ from .errors import (
     ForeignPageNotAuthorizedError,
     LayerHrefWithoutZoneError,
     OriginUnavailableError,
+    PatchValueError,
     UndeclaredReadError,
     UnknownZoneError,
 )
@@ -47,6 +48,7 @@ __all__ = [
     "Patch",
     "PatchEventStream",
     "PatchResponse",
+    "PatchValueError",
     "Patches",
     "StreamMeta",
     "UndeclaredReadError",

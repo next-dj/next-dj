@@ -199,7 +199,7 @@ Subclass the shipped class and name it in the setting. A signal receiver is enou
 | other asset tags or URLs per tenant | `ASSET_BACKENDS` | [write-an-asset-backend](https://next-dj.readthedocs.io/en/stable/content/howto/write-an-asset-backend.html) |
 | a new asset extension such as `.vue` | `default_kinds.register` in `ready()` | [add-a-new-asset-kind](https://next-dj.readthedocs.io/en/stable/content/howto/add-a-new-asset-kind.html) |
 | page bodies in another format | `TEMPLATE_LOADERS` | [add-a-custom-template-loader](https://next-dj.readthedocs.io/en/stable/content/howto/add-a-custom-template-loader.html) |
-| other types in the JavaScript context | `JS_CONTEXT_SERIALIZER` | [override-the-js-context-serializer](https://next-dj.readthedocs.io/en/stable/content/howto/override-the-js-context-serializer.html) |
+| other types in the JavaScript context and in patches | `JSON_SERIALIZER` | [override-the-json-serializer](https://next-dj.readthedocs.io/en/stable/content/howto/override-the-json-serializer.html) |
 | report contained failures to a tracker | `BOUNDARIES["REPORTER"]` | [send-boundary-failures-to-sentry-and-tracing](https://next-dj.readthedocs.io/en/stable/content/howto/send-boundary-failures-to-sentry-and-tracing.html) |
 | realtime over another message system | `REALTIME["BROKER"]` | [write-a-broker-backend](https://next-dj.readthedocs.io/en/stable/content/howto/write-a-broker-backend.html) |
 

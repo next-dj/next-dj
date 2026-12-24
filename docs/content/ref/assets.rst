@@ -7,7 +7,8 @@ Module summary
 --------------
 
 ``next.assets`` exposes the asset discovery, the request-scoped collector, and the configured asset backends.
-It also exposes the kind, stem, and placeholder registries, the ``next.min.js`` script builder, the staticfiles finder for co-located assets, and the JS context serializer.
+It also exposes the kind, stem, and placeholder registries, the ``next.min.js`` script builder, and the staticfiles finder for co-located assets.
+The serializer that writes the context values lives in ``next.serializers``, see :doc:`serializers`.
 ``default_stems`` is the process-wide ``StemRegistry`` instance that discovery reads the co-located file names from, and a project registers a stem of its own on it, see :doc:`/content/howto/add-a-custom-stem`.
 It also re-exports the dedup strategies ``DedupStrategy``, ``UrlDedup``, ``HashContentDedup``, and ``IdentityDedup`` and the JS context policies ``JsContextPolicy``, ``FirstWinsPolicy``, ``LastWinsPolicy``, ``RaiseOnConflictPolicy``, and ``DeepMergePolicy``, see :doc:`/content/topics/assets/deduplication` and :doc:`/content/topics/assets/js-context`.
 ``next.assets.runtime`` holds the script builder and the init payload keys, and ``next.assets.nonce`` the CSP nonce every tag carries.
@@ -113,12 +114,6 @@ Nonce
 The injector hands the nonce to the script builder and to every backend renderer as the ``nonce`` keyword, see :doc:`/content/security/csp-and-nonce`.
 
 .. automodule:: next.assets.nonce
-   :members:
-
-JS context serializer
-~~~~~~~~~~~~~~~~~~~~~
-
-.. automodule:: next.assets.serializers
    :members:
 
 Defaults

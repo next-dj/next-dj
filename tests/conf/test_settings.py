@@ -645,7 +645,7 @@ class TestMergedSettingsAreImmutable:
             ("URL_RESOLVER", "next.urls.TrieURLResolver"),
             ("DEPENDENCY_RESOLVER", "next.deps.DependencyResolver"),
             ("STRICT_CONTEXT", False),
-            ("JS_CONTEXT_SERIALIZER", None),
+            ("JSON_SERIALIZER", "next.serializers.DjangoJsonSerializer"),
             ("FORM_ANCHOR_FILES", None),
         ],
         ids=["template", "resolver", "deps", "strict", "serializer", "anchors"],

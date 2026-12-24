@@ -232,8 +232,8 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`add-a-custom-stem`
    Recognise additional filenames as page, layout, or component assets.
 
-:doc:`override-the-js-context-serializer`
-   Replace the default JSON serializer for the ``Next`` object.
+:doc:`override-the-json-serializer`
+   Send Pydantic models and other types to client code.
 
 :doc:`write-a-form-action-backend`
    Plug a new validation pipeline into the dispatcher.
@@ -296,7 +296,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    add-a-new-asset-kind
    add-a-custom-stem
    write-an-asset-backend
-   override-the-js-context-serializer
+   override-the-json-serializer
    build-a-custom-asset-backend
    handle-file-uploads
    use-modelform-for-crud

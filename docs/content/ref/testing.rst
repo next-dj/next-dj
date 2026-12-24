@@ -98,6 +98,7 @@ Client
 ``AsyncNextClient`` extends :class:`~django.test.AsyncClient` with the same shortcuts, and holds and re-raises contained failures the same way.
 Every shortcut is awaited except ``get_action_url``, and ``get_stream`` reads through ``aread_stream``.
 The module also ships ``envelope_of`` and ``PartialEnvelope`` for decoding patch responses.
+The helpers read strict JSON, so a body no browser parses, such as one with a ``NaN``, raises ``ValueError``.
 ``PartialEnvelope`` wraps a raw mapping, or envelope objects through ``PartialEnvelope.from_envelope(envelope)`` or the keyword form ``PartialEnvelope(envelope=envelope)``, and exposes ``version``, ``ops``, and ``assets``, plus ``op_verbs``, ``targets``, ``zone_targets``, ``form_targets``, ``form_meta``, ``toasts``, and ``html_for_zone`` for asserting on the server contract without parsing HTML.
 For a view built from objects, ``data`` serializes once and returns the same mapping on every read.
 ``zone_targets`` lists the zone of every op that addresses one, the ``zone`` a ``refresh`` names on itself included, so a published ``Patches(None).refresh(zone="results")`` reads as ``["results"]``.

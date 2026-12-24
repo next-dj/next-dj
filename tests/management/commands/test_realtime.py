@@ -161,7 +161,16 @@ class TestPublish:
             ((TOPIC, "--event", "next:ready"), 'Event name "next:ready" is reserved'),
             ((TOPIC, "--event", "e", "--data", "{"), "--data is not JSON."),
             ((TOPIC, "--event", "e", "--data", "[1]"), "--data must be a JSON object."),
-            ((TOPIC, "--event", "e", "--data", '{"n": NaN}'), "not JSON serializable"),
+            (
+                (TOPIC, "--event", "e", "--data", '{"n": NaN}'),
+                "--data is not JSON. NaN is not JSON.",
+            ),
+            (
+                (TOPIC, "--event", "e", "--data", '{"n": "\\ud800"}'),
+                "--data is not JSON. 'utf-8' codec can't encode",
+            ),
+            ((TOPIC, "--event", "e", "--data", "[" * 100_000), "--data is not JSON."),
+            ((TOPIC, "--refresh", "\udcff"), "Patches.refresh(zone=...) takes"),
             ((TOPIC, "--refresh", "a", "--data", "{}"), "--data needs --event."),
             ((TOPIC,), "one of the arguments --refresh --event is required"),
             ((TOPIC, "--refresh", "a", "--event", "e"), "not allowed with argument"),

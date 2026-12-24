@@ -18,7 +18,7 @@ from django.utils.safestring import SafeString
 from next.assets import AssetCollector
 from next.components.backends import ComponentsBackend
 from next.components.facade import get_component
-from next.components.manager import components_manager
+from next.components.sources import get_components_manager
 from next.forms import Form
 from next.forms.backends import ActionRegistration, FormActionBackend
 from next.forms.checks import (
@@ -43,8 +43,8 @@ from next.forms.wizard import FormWizard
 from next.pages.loaders import load_page_module
 from next.requests import next_of
 from next.seeding import RenderFrame
-from next.testing import override_component_backends
-from tests.support import write_page
+from next.testing import override_component_backends, override_next_settings
+from tests.support import default_page_router_config, write_page
 from tests.support.components import component_info, components_config, serve_components
 from tests.support.forms import echo_form, register_page_action, serve_form_backends
 
@@ -765,10 +765,10 @@ class TestCheckComponentWidgetComponents:
         for directory in (shared, folder, page):
             directory.mkdir(parents=True)
         (folder / "local.djx").write_text("local")
-        with override_component_backends(components_config(shared)):
-            components_manager.register_router_walk_folder(
-                folder, tmp_path / "pages", "ask"
-            )
+        with override_next_settings(
+            PAGE_BACKENDS=default_page_router_config(tmp_path / "pages"),
+            COMPONENT_BACKENDS=[components_config(shared)],
+        ):
             form_action_manager.register_action(
                 ActionRegistration(
                     name="local_form",
@@ -832,8 +832,8 @@ class TestCheckComponentWidgetComponents:
             def collect_visible_components(self, template_path):
                 return {"demand": component_info(template_path.parent, name="demand")}
 
-        assert components_manager.backends
-        with mock.patch.object(components_manager, "_backends", [_DemandBackend()]):
+        manager = get_components_manager()
+        with mock.patch.object(manager, "_backends", [_DemandBackend()]):
             assert check_component_widget_components() == []
 
 

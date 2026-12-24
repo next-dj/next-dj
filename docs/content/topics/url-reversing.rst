@@ -194,6 +194,7 @@ with_query
 ----------
 
 The helper takes a URL string and adds, replaces, or removes query parameters.
+A lazy URL from ``page_reverse_lazy`` resolves at the call, so the result is a plain string.
 
 .. code-block:: python
    :caption: query manipulation

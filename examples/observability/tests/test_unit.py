@@ -22,7 +22,7 @@ from obs.pages.stats.components.page import counters as components_counters
 from obs.pages.stats.forms.page import dispatched, validation_failed
 from obs.pages.stats.page import LIVE_TOTALS_ZONE, live_stats, live_zone, window
 from obs.pages.stats.pages.page import rows as page_rows
-from obs.serializers import PydanticJsContextSerializer, WrappedJsContextSerializer
+from obs.serializers import ObsJsonSerializer, WrappedJsonSerializer
 from obs.signals import (
     on_action_dispatched,
     on_action_registered,
@@ -233,26 +233,22 @@ class _PydanticPayload(BaseModel):
 
 
 class TestSerializerOverride:
-    """`WrappedJsContextSerializer` proves the override is visible in HTML."""
+    """`WrappedJsonSerializer` proves the override is visible in HTML."""
 
     def test_global_pydantic_serializer_dumps_plain_dict(self) -> None:
-        payload = PydanticJsContextSerializer().dumps({"k": [1, 2]})
+        payload = ObsJsonSerializer().dumps({"k": [1, 2]})
         assert payload == '{"k":[1,2]}'
 
     def test_global_pydantic_serializer_unwraps_basemodel(self) -> None:
-        encoded = PydanticJsContextSerializer().dumps(
-            _PydanticPayload(name="x", count=3)
-        )
+        encoded = ObsJsonSerializer().dumps(_PydanticPayload(name="x", count=3))
         assert json.loads(encoded) == {"name": "x", "count": 3}
 
     def test_wrapped_serializer_emits_envelope(self) -> None:
-        encoded = WrappedJsContextSerializer().dumps({"a": 1})
+        encoded = WrappedJsonSerializer().dumps({"a": 1})
         assert json.loads(encoded) == {"v": 1, "data": {"a": 1}}
 
     def test_wrapped_serializer_supports_basemodel(self) -> None:
-        encoded = WrappedJsContextSerializer().dumps(
-            _PydanticPayload(name="y", count=7)
-        )
+        encoded = WrappedJsonSerializer().dumps(_PydanticPayload(name="y", count=7))
         assert json.loads(encoded) == {"v": 1, "data": {"name": "y", "count": 7}}
 
 

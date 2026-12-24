@@ -25,7 +25,7 @@ from next.pages.nodes import (
 )
 from next.pages.paths import page_template_path
 from next.ports import render_deferred
-from next.reads import NOTHING, Reading, Reads
+from next.reads import NOTHING, Reading, Reads, Walk
 from next.seeding import seed_collector
 from next.stamps import all_fresh, snapshot
 from next.utils import template_edits_watched
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from django.template import Template
 
     from next.assets import AssetCollector
+    from next.components.manager import ComponentsManager
     from next.pages.loaders import BoundaryChain
 
     from .guards import Stamps
@@ -181,12 +182,14 @@ def batch_reads(
     page_path: "Path",
     zone_names: tuple[str, ...],
     zones: "Mapping[str, ZoneInfo]",
+    components: "ComponentsManager | None" = None,
 ) -> tuple[Reads, "Stamps"]:
     """Return what the named zones of a page read, with the files the read walked.
 
     A failure in a zone shows the `error.djx` of each page boundary enclosing it.
     """
-    reading = Reading(page_template_path(page_path), page_path)
+    walk = Walk(components=components)
+    reading = Reading(page_template_path(page_path), page_path, walk)
     found = NOTHING
     for name in zone_names:
         info = zones[name]

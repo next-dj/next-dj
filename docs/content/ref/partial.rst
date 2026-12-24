@@ -85,7 +85,7 @@ The autodoc blocks under `Public API`_ cover the Stable and Advanced tiers and p
 The ``signals`` and ``checks`` submodules are documented on the pages `Signals`_ and `System checks`_ point at.
 
 Stable.
-   ``Patches``, ``PatchResponse``, ``PatchEventStream``, ``render_zone``, ``ZoneRenderResult``, ``zone_requested``, ``is_partial_request``, ``partial_intent``, ``register_patch_op``, ``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, ``OriginUnavailableError``, and ``UndeclaredReadError``.
+   ``Patches``, ``PatchResponse``, ``PatchEventStream``, ``render_zone``, ``ZoneRenderResult``, ``zone_requested``, ``is_partial_request``, ``partial_intent``, ``register_patch_op``, ``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, ``OriginUnavailableError``, ``PatchValueError``, and ``UndeclaredReadError``.
    ``Envelope``, ``Patch``, ``Asset``, and ``FormMeta`` are the frozen value objects of the wire contract.
    ``NumberPager``, ``KeysetPager``, ``Paging``, and ``Window`` page a ``{% more %}`` list from a context callable.
    Import all of these from ``next.partial``.
@@ -184,6 +184,44 @@ A request without the ``MessageMiddleware`` gets the 303 alone, see :ref:`partia
 
 .. autoclass:: next.partial.FormMeta
    :members:
+
+.. _ref-partial-values:
+
+Accepted arguments
+~~~~~~~~~~~~~~~~~~
+
+The methods of ``Patches`` settle the arguments below at the call and record plain data.
+``head``, ``navigation``, ``replace_context``, ``set_csrf``, and ``set_form`` serve the framework, which passes them values that are plain already.
+A lazy string becomes text in the language active at that moment, and a later change of a list or a dict never reaches the client.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 45 40
+
+   * - Kind
+     - Arguments
+     - Accepts
+   * - Text
+     - The ``text`` and ``variant`` of ``toast``, the ``text`` of ``title``, the ``name`` of ``event`` and ``op``, ``dismiss``, zone names, form uids, ``html``, ``dedupe``, ``history``, the ``kind`` and ``inline`` of ``add_asset``, and the ``version`` and ``echo_of`` of the builder.
+     - A string or a lazy string.
+   * - URL
+     - ``href``, the ``url`` of ``add_asset``, a ``page`` named by its URL, and ``fallback``.
+     - A string or a lazy string, such as one from ``page_reverse_lazy``.
+   * - Value
+     - The ``detail`` of ``event``, the ``result`` of ``layer_close``, the payload of ``op``, and the values of ``context`` and ``morph(zone=, context=)``.
+     - What ``JSON_SERIALIZER`` writes, see :ref:`ref-serializers-values`.
+   * - Target
+     - The ``target`` mapping.
+     - What the default serializer writes, whatever ``JSON_SERIALIZER`` names.
+
+The ``detail`` of ``event`` is a mapping or a value the serializer writes as an object, and ``None`` sends an empty one.
+``context`` writes a key through the ``serializer=`` its provider declares, so the key keeps the form of the page render.
+``op`` takes its name by position only, so a payload may carry a field called ``name``.
+``title`` decodes the HTML entities of a :func:`~django.utils.safestring.mark_safe` string and takes any other string as written.
+
+Anything else in these arguments raises ``PatchValueError`` at the call, a ``ValueError`` with the argument in ``where`` and the cause in ``reason``.
+Its subclass ``PatchArgumentError`` in ``next.partial.errors`` reports an argument of the wrong kind, such as a number passed to ``toast`` or a selector string passed as ``target``.
+A text outside the choices of ``dedupe`` raises ``UnknownDedupeError``, and one outside those of ``history`` a plain ``ValueError``.
 
 Custom verbs
 ~~~~~~~~~~~~
@@ -345,7 +383,8 @@ Subclass the root and serialize a different envelope shape to support another wi
 
 ``JsonPartialProtocolBackend.stream_data`` merges the ``StreamMeta`` keys into the JSON envelope and returns that object, or the same frame as JSON text once a subclass sets its own ``content_type``.
 A backend with another format overrides ``stream_data`` to carry ``meta`` in its own encoding, or the client loses gap detection and topic listeners.
-A subclass of ``JsonPartialProtocolBackend`` that changes part of the wire format overrides ``serialize_envelope`` and ``stream_data``, since the private ``_dumps`` helper carries no stability promise.
+A subclass of ``JsonPartialProtocolBackend`` that changes part of the wire format overrides ``serialize_envelope``, ``deserialize_envelope``, and ``stream_data``.
+An envelope holds plain data alone, so ``dumps`` and ``loads`` of :doc:`serializers` write and read it.
 
 The control frames are part of the protocol, not of the wire format.
 The client parses ``next-hello``, ``next-skip``, and ``next-end`` as JSON in the schema :doc:`partial-protocol` lists, and WebSocket control frames bypass these hooks entirely, so a backend leaves these hooks alone.
@@ -366,7 +405,7 @@ The client parses ``next-hello``, ``next-skip``, and ``next-end`` as JSON in the
 Exceptions
 ~~~~~~~~~~
 
-``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, ``OriginUnavailableError``, and ``UndeclaredReadError`` are curated ``next.partial`` exceptions.
+``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, ``OriginUnavailableError``, ``PatchValueError``, and ``UndeclaredReadError`` are curated ``next.partial`` exceptions.
 ``UnknownZoneError`` is raised when a partial request names a zone the template does not declare, or one that may not render on its own, as ``ZoneInfo.standalone`` above describes, under an ``{% if %}``, a ``{% for %}``, or a ``{% has_perm %}`` of the composed page, or in the body of a component that decides whether that part shows, surfacing as a 400 before any render.
 A server-side render of such a zone, ``Patches.morph_zone`` included, raises it as well.
 ``Patches.morph_foreign_zone`` raises it for a zone only an intercepting route serves, while ``morph_zone`` on a zone request renders that zone over the intercept page that serves the request, and a zone that page does not serve over the origin page.
@@ -379,6 +418,7 @@ It is a ``PermissionDenied``, so the form and action path answers it with a 403.
 Use ``refresh`` or ``event`` for stream and background messages.
 Its subclass ``RelativeHrefError`` in ``next.partial.errors`` is raised when ``push_url``, ``replace_url``, ``morph_url``, ``layer_open``, or ``redirect`` takes a relative href on a request other than GET or HEAD that posts no origin page.
 A POST resolves a relative href against the page the form was rendered on, and a GET resolves it against the request URL.
+``PatchValueError`` is raised when a ``Patches`` method is given an argument the envelope cannot carry, see :ref:`ref-partial-values`.
 ``UndeclaredReadError`` is raised under ``DEBUG`` or ``NEXT_FRAMEWORK["STRICT_LOADING"]`` when a zone render reads a key whose context callable the render left out, because a node of the zone reads more than its class declares.
 It carries the ``key``, the ``zones`` of the render, and the ``step``, the name of the callable that provides the key, see :ref:`topics-context-zone-render`.
 
@@ -397,7 +437,13 @@ They guard the custom-verb contract, the event-name, context-key, and dedupe voc
 .. autoexception:: next.partial.OriginUnavailableError
    :members:
 
+.. autoexception:: next.partial.PatchValueError
+   :members:
+
 .. autoexception:: next.partial.UndeclaredReadError
+   :members:
+
+.. autoexception:: next.partial.errors.PatchArgumentError
    :members:
 
 .. autoexception:: next.partial.errors.UnknownPatchOpError

@@ -11,7 +11,6 @@ from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.test import override_settings
 
-from next.assets.serializers import JsonJsContextSerializer
 from next.deps import Depends, DObject
 from next.deps.objects import SCOPE_DEPENDENCY
 from next.pages import gating
@@ -31,6 +30,7 @@ from next.pages.gating import (
 from next.pages.graph import Blame, ContextGraph, Phase, Step, merged, run_phase
 from next.pages.loaders import BoundaryChain, PageBoundary
 from next.pages.registry import PageContextRegistry
+from next.serializers import DjangoJsonSerializer
 from next.testing import NextClient
 from tests.support import bound_dependency, file_router_config_entry, routed, write_page
 from tests.support.logs import logged
@@ -856,7 +856,7 @@ class TestGate:
         assert advanced.published == {}
 
     def test_a_job_publishes_only_what_it_serialized(self, layered_registry) -> None:
-        serializer = JsonJsContextSerializer()
+        serializer = DjangoJsonSerializer()
         layered_registry.register_context(
             LEAF, "shown", lambda: 1, serialize=True, serializer=serializer
         )

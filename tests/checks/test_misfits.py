@@ -9,13 +9,7 @@ from django.core.checks import ERROR, CheckMessage, run_checks
 from django.test import override_settings
 
 from next import conf
-from next.conf.merge import (
-    DICT_KEYS,
-    LIST_KEYS,
-    OPTIONAL_STR_KEYS,
-    STR_KEYS,
-    WARNED_KEYS,
-)
+from next.conf.merge import DICT_KEYS, LIST_KEYS, OPTIONAL_STR_KEYS, STR_KEYS
 from next.conf.shapes import Section, Shape
 
 
@@ -96,7 +90,7 @@ def _scope_cases() -> Iterator[object]:
 def _top_level_cases() -> Iterator[object]:
     for key in sorted(LIST_KEYS | DICT_KEYS):
         yield pytest.param((key,), "x", id=f"{key}='x'")
-    for key in sorted((STR_KEYS | OPTIONAL_STR_KEYS) - WARNED_KEYS):
+    for key in sorted(STR_KEYS | OPTIONAL_STR_KEYS):
         yield pytest.param((key,), 5, id=f"{key}=5")
 
 

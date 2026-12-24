@@ -8,7 +8,10 @@ import pytest
 from django.contrib.auth.signals import user_logged_in, user_logged_out
 from django.http import HttpRequest
 from django.test import override_settings
+from django.utils import translation
+from django.utils.translation import gettext_lazy
 
+from next.consent import UNDECIDED, Consent, ConsentBackend
 from next.defer.manager import DeferManager
 from next.defer.markers import Capacity, Delivery
 from next.defer.policy import DefaultDeliveryPolicy, DeliveryDecision, open_streams
@@ -31,6 +34,7 @@ from next.testing import (
     NextClient,
     capture_signals,
     declared_layouts,
+    init_payload,
     override_next_settings,
 )
 from tests.support import routed, unified_view
@@ -51,6 +55,16 @@ from tests.support.streams import streaming
 def browser(layout_pages: dict[str, Path], tmp_path: Path) -> Iterator[NextClient]:
     with routed(tmp_path / "pages", ROUTER={"ENABLED": True}):
         yield NextClient()
+
+
+class LabelledConsent(ConsentBackend):
+    """A project backend whose runtime entries hold a lazy text."""
+
+    def read(self, request: HttpRequest) -> Consent:
+        return UNDECIDED
+
+    def client_config(self) -> dict[str, object]:
+        return {"label": gettext_lazy("Yes")}
 
 
 class ShedEverything(ZoneShed):
@@ -272,6 +286,18 @@ class TestEnvelope:
         assert response["Cache-Control"] == "private, no-store"
         varied = {name.strip() for name in response["Vary"].split(",")}
         assert set(VARY_HEADERS) <= varied
+
+    def test_the_consent_config_matches_the_one_of_a_document(
+        self, browser: NextClient
+    ) -> None:
+        with (
+            override_next_settings(CONSENT={"BACKEND": f"{__name__}.LabelledConsent"}),
+            translation.override("de"),
+        ):
+            document = init_payload(browser.get("/sec/b/").content.decode())
+            envelope = browser.navigate("/sec/b/", origin="/sec/a/").envelope
+        assert document["$consent"]["label"] == "Ja"
+        assert envelope.data["consent"] == document["$consent"]
 
     def test_the_same_url_replaces_the_entry(self, browser: NextClient) -> None:
         navigation = browser.navigate("/sec/b/", origin="/sec/b/")

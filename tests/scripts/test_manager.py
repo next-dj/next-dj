@@ -19,6 +19,7 @@ from next.utils import PageRoot
 from tests.scripts.trees import HEAD, NO_HEAD_TOKEN, get, names, payload, write_tree
 from tests.support import routed, touch_later
 from tests.support.logs import count_logged
+from tests.support.serializers import WRAPPING
 
 
 NEW_SCRIPTS = "from next.scripts import Script\nscripts = (Script('new', init='1'),)\n"
@@ -35,6 +36,16 @@ LAZY_CHUNKS = {
     "forms": "/static/next/next.forms.min.js",
     "layers": "/static/next/next.layers.min.js",
 }
+PUBLISHING = """
+from next.pages import context
+
+template = "<p>x</p>"
+
+
+@context("visits", serialize=True)
+def visits() -> int:
+    return 3
+"""
 
 
 class TestServerRender:
@@ -63,6 +74,20 @@ class TestServerRender:
         assert all("order" not in entry for entry in data["$scripts"])
         assert data["$chunks"] == LAZY_CHUNKS
         assert cookie_varies(response.wsgi_request)
+
+    def test_the_project_serializer_writes_no_framework_key(
+        self, tmp_path: Path
+    ) -> None:
+        root = write_tree(tmp_path / "pages", page=PUBLISHING)
+        shipped = payload(get(root))
+        wrapped = payload(get(root, JSON_SERIALIZER=WRAPPING))
+        assert shipped["visits"] == 3
+        assert wrapped["visits"] == {"data": 3}
+        assert wrapped["$chunks"] == shipped["$chunks"] == LAZY_CHUNKS
+        assert wrapped["$consent"] == shipped["$consent"]
+        assert wrapped["$scripts"] == shipped["$scripts"]
+        assert wrapped["$csrf"].keys() == shipped["$csrf"].keys()
+        assert "data" not in wrapped["$csrf"]
 
     def test_a_granted_category_renders_its_head_script(self, tmp_path: Path) -> None:
         response = get(

@@ -23,7 +23,6 @@ from next.conf.merge import (
     PATH_LIST_KEYS,
     STR_KEYS,
     UNSET,
-    WARNED_KEYS,
     accepted_value,
     merge_user_settings,
     mistyped,
@@ -64,8 +63,8 @@ class TestAcceptedValue:
             pytest.param("NEXT_JS_OPTIONS", {"policy": "disabled"}, id="dict"),
             pytest.param("METADATA", {"CANONICAL_QUERY": ["page"]}, id="metadata_dict"),
             pytest.param("SITE", {"URL": "https://acme.example"}, id="site_dict"),
-            pytest.param("JS_CONTEXT_SERIALIZER", "myapp.dumps", id="optional_str"),
-            pytest.param("JS_CONTEXT_SERIALIZER", None, id="optional_none"),
+            pytest.param("ASSET_VERSION", "2026.12", id="optional_str"),
+            pytest.param("ASSET_VERSION", None, id="optional_none"),
             pytest.param("CSP_NONCE", False, id="nonce_off"),
         ],
     )
@@ -80,7 +79,8 @@ class TestAcceptedValue:
             pytest.param("NEXT_JS_OPTIONS", [], id="dict"),
             pytest.param("METADATA", [], id="metadata_list"),
             pytest.param("SITE", "https://acme.example", id="site_str"),
-            pytest.param("JS_CONTEXT_SERIALIZER", 42, id="optional_str"),
+            pytest.param("ASSET_VERSION", 42, id="optional_str"),
+            pytest.param("JSON_SERIALIZER", None, id="path_none"),
             pytest.param("URLCONFS", "site.urls", id="path_list_str"),
             pytest.param("URLCONFS", ["site.urls", 5], id="path_list_item"),
             pytest.param("URLCONFS", ["site.urls", ""], id="path_list_empty_item"),
@@ -171,10 +171,6 @@ class TestMergeUserSettings:
         assert mistyped(settings_obj.DEFAULTS, {key: value}) == {
             key: f"NEXT_FRAMEWORK[{key!r}]{problem}"
         }
-
-    def test_a_warned_key_is_never_named_mistyped(self, settings_obj) -> None:
-        user = dict.fromkeys(WARNED_KEYS, 3)
-        assert mistyped(settings_obj.DEFAULTS, user) == {}
 
     def test_usable_values_and_no_settings_name_nothing(self, settings_obj) -> None:
         assert mistyped(settings_obj.DEFAULTS, None) == {}

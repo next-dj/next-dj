@@ -6,11 +6,10 @@ from typing import Literal, Required, TypedDict
 
 from django.utils.functional import Promise
 
-from .ld import Node
+from .ld import Node, Text
 from .markers import Replace
 
 
-type Text = str | Promise
 type Url = str | Promise
 
 

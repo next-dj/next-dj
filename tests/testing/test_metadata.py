@@ -73,8 +73,17 @@ class TestHeadTags:
             ('<meta property="og:title" content="A">' * 2, "'og:title' twice"),
             ('<link rel="alternate" hreflang="de" href="/a">' * 2, "'de' twice"),
             ('<script type="application/ld+json">{oops</script>', "holds no JSON"),
+            ('<script type="application/ld+json">[NaN]</script>', "NaN is not JSON"),
         ],
-        ids=["title", "canonical", "robots", "og_title", "hreflang", "jsonld"],
+        ids=[
+            "title",
+            "canonical",
+            "robots",
+            "og_title",
+            "hreflang",
+            "jsonld",
+            "jsonld_nan",
+        ],
     )
     def test_a_head_a_crawler_trips_on_raises(self, html: str, fragment: str) -> None:
         with pytest.raises(HeadParseError, match=fragment):

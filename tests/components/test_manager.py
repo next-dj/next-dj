@@ -28,7 +28,7 @@ from next.components import (
     register_components_folder_from_router_walk,
     render_component,
 )
-from next.components.manager import _configured_template_loader_class
+from next.components.manager import _configured_template_loader
 from next.components.modules import load_component_module
 from next.components.renderers import (
     TemplateSource,
@@ -1214,12 +1214,12 @@ class TestConfiguredTemplateLoader:
         next_framework_settings.reload()
         assert render_component(info, {"title": "one"}) == "<h3>one</h3>"
         with patch(
-            "next.components.manager._configured_template_loader_class",
-            side_effect=_configured_template_loader_class,
-        ) as resolves:
+            "next.components.manager._configured_template_loader",
+            side_effect=_configured_template_loader,
+        ) as builds:
             render_component(info, {"title": "two"})
             components_manager.template_loader.load(info)
-        assert resolves.call_count == 0
+        assert builds.call_count == 0
 
 
 class TestBothShippedLoadersAgree:

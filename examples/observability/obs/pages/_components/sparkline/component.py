@@ -1,6 +1,6 @@
 from typing import Any
 
-from obs.serializers import WrappedJsContextSerializer
+from obs.serializers import WrappedJsonSerializer
 
 from next import component
 
@@ -8,9 +8,7 @@ from next import component
 # React and Babel sit in the page, because its scripts land before this one.
 
 
-@component.context(
-    "totals_chart", serialize=True, serializer=WrappedJsContextSerializer()
-)
+@component.context("totals_chart", serialize=True, serializer=WrappedJsonSerializer())
 def totals_chart(totals: dict[str, int]) -> dict[str, Any]:
     """Expose chart-ready data under `window.Next.context.totals_chart`.
 

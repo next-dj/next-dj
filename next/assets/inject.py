@@ -15,6 +15,7 @@ from next.caches import KeyedMemo
 from next.csrf import document_csrf
 from next.diagnostics import FailureLog
 from next.ports import PageScripts, page_passes, page_scripts
+from next.serializers import BUILTIN
 
 from .assets import default_kinds
 from .collector import HEAD_CLOSE, default_placeholders
@@ -33,7 +34,6 @@ from .runtime import (
     html_finish,
     nonce_attr,
 )
-from .serializers import JsContextSerializer, resolve_serializer
 from .signals import collector_finalized, html_injected
 
 
@@ -72,10 +72,8 @@ SPLIT_NOTE: Final = "next:split"
 
 _SPLIT_AT: Final = "next:split-at"
 
-# Storage URLs of the listed chunks, page URLs, serializer type and encoded entry.
-type _ChunksMemo = tuple[
-    tuple[tuple[str, str], ...], dict[str, str], type[JsContextSerializer], str
-]
+# Storage URLs of the listed chunks, page URLs and encoded entry.
+type _ChunksMemo = tuple[tuple[tuple[str, str], ...], dict[str, str], str]
 
 # The provider list and its version, the providers that apply and the reserved keys.
 type _Active = tuple[object, int, tuple[PageScripts, ...], frozenset[str]]
@@ -488,7 +486,6 @@ class PlaceholderInjector:
         """
         provider = self._provider
         stored = provider.listed_chunks(enabled)
-        serializer = resolve_serializer()
         held = self._chunks
         if held is not None and held[0] == stored and not provider.rewrites_urls:
             urls = held[1]
@@ -496,10 +493,10 @@ class PlaceholderInjector:
             urls = {
                 name: provider.asset_url(url, request=request) for name, url in stored
             }
-        if held is not None and held[1] == urls and held[2] is type(serializer):
-            return urls, held[3]
-        fragment = serializer.dumps(urls)
-        self._chunks = (stored, urls, type(serializer), fragment)
+        if held is not None and held[1] == urls:
+            return urls, held[2]
+        fragment = BUILTIN.dumps(urls)
+        self._chunks = (stored, urls, fragment)
         return urls, fragment
 
     def _csrf_entry(self, csrf: Mapping[str, str]) -> str:
@@ -507,14 +504,22 @@ class PlaceholderInjector:
 
         The endpoint form repeats on every page of a site, a token never does.
         """
-        serializer = resolve_serializer()
-        key = (type(serializer), *csrf.items())
+        key = tuple(csrf.items())
         held = self._csrf
         if held is not None and held[0] == key:
             return held[1]
-        fragment = serializer.dumps(csrf)
+        fragment = BUILTIN.dumps(csrf)
         self._csrf = (key, fragment)
         return fragment
+
+    def _owned_entries(self, reserved: Mapping[str, Any]) -> dict[str, str]:
+        """Return the encoded framework entries, out of reach of `JSON_SERIALIZER`."""
+        return {
+            key: self._csrf_entry(value)
+            if key == CSRF_PAYLOAD_KEY
+            else BUILTIN.dumps(value)
+            for key, value in reserved.items()
+        }
 
     def _wrap_with_runtime(
         self,
@@ -531,10 +536,11 @@ class PlaceholderInjector:
         chunks, chunks_encoded = self._chunks_entry(render.request, enabled)
         reserved = self._reserved_payload(render, dev=dev)
         js_context = {**payload.values, **reserved, CHUNKS_PAYLOAD_KEY: chunks}
-        encoded = {**payload.encoded, CHUNKS_PAYLOAD_KEY: chunks_encoded}
-        csrf = reserved.get(CSRF_PAYLOAD_KEY)
-        if csrf is not None:
-            encoded[CSRF_PAYLOAD_KEY] = self._csrf_entry(csrf)
+        encoded = {
+            **payload.encoded,
+            **self._owned_entries(reserved),
+            CHUNKS_PAYLOAD_KEY: chunks_encoded,
+        }
         nonce = render.nonce()
         init_payload = builder.init_script(
             js_context,

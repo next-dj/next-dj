@@ -25,8 +25,8 @@ class Patch:
 
     def __post_init__(self) -> None:
         """Refuse an extras payload that names a structural wire key."""
-        collision = keys.RESERVED_PATCH_KEYS & self.extras.keys()
-        if collision:
+        if not keys.RESERVED_PATCH_KEYS.isdisjoint(self.extras):
+            collision = keys.RESERVED_PATCH_KEYS & self.extras.keys()
             raise ReservedPatchKeyError(self.op, frozenset(collision))
 
     def as_dict(self) -> dict[str, Any]:

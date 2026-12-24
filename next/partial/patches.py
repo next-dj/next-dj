@@ -1,25 +1,30 @@
 """The request-bound patch envelope builder and its PatchResponse."""
 
-import html
-import json
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload, override
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    TypedDict,
+    Unpack,
+    cast,
+    overload,
+    override,
+)
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 from django.utils.functional import Promise
-from django.utils.safestring import SafeData
 
 from next.assets.assets import default_kinds
 from next.assets.collector import default_placeholders
 from next.assets.manager import get_asset_manager
 from next.assets.runtime import RESERVED_PAYLOAD_KEYS, html_finish
-from next.assets.serializers import resolve_serializer
 from next.conf.router import router_enabled
 from next.conf.sentinels import UNSET
 from next.deps import bind_dep_cache, render_dep_cache
@@ -39,7 +44,8 @@ from next.pages.metadata.normalize import normalize_metadata
 from next.pages.metadata.scope import contain_site_refusal, site_segment
 from next.pages.visits import visiting
 from next.ports import marked_zones
-from next.seeding import JS_CONTEXT_KEY
+from next.seeding import JS_CONTEXT_KEY, JS_SERIALIZERS_KEY
+from next.serializers import BUILTIN
 from next.utils import redirect_or_fallback
 
 from . import keys
@@ -72,6 +78,7 @@ from .intercept import pick_intercept
 from .manager import asset_version, partial_backend_manager
 from .registry import BUILTIN_OPS, patch_op_registry, zones_served
 from .render import render_zone
+from .values import as_detail, as_target, as_text, as_value, unescaped
 
 
 if TYPE_CHECKING:
@@ -84,6 +91,7 @@ if TYPE_CHECKING:
     from next.pages.metadata import Metadata, MetadataDict, ResolvedMetadata, Text
     from next.pages.metadata.dicts import Url
     from next.pages.metadata.markers import Segment
+    from next.serializers import JsonSerializer
 
     from .render import ZoneRenderResult
 
@@ -117,17 +125,23 @@ _ZONE_ROUTE: frozenset[str] = frozenset({"zone", "overrides", "context"})
 _FORM_ROUTE: frozenset[str] = frozenset({"form"})
 _TARGET_ROUTE: frozenset[str] = frozenset()
 
+# The navigation fields a value of the project may reach, the rest being literals.
+_PROJECT_FIELDS: frozenset[str] = frozenset({keys.SCRIPTS, keys.CONSENT})
+
+_EVENT_DETAIL = "Patches.event(detail=...)"
+_ZONE_CONTEXT = "Patches.morph(context={{'{}': ...}})"
+
 type ZoneContext = Mapping[str, Any] | bool
 
 
 class MorphRoute(TypedDict, total=False):
     """The keyword selectors of `Patches.morph` and the options each route takes."""
 
-    zone: str
+    zone: "Text"
     overrides: "Mapping[str, Any] | None"
-    page: "Path | str"
+    page: "Path | Url"
     url_kwargs: "Mapping[str, Any] | None"
-    form: str
+    form: "Text"
     context: ZoneContext
 
 
@@ -137,14 +151,6 @@ _MORPH_KEYS: frozenset[str] = MorphRoute.__optional_keys__
 def _given(name: str, value: object) -> bool:
     """Whether a morph keyword was passed with a value other than its no-op."""
     return value is not True if name == "context" else bool(value)
-
-
-def _plain(text: "Text | None") -> str | None:
-    """Return head text as a plain string, decoding the entities of a safe string."""
-    if text is None:
-        return None
-    value = str(text)
-    return html.unescape(value) if isinstance(value, SafeData) else value
 
 
 def _head_fields(
@@ -170,11 +176,15 @@ def _head_fields(
 
 def _head_extras(resolved: "ResolvedMetadata") -> dict[str, object]:
     """Return the wire keys of a meta operation in envelope order."""
-    return {
-        "title": _plain(resolved.title),
-        "description": _plain(resolved.description),
+    extras = {
+        "title": unescaped(resolved.title),
+        "description": unescaped(resolved.description),
         "canonical": resolved.canonical,
         "robots": resolved.robots,
+    }
+    return {
+        key: None if text is None else as_text(f"{_META_SOURCE}({key}=...)", text)
+        for key, text in extras.items()
     }
 
 
@@ -237,27 +247,34 @@ def _is_reserved_event(name: str) -> bool:
 class Patches:
     """Request-bound builder of a patch envelope.
 
-    The origin page resolves lazily, so `morph(zone=...)` renders against it.
+    A method takes the value of its call as plain data, so its text holds the language
+    of that moment and a later change of the value never reaches the client.
     """
 
     def __init__(
         self,
         request: HttpRequest | None,
         *,
-        version: str | None = None,
-        echo_of: str | None = None,
+        version: "Text | None" = None,
+        echo_of: "Text | None" = None,
     ) -> None:
         """Start an empty builder bound to the request, or to no request at all.
 
         `version` pins the asset version, `echo_of` lets an SSE subscriber skip it.
         """
         self._request = request
-        self._version = asset_version() if version is None else version
+        self._version = (
+            asset_version()
+            if version is None
+            else as_text("Patches(version=...)", version)
+        )
         self._ops: list[Patch] = []
         self._assets: list[Asset] = []
         self._form: FormMeta | None = None
         self._csrf: Mapping[str, Any] | None = None
-        self._request_id: str | None = echo_of
+        self._request_id = (
+            None if echo_of is None else as_text("Patches(echo_of=...)", echo_of)
+        )
         self._origin: OriginMatch | None = None
         self._origin_resolved = False
         self._origin_authorized = False
@@ -268,9 +285,9 @@ class Patches:
     @classmethod
     def versioned(
         cls,
-        version: str,
+        version: "Text",
         *,
-        echo_of: str | None = None,
+        echo_of: "Text | None" = None,
         request: HttpRequest | None = None,
     ) -> "Patches":
         """Start an empty builder stamped with a literal version.
@@ -290,13 +307,13 @@ class Patches:
         return self._request
 
     @overload
-    def morph(self, target: "Mapping[str, Any]", html: str = "") -> "Patches": ...
+    def morph(self, target: "Mapping[str, Any]", html: "Text" = "") -> "Patches": ...
 
     @overload
     def morph(
         self,
         *,
-        zone: str,
+        zone: "Text",
         overrides: "Mapping[str, Any] | None" = None,
         context: ZoneContext = True,
     ) -> "Patches": ...
@@ -305,18 +322,18 @@ class Patches:
     def morph(
         self,
         *,
-        zone: str,
-        page: "Path | str",
+        zone: "Text",
+        page: "Path | Url",
         url_kwargs: "Mapping[str, Any] | None" = None,
     ) -> "Patches": ...
 
     @overload
-    def morph(self, *, form: str, html: str) -> "Patches": ...
+    def morph(self, *, form: "Text", html: "Text") -> "Patches": ...
 
     def morph(
         self,
         target: "Mapping[str, Any] | None" = None,
-        html: str | None = None,
+        html: "Text | None" = None,
         **route: Unpack[MorphRoute],
     ) -> "Patches":
         """Morph a target into HTML, the default verb.
@@ -340,12 +357,16 @@ class Patches:
             )
         if form is not None:
             self._refuse(_FORM_ROUTE, route, target=target)
-            return self.morph_form(form, html or "")
+            return self.morph_form(form, "" if html is None else html)
         self._refuse(_TARGET_ROUTE, route)
         if not target:
             msg = "morph() needs a target mapping, or a zone or form selector."
             raise TypeError(msg)
-        return self._append_morph(target, html or "", extract=False)
+        return self._append_morph(
+            as_target("Patches.morph(target=...)", target),
+            "" if html is None else as_text("Patches.morph(html=...)", html),
+            extract=False,
+        )
 
     @staticmethod
     def _refuse(owned: frozenset[str], route: MorphRoute, **positional: object) -> None:
@@ -369,18 +390,16 @@ class Patches:
             raise TypeError(msg)
 
     def _append_morph(
-        self, target: "Mapping[str, Any]", html: str, *, extract: bool
+        self, target: dict[str, Any], html: str, *, extract: bool
     ) -> "Patches":
-        """Record one morph op with an optional extract flag."""
+        """Record one morph op of plain data with an optional extract flag."""
         extras = {"extract": True} if extract else {}
-        self._ops.append(
-            Patch(op="morph", target=dict(target), html=html, extras=extras)
-        )
+        self._ops.append(Patch(op="morph", target=target, html=html, extras=extras))
         return self
 
     def morph_zone(
         self,
-        zone: str,
+        zone: "Text",
         *,
         overrides: "Mapping[str, Any] | None" = None,
         context: ZoneContext = True,
@@ -389,6 +408,7 @@ class Patches:
 
         Its client context follows as a zone GET's does, a mapping merged over it.
         """
+        zone = as_text("Patches.morph(zone=...)", zone)
         self._authorize_origin()
         served = self._served_page(zone)
         if served is not None:
@@ -404,7 +424,7 @@ class Patches:
             return self
         data = self._zone_context(result)
         if context is not True:
-            data.update(self._wire_context(context))
+            data.update(self._wire_context(_ZONE_CONTEXT, context))
         if data:
             self._add_context(data)
             self._zone_context_index = len(self._ops) - 1
@@ -412,8 +432,8 @@ class Patches:
 
     def morph_foreign_zone(
         self,
-        zone: str,
-        page: "Path | str",
+        zone: "Text",
+        page: "Path | Url",
         *,
         url_kwargs: "Mapping[str, Any] | None" = None,
     ) -> "Patches":
@@ -421,10 +441,13 @@ class Patches:
 
         A page named by path has no URL, so its visit keeps the path of the request.
         """
+        zone = as_text("Patches.morph(zone=...)", zone)
+        if not isinstance(page, Path):
+            page = as_text("Patches.morph(page=...)", page)
         request = self._require_request()
         foreign_path = self._foreign_page_path(page)
         kwargs = dict(url_kwargs or {})
-        _admit(foreign_path, request, kwargs, page if isinstance(page, str) else None)
+        _admit(foreign_path, request, kwargs, None if isinstance(page, Path) else page)
         if page_manager.renders(foreign_path):
             raise DynamicForeignPageError(foreign_path)
         result = self._render_foreign_zone(foreign_path, zone, request, kwargs)
@@ -458,17 +481,20 @@ class Patches:
         return render_zone(foreign_path, (zone,), request, url_kwargs=url_kwargs)
 
     def morph_url(
-        self, href: str, *zones: str, history: HistoryMode = "push"
+        self, href: "Url", *zones: "Text", history: HistoryMode = "push"
     ) -> "Patches":
         """Morph zones of the page at a same-site URL, rendered for a GET visit of it.
 
         The address bar moves to `href` in the same envelope, so the page and URL agree.
         """
-        if not zones:
+        href = as_text("Patches.morph_url(href=...)", href)
+        names = tuple(as_text("Patches.morph_url(*zones)", zone) for zone in zones)
+        if not names:
             msg = "morph_url() needs at least one zone."
             raise TypeError(msg)
-        if history not in _HISTORY_MODES:
-            msg = f"morph_url() got history={history!r}, expected 'push' or 'replace'."
+        action = as_text("Patches.morph_url(history=...)", history)
+        if action not in _HISTORY_MODES:
+            msg = f"morph_url() got history={action!r}, expected 'push' or 'replace'."
             raise ValueError(msg)
         request = self._require_request()
         target = self._local_href(href)
@@ -484,58 +510,75 @@ class Patches:
         with visiting(request, address) as visit, marked_zones(request, address):
             bind_dep_cache(visit, {})
             _admit(page_path, visit, url_kwargs)
-            result = render_zone(page_path, zones, visit, url_kwargs=url_kwargs)
-            bodies = [finished_zone(result.html[zone]) for zone in zones]
-        self._history(history, target)
-        for zone, body in zip(zones, bodies, strict=True):
-            self._append_morph({keys.ZONE: zone}, body, extract=False)
+            result = render_zone(page_path, names, visit, url_kwargs=url_kwargs)
+            bodies = [finished_zone(result.html[name]) for name in names]
+        self._history(action, target)
+        for name, body in zip(names, bodies, strict=True):
+            self._append_morph({keys.ZONE: name}, body, extract=False)
         return self.absorb_zone_result(result)
 
-    def morph_form(self, uid: str, html: str) -> "Patches":
+    def morph_form(self, uid: "Text", html: "Text") -> "Patches":
         """Extract-morph the form addressed by its uid into the given HTML."""
-        return self._append_morph({keys.FORM_SELECTOR: uid}, html, extract=True)
+        return self._append_morph(
+            {keys.FORM_SELECTOR: as_text("Patches.morph(form=...)", uid)},
+            as_text("Patches.morph(html=...)", html),
+            extract=True,
+        )
 
-    def replace(self, target: "Mapping[str, Any]", html: str) -> "Patches":
+    def replace(self, target: "Mapping[str, Any]", html: "Text") -> "Patches":
         """Replace the target node wholesale with the given HTML."""
-        self._ops.append(Patch(op="replace", target=dict(target), html=html))
+        address = as_target("Patches.replace(target=...)", target)
+        markup = as_text("Patches.replace(html=...)", html)
+        self._ops.append(Patch(op="replace", target=address, html=markup))
         return self
 
-    def inner(self, target: "Mapping[str, Any]", html: str) -> "Patches":
+    def inner(self, target: "Mapping[str, Any]", html: "Text") -> "Patches":
         """Replace only the contents of the target with the given HTML."""
-        self._ops.append(Patch(op="inner", target=dict(target), html=html))
+        address = as_target("Patches.inner(target=...)", target)
+        markup = as_text("Patches.inner(html=...)", html)
+        self._ops.append(Patch(op="inner", target=address, html=markup))
         return self
 
     def append(
-        self, target: "Mapping[str, Any]", html: str, *, dedupe: DedupeMode = "key"
+        self, target: "Mapping[str, Any]", html: "Text", *, dedupe: DedupeMode = "key"
     ) -> "Patches":
         """Append children to the target, deduplicating by key or id."""
-        return self._merge("append", target, html, dedupe)
+        address = as_target("Patches.append(target=...)", target)
+        return self._merge(
+            "append", address, as_text("Patches.append(html=...)", html), dedupe
+        )
 
     def prepend(
-        self, target: "Mapping[str, Any]", html: str, *, dedupe: DedupeMode = "key"
+        self, target: "Mapping[str, Any]", html: "Text", *, dedupe: DedupeMode = "key"
     ) -> "Patches":
         """Prepend children to the target, deduplicating by key or id."""
-        return self._merge("prepend", target, html, dedupe)
+        address = as_target("Patches.prepend(target=...)", target)
+        return self._merge(
+            "prepend", address, as_text("Patches.prepend(html=...)", html), dedupe
+        )
 
     def _merge(
-        self, op: str, target: "Mapping[str, Any]", html: str, dedupe: DedupeMode
+        self, op: str, target: dict[str, Any], html: str, dedupe: DedupeMode
     ) -> "Patches":
         """Record a merge op appending or prepending deduplicated children."""
-        if dedupe not in _DEDUPE_MODES:
-            raise UnknownDedupeError(dedupe)
+        mode = as_text(f"Patches.{op}(dedupe=...)", dedupe)
+        if mode not in _DEDUPE_MODES:
+            raise UnknownDedupeError(mode)
         self._ops.append(
-            Patch(op=op, target=dict(target), html=html, extras={"dedupe": dedupe})
+            Patch(op=op, target=target, html=html, extras={"dedupe": mode})
         )
         return self
 
     def remove(self, target: "Mapping[str, Any]") -> "Patches":
         """Remove the target node."""
-        self._ops.append(Patch(op="remove", target=dict(target)))
+        address = as_target("Patches.remove(target=...)", target)
+        self._ops.append(Patch(op="remove", target=address))
         return self
 
-    def refresh(self, *, zone: str) -> "Patches":
+    def refresh(self, *, zone: "Text") -> "Patches":
         """Ask the client to refetch the named zone with its own cookies."""
-        self._ops.append(Patch(op="refresh", extras={keys.ZONE: zone}))
+        name = as_text("Patches.refresh(zone=...)", zone)
+        self._ops.append(Patch(op="refresh", extras={keys.ZONE: name}))
         return self
 
     def context(self, **names: object) -> "Patches":
@@ -543,7 +586,7 @@ class Patches:
 
         Straight after a zone morph it merges into that morph's own context op.
         """
-        data = self._wire_context(names)
+        data = self._wire_context("Patches.context({}=...)", names)
         index = self._zone_context_index
         if index is not None and index == len(self._ops) - 1:
             data = {**self._ops[index].extras["data"], **data}
@@ -552,18 +595,21 @@ class Patches:
         self._ops.append(Patch(op="context", extras={"data": data}))
         return self
 
-    def _wire_context(self, names: "Mapping[str, Any]") -> dict[str, Any]:
-        """Serialize named provider values of the origin page for a context patch."""
+    def _wire_context(self, where: str, names: "Mapping[str, Any]") -> dict[str, Any]:
+        """Settle named provider values of the origin page for a context patch.
+
+        A key goes through the serializer its page render writes it with.
+        """
         reserved = RESERVED_PAYLOAD_KEYS & names.keys()
         if reserved:
             raise ReservedContextKeyError(frozenset(reserved))
-        allowed = self._serializable_names()
-        serializer = resolve_serializer()
+        allowed = self._published_serializers()
         data: dict[str, Any] = {}
         for name, value in names.items():
             if name not in allowed:
                 raise UnknownContextNameError(name, tuple(sorted(allowed)))
-            data[name] = json.loads(serializer.dumps(value))
+            key = as_text(where.format(name), name)
+            data[key] = as_value(where, value, allowed[name], key)
         return data
 
     def _add_context(self, data: "Mapping[str, Any]") -> "Patches":
@@ -589,9 +635,10 @@ class Patches:
         self._ops.append(Patch(op="meta", extras=_head_extras(resolved)))
         return self
 
-    def title(self, text: str) -> "Patches":
+    def title(self, text: "Text") -> "Patches":
         """Queue a meta op that sets the document title alone."""
-        self._ops.append(Patch(op="meta", extras={"title": text}))
+        title = unescaped(as_text("Patches.title(text=...)", text))
+        self._ops.append(Patch(op="meta", extras={"title": title}))
         return self
 
     def navigation(self, fields: "Mapping[str, Any]") -> "Patches":
@@ -603,28 +650,34 @@ class Patches:
         if unknown:
             msg = f"navigation() got unknown fields {unknown}."
             raise TypeError(msg)
-        self._navigation = dict(fields)
+        self._navigation = {
+            name: as_value("Patches.navigation({}=...)", value, BUILTIN, name)
+            if name in _PROJECT_FIELDS and value is not None
+            else value
+            for name, value in fields.items()
+        }
         return self
 
     def layer_open(
-        self, *, zone: str | None = None, href: str | None = None
+        self, *, zone: "Text | None" = None, href: "Url | None" = None
     ) -> "Patches":
         """Open a server-initiated layer, optionally seeding a zone or href.
 
         An href needs a zone and must stay on the site, or the call raises.
         """
-        if href is not None and zone is None:
-            raise LayerHrefWithoutZoneError(href)
         extras: dict[str, Any] = {}
         if zone is not None:
-            extras[keys.ZONE] = zone
+            extras[keys.ZONE] = as_text("Patches.layer_open(zone=...)", zone)
         if href is not None:
+            href = as_text("Patches.layer_open(href=...)", href)
+            if zone is None:
+                raise LayerHrefWithoutZoneError(href)
             extras["href"] = self._local_href(href)
         self._ops.append(Patch(op="layer.open", extras=extras))
         return self
 
     def layer_close(
-        self, *, result: object = None, dismiss: str | None = None
+        self, *, result: object = None, dismiss: "Text | None" = None
     ) -> "Patches":
         """Close the layer the request came from with an accept result or a dismissal.
 
@@ -632,47 +685,52 @@ class Patches:
         """
         extras: dict[str, Any] = {}
         if result is not None:
-            extras["result"] = result
+            extras["result"] = as_value("Patches.layer_close(result=...)", result)
         if dismiss is not None:
             extras["dismiss"] = True
-            extras["reason"] = dismiss
+            extras["reason"] = as_text("Patches.layer_close(dismiss=...)", dismiss)
         self._ops.append(Patch(op="layer.close", extras=extras))
         return self
 
-    def toast(self, text: str, variant: str = "info") -> "Patches":
+    def toast(self, text: "Text", variant: "Text" = "info") -> "Patches":
         """Show a toast, an event the runtime displays in a built-in container."""
-        self._ops.append(Patch(op="toast", extras={"text": text, "variant": variant}))
+        extras = {
+            "text": as_text("Patches.toast(text=...)", text),
+            "variant": as_text("Patches.toast(variant=...)", variant),
+        }
+        self._ops.append(Patch(op="toast", extras=extras))
         return self
 
-    def event(self, name: str, detail: "Mapping[str, Any] | None" = None) -> "Patches":
+    def event(self, name: "Text", detail: object = None) -> "Patches":
         """Dispatch a CustomEvent on document and the `Next.on` bus.
 
-        A framework-owned name raises, so an app cannot forge a lifecycle event.
+        A framework-owned name raises, so an app cannot forge a lifecycle event. The
+        detail is a mapping, or a value the project serializer writes as an object.
         """
+        name = as_text("Patches.event(name=...)", name)
         if _is_reserved_event(name):
             raise ReservedEventNameError(name)
-        self._ops.append(
-            Patch(
-                op="event", extras={keys.EVENT_NAME: name, "detail": dict(detail or {})}
-            )
-        )
+        extras = {keys.EVENT_NAME: name, "detail": as_detail(_EVENT_DETAIL, detail)}
+        self._ops.append(Patch(op="event", extras=extras))
         return self
 
-    def push_url(self, href: str) -> "Patches":
+    def push_url(self, href: "Url") -> "Patches":
         """Push the href, resolved against the page answered, onto the browser history.
 
         A cross-site href raises `CrossSiteHrefError`, never falling back to the origin.
         """
-        return self._history("push", self._local_href(href))
+        url = as_text("Patches.push_url(href=...)", href)
+        return self._history("push", self._local_href(url))
 
-    def replace_url(self, href: str) -> "Patches":
+    def replace_url(self, href: "Url") -> "Patches":
         """Replace the current browser history entry with the href, resolved as well.
 
         The href must be same-site, as for `push_url`. No history entry is added.
         """
-        return self._history("replace", self._local_href(href))
+        url = as_text("Patches.replace_url(href=...)", href)
+        return self._history("replace", self._local_href(url))
 
-    def _history(self, action: HistoryMode, url: str) -> "Patches":
+    def _history(self, action: str, url: str) -> "Patches":
         """Record the URL op that moves the address bar to an already local URL."""
         self._ops.append(Patch(op="url", extras={"action": action, "href": url}))
         return self
@@ -778,11 +836,12 @@ class Patches:
         queued = self._queued_href("url")
         return match.origin if queued is None else _page_address(queued)
 
-    def redirect(self, href: str, *, external: bool = False) -> "Patches":
+    def redirect(self, href: "Url", *, external: bool = False) -> "Patches":
         """Drive a full client navigation to a server-authored href.
 
         An internal href resolves to a same-site local URL, an external one is http(s).
         """
+        href = as_text("Patches.redirect(href=...)", href)
         if external:
             if not web(href):
                 raise UnsafeHrefError(href)
@@ -791,25 +850,40 @@ class Patches:
             self._ops.append(Patch(op="visit", extras={"href": self._local_href(href)}))
         return self
 
-    def op(self, name: str, **payload: object) -> "Patches":
+    def op(self, name: "Text", /, **payload: object) -> "Patches":
         """Emit a custom verb registered through `register_patch_op`.
 
         A built-in verb is refused because its typed method owns the wire keys.
         """
+        name = as_text("Patches.op(name)", name)
         if name in BUILTIN_OPS:
             raise BuiltinPatchOpError(name)
         if name not in patch_op_registry:
             raise UnknownPatchOpError(name)
-        self._ops.append(Patch(op=name, extras=dict(payload)))
+        # A serializer may wrap what it writes, so only the values pass through it.
+        extras = {
+            as_text("Patches.op(**payload)", key): as_value(
+                "Patches.op({}=...)", value, key=key
+            )
+            for key, value in payload.items()
+        }
+        self._ops.append(Patch(op=name, extras=extras))
         return self
 
-    def add_asset(self, kind: str, url: str, *, inline: str | None = None) -> "Patches":
+    def add_asset(
+        self, kind: "Text", url: "Url", *, inline: "Text | None" = None
+    ) -> "Patches":
         """Record an authored asset reference in the envelope manifest.
 
         It passes the resolution a full render gives it, so both paths answer the same.
         """
+        url = as_text("Patches.add_asset(url=...)", url)
+        if inline is not None:
+            inline = as_text("Patches.add_asset(inline=...)", inline)
         return self._record_asset(
-            kind, get_asset_manager().resolve_url(url) if url else url, inline=inline
+            as_text("Patches.add_asset(kind=...)", kind),
+            get_asset_manager().resolve_url(url) if url else url,
+            inline=inline,
         )
 
     def _record_asset(
@@ -859,12 +933,14 @@ class Patches:
             navigation=self._navigation,
         )
 
-    def response(self, fallback: str | None = None) -> "PatchResponse | HttpResponse":
+    def response(self, fallback: "Url | None" = None) -> "PatchResponse | HttpResponse":
         """Assemble the response for the current request.
 
         Off the runtime it 303s to `fallback`, the visit or the origin, else to `/`,
         and queues every toast as a `django.contrib.messages` flash for the next page.
         """
+        if fallback is not None:
+            fallback = as_text("Patches.response(fallback=...)", fallback)
         request = self._request
         if request is not None and is_partial_request(request):
             backend = partial_backend_manager.get()
@@ -1008,16 +1084,20 @@ class Patches:
             overrides=dict(overrides) if overrides else None,
         )
 
-    def _serializable_names(self) -> frozenset[str]:
-        """Return the serialize=True provider names of the origin page.
+    def _published_serializers(self) -> "Mapping[str, JsonSerializer | None]":
+        """Return the serialize=True names of the origin page with their serializers.
 
         A keyless provider spreads names only a run reveals, so it alone needs a build.
         """
-        names = page_manager.contexts.serialized_names(self._resolve_page_path())
-        if names is not None:
-            return names
-        js_context = self._origin_render_context().get(JS_CONTEXT_KEY, {})
-        return frozenset(js_context) if isinstance(js_context, dict) else frozenset()
+        published = page_manager.contexts.published(self._resolve_page_path())
+        if published is not None:
+            return published
+        context = self._origin_render_context()
+        names = cast("Mapping[str, object]", context.get(JS_CONTEXT_KEY, {}))
+        chosen = cast(
+            "Mapping[str, JsonSerializer]", context.get(JS_SERIALIZERS_KEY, {})
+        )
+        return {name: chosen.get(name) for name in names}
 
     def _collect_zone_assets(self, result: "ZoneRenderResult") -> "Patches":
         """Record the URL-form and inline-form assets a zone body collected.
@@ -1116,7 +1196,7 @@ class _RefusedVisit(Patches):
     """A builder of the visit a denied action answers, a word no handler can write."""
 
     @override
-    def redirect(self, href: str, *, external: bool = False) -> Patches:
+    def redirect(self, href: "Url", *, external: bool = False) -> Patches:
         """Queue the visit marked `refused`, so the client ranks it below any action."""
         super().redirect(href, external=external)
         visit = self._ops.pop()

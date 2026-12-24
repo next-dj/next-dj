@@ -99,9 +99,9 @@ Find the task, and the row names the mechanism and the page that walks through i
    * - Vary asset URLs by request
      - Request-aware asset backend
      - :doc:`/content/howto/build-a-custom-asset-backend`
-   * - Encode the JS context another way
-     - Serializer under ``JS_CONTEXT_SERIALIZER``
-     - :doc:`/content/howto/override-the-js-context-serializer`
+   * - Send another type to client code
+     - Serializer under ``JSON_SERIALIZER``
+     - :doc:`/content/howto/override-the-json-serializer`
    * - Validate every dispatch
      - Form action backend under ``FORM_ACTION_BACKENDS``
      - :doc:`/content/howto/write-a-form-action-backend`
@@ -170,7 +170,7 @@ Registry.
 
 Strategy.
    Swap one algorithm a setting names by dotted path.
-   Used for the algorithms and the JS context serializer the table under `Strategies`_ lists.
+   Used for the algorithms and the JSON serializer the table under `Strategies`_ lists.
    The contract a strategy meets is an abstract base class to subclass or a ``Protocol`` a class satisfies by its methods alone, and its settings key declares which.
 
 Signal.
@@ -405,7 +405,7 @@ Strategies
 
 A strategy is a swappable algorithm.
 The framework calls the strategy at a well known point in the pipeline.
-Some contracts, such as ``next.assets.JsContextSerializer`` and ``next.assets.DedupStrategy``, are protocols a class satisfies by its methods without subclassing, and the rest name a base class to subclass.
+Some contracts, such as ``next.serializers.JsonSerializer`` and ``next.assets.DedupStrategy``, are protocols a class satisfies by its methods without subclassing, and the rest name a base class to subclass.
 
 .. list-table::
    :header-rows: 1
@@ -414,9 +414,9 @@ Some contracts, such as ``next.assets.JsContextSerializer`` and ``next.assets.De
    * - Strategy
      - Configured through
      - Default
-   * - JS context serializer
-     - ``JS_CONTEXT_SERIALIZER`` at the top level of ``NEXT_FRAMEWORK``
-     - ``None``, which selects ``JsonJsContextSerializer``
+   * - JSON serializer
+     - ``JSON_SERIALIZER`` at the top level of ``NEXT_FRAMEWORK``
+     - ``next.serializers.DjangoJsonSerializer``
    * - Asset dedup
      - ``DEDUP_STRATEGY`` in the first asset backend ``OPTIONS``
      - ``UrlDedup``
@@ -464,7 +464,7 @@ Use a strategy when the customisation is a single algorithm rather than a comple
 ``TRANSACTIONS["RULE"]`` and ``BOUNDARIES["REPORTER"]`` name a callable rather than a class, the transaction rule of a page request and the reporter of a contained boundary failure, see :doc:`/content/ref/transactions` and :doc:`/content/howto/send-boundary-failures-to-sentry-and-tracing`.
 
 Some strategies are configured at the top level of ``NEXT_FRAMEWORK`` rather than inside a backend ``OPTIONS`` mapping, and the metadata renderer inside the ``METADATA`` scope.
-``URL_RESOLVER``, ``ROUTE_VISIBILITY``, ``DEPENDENCY_RESOLVER``, ``COMPONENT_TEMPLATE_LOADER``, and ``METADATA["RENDERER"]`` each hold a single dotted path, and ``next.backends.resolve_setting_class`` reads each against the base class its key declares, the last one through its ``scope`` argument.
+``URL_RESOLVER``, ``ROUTE_VISIBILITY``, ``DEPENDENCY_RESOLVER``, ``COMPONENT_TEMPLATE_LOADER``, ``JSON_SERIALIZER``, and ``METADATA["RENDERER"]`` each hold a single dotted path, and ``next.backends`` reads each against the base class its key declares, see :doc:`/content/ref/backends`.
 A value that is not a string is dropped by the settings merge for the top-level keys, which leaves the default in place, and :checkcode:`next.conf.E005` reports it on ``manage.py check``, while a non-string ``METADATA["RENDERER"]`` reaches the loader and is reported as :checkcode:`next.pages.E056`.
 
 ``URL_RESOLVER`` and ``DEPENDENCY_RESOLVER`` are described with their contracts and swap rules in :doc:`/content/ref/settings`.
@@ -588,7 +588,7 @@ A provider implements ``next.ports.PageScripts``, a ``name``, a ``priority``, th
 
 Every page that loads the runtime now carries ``"$build":"7"`` after the shipped entries, and its head carries the meta tag after theirs.
 ``shared`` holds entries that are the same for every request of one configuration, already encoded, and the injector escapes them once.
-A value of one request goes in ``entries`` instead, which the page context serializer encodes.
+A value of one request goes in ``entries`` instead, as plain data the framework encodes itself, whatever ``JSON_SERIALIZER`` names.
 The ``keys`` keep page context from writing ``$build``, and ``applies`` is read once per settings load, so a provider that a setting turns off answers ``False`` there and costs a page nothing.
 The shipped providers rank from 100 to 500, so a ``priority`` above 500 places a provider after all of them, and a provider registered under a shipped ``name`` replaces it.
 See :doc:`/content/ref/ports` for every part a ``ScriptShare`` carries.
@@ -706,7 +706,7 @@ See :ref:`internals-request-lifecycle-participants` for the steps every request 
 Failure containment
 -------------------
 
-Project and third-party code runs inside the framework on every request, a ``@page.metadata`` callable, a callable ``cache``, a sitemap items callable, a ``rules`` callable, a backend, a serializer, or a settings callable.
+Project and third-party code runs inside the framework on every request, a ``@page.metadata`` callable, a callable ``cache``, a sitemap items callable, a ``rules`` callable, a backend, or a settings callable.
 Every area applies one policy when such code raises, and the pages that document each callable state only what its failure answers, a 404, a 503, a ``noindex``, or a fallback value.
 
 - ``Http404``, ``PermissionDenied``, ``SuspiciousOperation``, ``BadRequest``, and the ``MultiPartParserError`` of a malformed upload raised inside a view pass through in every mode, so Django answers 404, 403, or 400 as from any view.
@@ -716,7 +716,7 @@ Every area applies one policy when such code raises, and the pages that document
   The caller answers its documented fallback, the render is marked degraded, and the failure is logged with its traceback.
 
 A degraded render is sent with ``Cache-Control: private, no-store``, whatever its ``cache`` declares, because the page lacks what the failing source would have added, perhaps a ``noindex``.
-A fallback the framework keeps in place of a broken serializer, tag template, or consent backend lasts until the configuration changes, and every render that uses it is degraded, not only the first.
+A fallback the framework keeps in place of a broken tag template or consent backend lasts until the configuration changes, and every render that uses it is degraded, not only the first.
 A contained failure does not mark the page ``noindex`` in turn, since a callable that fails on every page would otherwise drop the whole site from search for as long as it fails.
 
 A failure is logged on its first occurrence and then at most once every ten minutes while it keeps recurring, the ``FailureLog`` rate other pages name.
@@ -728,7 +728,7 @@ A backend answer read on every route observer pass or static lookup goes through
 
 The framework applies the policy through ``FailureLog``, which stays framework-internal, so an extension that runs project code follows the rules above with its own logging, see :ref:`internals-failure-log`.
 No public call marks a render degraded either.
-A failure an extension lets out of code the framework contains, such as a JS context serializer, a consent backend, or a component render, marks the render degraded as above.
+A failure an extension lets out of code the framework contains, such as a consent backend or a component render, marks the render degraded as above.
 A failure the extension contains itself leaves the render unmarked, so the extension keeps the response out of shared caches on its own, for example with :func:`~django.utils.cache.add_never_cache_headers` in the ``finish`` point of a participant.
 
 .. _topics-extending-packaging:

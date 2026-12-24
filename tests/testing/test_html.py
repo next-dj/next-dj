@@ -335,17 +335,20 @@ class TestInitPayload:
         html = 'Next._init({"a": 1});Next._init({"b": 2});'
         assert init_payload(html) == {"a": 1}
 
-    def test_raises_when_call_is_absent(self) -> None:
-        with pytest.raises(LookupError, match=r"Next\._init call not found"):
-            init_payload("<div>no bootstrap here</div>")
-
-    def test_raises_when_call_has_no_object(self) -> None:
-        with pytest.raises(LookupError, match=r"Next\._init call not found"):
-            init_payload("<script data-next-init>Next._init(null);</script>")
-
-    def test_raises_when_object_is_unterminated(self) -> None:
-        with pytest.raises(LookupError, match="Malformed object"):
-            init_payload('<script data-next-init>Next._init({"a": 1')
+    @pytest.mark.parametrize(
+        ("html", "problem"),
+        [
+            pytest.param(
+                "<div>no bootstrap here</div>", "call not found", id="absent-call"
+            ),
+            pytest.param("Next._init(null);", "call not found", id="no-object"),
+            pytest.param('Next._init({"a": 1', "Malformed object", id="unterminated"),
+            pytest.param('Next._init({"a": NaN});', "NaN is not JSON", id="nan"),
+        ],
+    )
+    def test_a_page_without_a_sound_object_is_refused(self, html, problem) -> None:
+        with pytest.raises(LookupError, match=problem):
+            init_payload(html)
 
 
 class TestFindFormParsing:

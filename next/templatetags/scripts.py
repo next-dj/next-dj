@@ -24,11 +24,14 @@ from next.partial.keys import CONSENTED_ATTR
 from next.scripts.manager import CONSENT_NOTE, GATED_NOTE, SCRIPT_NOTE, GatedNote
 from next.scripts.nodes import ConsentedTagNode
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
+from next.utils import text_of
 
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
     from django.template.base import FilterExpression, Parser, Token
+
+    from next.pages.metadata import Text
 
 
 register = template.Library()
@@ -55,11 +58,12 @@ def _request(context: template.Context) -> HttpRequest | None:
 
 
 @register.simple_tag(takes_context=True)
-def script(context: template.Context, name: str) -> str:
+def script(context: template.Context, name: Text) -> str:
     """Render the script `name` the tree declares with `auto=False` on this page."""
     collector = _collector(context)
-    if collector is not None and isinstance(name, str) and name:
-        collector.note(SCRIPT_NOTE, name)
+    text = text_of(name)
+    if collector is not None and text:
+        collector.note(SCRIPT_NOTE, text)
     return ""
 
 

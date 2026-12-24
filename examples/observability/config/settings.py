@@ -113,7 +113,7 @@ NEXT_FRAMEWORK = {
             "OPTIONS": {"DEDUP_STRATEGY": "obs.asset_policies.InstrumentedDedup"},
         }
     ],
-    "JS_CONTEXT_SERIALIZER": "obs.serializers.PydanticJsContextSerializer",
+    "JSON_SERIALIZER": "obs.serializers.ObsJsonSerializer",
     "SITE": {"URL": "https://observability.example", "NAME": "next.dj observability"},
     "METADATA": {
         "DEFAULTS": {

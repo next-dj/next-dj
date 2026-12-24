@@ -220,9 +220,14 @@ This lets the browser ignore the update produced by its own successful action.
 An explicit ``echo_of`` value on the builder takes precedence.
 
 Topics accept only ``refresh``, ``event``, ``toast``, and ``remove`` operations.
-The framework rejects HTML operations, custom operations, assets, form metadata, CSRF state, and values that cannot be serialized as JSON.
+The framework rejects HTML operations, custom operations, assets, form metadata, and CSRF state.
 Use ``refresh(zone=...)`` when a subscriber must load private or request-specific HTML.
 The browser then fetches that zone through its own guarded page request and session cookies.
+
+A builder accepts the values every ``Patches`` method takes, dates, ``Decimal``, and lazy strings among them, see :ref:`ref-partial-values`.
+An ``Envelope`` built by hand holds plain data alone, and any other value in it raises ``TopicPayloadError`` with the cause.
+A lazy string takes the language active in the code that builds the patch, and every subscriber receives that text.
+Publish ``refresh(zone=...)`` for a text each subscriber reads in a language of their own.
 
 A deferred publication runs as a robust ``on_commit`` callback.
 When the broker fails after the commit, Django logs the exception under the callback's qualified name, which names the topic, and the committed write still answers normally.

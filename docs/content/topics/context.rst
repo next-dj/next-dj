@@ -4,7 +4,7 @@ Context
 =======
 
 Context is the data that pages and components publish into their template scope.
-:doc:`/content/topics/assets/js-context` covers the full ``window.Next.context`` mechanics behind the ``serialize`` flag, and :doc:`/content/howto/override-the-js-context-serializer` walks through replacing the serializer.
+:doc:`/content/topics/assets/js-context` covers the full ``window.Next.context`` mechanics behind the ``serialize`` flag, and :doc:`/content/howto/override-the-json-serializer` walks through replacing the serializer.
 
 .. contents::
    :local:
@@ -440,13 +440,12 @@ Serialization for the browser
 
 next.dj ships a ``window.Next`` object to the browser through the :doc:`asset pipeline <assets/index>`.
 Pass ``serialize=True`` on ``@context`` or ``@component.context`` to publish the return value under ``window.Next.context``.
-Pass ``serializer=`` on that decorator for a per-key encoder, or set ``NEXT_FRAMEWORK["JS_CONTEXT_SERIALIZER"]`` for a project-wide default.
+Pass ``serializer=`` on that decorator for a per-key encoder, or set ``NEXT_FRAMEWORK["JSON_SERIALIZER"]`` for a project-wide default.
 
 A value marked ``serialize=True`` must be encodable by the active serializer.
-The default ``JsonJsContextSerializer`` runs values through Django ``DjangoJSONEncoder``.
-That encoder handles primitives, ``list``, ``dict``, ``datetime``, ``date``, ``time``, ``timedelta``, ``Decimal``, ``UUID``, and Django ``Promise`` instances such as lazy translation strings.
-Switching ``JS_CONTEXT_SERIALIZER`` to ``PydanticJsContextSerializer`` also unwraps ``pydantic.BaseModel`` subclasses via ``model_dump``.
-A ``QuerySet``, a ``Manager``, a bare model instance, a Django ``Form``, and any other unsupported type raises ``TypeError`` at render time with the offending key in the message.
+The default ``DjangoJsonSerializer`` accepts plain data, dates, ``Decimal``, ``UUID``, and lazy translation strings, and :ref:`ref-serializers-values` lists every type with its JSON form.
+Switching ``JSON_SERIALIZER`` to ``PydanticJsonSerializer`` also unwraps ``pydantic.BaseModel`` subclasses via ``model_dump``.
+A ``QuerySet``, a ``Manager``, a bare model instance, a Django ``Form``, a ``NaN``, and any unsupported type raise ``TypeError`` at render time with the offending key in the message.
 Materialise such values before returning.
 Use ``list(queryset)`` for collections and a plain ``dict`` projection for model instances.
 
@@ -455,7 +454,7 @@ Template rendering iterates a queryset or resolves a lazy string directly.
 The materialisation rule applies only to keys that travel to the client.
 
 See :doc:`assets/js-context` for serializers, duplicate-key policies, ``NEXT_JS_OPTIONS``, and reading values from co-located JS.
-See :doc:`/content/howto/override-the-js-context-serializer` for a guided recipe when the default JSON encoder is not enough.
+See :doc:`/content/howto/override-the-json-serializer` for a guided recipe when the default JSON encoder is not enough.
 
 Component context vs page context
 ---------------------------------

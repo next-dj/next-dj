@@ -27,7 +27,7 @@ from next.conf import next_framework_settings
 from next.conf.boundaries import boundary_settings
 from next.conf.checks import error_for_unusable_path, errors_for_unknown_keys
 from next.conf.durations import MAX_DURATION
-from next.conf.imports import class_problem, import_backend_class
+from next.conf.imports import import_backend_class, instance_problem
 from next.deps.introspect import cached_signature
 from next.introspect import callable_name
 from next.pages.checks.composed import component_templates, iter_composed_pages
@@ -160,7 +160,7 @@ def check_component_template_loader(
 ) -> list[CheckMessage]:
     """Report a `COMPONENT_TEMPLATE_LOADER` path that names no usable loader."""
     dotted = next_framework_settings.COMPONENT_TEMPLATE_LOADER
-    problem = class_problem(dotted, ComponentTemplateLoader)
+    problem = instance_problem(dotted, ComponentTemplateLoader)
     if problem is None:
         return []
     return [
@@ -169,8 +169,8 @@ def check_component_template_loader(
             dotted,
             problem,
             "the first component render raises ImproperlyConfigured",
-            "Name a concrete ComponentTemplateLoader subclass, such as "
-            "'next.components.CachedComponentTemplateLoader'.",
+            "Name a concrete ComponentTemplateLoader subclass that builds without "
+            "arguments, such as 'next.components.CachedComponentTemplateLoader'.",
         )
     ]
 

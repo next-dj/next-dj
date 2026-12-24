@@ -10,7 +10,7 @@ from next import component
 def render_rates(live_stats: dict[str, Any]) -> dict[str, Any]:
     """Expose the per-source totals under `window.Next.context.render_rates`.
 
-    With no `serializer=` it goes through the global `JS_CONTEXT_SERIALIZER` flat.
+    With no `serializer=` it goes through the global `JSON_SERIALIZER` flat.
     """
     totals = live_stats["totals"]
     return {

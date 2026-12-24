@@ -6,7 +6,6 @@ import pytest
 from django.http import HttpRequest
 
 from next.assets import AssetCollector
-from next.assets.serializers import JsonJsContextSerializer
 from next.seeding import (
     ACTION_ANCHOR_KEY,
     COLLECTOR_KEY,
@@ -21,9 +20,10 @@ from next.seeding import (
     current_ambient_frame,
     seed_collector,
 )
+from next.serializers import DjangoJsonSerializer
 
 
-class _LoudSerializer(JsonJsContextSerializer):
+class _LoudSerializer(DjangoJsonSerializer):
     """Serializer that marks the values it encoded, so an override is visible."""
 
     def dumps(self, value: object) -> str:

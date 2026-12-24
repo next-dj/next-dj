@@ -227,7 +227,7 @@ Closing a layer from its state
 
 A zone closes the layer that holds it once its render turns from work in progress to work done.
 ``close=`` on ``{% zone %}`` takes a value or a template expression, and every render of the zone resolves it before the body, the way it resolves ``poll=``.
-A result other than ``None``, ``""``, and ``False`` writes ``data-next-close`` on the wrapper with the result serialized by the js-context serializer, so ``0`` closes the layer and ``True`` closes it with ``true``.
+A result other than ``None``, ``""``, and ``False`` writes ``data-next-close`` on the wrapper with the result written by the ``JSON_SERIALIZER``, so ``0`` closes the layer and ``True`` closes it with ``true``.
 The decision stays in the render context of the zone, and the server sends no operation for it.
 The layer closes on the transition, when the attribute appears on an element of an open layer that did not carry it before.
 

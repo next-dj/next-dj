@@ -47,8 +47,8 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
-    from next.assets.serializers import JsContextSerializer
     from next.deps.providers import ContextReads
+    from next.serializers import JsonSerializer
 
     from .context import ContextResult
 
@@ -62,7 +62,7 @@ class PageContextEntry(NamedTuple):
     func: Callable[..., Any]
     inherit_context: bool
     serialize: bool
-    serializer: JsContextSerializer | None = None
+    serializer: JsonSerializer | None = None
     is_async: bool = False
     guard: bool = False
 
@@ -282,8 +282,8 @@ class PageContextRegistry(Registry):
             for file_path, entries in self._context_registry.items()
         }
 
-    def serialized_names(self, file_path: Path) -> frozenset[str] | None:
-        """Return the names a full render of `file_path` serializes, without running it.
+    def published(self, file_path: Path) -> dict[str, JsonSerializer | None] | None:
+        """Return each name a full render of `file_path` serializes with its serializer.
 
         None when a keyless `serialize=True` callable spreads names only a run reveals.
         """
@@ -291,9 +291,11 @@ class PageContextRegistry(Registry):
         keyless = entries.get(None)
         if keyless is not None and keyless.serialize:
             return None
-        return frozenset(
-            key for key, entry in entries.items() if key is not None and entry.serialize
-        )
+        return {
+            key: entry.serializer
+            for key, entry in entries.items()
+            if key is not None and entry.serialize
+        }
 
     def passes_context(self, file_path: Path) -> bool:
         """Return whether `file_path` registers an `inherit_context=True` callable."""
@@ -308,7 +310,7 @@ class PageContextRegistry(Registry):
         *,
         inherit_context: bool = False,
         serialize: bool = False,
-        serializer: JsContextSerializer | None = None,
+        serializer: JsonSerializer | None = None,
     ) -> None:
         """Bind `func` to `file_path` with keyed or dict-merge semantics.
 

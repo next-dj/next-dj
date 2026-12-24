@@ -18,7 +18,7 @@ from next.assets.checks import (
     check_colocated_assets_finder,
     check_colocated_name_collisions,
     check_inline_asset_bodies_are_loadable,
-    check_js_context_serializer,
+    check_json_serializer,
     check_layout_assets_above_trees,
     check_nonce_on_shared_pages,
     check_nonce_templates,
@@ -41,7 +41,6 @@ from tests.support import (
     routed,
     write_page,
 )
-from tests.support.checks import written
 
 
 if TYPE_CHECKING:
@@ -206,7 +205,7 @@ class TestChecksRegistered:
         "check",
         [
             check_asset_backends,
-            check_js_context_serializer,
+            check_json_serializer,
             check_asset_kinds_are_loadable,
             check_inline_asset_bodies_are_loadable,
             check_reserved_js_context_keys,
@@ -227,87 +226,50 @@ class _NotASerializer:
     """Placeholder without a `dumps` method."""
 
 
-class TestJsContextSerializerCheck:
-    """check_js_context_serializer validates the configured dotted path."""
-
-    def test_passes_when_unset(self) -> None:
-
-        assert check_js_context_serializer() == []
-
-    def test_passes_when_framework_setting_is_not_a_dict(self) -> None:
-
-        with override_settings(NEXT_FRAMEWORK=["not a dict"]):
-            assert check_js_context_serializer() == []
-
-    def test_passes_for_default_json_serializer(self) -> None:
-
-        with override_settings(
-            NEXT_FRAMEWORK={
-                "JS_CONTEXT_SERIALIZER": (
-                    "next.assets.serializers.JsonJsContextSerializer"
-                )
-            }
-        ):
-            assert check_js_context_serializer() == []
-
-    def test_warns_on_non_string_value(self) -> None:
-
-        with written({"JS_CONTEXT_SERIALIZER": 42}):
-            messages = check_js_context_serializer()
-        assert len(messages) == 1
-        assert messages[0].id == "next.assets.W003"
-
-    def test_warns_on_import_error(self) -> None:
-
-        with override_settings(
-            NEXT_FRAMEWORK={"JS_CONTEXT_SERIALIZER": "tests.nonexistent.Missing"}
-        ):
-            messages = check_js_context_serializer()
-        assert len(messages) == 1
-        assert messages[0].id == "next.assets.W007"
-        assert "Cannot import" in messages[0].msg
-
-    def test_warns_when_target_is_not_a_class(self) -> None:
-
-        with override_settings(
-            NEXT_FRAMEWORK={
-                "JS_CONTEXT_SERIALIZER": "next.assets.serializers.resolve_serializer"
-            }
-        ):
-            messages = check_js_context_serializer()
-        assert len(messages) == 1
-        assert messages[0].id == "next.assets.W008"
-        assert "not a class" in messages[0].msg
-
-    def test_warns_when_instance_fails_protocol(self) -> None:
-
-        with override_settings(
-            NEXT_FRAMEWORK={
-                "JS_CONTEXT_SERIALIZER": "tests.assets.test_checks._NotASerializer"
-            }
-        ):
-            messages = check_js_context_serializer()
-        assert len(messages) == 1
-        assert messages[0].id == "next.assets.W010"
-        assert "JsContextSerializer protocol" in messages[0].msg
-
-    def test_warns_when_instance_cannot_be_constructed(self) -> None:
-
-        with override_settings(
-            NEXT_FRAMEWORK={"JS_CONTEXT_SERIALIZER": "tests.assets.test_checks._Boom"}
-        ):
-            messages = check_js_context_serializer()
-        assert len(messages) == 1
-        assert messages[0].id == "next.assets.W009"
-        assert "cannot be instantiated" in messages[0].msg
-
-
 class _Boom:
-    """Class whose constructor raises, used by the instantiation-failure test."""
+    """A serializer whose constructor raises."""
 
     def __init__(self) -> None:
         msg = "boom"
-        raise TypeError(msg)
+        raise RuntimeError(msg)
+
+    def dumps(self, value: object) -> str:
+        return ""
+
+
+class TestJsonSerializerCheck:
+    """`next.conf.E004` names a `JSON_SERIALIZER` path that builds no serializer."""
+
+    @pytest.mark.parametrize(
+        "framework",
+        [{}, {"JSON_SERIALIZER": "next.serializers.DjangoJsonSerializer"}],
+        ids=["unset", "shipped"],
+    )
+    def test_nothing_to_report(self, framework: dict[str, str]) -> None:
+        with override_settings(NEXT_FRAMEWORK=framework):
+            assert check_json_serializer() == []
+
+    @pytest.mark.parametrize(
+        ("dotted", "problem"),
+        [
+            ("tests.nonexistent.Missing", "does not import"),
+            ("next.serializers.dumps", "names no class"),
+            (
+                f"{__name__}._NotASerializer",
+                "defines no dumps, which JsonSerializer asks for",
+            ),
+            (f"{__name__}._Boom", "cannot be instantiated (RuntimeError: boom)"),
+            ("next.serializers.JsonSerializer", "is an abstract class"),
+        ],
+        ids=["missing", "function", "no-dumps", "raising", "protocol"],
+    )
+    def test_an_unusable_path(self, dotted: str, problem: str) -> None:
+        with override_settings(NEXT_FRAMEWORK={"JSON_SERIALIZER": dotted}):
+            (message,) = check_json_serializer()
+        assert message.id == "next.conf.E004"
+        assert f"NEXT_FRAMEWORK['JSON_SERIALIZER'] {dotted!r}" in message.msg
+        assert problem in message.msg
+        assert "dumps(value) -> str" in message.hint
 
 
 class TestAssetKindLoadableCheck:

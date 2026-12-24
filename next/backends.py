@@ -12,12 +12,14 @@ from django.dispatch import Signal
 from next.caches import lock, rlock
 from next.conf import import_class_cached, next_framework_settings
 from next.conf.defaults import DEFAULTS
+from next.conf.imports import protocol_methods
 from next.conf.scopes import scope_value
 from next.errors import (
     AbstractBackendError,
     BackendImportError,
     BackendNotSubclassError,
     BackendPathError,
+    SettingBuildError,
     SettingImportError,
     SettingNotSubclassError,
 )
@@ -87,10 +89,34 @@ def resolve_setting_class[T](
         except ImportError as exc:
             raise SettingImportError(setting, dotted, exc, scope=scope) from exc
     if not isinstance(klass, type) or not issubclass(klass, root):
-        raise SettingNotSubclassError(setting, dotted, base_path, scope=scope)
+        raise SettingNotSubclassError(
+            setting, dotted, base_path, scope=scope, methods=protocol_methods(root)
+        )
     if inspect.isabstract(klass):
         raise AbstractBackendError(str(dotted), _abstract_methods(klass))
     return klass
+
+
+def build_setting[T](
+    setting: str,
+    *,
+    base: BackendRoot[T],
+    shipped: BackendRoot[T],
+    base_path: str,
+    scope: str | None = None,
+) -> T:
+    """Build the class one dotted-path setting names, which takes no argument.
+
+    A constructor that raises is named with its key, as a path that does not import is.
+    """
+    klass = resolve_setting_class(
+        setting, base=base, shipped=shipped, base_path=base_path, scope=scope
+    )
+    try:
+        return klass()
+    except Exception as exc:
+        dotted, _default = _setting_value(setting, scope)
+        raise SettingBuildError(setting, dotted, exc, scope=scope) from exc
 
 
 def instantiate_backend[T](klass: type[T], config: Mapping[str, Any]) -> T:
@@ -285,6 +311,7 @@ __all__ = [
     "Closing",
     "SingleBackendManager",
     "backend_entries",
+    "build_setting",
     "instantiate_backend",
     "load_backends",
     "resolve_backend_class",
