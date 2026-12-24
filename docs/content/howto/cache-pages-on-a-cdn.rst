@@ -31,12 +31,11 @@ A page behind a login, a permission, or a guard step is never shared, and ``mana
 The page only offers that cache, and ``next.middleware.SharedCacheGuardMiddleware`` grants it on the response that leaves the server, so list the guard first in ``MIDDLEWARE``.
 
 .. code-block:: python
-   :caption: config/settings.py, the MIDDLEWARE setting
+   :caption: config/settings.py, the head of the MIDDLEWARE setting
 
    MIDDLEWARE = [
        "next.middleware.SharedCacheGuardMiddleware",
        "django.middleware.security.SecurityMiddleware",
-       # ...
    ]
 
 Without the guard every shared page is sent ``private`` and ``manage.py check`` fails with :checkcode:`next.pages.E057`.

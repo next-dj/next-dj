@@ -50,7 +50,7 @@ Add a stem when a project ships an asset under a filename that the default stems
    ``template.css`` and ``page.css`` in one directory collide on ``.css``, while ``vendor.js`` beside ``component.css`` does not.
    A directory holding both ``template.css`` and ``page.css`` therefore ships ``template.css`` only, the second file is dropped with a logged warning, and ``manage.py check`` reports :checkcode:`next.assets.E012`.
    A component folder follows the same rule.
-   Register an extra stem as a rename, not as an addition.
+   Registering a stem never removes the default one, so a directory holds one file per role and extension, ``page.css`` in place of ``template.css`` rather than beside it.
 
 Registering a stem
 ------------------

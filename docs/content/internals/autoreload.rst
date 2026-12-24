@@ -80,7 +80,7 @@ Every read of a router here is guarded, and the guard drops a value of the wrong
 ``runserver`` boots and the staticfiles finder answers a path even when a backend raises from ``page_roots`` or ``components_folder_name``, and equally when it answers the wrong shape.
 The failure costs that backend its trees and nothing else.
 ``collectstatic`` is the exception, since it asks every router for its trees first and stops with the error of one that raises, so it publishes no incomplete set.
-It is logged per backend and subject at the ``FailureLog`` rate rather than per tick, see :ref:`topics-failure-containment`.
+A failure of a router read is logged per backend and subject at the ``FailureLog`` rate rather than per tick, see :ref:`topics-failure-containment`.
 
 - Each page root contributes a ``**/page.py`` spec.
 - Each page root paired with the name its router returns from ``components_folder_name`` contributes a ``**/<components-folder>/**/component.py`` spec, ``_components`` by default.

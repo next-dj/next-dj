@@ -260,7 +260,6 @@ Compose both helpers when the base URL needs both reversal and query parameters.
    # "/notes/?page=1"
 
 The ``None`` value drops the key entirely.
-This is convenient for building pagination links where the current filter may or may not be set.
 
 Common patterns
 ---------------

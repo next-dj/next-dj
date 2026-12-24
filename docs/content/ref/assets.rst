@@ -94,16 +94,13 @@ The injector runs the page script providers of ``next.ports.page_scripts`` in ra
 Runtime
 ~~~~~~~
 
-See :doc:`/content/topics/assets/js-context` for the runtime script options and the ``NEXT_JS_OPTIONS`` keys.
+See :doc:`/content/topics/assets/js-context` for the runtime script options, the ``NEXT_JS_OPTIONS`` keys, the reserved init payload keys, the lazy chunks, and the :checkcode:`next.assets.W005` collision check.
 Every builder method takes a ``nonce`` keyword, and every template takes ``{nonce_attr}`` beside ``{url}`` or ``{payload}``.
 
 .. automodule:: next.assets.runtime
    :members:
 
-The reserved init payload keys and the lazy chunks are described in :doc:`/content/topics/assets/js-context`.
-
 The CSRF payload and the header name are built by ``next.csrf``, see :doc:`csrf`.
-See :doc:`/content/topics/assets/js-context` for the ownership rule and the :checkcode:`next.assets.W005` check that reports a collision.
 
 Nonce
 ~~~~~

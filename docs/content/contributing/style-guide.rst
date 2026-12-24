@@ -117,7 +117,7 @@ Admonitions
 -----------
 
 Do not use ``.. versionadded::`` or ``.. versionchanged::`` in user-facing documentation.
-Release history belongs in the release notes of each pull request, not in the manual.
+Release history belongs in the description of each pull request and in the release notes on GitHub Releases, not in the manual.
 This matches the version policy in :doc:`writing-documentation`.
 
 Allowed types.

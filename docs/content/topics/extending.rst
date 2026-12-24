@@ -333,8 +333,7 @@ Register entries in ``AppConfig.ready`` or through a settings key.
 
 The registry pattern is the right choice when the framework already knows how to consume the values and only needs to learn about a new entry.
 
-The asset-stem registry is the extension point for teaching the asset discovery scanner about a new asset filename next to a page, layout, or component.
-Call ``default_stems.register(...)`` from ``AppConfig.ready`` so the new stem is known before the first render discovers assets.
+Register a stem from ``AppConfig.ready``, so it is known before the first render discovers assets.
 
 .. code-block:: python
    :caption: notes/apps.py
@@ -468,14 +467,7 @@ Some strategies are configured at the top level of ``NEXT_FRAMEWORK`` rather tha
 ``URL_RESOLVER``, ``ROUTE_VISIBILITY``, ``DEPENDENCY_RESOLVER``, ``COMPONENT_TEMPLATE_LOADER``, and ``METADATA["RENDERER"]`` each hold a single dotted path, and ``next.backends.resolve_setting_class`` reads each against the base class its key declares, the last one through its ``scope`` argument.
 A value that is not a string is dropped by the settings merge for the top-level keys, which leaves the default in place, and :checkcode:`next.conf.E005` reports it on ``manage.py check``, while a non-string ``METADATA["RENDERER"]`` reaches the loader and is reported as :checkcode:`next.pages.E056`.
 
-``URL_RESOLVER`` names a ``django.urls.resolvers.URLResolver`` subclass, and the framework builds one instance of that class around the lazy list of page and form-action patterns.
-Swap it to change how a request path is matched against those patterns, for example to trade the default trie for a different index.
-A path that cannot be imported, and a class that is not a ``URLResolver`` subclass, both raise :class:`~django.core.exceptions.ImproperlyConfigured` while the URL configuration is built.
-
-``DEPENDENCY_RESOLVER`` names a ``next.deps.DependencyResolver`` subclass, and that class performs every injection the framework makes, from page views and ``@context`` callables to form actions and component renderers.
-The framework holds one resolver singleton and adopts the named class by building an instance of it, so the subclass runs its own ``__init__`` and ``current_resolver()`` returns the resolver in force.
-Widening the public ``skips`` predicate is the usual reason to subclass, because it decides which parameters a compiled injection plan carries at all.
-See :doc:`dependency-injection` for the resolver contract and :doc:`/content/ref/settings` for what a swap takes with it.
+``URL_RESOLVER`` and ``DEPENDENCY_RESOLVER`` are described with their contracts and swap rules in :doc:`/content/ref/settings`.
 
 ``COMPONENT_TEMPLATE_LOADER`` names a ``next.components.ComponentTemplateLoader`` subclass, and the components manager builds one instance of it, which reads ``component.py`` through the one module loader every render shares.
 The loader decides where a component body comes from and how long a compiled template is reused, so the shipped ``CachedComponentTemplateLoader`` is the subclass to start from when only the caching policy changes.
@@ -508,40 +500,7 @@ Ports
 A port is the narrow surface one subsystem calls another through.
 ``next.ports`` declares each as a ``Protocol`` beside a slot object that holds the one implementation, and the caller imports the slot rather than the subsystem behind it, so the two areas stay decoupled while the call still lands on real code.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 30 70
-
-   * - Slot
-     - What it answers
-   * - ``action_owners_slot``
-     - Answers the ``page.py`` of every directory whose files declare an action.
-   * - ``deferrals_slot``
-     - Takes the deferred component calls of a render with no sink of its own, and runs and splices their jobs once it ends.
-   * - ``form_routes_slot``
-     - Answers the URL patterns of every form backend.
-   * - ``page_scan_slot``
-     - Executes every routed ``page.py`` and answers the ones that loaded.
-   * - ``page_views_slot``
-     - Builds the view a routed page answers with, or ``None`` for a page with no body.
-   * - ``pending_answer_slot``
-     - Answers a keyed form submission whose first run under the same key is still under way with the envelope that changes nothing.
-   * - ``route_access_slot``
-     - Builds page backends and managers, answers the URL pattern parser, and the kwargs of a page trail.
-   * - ``router_stamp_slot``
-     - Sets ``X-Next-Router: clear`` on the response of a form or an action that ended or changed the session, with the client router on or off.
-   * - ``zone_marking_slot``
-     - Opens the active-link pass over the zone HTML an action response renders, for the page the form lives on or for the path a ``morph_url`` names.
-   * - ``seo_routes_slot``
-     - Answers the sitemap and robots routes the lazy urlpatterns append, the sitemap routes while a backend serves a sitemap and the robots route while ``SEO["ROBOTS"]`` names a module.
-   * - ``server_load_slot``
-     - Answers the backlog of the deferred work of the process, which the prefetch shed of the client router reads.
-   * - ``template_pass_slot``
-     - Rewrites the nodes of a framework template while it compiles.
-   * - ``assets_slot``
-     - Creates a collector, discovers page and component assets, and injects the placeholder tags.
-
-``NextFrameworkConfig.ready()`` binds every slot in the table, ahead of every step that imports user code.
+``next.ports`` holds one slot per port, and :ref:`ref-ports` lists every slot with what it answers and the implementation ``NextFrameworkConfig.ready()`` binds to it, ahead of every step that imports user code.
 A slot holds one implementation, and the last ``set`` wins, so a second package that replaces the same slot silently discards the first.
 A reusable package therefore wraps the implementation it finds rather than replacing it.
 It reads the bound one with ``get()`` from the ``ready()`` of an application listed after ``next`` in ``INSTALLED_APPS``, and sets a wrapper that delegates to it.
@@ -760,7 +719,7 @@ A degraded render is sent with ``Cache-Control: private, no-store``, whatever it
 A fallback the framework keeps in place of a broken serializer, tag template, or consent backend lasts until the configuration changes, and every render that uses it is degraded, not only the first.
 A contained failure does not mark the page ``noindex`` in turn, since a callable that fails on every page would otherwise drop the whole site from search for as long as it fails.
 
-A failure is logged on its first occurrence and then at most once every ten minutes while it keeps recurring, and other pages call this the FailureLog rate.
+A failure is logged on its first occurrence and then at most once every ten minutes while it keeps recurring, the ``FailureLog`` rate other pages name.
 The record that ends a quiet period carries the number of occurrences left out in its message and in its ``suppressed`` attribute.
 A log key names a source such as a file, a route, or a setting, never request data, and the keys a log holds are bounded.
 A reload of the framework settings, or ``next.testing.reset_framework()``, makes every failure log again.
@@ -807,10 +766,7 @@ Position the app relative to ``next`` in ``INSTALLED_APPS`` by what it registers
        "next_audit",
    ]
 
-For every registry on this page the position does not change the outcome, as *App order in* ``INSTALLED_APPS`` above explains.
-A port wrapper is a case that does, because ``NextFrameworkConfig.ready()`` binds every port slot and the wrapper reads that binding, so a package that wraps a port has to be listed after ``next``.
-A package whose ``ready`` registers what a URLconf reads as it imports, as the Django admin does, is listed above ``next``.
-A package that reuses an existing kind or placeholder name with different parameters fails at startup either way, and its position only decides which ``ready`` call raises.
+A port wrapper is listed after ``next``, an app whose ``ready`` registers what a URLconf reads is listed above it, and the registries ignore the position, as *App order in* ``INSTALLED_APPS`` above explains.
 
 Declare the dependency on next.dj under its distribution name, with the release the extension was developed against as its lower bound.
 
@@ -822,7 +778,7 @@ Declare the dependency on next.dj under its distribution name, with the release 
    dependencies = ["next.dj>=X.Y"]
 
 Replace ``X.Y`` with that release, which keeps an adopter from installing the extension beside a framework that lacks the names it imports.
-The adopter's deployment pins an exact next.dj release, as :doc:`/content/misc/project-status` advises while the framework is in Alpha, so the extension leaves the ceiling to that pin.
+The adopter's deployment pins an exact next.dj release, as :doc:`/content/misc/project-status` advises, so the extension leaves the ceiling to that pin.
 The extension runs its own test suite against every release it claims to support, and reads the release notes of an upgrade for the breaking changes they list.
 An extension that imports only what :doc:`/content/ref/index` documents meets a breaking change only where the release notes list one, see :ref:`misc-project-status-stability`.
 

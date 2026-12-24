@@ -182,7 +182,7 @@ Review these when the project serves partial responses.
 - Set ``ASSET_VERSION`` to a per-release string when no hashing staticfiles storage is configured, or pin the ``VERSION`` option of the ``PARTIAL_BACKENDS`` entry when the partial stamp has to differ from the one the asset URLs carry.
 - Confirm the version a deployed response stamps changes between releases, because a version that never moves leaves the guard silent.
 
-A client on the old assets answers HTTP 409 and does one full visit, and a version that never moves leaves the guard silent, which ``manage.py check --deploy`` reports as :checkcode:`next.partial.W006`.
+``manage.py check --deploy`` reports a version that never moves as :checkcode:`next.partial.W006`.
 
 See :doc:`/content/ref/partial-protocol` for the header, the status codes, and the ``VERSION`` option.
 

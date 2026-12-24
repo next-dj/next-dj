@@ -6,10 +6,7 @@ Zones
 A page region that actions and polls address is a zone and is always inline.
 Anything deferred, streamed or loaded later is a component with ``loading.djx``, or a page with ``loading.djx``.
 
-A zone is an optimisation, not required markup.
-Partial rendering works on pages with no zones at all.
-This page explains what a zone buys and what the default costs without one.
-It then covers zone assets, polling, what a zone shows while it reloads, the wrapper element, the keying rule for dynamic list rows, and the placements the checks reject.
+A zone is an optimisation, and partial rendering works on pages with no zones at all.
 The JSON examples on this page omit the empty ``assets`` and ``form`` keys, see :doc:`/content/ref/partial-protocol`.
 
 .. contents::
@@ -23,11 +20,8 @@ The default shape of an invalid form submission is an extract-morph.
 The server re-renders the whole origin page through the existing re-render path and sends it with ``extract: true``.
 The client parses the document, trims out the failed form by its ``data-next-action`` uid, and morphs only that form into the live page.
 
-The result on screen is correct.
-Only the failed form changes.
-The neighbouring forms keep their typed input, and the caret stays put.
-The cost is on the server, not the DOM.
-The whole page renders even though one form is kept.
+Only the failed form changes on screen, so the neighbouring forms keep their typed input and the caret.
+The cost is on the server, which renders the whole page to keep one form.
 
 .. code-block:: json
    :caption: an extract-morph envelope
@@ -41,8 +35,7 @@ The whole page renders even though one form is kept.
      "form": {"uid": "ab12cd34", "valid": false, "errors": {"title": ["…"]}}
    }
 
-The extract default costs no more on the server than the no-runtime cycle, which re-renders the full page on every invalid submission.
-What the runtime adds is the targeted DOM update, at no extra render cost.
+The no-runtime cycle re-renders the full page on every invalid submission too, so the runtime adds the targeted DOM update at no extra render cost.
 
 Adding a zone
 -------------
@@ -179,7 +172,6 @@ Under the error UI of a boundary that caught the page context, the expression do
 Zones that share an interval batch into one zone request per owning page.
 A hidden tab holds no poll timers.
 On its return to the foreground each zone refetches only when its own interval elapsed while hidden, and otherwise the countdown resumes with the remaining time.
-A brief flicker between tabs therefore fetches nothing, and switching windows does not storm the server.
 A poll GET runs the context callables the polled zones read and leaves out a callable that feeds only another part of the page, see :ref:`topics-context-zone-render`.
 
 The interval is a client timer, so a page without the runtime shows the body of the first paint and never refreshes it.
@@ -281,8 +273,6 @@ A row that carries both earns a console warning in dev, and the key wins.
 A keyless morph matches rows by position.
 When a row is inserted or removed at the top of the list, every row below it shifts by one, and the morph rewrites labels and re-runs widgets that should have stayed put.
 A key pins each row to its data, so an insert moves one node and leaves the rest untouched.
-This is a documented limitation of a keyless morph, and the fix is one attribute per row.
-
 ``data-next-key`` also drives the dedup of ``append`` and ``prepend``.
 A merge that brings a row whose key already exists replaces the existing row rather than duplicating it, which is what keeps infinite scroll free of duplicate rows under a race.
 
@@ -306,10 +296,7 @@ A ``{% form %}`` rendered inside a ``{% for %}`` produces one instance per itera
 Give each instance a ``key=`` with a stable per-row value, ``{% form "rename_item" key=item.pk %}``, so an invalid submit re-renders the submitted instance rather than the first one on the page.
 A wrapping ``zone=`` is the alternative, and a looped form with neither earns the :checkcode:`next.partial.W004` warning at ``manage.py check``.
 
-:checkcode:`next.partial.W004` catches a ``{% form %}`` written directly inside a ``{% for %}`` of a composed page.
-It does not descend into a component template, so a form inside a ``{% component %}`` that a loop renders is not flagged.
-The remedy is the same either way.
-Thread a ``key=`` with a stable per-row value into the form, and the repeated morph lands on the submitted instance even when the form lives inside a looped component.
+The check does not descend into a component template, so a form inside a looped ``{% component %}`` is not flagged and still needs its ``key=``.
 
 Zone rules the checks enforce
 -----------------------------
@@ -354,6 +341,9 @@ A standalone request answers 400 ``unknown zone`` and ``Patches.morph_zone`` rai
    * - Something shows a ``loading.<zone>.djx``.
      - :checkcode:`next.partial.W007`
      - A file whose zone no partial request renders alone and that does not reload to its loading UI never renders.
+   * - A page outside the protocol declares no zone in its composed template.
+     - :checkcode:`next.partial.E024`
+     - The page answers a zone request with its document, so the client loads the page again, on every interval of a ``poll=`` zone.
 
 A zone name that is not an ASCII slug of letters, digits, hyphens, or underscores, an unknown option, or an invalid value of ``tag=``, a constant ``poll=``, ``reload=``, ``delay=`` or ``data-next-reserve`` never reaches a check, since it raises ``TemplateSyntaxError`` when the template compiles.
 The name travels in the comma-separated ``X-Next-Zone`` header, so ``{% zone "a,b" %}`` would otherwise read as two zones.

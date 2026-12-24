@@ -3,7 +3,7 @@
 Topic guides
 ============
 
-Read the topic that matches the part you are touching, then jump to the reference for the exact API.
+Each topic explains one subsystem, and the reference holds its exact API.
 
 .. rubric:: Routing
 

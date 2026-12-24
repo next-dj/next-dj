@@ -72,26 +72,40 @@ The page-tree hooks ``page_roots``, ``components_folder_name``, and ``skip_dir_n
                return urls
            return [*urls, *self._vanity_patterns(view)]
 
+       def _landing_view(
+           self, urls: list[URLPattern | URLResolver]
+       ) -> URLPattern | None:
+           """Return the file pattern that renders a landing by slug."""
+           target = next_framework_settings.URL_NAME_TEMPLATE.format(name="landing_slug")
+           for url in urls:
+               if isinstance(url, URLPattern) and url.name == target:
+                   return url
+           return None
+
+       def _vanity_patterns(self, view: URLPattern) -> list[URLPattern]:
+           """Build one named pattern per landing row."""
+           landing_model = apps.get_model("landings", "Landing")
+           try:
+               rows = list(landing_model.objects.values_list("slug", "vanity_path"))
+           except DatabaseError:
+               return []
+           return [
+               path(
+                   vanity_path,
+                   view.callback,
+                   kwargs={"slug": slug},
+                   name=f"landing_vanity_{slug}",
+               )
+               for slug, vanity_path in rows
+           ]
+
 The call to ``super().generate_urls()`` keeps every file route intact.
 The subclass only adds patterns.
 
 Find the file route view
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Locate the file route :doc:`URLPattern <django:ref/urls>` by its reverse name and reuse its callback.
-
-.. code-block:: python
-   :caption: landings/backends.py
-
-   def _landing_view(
-       self, urls: list[URLPattern | URLResolver]
-   ) -> URLPattern | None:
-       """Return the file pattern that renders a landing by slug."""
-       target = next_framework_settings.URL_NAME_TEMPLATE.format(name="landing_slug")
-       for url in urls:
-           if isinstance(url, URLPattern) and url.name == target:
-               return url
-       return None
+``_landing_view`` locates the file route :doc:`URLPattern <django:ref/urls>` by its reverse name, so every row reuses its callback.
 
 The reverse name follows ``URL_NAME_TEMPLATE``, which defaults to ``page_{name}``.
 A dynamic segment named ``[slug]`` under ``landing/`` yields the route name ``landing_slug``.
@@ -100,29 +114,9 @@ A typed segment such as ``[int:slug]`` yields ``landing_int_slug`` instead, beca
 Append one pattern per row
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Read the rows from the model and build a :func:`django.urls.path` for each.
+``_vanity_patterns`` reads the rows from the model and builds a :func:`django.urls.path` for each.
 Every pattern points at the file route callback and binds a fixed ``slug`` keyword, so the page receives the URL parameter it expects.
-Catch ``django.db.utils.DatabaseError`` because the backend can run before migrations have created the table.
-
-.. code-block:: python
-   :caption: landings/backends.py
-
-   def _vanity_patterns(self, view: URLPattern) -> list[URLPattern]:
-       """Build one named pattern per landing row."""
-       landing_model = apps.get_model("landings", "Landing")
-       try:
-           rows = list(landing_model.objects.values_list("slug", "vanity_path"))
-       except DatabaseError:
-           return []
-       return [
-           path(
-               vanity_path,
-               view.callback,
-               kwargs={"slug": slug},
-               name=f"landing_vanity_{slug}",
-           )
-           for slug, vanity_path in rows
-       ]
+It catches ``django.db.utils.DatabaseError`` because the backend can run before migrations have created the table.
 
 The callback carries the page marks of the file route, so the client router treats the vanity URL as a page.
 Each pattern gets a unique reverse name of ``landing_vanity_<slug>`` so templates can call :func:`~django.urls.reverse` per row.

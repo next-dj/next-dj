@@ -6,8 +6,6 @@ Overview
 next.dj is a framework built on Django that turns the filesystem into the URL router, layout tree, and component registry of a project.
 It extends a regular Django project while leaving the ORM, admin, auth, and migrations to Django.
 
-This page describes the mental model.
-Read it once before the tutorial, then refer back whenever the layout of a real project raises a question.
 :doc:`why` says which projects the model fits and which it does not.
 
 Why it exists
@@ -152,8 +150,7 @@ The nouns *page*, *layout*, *component*, *action*, and *context function* carry 
 What the model costs
 --------------------
 
-Every mechanism trades something away.
-:doc:`/content/misc/design-philosophy` states each cost beside its principle and :doc:`limitations` lists the boundaries.
+:doc:`/content/misc/design-philosophy` states the cost of each mechanism beside its principle, and :doc:`limitations` lists the boundaries.
 
 A minimal project
 -----------------

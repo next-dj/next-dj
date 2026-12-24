@@ -16,11 +16,11 @@ Turning consent on
 The ``CONSENT`` key of ``NEXT_FRAMEWORK`` is the switch.
 With the key set, every page carries the consent state in the ``$consent`` entry of its init payload, and the runtime fetches the scripts chunk that holds ``Next.consent`` on every page.
 Without it, only a page whose tree declares scripts or whose render meets a ``{% #consented %}`` block carries the state.
+An empty mapping is enough to turn consent on with every default in place.
 
 That difference matters for markup that arrives later.
 The consent state is a reserved key of the init payload the page loaded with, and a patch changes the markup of that page but never its reserved keys, see :doc:`/content/topics/partial-rendering/extending`.
 A ``{% #consented %}`` block that reaches a page only through a patch therefore stays hidden on a page that loaded without the state, and ``manage.py check`` warns about such a block while ``CONSENT`` is unset.
-An empty mapping is enough to turn consent on with every default in place.
 
 .. note::
 
@@ -122,7 +122,7 @@ Gating markup
 -------------
 
 ``{% #consented "<category>" %}`` renders its body for a visitor who granted the category, and the optional ``{% else %}`` branch for everyone else.
-A category that resolves blank renders the ``else`` branch and logs a warning at the FailureLog rate.
+A category that resolves blank renders the ``else`` branch and logs a warning at the rate :ref:`topics-failure-containment` states.
 A category ``CONSENT["CATEGORIES"]`` does not list is never granted, so the block always renders its ``else`` branch, and :checkcode:`next.scripts.W001` reports a literal one while a render under ``DEBUG`` logs it.
 
 .. code-block:: jinja
@@ -140,16 +140,20 @@ When the runtime decides, the server writes the body inert inside a ``<template 
 A block a patch brings in is revealed the same way, as long as the page loaded with the consent state.
 A revoke leaves revealed markup in place until the next page load.
 
+Scripts inside a gated block
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 The body is gated as markup, and the scripts it registers wait for the category as well.
 When the runtime decides, the body renders against a collector of its own.
 Its stylesheets and the ``serialize=True`` context of its components join the page, since they do nothing until the markup shows.
 A ``{% use_script %}``, ``{% use_module %}``, or ``{% #use_script %}`` in the body, a co-located script of a component it renders, and a ``{% script %}`` naming a declared script all become ``$scripts`` entries in the category of the block, so the runtime loads them once the visitor grants it.
 They load in order after the page, not where the body stands, and a script the rest of the page registers as well loads with the page.
+
 A gate only tightens.
 A declared script keeps its own category and waits for the block's as well, so a ``marketing`` script named inside a ``{% #consented "analytics" %}`` block needs both, and a block nested in another needs the outer category too.
 A script that several client-rendered blocks name waits for the category of each of them.
 The entry names every category it waits for, separated by a space, and both ``Consent.allows`` and the runtime read such a name as all of them.
-Any other asset kind the body registers is dropped and logged at the FailureLog rate, since only a script can wait for the category.
+Any other asset kind the body registers is dropped and logged at the rate :ref:`topics-failure-containment` states, since only a script can wait for the category.
 When the server decides, the body renders in place for a visitor who granted the category, its scripts with it.
 
 The banner

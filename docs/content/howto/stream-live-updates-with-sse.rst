@@ -18,6 +18,9 @@ The page template declares the zone and a stream container that points at the st
 The recipe needs a root layout that renders ``{% collect_scripts %}``, because the client runtime rides that slot, see :doc:`/content/topics/assets/js-context`.
 SSE runs under WSGI and ASGI alike, so the development server is enough.
 
+Walkthrough
+-----------
+
 The models
 ~~~~~~~~~~
 
@@ -72,7 +75,10 @@ After the increment, ``on_valid`` publishes a ``refresh`` of the results zone to
 ``publish`` defers the broker call to ``transaction.on_commit`` by default.
 A subscriber therefore never learns of a change that rolls back.
 Pass ``on_commit=False`` to publish at once, as a worker does that runs its own transaction.
-A project that keeps the publish point out of the form connects a receiver to ``next.forms.signals.action_dispatched`` instead, as ``examples/live-polls`` does.
+A project that keeps the publish point out of the form connects a receiver to ``next.forms.signals.action_dispatched`` instead, as :repo:`live-polls <tree/main/examples/live-polls>` does.
+
+The framework validates published envelopes and rejects HTML-bearing operations, form state, assets, and CSRF data.
+The builder's request ID is carried to the stream automatically, so the tab that submitted the mutation can suppress its own echo.
 
 .. code-block:: jinja
    :caption: polls/pages/polls/[int:id]/template.djx
@@ -122,24 +128,27 @@ The stream page
 ``can_subscribe_topic`` is the ``authorize`` callback, an importable function ``(user, topic) -> bool`` that the stream rechecks while it stays open.
 Omitting ``authorize`` leaves the stream open to any visitor who can load the page.
 
-Check that it works
-~~~~~~~~~~~~~~~~~~~
+The SSE endpoint is a plain ``GET`` that the session cookie authenticates.
+next.dj runs no Origin check on it, while the WebSocket upgrade does.
+Access therefore rests on the page guard, on ``authorize=``, and on the ``SameSite`` attribute of the session cookie.
+A page on another site can still make the visitor's browser request the stream, with the session cookie when it is ``SameSite=None``, but next.dj sends no CORS header, so unless the project adds one the browser refuses the answer, closes the connection, and that page reads no frame.
+
+The default in-memory backend shares messages only inside one process.
+Install the ``broker`` extra and configure ``RedisBroker`` when the deployment has more than one worker or host.
+
+Verification
+------------
 
 Open the same poll in two tabs and vote in one of them.
 The voting tab morphs its zone from the form response, and the other tab receives the ``refresh`` and fetches the zone again.
 The browser's network panel shows the stream request as an ``EventSource`` with ``next-hello`` first and one ``next-patches`` frame per vote.
 A process that mounts the WebSocket, such as the ``runserver`` of next.dj with uvicorn installed, negotiates a socket for the same page instead, see :doc:`/content/howto/stream-over-websockets`.
 
-The SSE endpoint is a plain ``GET`` that the session cookie authenticates.
-next.dj runs no Origin check on it, while the WebSocket upgrade does.
-Access therefore rests on the page guard, on ``authorize=``, and on the ``SameSite`` attribute of the session cookie.
-A page on another site can still make the visitor's browser request the stream, with the session cookie when it is ``SameSite=None``, but next.dj sends no CORS header, so unless the project adds one the browser refuses the answer, closes the connection, and that page reads no frame.
+See also
+--------
 
-The framework validates published envelopes and rejects HTML-bearing operations, form state, assets, and CSRF data.
-The builder's request ID is carried to the stream automatically, so the tab that submitted the mutation can suppress its own echo.
+.. seealso::
 
-The default in-memory backend shares messages only inside one process.
-Install the ``broker`` extra and configure ``RedisBroker`` when the deployment has more than one worker or host.
-See :doc:`/content/topics/realtime` for broker selection, transaction behavior, delivery limits, and the manual ``PatchEventStream`` escape hatch.
-
-The complete example lives under ``examples/live-polls/``.
+   :doc:`/content/topics/realtime` for broker selection, transaction behavior, delivery limits, and the manual ``PatchEventStream`` escape hatch.
+   :doc:`fan-out-across-processes-with-redis` for ``RedisBroker``.
+   :repo:`live-polls <tree/main/examples/live-polls>` for the complete example.

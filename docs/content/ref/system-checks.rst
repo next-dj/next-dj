@@ -233,7 +233,6 @@ Scripts and consent
 
 ``next.scripts.checks`` reads every ``scripts.py``, the consent categories, and the composed pages that render ``{% #consented %}``, and ``next.consent.checks`` the rest of the ``CONSENT`` scope.
 ``next.assets.checks`` owns :checkcode:`next.assets.W012` for the tag templates the nonce reaches and :checkcode:`next.assets.W013` for the shared pages a nonce makes private, since the nonce is a static option.
-It also owns :checkcode:`next.assets.E007` for the injection policy, :checkcode:`next.assets.E008` for a tag template ``.format`` cannot fill, :checkcode:`next.assets.E012` for two co-located page-tree or component files that share one static name, :checkcode:`next.assets.W011` for a runtime bundle the storage cannot serve, :checkcode:`next.assets.W014` for a page tree that has no static key, and :checkcode:`next.assets.W015` for the co-located assets of a layout above the page tree root.
 
 .. automodule:: next.scripts.checks
    :members:
@@ -267,6 +266,8 @@ The package splits into ``actions`` for the registered form classes and ``@actio
 Assets
 ~~~~~~
 
+``next.assets.checks`` owns :checkcode:`next.assets.E007` for the injection policy, :checkcode:`next.assets.E008` for a tag template ``.format`` cannot fill, :checkcode:`next.assets.E012` for two co-located page-tree or component files that share one static name, :checkcode:`next.assets.W011` for a runtime bundle the storage cannot serve, :checkcode:`next.assets.W014` for a page tree that has no static key, and :checkcode:`next.assets.W015` for the co-located assets of a layout above the page tree root.
+
 .. automodule:: next.assets.checks
    :members:
 
@@ -285,8 +286,8 @@ Permissions
 
 ``next.permissions.checks`` reads the registered predicates, ``AUTHENTICATION_BACKENDS``, and every permission name the project writes, the literal name of a ``{% has_perm %}`` tag in a composed page or a component template, the ``permission_required()`` declarations of every ``page.py`` and ``component.py``, and the guard of every form action.
 It also owns :checkcode:`next.permissions.W002` and :checkcode:`next.permissions.W003` for the ``LOGIN_REQUIRED`` setting.
-:checkcode:`next.forms.W018` for an action nothing guards, :checkcode:`next.forms.W019` for an action outside every page tree that states no access, :checkcode:`next.forms.E021` for an action of a ``component.py`` whose permission names a context, :checkcode:`next.forms.E022` for a ``page.py`` without a body whose declaration binds neither a page nor an action, and :checkcode:`next.forms.W012` for a directory with no page and no action live in ``next.forms.checks.actions``.
-:checkcode:`next.partial.E011` for a zone under a ``{% has_perm %}`` or in the body of a component that decides what it shows lives in ``next.partial.checks.zones``, beside the other zone placement checks.
+``next.forms.checks.actions`` holds :checkcode:`next.forms.W018` for an action nothing guards, :checkcode:`next.forms.W019` for an action outside every page tree that states no access, :checkcode:`next.forms.E021` for an action of a ``component.py`` whose permission names a context, :checkcode:`next.forms.E022` for a ``page.py`` without a body whose declaration binds neither a page nor an action, and :checkcode:`next.forms.W012` for a directory with no page and no action.
+``next.partial.checks.zones`` holds :checkcode:`next.partial.E011` for a zone under a ``{% has_perm %}`` or in the body of a component that decides what it shows, beside the other zone placement checks.
 
 .. automodule:: next.permissions.checks
    :members:

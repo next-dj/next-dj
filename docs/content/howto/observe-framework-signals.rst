@@ -16,7 +16,6 @@ next.dj emits :doc:`Django signals <django:topics/signals>` from every subsystem
 Connect plain receivers in the ``signals.py`` of an app and forward each payload to your metrics store or tracer.
 This is the production counterpart of ``SignalRecorder``, which captures the same signals inside tests.
 
-This page stays task focused.
 Use :doc:`/content/topics/signals` for the full catalog and the failure contract, and :doc:`/content/ref/signals` for payloads.
 
 Walkthrough
@@ -87,10 +86,7 @@ The framework emits these signals on hot rendering paths, so receivers stay sync
    ) -> None:
        incr("pages.access_denied", f"{file_path}:{status}:{reason}")
 
-The keyword names are fixed by the framework.
-``page_rendered`` carries ``file_path``, ``duration_ms``, ``styles_count``, ``scripts_count``, and ``context_keys``.
-``action_dispatched`` carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``duration_ms``, ``response_status``, and ``dep_cache``.
-``form_validation_failed`` carries ``action_name``, ``uid``, ``request``, ``error_count``, and ``field_names``.
+The keyword names are fixed by the framework, and :doc:`/content/ref/signals` lists the payload of each signal.
 
 ``form_access_denied`` carries ``action_name``, ``uid``, ``request``, ``layer``, and ``reason``.
 It fires when the access rule of the page tree, the origin page, a dynamic permission hook, or a registered permission on the bound form denies a request, never on the static ``ActionGuard`` path, which makes it the signal to audit refused form submissions.

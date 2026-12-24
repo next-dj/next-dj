@@ -23,8 +23,7 @@ The framework rebuilds every backend from the current configuration, clears the 
 Walkthrough
 -----------
 
-Wire the receivers.
-Each receiver is decorated with ``@receiver`` at module top level in ``notes/signals.py``, which the framework imports on startup, so the decorators run once.
+Wire the receivers in ``notes/signals.py``.
 
 .. code-block:: python
    :caption: notes/signals.py
@@ -45,7 +44,6 @@ Each receiver is decorated with ``@receiver`` at module top level in ``notes/sig
 
 The ``next`` application imports the ``signals.py`` of every installed app outside Django and next.dj at startup, so the receivers need no ``AppConfig.ready`` code, see :ref:`topics-signals`.
 
-Each call rebuilds the backend list from the current ``NEXT_FRAMEWORK`` configuration, clears Django's URL caches, and emits ``routes_reloaded``.
 The framework listens to that signal itself, so the routers the development watcher and the staticfiles finder read are rebuilt with the ones the URL resolver serves.
 Receivers should tolerate being invoked more than once when several writes batch into one task.
 

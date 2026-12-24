@@ -15,8 +15,7 @@ Plain functions register through the ``@action`` decorator.
 Your first form
 ---------------
 
-Putting a working form on a page takes the steps below.
-Declare a form class in the ``page.py`` of that page, write ``on_valid`` for what a valid submission does, and render the form with ``{% form %}`` in the page template.
+Declare a form class in the ``page.py`` of a page, write ``on_valid`` for what a valid submission does, and render the form with ``{% form %}`` in the page template.
 
 .. code-block:: python
    :caption: notes/pages/note/page.py
@@ -44,14 +43,7 @@ Declare a form class in the ``page.py`` of that page, write ``on_valid`` for wha
      <button type="submit">Save</button>
    {% endform %}
 
-The class registers itself, the action name ``note_form`` follows from the class name, and the tag reverses the dispatch URL at render time.
-The rest of this page is the detail behind those steps.
-
-Class-bound forms
------------------
-
-Declaring a subclass of ``next.forms.Form`` or ``next.forms.ModelForm`` registers the class automatically, with no decorator, as ``NoteForm`` in `Your first form`_ shows.
-The framework derives the action name from the class name and infers the scope from the file where the class is declared.
+The class registers itself as ``note_form``, a name derived from the class name, in the scope of the file that declares it, and the tag reverses the dispatch URL at render time.
 
 Name derivation
 ---------------
@@ -451,6 +443,8 @@ A handler-only action registered without a ``form_class`` has no form to carry t
 An action with ``atomic=False`` has no transaction to roll back, so the writes made before the refusal stay in the database while the form still re-renders with its errors.
 A call to an outside service, such as a payment provider or a mail server, stays done in every mode.
 A wizard ``done`` refuses on its last step form, see :ref:`topics-forms-wizard-refusal`.
+
+.. _topics-forms-actions-dynamic-form-classes:
 
 Dynamic form classes
 --------------------
@@ -856,7 +850,8 @@ Idempotent resends
 The client runtime sends every submission with an ``X-Next-Idempotency-Key`` header, one key per submission and the same key on each resend of it.
 The dispatcher runs the first request of a key and stores its status, its body, and the headers the client reads, so a double click or a retry after a lost answer runs the action once.
 A resend of a stored key gets that response back and runs nothing, no handler, no signal, and no flash.
-A resend that arrives while the first run is still under way answers 409 with a ``Retry-After`` header, and a server error or a raised exception frees the key, so the next resend runs the action again.
+A resend that arrives while the first run is still under way answers 409 with a ``Retry-After`` header.
+A raised exception, a server error, a 421 of the tunnel, and a streamed or file response free the key, so the next resend runs the action again.
 
 A key holds 1 to 128 characters from ``[A-Za-z0-9-]``, and any other value answers 400.
 The key is held per session, or per user without a session, so a request without the header, or without a session or a signed-in user, runs the action on every resend.

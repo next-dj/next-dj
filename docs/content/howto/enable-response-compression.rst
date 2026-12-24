@@ -54,13 +54,8 @@ With ``STREAMS`` set to ``"middleware"``, a ``MIDDLEWARE`` without this middlewa
 Know what is compressed
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-A buffered response over ``MIN_SIZE`` bytes whose media type is in ``CONTENT_TYPES`` is compressed once, and is sent plain when the result is not smaller.
 ``CONTENT_TYPES`` matches a media type exactly, by a ``text/*`` family, or by a structured suffix such as ``application/*+json``, which covers the patch envelope of a partial answer.
-
-A streamed page compresses itself, one flushed write at a time, so the browser decodes each chunk as it arrives.
-An event stream follows ``SSE``, and a realtime topic stream stays plain unless ``SSE_TOPICS`` says otherwise.
-A file response, a response that already has ``Content-Encoding``, a ``206``, a ``304``, and a response with ``Cache-Control: no-transform`` are left as they are.
-The concept page :doc:`/content/topics/compression` explains the negotiation and what buffered and streamed responses do differently.
+:doc:`/content/topics/compression` lists what is compressed and what is left alone.
 
 Tune it
 ~~~~~~~

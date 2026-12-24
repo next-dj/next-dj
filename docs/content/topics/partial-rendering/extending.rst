@@ -49,7 +49,6 @@ Register the name once on the server.
 ``register_patch_op`` runs at import, so a page module or an app ``ready`` hook is a natural home.
 ``op(name, **payload)`` emits the verb with an open payload the handler reads on the client.
 A payload key may be anything except the structural keys ``op``, ``target``, and ``html``, which raise ``ReservedPatchKeyError``.
-An unregistered name raises ``UnknownPatchOpError`` and a built-in name raises ``BuiltinPatchOpError``, so a typo fails loudly rather than reaching a client that cannot handle it.
 
 Supply the handler on the client through a co-located asset.
 
@@ -153,8 +152,7 @@ The client applies it through the same ``context-updated``, so an island next to
 The validate pass of a form morphs its zone with ``context=False``, so an island does not re-render on every keystroke.
 A foreign-page morph, ``morph(zone=, page=)``, sends no context op, because the client context belongs to the origin page.
 
-A stream source cannot build a ``context`` patch, because it has no page-render origin to read a provider value from.
-A stream that needs to push fresh context drives a ``refresh`` instead, and the re-fetched zone delivers the new context through its own render, see :doc:`sse`.
+A stream source has no page origin for a ``context`` patch and drives a ``refresh`` instead, see :doc:`sse`.
 
 A value the zone template reads rather than a client listener rides the render context instead of the client one.
 ``morph(zone=, overrides=)`` merges a mapping into the context the zone renders under, so a handler binds a value it computed without registering a provider for it.

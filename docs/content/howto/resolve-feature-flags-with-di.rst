@@ -87,7 +87,7 @@ A read-through helper stores both hits and a missing sentinel, so a repeated loo
        return f"{FLAG_PREFIX}{name}"
 
    def get_cached_flag(name: str) -> Flag | None:
-       """Fetch a `Flag` through LocMemCache. Return `None` when absent."""
+       """Fetch a `Flag` through the default cache. Return `None` when absent."""
        key = _key(name)
        cached = cache.get(key)
        if cached == MISSING_SENTINEL:
@@ -131,7 +131,7 @@ The next ``get_cached_flag`` call refetches from the database.
        """Drop the cached entry when the flag is removed from the database."""
        invalidate_flag(instance.name)
 
-``flags.deps`` registers ``FlagProvider`` with the resolver as a side effect of import, and the ``next`` application imports the ``deps.py`` and ``signals.py`` of every installed app outside Django and next.dj once the app registry is ready, see :doc:`/content/ref/settings`.
+``flags.deps`` registers ``FlagProvider`` with the resolver as a side effect of import, and the ``next`` application imports the ``deps.py`` and ``signals.py`` of every installed app outside Django and next.dj once the app registry is ready, see :doc:`/content/topics/project-layout`.
 The receivers therefore need no ``AppConfig.ready`` code, and ``flags/apps.py`` stays the ``AppConfig`` ``startapp`` writes.
 
 Consume the marker in a component
@@ -170,9 +170,7 @@ When the flag is off ``render`` returns an empty string, so the gated block coll
            description=flag.description or "No description provided.",
        )
 
-The component module does not start with ``from __future__ import annotations``.
-The resolver matches the real annotation ``DFlag[Flag]``.
-PEP 563 would string-ify it, and the marker would then match only as far as the resolver can evaluate the string back into the class.
+The component module carries no ``from __future__ import annotations``, see :ref:`topics-di-future-annotations`.
 
 Pass the flag name as a template prop
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

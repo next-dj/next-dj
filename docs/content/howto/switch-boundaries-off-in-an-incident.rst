@@ -25,7 +25,7 @@ Stop streaming
 ``DEFER["DELIVERY"]["OPTIONS"]["STREAM"]`` set to ``False`` assembles every page with ``stream`` boundaries inline.
 The jobs still run on the pool, the response waits for the last of them or for ``DEFER["DEADLINE"]``, and it goes out whole with its own status code.
 ``page_stream_declined`` reports the reason ``option``.
-A partial request is answered whole too, as the page tells the client runtime that no stream comes.
+A partial request is assembled inline too, as the page tells the client runtime that no stream comes.
 
 .. code-block:: python
    :caption: config/settings/prod.py, the added keys
@@ -51,7 +51,6 @@ A page then takes the sum of its boundaries, streamed or inline as the policy de
 A project that keeps the pool but needs fewer connections lowers ``DEFER["EXECUTOR"]["OPTIONS"]["MAX_WORKERS"]`` instead.
 
 Together the settings above render a page the way a view without boundaries does.
-``ROUTER["ENABLED"]`` and ``COMPRESSION["ENABLED"]`` are the switches of the router and of compression, and each is read from the settings like the ones above.
 
 Shed client-trip boundaries
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -117,7 +116,7 @@ Verification
 ------------
 
 Set the flag and request a page with a ``stream`` boundary.
-The response arrives whole, ``page_stream_declined`` reports the reason ``switch``, and a receiver of that signal or the dashboard behind it counts the pages affected.
+The response arrives assembled inline, ``page_stream_declined`` reports the reason ``switch``, and a receiver of that signal or the dashboard behind it counts the pages affected.
 
 .. code-block:: bash
    :caption: shell

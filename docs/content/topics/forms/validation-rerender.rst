@@ -3,10 +3,7 @@
 Validation and re-render
 ========================
 
-When a submission fails validation, users keep what they typed and the page needs no re-render code.
-A failing POST does not produce an error page.
-The dispatcher re-renders the origin page with the bound form, the cached dependencies, and a fresh CSRF token, so the page comes back with the entered values and field errors in place.
-This page explains the validation and re-render flow end to end.
+A failing POST re-renders the origin page with the bound form, the cached dependencies, and a fresh CSRF token, so the visitor gets back the entered values with the field errors in place.
 
 .. contents::
    :local:
@@ -55,10 +52,10 @@ The render pipeline
 
 A request to ``/_next/form/<uid>/`` follows a fixed pipeline.
 
-1. The dispatcher resolves the action UID to its handler and form class and checks the transport the action admits.
-2. The posted origin resolves to its page module and typed URL kwargs, and a missing origin answers HTTP 400.
-3. The page that owns the action and the origin page admit the request, each by its access rule and its guard steps, asked against a GET visit of the origin, see :doc:`/content/security/actions`.
-4. The static ``ActionGuard`` runs, so a denied request never reaches a form or a handler, see :ref:`topics-forms-actions-guards`.
+1. A resend of an idempotency key replays the stored answer, see :ref:`topics-forms-actions-idempotency`.
+2. The dispatcher checks the transport the action admits and asks the login of the static guard, so an anonymous POST meets the login redirect whatever origin it names.
+3. The posted origin resolves to its page module and typed URL kwargs, and a missing origin answers HTTP 400.
+4. The page that owns the action and the origin page admit the request, and then the permissions of the static guard run, see :ref:`topics-forms-actions-guards`.
    A permission registered in a ``permissions.py`` waits for the bound form on a class-bound form.
 5. The shared dependency cache is installed on the request.
 6. The form class resolves through the dependency resolver and ``check_permissions`` runs on it, see :ref:`topics-forms-actions-dynamic-guards`.
@@ -74,13 +71,10 @@ A request to ``/_next/form/<uid>/`` follows a fixed pipeline.
     The transaction rolls back, the errors land on the bound form, and the origin page re-renders exactly as for an invalid form.
 13. The ``on_invalid`` hook of an invalid or refused form runs once the transaction has closed, and a value it returns answers the request in place of the re-render.
 
-The pipeline stays inside the same request.
-A failing form does not redirect, the user stays on the same URL.
-
 .. _topics-forms-validation-rerender-refusal:
 
-Two ways into the re-render
----------------------------
+Failed validation and refusal
+-----------------------------
 
 A form reaches the re-render when its fields fail validation and when the code that runs on the valid form refuses it.
 The refusal is a :class:`~django.core.exceptions.ValidationError` raised from the body of a handler, an ``on_valid``, or a wizard ``done``, typically by a service that checks what the form cannot see.
@@ -108,7 +102,7 @@ See :doc:`backends` for the override signature and the bundled implementation.
 What survives re-render
 -----------------------
 
-One thing carries over from the dispatch into the re-render.
+The dependency cache of the dispatch carries over into the re-render.
 The re-render is a document, so ``request.next.purpose`` is ``Purpose.DOCUMENT`` and ``request.next.depth`` is ``None`` there, see :ref:`ref-request-next`.
 
 Dependency cache.
@@ -193,6 +187,7 @@ The ``redirect_back`` helper sends the user back to the page they stand on, the 
    :caption: notes/pages/page.py
 
    from django.http import HttpRequest
+   from notes.models import Note
 
    from next import action
    from next.forms import redirect_back
@@ -205,8 +200,8 @@ The ``redirect_back`` helper sends the user back to the page they stand on, the 
 
 ``redirect_back(request, fallback="/")`` redirects to the return page, query string included, and to ``fallback`` when no valid page is named or the path is longer than a redirect ``Location`` may be, see :doc:`/content/security/csrf-and-forms`.
 
-One field, two roles
-~~~~~~~~~~~~~~~~~~~~
+The origin field on both paths
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The single hidden ``_next_form_origin`` field serves both directions of the round trip.
 The query string rides along in that one value, so the success redirect returns the visitor to the same filters, search terms, and page they submitted from.
@@ -216,8 +211,6 @@ Re-render path.
 
 Success-redirect path.
    ``redirect_back`` reads the same field as the redirect target, without resolving it, unless a POST fired inside a layer names its host in ``X-Next-Origin``, see :doc:`/content/ref/forms`.
-
-A failing form never redirects, the re-render stays on the dispatch URL.
 
 Server side effects before validation
 -------------------------------------
@@ -257,13 +250,8 @@ Edge cases
 - A route removed in a deploy between the render and the POST no longer resolves, so the POST returns HTTP 400.
 - Under :func:`django.conf.urls.i18n.i18n_patterns` the origin resolves under the active language of the POST, which ``LocaleMiddleware`` reads off the prefix of the action URL, the language of the page that rendered the form.
   With the page tree inside ``i18n_patterns`` and ``include("next.urls")`` outside it, the action URL carries no prefix, and a visitor whose cookie or browser names another language than the page posts an origin that does not resolve, so the POST returns HTTP 400.
-- The UID is hashed from the scope key and the action name, not the name alone.
-  For a page-scoped form the scope key uses the file's tree-relative path, so moving the file or changing the derived action name changes the UID.
-  For a shared form the scope key is the dotted module, so moving the module changes the UID.
-  See :ref:`UID stability <topics-forms-actions-uid>` in :doc:`actions`.
 - A handler that returns ``HttpResponseRedirect`` skips the re-render path entirely.
   Use this on success only.
-- Virtual page origins backed by ``template.djx`` resolve through the template loader, as :ref:`topics-forms-validation-rerender-origin` explains above.
 - The re-render emits a fresh ``csrfmiddlewaretoken`` through ``get_token`` on a page that embeds the token, and a deferred page keeps relying on the header the runtime sends.
 - File inputs reset on re-render because a browser never lets a server re-populate them.
   The tag already emits the multipart ``enctype``, so the form only re-prompts for the upload.
@@ -288,8 +276,7 @@ The dispatcher treats these failures the same as field validation failures.
 Audit trail
 ~~~~~~~~~~~
 
-Subscribe to ``form_validation_failed`` to log every rejected attempt.
-The signal fires once per failed submission so log volume scales with failure rate, not request rate.
+Subscribe to ``form_validation_failed`` to log every rejected attempt, see :ref:`topics-forms-signals-form-validation-failed`.
 
 See also
 --------

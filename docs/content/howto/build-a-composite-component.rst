@@ -6,7 +6,7 @@ Build a composite component
 Problem
 -------
 
-You want a reusable card component that wraps caller-provided content through a named slot and exposes a computed property to its template.
+A reusable card component wraps caller-provided content through a named slot and exposes a computed property to its template.
 
 Solution
 --------

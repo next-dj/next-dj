@@ -20,6 +20,12 @@ The row commits or rolls back together with the data, so an event exists exactly
 The worker keeps trying until the broker accepts the message, and the realtime layer stays what it is, a fast fan-out of hints.
 The framework ships no outbox, so the table and the worker belong to the project.
 
+Walkthrough
+-----------
+
+Add the outbox table
+~~~~~~~~~~~~~~~~~~~~
+
 The model holds the destination, the event, and the time of its publication.
 
 .. code-block:: python
@@ -36,6 +42,9 @@ The model holds the destination, the event, and the time of its publication.
 
        class Meta:
            ordering = ["id"]
+
+Record the event with the change
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Code that changes state records the event inside the same ``atomic`` block.
 
@@ -55,6 +64,9 @@ Code that changes state records the event inside the same ``atomic`` block.
                name="export:ready",
                detail={"export": export.pk, "url": url},
            )
+
+Publish from a worker
+~~~~~~~~~~~~~~~~~~~~~
 
 The worker is a management command.
 It locks a batch of unpublished rows, publishes them in order, and marks them in one transaction.
@@ -107,18 +119,6 @@ A broker error rolls the batch back, so the rows stay pending.
 Configure the same shared broker as the web workers, see :doc:`fan-out-across-processes-with-redis`.
 A worker on the default ``MemoryBroker`` publishes into its own process and reaches no browser.
 
-Check that it works
-~~~~~~~~~~~~~~~~~~~
-
-Open a page that streams the topic ``user:7`` as that user, start the worker, and finish an export of that user in ``manage.py shell``.
-
-- The browser's network panel shows a ``patches`` or ``next-patches`` frame with the ``export:ready`` event and the ``id`` of the row.
-- ``OutboxEvent.objects.filter(published_at__isnull=True).count()`` returns ``0`` within the ``--interval`` of the worker.
-- ``uv run python manage.py realtime positions user:7`` shows the ``seq`` the publication took.
-
-Stop Redis and finish another export.
-The worker stops on the broker error and the row stays pending, so a supervisor that restarts the worker delivers the event once Redis is back.
-
 Delivery semantics
 ~~~~~~~~~~~~~~~~~~
 
@@ -146,3 +146,24 @@ The index on ``published_at`` keeps the lookup of pending rows cheap.
 
 The ``manage.py realtime`` command inspects the result.
 ``manage.py realtime positions user:7`` shows the position of the last message on a topic, and ``manage.py realtime replay user:7 --after <epoch>:<seq>`` prints what the log holds past a cursor, see :doc:`/content/ref/management`.
+
+Verification
+------------
+
+Open a page that streams the topic ``user:7`` as that user, start the worker, and finish an export of that user in ``manage.py shell``.
+
+- The browser's network panel shows a ``patches`` or ``next-patches`` frame with the ``export:ready`` event and the ``id`` of the row.
+- ``OutboxEvent.objects.filter(published_at__isnull=True).count()`` returns ``0`` within the ``--interval`` of the worker.
+- ``uv run python manage.py realtime positions user:7`` shows the ``seq`` the publication took.
+
+Stop Redis and finish another export.
+The worker stops on the broker error and the row stays pending, so a supervisor that restarts the worker delivers the event once Redis is back.
+
+See also
+--------
+
+.. seealso::
+
+   :doc:`fan-out-across-processes-with-redis` for the shared broker the worker publishes to.
+   :doc:`stream-live-updates-with-sse` for a page that fetches the current state after an event.
+   :doc:`/content/ref/management` for the ``realtime`` command.

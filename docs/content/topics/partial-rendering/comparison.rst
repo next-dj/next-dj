@@ -81,7 +81,6 @@ Unicorn moves the decision into a component class, so the class is where both th
 Where the selector lives
 ------------------------
 
-This is the axis where the models genuinely disagree.
 In next.dj a template declares an address with ``{% zone "name" %}``, the client sends zone names in ``X-Next-Zone``, and the server writes every target of every patch.
 A batch renders every declared name it carries and drops the rest, and only a batch in which no name is declared is a 400 before any render.
 A verb no registry holds fails with ``UnknownPatchOpError`` rather than reaching the browser.
@@ -218,13 +217,10 @@ See :doc:`/content/topics/realtime` and :doc:`sse`.
 When zones are the better fit
 -----------------------------
 
-The whole set fits a project that wants one page view and one access rule behind every path, the zone request, the navigation, the deferred boundary, and the realtime ``refresh`` alike.
-:ref:`intro-why-one-feature` builds one feature both ways.
-The case for zones alone is narrower.
-They fit a project that wants the server to stay the only author of what the browser does, so the partial path inherits the page's authorization and the no-script path stays structural rather than a discipline.
+Zones fit a project that wants the server to stay the only author of what the browser does, so the partial path inherits the page's authorization and the no-script path stays structural rather than a discipline.
 
 Everything this section documents is optional, and a next.dj site that declares no zone at all serves ordinary full pages.
-:doc:`limitations` states where the model stops, and reading it beside this page completes the comparison.
+:doc:`limitations` states where the model stops.
 
 See also
 --------

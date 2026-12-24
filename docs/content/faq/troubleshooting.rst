@@ -83,24 +83,13 @@ The choices are a ``render`` function, a ``template`` module attribute, or a sib
 Other values raise ``TypeError`` naming the ``page.py`` path.
 See :doc:`/content/topics/pages`.
 
-next.pages.E007 on a page.py that fails to import
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.pages.E007 or PageModuleImportError on a page.py that fails to import
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A ``page.py`` raised while importing, so the framework loads it as nothing.
-Its ``render``, ``template``, and ``@context`` declarations never take effect, and a sibling ``template.djx`` can otherwise hide the failure.
-The report names the exception type and message, so fix the named error and the module loads.
-The check imports every routed ``page.py`` and runs on a plain ``manage.py check``.
-At request time the same failure raises ``PageModuleImportError`` and answers 500, see :doc:`/content/ref/pages`.
-
-Page answers 500 with PageModuleImportError
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The ``page.py`` behind the URL raised while importing.
-The view raises ``PageModuleImportError`` with the original exception as its ``__cause__``, whatever ``DEBUG`` and ``STRICT_LOADING`` hold.
-Under ``DEBUG`` the technical 500 page points at the failing line.
-Without ``DEBUG`` the client sees the generic 500 page, and the server log holds the ``Could not import page module`` record and the ``django.request`` record with the full traceback.
-``uv run python manage.py check`` reports the same failure as :checkcode:`next.pages.E007`, naming the exception type and message.
-See :doc:`/content/ref/pages` for the full import-failure contract.
+A ``page.py`` raised while importing, so its ``render``, ``template``, and ``@context`` declarations never take effect, and a sibling ``template.djx`` can otherwise hide the failure.
+``manage.py check`` imports every routed ``page.py`` and reports the exception type and message.
+At request time the view raises ``PageModuleImportError`` with the original exception as ``__cause__`` and answers 500, whatever ``DEBUG`` and ``STRICT_LOADING`` hold.
+Under ``DEBUG`` the technical 500 page points at the failing line, and without it the server log holds the ``Could not import page module`` record and the ``django.request`` traceback, see :doc:`/content/ref/pages`.
 
 next.pages.E008 on multiple keyless context functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -208,8 +197,9 @@ Rename one, or move one under a route scope so the deeper one wins where it appl
 Component does not render
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Confirm that ``COMPONENTS_DIR`` is set on ``COMPONENT_BACKENDS``.
 Confirm that the component folder name matches the string argument to ``{% component %}``.
+Confirm that the ``_components/`` folder sits inside a ``pages/`` tree or in a ``COMPONENT_BACKENDS`` ``DIRS`` root, because a folder beside ``pages/`` is never discovered.
+``manage.py check`` reports a name no component answers as :checkcode:`next.components.E016`.
 
 Component renders as an empty string
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

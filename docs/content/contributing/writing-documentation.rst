@@ -47,19 +47,19 @@ Picking the right section
 
 Use this decision tree when the right place for a new page is unclear.
 
-I am writing a step by step lesson with checkpoints.
+A step by step lesson with checkpoints.
    It belongs under ``intro/``.
 
-I am explaining a concept in depth.
+An in-depth explanation of a concept.
    It belongs under ``topics/``.
 
-I am answering a task shaped question (How do I X).
+An answer to a task shaped question (How do I X).
    It belongs under ``howto/``.
 
-I am documenting a module, decorator, or signal.
+The reference of a module, decorator, or signal.
    It belongs under ``ref/``.
 
-I am explaining how a subsystem works inside.
+An explanation of how a subsystem works inside.
    It belongs under ``internals/``.
 
 If still in doubt, ask in a draft pull request.
@@ -109,7 +109,7 @@ Version numbers and compatibility notes
 Do not mention the framework's current version number in user-facing pages.
 Do not include backward-compatibility notes, migration guidance, or phrases like "as of version X" or "this was changed in Y".
 The documentation describes how the framework works now.
-Release history belongs in the release notes of each pull request, not in the manual.
+Release history belongs in the description of each pull request and in the release notes on GitHub Releases, not in the manual.
 Do not use Sphinx ``.. versionadded::`` or ``.. versionchanged::`` directives in user-facing pages.
 They duplicate the same problem under a different syntax.
 

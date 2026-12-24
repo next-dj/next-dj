@@ -12,6 +12,8 @@ The ``TRANSACTIONS`` scope is in :doc:`settings`, and :doc:`/content/howto/run-a
 Public API
 ----------
 
+A view that opens the transaction itself names it with ``atomic_scope(request, kind, override)``, opens it with ``request_atomic(scope)``, and applies ``skip_atomic_requests`` to its final callable so ``ATOMIC_REQUESTS`` leaves it alone, see :doc:`/content/howto/write-a-form-action-backend`.
+
 .. autoclass:: next.transactions.AtomicOverride
 
 .. autoclass:: next.transactions.AtomicScope
@@ -26,8 +28,8 @@ Public API
 
 .. py:data:: next.transactions.AtomicMode
 
-   ``True``, ``False``, or ``"writes"``, the one vocabulary of every transaction choice.
-   ``TRANSACTIONS["SAFE"]`` and ``TRANSACTIONS["UNSAFE"]``, ``page.transaction()``, ``@action(atomic=...)``, ``Meta.atomic`` on a form class, and ``AtomicOverride.atomic`` all take it.
+   ``True``, ``False``, or ``"writes"``, the mode of every transaction choice.
+   ``page.transaction()``, ``@action(atomic=...)``, ``Meta.atomic`` on a form class, and ``AtomicOverride.atomic`` take it, and ``TRANSACTIONS["SAFE"]`` and ``TRANSACTIONS["UNSAFE"]`` take it or ``"auto"``.
    ``True`` opens the transaction on entry, before any statement, ``"writes"`` opens it right before the first write or ``next.transactions.on_commit`` hook on each alias, and ``False`` opens none.
    Once open, the transaction lasts until the view returns, a call to another service included, so its row locks and its connection are held for all of that time.
 
@@ -68,3 +70,4 @@ See also
    :doc:`boundaries` for the error boundary that takes the savepoint.
    :doc:`pages` for ``page.transaction()``.
    :doc:`views` for the ``RequestKind`` a transaction rule receives.
+   :doc:`/content/howto/write-a-form-action-backend` for a view that opens the transaction itself.

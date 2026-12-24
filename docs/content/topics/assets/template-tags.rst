@@ -16,19 +16,7 @@ The asset pipeline registers the Django template tags and inline block forms bel
 Names and URLs
 --------------
 
-Every tag that takes an asset reference reads it the same way.
-A reference carrying no scheme, no host, no query, and no fragment, whose path is non-empty and does not start with a slash, is a Django staticfiles name and is resolved through the configured storage.
-Any other reference reaches the document as written, so a CDN URL, a root-relative path, and a data URL all pass through untouched.
-
-.. code-block:: jinja
-   :caption: notes/pages/template.djx
-
-   {% use_style "site/tokens.css" %}
-   {% use_style "https://cdn.example.com/reset.css" %}
-
-The first tag emits ``/static/site/tokens.css`` under a plain ``STATIC_URL`` and the hashed filename under a manifest storage.
-The second emits the URL it was given.
-:doc:`name-resolution` states the rule in full, lists every shape that passes through, and covers what happens when a name resolves to nothing.
+Every tag that takes an asset reference reads it as a Django staticfiles name when it has the shape of one and as a finished URL otherwise, see :doc:`name-resolution`.
 
 .. warning::
 
@@ -78,8 +66,7 @@ The tag takes no arguments.
 Assets of kind ``js`` and kind ``module`` both land in the ``scripts`` slot.
 Place the tag at the end of ``<body>`` so the document body is parsed before scripts execute.
 
-Under the default ``AUTO`` script injection policy this tag is also where the ``next.min.js`` runtime and the ``Next._init`` call land, so a layout chain without it leaves ``window.Next`` undefined.
-See :ref:`Runtime script options <topics-assets-js-runtime-script-options>` for the policy that controls the injection.
+Under the default ``AUTO`` policy the tag also carries the ``next.min.js`` runtime, see :ref:`Runtime script options <topics-assets-js-runtime-script-options>`.
 
 collect_head
 ------------

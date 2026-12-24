@@ -188,11 +188,7 @@ A request without the ``MessageMiddleware`` gets the 303 alone, see :ref:`partia
 Custom verbs
 ~~~~~~~~~~~~
 
-``register_patch_op`` registers a custom verb name on the server and earns the generic ``Patches.op`` channel.
-``register_patch_op`` raises ``BuiltinPatchOpError`` for a built-in verb name, because the client applies the built-in verb and a custom handler under that name would never run.
-``manage.py check`` reads the registered names and reports :checkcode:`next.partial.E010` for a name that is not a valid verb token.
-An unregistered name fails at runtime with ``UnknownPatchOpError``.
-The client supplies the handler through ``Next.partial.defineOp``.
+``register_patch_op`` registers a custom verb name on the server and earns the generic ``Patches.op`` channel, and the client supplies the handler through ``Next.partial.defineOp``.
 See :doc:`/content/topics/partial-rendering/extending` for the end-to-end recipe.
 
 .. autofunction:: next.partial.register_patch_op
@@ -445,7 +441,7 @@ See :doc:`signals` and :doc:`/content/topics/signals` for the partial signals (`
 System checks
 -------------
 
-See :doc:`system-checks` for the zone-placement, template-compile, intercept-zone, custom-verb, context-binding, infinite-list, loading-skeleton, undeclared-read, and backend-configuration checks (:checkcode:`next.partial.E001` to :checkcode:`next.partial.E023` and :checkcode:`next.partial.W001` to :checkcode:`next.partial.W008`).
+See :doc:`system-checks` for every ``next.partial`` check, from zone placement and pages outside the protocol to the backend configuration.
 
 See also
 --------

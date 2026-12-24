@@ -63,13 +63,13 @@ It covers underscore-free methods that one ``next`` area calls on another, which
 .. rubric:: Subsystems
 
 :doc:`pages`
-   ``next.pages`` for page modules, page access, layouts, context, and template loaders.
+   ``next.pages`` for page modules, page access, layouts, context, and template loaders, and ``next.middleware`` for the opt-in middleware classes.
 
 :doc:`components`
    ``next.components`` for component discovery and rendering.
 
 :doc:`urls`
-   ``next.urls`` for the file router, ``pages()``, URL reverse helpers, and dispatcher.
+   ``next.urls`` for the file router, ``pages()``, URL reverse helpers, and dispatcher, and ``next.intercept`` for intercepting routes.
 
 :doc:`forms`
    ``next.forms`` for form actions, dispatch, formsets, and frozen specs.
@@ -96,13 +96,13 @@ It covers underscore-free methods that one ``next`` area calls on another, which
    ``next.defer`` for deferred boundaries, the delivery policy, the lanes, and the boundary tokens.
 
 :doc:`views`
-   ``next.views`` for the page view the router mounts, the route of one request, and the transaction it runs in.
+   ``next.views`` for the page view the router mounts, the route of one request, and the transaction it runs in, with the request kinds of ``next.requests`` and the participants of ``next.lifecycle``.
 
 :doc:`router`
    ``next.router`` for the client router, the cut and the chrome digest, active links, ``router_clear``, and the navigation wire.
 
 :doc:`realtime`
-   ``next.realtime`` for topics and publishing, broker backends, topic streams, the WebSocket application, ticket bindings, presence, upstream handlers, the form tunnel, and the wire protocol.
+   ``next.realtime`` for topics and publishing, broker backends, topic streams, the WebSocket application, the ticket bindings of ``next.identity``, presence, upstream handlers, the form tunnel, and the wire protocol.
 
 :doc:`metadata`
    ``next.pages.metadata`` for the metadata dicts, value objects, renderer, and ``ld`` nodes.
@@ -177,7 +177,7 @@ It covers underscore-free methods that one ``next`` area calls on another, which
 .. rubric:: Templates and decorators
 
 :doc:`template-tags`
-   Every template tag registered by ``next.dj``.
+   Every template tag registered by next.dj, the ``NextTemplates`` backend of ``next.templates``, and ``next.djx``.
 
 :doc:`decorators`
    Every public decorator and dependency marker.

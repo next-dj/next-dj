@@ -80,7 +80,6 @@ Translate in-page text
 
 Mark template strings with the standard Django i18n tags.
 Load the ``i18n`` tag library at the top of the template.
-The examples below use a separate ``shop`` project rather than the Notes project shown elsewhere in the documentation.
 
 .. code-block:: jinja
    :caption: shop/pages/template.djx
@@ -157,9 +156,7 @@ Start the server and request the same route under two prefixes.
 Visiting ``/en/`` renders the English text and ``/de/`` renders the German text.
 A request to the prefix-free URL redirects to the language picked from the request.
 
-Once the router include is wrapped in ``i18n_patterns``, ``page_reverse`` returns a URL carrying the active language prefix.
-URL names are unchanged.
-``page_reverse`` reverses the same ``next:page_<segments>`` name, and ``i18n_patterns`` applies the active prefix at resolve time.
+Under ``i18n_patterns`` ``page_reverse`` reverses the same ``next:page_<segments>`` name and returns it with the prefix of the active language.
 
 See also
 --------

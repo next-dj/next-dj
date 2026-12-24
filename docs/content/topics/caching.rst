@@ -159,14 +159,13 @@ A project that uses ``UpdateCacheMiddleware`` lists the guard directly below it,
 :checkcode:`next.pages.E058` reports any other middleware above the guard, and ``UpdateCacheMiddleware`` below it.
 
 .. code-block:: python
-   :caption: config/settings.py, the MIDDLEWARE setting
+   :caption: config/settings.py, the head of the MIDDLEWARE setting
 
    MIDDLEWARE = [
        "next.middleware.SharedCacheGuardMiddleware",
        "django.middleware.security.SecurityMiddleware",
        "django.contrib.sessions.middleware.SessionMiddleware",
        "django.middleware.http.ConditionalGetMiddleware",
-       # ...
    ]
 
 The middleware runs on a sync and an async stack alike, with no thread hop on either.
@@ -239,8 +238,9 @@ Every zone response therefore carries ``Cache-Control: private, no-store`` with 
 A denial by the access rule of the page itself is the response a plain GET of the URL gets.
 A ``render()`` response to a zone GET is sent ``private, no-store`` with the partial ``Vary`` headers whatever ``Cache-Control`` it sets, and so is a zone whose render contained a failure.
 
-A zone response an intercepting route serves, and a refusal of the intercept, carry ``private, no-store``, ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, and no ``ETag``, even when a custom ``handler403`` or ``handler404`` sets a ``Cache-Control``.
+A zone response an intercepting route serves, and a refusal of the intercept over a target that does not answer the visitor 404, carry ``private, no-store``, ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, and no ``ETag``, even when a custom ``handler403`` or ``handler404`` sets a ``Cache-Control``.
 The ``cache`` and ``headers`` of an intercept page never apply to it, and a check reports a page that declares them.
+A refusal of the intercept over a target that answers the visitor 404 is the 404 of an address no route matches, see :doc:`/content/howto/hide-a-page`.
 
 A CDN in front of a shared page bypasses its cache for every request that carries ``X-Next-Request``, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 

@@ -11,11 +11,8 @@ A missing route or an unhandled exception should show a branded page that matche
 Solution
 --------
 
-Error handling sits in Django's URL resolver, not in the file router.
-The file router has no error-page convention of its own.
-A ``page.py`` that raises ``Http404`` or an unhandled exception routes through Django's own handlers.
-Define ``handler404`` and ``handler500`` in the root URLconf, or rely on the convention that Django renders ``404.html`` and ``500.html`` from the template directories when ``DEBUG`` is off.
-The file router include stays unchanged.
+A ``page.py`` that raises ``Http404`` or an unhandled exception goes through Django's own handlers, as any view does.
+Define ``handler404`` and ``handler500`` in the URLconf of the request, or let Django render ``404.html`` and ``500.html`` from the template directories when ``DEBUG`` is off.
 
 Walkthrough
 -----------
@@ -160,3 +157,4 @@ See also
 
    :doc:`/content/topics/file-router` for how routes resolve to pages.
    :doc:`/content/howto/require-login-on-pages` for redirecting unauthorized requests.
+   :doc:`/content/howto/hide-a-page` for a page that answers as a missing address.

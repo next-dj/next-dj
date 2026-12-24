@@ -17,10 +17,8 @@ A ``loading.djx`` alone gives the ``stream`` mode, and the other modes below mat
    The error UI that replaces a subtree whose render failed.
    Its presence turns the page directory or the component into an error boundary, in every render, deferred or not.
 
-A deferred boundary is delivered later than the rest of the response in one of the modes that follow.
-A ``stream`` boundary arrives in the same response, after the shell.
-An ``inline`` boundary renders in place on the first paint and keeps its wrapper so a zone reload can show its loading UI.
-A ``load``, ``visible``, or ``manual`` boundary is a client-trip boundary, which the browser fetches on a later request once the page is ready, once the wrapper scrolls into view, or once a control asks for it.
+A deferred boundary is delivered in one of the modes of the table in `Why boundaries`_.
+A ``load``, ``visible``, or ``manual`` boundary is a client-trip boundary, which the browser fetches on a later request.
 
 The shell is the response as first rendered, every deferred body replaced by its loading UI, and a job is the work that fills one deferred boundary.
 A job runs on a lane, the pool lane of framework threads or the request lane, which is the thread that ran the view, see :doc:`async`.
@@ -35,10 +33,8 @@ A page that waits for its slowest part sends nothing until that part ends.
 A boundary lets the response go out with a placeholder where the slow part belongs, and delivers the part when it is ready.
 It also gives a failure somewhere to stop, so one broken widget shows its own message and the rest of the page works.
 
-The loading UI and the error UI are files, ``loading.djx`` and ``error.djx``, and not tags in the template that calls the component.
-Both are templates with markup of their own, and a file beside the component follows it to every page that calls it, so the call site carries no fallback.
-The same holds for a page directory, where the files cover everything below it.
-The cost is a fallback that does not show where the component is called, which :doc:`compared` lists among the places next.dj asks for more.
+The loading UI and the error UI are files beside the component or in the page directory, and not tags at the call site.
+A file beside a component follows it to every page that calls it, and :doc:`compared` lists what that costs.
 
 A boundary has several delivery modes because the choice is a trade between the first byte, the number of requests, and what the deferred part may read.
 
@@ -52,7 +48,7 @@ A boundary has several delivery modes because the choice is a trade between the 
    * - The slow part reads the context of the page and should arrive in the same response.
      - ``stream``
      - Nothing to declare.
-       A server that cannot stream sends the page whole, see :doc:`streaming`.
+       A server that cannot stream sends the page assembled inline, see :doc:`streaming`.
    * - The part renders in place on the first paint, and a zone reload should still show its loading UI.
      - ``inline``
      - The response waits for the part.
@@ -66,7 +62,7 @@ A boundary has several delivery modes because the choice is a trade between the 
      - ``manual``
      - The same as ``load``, with a ``data-next-fetch`` control in the loading UI.
 
-Start with ``stream``, which is what a ``loading.djx`` alone gives.
+Start with ``stream``.
 Move to ``visible`` or ``manual`` when the part should not run at all until the visitor needs it, since a ``stream`` or ``load`` job runs for every visitor who opens the page.
 
 A first deferred component
@@ -127,7 +123,6 @@ The product page below loads its product from the URL and calls a ``recommendati
    <p>Finding related products&hellip;</p>
 
 The page answers at once with the paragraph in the component's place, and the response fills the component in when ``recommend`` returns.
-The ``loading.djx`` is all it takes, since its presence makes every call of the component a ``stream`` boundary.
 Two changes move the fill to the browser, the declaration in ``component.py`` and the prop on the call site.
 
 .. code-block:: python
@@ -163,10 +158,6 @@ Choosing a mechanism
 
    * - The need
      - The mechanism
-   * - A slow part of a page should not hold the first byte.
-     - A ``loading.djx`` beside the component or the page, delivered as a ``stream`` boundary.
-   * - A part below the fold should cost nothing until it is seen.
-     - ``component.defer("visible")``, a client-trip boundary.
    * - A failure of one widget should not take the page down.
      - An ``error.djx`` beside the component or in the page directory.
    * - Several independent queries should run at once.
@@ -211,6 +202,6 @@ The pages of this guide
    :doc:`/content/ref/defer` for the boundary vocabulary of the deferred engine.
    :doc:`/content/ref/boundaries` for the boundary options, the error kinds, and the error boundary function.
    :doc:`/content/ref/transactions` for the transaction helpers.
-   :doc:`/content/ref/settings` for the ``DEFER``, ``TRANSACTIONS``, and ``COMPRESSION`` scopes.
+   :doc:`/content/ref/settings` for the ``DEFER``, ``BOUNDARIES``, ``TRANSACTIONS``, and ``COMPRESSION`` scopes.
    :doc:`/content/intro/limitations` for what deferred boundaries do not do.
    :repo:`observability <tree/main/examples/observability>`, :repo:`search-catalog <tree/main/examples/search-catalog>`, and :repo:`audit-forms <tree/main/examples/audit-forms>` demonstrate the boundaries in running code, each page of this guide names the ones that show its subject.

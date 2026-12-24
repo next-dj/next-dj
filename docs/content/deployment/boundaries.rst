@@ -27,7 +27,7 @@ A first deploy sets the keys below and leaves every other ``DEFER`` key at its d
      - Value
    * - ``gunicorn`` sync workers
      - None
-     - Pages arrive whole, which needs no setting.
+     - Pages arrive assembled inline, which needs no setting.
    * - ``gunicorn`` with ``gthread`` and ``--threads``
      - ``DEFER["REQUEST_CONCURRENCY"]``
      - The thread count of one worker.
@@ -60,11 +60,11 @@ Every row below holds per process.
      - Threads and pools
      - What to set
    * - ``gunicorn`` sync workers, ``uwsgi`` without threads
-     - Assembled whole, reason ``sync_worker``, since the worker serves one request at a time
+     - Assembled inline, reason ``sync_worker``, since the worker serves one request at a time
      - The request thread, and pool threads for the jobs unless ``PARALLEL`` is ``False``, up to ``PER_REQUEST`` for one response
      - ``PARALLEL``, ``MAX_WORKERS``, or ``SYNC_WORKERS`` of ``"stream"`` to stream and hold the worker for the whole stream
    * - ``gunicorn`` with ``gthread`` or ``--threads`` above one, ``uwsgi --threads``
-     - Streams while a stream slot is free, else assembled whole, reason ``capacity``
+     - Streams while a stream slot is free, else assembled inline, reason ``capacity``
      - One request thread per worker thread, a pool of at most ``MAX_WORKERS`` threads started on demand
      - ``REQUEST_CONCURRENCY`` equal to the threads, ``MAX_STREAMS``, ``MAX_WORKERS``
    * - ``uvicorn``, ``daphne``, ``hypercorn``, ``granian`` and other ASGI servers
@@ -76,7 +76,7 @@ Every row below holds per process.
      - As the server it runs
      - Nothing for development
    * - Serverless, a function per request
-     - As the stated ``SERVER``, assembled whole where the platform buffers
+     - As the stated ``SERVER``, assembled inline where the platform buffers
      - Pool threads of one instance, each with a connection
      - ``SERVER`` options and ``PARALLEL``, see :doc:`platforms`
 
@@ -89,7 +89,7 @@ The limits below bound the concurrency of one process.
 
 - ``MAX_STREAMS`` is the most open streams.
   ``"auto"`` is four per pool worker under ASGI, and under WSGI half of the larger of ``REQUEST_CONCURRENCY`` and the live request threads seen, at least one.
-  A stream past the limit is assembled whole with the reason ``capacity``.
+  A stream past the limit is assembled inline with the reason ``capacity``.
 - ``REQUEST_CONCURRENCY`` is the requests the process serves at once, the threads of a WSGI worker or the concurrency limit of an ASGI one.
   It defaults to ``1`` because WSGI reports through ``wsgi.multithread`` whether a worker runs threads, never how many.
   The process counts its request threads only as they serve deferred pages, while the connection budget below is checked before any request runs.
@@ -180,7 +180,7 @@ See :ref:`deployment-compression`.
 
 Caching follows from the headers above.
 A streamed page is private, so no cache keeps it.
-A page that declares a shared ``cache`` is assembled whole with the reason ``cache`` and stays cacheable, and the framework makes it private again when its render follows the visitor, see :doc:`/content/topics/caching`.
+A page that declares a shared ``cache`` is assembled inline with the reason ``cache`` and stays cacheable, and the framework makes it private again when its render follows the visitor, see :doc:`/content/topics/caching`.
 The fetch of a client-trip boundary and every zone request answer ``private, no-store``, and the CDN bypasses them by ``X-Next-Request``, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 
 The default token binding is the one setting that changes a shared page.
@@ -285,6 +285,10 @@ A response with a streamed body has sent its ``200`` before a boundary fails, so
      - The last write carries every settled boundary, and every boundary still loading shows its timeout UI
      - ``next.defer`` at ``WARNING``
      - ``boundary_jobs_cut``, ``page_stream_closed`` with ``cut``, ``flushed``, and ``abandoned``
+   * - A response that ends while its jobs still run on the loop lane under ASGI
+     - Nothing more, the response has ended
+     - None
+     - ``boundary_jobs_hung`` with ``hung``, the number of orphans the process holds
    * - A token storage that is down
      - A boundary minted without a token streams instead, and a reload answers ``409`` and reloads the page once
      - ``next.defer`` at ``ERROR`` with the traceback
@@ -298,7 +302,9 @@ A response with a streamed body has sent its ``200`` before a boundary fails, so
      - ``next.defer`` and ``django.security.BoundaryTokenError`` at ``WARNING`` at a bounded rate
      - ``boundary_token_rejected``
    * - A stream cut before its end marker, by ``SIGTERM``, ``WRITE_TIMEOUT`` or a dropped connection
-     - Each boundary still ``loading`` turns ``error`` of kind ``incomplete`` once the document or the partial response ends, and the client fetches each one with a token or a zone once more after a short random delay, while a streaming boundary with no token outside a zone is not fetched again and needs a page reload, see :ref:`topics-boundaries-streaming-limits`
+     - Each boundary still ``loading`` turns ``error`` of kind ``incomplete`` once the document or the partial response ends.
+       The client fetches each one that carries a token or sits in a zone once more after a short random delay.
+       A ``stream`` boundary with no token outside every zone is not fetched again and needs a page reload, see :ref:`topics-boundaries-streaming-limits`.
      - As the cause logs
      - ``page_stream_closed`` with ``aborted``
    * - A client that left
@@ -313,7 +319,7 @@ A response with a streamed body has sent its ``200`` before a boundary fails, so
      - The stream continues at the pace of the client
      - None from the application
      - None until the proxy or the server closes the connection
-   * - A page assembled whole instead of streamed
+   * - A page assembled inline instead of streamed
      - The whole page after its slowest boundary
      - ``next.defer`` once per process and reason, at ``WARNING`` for the reasons of the deployment
      - ``page_stream_declined``

@@ -290,28 +290,7 @@ This page, the tutorial, and every repository example use ``pages`` and ``_compo
 Settings helpers
 ----------------
 
-``extend_default_backend`` overrides a single key inside ``PAGE_BACKENDS`` without rewriting the entire list.
-
-.. code-block:: python
-   :caption: config/settings.py
-
-   from next.conf import extend_default_backend
-
-   NEXT_FRAMEWORK = {
-       "PAGE_BACKENDS": extend_default_backend(
-           "PAGE_BACKENDS",
-           OPTIONS={"context_processors": ["myapp.context.site"]},
-       )
-   }
-
-The helper deep copies the default list and patches the first backend entry.
-Pass ``index=`` to patch a different entry when the default list carries more than one backend.
-Scalar and list overrides replace the existing value.
-Dict overrides such as ``OPTIONS`` are merged one level deep into the default dict.
-
-The default backend ships ``OPTIONS`` carrying only the ``context_processors`` key.
-The override merges into that dict one level deep, so any key the override omits keeps its default value while the supplied ``context_processors`` list replaces the empty default.
-:doc:`/content/howto/extend-a-default-backend` covers the helper in full.
+``next.conf.extend_default_backend`` patches one key of the default ``PAGE_BACKENDS`` entry, see :doc:`/content/howto/extend-a-default-backend`.
 
 Per project page DIRS
 ---------------------
@@ -477,18 +456,6 @@ Static files
 Project-wide assets that are not owned by a page or a component live under ``static/`` at the project root.
 The static finders include co-located assets, the project ``static/`` directory, and every entry in ``STATICFILES_DIRS``.
 A favicon such as ``static/site/icon.svg`` belongs there, and every page names it through the ``icons`` metadata key, see :doc:`/content/topics/seo/icons-and-images`.
-
-Migrations
-----------
-
-next.dj does not touch migrations.
-Run ``uv run python manage.py makemigrations`` and ``uv run python manage.py migrate`` exactly as in a regular Django project.
-
-Custom management commands
---------------------------
-
-Place commands inside ``notes/management/commands/``.
-The framework does not require any special wiring beyond what Django already documents.
 
 See also
 --------

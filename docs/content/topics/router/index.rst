@@ -58,7 +58,7 @@ Each visitor therefore gets the table of the pages their access opens, see `The 
 
 The design has these costs.
 
-- The browser fetches a table once and caches it for good under the digest of its content, and visitors who hold the same access share one table and one digest.
+- The browser fetches a table once and caches it without expiry under the digest of its content, and visitors who hold the same access share one table and one digest.
 - A table that differs per visitor is sent ``private``, so a shared cache stores only the table every visitor gets, and a document a shared cache may store names the table of a visitor who is not signed in.
 - The table shows the URL shape of every page the visitor may open and of each route in front of one.
 - A page the table hides or cannot carry loads as a document instead of a navigation.
@@ -158,6 +158,7 @@ A project whose pages answer to roles, or to rules a permission backend such as 
    The table is held per answer, so two visitors holding the same sets share one table and one digest.
 
 .. code-block:: python
+   :caption: myproject/visibility.py
 
    from next.urls import RouteVisibility
 
@@ -338,7 +339,7 @@ Turning the router off
    }
 
 With the router off, composition writes no slot marker, no document carries the ``$router`` payload entry or the layouts block, the router bundle, or Speculation Rules, every link loads as a plain page, and a request that still carries the navigation headers is answered as a plain page.
-The router-only system checks, :checkcode:`next.router.E002`, :checkcode:`next.router.W001`, :checkcode:`next.router.W002`, and :checkcode:`next.router.W003`, stay silent.
+The checks that read the routed pages, :checkcode:`next.router.E002` and :checkcode:`next.router.W001` to :checkcode:`next.router.W007`, stay silent.
 Active links keep working, since the server writes them into the HTML, see :doc:`active-links`.
 A settings reload that flips the switch recomposes the page templates, so the slot markers appear or disappear without a restart.
 
@@ -354,7 +355,7 @@ A settings reload that flips the switch recomposes the page templates, so the sl
 
 .. seealso::
 
-   :doc:`/content/ref/router` for the cut, the digest, the active-link backend, and ``router_clear``.
+   :doc:`/content/ref/router` for the cut, the digest, the active-link pass, and ``router_clear``.
    :doc:`/content/ref/settings` for the ``ROUTER`` scope.
    :doc:`/content/ref/client` for the router events, attributes, API, and bundles.
    :doc:`/content/topics/layouts` for how layouts compose.

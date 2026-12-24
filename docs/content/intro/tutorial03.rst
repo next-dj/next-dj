@@ -25,10 +25,8 @@ Create the component folder
 
 The :term:`component` backend looks for component folders under the configured root.
 The default ``COMPONENTS_DIR`` is ``_components``, as the settings block in :doc:`install` spells out, so a component named ``note_card`` lives at ``notes/pages/_components/note_card/``.
-The folder sits inside the page tree because the file router registers each ``_components/`` folder it walks past during page discovery.
-A ``_components/`` folder placed beside ``pages/`` rather than inside it is never discovered, and the ``{% component %}`` tag then reports the name it could not resolve.
-Under ``DEBUG`` the tag emits an HTML comment such as ``<!-- next: component 'note_card' not found (not-found) -->`` in place of the component, carrying a did-you-mean hint when a near name exists.
-The framework treats the folder name as the component name.
+The file router registers each ``_components/`` folder it walks inside the page tree, so a ``_components/`` folder beside ``pages/`` is never discovered.
+The folder name is the component name.
 
 Create the directory and a starter template.
 
@@ -64,8 +62,7 @@ Replace the inline markup in the index template with a call to ``note_card``.
      {% endfor %}
    </ul>
 
-The ``{% component "note_card" %}`` tag does several things in one line.
-It resolves the component by name, runs any context functions declared in a ``component.py``, and renders the component template inside the loop iteration.
+The tag resolves the component by name, runs the context functions of its ``component.py``, and renders its template inside the loop iteration.
 
 Reload ``/`` and confirm that the page still lists both notes.
 The markup of each note now lives in the component and the loop keeps only the ``<li>`` wrapper.

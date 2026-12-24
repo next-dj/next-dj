@@ -67,9 +67,15 @@ The system checks :checkcode:`next.conf.E001` and :checkcode:`next.conf.E005` re
 The readers below walk the same shapes at their first read and raise ``SettingShapeError`` for a value outside its shape.
 A key the section does not know raises nothing there.
 
-``next.conf.router`` reads the ``ROUTER`` scope once into ``RouterSettings``, ``next.conf.compression`` the ``COMPRESSION`` scope into ``CompressionSettings``, ``next.conf.boundaries`` the ``BOUNDARIES`` scope into ``BoundarySettings``, ``next.conf.loader`` the ``LOADER`` scope into ``LoaderSettings``, and ``next.conf.bridge`` the ``BRIDGE`` scope into ``BridgeSettings``, each read again once the merged mapping moves.
+The typed readers below read one scope each, again once the merged mapping moves.
+
+- ``router_settings()`` of ``next.conf.router`` returns ``RouterSettings``, and ``router_enabled()`` answers ``ROUTER["ENABLED"]``.
+- ``compression_settings()`` of ``next.conf.compression`` returns ``CompressionSettings``.
+- ``boundary_settings()`` of ``next.conf.boundaries`` returns ``BoundarySettings``.
+- ``loader_settings()`` of ``next.conf.loader`` returns ``LoaderSettings``.
+- ``bridge_settings()`` of ``next.conf.bridge`` returns ``BridgeSettings``.
+
 ``next.conf.transactions`` holds the shape of ``TRANSACTIONS`` and its atomic modes.
-``router_settings()`` and ``compression_settings()`` return them, and ``router_enabled()`` answers ``ROUTER["ENABLED"]``.
 ``next.conf.defer`` reads ``DEFER`` one value at a time, ``defer_option(*path)`` answering the value at a path, and ``defer_count`` and ``defer_seconds`` the typed forms.
 A string choice of these scopes is a ``StrEnum`` that equals the string a project writes.
 
@@ -136,10 +142,7 @@ Signals
 
 See :doc:`signals` for the ``settings_reloaded`` signal.
 
-``settings_reloaded`` is sent robustly, so every receiver runs whatever any other one does, and unlike the stream signals that are also sent robustly, the framework re-raises the first receiver error once every receiver has run.
-A receiver that raises never stops the fan-out, because each of the others still has caches of its own to drop and a half-reloaded process is worse than a loud one.
-Every later exception is logged through ``next.conf.signals`` with the receiver named and its traceback attached.
-That invariant is what makes ``override_settings`` safe in a suite, since the enter and the exit both leave every registry consistent with the settings in force even when one receiver is broken.
+``settings_reloaded`` runs every receiver, logs every later error through ``next.conf.signals`` with the receiver named, and re-raises the first one, see :ref:`topics-signals`.
 
 See also
 --------

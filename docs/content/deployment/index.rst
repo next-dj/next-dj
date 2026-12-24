@@ -3,9 +3,6 @@
 Deployment
 ==========
 
-A site without streamed boundaries or realtime deploys like any Django project.
-:ref:`deployment-adds` lists what streams, realtime, and several processes add to it.
-
 This section covers production deployment of a next.dj project.
 The pages assume an existing Django project that runs locally.
 They walk through the checklist, the static file pipeline, the server choice, and the recommended settings.
@@ -79,8 +76,6 @@ What each feature asks of the host
    * - Form wizards
      - A session or cache store shared by every worker, see :doc:`checklist`.
 
-The smallest production stack is one WSGI server behind a reverse proxy, with the database and static files a Django project already has.
-Streamed pages or realtime add an ASGI server or threaded workers, and realtime in several processes adds Redis.
 A serverless host serves pages and client-trip boundaries, while streaming depends on its invoke mode, see :ref:`deployment-serverless`.
 
 .. toctree::

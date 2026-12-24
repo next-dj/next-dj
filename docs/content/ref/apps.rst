@@ -44,8 +44,7 @@ The codes of those checks live in the codes module each manifest names in its ``
 #. ``autodiscover.install()``
 #. ``components.install()``
 
-Every framework receiver of ``setting_changed``, ``settings_reloaded``, ``request_started``, ``user_logged_in``, ``user_logged_out``, and ``autoreload_started`` is connected in the connect steps and none at import time.
-Each signal below lists its receivers in the order they run, and each is connected with ``dispatch_uid`` set to its module and qualified name, so a second ``ready`` call connects nothing twice.
+Each receiver is connected with ``dispatch_uid`` set to its module and qualified name, so a second ``ready`` call connects nothing twice, and the list below names what each one does.
 
 - ``setting_changed`` runs ``reload_on_setting_changed`` of ``next.conf.settings`` first, which moves the ``SETTINGS`` source of ``next.caches`` or, for ``NEXT_FRAMEWORK``, rebuilds the merged mapping, moves ``SETTINGS`` and ``FRAMEWORK`` and sends ``settings_reloaded``, then the receivers that act on Django settings, ``forget_render_pipeline`` and ``reload_app_routers``.
 - ``settings_reloaded`` runs ``reapply_resolver_setting`` and ``reload_router_settings``, which rebuild the resolver and the routers.
@@ -72,6 +71,10 @@ Each implementation resolves its manager when a method is called rather than whe
 ``register_defaults()`` of ``next.assets`` registers the built-in ``css``, ``js``, and ``module`` kinds and the ``head``, ``styles``, and ``scripts`` slots.
 The ``SEO_ROUTES.move()`` step right after the ``seo_routes_slot`` binding moves the source of ``next.urls.manager`` the lazy urlpatterns key their cache on, so they rebuild their pattern list with the routes of the port just bound.
 
+The framework writes no setting.
+The project lists ``NextStaticFilesFinder`` in ``STATICFILES_FINDERS``, see :ref:`ref-assets`.
+Template tags reach the engines through the ``TEMPLATES`` backend, see :ref:`ref-template-tags-backend`.
+
 Public API
 ----------
 
@@ -81,10 +84,6 @@ Public API
 The installer submodules below run from ``NextFrameworkConfig.ready``.
 None of them is part of the project-level public API.
 They are documented here for framework contributors and for projects that instrument startup behaviour.
-
-The framework writes no setting.
-The project lists ``NextStaticFilesFinder`` in ``STATICFILES_FINDERS``, see :ref:`ref-assets`.
-Template tags reach the engines through the ``TEMPLATES`` backend, see :ref:`ref-template-tags-backend`.
 
 Autodiscover installer
 ~~~~~~~~~~~~~~~~~~~~~~

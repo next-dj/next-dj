@@ -118,7 +118,7 @@ Public API
 The window global
 ~~~~~~~~~~~~~~~~~
 
-The entry module ends by assigning ``window.Next``, and a ``declare global`` block widens ``Window`` so a TypeScript page sees the type.
+The entry module ends by assigning ``window.Next``.
 ``Next`` is a class with static members and no constructor, because one page holds one runtime.
 The class itself is not exported from the bundle, so ``window.Next`` is the only handle.
 
@@ -1005,7 +1005,7 @@ Exported types
 
 The entry module exports the type names below.
 See :doc:`client-extras` and :doc:`/content/topics/realtime` for the navigation, consent, scripts, and stream types.
-A page written in TypeScript reaches them through the bundle's declaration output rather than by importing ``next/client/``.
+The build emits no type declarations and the installed package holds no TypeScript sources, so a page written in TypeScript declares the types it needs from this listing.
 
 .. code-block:: typescript
    :caption: the exported surface of next/client/next.ts

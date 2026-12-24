@@ -5,7 +5,6 @@ How a partial request flows
 
 A partial update is one request and one response laid over the ordinary page cycle.
 The server authors every DOM operation, the client applies it, and the browser sends zone names rather than selectors or swap strategies.
-The server writes every address a patch carries, the raw ``css`` selector target included.
 This page follows one update end to end, a catalogue page narrowing its result list as the user types.
 
 .. contents::
@@ -64,9 +63,8 @@ The server renders the named zone alone and serializes the result through the co
      "form": null
    }
 
-Every operation and every address is authored by the server, so the client is never asked to do anything the server did not name.
 ``version`` is the asset version the envelope was built under.
-The client compares it against the version it already holds and answers with one full reload when the two disagree, see :doc:`/content/ref/partial-protocol`.
+The client compares it against the version it already holds and answers with one full reload when the two disagree.
 :doc:`/content/ref/partial-protocol` lists the verbs, the addresses, the manifest fields, and the headers in tables.
 
 The view branches into that zone response before the page renders, so the layout chain is never rendered and no markup is produced only to be dropped.

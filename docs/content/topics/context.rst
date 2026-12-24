@@ -88,21 +88,18 @@ Unkeyed dict
 Decorating a function with bare ``@context`` and returning a dict merges every key into the template scope.
 
 .. code-block:: python
-   :caption: notes/pages/posts/[int:post_id]/page.py
+   :caption: blog/pages/posts/[int:post]/page.py
 
-   from notes.models import Post
+   from blog.models import Post
 
    from next import context
+   from next.deps import DObject
 
    @context
-   def post_context(post: Post) -> dict[str, object]:
-       return {
-           "post": post,
-           "comments": list(post.comment_set.all()),
-       }
+   def post_context(post: DObject[Post]) -> dict[str, object]:
+       return {"post": post, "comments": list(post.comment_set.all())}
 
-This shape runs the dependency once.
-Two separate ``@context("post")`` and ``@context("comments")`` would each hit the resolver and possibly the database twice.
+This shape runs one body for both keys, so a query the two values share runs once.
 
 The inherit_context flag
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -148,21 +145,7 @@ A ``DObject`` parameter makes no callable a guard step.
 The admission loads the row of every ``DObject`` parameter of the callables it does not run, without calling their bodies, so a row the scope cannot see is refused on every entry, with a 404, or with a 400 for an action POST that names the page as its origin, see :ref:`topics-di-dobject`.
 The body runs only when the render reads its key.
 A callable that publishes the parent of a ``DObject[Model, "parent"]`` row runs whole at the admission, since the row cannot load without it.
-A check in the body of a callable that must hold on every entry, a status it raises or a response it returns, therefore needs ``guard=True``.
-
-.. code-block:: python
-   :caption: notes/pages/archive/page.py
-
-   from django.http import HttpRequest, HttpResponseRedirect
-
-   from next import context
-   from next.urls import page_reverse
-
-   @context("archive", guard=True)
-   def archive(request: HttpRequest) -> HttpResponseRedirect | bool:
-       if not request.user.is_staff:
-           return HttpResponseRedirect(page_reverse("notes"))
-       return True
+A check in the body of a callable that must hold on every entry, a status it raises or a response it returns, therefore needs ``guard=True``, as the redirect under :ref:`topics-pages-guard-redirect` shows.
 
 A guard step refuses by raising ``Http404``, ``PermissionDenied``, or ``BadRequest``, or by returning an ``HttpResponse``.
 Any response it returns, a redirect, an ``HttpResponseForbidden``, or an ``HttpResponse(status=401)`` alike, answers the request on every entry, and the guard steps after it do not run.

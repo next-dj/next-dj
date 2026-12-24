@@ -9,7 +9,7 @@ For the full list of available keys, their defaults, and their semantics, see :d
 
 Each snippet below sets one key on an existing ``NEXT_FRAMEWORK`` dict.
 Declare ``NEXT_FRAMEWORK = {}`` once before the first override, or merge the keys into a single literal as shown under :ref:`combining-keys`.
-Keys left unset keep their framework default, because the project dict merges over the framework defaults one level deep and a key the project leaves out is never replaced, see :ref:`ref-settings-merge`.
+A key the project leaves out keeps its framework default, see :ref:`ref-settings-merge`.
 
 Strict context
 --------------
@@ -44,8 +44,8 @@ Component module loading
 The framework discovers the component tree eagerly in both modes, so the registry knows every component name before traffic.
 The flag controls only when each ``component.py`` module is imported.
 
-With the default ``False``, every ``component.py`` is imported during startup, so any import-time error surfaces before the first request.
-With ``True``, a ``component.py`` is imported on the first render that resolves the component rather than during startup.
+With the default ``False``, startup imports every routed ``page.py`` and every ``component.py``, so an import-time error surfaces before the first request.
+With ``True``, startup imports none of them, and the first request imports every routed ``page.py`` and every ``component.py`` once, before any action runs.
 See :ref:`ref-settings` and :doc:`/content/topics/testing` for lazy behaviour and testing helpers.
 
 Asset backend
@@ -72,9 +72,7 @@ Asset version
 
    NEXT_FRAMEWORK["ASSET_VERSION"] = os.environ["BUILD_ID"]
 
-Set a version only for a deployment that cannot run a hashed staticfiles manifest.
-The value sets a ``v`` query parameter on every rendered asset URL, so a deploy invalidates the whole asset set at once, while a manifest reissues the URL of a changed file alone.
-Read the value from the environment, because a value generated at startup differs per worker and makes a client refetch one file once per process.
+Set a version only for a deployment that cannot run a hashed staticfiles manifest, see :doc:`static-files`.
 
 JS context serializer
 ---------------------
@@ -257,20 +255,9 @@ Production names its origin in ``SITE["URL"]`` and keeps ``SITE["INDEXABLE"]`` a
 Template and asset staleness
 ----------------------------
 
-``settings.DEBUG`` controls this behaviour rather than a ``NEXT_FRAMEWORK`` key.
-It is the only behaviour difference between a warm cache and a cold one.
-
-The composed-template cache, the compiled component template cache, and the co-located asset plans each hold a snapshot of what they read from disk.
-Every probe that compares that snapshot against the disk is gated on ``settings.DEBUG`` through the ``next.utils.template_edits_watched`` predicate.
-With ``DEBUG`` off none of them runs, and a warm request issues no ``stat`` call at all.
-
-The consequence is that a running production process never notices a file changed underneath it.
-An edited ``template.djx``, an edited or newly added ``layout.djx``, and a ``template.css`` created next to a page are all invisible until the process restarts.
-Only a registration still invalidates an asset plan, because a stem or a kind registered at startup moves no file and is compared through a generation counter rather than a ``stat``.
-
-This is a deliberate trade of edit visibility for a syscall-free hot path.
-A deployment publishes assets through ``collectstatic`` and restarts its workers, so the alternative buys nothing a release does not already do.
-Read :doc:`/content/internals/page-discovery` and :doc:`/content/internals/asset-pipeline` for the snapshots and the checks that read them.
+``settings.DEBUG`` decides this, not a ``NEXT_FRAMEWORK`` key.
+With ``DEBUG`` off, the composed templates, the compiled component templates, and the co-located asset plans are never compared against the disk.
+A running process therefore serves an edited ``template.djx``, an edited or new ``layout.djx``, and a new ``template.css`` only after a restart, which a release does anyway, see :doc:`/content/internals/page-discovery` and :doc:`/content/internals/asset-pipeline`.
 
 See also
 --------

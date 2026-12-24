@@ -298,7 +298,7 @@ The server reads the merge intent and answers with one ``append`` patch per zone
    }
 
 Dedup by ``data-next-key`` replaces the old link with the new one and guards against duplicate rows under a race.
-The response carries ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version`` so a shared cache never hands an append envelope to a client that asked for a morph.
+The response varies on the partial headers, ``X-Next-Merge`` among them, so a shared cache never hands an append envelope to a client that asked for a morph, see :ref:`topics-partial-rendering-reference-vary`.
 Changing the search query morphs both zones, which resets the accumulated list on its own.
 The runtime tells the two apart by the link alone, as a request counts as a page of the list only when its URL is the ``href`` of the link and its zones are exactly the ``catalog-results,catalog-results-more`` of its ``data-next-target``.
 The filter form may therefore list the same zones in any order beside others, and its request neither stamps rows nor prunes them nor writes ``_restore`` into the address.

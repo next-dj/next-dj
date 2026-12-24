@@ -9,14 +9,14 @@ To change only the tag markup or attributes, see :doc:`/content/howto/write-an-a
 Problem
 -------
 
-You registered a ``.jsx`` kind, but the asset URL must be resolved through a Vite manifest instead of the Django staticfiles namespace.
+A registered ``.jsx`` kind needs its asset URL resolved through a Vite manifest instead of the Django staticfiles namespace.
 The bundled backend cannot do that lookup.
 
 Solution
 --------
 
 Subclass ``StaticFilesBackend``.
-Override ``register_file`` to resolve the URL your own way and delegate every other kind to the parent.
+Override ``register_file`` to resolve the URL from the manifest and delegate every other kind to the parent.
 Register the kind through ``next.assets.default_kinds`` against a bundled renderer and point ``ASSET_BACKENDS`` at the subclass.
 The ``kanban`` and ``live-polls`` examples share the backend this page walks through, ``examples/_shared/next_dj_examples_shared/vite.py``.
 

@@ -120,8 +120,8 @@ Adding a feature touches its own manifest and one line of ``next.apps.areas``, a
 See :doc:`/content/ref/apps` for the canonical ordering and the full API, and :doc:`adding-an-area` for the contract of a new area.
 
 The boot pays for registration and wiring.
-Component discovery runs there as well, and unless ``LAZY_COMPONENT_MODULES`` defers them it also imports every discovered ``component.py`` so the decorators run before the first request.
-Nothing walks a route tree and nothing compiles a template at this point.
+Unless ``LAZY_COMPONENT_MODULES`` is on, it also walks the page trees and runs every routed ``page.py`` and every discovered ``component.py``, so every form action is declared before the first request.
+Nothing compiles a template at this point.
 
 The first request pays for what the boot left lazy.
 The router builds its patterns from the page tree on the first resolve, the resolver instantiates its providers on the first callable it fills, and a page module enters the mtime-keyed memo the first time something loads it.

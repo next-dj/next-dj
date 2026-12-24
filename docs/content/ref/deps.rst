@@ -20,6 +20,8 @@ Resolver
 ``current_resolver()`` returns the resolver in force, the one pages, form actions, and component renderers resolve through.
 Startup puts that object in force, and a settings reload builds a new one only when ``DEPENDENCY_RESOLVER`` names another class than the one in force.
 A caller reads it at each use and keeps no reference across a swap.
+A swap to another class builds a fresh resolver that holds none of the named dependencies the previous one registered.
+Leaving an override of ``DEPENDENCY_RESOLVER`` builds another fresh one, so the dependencies a ``deps.py`` registered at startup stay unregistered for the rest of the process.
 Import it as ``from next.deps import current_resolver`` when you need to call ``current_resolver().resolve_dependencies`` from a custom provider or a test helper.
 
 ``DEPENDENCY_RESOLVER`` selects the class the singleton takes on, and it accepts any ``DependencyResolver`` subclass.
@@ -44,7 +46,7 @@ The compiler asks it once per plan for a parameter that ``static_can_handle`` cl
 The call compiled for an open parameter runs only when ``can_handle`` claims it.
 The hook returns either ``None`` or a ``next.deps.ParameterFiller``, a callable that takes the ``ResolutionContext`` and returns the parameter value, and an answer that is neither raises a ``TypeError`` naming the provider while the plan compiles.
 Returning ``None``, which is what the base class answers, leaves the parameter on the plain ``resolve`` path, and so does leaving the hook undefined altogether.
-The hook belongs to ``CompilingParameterProvider`` rather than to ``ParameterProvider``, so a provider written against the mandatory contract alone still passes an ``isinstance`` check against it.
+``CompilingParameterProvider`` declares the hook, so a provider that implements only ``can_handle``, ``resolve`` and ``static_can_handle`` still passes ``isinstance(provider, ParameterProvider)``.
 A ``compile_resolve`` that is present but not callable is refused with a ``TypeError`` naming the class, the way a missing ``static_can_handle`` is.
 
 ``compile_aresolve`` is the async counterpart, declared by ``AsyncCompilingParameterProvider``.

@@ -117,10 +117,7 @@ The default backend
 ``StaticFilesBackend`` resolves assets through Django staticfiles.
 Co-located assets live in the ``next/`` staticfiles namespace and a named asset lives wherever the project put it, and manifest storage, S3 storage, and CDN settings apply to both automatically.
 
-.. note::
-
-   ``StaticFilesBackend`` caches what it resolved, a co-located file per ``(logical_name, suffix)`` pair and a reference per authored string, in one memo.
-   A ``STATIC_ROOT``, ``STATIC_URL``, or ``STORAGES`` change drops that cache through ``forget_urls`` without rebuilding the backend, so a test that swaps storage through ``override_settings`` sees fresh URLs on the next render.
+``StaticFilesBackend`` memoises what it resolves, see :doc:`name-resolution` for the memo and its invalidation.
 
 The backend ships the renderer methods below.
 
@@ -244,12 +241,6 @@ Request-aware output
 ``asset_url`` and every renderer method accept a ``request`` keyword.
 The manager passes the current request to ``asset_url`` and to every renderer call, so a custom backend can vary its output per request, for example to pick a CDN host based on the tenant.
 See :ref:`Tenant URL prefix <howto-asset-backend-tenant-prefix>` for a worked backend, and the `multi-tenant example <https://github.com/next-dj/next-dj/tree/main/examples/multi-tenant>`__ for the same pattern in a running project.
-
-Signals
--------
-
-The ``asset_backend_loaded`` signal fires once per configured backend when the manager builds it.
-The payload carries ``sender`` as the backend class, ``config`` as the config dict, and ``instance`` as the backend instance.
 
 System checks
 -------------

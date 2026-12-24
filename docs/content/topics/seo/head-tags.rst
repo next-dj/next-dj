@@ -108,9 +108,7 @@ The tag would render twice, so declare it through the typed key, which keeps the
 Render order
 ------------
 
-The tags render in a fixed order, the title first and the JSON-LD graph last.
-The order is title, viewport, theme color, color scheme, description, keywords, robots and googlebot, canonical, hreflang alternates, feeds, icons, manifest, links, verification, ``other``, Open Graph, ``properties``, Twitter, and JSON-LD.
-A subclass of ``HtmlMetadataRenderer`` reorders or extends ``sections``, see :doc:`/content/ref/metadata`.
+The tags render in the order of the key table in :doc:`/content/ref/metadata`, the title first and the JSON-LD graph last, and a subclass of ``HtmlMetadataRenderer`` reorders or extends ``sections``.
 
 See also
 --------

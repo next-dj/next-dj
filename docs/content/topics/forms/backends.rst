@@ -24,7 +24,10 @@ The default value registers one backend.
 
    NEXT_FRAMEWORK = {
        "FORM_ACTION_BACKENDS": [
-           {"BACKEND": "next.forms.RegistryFormActionBackend", "OPTIONS": {}},
+           {
+               "BACKEND": "next.forms.RegistryFormActionBackend",
+               "OPTIONS": {"SHAPER": "next.partial.FormShaper"},
+           },
        ]
    }
 
@@ -43,6 +46,23 @@ The helper imports the ``BACKEND`` dotted path, checks the class against ``FormA
    backend_class = import_class_cached(config["BACKEND"])
    backend = backend_class(config)
 
+The constructor receives the full entry, not only ``OPTIONS``.
+``FormActionBackend.__init__`` reads the response shaper from ``OPTIONS["SHAPER"]``, and ``RegistryFormActionBackend.__init__`` forwards the entry to it, so a subclass that reads no options needs no constructor at all.
+A backend that reads an option declares a constructor, forwards the entry to ``super().__init__``, and pulls ``OPTIONS`` out of it.
+
+.. code-block:: python
+   :caption: reading OPTIONS in a custom backend
+
+   from typing import Any
+
+   from next.forms import RegistryFormActionBackend
+
+   class ThrottledBackend(RegistryFormActionBackend):
+       def __init__(self, config: dict[str, Any] | None = None) -> None:
+           super().__init__(config)
+           options = (config or {}).get("OPTIONS", {})
+           self._rate = options.get("RATE_PER_MINUTE", 60)
+
 An entry that names no importable ``FormActionBackend`` subclass is logged and skipped, so one broken entry costs its own backend and the rest of the list still loads.
 A backend that answers ``ImproperlyConfigured`` from its own ``__init__`` is skipped the same way, while any other exception a constructor raises is a bug in that backend and reaches the caller.
 
@@ -58,25 +78,6 @@ See :ref:`topics-forms-signals-form-backend-loaded` for the receiver contract.
 The manager rebuilds the list from ``NEXT_FRAMEWORK`` on the first access after every change to it, whether ``override_settings``, :func:`next.testing.override_next_settings`, or a settings reload makes the change, and leaving an override rebuilds the earlier configuration.
 It records every action declared through it or through the decorators, and registers each one again on the first backend of the new list in declaration order, which sends ``action_registered`` and ``form_backend_loaded`` again.
 An action registered directly on a backend instance stays with that instance and does not survive a rebuild.
-
-The constructor therefore receives the full entry, not only ``OPTIONS``.
-``RegistryFormActionBackend.__init__`` accepts the config and ignores it, which is why a subclass that reads no options needs no constructor at all.
-A backend that reads an option declares a constructor and pulls ``OPTIONS`` out of the passed dict.
-
-.. code-block:: python
-   :caption: reading OPTIONS in a custom backend
-
-   from typing import Any
-
-   from next.forms import RegistryFormActionBackend
-
-   class ThrottledBackend(RegistryFormActionBackend):
-       def __init__(self, config: dict[str, Any] | None = None) -> None:
-           super().__init__(config)
-           options = (config or {}).get("OPTIONS", {})
-           self._rate = options.get("RATE_PER_MINUTE", 60)
-
-Always forward ``config`` to ``super().__init__`` so the registry is set up.
 
 The backend contract
 --------------------
@@ -263,6 +264,7 @@ Every abstract method must be present.
    from next.forms import ActionRegistration, FormActionBackend
    from next.forms.backends import ActionMeta, csrf_enforced
    from next.forms.dispatch import FormActionDispatch
+   from next.forms.transport import ACTION_KIND
    from next.transactions import skip_atomic_requests
 
    class CustomBackend(FormActionBackend):
@@ -291,7 +293,9 @@ Every abstract method must be present.
 
        def generate_urls(self) -> list:
            guarded = require_http_methods(["GET", "POST"])(csrf_enforced(self.dispatch))
-           view = skip_atomic_requests(login_not_required(guarded))
+           view = login_not_required(guarded)
+           view.next_access_kind = ACTION_KIND
+           view = skip_atomic_requests(view)
            return [path("_next/custom/<str:uid>/", view, name="custom_form_action")]
 
        def dispatch(self, request: HttpRequest, uid: str) -> HttpResponseBase:
@@ -309,6 +313,7 @@ A from-scratch backend owes the security duties below, the ones the bundled back
 - It wraps the dispatch view in ``csrf_enforced``, so a cross-site post fails even without ``CsrfViewMiddleware``, and a route no CSRF check guards is :checkcode:`next.forms.E030`.
 - It wraps the view in ``skip_atomic_requests``, because the pipeline opens the transaction itself once the access checks pass.
 - It marks the view ``login_not_required``, because the pipeline applies the page rule and the default login itself.
+- It marks the view with ``next_access_kind = ACTION_KIND`` of ``next.forms.transport``, because the WebSocket tunnel sends a request only to a view with that mark, so an action with ``transport="any"`` stays on HTTP without it.
 - It copies every field of the registration into the ``ActionMeta``, because the pipeline reads ``file_path``, ``scope``, ``public``, ``transport``, and ``atomic`` to choose the owner rule, the transport, and the transaction.
 - It answers an unknown ``uid`` with a 404 and hands a known one to ``FormActionDispatch.dispatch``, which runs the owner rule, the admission of the origin page, and the guards before any handler.
 
@@ -328,9 +333,6 @@ A ``page.py`` registers its actions only when it runs, so the framework runs eve
 Any instance therefore answers any form of its deployment, under WSGI and ASGI alike, a page it never rendered included, and an unknown UID costs a dictionary lookup.
 
 Subclass it to keep all of that behaviour and add a step of the project's own.
-
-Its ``clear_registry()`` drops every registered action and resets the UID index, so a test session that registers overlapping action names can start from an empty registry.
-Production code never calls it.
 
 Writing a custom backend
 ------------------------
@@ -363,21 +365,7 @@ See :doc:`/content/howto/write-a-form-action-backend` for the guarded pattern th
 A ``dispatch`` override that needs to know which page initiated the submission reads the validated origin from the pipeline rather than parsing POST fields.
 On the invalid branch the ``ActionOutcome`` passed to ``shape_response`` carries the resolved ``page_path`` and ``origin``, and a custom redirect target keyed off the origin page is one such use.
 
-Registering a custom backend
-----------------------------
-
-List the dotted path in ``FORM_ACTION_BACKENDS``.
-
-.. code-block:: python
-   :caption: config/settings.py, the added keys
-
-   NEXT_FRAMEWORK = {
-       "FORM_ACTION_BACKENDS": [
-           {"BACKEND": "notes.backends.AuditedFormActionBackend"},
-       ]
-   }
-
-The backend replaces ``RegistryFormActionBackend`` because the custom class already inherits every default behaviour.
+List the dotted path of the class under ``BACKEND`` in ``FORM_ACTION_BACKENDS``, in place of the default entry.
 
 FormActionDispatch
 ------------------
@@ -445,22 +433,8 @@ The framework validates the backend configuration at startup.
 
 Run ``uv run python manage.py check`` after editing the backend list.
 
-Common patterns
----------------
-
-Audit log
-~~~~~~~~~
-
-Subclass ``RegistryFormActionBackend`` and override ``dispatch`` to write an audit row.
-See :doc:`/content/misc/examples` for a worked audit backend.
-
-Rate limiting
-~~~~~~~~~~~~~
-
-Override ``dispatch`` to check a rate limit before calling ``super().dispatch`` and return an ``HttpResponse`` with status 429 when the limit is exceeded.
-
 Custom invalid-page HTML
-~~~~~~~~~~~~~~~~~~~~~~~~
+------------------------
 
 Override ``render_invalid_page`` to return custom HTML for the validation error path.
 The override signature is ``render_invalid_page(request, action_name, form, page_file_path=None, url_kwargs=None, overrides=None, *, uid=None)``.
@@ -482,4 +456,5 @@ See also
    :doc:`actions` for handler patterns.
    :doc:`signals` for the events the dispatcher emits.
    :doc:`/content/howto/write-a-form-action-backend` for a recipe.
+   :doc:`/content/howto/rate-limit-form-actions` for a rate-limiting backend.
    :doc:`/content/internals/action-dispatch` for the dispatch pipeline.

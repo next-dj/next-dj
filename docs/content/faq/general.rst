@@ -35,7 +35,6 @@ Yes for a project that pins an exact release and reads what changed before it up
 The code itself is held to the gates :doc:`/content/contributing/quality-gates` records.
 The public API is a contract, and while the distribution is Alpha a release may still change it in ways that require edits to application code.
 :ref:`misc-project-status-stability` states what that means for an upgrade, and :ref:`faq-safe-symbols` below defines what the contract covers.
-Pin the Python and Django releases the matrix tests (see :doc:`/content/intro/install`), pin an exact next.dj release, and read the breaking changes in its release notes before taking it.
 
 How do I follow the project
 ---------------------------

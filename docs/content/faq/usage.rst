@@ -12,9 +12,7 @@ This page answers questions that come up while building a project with next.dj.
 Where the step by step recipes live
 -----------------------------------
 
-:doc:`/content/howto/index` groups the recipes by task, and each one states a problem, gives one minimal solution, and shows how to verify it.
-Adding a page, publishing context to a template, sharing context across a page tree, reading query parameters, customising the rendered asset tags, rendering a form, testing a page that posts to an action, and splitting a page tree across applications each have a guide there.
-:doc:`/content/topics/index` carries the concept behind every recipe.
+:doc:`/content/howto/index` groups the recipes by task, and :doc:`/content/topics/index` carries the concept behind each one.
 The entries on this page answer what no guide covers on its own.
 
 How do I update part of a page without a reload

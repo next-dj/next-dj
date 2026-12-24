@@ -190,7 +190,7 @@ Any other is a class, a function, or an object that another module already holds
      - ``next.urls.ports.RouteAccessImpl``
      - ``route_access_slot``
    * - ``RouterStamp``
-     - ``next.router.navigation.stamp``
+     - ``next.router.navigation.stamp_action``
      - ``router_stamp_slot``
    * - ``SeoRoutes``
      - ``next.seo.ports.SeoRoutesImpl``

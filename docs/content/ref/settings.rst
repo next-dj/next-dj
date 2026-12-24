@@ -62,19 +62,15 @@ These rules decide every value.
 - The reader of a scope such as ``ROUTER`` fills each sub-key the project leaves out with its default.
 
 So ``"ROUTER": {"SCOPE": "all"}`` stores a ``ROUTER`` dict with ``SCOPE`` alone, and the router still reads ``EXCLUDE``, ``PREFETCH``, and every other sub-key at its default.
-The rest of this section states where each rule applies.
 
 A value of a type the key does not take leaves the key at its default, ``manage.py check`` reports it, and every next.dj page view and form action view raises ``SettingShapeError`` naming the key, the type found, and the type it takes until the value is fixed.
 The error reaches Django's exception handling as any view error does, so ``handler500``, ``got_request_exception``, the ``django.request`` logger, and ``request_finished`` see it.
 A plain Django view and a request no next.dj view answers run as usual.
 Nothing below the top level is combined, so a nested ``OPTIONS`` dict, an entry inside a backend list, and a sub-key of a single backend dict all come from the project alone once the top-level key is present.
-The rule holds for every key, with no per-key exception.
 
-This is what Django does with its own configuration mappings.
-Defining :doc:`STORAGES <django:ref/settings>` overrides the default configuration rather than merging with it, and ``TEMPLATES``, ``DATABASES``, and ``CACHES`` each read the whole list or mapping the project wrote.
-Filling in what a single entry leaves out belongs to the code that consumes the entry, the same place Django fills a ``DATABASES`` alias with ``ATOMIC_REQUESTS`` or a ``TEMPLATES`` entry with ``APP_DIRS``.
+Django reads ``STORAGES``, ``TEMPLATES``, ``DATABASES``, and ``CACHES`` the same way, as the whole value the project wrote, see :doc:`STORAGES <django:ref/settings>`.
 
-Every scope is such a consumer and answers the default of a sub-key the project leaves out, see :doc:`conf`.
+Every scope reader answers the default of a sub-key the project leaves out, see :doc:`conf`.
 ``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, and ``CONSENT`` are read through ``next.conf.scopes.scope_value``, ``DEFER`` through ``next.conf.defer.defer_option``, and ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``BRIDGE``, ``COMPRESSION``, and ``ROUTER`` through a reader that takes the whole scope at once.
 ``next.conf.scopes.scope_setting`` reads one key of a scope through the predicate its system check asks too, and raises :exc:`~django.core.exceptions.ImproperlyConfigured` for a value the predicate refuses rather than answering the default.
 A nested ``OPTIONS`` inside a scope still comes from the project alone once the project sets it.

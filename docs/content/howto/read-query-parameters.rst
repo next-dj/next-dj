@@ -139,8 +139,6 @@ Build a typed snapshot once
 When several callables need the same filter set, parse it once into a frozen dataclass and register the parser as a named dependency.
 ``get_multi_values`` reads a multi-value parameter through the same wire formats as ``DQuery[list[T]]``.
 
-A parameter named ``request`` receives the request with or without an :class:`~django.http.HttpRequest` annotation, and the annotation documents the type.
-
 .. code-block:: python
    :caption: catalog/deps.py
 
@@ -218,43 +216,6 @@ Reserve ``@action`` for POST side effects such as creating or deleting rows.
      {% component "button" type="submit" text="Apply filters" variant="default" %}
    </form>
 
-Share the snapshot across a layout chain
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Register a resolved value with ``inherit_context=True`` so nested pages receive the same instance through DI.
-The ``[category]`` bracket segment becomes a URL kwarg.
-The callable reads it through a parameter named ``category`` to match the segment, then resolves it once.
-It runs once per request and receives the raw segment.
-Descendant callables that ask for ``category`` by name receive the object it returned and never re-query.
-
-.. code-block:: python
-   :caption: catalog/pages/catalog/[category]/page.py
-
-   from catalog.models import Category
-   from django.http import Http404
-
-   from next import context
-
-   @context("category", inherit_context=True)
-   def category(category: str) -> Category:
-       try:
-           return Category.objects.get(slug=category)
-       except Category.DoesNotExist as exc:
-           raise Http404 from exc
-
-A descendant page reads the resolved instance back through its parameter name.
-
-.. code-block:: python
-   :caption: catalog/pages/catalog/[category]/products/page.py
-
-   from catalog.models import Category, Product
-
-   from next import context
-
-   @context("products")
-   def products(category: Category) -> list[Product]:
-       return list(Product.objects.filter(category=category))
-
 Verification
 ------------
 
@@ -277,3 +238,4 @@ See also
    :doc:`/content/howto/reverse-urls` for building query strings from code.
    :doc:`/content/topics/url-reversing` for ``DUrl`` on the path versus ``DQuery`` in the query string.
    :doc:`/content/topics/file-router` for bracket segments that become URL kwargs.
+   :ref:`topics-context-inheritance` for a value an ancestor ``page.py`` resolves once for every page below it.

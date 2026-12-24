@@ -74,7 +74,8 @@ Django guarantees used unchanged
 Every view of the framework runs behind the project's standard :doc:`Django middleware <django:topics/http/middleware>`, with the exemptions named below.
 
 - CSRF tokens flow through the standard :doc:`CsrfViewMiddleware <django:ref/csrf>`.
-- Session management uses the standard :doc:`SessionMiddleware <django:topics/http/sessions>`, and two subsystems write into the session, the form wizard for its drafts and the realtime ticket negotiation, which creates a session for a visitor who has none, see :doc:`sessions-and-auth`.
+- Session management uses the standard :doc:`SessionMiddleware <django:topics/http/sessions>`.
+  The form wizard stores its drafts in the session, and the realtime ticket negotiation creates a session for a visitor who has none, see :doc:`sessions-and-auth`.
 - Authentication uses ``AuthenticationMiddleware`` and the standard :doc:`auth backends <django:topics/auth/index>`.
 - Authentication, password hashing, and signed cookies remain unchanged, and the one addition to authorization is ``ObjectPermissionBackend``, see :doc:`/content/topics/permissions`.
 - Django template engine :doc:`auto escaping <django:ref/templates/language>` is active for every page and component template.
@@ -135,7 +136,7 @@ CSRF.
 XSS.
    Django template auto escaping prevents most cases.
    Context functions that return ``mark_safe`` strings or HTML strings bypass escaping.
-   Apply ``mark_safe`` only to values you fully control, and never to untrusted input as covered in :doc:`di-and-untrusted-input`.
+   Apply ``mark_safe`` only to values the project controls, never to untrusted input, see :doc:`di-and-untrusted-input`.
    The framework escapes ``<``, ``>``, ``&``, U+2028, and U+2029 in the inline init payload, so a serialised value that contains ``</script>`` cannot break out of the tag.
    The HTML carried by ``morph``, ``replace``, ``inner``, and ``append`` patches is inserted unescaped, so untrusted text must be escaped before it enters a patch, see :doc:`/content/ref/partial`.
    The remaining risk is that serialised values appear in the page source, so never mark a secret ``serialize=True``, see :doc:`assets`.
@@ -149,23 +150,12 @@ Mass assignment.
    Whitelist editable fields on ``ModelForm``, see :doc:`di-and-untrusted-input` for the rule.
 
 File uploads.
-   An upload writes attacker-supplied bytes that the server keeps and later hands to another visitor.
-   The dispatch passes ``request.FILES`` into the form and adds no size check, no content sniff, and no filename rewrite of its own, so every limit is Django field validation plus project code.
-   Cap the request, validate the bytes rather than the declared media type, generate the stored name on the server, and serve user media from a separate origin as an attachment.
-   An accepted SVG is the sharpest edge, because the browser runs script inside it.
-   See :doc:`file-uploads`.
+   The dispatch passes ``request.FILES`` into the form and adds no size check, no content sniff, and no filename rewrite of its own.
+   :doc:`file-uploads` covers the request cap, the validation of the bytes, the stored name, and the media origin.
 
 Origin spoofing.
    A substituted origin lifts neither the declared rules nor the guard steps of the owner page.
-   The only page identity a submission carries is the ``_next_form_origin`` path, and the dispatcher checks it in the order below, see :doc:`csrf-and-forms` and :doc:`actions`.
-
-   - The login of the ``Meta`` guard is asked first, so an anonymous POST meets one redirect whatever origin it names.
-   - A missing value, or one that fails the path-only rule, resolves to no route, or resolves to a page outside the protocol, raises :exc:`~django.core.exceptions.BadRequest` and answers 400.
-   - The page the origin names then admits the request with its declared rule, its guard steps, and its ``DObject`` rows, and an ``Http404`` it raises becomes the same 400.
-   - The owner page of the action admits it last, and when it runs a guard step or loads a row a POST whose serving page lies outside its directory, a route with no page included, answers 403.
-   - A denial raised as ``PermissionDenied`` emits ``form_access_denied`` with ``layer="page"``.
-   - A ``render()`` takes no part, and :checkcode:`next.pages.E060` reports one that refuses on a page with an action or a zone and no declared guard step.
-
+   :doc:`actions` lists the order in which the dispatcher checks the login, the origin, and the owner page.
    A proxy rule or a middleware keyed on a page prefix does not reach the actions of those pages, see :ref:`security-actions-path-controls`.
 
 Caching and content negotiation.
@@ -256,6 +246,20 @@ Enforce access at one of these layers.
 An action that mutates data and an action that loads an instance through ``instance_from_url`` both need this guard.
 The :ref:`howto-enforce-object-level-permissions` recipe shows the owner-only edit on a ``ModelForm``.
 
+The ``/_next/form/<uid>/`` endpoint ships no built-in throttling, so a guarded action still answers as many requests as a client sends.
+A custom ``FormActionBackend`` that wraps every dispatch is the extension point for rate limiting, see :doc:`/content/howto/rate-limit-form-actions`.
+
+A zone GET carries no endpoint of its own.
+It travels the page's own URL through the same routed view, so the page's access rule, its middleware, and its ``render`` function all apply exactly as they do on a full visit, and a page that is closed to a visitor stays closed for every zone inside it.
+A zone inside a ``{% has_perm %}`` block of the page, or in the body of a component that decides what it shows, is refused to every partial request as an unknown zone, so the decision about a permission lives inside the zone, see :ref:`topics-permissions-zones`.
+
+Streams, presence, WebSocket tickets, and the gateway endpoint follow the rules in :doc:`realtime`.
+
+Every zone morph enforces page-level access on its own.
+A ``morph(zone=..., page=...)`` onto a foreign page asks that page for its admission, its access rule and its guard steps, and raises ``ForeignPageNotAuthorizedError`` on a refusal or ``DynamicForeignPageError`` for a page whose body comes from ``render()``, see :doc:`/content/ref/partial-protocol`.
+A ``morph(zone=...)`` without ``page=`` renders the posted origin page and asks it the same way, raising ``ForeignPageNotAuthorizedError`` when that page refuses the requester.
+A ``morph_url(href, ...)`` takes only a same-site ``href`` and asks the page it routes to against a GET visit of that URL, so a guard step reading the query answers for the query the zones render with.
+
 .. _security-overview-hidden-pages:
 
 Hiding that a page exists
@@ -297,21 +301,6 @@ Read it before a deployment and after every change to a ``page.py`` that declare
 ``NEXT_FRAMEWORK["LOGIN_REQUIRED"] = True`` makes a login the default, so a page or action nobody declared stays closed rather than open, and ``page.public()`` opens the pages that must stay reachable, such as the login page.
 ``page.login_required()`` and ``page.permission_required()`` bind their own page alone unless they pass ``inherit=True``, so a page added under a guarded page without that flag stays open.
 ``page.public(inherit=True)`` lifts every requirement declared above it for the whole subtree, and ``manage.py permissions`` shows the result on every page below it.
-
-Rate limiting.
-   The ``/_next/form/<uid>/`` endpoint ships no built-in throttling, so a guarded action still answers as many requests as a client sends.
-   A custom ``FormActionBackend`` that wraps every dispatch is the documented extension point for rate limiting, see :doc:`/content/howto/rate-limit-form-actions`.
-
-A zone GET carries no endpoint of its own.
-It travels the page's own URL through the same routed view, so the page's access rule, its middleware, and its ``render`` function all apply exactly as they do on a full visit, and a page that is closed to a visitor stays closed for every zone inside it.
-A zone inside a ``{% has_perm %}`` block of the page, or in the body of a component that decides what it shows, is refused to every partial request as an unknown zone, so the decision about a permission lives inside the zone, see :ref:`topics-permissions-zones`.
-
-Streams, presence, WebSocket tickets, and the gateway endpoint follow the rules in :doc:`realtime`.
-
-Every zone morph enforces page-level access on its own.
-A ``morph(zone=..., page=...)`` onto a foreign page asks that page for its admission, its access rule and its guard steps, and raises ``ForeignPageNotAuthorizedError`` on a refusal or ``DynamicForeignPageError`` for a page whose body comes from ``render()``, see :doc:`/content/ref/partial-protocol`.
-A ``morph(zone=...)`` without ``page=`` renders the posted origin page and asks it the same way, raising ``ForeignPageNotAuthorizedError`` when that page refuses the requester.
-A ``morph_url(href, ...)`` takes only a same-site ``href`` and asks the page it routes to against a GET visit of that URL, so a guard step reading the query answers for the query the zones render with.
 
 .. _security-boundary-tokens:
 
@@ -372,7 +361,7 @@ No setting limits the rate of reloads, so a project that must cap them does so a
 What a custom backend must preserve
 -----------------------------------
 
-Replacing a backend replaces the code that enforces a guarantee, so each family carries an obligation the bundled implementation meets for you.
+Replacing a backend replaces the code that enforces a guarantee, so the replacement takes on each obligation the bundled implementation meets.
 
 - A ``FormActionBackend`` whose ``dispatch`` drives the pipeline by hand rather than delegating to ``FormActionDispatch.dispatch`` asks no page admission and runs no ``ActionGuard`` check, so the page declarations, ``Meta.login_required``, and ``Meta.permission_required`` stop applying to every action it serves, and ``check_permissions`` and ``has_object_permission`` stop running with them.
 - The same hand-rolled ``dispatch`` also skips the admission of the resolved origin page, so the guard steps of a page stop covering the submissions that backend serves.
@@ -433,7 +422,7 @@ The view applies the session rule after the cut, so a response that clears the r
 Production hardening
 --------------------
 
-A production project hardens two sets of settings.
+A production project hardens the settings below.
 
 - The stock Django settings follow Django's :doc:`deployment checklist <django:howto/deployment/checklist>`, and ``uv run python manage.py check --deploy`` reports each one that is unset or unsafe.
 - The next.dj keys, such as ``LOGIN_REQUIRED``, the ``DEFER["TOKENS"]`` options ``SEAL``, ``BINDING``, and ``EPOCH``, ``CSP_NONCE``, and ``REALTIME["GATEWAY_TOKEN"]``, follow :ref:`deployment-checklist-access`.

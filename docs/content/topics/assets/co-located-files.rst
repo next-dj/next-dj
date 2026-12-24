@@ -98,12 +98,7 @@ A name that staticfiles cannot resolve raises out of the render, the same way a 
 How discovery pairs a file
 --------------------------
 
-The full disk-to-HTML trace lives in :doc:`overview`.
-For co-located files the pairing rule is the part that matters.
-A file is recognised only when its stem matches a registered stem for the owner's role and its extension matches a registered kind.
-
-A file that does not match a registered stem and kind pair is ignored.
-Discovery does not warn on unknown files because the folder may hold documentation or fixtures.
+A file whose stem and extension do not match a registered pair is ignored without a warning, because the folder may hold documentation or fixtures.
 
 Editing during development
 --------------------------

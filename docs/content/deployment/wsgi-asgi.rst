@@ -49,8 +49,7 @@ See Django's :doc:`WSGI deployment guide <django:howto/deployment/wsgi/index>`.
    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
    application = get_wsgi_application()
 
-A project that split its settings into a package keeps the ``config.settings.dev`` default here and exports ``DJANGO_SETTINGS_MODULE=config.settings.prod`` for the deployed process.
-See :doc:`/content/howto/split-settings-per-environment`.
+A project that split its settings into a package sets ``config.settings.dev`` as this default in ``config/wsgi.py`` and ``config/asgi.py`` alike and exports ``DJANGO_SETTINGS_MODULE=config.settings.prod`` for the deployed process, see :doc:`/content/howto/split-settings-per-environment`.
 
 Run with a production WSGI server such as ``gunicorn`` or ``uwsgi``.
 
@@ -94,9 +93,6 @@ See :doc:`/content/howto/stream-over-websockets`.
 
    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
    application = realtime_application(get_asgi_application())
-
-A project that split its settings into a package keeps the ``config.settings.dev`` default here and exports ``DJANGO_SETTINGS_MODULE=config.settings.prod`` for the deployed process.
-See :doc:`/content/howto/split-settings-per-environment`.
 
 Run with an ASGI server such as ``uvicorn``.
 Install ``uvicorn[standard]``, because the WebSocket transport needs a WebSocket library that the bare ``uvicorn`` package does not bring.

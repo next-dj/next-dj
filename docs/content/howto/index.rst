@@ -184,7 +184,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    Serve topic streams over a WebSocket and run it in development and production.
 
 :doc:`bind-tickets-to-your-own-identity`
-   Bind WebSocket tickets to signed-cookie sessions or an identity of your own.
+   Bind WebSocket tickets to signed-cookie sessions or a project identity.
 
 :doc:`deliver-events-durably`
    Publish events that must not be lost through an outbox table and a worker.
@@ -212,10 +212,10 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    Plug an extra ``TemplateLoader`` into ``TEMPLATE_LOADERS``.
 
 :doc:`add-a-page-declaration`
-   Add your own ``page.py`` call beside ``page.transaction()`` and ``page.router()``, with its parse, default, and inheritance.
+   Add a project ``page.py`` call beside ``page.transaction()`` and ``page.router()``, with its parse, default, and inheritance.
 
 :doc:`write-a-component-backend`
-   Serve components from a source of your own, such as a database or a package.
+   Serve components from a project source, such as a database or a package.
 
 :doc:`write-an-asset-backend`
    Customise the rendered link and script tags.
@@ -236,7 +236,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    Plug a new validation pipeline into the dispatcher.
 
 :doc:`replace-the-boundary-token-storage`
-   Keep the claims of a boundary token in a store of your own, or replace the token backend.
+   Keep the claims of a boundary token in a project store, or replace the token backend.
 
 :doc:`write-a-broker-backend`
    Carry topics through a custom broker with replay, or reach Redis through Sentinel.

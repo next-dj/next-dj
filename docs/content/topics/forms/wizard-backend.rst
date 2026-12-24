@@ -30,6 +30,7 @@ The dispatcher saves a step only when another step follows it, so the step that 
 ``save(request, storage_id, draft) -> bool``.
    Stores ``draft`` only when it is the version right after the stored one, in the same run, and answers ``False`` otherwise.
    ``False`` means another request moved the draft first, and the wizard reads the draft again and retries, so no update is lost.
+   When every retry finds the draft moved again, the dispatcher redirects to the same step and drops the posted input, so the visitor submits the step once more.
 
 ``claim(request, storage_id, draft) -> bool``.
    Takes the completion of the run of ``draft`` at its version, ``True`` for one request in all.

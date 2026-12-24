@@ -113,7 +113,7 @@ Modules
    The exceptions a caller that breaks a wire contract meets, from ``UnknownZoneError`` and ``UnknownPatchOpError`` to ``ForeignPageNotAuthorizedError`` and ``UnsafeHrefError``.
 
 ``next.partial.checks``.
-   The largest checks package in the framework, split into ``backends``, ``forms``, ``intercepts``, ``more``, ``ops``, ``templates``, and ``zones``, with ``nodes`` holding the node walk the zone and form checks share.
+   The checks package, split into ``backends``, ``forms``, ``intercepts``, ``more``, ``ops``, ``templates``, and ``zones``, with ``nodes`` holding the node walk the zone and form checks share.
 
 ``next.partial.codes``.
    The ``CheckCode`` constants of every identifier the area emits.

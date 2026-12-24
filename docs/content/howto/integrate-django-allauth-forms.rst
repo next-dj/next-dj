@@ -100,7 +100,7 @@ Signup and the ``{"initial": {}}`` idiom
 
 ``SignupForm`` takes no ``request`` kwarg, but the factory must still return non-empty ``init_kwargs``.
 A factory that returns a bare class or an empty dict routes the dispatcher into its ``get_initial`` branch, and an allauth form has no ``get_initial``, so the request fails with a ``TypeError``.
-The neutral ``{"initial": {}}`` keeps construction on the factory path, see :ref:`topics-forms-actions` under Dynamic form classes.
+The neutral ``{"initial": {}}`` keeps construction on the factory path, see :ref:`topics-forms-actions-dynamic-form-classes`.
 
 .. code-block:: python
    :caption: accounts/pages/signup/page.py
@@ -201,10 +201,6 @@ Rate limits need a cache.
 Enumeration prevention changes the invalid path.
    ``ACCOUNT_PREVENT_ENUMERATION`` defaults to ``True``, so a reset submission with an unknown address validates and answers as if the email was sent.
    Build the invalid-path tests on a malformed email, not on an unknown one.
-
-MFA redirects should pass through.
-   A two-factor stage is a redirect response from ``form.login``, and the dispatcher passes handler responses through unchanged, so the flow should work as is.
-   This path is not verified.
 
 Verification
 ------------

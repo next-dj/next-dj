@@ -24,7 +24,7 @@ Delegate on the document
 ------------------------
 
 Bind one listener on ``document`` and match the target inside the handler.
-A delegated listener survives every morph and insertion for free, because the document is never replaced.
+A delegated listener survives every morph and insertion, because the document is never replaced.
 
 .. code-block:: javascript
    :caption: a delegated listener
@@ -35,7 +35,6 @@ A delegated listener survives every morph and insertion for free, because the do
    });
 
 This is the right idiom for click, input, and change handlers on elements that come and go.
-The shared dialog component in the examples uses it, and it is the pattern that outlasts a morph with no extra work.
 
 Listen for next:mounted
 -----------------------
@@ -103,7 +102,6 @@ The second open of a modal is worse.
 The asset URL is already in the runtime's loaded registry from the first open, so the module is not re-executed at all, and a scan inside it never runs a second time.
 
 Write a module-load scan as one of the idioms above.
-The search catalogue's minimum-length hint and the observability render chart both register through ``onMount`` for exactly this reason.
 With the runtime's dev mode on, that is with Django ``DEBUG``, the runtime prints a ``console.warn`` for every ``<script>`` it neutralises out of a patch.
 The warning names the widget whose initialiser was stripped, so a dead widget is visible during development.
 

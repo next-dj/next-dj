@@ -120,7 +120,7 @@ A Django subsystem below keeps its name in next.dj but changes a rule a Django d
 
 Template context processors.
    The processors listed in the ``TEMPLATES`` entry that names ``next.templates.NextTemplates`` run for file-routed pages, and a page backend may add more under its ``OPTIONS.context_processors`` key.
-   They differ from Django in two ways.
+   They differ from Django in the ways below.
 
    - A processor runs after every ``@context`` callable, so a processor key such as ``user`` or ``messages`` overwrites a ``@context`` value of the same name, where Django lets the view context win.
    - A processor that raises ``TypeError``, ``ValueError``, ``AttributeError``, or ``KeyError`` is logged and skipped until ``NEXT_FRAMEWORK["STRICT_CONTEXT"]`` is ``True``, where Django lets the exception propagate.

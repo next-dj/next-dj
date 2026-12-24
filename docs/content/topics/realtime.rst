@@ -14,8 +14,7 @@ What realtime is for
 --------------------
 
 A page that stays open goes stale when another user or a worker changes the data behind it.
-Realtime lets the server tell every open page of a topic that a part of it changed, in the form of small patch instructions such as a refresh of one :term:`zone`.
-Each page then reloads that zone through its own guarded request, so a subscriber never receives HTML rendered for someone else.
+Each open page reloads the changed zone through its own guarded request, so a subscriber never receives HTML rendered for someone else.
 Over a WebSocket a page also sends small events and form submissions back to the server.
 
 .. _topics-realtime-first-page:
@@ -198,7 +197,7 @@ Where to start
 --------------
 
 1. :doc:`/content/howto/stream-live-updates-with-sse` builds a complete live page with a model, a vote form, a zone, and a stream page.
-   ``examples/live-polls`` is the same idea as a full project, see :doc:`/content/misc/examples`.
+   :repo:`live-polls <tree/main/examples/live-polls>` is the same idea as a full project, see :doc:`/content/misc/examples`.
 2. `Access while a stream is open`_ covers the ``authorize`` callback, tickets, and revocation.
 3. :doc:`/content/howto/stream-over-websockets` mounts the socket and runs the server.
 4. :doc:`/content/howto/fan-out-across-processes-with-redis` shares topics between workers and hosts.
@@ -695,18 +694,11 @@ Its recheck is throttled to once per heartbeat interval, so a revoked grant stop
 A failed recheck acknowledges the frame as ``denied`` and closes the socket like any other failed recheck.
 A handler still validates ``data`` and checks what the user may do, because the grant says only that the user may watch the topic.
 
-Each connection draws a token per frame from one bucket, set by ``REALTIME["UPSTREAM"]``.
-The defaults are ``10`` frames a second, a burst of ``20``, ``16384`` bytes per ``up`` frame, ``16`` handlers running at once per connection under ``CONCURRENCY``, and ``10`` seconds for a handler before the ``ack`` answers ``timeout``.
-``hello`` carries that handler timeout as ``upstream.timeout``, so the client waits for an ``ack`` as long as the server lets the handler run.
-The same bucket serves the tunneled requests of `Form actions over WebSocket`_.
+Each connection draws a token per frame from one bucket, and ``REALTIME["UPSTREAM"]`` sets the rate, the frame size, the handlers running at once, and the handler time, see the limits of :ref:`ref-realtime-protocol`.
+``hello`` carries the handler timeout as ``upstream.timeout``, so the client waits for an ``ack`` as long as the server lets the handler run.
 A frame over the budget is refused with ``limit``, and three refusals in a row close the socket with ``4429``.
-An event past ``CONCURRENCY`` is refused with ``limit`` as well and never counts toward ``4429``.
-A timeout does not interrupt a synchronous handler, its thread runs on until the handler returns.
-Its ``CONCURRENCY`` slot and its pool thread stay busy for that time, so the side effects of a handler acknowledged as ``timeout`` may still land.
-The handler pool holds ``REALTIME['HANDLER_POOL']['SIZE']`` threads for the whole process, ``min(32, os.cpu_count() + 4)`` by default, and one connection runs synchronous handlers on at most ``SHARE`` of them, a quarter of the pool by default.
-An event for a synchronous handler that finds no free thread waits its turn, and freed threads go to the waiting connections in rotation, so a busy connection never starves another.
+A timeout does not interrupt a synchronous handler, so the side effects of a handler acknowledged as ``timeout`` may still land.
 Long work belongs in an asynchronous handler, whose timeout cancels it, or in a task queue the handler hands the work to.
-A client that throttles its own sends, a typing indicator at most every few hundred milliseconds, never reaches that code.
 
 What the framework does not cap
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

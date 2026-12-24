@@ -130,7 +130,7 @@ Modules
    The form base classes, the ``__init_subclass__`` auto-registration gate, and the permission-hook presence flags the dispatcher reads.
 
 ``next.forms.checks``.
-   A package of one-word submodules, ``actions``, ``config``, ``csrf``, ``sources``, ``widgets``, and ``wizards``, holding the system checks that read the registration diagnostics and walk every configured backend.
+   The package of one-word submodules holding the forms system checks, which read the registration diagnostics and walk every configured backend, see :ref:`ref-forms`.
 
 ``next.forms.uid``.
    ``reverse_form_action``, ``current_origin_path``, ``is_path_only``, ``validated_origin_path``, and ``posted_origin_path`` helpers for the origin page round trip, plus the ``MAX_ORIGIN_LENGTH`` cap, the ``ORIGIN_FIELD_NAME`` wire constant, the ``ORIGIN_HEADER`` name, and the ``FORM_ORIGIN_OVERRIDE_KEY`` render-context key the partial shaping layer sets on a wizard advance.

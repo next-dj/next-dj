@@ -46,7 +46,7 @@ Modules
 
 ``next.urls.manager``.
    ``RouteManager`` builds the active pattern list, exposes ``reload``, and emits the ``routes_reloaded`` signal.
-   The module-level ``urlpatterns`` is a one-element sequence holding the resolver named by ``URL_RESOLVER``, which ships as ``TrieURLResolver`` and wraps the lazy sequence of CSRF, form-action, page, and SEO patterns.
+   The module-level ``urlpatterns`` is a one-element sequence holding the resolver named by ``URL_RESOLVER``, which ships as ``TrieURLResolver`` and wraps the lazy sequence of CSRF, route table, form-action, page, and SEO patterns.
    It is a ``Sequence`` rather than a ``list``, so a root URLconf hands it to ``include()`` and never concatenates or appends to it.
 
 ``next.urls.resolver``.
@@ -106,7 +106,7 @@ A ``pages()`` tree is named from its tree-relative trail in a namespace of its o
 Resolution algorithm
 --------------------
 
-``include("next.urls")`` hands Django a single ``TrieURLResolver`` that wraps the lazy sequence of CSRF, form-action, router, and SEO patterns, in that order.
+``include("next.urls")`` hands Django a single ``TrieURLResolver`` that wraps the lazy sequence of CSRF, route table, form-action, page, and SEO patterns, in that order.
 The SEO source is read through the ``SeoRoutes`` port, because ``next.seo`` imports ``next.urls`` and the manager cannot import it back, and it holds the sitemap routes only while the project serves a sitemap and the robots route only while ``SEO["ROBOTS"]`` names a module, see :doc:`seo-pipeline`.
 The sequence caches the concatenated pattern list against a version token made of the counter bumped by ``route_manager.reload()``, the counter bumped when form actions register or clear through the form-action manager, and the version of the ``SEO_ROUTES`` source for the SEO routes.
 ``SEO_ROUTES`` lives in ``next.urls.manager``, ``NextFrameworkConfig.ready()`` moves it right after it binds the SEO port and the seo manager moves it on every reset of its sources, so the token is read as a plain attribute and never through the port.
@@ -143,7 +143,7 @@ The resolver is rebuilt on settings reload, so the swap takes effect without a r
 Route order
 -----------
 
-The lazy sequence lists the framework routes first, the CSRF token endpoint at ``_next/csrf/`` and the form action endpoint at ``_next/form/<uid>/``, then the page routes, then the SEO routes.
+The lazy sequence lists the framework routes first, the CSRF token endpoint at ``_next/csrf/``, the route table at ``_next/routes/<digest>/``, and the form action endpoint at ``_next/form/<uid>/``, then the page routes, then the SEO routes.
 A page tree with a root catch-all such as ``[[rest]]`` matches every path, so a framework route listed after it would never answer, and every deferred token fetch and form post would reach that page instead.
 The :checkcode:`next.urls.E020` system check resolves both addresses in each served URLconf and compares the resolved view with the framework view, so a project pattern listed above the include is caught even when it reuses the framework URL name.
 

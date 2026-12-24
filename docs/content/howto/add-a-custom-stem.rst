@@ -6,7 +6,7 @@ Add a custom stem
 Problem
 -------
 
-You want discovery to pick up a ``page.css`` next to ``template.djx`` in place of ``template.css``, or a ``vendor.js`` inside a component folder that holds no ``component.js``.
+Discovery has to pick up a ``page.css`` next to ``template.djx`` in place of ``template.css``, or a ``vendor.js`` inside a component folder that holds no ``component.js``.
 
 Solution
 --------
@@ -64,7 +64,7 @@ The logical name is the key of the page tree followed by the template directory 
 The stem does not appear in the static path, so ``page.css`` next to the root ``template.djx`` of the ``notes`` application resolves under ``next/notes/pages/index.css``.
 
 A new stem pairs with every registered kind, and two stems of one role share one logical path per extension.
-Register an extra stem as a rename, see :doc:`/content/topics/assets/custom-stems` for the pairing and collision rules.
+Ship the new stem in place of the default file, not beside it, see :doc:`/content/topics/assets/custom-stems` for the pairing and collision rules.
 
 See also
 --------

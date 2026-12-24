@@ -196,14 +196,7 @@ On a re-render the page context and component context renderers read it back thr
 An ordinary page request that does not pass through the form dispatcher never carries this cache.
 Its page view still shares one cache between ``render()``, the ``@context`` callables, and the metadata callables of that render, passed along the render rather than attached to the request, so the components on the page keep a cache of their own.
 
-The cache has the consequences below.
-
-Provider results are never cached.
-   The framework cache memoises ``Depends("name")`` and ``Depends(factory)`` values and the rows ``DObject`` parameters load.
-   A provider that must return one value per request keeps its own request-scoped store.
-
-Shared across the dispatch.
-   The dispatch cache attaches on every form-dispatch POST and is consumed on the validation-failure re-render to keep the second pass cheap.
+The framework cache memoises ``Depends("name")`` and ``Depends(factory)`` values and the rows ``DObject`` parameters load, and never a provider result, so a provider that must return one value per request keeps its own request-scoped store.
 
 Cycle detection
 ---------------

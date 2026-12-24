@@ -185,12 +185,15 @@ Only a backend that runs the handler itself opens that transaction, through ``re
    from next.forms import FormActionBackend
    from next.forms.backends import csrf_enforced
    from next.forms.dispatch import FormActionDispatch
+   from next.forms.transport import ACTION_KIND
    from next.transactions import skip_atomic_requests
 
    class CustomBackend(FormActionBackend):
        def generate_urls(self) -> list[URLPattern]:
            guarded = require_http_methods(["GET", "POST"])(csrf_enforced(self.dispatch))
-           view = skip_atomic_requests(login_not_required(guarded))
+           view = login_not_required(guarded)
+           view.next_access_kind = ACTION_KIND
+           view = skip_atomic_requests(view)
            return [path("_custom/form/<str:uid>/", view)]
 
        def dispatch(self, request: HttpRequest, uid: str) -> HttpResponseBase:

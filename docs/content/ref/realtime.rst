@@ -269,7 +269,6 @@ The defaults are ``100`` and ``300``.
 ``SIZE`` set to ``0`` turns the log off.
 ``SIZE`` is capped at ``10000`` messages, and ``TTL`` is capped at ``31536000`` seconds, one year.
 A replay reads only the messages the cursor missed.
-That is an ``LRANGE`` over the missed tail on Redis and a copy of it under the broker lock in memory, so the size cap bounds that read and the memory a topic holds.
 A broker reads the window once when it is created, so a settings reload rebuilds the broker with the new values.
 A ``replay`` keyword on the constructor of a shipped broker takes the same mapping and wins over the setting, so a process without Django settings can build a broker.
 A window that is not a mapping, carries another key, or holds an invalid value raises ``ImproperlyConfigured`` when the broker is created.
@@ -457,7 +456,6 @@ A change that matters claims a window of ``REALTIME['PRESENCE']['WINDOW']`` seco
 A change inside an open window claims nothing, and its effect is in the snapshot because the snapshot is read at the close.
 A join of a connection that is new, or that moved to another member, claims a window.
 A leave or an expiry claims one only when the member left entirely.
-One daemon thread per broker times the windows for WSGI and ASGI alike, starts on the first window, and exits when none is pending.
 Every change raises a version that the published snapshot records, and a join, a refresh, or a leave that finds the version unannounced claims a free window, so a snapshot outlives the death of the process that held the window.
 ``RedisBroker`` reads and publishes a snapshot in one script, so snapshots of one topic leave in the order of their changes.
 A leave that empties its topic while another process holds the window schedules the snapshot for the close of that window, since no later refresh would claim it.
@@ -534,7 +532,7 @@ A broker keeps the coalescing itself with the helpers of ``next.realtime.roster`
 
 .. autoclass:: next.realtime.roster.PresenceLimits
 
-``MemoryBroker`` keeps a roster per topic and prunes by the earliest deadline, so a refresh costs the same on a large roster.
+``MemoryBroker`` keeps a roster per topic and prunes by the earliest deadline.
 ``RedisBroker`` keeps the keys in the table below per topic under the hash tag.
 
 .. list-table::
@@ -554,7 +552,6 @@ A broker keeps the coalescing itself with the helpers of ``next.realtime.roster`
    * - ``identified``, ``attendees``, ``holders``, ``order``
      - The indexes for members.
 
-A script extends a key to twice the time to live only once less than one time to live is left.
 Every script path leaves each of these keys with a time to live, so the keys of an emptied topic expire.
 Its Lua scripts read the Redis ``TIME``, so hosts with different clocks agree on every deadline.
 Both constructors take a ``presence`` keyword with the same mapping as the setting, and a broker reads it once when it is created.
@@ -877,7 +874,7 @@ Limits
      - ``frames.SUB_TIMEOUT``
    * - Topics in a ticket
      - 64 unique names
-     - Fixed by the ticket format.
+     - ``messages.MAX_TOPICS``
    * - Ticket lifetime
      - 1 to 600 seconds
      - ``REALTIME['TICKET_MAX_AGE']``
@@ -1229,16 +1226,19 @@ Serving the socket
 ``WebSocketApp`` is a plain ASGI application for WebSocket scopes, so it mounts under any ASGI router.
 ``application(http_app, *, websocket=None)`` is the ready default for a Django project.
 It builds a ``WebSocketApp`` unless ``websocket`` is given, so a project that overrides the extension points below passes an instance of its own ``WebSocketApp`` subclass.
+
 It sends HTTP to ``http_app`` and serves the socket at ``REALTIME['WS_PATH']``.
 Any other WebSocket path goes to ``http_app`` as well, so a router wrapped around Django keeps its own sockets.
 For an ``http_app`` of exactly Django's ASGI handler class, which rejects WebSocket scopes, ``application`` closes any other path before accepting it.
 An ``http_app`` that raises before it sends anything, such as a middleware or ``ASGIStaticFilesHandler`` around Django's handler, gets the same close and a ``DEBUG`` record on the ``next.realtime.asgi`` logger, while an error after its first send propagates.
+
 The path is compared below ``FORCE_SCRIPT_NAME`` or the ASGI ``root_path``, the way Django computes ``path_info``, and the ticket URL carries the same prefix.
 ``REALTIME['WS_PATH']`` is the only place the route is configured, because the ticket tells the client the same URL.
 
 Django's ASGI handler does not speak lifespan, so for an ``http_app`` of exactly that class ``application`` answers it and closes the broker on shutdown.
 Any other HTTP application gets the lifespan events, a subclass of the handler that speaks lifespan included, and the broker closes before its shutdown complete goes out.
 An application that fails or returns before sending a lifespan event, such as a middleware around Django's handler, leaves the answer to ``application``.
+
 Shutdown first sends every live socket away through ``WebSocketApp.shutdown()``, with ``going_away`` and ``1001``, refuses new handshakes, and gives each socket two heartbeats to unwind.
 A socket still serving after that is cancelled, and shutdown waits up to two more heartbeats for its cleanup, its presence leave and its unsubscribe, before the broker closes under it.
 It then waits for the tunneled requests that closed sockets left running, for up to the ``TUNNEL`` timeout, and closes the broker.
@@ -1359,7 +1359,7 @@ An error flags a routed ticket introspection endpoint that has no ``GATEWAY_TOKE
 The checks run against the defaults when ``NEXT_FRAMEWORK`` has no ``REALTIME`` key.
 Errors flag invalid ``HANDLERS``, ``UPSTREAM``, ``TUNNEL``, ``HANDLER_POOL``, ``WORKER_POOL``, and ``CONNECTIONS`` values.
 Errors also flag an upstream handler that can never match and different handlers registered for the same topic pattern and event name.
-See :doc:`system-checks` for the ids :checkcode:`next.realtime.E001` to :checkcode:`next.realtime.E047` and :checkcode:`next.realtime.W001` to :checkcode:`next.realtime.W007`.
+See :doc:`system-checks` for the ``next.realtime`` ids.
 
 See also
 --------

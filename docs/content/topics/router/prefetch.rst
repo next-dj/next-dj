@@ -246,6 +246,7 @@ It follows every other rule of this page, the cache, the refusals, the pauses, a
 A URL on another origin, under an excluded prefix, or remembered as an answer that is no envelope is not fetched.
 
 .. code-block:: javascript
+   :caption: static/site/prefetch.js
 
    document.addEventListener("router:commit", () => {
      Next.router?.prefetch("/checkout/");
@@ -286,6 +287,7 @@ The links the router owns stay with the intent prefetch.
    Files under ``STATIC_URL`` and ``MEDIA_URL`` are covered too.
 
 .. code-block:: jinja
+   :caption: layout.djx
 
    <a href="/reports/export.csv" data-next-router="off" data-next-prefetch="off">Export</a>
 
