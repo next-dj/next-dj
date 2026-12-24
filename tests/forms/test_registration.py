@@ -7,7 +7,7 @@ from next.forms.registration import RegistrationDiagnostics
 
 
 _SAMPLES: dict[str, list[object] | dict[object, object]] = {
-    "abstract_forms": {("app.forms", "BaseTenantForm"): object},
+    "abstract_forms": {("/app/forms.py", "app.forms", "BaseTenantForm"): object},
     "outside_base_dir": [("OuterForm", "/outside/forms.py")],
     "invalid_meta_scope": [("BadScopeForm", "global")],
     "invalid_action_scope": [("bad_handler", "global")],

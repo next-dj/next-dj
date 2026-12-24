@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from next.forms.autodiscover import declare_every_action
+from next.forms.base import outside_base_dir
 from next.forms.dispatch.permissions import COMPONENT_MODULE
 from next.forms.manager import form_action_manager
 from next.forms.registration import RegistrationDiagnostics, registration_diagnostics
@@ -49,10 +50,12 @@ def _render_anchor(meta: "ActionMeta") -> Path | None:
 def iter_form_sources() -> "Iterator[FormSource]":
     """Yield every form class a check can read, the abstract ones first.
 
-    A `form_class` factory and a `get_steps` override need a request, so they are out.
+    A `form_class` factory and a `get_steps` override need a request, so they are out,
+    and so is the abstract form of a package, which the project cannot edit.
     """
-    for form_class in list(diagnostics().abstract_forms.values()):
-        yield FormSource(form_class, None)
+    for (file, _, _), form_class in tuple(diagnostics().abstract_forms.items()):
+        if file is None or not outside_base_dir(file):
+            yield FormSource(form_class, None)
     for meta in iter_registered_actions():
         anchor = _render_anchor(meta)
         if isinstance(meta.form_class, type):

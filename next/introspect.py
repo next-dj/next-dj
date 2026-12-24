@@ -135,6 +135,10 @@ class ModuleLoad:
         self.module_name = module_name
         self._deferred: dict[object, Callable[[], None]] = {}
 
+    def declares(self, cls: type) -> bool:
+        """Return whether the body of `cls` belongs to the executing file."""
+        return cls.__module__ == self.module_name
+
     def defer(self, key: object, settle: Callable[[], None]) -> None:
         """Hold `settle` under `key` until the execution ends or the key is settled."""
         self._deferred[key] = settle
@@ -175,6 +179,28 @@ def current_load() -> ModuleLoad | None:
     """Return the innermost file execution under way, `None` outside any."""
     stack = _loads.get()
     return stack[-1] if stack else None
+
+
+def class_file(cls: type) -> str | None:
+    """Return the file that declares `cls`, `None` when no module file does.
+
+    Every `page.py`, like every `component.py`, runs under one module name, so while
+    such a file executes the load names it.
+    """
+    load = current_load()
+    if load is not None and load.declares(cls):
+        return str(load.file)
+    found: object = getattr(sys.modules.get(cls.__module__), "__file__", None)
+    return found if isinstance(found, str) and found else None
+
+
+type ClassAddress = tuple[str | None, str, str]
+"""The declaring file, the module and the qualified name of a class."""
+
+
+def class_address(cls: type) -> ClassAddress:
+    """Return the identity a re-executed declaration of `cls` registers under."""
+    return (class_file(cls), cls.__module__, cls.__qualname__)
 
 
 def declared_file(
@@ -345,11 +371,14 @@ class MisattributionLog:
 
 __all__ = [
     "HINT_ERRORS",
+    "ClassAddress",
     "DeclaringSite",
     "MisattributedContext",
     "MisattributionLog",
     "ModuleLoad",
     "callable_name",
+    "class_address",
+    "class_file",
     "code_filename",
     "current_load",
     "declared_file",

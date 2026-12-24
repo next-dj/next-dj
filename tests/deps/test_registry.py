@@ -1,5 +1,8 @@
 from dataclasses import dataclass
 from itertools import count
+from pathlib import Path
+
+import pytest
 
 from next.deps import (
     DependencyResolver,
@@ -12,6 +15,7 @@ from next.deps.markers import DependsProvider
 from next.deps.objects import ObjectProvider
 from next.deps.signals import provider_registered
 from next.forms.markers import CleanedDataProvider, FormProvider
+from next.introspect import loading
 from next.pages.context import ContextByNameProvider
 from next.testing import capture_signals
 from next.urls import QueryParamProvider, UrlKwargsProvider
@@ -62,7 +66,7 @@ def _index_of(planned: DependencyResolver, cls: type) -> int:
     return next(i for i, p in enumerate(planned._providers) if type(p) is cls)
 
 
-def _declare_in_page_module(path: str) -> type:
+def _declare_in_page_module(path: str, *, bare: bool = False) -> type:
     """Declare one provider the way the file router execs a `page.py`.
 
     Every page module loads under the name `page_module`, so only the path differs.
@@ -74,19 +78,10 @@ def _declare_in_page_module(path: str) -> type:
     def resolve(self, param, context) -> object:
         return None
 
-    can_handle.__code__ = can_handle.__code__.replace(co_filename=path)
-    resolve.__code__ = resolve.__code__.replace(co_filename=path)
-    return type(
-        "Flag",
-        (RegisteredParameterProvider,),
-        {
-            "__module__": "page_module",
-            "__qualname__": "Flag",
-            "priority": 5,
-            "can_handle": can_handle,
-            "resolve": resolve,
-        },
-    )
+    methods = {} if bare else {"can_handle": can_handle, "resolve": resolve}
+    namespace = {"__module__": "page_module", "__qualname__": "Flag", "priority": 5}
+    with loading(Path(path), "page_module"):
+        return type("Flag", (RegisteredParameterProvider,), namespace | methods)
 
 
 class TestProviderRegistry:
@@ -287,19 +282,27 @@ class TestResolverSync:
         assert list(provider_registry)[-1] is second
         assert planned.resolve_dependencies(_plain) == {"plain": "second"}
 
-    def test_same_named_classes_from_two_files_both_register(self) -> None:
+    @pytest.mark.parametrize("bare", [False, True], ids=["methods", "bare-body"])
+    def test_same_named_classes_from_two_files_both_register(
+        self, *, bare: bool
+    ) -> None:
         planned = DependencyResolver()
         planned.resolve_dependencies(_plain)
         length = len(provider_registry)
         declared = [
-            _declare_in_page_module(path) for path in ("/a/page.py", "/b/page.py")
+            _declare_in_page_module(path, bare=bare)
+            for path in ("/a/page.py", "/b/page.py")
         ]
         assert len(provider_registry) == length + 2
         assert [cls.__module__ for cls in declared] == ["page_module", "page_module"]
         assert [cls.__qualname__ for cls in declared] == ["Flag", "Flag"]
         assert all(cls in list(provider_registry) for cls in declared)
+        # A restored registry still tells the reloaded page from the other one.
+        provider_registry.replace(list(provider_registry))
+        reloaded = _declare_in_page_module("/a/page.py", bare=bare)
+        assert list(provider_registry)[-2:] == [reloaded, declared[1]]
 
-    def test_a_body_without_a_code_object_addresses_by_module(self) -> None:
+    def test_a_class_of_one_module_is_held_once(self) -> None:
         registry = ProviderRegistry()
         first = type("Bare", (), {})
         second = type("Bare", (), {})

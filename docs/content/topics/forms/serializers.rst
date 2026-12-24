@@ -96,7 +96,7 @@ Use them when the standard ``{% form %}`` tag does not match the layout a page n
          {% elif field.kind == "checkbox" %}
            <input type="checkbox" name="{{ field.bound.name }}" {% if field.value %}checked{% endif %}>
          {% elif field.kind == "radio" or field.kind == "checkbox_multi" %}
-           {% for value, label in field.bound.field.choices %}
+           {% for value, label in field.bound.field.widget.choices %}
              {% with key=value|stringformat:"s" %}
                <label>
                  <input type="{% if field.kind == 'radio' %}radio{% else %}checkbox{% endif %}" name="{{ field.bound.name }}" value="{{ key }}" {% if key in field.selected %}checked{% endif %}>
@@ -106,7 +106,7 @@ Use them when the standard ``{% form %}`` tag does not match the layout a page n
            {% endfor %}
          {% elif field.kind == "select" or field.kind == "select_multi" %}
            <select name="{{ field.bound.name }}" {% if field.kind == "select_multi" %}multiple{% endif %}>
-             {% for value, label in field.bound.field.choices %}
+             {% for value, label in field.bound.field.widget.choices %}
                {% with key=value|stringformat:"s" %}
                  <option value="{{ key }}" {% if key in field.selected %}selected{% endif %}>{{ label }}</option>
                {% endwith %}
@@ -119,7 +119,7 @@ Use them when the standard ``{% form %}`` tag does not match the layout a page n
      </fieldset>
    {% endfor %}
 
-A spec holds no options, so the template reads them from ``field.bound.field.choices``.
+A spec holds no options, so the template reads them from ``field.bound.field.widget.choices``, which a ``NullBooleanField`` fills as well.
 ``selected`` holds strings, and the ``stringformat`` filter turns the key of an option into one before the comparison.
 The template above expects a flat list, while a field with option groups yields a group name and a list of pairs instead.
 

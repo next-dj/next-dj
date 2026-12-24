@@ -1,6 +1,7 @@
 from collections.abc import Callable, Generator
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 from unittest import mock
 
@@ -44,7 +45,7 @@ from next.requests import next_of
 from next.seeding import RenderFrame
 from next.testing import override_component_backends
 from tests.support import write_page
-from tests.support.components import component_info, components_config
+from tests.support.components import component_info, components_config, serve_components
 from tests.support.forms import echo_form, register_page_action, serve_form_backends
 
 
@@ -68,12 +69,8 @@ _ECHO_TEMPLATE = (
 @pytest.fixture()
 def echo_component(tmp_path: Path) -> Generator[Path, None, None]:
     """Register an `echo` component that prints context vars, yield the anchor path."""
-    root = tmp_path / "_components"
-    root.mkdir()
-    (root / "echo.djx").write_text(_ECHO_TEMPLATE)
-
-    with override_component_backends(components_config(root)):
-        yield tmp_path / "page.djx"
+    with serve_components(tmp_path, {"echo": _ECHO_TEMPLATE}) as page:
+        yield page
 
 
 @pytest.fixture()
@@ -126,10 +123,13 @@ _MANY_CHOICES = {
     ComponentCheckboxSelectMultiple,
     _MultipleHiddenComponentWidget,
 }
-_POSTED = _ONE_CHOICE | _MANY_CHOICES | {ComponentWidget, ComponentCheckboxInput}
+_ONE_VALUE = _ONE_CHOICE | {ComponentWidget}
+_POSTED = _ONE_VALUE | _MANY_CHOICES | {ComponentCheckboxInput}
 _PAIRED_WIDGETS = sorted(
     _POSTED | {ComponentFileInput}, key=lambda widget_class: widget_class.__name__
 )
+_HINT_ONE = "Use ComponentSelect or ComponentRadioSelect."
+_HINT_MANY = "Use ComponentSelectMultiple or ComponentCheckboxSelectMultiple."
 
 
 class TestComponentWidgetInit:
@@ -739,18 +739,30 @@ class TestCheckComponentWidgetComponents:
         [
             pytest.param("shared", "forms.py", [], id="shared"),
             pytest.param("page", "component.py", [], id="component"),
+            pytest.param("page", None, [], id="no-file"),
             pytest.param("page", "page.py", ["next.forms.W002"], id="page"),
         ],
     )
+    @pytest.mark.parametrize("wizard", [False, True], ids=["form", "wizard"])
     def test_component_of_another_page_is_found_for_a_form_of_any_page(
-        self, tmp_path: Path, scope: str, file_name: str, expected: list[str]
+        self,
+        tmp_path: Path,
+        scope: str,
+        file_name: str | None,
+        expected: list[str],
+        *,
+        wizard: bool,
     ) -> None:
         class _LocalForm(django_forms.Form):
             field = django_forms.CharField(widget=ComponentWidget("local"))
 
+        steps = SimpleNamespace(static_steps=lambda: [("only", _LocalForm)])
+        serves = {"wizard_class": steps} if wizard else {"form_class": _LocalForm}
+        page = tmp_path / "pages" / "other"
+
         shared = tmp_path / "shared"
         folder = tmp_path / "pages" / "ask" / "_components"
-        for directory in (shared, folder, tmp_path / "pages" / "other"):
+        for directory in (shared, folder, page):
             directory.mkdir(parents=True)
         (folder / "local.djx").write_text("local")
         with override_component_backends(components_config(shared)):
@@ -760,10 +772,10 @@ class TestCheckComponentWidgetComponents:
             form_action_manager.register_action(
                 ActionRegistration(
                     name="local_form",
-                    file_path=str(tmp_path / "pages" / "other" / file_name),
+                    file_path="" if file_name is None else str(page / file_name),
                     scope=scope,
-                    form_class=_LocalForm,
                     public=True,
+                    **serves,
                 )
             )
             warnings = check_component_widget_components()
@@ -896,8 +908,9 @@ class TestCheckedForms:
         assert [message.id for message in check()] == [expected]
 
     def test_abstract_forms_of_one_name_on_two_pages_are_both_read(
-        self, tmp_path: Path, echo_component: Path
+        self, tmp_path: Path, echo_component: Path, settings
     ) -> None:
+        settings.BASE_DIR = tmp_path
         for component in ("missing_one", "missing_two"):
             source = _ABSTRACT_PAGE.format(component=component)
             load_page_module(write_page(tmp_path, component, source, body="ok"))
@@ -906,6 +919,15 @@ class TestCheckedForms:
 
         assert "'missing_one'" in found
         assert "'missing_two'" in found
+
+    def test_abstract_form_of_a_package_is_left_alone(
+        self, tmp_path: Path, echo_component: Path, settings
+    ) -> None:
+        settings.BASE_DIR = tmp_path / "project"
+        source = _ABSTRACT_PAGE.format(component="missing")
+        load_page_module(write_page(tmp_path, "package", source, body="ok"))
+
+        assert check_component_widget_components() == []
 
 
 class TestCheckComponentWidgetFieldTypes:
@@ -927,42 +949,76 @@ class TestCheckComponentWidgetFieldTypes:
 
     @pytest.mark.parametrize("widget_class", _PAIRED_WIDGETS)
     @pytest.mark.parametrize(
-        ("field_class", "kwargs", "accepted"),
+        ("field_class", "kwargs", "accepted", "hint"),
         [
-            pytest.param(django_forms.CharField, {}, _POSTED, id="char"),
-            pytest.param(django_forms.FileField, {}, {ComponentFileInput}, id="file"),
-            pytest.param(django_forms.ChoiceField, {}, _ONE_CHOICE, id="choice"),
             pytest.param(
-                django_forms.TypedChoiceField, {}, _ONE_CHOICE, id="typed-choice"
+                django_forms.CharField,
+                {},
+                _ONE_VALUE,
+                "Use ComponentWidget.",
+                id="char",
+            ),
+            pytest.param(
+                django_forms.JSONField, {}, _POSTED, "Use ComponentWidget.", id="json"
+            ),
+            pytest.param(
+                django_forms.FileField,
+                {},
+                {ComponentFileInput},
+                "Use ComponentFileInput.",
+                id="file",
+            ),
+            pytest.param(
+                django_forms.ChoiceField, {}, _ONE_VALUE, _HINT_ONE, id="choice"
+            ),
+            pytest.param(
+                django_forms.TypedChoiceField,
+                {},
+                _ONE_VALUE,
+                _HINT_ONE,
+                id="typed-choice",
             ),
             pytest.param(
                 django_forms.ModelChoiceField,
                 {"queryset": Group.objects.none()},
-                _ONE_CHOICE,
+                _ONE_VALUE,
+                _HINT_ONE,
                 id="model-choice",
             ),
             pytest.param(
-                django_forms.MultipleChoiceField, {}, _MANY_CHOICES, id="multiple"
+                django_forms.MultipleChoiceField,
+                {},
+                _MANY_CHOICES,
+                _HINT_MANY,
+                id="multiple",
             ),
             pytest.param(
                 django_forms.ModelMultipleChoiceField,
                 {"queryset": Group.objects.none()},
                 _MANY_CHOICES,
+                _HINT_MANY,
                 id="model-multiple",
             ),
             pytest.param(
                 django_forms.BooleanField,
                 {},
                 _ONE_CHOICE | {ComponentCheckboxInput},
+                "Use ComponentCheckboxInput.",
                 id="boolean",
             ),
             pytest.param(
-                django_forms.NullBooleanField, {}, _ONE_CHOICE, id="null-boolean"
+                django_forms.NullBooleanField,
+                {},
+                _ONE_VALUE,
+                "Use ComponentRadioSelect or ComponentSelect with a choice for each "
+                "state.",
+                id="null-boolean",
             ),
             pytest.param(
                 django_forms.MultiValueField,
                 {"fields": (django_forms.CharField(),)},
                 set(),
+                "Use a MultiWidget of Django.",
                 id="multi-value",
             ),
         ],
@@ -973,27 +1029,55 @@ class TestCheckComponentWidgetFieldTypes:
         field_class: type[django_forms.Field],
         kwargs: dict[str, object],
         accepted: set[type[ComponentWidget]],
+        hint: str,
     ) -> None:
         field = field_class(widget=widget_class("echo"), **kwargs)
         form_class = type("_PairForm", (django_forms.Form,), {"value": field})
         register_page_action("pair_form", form_class, "/fake/page.py")
 
-        warnings = check_component_widget_field_types()
+        hints = [warning.hint for warning in check_component_widget_field_types()]
 
-        assert (warnings == []) is (widget_class in accepted)
+        assert hints == ([] if widget_class in accepted else [hint])
 
-    @pytest.mark.parametrize("hook", ["value_from_datadict", "field_context"])
-    def test_widget_that_binds_by_itself_is_left_alone(self, hook: str) -> None:
+    @pytest.mark.parametrize(
+        ("field_class", "hook", "expected"),
+        [
+            pytest.param(django_forms.FileField, "value_from_datadict", [], id="file"),
+            pytest.param(
+                django_forms.MultipleChoiceField, "value_from_datadict", [], id="many"
+            ),
+            pytest.param(
+                django_forms.FileField,
+                "field_context",
+                ["next.forms.W003"],
+                id="file-context",
+            ),
+            pytest.param(
+                django_forms.MultipleChoiceField,
+                "field_context",
+                ["next.forms.W003"],
+                id="many-context",
+            ),
+            pytest.param(
+                django_forms.BooleanField, "field_context", [], id="boolean-context"
+            ),
+        ],
+    )
+    def test_only_an_override_that_settles_the_pairing_is_left_alone(
+        self, field_class: type[django_forms.Field], hook: str, expected: list[str]
+    ) -> None:
         widget_class = type(
             "_TagsWidget",
             (ComponentWidget,),
             {"__module__": "app.widgets", hook: lambda *args: None},
         )
-        field = django_forms.MultipleChoiceField(widget=widget_class("echo"))
+        field = field_class(widget=widget_class("echo"))
         form_class = type("_TagsForm", (django_forms.Form,), {"tags": field})
         register_page_action("tags_form", form_class, "/fake/page.py")
 
-        assert check_component_widget_field_types() == []
+        warnings = check_component_widget_field_types()
+
+        assert [warning.id for warning in warnings] == expected
 
     def test_choices_are_never_read(self) -> None:
         def refuse() -> list[tuple[str, str]]:
@@ -1006,15 +1090,6 @@ class TestCheckComponentWidgetFieldTypes:
             )
 
         register_page_action("lazy_form", _LazyForm, "/fake/page.py")
-        assert check_component_widget_field_types() == []
-
-    def test_file_field_with_file_widget_yields_no_warning(
-        self, echo_component: Path
-    ) -> None:
-        class _FileForm(django_forms.Form):
-            upload = django_forms.FileField(widget=ComponentFileInput("echo"))
-
-        register_page_action("file_widget_form", _FileForm, str(echo_component))
         assert check_component_widget_field_types() == []
 
     def test_image_field_with_file_widget_yields_no_warning(
@@ -1081,27 +1156,6 @@ class TestCheckComponentWidgetFieldTypes:
             "_ClearableComponentFileInput is attached to _MixinForm.slug which is a "
             "CharField."
         )
-
-    def test_multi_value_field_yields_a_warning(self, echo_component: Path) -> None:
-        class _MultiForm(django_forms.Form):
-            combo = django_forms.MultiValueField(
-                fields=(django_forms.CharField(), django_forms.CharField()),
-                widget=ComponentWidget("echo"),
-                require_all_fields=False,
-            )
-
-        register_page_action("multi_form", _MultiForm, str(echo_component))
-        warnings = check_component_widget_field_types()
-        assert len(warnings) == 1
-        assert warnings[0].id == "next.forms.W003"
-        assert "MultiValueField" in warnings[0].msg
-
-    def test_char_field_yields_no_warning(self, echo_component: Path) -> None:
-        class _CharForm(django_forms.Form):
-            slug = django_forms.CharField(widget=ComponentWidget("echo"))
-
-        register_page_action("char_form", _CharForm, str(echo_component))
-        assert check_component_widget_field_types() == []
 
     def test_textarea_widget_char_field_yields_no_warning(
         self, echo_component: Path

@@ -1099,10 +1099,7 @@ None of these modules is reachable from application code, so the names serve rea
      - Request shaping, intent and CSRF headers, response classification, the per-target GET queues, and the mutation lock held per uid and key.
    * - ``morph.ts``
      - The morph engine that reuses live nodes so focus, caret, typed values, choices, and scroll survive a patch.
-       A choice the visitor makes in a ``<select>``, a radio group, or a checkbox while the response is in flight belongs to its value.
-       The engine puts it back on the option or the box that carries this value in the answer, wherever that one now stands, and does the same for a choice in the focused control.
-       Once none of the chosen values is left in the answer, the choice of the server stands.
-       A checkbox of a group is held on its own, so the boxes the visitor left alone follow the server.
+       See :doc:`/content/topics/partial-rendering/zones` for the state a choice keeps.
    * - ``layers.ts``
      - Modal layers over the native ``<dialog>`` and top-down target resolution, shipped in the layers chunk.
    * - ``triggers.ts``

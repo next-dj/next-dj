@@ -14,7 +14,7 @@ from next.forms.widgets import (
     bind_component_widgets,
 )
 from next.seeding import RenderFrame
-from next.testing import override_component_backends
+from tests.support.components import serve_components
 
 
 if TYPE_CHECKING:
@@ -67,13 +67,8 @@ class _MultiFieldForm(forms.Form):
 @pytest.fixture()
 def widget_anchor(tmp_path: Path) -> Iterator[Path]:
     """Register a simple `field` component and yield the page anchor path."""
-    root = tmp_path / "_components"
-    root.mkdir()
-    (root / "field.djx").write_text(_FIELD_TEMPLATE)
-    with override_component_backends(
-        {"DIRS": [str(root)], "COMPONENTS_DIR": "_components"}
-    ):
-        yield tmp_path / "page.djx"
+    with serve_components(tmp_path, {"field": _FIELD_TEMPLATE}) as page:
+        yield page
 
 
 @pytest.fixture()
@@ -82,27 +77,16 @@ def nesting_anchor(tmp_path: Path) -> Iterator[Path]:
 
     The registry of `widget_anchor` stays single-entry, so its runs compare to a base.
     """
-    root = tmp_path / "_components"
-    root.mkdir()
-    (root / "field.djx").write_text(_FIELD_TEMPLATE)
-    (root / "wrapped.djx").write_text(_WRAPPED_TEMPLATE)
-    with override_component_backends(
-        {"DIRS": [str(root)], "COMPONENTS_DIR": "_components"}
-    ):
-        yield tmp_path / "page.djx"
+    templates = {"field": _FIELD_TEMPLATE, "wrapped": _WRAPPED_TEMPLATE}
+    with serve_components(tmp_path, templates) as page:
+        yield page
 
 
 @pytest.fixture()
 def choice_anchor(tmp_path: Path) -> Iterator[Path]:
     """Register the choice components in a registry of their own, yield the anchor."""
-    root = tmp_path / "_components"
-    root.mkdir()
-    for name, source in _CHOICE_TEMPLATES.items():
-        (root / f"{name}.djx").write_text(source)
-    with override_component_backends(
-        {"DIRS": [str(root)], "COMPONENTS_DIR": "_components"}
-    ):
-        yield tmp_path / "page.djx"
+    with serve_components(tmp_path, _CHOICE_TEMPLATES) as page:
+        yield page
 
 
 class TestBenchComponentWidgetRender:

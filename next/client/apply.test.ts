@@ -10,6 +10,7 @@ import type {
   MountRegistry,
   Target,
 } from "./apply";
+import { createDirtyTracker } from "./dirty";
 import { createLayers } from "./layers";
 import type { Bounds } from "./morph";
 import { createDiagnostics } from "./diagnostics";
@@ -1980,8 +1981,8 @@ describe("Applier morph verb", () => {
       '<form data-next-action="u1"><input name="email" value="old"></form>';
     const input = document.querySelector<HTMLInputElement>('[name="email"]')!;
     input.value = "typed";
-    // No dirtySince dep, so the default predicate runs for the threaded snapshot
-    // and reports no field dirty: the server value still wins.
+    // The tracker saw no touch, so it reports no field dirty for the threaded snapshot
+    // and the server value still wins.
     const { applier } = makeApplier();
     applier.apply(
       envelope([
@@ -2053,7 +2054,7 @@ describe("Applier morph verb", () => {
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       mergeContext: () => undefined,
       document,
-      dirtySince: () => (field) => field === input,
+      dirty: { ...createDirtyTracker(), isDirtySince: () => (el) => el === input },
     });
     applier.apply(
       envelope([
@@ -2068,6 +2069,27 @@ describe("Applier morph verb", () => {
     expect(input.value).toBe("typed");
   });
 
+  it("keeps a tick over every answer whose request left before it", () => {
+    const boxes = (...values: string[]): string =>
+      '<form data-next-action="u1">' +
+      values
+        .map((v, at) => `<input type="checkbox" id="c${at}" name="c" value="${v}">`)
+        .join("") +
+      "</form>";
+    document.body.innerHTML = boxes("a", "b");
+    const dirty = createDirtyTracker();
+    dirty.install(document);
+    const snapshot = dirty.snapshot();
+    document.querySelector<HTMLInputElement>("#c1")!.click();
+    const applier = applierOf({ dirty });
+    const html = boxes("new", "a", "b");
+    const answer = envelope([{ op: "morph", target: { form: "u1" }, html }]);
+    applier.apply(answer, { snapshot });
+    applier.apply(answer, { snapshot });
+    dirty._reset();
+    expect(new FormData(document.querySelector("form")!).getAll("c")).toEqual(["b"]);
+  });
+
   it("keeps a touched details open under a patch the user never asked for", () => {
     document.body.innerHTML =
       '<div data-next-zone="z"><details id="d" open></details></div>';
@@ -2079,7 +2101,7 @@ describe("Applier morph verb", () => {
       document,
       // The user toggled the detail before this poll response, so it reads as
       // touched even though its stamp predates the request snapshot.
-      isTouched: (el) => el === details,
+      dirty: { ...createDirtyTracker(), isTouched: (el) => el === details },
     });
     applier.apply(
       envelope([
@@ -2778,8 +2800,11 @@ describe("Applier keeps overlapping applies apart across the CSS gate", () => {
       mergeContext: () => undefined,
       document,
       assets: () => bridge,
-      dirtySince: (snapshot) => (field) =>
-        snapshot === 1 ? field === inputA : field === inputB,
+      dirty: {
+        ...createDirtyTracker(),
+        isDirtySince: (snapshot) => (field) =>
+          snapshot === 1 ? field === inputA : field === inputB,
+      },
     });
     const mounted: string[] = [];
     const onMount = (event: Event): void => {

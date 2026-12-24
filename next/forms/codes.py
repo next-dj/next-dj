@@ -166,12 +166,12 @@ is missing only when nothing registered its name anywhere.
 W_FORMS_WIDGET_FIELD_TYPE: Final = CheckCode("next.forms.W003")
 """A component widget does not bind the kind of value its field takes.
 
-A file field takes a file widget, a choice field a widget of one choice and a multiple
-choice field a widget of many. A `BooleanField` takes a checkbox or one choice, a
-`NullBooleanField` one choice alone, and a `MultiValueField` no component widget. The
-check reads the forms of actions, the steps in `Meta.steps` and abstract forms. It skips
-a widget whose `value_from_datadict` or `field_context` comes from outside Django and
-next.dj, since that widget answers for its own binding.
+A file field takes a file widget, a multiple choice field a widget of many values, and a
+text, choice or `NullBooleanField` a widget of one value. A `BooleanField` takes a
+checkbox or one choice, and a `MultiValueField` no component widget. The check reads the
+forms of actions, the steps in `Meta.steps` and abstract forms. It skips a widget whose
+`value_from_datadict` comes from outside Django and next.dj, since that widget answers
+for its own binding, and on a `BooleanField` one with its own `field_context` as well.
 """
 
 W_FORMS_WIZARD_SESSIONS_MISSING: Final = CheckCode("next.forms.W004")

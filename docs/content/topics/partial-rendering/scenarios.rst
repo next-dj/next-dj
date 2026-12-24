@@ -92,6 +92,7 @@ One parameter on the ``{% form %}`` tag turns it on.
    {% endform %}
 
 The tag renders ``data-next-validate="blur"`` and ``data-next-debounce="300"``, so a burst of blur probes collapses into one validate POST.
+A radio group and the checkboxes of one name are one field, so the probe leaves once the focus leaves the whole group.
 The page module needs nothing new.
 The validate branch lives inside the dispatcher right after the access guard and the origin resolve, so the handler never runs and the wizard storage is never touched.
 

@@ -3,6 +3,7 @@
 
 import { between, fireRemoved, morph, morphRange } from "./morph";
 import type { Bounds, MorphOptions } from "./morph";
+import type { DirtyTracker } from "./dirty";
 import { readPatch } from "./head";
 import type { HeadPatch } from "./head";
 import type { Act } from "./leave";
@@ -358,10 +359,8 @@ export interface ApplyDeps {
   dev: () => boolean;
   // The dev diagnostics, undefined until their chunk loads.
   diagnostics: () => Diagnostics | undefined;
-  // The morph dirty predicate from a request snapshot.
-  dirtySince: (snapshot: number) => (field: Element) => boolean;
-  // Whether an element was ever touched, carrying <details> open state past a patch.
-  isTouched: (el: Element) => boolean;
+  // What the visitor touched, which a morph reads and moves along with the fields.
+  dirty: Pick<DirtyTracker, "isDirtySince" | "isTouched" | "carry">;
   // The three seams below are read through a call, not captured. The owner rebuilds
   // them under a live applier, and a captured instance would be the outgoing one.
   layers: () => LayerBridge;
@@ -467,8 +466,8 @@ export class Applier {
     // target. extract carves the target node out of a full document.
     morph(applier, patch, state) {
       const options: MorphOptions = {
+        ...applier.#dirty,
         isDirty: state.isDirty,
-        isTouched: applier.#isTouched,
         keyed: applier.#diagnostics()?.keyed,
         styled: state.styled,
       };
@@ -596,8 +595,7 @@ export class Applier {
   readonly #dispatch: (event: string, detail: Record<string, unknown>) => void;
   readonly #mergeContext: (data: Record<string, unknown>) => void;
   readonly #document: Document;
-  readonly #dirtySince: (snapshot: number) => (field: Element) => boolean;
-  readonly #isTouched: (el: Element) => boolean;
+  readonly #dirty: ApplyDeps["dirty"];
   readonly #layers: () => LayerBridge;
   readonly #navigation: ApplyDeps["navigation"];
   readonly #assets: () => AssetBridge;
@@ -621,8 +619,7 @@ export class Applier {
     this.#document = deps.document ?? document;
     this.#dev = deps.dev;
     this.#diagnostics = deps.diagnostics;
-    this.#dirtySince = deps.dirtySince;
-    this.#isTouched = deps.isTouched;
+    this.#dirty = deps.dirty;
     this.#layers = deps.layers;
     this.#navigation = deps.navigation;
     this.#assets = deps.assets;
@@ -664,7 +661,8 @@ export class Applier {
     // Captured per-apply and threaded through the ops, so two overlapping
     // applies keep their dirty predicate, request key, and touched set apart.
     const state: ApplyState = {
-      isDirty: snapshot === undefined ? () => false : this.#dirtySince(snapshot),
+      // A push answers no request, so no touch is later than it.
+      isDirty: this.#dirty.isDirtySince(snapshot ?? Infinity),
       requestKey: key,
       page,
       owner,

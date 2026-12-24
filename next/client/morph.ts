@@ -3,6 +3,7 @@
 // scroll survive a patch. Matching runs on id-sets, then a child walk reuses.
 
 import { defaultMove } from "./adapters";
+import type { Handover } from "./dirty";
 import { ATTR_BUSY, ATTR_KEEP, ATTR_KEY, isBusy, matching } from "./protocol";
 
 /** Whether a morph replaces the target itself or only its children. */
@@ -17,9 +18,11 @@ export interface MorphOptions {
   mode?: MorphMode;
   // A dirty field keeps its live value against the server default. Default false.
   isDirty?: (field: Element) => boolean;
-  // A touched <details> keeps its open state against a patch it never asked for,
-  // since the toggle has no live focus signal a field relies on. Default false.
+  // A touched <details> keeps its open state against a patch it never asked for, since
+  // a toggle has no live focus. A touched choice is carried to its value. Default false.
   isTouched?: (el: Element) => boolean;
+  // Told where every touched choice stands after the morph, so its touch goes along.
+  carry?: (moves: readonly Handover[]) => void;
   // The move adapter, a DI seam so the native branch runs through a mock in jsdom.
   move?: Move;
   // Before a pair. false skips the whole pair and its subtree.
@@ -37,17 +40,12 @@ export interface MorphOptions {
   styled?: boolean;
 }
 
-interface Ctx {
+type Ctx = Required<Omit<MorphOptions, "mode" | "keyed">> & {
   ids: Map<Element, Set<string>>;
-  isDirty: (field: Element) => boolean;
-  isTouched: (el: Element) => boolean;
-  move: Move;
-  beforeNode: (oldNode: Node | null, newNode: Node) => boolean | void;
-  afterNode: (oldNode: Node, newNode: Node) => void;
-  onDiscard: (node: Node) => boolean | void;
-  events: boolean;
-  styled: boolean;
-}
+};
+
+const no = (): boolean => false;
+const nothing = (): void => undefined;
 
 type Keyed = MorphOptions["keyed"];
 
@@ -401,52 +399,99 @@ type Held = [item: Choice, value: string, on: boolean];
 const CONTROLS = "select,input[type=radio],input[type=checkbox]";
 const isOn = ([, , on]: Held): boolean => on;
 
-// Remember what the visitor chose by value, since the morph may hand the element another
-// value, and return the way to put it back. A patch with a choice in it reads the whole
-// page, as a radio it inserts also unchecks a peer outside of it.
-function holdChoices(ctx: Ctx, doc: Document, trees: Element[]): () => void {
-  const controls = (): Control[] => [...doc.querySelectorAll<Control>(CONTROLS)];
-  let all = trees.some((el) => matching(el, `option,${CONTROLS}`).length)
-    ? controls()
+// The choices of one select, or the peers of one name in one form, by their value.
+type Group = Map<string, Choice[]>;
+type GroupKey = readonly [owner: Element | null, field: string];
+
+// A name without its numbers, as a formset renumbers its rows once one of them is gone.
+const plain = (name: string): string => name.replace(/\d+/g, "");
+
+function groupKey(el: Control): GroupKey {
+  if ("options" in el) return [el, plain(el.name)];
+  return [el.name ? el.form : el, `${el.type} ${el.name}`];
+}
+
+// Index the page in one pass, so holding many boxes costs no scan for each of them.
+function readGroups(controls: Iterable<Control>): (key: GroupKey) => Group {
+  const owners = new Map<Element | null, Map<string, Group>>();
+  const groupOf = ([owner, field]: GroupKey): Group => {
+    const fields = owners.get(owner) ?? new Map<string, Group>();
+    const group = fields.get(field) ?? (new Map() as Group);
+    owners.set(owner, fields.set(field, group));
+    return group;
+  };
+  for (const el of controls) {
+    const group = groupOf(groupKey(el));
+    for (const item of "options" in el ? el.options : [el]) {
+      const peers = group.get(item.value);
+      if (peers) peers.push(item);
+      else group.set(item.value, [item]);
+    }
+  }
+  return groupOf;
+}
+
+// Remember what the visitor chose by value, since the morph may hand the element
+// another value, and return the way to put it back. The touch and the focus follow the
+// value too, or the next answer would look for them on the element left behind. A patch
+// with a choice in it reads the whole page, as a radio it inserts unchecks any peer.
+function holdChoices(
+  ctx: Ctx,
+  doc: Document,
+  trees: Element[],
+  snap: FocusSnapshot,
+): () => void {
+  const read = (): Control[] => [...doc.querySelectorAll<Control>(CONTROLS)];
+  const all = trees.some((el) => matching(el, `option,${CONTROLS}`).length)
+    ? read()
     : [];
-  const held = all.flatMap((el) => {
-    if (!isActiveOrDirty(ctx, el)) return [];
-    const { form, type, name, multiple } = el;
+  const mine = all.filter((el) => isActiveOrDirty(ctx, el) || ctx.isTouched(el));
+  if (!mine[0]) return nothing;
+  const before = readGroups(all);
+  const names = new Map<Element, string>(all.map((el) => [el, el.name]));
+  const held = mine.map((el) => {
+    const pinned = isActiveOrDirty(ctx, el);
+    const { type, name, value: own } = el;
     const box = type === "checkbox";
-    const live = "options" in el ? "selected" : "checked";
-    const offered = (): Choice[] =>
-      all
-        .filter(
-          (peer) =>
-            (peer === el || (name && live === "checked")) &&
-            peer.form === form &&
-            peer.type === type &&
-            peer.name === name,
-        )
-        .flatMap<Choice>((peer) => ("options" in peer ? [...peer.options] : [peer]));
-    const before = offered();
+    const list = "options" in el;
+    const live = list ? "selected" : "checked";
+    const key = groupKey(el);
+    const group = before(key);
     // Boxes of one name are ticked apart, so the clean ones still follow the server.
-    const kept = before
-      .filter((item) => (box ? item === el : multiple || item[live]))
+    const kept = (box ? [el as Choice] : [...group.values()].flat())
+      .filter((item) => box || list || item[live])
       .map((item): Held => [item, item.value, item[live] === true]);
     // Rows of boxes with one shared value are told apart by the element alone.
-    const shared = box && before.filter((peer) => peer.value === el.value)[1];
-    return () => {
-      const after = offered();
-      const byValue = new Map(after.map((item) => [item.value, item]));
+    const shared = box && group.get(own)?.[1];
+    return (after: typeof before): Handover => {
+      const find = (item: Choice, value: string): Choice | undefined => {
+        const peers = after(key).get(value) ?? [];
+        const renumbered =
+          !list &&
+          item.isConnected &&
+          item.value === value &&
+          plain((item as HTMLInputElement).name) === plain(name);
+        if (renumbered || peers.includes(item)) return item;
+        // A control that came by this name from another row holds a choice of its own.
+        return shared
+          ? undefined
+          : peers.find((peer) => list || (names.get(peer) ?? name) === name);
+      };
       const found = kept.flatMap(([item, value, on]): Held[] => {
-        const same = item.value === value && after.includes(item);
-        const target = same ? item : shared ? undefined : byValue.get(value);
+        const target = find(item, value);
         return target ? [[target, value, on]] : [];
       });
+      const heir = list ? el : find(el, own);
+      if (heir && snap.el === el) snap.el = heir;
       // Once every chosen value is gone from the list, the answer of the server stands.
-      if (found.some(isOn) === kept.some(isOn))
-        found.forEach(([target, , on]) => (target[live] = on));
+      if (found.some(isOn) !== kept.some(isOn)) return [el, undefined];
+      if (pinned) for (const [target, , on] of found) target[live] = on;
+      return [el, heir];
     };
   });
   return () => {
-    if (held.length > 0) all = controls();
-    for (const restore of held) restore();
+    const after = readGroups(read());
+    ctx.carry(held.map((restore) => restore(after)));
   };
 }
 
@@ -514,18 +559,20 @@ function prepare(
     if (newUniverse.has(id)) persistent.add(id);
   }
   const ctx: Ctx = {
+    isDirty: no,
+    isTouched: no,
+    carry: nothing,
+    move: defaultMove,
+    beforeNode: nothing,
+    afterNode: nothing,
+    onDiscard: nothing,
+    events: false,
+    styled: false,
+    ...options,
     ids,
-    isDirty: options.isDirty ?? (() => false),
-    isTouched: options.isTouched ?? (() => false),
-    move: options.move ?? defaultMove,
-    beforeNode: options.beforeNode ?? (() => undefined),
-    afterNode: options.afterNode ?? (() => undefined),
-    onDiscard: options.onDiscard ?? (() => undefined),
-    events: options.events === true,
-    styled: options.styled === true,
   };
   const snap = snapshotFocus(doc);
-  const restoreChoices = holdChoices(ctx, doc, [...olds, ...fresh]);
+  const restoreChoices = holdChoices(ctx, doc, [...olds, ...fresh], snap);
   body(ctx, persistent);
   restoreChoices();
   restoreFocus(doc, snap);

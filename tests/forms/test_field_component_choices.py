@@ -1,4 +1,4 @@
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -7,6 +7,7 @@ from django import forms as django_forms
 from django.contrib.auth.models import Group, User
 from django.db import models
 from django.forms import formset_factory
+from django.forms.models import ModelChoiceIterator
 from django.http import QueryDict
 
 from next.forms.widgets import (
@@ -20,8 +21,7 @@ from next.forms.widgets import (
     ComponentWidget,
     bind_component_widgets,
 )
-from next.testing import override_component_backends
-from tests.support.components import components_config
+from tests.support.components import serve_components
 
 
 _OPTIONS = (
@@ -52,6 +52,8 @@ _TEMPLATES = {
     "toggle": "{{ name }} {% if value is True %}on{% elif value is False %}off{% endif %}",
     "silent": "{{ name }}{% if multiple %} multiple{% endif %}{% if required %} required{% endif %}",
     "twice": "{% for option in options %}{% endfor %}{{ options.groups|length }}",
+    "ids": "{% for option in options %}{{ option.id|default:'-' }} {% endfor %}",
+    "context": "{{ name }} {{ seen }} {{ options|length }}",
     "indexed": "{{ options.1.value }}",
     "first": "{% with option=options|first %}{{ option.value }}{% endwith %}",
     "sliced": "{% for option in options|slice:':1' %}{{ option.value }}{% endfor %}",
@@ -70,12 +72,8 @@ _CHOICE_WIDGETS = [
 @pytest.fixture()
 def anchor(tmp_path: Path) -> Generator[Path, None, None]:
     """Register the components of this module and yield the page they render on."""
-    root = tmp_path / "_components"
-    root.mkdir()
-    for name, source in _TEMPLATES.items():
-        (root / f"{name}.djx").write_text(source)
-    with override_component_backends(components_config(root)):
-        yield tmp_path / "page.djx"
+    with serve_components(tmp_path, _TEMPLATES) as page:
+        yield page
 
 
 def _form(
@@ -86,6 +84,11 @@ def _form(
     form = form_class(None if data is None else QueryDict(data), **kwargs)
     bind_component_widgets(form, template_path=anchor, with_errors=data is not None)
     return form
+
+
+class _NoEmptyRow(ModelChoiceIterator):
+    def __iter__(self) -> Iterator[tuple[object, str]]:
+        return (self.choice(row) for row in self.queryset)
 
 
 class _Preference(models.Model):
@@ -471,6 +474,38 @@ class TestOptionAttributes:
 
         assert f'data-of="{resolved}"' in str(_form(field, anchor)["field"])
 
+    @pytest.mark.parametrize(
+        ("widget_class", "expected"),
+        [
+            pytest.param(ComponentRadioSelect, "id_field_0 id_field_1 ", id="radio"),
+            pytest.param(ComponentSelect, "- - ", id="select"),
+        ],
+    )
+    def test_option_names_the_id_of_its_control(
+        self, anchor: Path, widget_class: type[ComponentChoiceWidget], expected: str
+    ) -> None:
+        field = django_forms.ChoiceField(choices=_LETTERS, widget=widget_class("ids"))
+
+        assert str(_form(field, anchor)["field"]) == expected
+
+    def test_field_context_adds_names_beside_the_ones_of_the_widget(
+        self, anchor: Path
+    ) -> None:
+        class _Counted(ComponentRadioSelect):
+            def field_context(self, name, value, attrs):
+                attrs["data-extra"] = "x"
+                own = super().field_context(name, value, attrs)
+                return {**own, "name": "mine", "seen": attrs["data-of"]}
+
+        field = django_forms.ChoiceField(
+            choices=_LETTERS,
+            widget=_Counted("context", attrs={"data-of": "{{ value }}"}),
+        )
+
+        html = str(_form(field, anchor, initial={"field": "b"})["field"])
+
+        assert html == "field b 2"
+
     @pytest.mark.parametrize("widget_class", _CHOICE_WIDGETS)
     def test_prop_never_replaces_the_options(
         self, anchor: Path, widget_class: type[ComponentChoiceWidget]
@@ -537,14 +572,18 @@ class TestModelChoiceQueries:
             str(form["field"])
 
     @pytest.mark.parametrize("empty_label", [None, "Pick"])
+    @pytest.mark.parametrize("iterator", [ModelChoiceIterator, _NoEmptyRow])
     def test_select_is_required_when_django_says_so(
-        self, empty_label: str | None
+        self, iterator: type[ModelChoiceIterator], empty_label: str | None
     ) -> None:
+        field_class = type(
+            "_Field", (django_forms.ModelChoiceField,), {"iterator": iterator}
+        )
         rows = Group.objects.all()
-        ours = django_forms.ModelChoiceField(
+        ours = field_class(
             rows, widget=ComponentSelect("silent"), empty_label=empty_label
         )
-        theirs = django_forms.ModelChoiceField(rows, empty_label=empty_label)
+        theirs = field_class(rows, empty_label=empty_label)
 
         assert ours.widget.use_required_attribute(
             None

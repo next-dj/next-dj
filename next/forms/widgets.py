@@ -336,7 +336,11 @@ class ComponentSelect(ComponentChoiceWidget, django_forms.Select):
         Django reads the first option, which holds a value when no empty label exists.
         """
         choices = self.choices
-        if isinstance(choices, ModelChoiceIterator):
+        # An iterator that yields rows its own way may leave the empty label out.
+        if (
+            isinstance(choices, ModelChoiceIterator)
+            and type(choices).__iter__ is ModelChoiceIterator.__iter__
+        ):
             return choices.field.empty_label is not None
         return super().use_required_attribute(initial)
 

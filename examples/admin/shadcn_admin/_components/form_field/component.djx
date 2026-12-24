@@ -25,13 +25,13 @@
     {% elif info.kind == "select" %}
       <select name="{{ info.bound.html_name }}" id="{{ info.bound.id_for_label }}"
               class="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
-        {% for value, label in info.bound.field.choices %}
+        {% for value, label in info.bound.field.widget.choices %}
           <option value="{{ value }}" {% if not info.is_extra and value|stringformat:'s' in info.selected %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
     {% elif is_group %}
       <div class="space-y-2">
-        {% for value, label in info.bound.field.choices %}
+        {% for value, label in info.bound.field.widget.choices %}
           <label class="flex items-center gap-2 text-sm text-foreground">
             <input type="{% if info.kind == 'radio' %}radio{% else %}checkbox{% endif %}"
                    name="{{ info.bound.html_name }}" id="{{ info.bound.auto_id }}_{{ forloop.counter0 }}" value="{{ value }}"
@@ -46,7 +46,7 @@
     {% elif info.kind == "select_multi" %}
       <select name="{{ info.bound.html_name }}" id="{{ info.bound.id_for_label }}" multiple size="8"
               class="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
-        {% for value, label in info.bound.field.choices %}
+        {% for value, label in info.bound.field.widget.choices %}
           <option value="{{ value }}" {% if not info.is_extra and value|stringformat:'s' in info.selected %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>

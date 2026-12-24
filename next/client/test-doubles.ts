@@ -8,6 +8,7 @@ import type { ApplyDeps, LayerBridge } from "./apply";
 import { lazyChunk } from "./chunks";
 import type { Lazy, LazyModule } from "./chunks";
 import { mintCsrf } from "./csrf";
+import { createDirtyTracker } from "./dirty";
 import type { Fill } from "./drain";
 import { createForms } from "./forms";
 import { writeHead } from "./head";
@@ -175,8 +176,7 @@ export function applierOf({
     mergeContext: nothing,
     dev: () => dev,
     diagnostics: nothing,
-    dirtySince: () => no,
-    isTouched: no,
+    dirty: createDirtyTracker(),
     layers: () => bridge,
     navigation: () => ({
       begin: () => ({ claim: nothing, write: nothing, end: nothing }),

@@ -283,7 +283,11 @@ The morph never rewrites the live selection of an ``<input type="file">``, so a 
 A multipart selection is never reset by a re-render of the form around it.
 
 A choice in a ``<select>``, a radio group, or a checkbox made after the request left survives the morph by its value, so it stays on the same option when the list around it changes.
+The focus of a radio or a checkbox follows its value as well, and the choice holds against every other answer whose request left before it.
 When the new list no longer offers the chosen value, the choice of the server stands.
+A checkbox of a group is held on its own, so the boxes the visitor left alone follow the server.
+Boxes that share one name and one value are told apart by their elements, so give each row of such a list an ``id`` or a ``data-next-key``.
+A choice in the focused control is held the same way, against a push as well.
 
 A ``<details>`` the user toggled keeps its open state across a morph, because a ``toggle`` event marks the element touched and the morph then skips its ``open`` attribute for the life of the page.
 The ``open`` state has no live focus signal a form field relies on, so once the user has toggled it the state is theirs even against a poll or stream patch they never asked for.

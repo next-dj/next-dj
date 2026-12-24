@@ -205,7 +205,7 @@ The `input` and `textarea` primitives double as `ComponentWidget` targets: `next
 | `segmented` | `ComponentRadioSelect`, `ComponentCheckboxSelectMultiple` | the expiry of [`audit-forms`](../audit-forms/) |
 | `switch` | `ComponentCheckboxInput` | the archive switch of [`kanban`](../kanban/), the acknowledgement of [`audit-forms`](../audit-forms/) |
 
-`select` and `segmented` read `options`, and `{{ option.attrs_html }}` prints the attributes Django puts on each option, the `id`, `checked` or `selected`, `required` and `disabled` among them. `select` walks `options.groups`, so grouped choices become `<optgroup>`. `segmented` keeps a real input under every button, hidden from sight and not from the keyboard, so the arrow keys move the choice and the button shows the focus ring. `switch` is a native checkbox with `role="switch"`, toggled with Space and ringed on focus by `base.css`. It prints no `value` attribute on purpose, since `value="False"` on a ticked box would post as unticked.
+`select` and `segmented` read `options`, and `{{ option.attrs_html }}` prints the attributes Django puts on each option, `selected` in a `select`, and `id`, `checked`, `required` and `disabled` in a `segmented`. `select` walks `options.groups`, so grouped choices become `<optgroup>`. `segmented` keeps a real input under every button, hidden from sight and not from the keyboard, so the arrow keys move the choice and the button shows the focus ring. `switch` is a native checkbox with `role="switch"`, toggled with Space and ringed on focus by `base.css`. It prints no `value` attribute on purpose, since `value="False"` on a ticked box would post as unticked.
 
 ## Quick recipes
 

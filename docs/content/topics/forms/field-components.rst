@@ -64,7 +64,7 @@ The constructor accepts a keyword-only ``attrs`` dict for persistent HTML attrib
 The ``attrs`` dict is merged Django-style through :meth:`~django.forms.Widget.build_attrs`, the same as on any Django widget, and render-time attributes win on a collision.
 Every other keyword argument is a component prop spread to the top level of the component context.
 
-A string in ``attrs`` or in a component prop may carry ``{{ ... }}``, which resolves at render time against ``name``, ``value``, and ``errors`` of the field.
+A string in ``attrs`` or in a component prop may carry ``{{ ... }}``, which resolves at render time against ``name``, ``value``, and ``errors`` of the field, and ``options`` of a choice widget.
 ``ComponentWidget("input", placeholder="Enter {{ name }}")`` hands the component ``Enter slug`` for a field named ``slug``, and a filter such as ``{{ name|upper }}`` applies inside the braces.
 A string that holds one expression and nothing else passes the value as it is, so its type survives.
 
@@ -481,7 +481,7 @@ It carries a second anchor as well, the one the ``{% form %}`` tag resolved for 
 A lookup tries the ``component.py`` of the component being rendered, then that form anchor, and then the page.
 See :doc:`templates` for the tags that read those anchors.
 
-The body of a field component inherits the widget scope the way a component nested in a page inherits the page scope, so ``name``, ``value``, ``errors``, and every extra keyword of the widget are ambient names inside a component it nests.
+The body of a field component inherits the widget scope the way a component nested in a page inherits the page scope, so ``name``, ``value``, ``errors``, ``options`` of a choice widget, and every extra keyword of the widget are ambient names inside a component it nests.
 A ``@component.context`` parameter of that nested component sharing one of those names is filled from the field state unless the call site passes a prop under the same name.
 
 Before and after
@@ -578,7 +578,8 @@ Both checks read the same forms.
 A shared action, a form of a ``component.py``, and an abstract form may render on any page, so for them the check warns only when no component of that name is registered anywhere.
 It is a warning rather than an error because the component may come from an app imported later in the boot sequence.
 
-:checkcode:`next.forms.W003` skips a widget whose ``value_from_datadict`` or ``field_context`` is defined outside Django and next.dj, because that code decides how the value binds.
+A plain ``ComponentWidget`` binds the one value of a choice field and hands the component no ``options``, so :checkcode:`next.forms.W003` accepts it there.
+A widget that defines its own ``value_from_datadict`` decides how the value binds, so the check leaves it alone.
 Neither check reads the options of a field, so neither runs a query of a ``queryset`` nor calls a function in ``choices=``.
 
 The checks cannot see the cases below, and a mismatch there surfaces when the form renders or validates.

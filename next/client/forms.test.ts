@@ -88,6 +88,21 @@ it("sends no debounced validation of a form that left the page while it waited",
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("validates a group of boxes once the focus leaves all of them", () => {
+  document.body.innerHTML =
+    '<form action="/x/" data-next-validate><input type="checkbox" name="city" id="a">' +
+    '<input type="checkbox" name="city" id="b"><input name="other" id="c"></form>';
+  const fetch = vi.fn();
+  const detach = createForms({ fetch, abort: vi.fn() }).install(document);
+  const focus = (id: string): void => document.getElementById(id)!.focus();
+  focus("a");
+  focus("b");
+  expect(fetch).not.toHaveBeenCalled();
+  focus("c");
+  expect(fetch).toHaveBeenCalledOnce();
+  detach();
+});
+
 it("drops the debounced filter of a form its cancel reaches first", () => {
   vi.useFakeTimers();
   document.body.innerHTML =

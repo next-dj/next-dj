@@ -305,7 +305,6 @@ It returns the names that describe the state of the field, ``value`` on the base
 These names win over a prop or an attribute of the same name.
 The ``attrs`` it receives hold their ``{{ ... }}`` strings resolved.
 When an attribute carries such a string, an extra call that gets the strings as written supplies the names the string resolves against.
-:checkcode:`next.forms.W003` skips a widget whose ``field_context`` or ``value_from_datadict`` is defined outside Django and next.dj.
 
 .. autoclass:: next.forms.ComponentWidget
    :members:

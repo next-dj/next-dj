@@ -8,6 +8,7 @@ from typing import Final
 from django.core.checks import CheckMessage
 from django.forms import (
     BooleanField,
+    CharField,
     CheckboxInput,
     ChoiceField,
     Field,
@@ -34,7 +35,6 @@ from .sources import iter_form_sources
 
 
 _FRAMEWORKS: Final = frozenset({"django", "next"})
-_BINDING_HOOKS: Final = ("value_from_datadict", "field_context")
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,22 +100,24 @@ def _binds_nothing(widget: ComponentWidget) -> bool:
     return False
 
 
-def _binds_one_choice(widget: ComponentWidget) -> bool:
-    if isinstance(widget, ChoiceWidget):
-        return not widget.allow_multiple_selected
-    return isinstance(widget, HiddenInput) and not isinstance(
-        widget, MultipleHiddenInput
-    )
-
-
-def _binds_many_choices(widget: ComponentWidget) -> bool:
+def _binds_many_values(widget: ComponentWidget) -> bool:
     if isinstance(widget, ChoiceWidget):
         return widget.allow_multiple_selected
     return isinstance(widget, MultipleHiddenInput)
 
 
+def _binds_one_value(widget: ComponentWidget) -> bool:
+    return not (
+        widget.needs_multipart_form
+        or isinstance(widget, CheckboxInput)
+        or _binds_many_values(widget)
+    )
+
+
 def _binds_boolean(widget: ComponentWidget) -> bool:
-    return isinstance(widget, CheckboxInput) or _binds_one_choice(widget)
+    return isinstance(widget, CheckboxInput) or (
+        isinstance(widget, (ChoiceWidget, HiddenInput)) and _binds_one_value(widget)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +128,8 @@ class _Pairing:
     fits: Callable[[ComponentWidget], bool]
     problem: str
     hint: str
+    hooks: tuple[str, ...] = ("value_from_datadict",)
+    """The methods whose override outside the framework settles the pairing."""
 
 
 # The first match wins, so a field stands before the class it extends.
@@ -144,19 +148,19 @@ _PAIRINGS: Final = (
     ),
     _Pairing(
         (MultipleChoiceField, ModelMultipleChoiceField),
-        _binds_many_choices,
+        _binds_many_values,
         "The widget does not bind the list of values the field takes.",
         "Use ComponentSelectMultiple or ComponentCheckboxSelectMultiple.",
     ),
     _Pairing(
         NullBooleanField,
-        _binds_one_choice,
+        _binds_one_value,
         "The widget cannot tell an unknown value from a false one.",
         "Use ComponentRadioSelect or ComponentSelect with a choice for each state.",
     ),
     _Pairing(
         ChoiceField,
-        _binds_one_choice,
+        _binds_one_value,
         "The widget does not bind one of the options the field offers.",
         "Use ComponentSelect or ComponentRadioSelect.",
     ),
@@ -165,6 +169,7 @@ _PAIRINGS: Final = (
         _binds_boolean,
         "The widget does not bind a boolean, so a stored False may render as true.",
         "Use ComponentCheckboxInput.",
+        ("value_from_datadict", "field_context"),
     ),
     _Pairing(
         Field,
@@ -175,15 +180,25 @@ _PAIRINGS: Final = (
 )
 
 
-def _binds_by_itself(widget: ComponentWidget) -> bool:
-    """Return whether the project or a package wrote how `widget` binds its value."""
-    return any(
-        next(
-            owner for owner in type(widget).__mro__ if hook in vars(owner)
-        ).__module__.partition(".")[0]
-        not in _FRAMEWORKS
-        for hook in _BINDING_HOOKS
-    )
+_TEXT: Final = _Pairing(
+    CharField,
+    _binds_one_value,
+    "The widget does not bind the one text the field takes.",
+    "Use ComponentWidget.",
+)
+
+
+def _pairing_of(field: Field) -> _Pairing:
+    """Return the pairing of `field`, the text one when it stores any value as text."""
+    if isinstance(field, CharField) and type(field).to_python is CharField.to_python:
+        return _TEXT
+    return next(row for row in _PAIRINGS if isinstance(field, row.field_type))
+
+
+def _overrides(widget: ComponentWidget, hook: str) -> bool:
+    """Return whether the project or a package wrote `hook` of `widget`."""
+    owner = next(owner for owner in type(widget).__mro__ if hook in vars(owner))
+    return owner.__module__.partition(".")[0] not in _FRAMEWORKS
 
 
 @register(NEXT)
@@ -195,12 +210,12 @@ def check_component_widget_field_types(
     messages: list[CheckMessage] = []
     for item in _iter_component_fields():
         # A subclass shares the field object, so an inherited field is reported once.
-        if id(item.field) in reported or _binds_by_itself(item.widget):
+        if id(item.field) in reported:
             continue
-        pairing = next(
-            row for row in _PAIRINGS if isinstance(item.field, row.field_type)
-        )
-        if pairing.fits(item.widget):
+        pairing = _pairing_of(item.field)
+        if pairing.fits(item.widget) or any(
+            _overrides(item.widget, hook) for hook in pairing.hooks
+        ):
             continue
         reported.add(id(item.field))
         messages.append(
