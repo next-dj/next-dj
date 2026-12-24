@@ -540,7 +540,7 @@ POST_REFUSAL_CASES: tuple[PostRefusalCase, ...] = (
         "refused", "bob", "t:ada", "intercept", "peek", 403, 403, _BY_INTERCEPT
     ),
     PostRefusalCase(
-        "hidden", "ada", "x:ada", "intercept", "peek", 404, 404, _BY_INTERCEPT
+        "hidden", "ada", "x:ada", "intercept", "peek", 404, 400, _BY_INTERCEPT
     ),
     PostRefusalCase(
         "unserved",

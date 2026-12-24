@@ -419,6 +419,12 @@ class PageRefusal:
         answer = self.answer
         return answer if isinstance(answer, Exception) else None
 
+    @property
+    def missing(self) -> Http404 | None:
+        """Return the 404 a guard or the rule raised, `None` for any other refusal."""
+        answer = self.answer
+        return answer if isinstance(answer, Http404) else None
+
 
 type Admission = Admitted | PageRefusal
 
@@ -486,6 +492,21 @@ class PageAdmission:
             visit_url=visit_url,
             lifted=lifted,
         )
+
+    def hidden(
+        self,
+        file_path: Path,
+        request: HttpRequest,
+        url_kwargs: Mapping[str, object],
+        dep_cache: dict[str, Any],
+        *,
+        visit_url: str | Unset | None = UNSET,
+    ) -> Http404 | None:
+        """Return the 404 a page answers `request` with, announcing nothing."""
+        outcome = self.admits(
+            file_path, request, url_kwargs, dep_cache, visit_url=visit_url
+        )
+        return None if isinstance(outcome, Admitted) else outcome.missing
 
     def refusal_response(
         self, request: HttpRequest, refusal: PageRefusal

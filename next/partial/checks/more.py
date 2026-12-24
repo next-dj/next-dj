@@ -9,6 +9,7 @@ from next.checks import NEXT, register
 from next.introspect import signature_of
 from next.pages import page
 from next.pages.checks.composed import iter_composed_pages
+from next.pages.checks.protocol import protocol_templates
 from next.partial.codes import (
     E_MORE_WITHOUT_WINDOW,
     E_MORE_ZONE_UNKNOWN,
@@ -35,7 +36,7 @@ def _more_nodes(template: "Template") -> list[MoreNode]:
 def check_more_zone_exists(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Error when a `{% more %}` names a zone its page lacks (`next.partial.E016`)."""
     messages: list[CheckMessage] = []
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         declared = {node.name for node in zone_nodes(template)}
         messages.extend(
             E_MORE_ZONE_UNKNOWN.emit(
@@ -67,7 +68,7 @@ def check_more_has_page_window(*args: object, **kwargs: object) -> list[CheckMes
     Both restore a window from `?<param>=<token>&_restore=<param>`, which a pager reads.
     """
     messages: list[CheckMessage] = []
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         windowed = [node for node in _more_nodes(template) if node.options.windowed]
         if not windowed or next(_pagers(page_path), None) is not None:
             continue

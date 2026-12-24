@@ -27,6 +27,7 @@ from tests.support import (
     write_tree,
 )
 from tests.support.access import write_guard
+from tests.support.cases.protocol import SIDES
 
 
 def refusing_rule(request: object) -> bool:
@@ -208,6 +209,16 @@ class TestDynamicRoutes:
         write_page(root, "posts/[slug]", f"metadata = {{'{UNKNOWN_KEY}': 'R'}}\n")
         with routed(root), override_settings(DEBUG=True):
             assert check_sitemap_dynamic_routes() == []
+
+    @SIDES
+    def test_only_a_route_in_the_protocol_asks_for_a_listing(
+        self, tmp_path, head: str, *, flagged: bool
+    ) -> None:
+        root = write_tree(tmp_path / "pages", sitemap="")
+        write_page(root, "posts/[slug]", head, body="<p>x</p>")
+        with routed(root):
+            messages = check_sitemap_dynamic_routes()
+        assert check_ids(messages) == (["next.seo.W003"] if flagged else [])
 
 
 class TestNoindexItems:

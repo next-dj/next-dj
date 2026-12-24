@@ -26,8 +26,9 @@ from next.pages.loaders import (
 )
 from next.pages.manager import page
 
-from .composed import component_templates, iter_composed_pages
+from .composed import component_templates
 from .contexts import load_routed_pages, load_wrapped_pages
+from .protocol import bare_pages, protocol_templates
 from .reads import template_names
 
 
@@ -224,12 +225,15 @@ def _reloaded_answers(page_path: Path) -> Iterator[CheckMessage]:
 def check_hidden_guards(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn about an unguarded callable seen answering a status (`next.pages.W033`).
 
-    It runs after the first byte under a `loading.djx`, and never on a client trip.
+    It runs after the first byte under a `loading.djx`, and never on a client trip. A
+    page outside the protocol renders both in place, so its status stands.
     """
     warnings: list[CheckMessage] = []
+    bare = set(bare_pages())
     for page_path, plan in _gated_plans():
-        warnings.extend(_deferred_answers(page_path, plan))
-    for page_path, template in iter_composed_pages():
+        if page_path not in bare:
+            warnings.extend(_deferred_answers(page_path, plan))
+    for page_path, template in protocol_templates():
         if _trips(template, page_path, set()):
             warnings.extend(_reloaded_answers(page_path))
     return warnings

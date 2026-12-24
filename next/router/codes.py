@@ -106,6 +106,16 @@ converter, a regex with ASCII classes such as `[0-9]` in place of `\d`, moving t
 ahead of the route in its way, or `data-next-router` on its links clears it.
 """
 
+W_ROUTER_PAGE_OUTSIDE_PROTOCOL: Final = CheckCode("next.router.W008")
+"""A `page.py` calls `page.router()` while its page is outside the protocol.
+
+`page.protocol(enabled=False)` of the page or of the nearest `page.py` above it that
+calls `page.protocol()` applies. Such a page answers a navigation and a prefetch as any
+other request and writes no router state, so the call changes nothing. Removing the call
+clears it, and so does `page.protocol(enabled=True)`. The router checks of a page cache,
+an inline script and a layout skip what only pages outside the protocol render.
+"""
+
 __all__ = [
     "E_ROUTER_LAYOUT_SLOT_MISPLACED",
     "E_ROUTER_OUTSIDE_PAGE",
@@ -114,6 +124,7 @@ __all__ = [
     "W_ROUTER_INLINE_SCRIPT_NO_NONCE",
     "W_ROUTER_LAYOUT_READS_PAGE_CONTEXT",
     "W_ROUTER_PAGE_NO_STORE",
+    "W_ROUTER_PAGE_OUTSIDE_PROTOCOL",
     "W_ROUTER_ROOT_LAYOUT_READS_OUTSIDE_ZONE",
     "W_ROUTER_SCOPE_ALL_NON_PAGE_ROUTES",
     "W_ROUTER_SCOPE_PAGES_STRANDED",

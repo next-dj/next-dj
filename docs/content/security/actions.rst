@@ -64,8 +64,10 @@ An action in a ``component.py``, in a page tree or outside every tree, also answ
 ``delete_note`` needs no guard of its own, because it answers to the login ``notes/page.py`` passes down and to the permission of its page.
 The dispatcher runs the checks in the order below, see :ref:`topics-permissions-tree`.
 
-#. The login of the ``Meta`` guard runs first, since it reads no row.
-#. The rule, the guard steps, and the ``DObject`` rows of the owner page and of the origin page run with the order and the answers the page view gives, an intercepting page that serves the POST standing in for the origin page.
+#. The login of the ``Meta`` guard runs first, since it reads no row and no origin.
+#. The posted origin is resolved through the URLconf.
+#. The rule, the guard steps, and the ``DObject`` rows of the origin page run, an intercepting page that serves the POST standing in for the origin page.
+#. The rule, the guard steps, and the ``DObject`` rows of the owner page run.
 #. The model permissions of the ``Meta`` guard run next.
 #. The ``check_permissions`` hook runs before the form binds.
 #. A ``Meta`` permission registered in a ``permissions.py`` and then ``has_object_permission`` run on the bound row, see :ref:`topics-forms-actions-dynamic-guards`.
@@ -110,7 +112,12 @@ A forged origin lifts nothing
 -----------------------------
 
 The submission names its origin page in the hidden ``_next_form_origin`` field, and a client can replace it with the path of any routed page.
-A POST without the field, or with a value that does not resolve through the URLconf, raises :exc:`~django.core.exceptions.BadRequest` before any access check, guard, or handler runs, so the project :data:`~django.conf.urls.handler400` answers it with HTTP 400.
+A POST without the field, with a value that does not resolve through the URLconf, or with the address of a page outside the protocol raises :exc:`~django.core.exceptions.BadRequest`, so the project :data:`~django.conf.urls.handler400` answers it with HTTP 400.
+An origin page that answers the visitor with ``Http404``, from its rule, a guard step, or a ``DObject`` row, gives the same 400, so the origin of a POST never tells a hidden page from a missing address.
+A refusal of an intercepting page over such an origin gives it too, whatever the rule of the intercepting page answers.
+The 400 carries ``Vary: Cookie`` when the request has a session.
+Only the login of the ``Meta`` guard runs ahead of the origin, so an anonymous POST to such an action meets the login redirect whatever origin it names.
+The origin of a hand-written Django view resolves to a route with no page and answers otherwise than a missing address does, so a client can learn which such routes exist through a public action.
 The rule of the origin page joins the owner rule for that request and removes none of its requirements.
 Posting ``delete_note`` with the origin of a public page therefore still meets the login of ``notes/page.py`` and the permission of the note page.
 A page-scoped action runs only under a URLconf its page has an address in, so a host that does not serve the page answers its action with HTTP 403, see :ref:`ref-urls-served`.
@@ -121,7 +128,7 @@ An origin that resolves to a route with no page, such as a hand-written Django v
 The owner of an action in a ``component.py`` under ``_components/<name>/`` takes the guard steps its directory inherits, and the directory an origin must lie in is the one that holds ``_components``, so every page that sees the component posts its actions and a page outside that directory gets the 403.
 A ``scope="shared"`` action posts from any page, so it answers to the rule of its owner page and to no guard step of it.
 An origin below that directory runs the guard steps of the owner with the URL kwargs of the origin, against a GET visit of the origin URL, and a 403, a 404, or a 400 they raise or a response they return answers the POST.
-The guard steps of the origin page run the same way, so a submission meets what a visit of that page meets.
+The guard steps of the origin page run the same way and ahead of those of the owner, and the 404 they raise is the one answer that differs from a visit, since it becomes the 400 above.
 
 A POST from the modal of an intercepting route names the target as its origin and the zone of the intercepting page, so the intercepting page serves it.
 Its joined rule, which holds the rule of the target, is asked in place of the origin admission before the handler runs, and a refusal leaves nothing written, see :ref:`topics-access-intercepts`.

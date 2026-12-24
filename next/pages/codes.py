@@ -426,7 +426,27 @@ reason. A `render()` runs only inside the view of its own page, so an action POS
 zone morph and a boundary reload never meet that refusal. The rule of the page,
 declared, inherited or the default login, refuses no visitor the `render()` refuses and
 clears nothing. The scan follows the calls of the `render()` three deep. Moving the
-check into such a guard step, which every entry runs, clears it.
+check into such a guard step, which every entry runs, clears it. A page outside the
+protocol answers no zone morph, so its zones do not count.
+"""
+
+E_PAGE_PROTOCOL_OUTSIDE_PAGE: Final = CheckCode("next.pages.E061")
+"""A `page.protocol()` call sits outside a `page.py`, so it names no page.
+
+An `enabled` that is no bool raises `ImproperlyConfigured` and a call inside a function
+raises `DeclarationOutsideModuleError` when the module runs, so neither reaches the
+check. Moving the call to the top of the `page.py` it is for clears it.
+"""
+
+E_INTERCEPT_OUTSIDE_PROTOCOL: Final = CheckCode("next.pages.E062")
+"""An intercept page or the page it targets is outside the protocol.
+
+The nearest `page.py` that calls `page.protocol()` decides for each of the two, and the
+page itself comes first. The view of the target answers a zone request, so a target
+outside the protocol answers with its own document and the intercept never opens. Where
+only the intercept is outside, its zones are still served, so its declaration hides
+nothing. Bringing the page back with `page.protocol(enabled=True)` clears it, and so
+does removing the intercept. Any other intercept check skips such a target.
 """
 
 W_LAYOUT_PLACEHOLDER_MISSING: Final = CheckCode("next.pages.W001")
@@ -663,6 +683,7 @@ __all__ = [
     "E_INTERCEPT_DEFINES_RENDER",
     "E_INTERCEPT_KWARG_MISSING",
     "E_INTERCEPT_NESTED",
+    "E_INTERCEPT_OUTSIDE_PROTOCOL",
     "E_INTERCEPT_TARGET_UNROUTED",
     "E_LAYOUT_ROOT_MARKER_MISPLACED",
     "E_METADATA_CALLABLE_RETURN_INVALID",
@@ -703,6 +724,7 @@ __all__ = [
     "E_PAGE_PARAMETER_SYNTAX_INVALID",
     "E_PAGE_PERSONAL_SHARED_CACHE",
     "E_PAGE_PROCESSOR_REQUEST_PARAMETER",
+    "E_PAGE_PROTOCOL_OUTSIDE_PAGE",
     "E_PAGE_PUBLIC_BESIDE_REQUIREMENT",
     "E_PAGE_RENDER_NOT_CALLABLE",
     "E_PAGE_RENDER_REFUSES_UNGUARDED",

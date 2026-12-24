@@ -275,6 +275,20 @@ E_FORMS_IDEMPOTENCY_CACHE_MISSING: Final = CheckCode("next.forms.E031")
 Every keyed form submission raises `InvalidCacheBackendError` until it is fixed.
 """
 
+E_FORMS_PAGE_OUTSIDE_PROTOCOL: Final = CheckCode("next.forms.E032")
+"""A page outside the protocol owns a form action or renders a `{% form %}`.
+
+`page.protocol(enabled=False)` of the page or of the nearest `page.py` above it that
+calls `page.protocol()` applies. Dispatch takes the address of such a page for no
+origin, so every POST its form sends answers 400 and the action never runs. The page
+owns each page-scoped action its directory declares, since only its own form names one,
+and a shared action is not counted. A `{% form %}` counts in the page template and in
+every layout around it, and one inside a component template is not found. A page with a
+`render()` is judged by its actions alone, as it may answer without a layout. Moving the
+form and its action to a page in the protocol clears it, and so does cutting the layout
+away with `{% layout root %}` or a `page.protocol(enabled=True)` of the page.
+"""
+
 W_FORMS_IDEMPOTENCY_CACHE_DUMMY: Final = CheckCode("next.forms.W020")
 """`FORM_IDEMPOTENCY["CACHE_ALIAS"]` names a `DummyCache`, which keeps no key.
 
@@ -309,6 +323,7 @@ __all__ = [
     "E_FORMS_INSTANCE_FROM_URL_UNKNOWN_FIELD",
     "E_FORMS_INSTANCE_FROM_URL_UNSCOPED",
     "E_FORMS_META_SCOPE_INVALID",
+    "E_FORMS_PAGE_OUTSIDE_PROTOCOL",
     "E_FORMS_RENDER_INVALID_PAGE_NO_UID",
     "E_FORMS_SHAPER_INVALID",
     "E_FORMS_SHARED_ACTION_COLLISION",

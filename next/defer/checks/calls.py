@@ -48,6 +48,7 @@ from next.pages.checks.composed import (
     components,
     iter_composed_pages,
 )
+from next.pages.checks.protocol import protocol_templates
 from next.pages.context import ContextByNameProvider
 from next.pages.processors import context_processors
 from next.permissions.access import declared
@@ -185,13 +186,18 @@ def _component_templates() -> Iterable[tuple[Path, Template]]:
     return component_templates().items()
 
 
+def _minting_calls() -> Iterator[TemplateCall]:
+    """Yield every call whose render may mint a token, of a page or of a component.
+
+    A page outside the protocol renders each call in place, so none of its own counts.
+    """
+    for anchor, template in (*_component_templates(), *protocol_templates()):
+        yield from _calls(template, anchor)
+
+
 def client_calls() -> Iterator[TemplateCall]:
-    """Yield every client-trip call of the page templates and component templates."""
-    sources = (*_component_templates(), *iter_composed_pages())
-    for anchor, template in sources:
-        for call in _calls(template, anchor):
-            if client_mode(call.mode):
-                yield call
+    """Yield every client-trip call whose render mints a token."""
+    return (call for call in _minting_calls() if client_mode(call.mode))
 
 
 def _opening(site: str) -> str:
@@ -286,15 +292,21 @@ def mints_tokens() -> bool:
 def check_client_calls(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Report the calls the reload path cannot serve.
 
-    It covers `next.defer.E004`, `next.defer.E005` and `next.defer.W004`.
+    It covers `next.defer.E004`, `next.defer.E005` and `next.defer.W004`. The render of
+    any page raises the first, one outside the protocol included.
     """
     messages: dict[tuple[str | None, str], CheckMessage] = {}
     infos: dict[tuple[str, Path | None], ComponentInfo] = {}
-    for call in client_calls():
-        infos[call.info.name, call.info.module_path] = call.info
-        for message in (_shape_error(call), _unguarded(call)):
+    for anchor, template in (*_component_templates(), *iter_composed_pages()):
+        for call in _calls(template, anchor):
+            message = _shape_error(call) if client_mode(call.mode) else None
             if message is not None:
                 messages[message.id, message.msg] = message
+    for call in client_calls():
+        infos[call.info.name, call.info.module_path] = call.info
+        message = _unguarded(call)
+        if message is not None:
+            messages[message.id, message.msg] = message
     for info in _components():
         if _declared_client(info):
             infos[info.name, info.module_path] = info
@@ -312,11 +324,10 @@ def _unsnapped(info: ComponentInfo) -> bool:
 
 
 def _call_modes() -> dict[Path | None, list[DeferMode | None]]:
-    """Return the mode each call of a page or component template resolves to."""
+    """Return the mode each call that may mint a token resolves to."""
     modes: dict[Path | None, list[DeferMode | None]] = {}
-    for anchor, template in (*_component_templates(), *iter_composed_pages()):
-        for call in _calls(template, anchor):
-            modes.setdefault(call.info.module_path, []).append(call.mode)
+    for call in _minting_calls():
+        modes.setdefault(call.info.module_path, []).append(call.mode)
     return modes
 
 
@@ -346,11 +357,9 @@ def check_snapshot_trips(*args: object, **kwargs: object) -> list[CheckMessage]:
 
 def _token_calls() -> Iterator[TemplateCall]:
     """Yield every call of a component a token renders, by its mode or its props."""
-    sources = (*_component_templates(), *iter_composed_pages())
-    for anchor, template in sources:
-        for call in _calls(template, anchor):
-            if client_mode(call.mode) or addressable(call.info):
-                yield call
+    for call in _minting_calls():
+        if client_mode(call.mode) or addressable(call.info):
+            yield call
 
 
 def _annotation_errors(info: ComponentInfo) -> Iterator[CheckMessage]:

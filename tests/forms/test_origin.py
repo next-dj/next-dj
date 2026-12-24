@@ -24,6 +24,7 @@ from next.requests import next_of
 from next.utils import meta_key
 from tests.support.cases.forms import (
     FORM_PAGE,
+    LAYER_HOST,
     REDIRECT_BACK_CASES,
     RETURN_PATH_CASES,
     SITE_PAGES,
@@ -236,6 +237,20 @@ class TestRedirectBack:
         response = redirect_back(sent, "/safe/")
         assert response.status_code == 302
         assert response.url == case.expected
+
+    @pytest.mark.parametrize(
+        ("spoken", "location"), [(True, LAYER_HOST), (False, FORM_PAGE)]
+    )
+    def test_a_page_outside_the_protocol_reads_no_layer_host(
+        self, spoken, location: str
+    ) -> None:
+        def view(request: HttpRequest) -> HttpResponse:
+            return HttpResponse()
+
+        view.next_protocol = spoken
+        request = _sent("POST", host=LAYER_HOST)
+        request.resolver_match = ResolverMatch(view, (), {})
+        assert redirect_back(request)["Location"] == location
 
     @pytest.mark.usefixtures("cap_redirects")
     def test_a_page_past_the_redirect_cap_uses_the_fallback(self) -> None:

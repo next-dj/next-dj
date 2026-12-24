@@ -85,7 +85,7 @@ The framework views below carry ``login_not_required``, so ``LoginRequiredMiddle
 
 - The form dispatch view at ``/_next/form/<uid>/`` applies the login rule of the action and of its origin page, see `Access control`_.
 - The token view at ``/_next/csrf/`` answers only a same-origin ``GET`` or ``HEAD`` that carries ``X-Next-Request: 1``, see :doc:`csrf-and-forms`.
-- The route table at ``/_next/routes/<digest>/`` lists only the pages the visitor may open, see `The client router`_.
+- The route table at ``/_next/routes/<digest>/`` lists only the pages the visitor may open, and answers 404 unless the router is on under the ``"pages"`` scope, see `The client router`_.
 - ``/sitemap.xml`` leaves out every route an anonymous visitor cannot reach, and ``/robots.txt`` publishes the rules of the robots module, see :doc:`/content/topics/seo/sitemaps`.
 - The ticket introspection view for gateways, once a URLconf includes it, also carries ``csrf_exempt`` and accepts only the ``REALTIME['GATEWAY_TOKEN']`` bearer, see :ref:`security-realtime-gateway`.
 
@@ -159,16 +159,18 @@ Origin spoofing.
    A substituted origin lifts neither the declared rules nor the guard steps of the owner page.
    The only page identity a submission carries is the ``_next_form_origin`` path, and the dispatcher checks it in the order below, see :doc:`csrf-and-forms` and :doc:`actions`.
 
-   - A missing value, or one that fails the path-only rule or does not resolve through the URLconf, raises :exc:`~django.core.exceptions.BadRequest` and answers 400 before any access check.
-   - The owner page of the action admits the request with its declared rule, its guard steps, and its ``DObject`` rows, and when it runs a guard step or loads a row a POST whose serving page lies outside its directory, a route with no page included, answers 403.
-   - The page the origin names admits the request the same way, and a denial raised as ``PermissionDenied`` emits ``form_access_denied`` with ``layer="page"``.
+   - The login of the ``Meta`` guard is asked first, so an anonymous POST meets one redirect whatever origin it names.
+   - A missing value, or one that fails the path-only rule, resolves to no route, or resolves to a page outside the protocol, raises :exc:`~django.core.exceptions.BadRequest` and answers 400.
+   - The page the origin names then admits the request with its declared rule, its guard steps, and its ``DObject`` rows, and an ``Http404`` it raises becomes the same 400.
+   - The owner page of the action admits it last, and when it runs a guard step or loads a row a POST whose serving page lies outside its directory, a route with no page included, answers 403.
+   - A denial raised as ``PermissionDenied`` emits ``form_access_denied`` with ``layer="page"``.
    - A ``render()`` takes no part, and :checkcode:`next.pages.E060` reports one that refuses on a page with an action or a zone and no declared guard step.
 
    A proxy rule or a middleware keyed on a page prefix does not reach the actions of those pages, see :ref:`security-actions-path-controls`.
 
 Caching and content negotiation.
    A full page response and a partial response can answer the same URL with different bodies, so the framework declares what it negotiated on.
-   Every page the routed view renders carries ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, stamped by ``set_partial_vary``, and the partial responses and navigation envelopes carry the same set.
+   Every page in the protocol the routed view renders carries ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, stamped by ``set_partial_vary``, and the partial responses and navigation envelopes carry the same set.
    A shared cache keyed on the URL alone must honour ``Vary`` or it can store a patch envelope under the URL and hand it to a plain browser visit.
    A ``render`` function that returns its own response short-circuits before the stamp, so a page that answers that way and is cached publicly sets the header itself.
    A page gated by a login, a permission, a guard step, or a ``DObject`` row its admission loads is always sent private, whatever ``cache`` it declares, and :checkcode:`next.pages.E059` reports a shared one.
@@ -246,12 +248,44 @@ Enforce access at one of these layers.
 - Check ``request.user.is_authenticated`` and ownership inside ``on_valid`` before ``self.save()``.
 - Declare a guard step, a ``@context(..., guard=True)`` callable, in the ``page.py`` that carries the form, which a visit, the dispatcher, a zone morph, and a boundary reload run before any handler or component, so one check covers the visit, every action posted from that page, and every reload of its boundaries, see :doc:`/content/topics/pages`.
   A check written inside ``render()`` guards a visit of the page alone, since no other entry runs it, and a check in the body of a callable without ``guard=True`` runs only when a render reads its key.
-  The admission also loads the row of every ``DObject`` parameter, so a row the scope cannot see answers 404 on every entry without a guard step.
+  The admission also loads the row of every ``DObject`` parameter, so a row the scope cannot see is refused on every entry without a guard step.
+  A visit answers 404, and an action POST that names the page as its origin answers 400.
 - Apply a project-wide login requirement through ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` or Django's ``LoginRequiredMiddleware``, see :doc:`/content/howto/require-login-on-pages`.
 - Enforce a policy in a custom form action backend that wraps every dispatch.
 
 An action that mutates data and an action that loads an instance through ``instance_from_url`` both need this guard.
 The :ref:`howto-enforce-object-level-permissions` recipe shows the owner-only edit on a ``ModelForm``.
+
+.. _security-overview-hidden-pages:
+
+Hiding that a page exists
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A page outside the protocol, and a page whose admission raises ``Http404``, answer through the 404 of Django as a missing address does, see :doc:`/content/howto/hide-a-page`.
+The table below separates what such a page hides from what any Django view and any next.dj project reveal.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 33 33
+
+   * - The page hides
+     - Any Django view reveals
+     - A next.dj project reveals
+   * - The answers of the protocol to ``X-Next-*`` headers and the ``_nb`` field.
+     - The 403 of ``CsrfViewMiddleware`` to a ``POST`` without a token.
+     - The ``/_next/`` endpoints.
+   * - Its row in the route table and the speculation rules, when it is outside the protocol or ``ROUTE_VISIBILITY`` leaves it out.
+     - The 301 of ``APPEND_SLASH`` on a URL without the slash, which a page outside the protocol turns off for itself.
+     - The ``next.min.js`` script, ``Next._init``, and ``data-next-*`` attributes in a document.
+   * - Its entry in the sitemap, when it is outside the protocol or ``exclude`` names it.
+     - ``Vary: Cookie`` when its code reads the session.
+     - ``Vary`` over the ``X-Next-*`` headers and the refusals of the protocol on other pages.
+   * - Its address as the origin of a form action or of a link that opens a layer.
+     - The redirect of ``LocaleMiddleware`` to the language prefix.
+     - The uid of an action whose file and name a client guesses.
+
+A guard step leaves the page in the protocol, so the route table and the sitemap need their own settings.
+:ref:`deployment-checklist-fingerprint` lists the answers that reveal the framework.
 
 .. _security-overview-auditing-access:
 
@@ -352,10 +386,11 @@ Replacing a backend replaces the code that enforces a guarantee, so each family 
 The client router
 -----------------
 
-A navigation runs the page view a document request runs, so the access rules, the guard steps, and the ``render()`` of the page answer it unchanged, and a redirect or a denial they answer with is sent ``private, no-store``.
+A navigation runs the page view a document request runs, so the access rules, the guard steps, and the ``render()`` of the page answer it unchanged.
+A redirect or a denial they answer with is sent ``private, no-store``, while a raised ``Http404`` is the 404 of Django with no header of the framework.
 The router adds the guarantees below, each enforced on the server, see :doc:`/content/topics/router/sessions`.
 
-- A navigation whose ``Sec-Fetch-Site`` names anything but ``same-origin`` is refused ``403`` with an empty body before any render.
+- A navigation whose ``Sec-Fetch-Site`` names anything but ``same-origin`` is refused ``403`` with an empty body after the access check of the page and before any render.
   A request without the header, from a client that sends none, is not refused on that ground, so the custom navigation headers, the ``SameSite`` attribute of the session cookie, and the access rules of the page carry that case.
 - Every navigation answer, an envelope, a streamed navigation, and each empty refusal, is sent ``Cache-Control: private, no-store``, and the browser keeps its snapshots in tab memory alone, never in the HTTP cache.
 - ``X-Next-Layouts`` is parsed against a strict grammar and ignored past 32 entries or 1 KB, and it only decides how much of the render of the request in flight the answer carries.

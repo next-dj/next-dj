@@ -96,12 +96,38 @@ Review these before each release, and read :doc:`/content/security/overview` for
 - Pair a proxy rule that fences a section of the site with an access declaration in its ``page.py``, because the actions of those pages post to ``/_next/form/<uid>/`` outside the fenced prefix, see :ref:`deployment-framework-paths` and :ref:`security-actions-path-controls`.
 - Keep the negative tests of `Access control tests`_ in the suite.
 
+.. _deployment-checklist-fingerprint:
+
+What reveals the framework
+--------------------------
+
+An anonymous visitor can tell that a deployment runs next.dj from the answers below.
+
+- ``GET /_next/csrf/`` without headers answers 400 with the text ``X-Next-Request: 1 is required``.
+- ``/_next/form/<uid>/`` answers the action endpoint, and ``/_next/routes/<digest>/`` answers the route table while the router is on under the ``"pages"`` scope.
+- A document carries the ``next.min.js`` script, the ``Next._init`` payload, and ``data-next-*`` attributes.
+- A page in the protocol sends ``Vary`` over the ``X-Next-*`` request headers and answers the refusals of the protocol.
+- The uid of a form action is a digest of its scope and its name, so a client that guesses the file and the name of an action finds that it exists, see :ref:`topics-forms-actions-uid`.
+  The endpoint of an unknown uid answers 404, and that of an action answers 405 to a ``GET``.
+
+A single page answers as a missing address through ``page.protocol(enabled=False)`` or a guard step that raises ``Http404``, see :doc:`/content/howto/hide-a-page`.
+Compare such a page with an address no route matches, with ``DEBUG`` off.
+The command prints nothing when the two answers differ in the date alone.
+
+.. code-block:: bash
+   :caption: shell
+
+   diff <(curl -si -H 'X-Next-Request: 1' -H 'X-Next-Zone: list' https://notes.example.com/internal/ | grep -iv '^date:') \
+        <(curl -si -H 'X-Next-Request: 1' -H 'X-Next-Zone: list' https://notes.example.com/missing/ | grep -iv '^date:')
+
 Page metadata
 -------------
 
 - ``NEXT_FRAMEWORK["SITE"]["URL"]`` names the public origin, so the canonical links, the social images, the sitemap locations, and the ``Sitemap:`` line of the robots file stop following the request host, and :checkcode:`next.site.W001` reports it missing.
 - ``SITE["INDEXABLE"]`` keeps its ``"auto"`` default in production, where ``DEBUG`` is off, and a staging or preview deployment that shares the production settings answers through a callable that names the production hosts, see :doc:`/content/topics/seo/site`.
-- Add ``next.site.middleware.RobotsHeaderMiddleware`` when the form dispatch, the streams, the admin, an API, or the media files must carry ``noindex`` on a closed host too.
+- Add ``next.site.middleware.RobotsHeaderMiddleware`` when the form dispatch, the streams, the admin, an API, the media files, or the error pages must carry ``noindex`` on a closed host too.
+  Pages and SEO routes set the header on a status below 400 alone, while the middleware stamps every response that passes it, the 404 of a missing address included.
+  It stands below a static file middleware whose files stay indexable.
 - Run ``uv run python manage.py check --deploy --tag seo`` and resolve every warning, and keep a test per key page that pins its head with ``assert_metadata``.
 
 See :doc:`/content/topics/seo/auditing` for the checks and the test helpers.

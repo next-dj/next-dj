@@ -1,8 +1,9 @@
 import json
 import os
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
@@ -10,8 +11,10 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 from django.conf.urls.i18n import i18n_patterns
+from django.contrib.admin import AdminSite
+from django.contrib.auth.models import Group
 from django.core.exceptions import ImproperlyConfigured
-from django.http import HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse
 from django.test import RequestFactory, override_settings
 from django.test.utils import override_script_prefix
 from django.urls import (
@@ -30,6 +33,7 @@ from django.utils import translation
 from django.utils.functional import lazy
 from django.utils.translation import get_language_from_path, gettext_lazy
 
+from next.testing import override_next_settings
 from next.urls import PageBackend, PageRuleVisibility, RouteVisibility, route_manager
 from next.urls.scope import (
     LONGEST,
@@ -62,6 +66,7 @@ from tests.support.access import (
     page_source,
     restored_declarations,
 )
+from tests.support.navigation import ROOT_LAYOUT
 
 
 GOLDEN = Path(__file__).parent / "golden" / "scope.json"
@@ -630,6 +635,21 @@ class TestEndpoint:
         assert response.content == route_scope().body
         assert response["Cache-Control"] == "private, no-cache"
 
+    @pytest.mark.parametrize(
+        "router",
+        [
+            pytest.param({"ENABLED": False}, id="off"),
+            pytest.param({"SCOPE": "all"}, id="all"),
+            pytest.param({"SCOPE": "opt_in"}, id="opt-in"),
+        ],
+    )
+    def test_no_table_is_served_while_no_document_names_one(
+        self, site: None, router: dict[str, object]
+    ) -> None:
+        digest = route_scope().digest
+        with override_next_settings(ROUTER=router), pytest.raises(Http404):
+            scope_view(RequestFactory().get("/"), digest)
+
     def test_the_view_is_routed(self, site: None) -> None:
         digest = route_scope().digest
         match = resolve(f"/_next/routes/{digest}/")
@@ -939,6 +959,135 @@ class TestHiddenRows:
         assert anonymous.owns("docs/secret/")
 
 
+_CATCH_ALL = {
+    "": page_source("page.public()\n"),
+    "secret": page_source("page.protocol(enabled=False)\n"),
+    "secret/below/[slug]": page_source(),
+    "[[rest]]": page_source(),
+}
+
+
+class _HiddenAt(_PageAt):
+    """A page the URLconf names directly, outside the protocol."""
+
+    next_protocol = False
+
+
+class _Vault(AdminSite):
+    """An admin site of the project's own class."""
+
+
+def _admin(site: AdminSite) -> URLResolver:
+    """Return the include of `site` with one model under it."""
+    site.register(Group)
+    return path("vault/", site.urls)
+
+
+class TestUnlistedRoutes:
+    """A table names no page outside the protocol and no address of an admin site."""
+
+    def test_no_page_outside_the_protocol_is_named_beside_a_catch_all(
+        self, tmp_path: Path
+    ) -> None:
+        with _guarded_tree(tmp_path, _CATCH_ALL):
+            table = route_scope()
+            served = scope_view(_visit(), table.digest)
+            listed = {row.route: row.listed for row in route_rows()}
+            stranded = stranded_pages()
+        assert b"secret" not in served.content
+        assert served.content == table.body
+        assert b"staff/feed/" in table.body
+        globs = [*table.patterns(page=True), *table.patterns(page=False)]
+        assert not [glob for glob in globs if "secret" in glob]
+        hidden = [route for route, shown in listed.items() if not shown]
+        assert len(hidden) == 2
+        assert all(route.startswith("secret/") for route in hidden)
+        assert not [found for found in stranded if "secret" in found.route]
+
+    @pytest.mark.parametrize(
+        "site",
+        [
+            pytest.param(AdminSite, id="plain"),
+            pytest.param(partial(AdminSite, name="ops"), id="renamed"),
+            pytest.param(partial(_Vault, name="ops"), id="own-class"),
+        ],
+    )
+    def test_no_address_of_an_admin_is_named_beside_a_catch_all(
+        self, tmp_path: Path, site: Callable[[], AdminSite]
+    ) -> None:
+        with _guarded_tree(tmp_path, _CATCH_ALL, _admin(site())):
+            table = route_scope()
+            rows = [row for row in route_rows() if row.route.startswith("vault/")]
+        assert b"vault" not in table.body
+        assert "vault" not in "".join(table.patterns(page=False))
+        assert any("auth/group" in row.route for row in rows)
+        assert not any(row.listed for row in rows)
+
+    def test_an_include_borrowing_the_name_of_the_admin_is_named(
+        self, tmp_path: Path
+    ) -> None:
+        views = include(([path("x/", plain)], "admin"), namespace="own")
+        with _guarded_tree(tmp_path, _CATCH_ALL, path("vault/", views)):
+            assert f"{OTHER_ROW}vault/x/$" in json.loads(route_scope().body)["routes"]
+
+    def test_a_cut_include_stands_for_what_it_may_name(self, tmp_path: Path) -> None:
+        members = tmp_path / "members" / "page.py"
+        secret = tmp_path / "secret" / "page.py"
+        mixed = include([path("a/", _PageAt(members)), path("b/", _HiddenAt(secret))])
+        hidden = include([path("a/", _HiddenAt(secret))])
+        with _guarded_tree(
+            tmp_path,
+            {**_GUARDED, **_CATCH_ALL},
+            re_path(r"^mixed/\d+/", mixed),
+            re_path(r"^hidden/\d+/", hidden),
+            re_path(r"^empty/\d+/", include([])),
+            re_path(r"^loose/\d+/$", _HiddenAt(secret)),
+        ):
+            rows = {
+                name: _row_of(route)
+                for name, route in (
+                    ("mixed", r"^mixed/\d+/"),
+                    ("hidden", r"^hidden/\d+/"),
+                    ("empty", r"^empty/\d+/"),
+                    ("loose", r"^loose/\d+/$"),
+                )
+            }
+            body = route_scope().body
+        assert {name: row.listed for name, row in rows.items()} == {
+            "mixed": True,
+            "hidden": False,
+            "empty": True,
+            "loose": False,
+        }
+        assert rows["mixed"].files == (members,)
+        assert rows["mixed"].lost == (r"^mixed/\d+/a/",)
+        assert (rows["hidden"].lost, rows["loose"].lost) == ((), ())
+        assert b"mixed/" in body
+        assert b"hidden/" not in body
+        assert b"loose/" not in body
+
+    @pytest.mark.parametrize(
+        ("declared", "varies"),
+        [
+            pytest.param("page.protocol(enabled=False)\n", False, id="outside"),
+            pytest.param("", True, id="inside"),
+        ],
+    )
+    def test_a_ruled_page_outside_the_protocol_leaves_the_table_public(
+        self, tmp_path: Path, client, declared: str, varies
+    ) -> None:
+        pages = {
+            "open": page_source(),
+            "members": page_source(f"page.login_required()\n{declared}"),
+        }
+        (tmp_path / "layout.djx").write_text(ROOT_LAYOUT)
+        with _guarded_tree(tmp_path, pages):
+            assert public_routes(get_urlconf()) is not varies
+            document = client.get("/open/")
+        assert b"$router" in document.content
+        assert ("Cookie" in document.get("Vary", "")) is varies
+
+
 _RULES = {
     "public": "page.public()\n",
     "login": "page.login_required()\n",
@@ -1089,6 +1238,7 @@ class TestTranslatedRoutes:
 
     @pytest.mark.parametrize("regex", [False, True], ids=["path", "re_path"])
     @pytest.mark.parametrize("nested", [False, True], ids=["route", "include"])
+    @pytest.mark.usefixtures("router_on")
     def test_each_language_gets_its_own_table(self, nested, regex) -> None:
         module = types.ModuleType("scope_translated_urls")
         worded = (

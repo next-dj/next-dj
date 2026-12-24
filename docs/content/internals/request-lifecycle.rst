@@ -73,6 +73,7 @@ Page view
 ~~~~~~~~~
 
 The page view first classifies the request and asks the admission of the page, its access rule and then its guard steps, so a refused request reads no page and opens no transaction.
+The refusals of the protocol, such as a cross-site navigation or a stale client version, are answered after the admission.
 An admitted request loads the page module and resolves the body source.
 When the module exposes a ``render`` function the view calls it before context runs, resolving its arguments through the dependency resolver.
 ``render`` may return a string body or an ``HttpResponseBase`` that short-circuits the layout and asset pipelines.
@@ -110,11 +111,11 @@ Participant.
    One feature's part in page requests, such as ``partial`` or ``defer``, registered under a name.
 
 Kind.
-   What a request asks of a page view, one of the ``RequestKind`` values ``page``, ``zone``, ``navigate``, and ``boundary``.
+   What a request asks of a page view, one of the ``RequestKind`` values ``page``, ``zone``, ``navigate``, ``boundary``, and ``bare``.
 
 Gate.
    What a participant does to a request of one kind before the page is read.
-   Its ``admit`` answers a request outright, its ``visit`` names the URL the page access asks with, its ``refuse`` shapes a refusal, and its ``serves`` flag says the participant answers the kind with no page template.
+   Its ``pick`` names the page whose access is asked as ``PageCall.served``, its ``visit`` names the URL the page access asks with, its ``refuse`` shapes a refusal, its ``preempt`` answers an admitted request without a render, and its ``serves`` flag says the participant answers the kind with no page template.
 
 Point.
    A call the skeleton makes on behalf of a participant at one step, an ``around``, a ``block``, a ``serve``, a ``respond``, or a ``finish``.
@@ -129,11 +130,17 @@ Steps
 1. Classify.
    ``route_request`` reads the partial switch, asks each participant's claim for a partial request, and keeps the most specific kind, ``boundary`` before ``zone`` before ``navigate``.
    A request no participant claims is a ``page``.
+   A page outside the protocol takes ``bare_request`` instead, which answers ``bare`` and asks no claim.
+   The view picks one of the two when it is built, so a request tests nothing.
+   The exception is a page whose module, or a ``page.py`` above it, fails to import at that point.
+   ``page_classifier`` then reads the declaration on every request, see :ref:`ref-pages-protocol`.
 2. Admit.
    The gates of the kind run before the page is read and before any transaction opens.
-   An ``admit`` answers a request that needs no render.
-   The page access runs next for every kind.
-   It asks with a GET visit of the URL the first ``visit`` names, when a gate names one, and each ``refuse`` shapes a refusal.
+   Each ``pick`` runs first, then the page access, then each ``preempt``.
+   The page access asks with a GET visit of the URL the first ``visit`` names, when a gate names one, and each ``refuse`` shapes a refusal.
+   An ``Http404`` the access raises passes to Django unshaped after ``page_access_denied``.
+   When an intercepting page refuses, the access of its target is asked as well, and an ``Http404`` of the target passes to Django the same way, while any other refusal keeps its headers.
+   A ``preempt`` answers an admitted request that needs no render.
    A kind whose gate ``serves`` it is answered from its ``serve`` point with no page template read.
 3. Plan.
    ``PagePlans`` composes the page, analyses the template once, and asks every participant for its ``Share`` of each kind and method.
@@ -164,21 +171,22 @@ The participants of the framework and their points, in registry order.
      - ``around`` opens the transaction the method rule or ``page.transaction()`` gives the request, with the lazy savepoint session of the error boundaries.
        A safe request that opens a transaction on no alias gets no point.
    * - ``partial``
-     - ``zone``, ``navigate``, ``page``
+     - ``zone``, ``navigate``, ``page``, ``bare``
      - Claims a request naming zones and ``serve`` answers it with the envelope, straight from the template for a plain page no intercept serves.
        Its ``zone`` gate picks the intercept that serves a safe zone read as ``PageCall.served``, so the admission asks the joined rule of that page.
        A navigation gets the stream ``block`` its deferred boundaries fill.
-       A plain document that spells no layer link turns the layer pass off in a ``block``.
+       A plain document that spells no layer link turns the layer pass off in a ``block``, and so does every ``bare`` request.
    * - ``defer``
-     - ``boundary``, ``page``, ``navigate``, ``zone``
-     - Claims a request carrying a token, its gate checks the method, the site, and the page admission itself, and ``serve`` answers the reload.
-       A page, zone, or navigation gate redirects a URL that carries the token field to the URL without it, so nothing echoes it.
+     - ``boundary``, ``page``, ``navigate``, ``zone``, ``bare``
+     - Claims a request carrying a token, its gate asks the page admission of the URL without the token, then checks the method and the site, and ``serve`` answers the reload.
        A render that may defer gets the gathering ``block``, the ``respond`` that streams the page, and the ``finish`` that settles the stream headers.
+       A ``bare`` request gets a ``block`` that renders every deferred call in place.
    * - ``router``
-     - ``navigate``, ``page``, ``zone``
-     - Claims a navigation while the router is on and gates it on the site, the version, an intercept, a prefetch opt-out, and the pool load.
+     - ``navigate``, ``page``, ``zone``, ``bare``
+     - Claims a navigation while the router is on and, once the page admits it, gates it on the site, the version, an intercept, a prefetch opt-out, and the pool load.
        Its ``block`` binds the router state, rendering the kept slot alone where fixed chrome lets it, ``respond`` answers with the envelope, and ``finish`` stamps ``X-Next-Router``.
        A document gets the router or the link-pass ``block`` and the stamp, a zone the marking ``block``, the ``X-Next-Origin`` vary, and the stamp.
+       A ``bare`` request gets the link-pass ``block`` alone.
 
 The ``defer`` participant is the entry to the boundary machinery, and :doc:`boundary-pipeline` follows a boundary from its tag to its streamed fragment and a token reload from its claim to its answer.
 The ``router`` participant is the entry to the client router, and :doc:`router-pipeline` follows a navigation through the gate, the cut, and the envelope.
@@ -235,6 +243,7 @@ The partial set is the list of ``X-Next-*`` request headers that the end of this
        ``private, no-store`` when the render contained a failure.
      - The partial set, plus ``Cookie`` when the HTML followed the consent cookie.
      - ``noindex, nofollow`` on a site closed to search, otherwise the robots directives of the page when they block.
+       None on a status of 400 or above.
    * - Full page with a shared ``cache``
      - The private form, which ``SharedCacheGuardMiddleware`` turns into the shared form when the response follows no visitor.
      - As a full page.
@@ -247,6 +256,11 @@ The partial set is the list of ``X-Next-*`` request headers that the end of this
      - Its own value, or the declared ``cache`` when it names none.
      - ``Cookie`` as a full page, and the partial set only on a success that carries ``Cache-Control``.
      - ``noindex, nofollow`` on a site closed to search, otherwise its own value or the static robots directives of the page when they block.
+       The framework adds none on a status of 400 or above.
+   * - Response a ``render()`` returns to a zone request
+     - ``private, no-store``, whatever it names.
+     - The partial set.
+     - None on a status of 400 or above, ``noindex, nofollow`` on a site closed to search.
 
 The view stamps the policy in a fixed order.
 The ``headers`` go on first, and a header the response already set wins.
@@ -259,16 +273,19 @@ It stamps the private form and leaves the shared form on the request as an offer
 ``SharedCacheGuardMiddleware`` grants the offer on the response that leaves the middleware stack, the 304 of ``ConditionalGetMiddleware`` included.
 It withholds the grant when that response sets a cookie, or when its request read the session, a CSRF token, the consent cookie, or a CSP nonce, or carries ``Authorization``.
 
+No engine indexes an error, so the view sets ``X-Robots-Tag`` on a status below 400 alone.
 On a site closed to search the header is ``noindex, nofollow``, and otherwise it repeats the robots directives the ``{% metadata %}`` resolve published on the request when they block, or those of the static fold when no head rendered.
 A ``render()`` that returns its own response passes the same stamping, its own headers winning.
 
 A zone response goes through ``finish_zone_response``, which stamps the page ``headers``, ``private, no-store`` where the response names no ``Cache-Control`` of its own, and the robots header of a site closed to search.
 It never stamps the page's own robots, and the ``no-store`` keeps a CDN that ignores ``Vary`` from storing the zone.
+A response ``render()`` returns to a zone request is sent ``private, no-store`` with the partial ``Vary`` set, whatever ``Cache-Control`` it names.
 A zone request reads the page ``headers`` alone, so a callable ``cache`` is never called for it.
 
-Every routed view then stamps the partial ``Vary`` set on the finished response, whether or not the project declares a single zone.
+The view of a page in the protocol then stamps the partial ``Vary`` set on the finished response, whether or not the project declares a single zone.
+A page outside the protocol sends none of it.
 The header names ``X-Next-Request``, ``X-Next-Zone``, ``X-Next-Merge``, ``X-Next-Version``, ``X-Next-Boundary``, ``X-Next-Navigate``, ``X-Next-Layouts``, and ``X-Next-Prefetch``, because a full page and a zone envelope answer the same URL and a shared cache that ignores those headers would serve one where the other belongs.
-A project using no partial rendering therefore still ships those names on every file-routed HTML response, which narrows what a shared cache may reuse across clients that send different values.
+A project using no partial rendering therefore still ships those names on every file-routed HTML response of a page in the protocol, which narrows what a shared cache may reuse across clients that send different values.
 A response a ``render`` function returns itself receives the stamp only when it succeeds and carries ``Cache-Control``, because a browser could otherwise serve a stored copy in place of a zone fetch, while a redirect or an uncached answer is left alone.
 See :doc:`/content/ref/partial-protocol` for the request headers behind that set and what a shared cache does with them.
 
@@ -277,7 +294,7 @@ Form submission path
 
 A form submission enters at ``/_next/form/<str:uid>/``.
 The dispatcher resolves the UID to the registered handler and form class.
-It then resolves the posted origin and asks the page that origin names to authorize the request, so a submission never reaches a handler on behalf of a visitor that page would refuse.
+After the login of the ``Meta`` guard it resolves the posted origin and asks the page that origin names to authorize the request, so a submission never reaches a handler on behalf of a visitor that page would refuse.
 On valid form the handler runs and returns a response that goes back to the browser.
 On invalid form the dispatcher loads the origin page and re-renders it through the same pipeline used for a fresh page request, with the bound form in the template scope.
 

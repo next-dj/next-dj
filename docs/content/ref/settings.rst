@@ -705,7 +705,7 @@ Default value.
 An alias ``DATABASES`` does not declare is skipped, so a project without a database opens no transaction.
 
 ``RULE`` is the dotted path of a callable taking the request and the view kind, and it replaces ``SAFE``, ``UNSAFE``, and ``ALIASES`` when set.
-The kind is ``page`` for a page, ``zone`` for a zone request to a page, ``boundary`` for a boundary reload, ``navigate`` for a client router navigation, or ``action`` for a form action.
+The kind is ``page`` for a page, ``zone`` for a zone request to a page, ``boundary`` for a boundary reload, ``navigate`` for a client router navigation, ``bare`` for any request to a page outside the protocol, or ``action`` for a form action.
 The callable returns the aliases to wrap on entry, or an ``AtomicOverride`` of ``next.transactions`` that names the mode too.
 Its answer passes the same filter as ``ALIASES``, so a single alias name counts as a one-item tuple, an undeclared alias is skipped, and a repeated one opens once.
 An ``AtomicOverride`` with any other mode raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
@@ -1132,7 +1132,7 @@ The string choices of ``SCOPE``, ``FOREIGN``, ``PREFETCH``, ``PRESS``, ``INTERCE
    See :ref:`topics-router-scope`.
 
 ``EXCLUDE``, default ``()``
-   Path prefixes, each starting with ``/``, that the router never takes over, after the prefixes derived from ``STATIC_URL``, ``MEDIA_URL``, and the admin site.
+   Path prefixes, each starting with ``/``, that the router never takes over, after the prefixes derived from ``STATIC_URL``, ``MEDIA_URL``, and, under a ``SCOPE`` other than ``"pages"``, the admin site.
    A prefix matches the start of the URL path, the script prefix included, as plain text, so ``"/docs"`` also covers ``/docs-archive/`` and ``"/docs/"`` covers only that directory.
    A bare ``"/"``, the script prefix, and a repeat of a derived prefix are dropped, and the browser sees the result as ``exclude`` in ``$router``.
    A link under an excluded prefix loads as the browser would load it, and ``SPECULATION`` hands it to the browser's own prefetch.

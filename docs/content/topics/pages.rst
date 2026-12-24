@@ -69,7 +69,7 @@ The steps below use these terms.
 Admission.
    The check every entry to a page asks before the page renders, a visit, a form submission, a zone request, or a boundary reload alike.
    It runs the access rule of the page first, then its guard steps, then loads the :term:`DObject` rows of the other context callables without running their bodies.
-   A row the scope cannot see answers 404 there, on every entry alike.
+   A row the scope cannot see answers 404 there, and an action POST that names the page as its origin answers 400 instead.
 
 Guard step.
    A ``@context(..., guard=True)`` callable, which may refuse the entry and runs on every entry whether the render reads its key or not.
@@ -539,6 +539,26 @@ The method changes what surrounds the render.
 A ``POST`` to the page URL reaches ``render`` and the template, never a form.
 A ``{% form %}`` posts to its own action endpoint, which validates the form, runs the ``@action`` handler, and re-renders the page on a failure, see :doc:`forms/actions`.
 Writes therefore belong in an ``@action`` handler rather than in a ``render`` that branches on ``request.method``.
+
+.. _topics-pages-protocol:
+
+Pages outside the protocol
+--------------------------
+
+A page answers the client router, zone requests, and boundary reloads beside plain visits.
+``page.protocol(enabled=False)`` at the top of a ``page.py`` takes its page and every page below the directory out of that protocol, so each one answers every request as a plain Django view does.
+
+.. code-block:: python
+   :caption: notes/pages/internal/page.py
+
+   from next import page
+
+   page.protocol(enabled=False)
+
+A ``page.protocol(enabled=True)`` in a ``page.py`` below brings a page back.
+Such a page holds no zone and no form, its deferred parts render in place, and the route table does not list it.
+``page.router()`` is a different choice, how the client router treats a page that stays in the protocol.
+See :ref:`ref-pages-protocol` for the full contract and :doc:`/content/howto/hide-a-page` for a page that must answer as a missing address.
 
 .. _topics-pages-view-decorators:
 

@@ -3,11 +3,9 @@ from pathlib import Path
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
-from django.http.response import HttpResponseBase
 
 from next.defer.lifecycle import boundary_token
-from next.lifecycle import PageCall, lifecycle
-from next.partial.headers import partial_intent
+from next.partial.headers import PartialIntent, partial_intent
 from next.requests import (
     PrefetchDepth,
     Purpose,
@@ -17,8 +15,10 @@ from next.requests import (
     purpose_of,
 )
 from next.testing import override_next_settings
-from next.views.kinds import note_purpose, route_request
+from next.views import kinds
+from next.views.kinds import bare_request, note_purpose, page_classifier, route_request
 from tests.support import build_page_request, build_zone_request
+from tests.support.cases.bare import PROBES, Probe
 
 
 _PARTIAL = {"HTTP_X_NEXT_REQUEST": "1"}
@@ -34,16 +34,6 @@ class TestRequestKind:
 def decide_route(request) -> RequestKind:
     """Route `request` and name its kind, as the page view does first."""
     return route_request(request)
-
-
-def gated(request) -> HttpResponseBase | None:
-    """Route `request` and return what the gates of its kind answer before the page."""
-    call = PageCall(request, Path("page.py"), {}, route_request(request), {})
-    for admit in lifecycle.gates(call.kind).admit:
-        early = admit(call)
-        if early is not None:
-            return early
-    return None
 
 
 def token_of(request) -> str | None:
@@ -118,47 +108,51 @@ class TestDecideRoute:
             assert token_of(request) == ""
 
 
-class TestFieldlessUrl:
-    """A page request whose URL carries the token field is sent to the URL without it."""
+class TestBareRequest:
+    """A request to a page outside the protocol is `BARE`, whatever it carries."""
+
+    @pytest.mark.parametrize("probe", PROBES, ids=lambda probe: probe.id)
+    def test_it_keeps_the_intent_of_a_plain_request(self, rf, probe: Probe) -> None:
+        request = rf.get("/", headers=probe.headers)
+        partial_intent(request)
+        assert bare_request(request) is RequestKind.BARE
+        assert partial_intent(request) == PartialIntent(cross_site=probe.foreign)
+        assert (purpose_of(request), depth_of(request)) == (Purpose.DOCUMENT, None)
+        assert token_of(request) is None
+
+
+class TestPageClassifier:
+    """A page is told in or out of the protocol once, a broken one per request."""
+
+    @pytest.fixture()
+    def declared(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+        held = {"enabled": True}
+        monkeypatch.setattr(kinds, "page_protocol", lambda _path: held["enabled"])
+        return held
 
     @pytest.mark.parametrize(
-        ("url", "target"),
+        ("enabled", "expected"),
         [
-            ("/?_nb=1.1.abc&q=x&q=y", "?q=x&q=y"),
-            ("/?a=1&_nb=1.1.abc&%5Fnb=x&b=%C3%A9&c", "?a=1&b=%C3%A9&c"),
-            ("/%C3%A9t%C3%A9/?_nb=t", "?"),
-            ("/?_nb", "?"),
+            pytest.param(True, route_request, id="inside"),
+            pytest.param(False, bare_request, id="outside"),
         ],
     )
-    def test_the_redirect_names_every_other_pair_as_sent(self, rf, url, target) -> None:
-        response = gated(rf.get(url))
-        assert response is not None
-        assert (response.status_code, response["Location"]) == (307, target)
-        assert "no-store" in response["Cache-Control"]
+    def test_a_settled_page_gets_its_classifier(
+        self, declared: dict[str, bool], enabled, expected
+    ) -> None:
+        declared["enabled"] = enabled
+        assert page_classifier(Path("page.py"), settled=True) is expected
 
-    @pytest.mark.parametrize("extra", [{}, _PARTIAL], ids=["page", "partial"])
-    def test_every_kind_a_page_renders_for_is_redirected(self, rf, extra) -> None:
-        request = rf.get("/?_nb=t", HTTP_X_NEXT_ZONE="z", **extra)
-        response = gated(request)
-        assert response is not None
-        assert response.status_code == 307
-
-    def test_a_post_keeps_its_method_and_its_body(self, rf) -> None:
-        response = gated(rf.post("/?_nb=t&q=1", {"note": "hi"}))
-        assert response is not None
-        assert (response.status_code, response["Location"]) == (307, "?q=1")
-
-    @pytest.mark.parametrize("url", ["/", "/?q=x", "/?q=_nb", "/?nb_=1&x_nb=2"])
-    def test_a_url_without_the_field_is_served(self, rf, url) -> None:
-        request = rf.get(url)
-        assert gated(request) is None
-        assert "GET" not in vars(request)
-
-    def test_a_body_field_without_the_switch_is_left_to_the_page(self, rf) -> None:
-        with override_next_settings(DEFER={"TOKENS": {"OPTIONS": {"CARRIER": "body"}}}):
-            request = rf.post("/", {"_nb": "t", "z": "2"})
-            assert gated(request) is None
-        assert dict(request.POST.lists()) == {"_nb": ["t"], "z": ["2"]}
+    def test_an_unsettled_page_asks_the_declaration_again(
+        self, declared: dict[str, bool]
+    ) -> None:
+        classify = page_classifier(Path("page.py"), settled=False)
+        spoken = classify(build_zone_request("z"))
+        declared["enabled"] = False
+        assert (spoken, classify(build_zone_request("z"))) == (
+            RequestKind.ZONE,
+            RequestKind.BARE,
+        )
 
 
 class TestNotePurpose:

@@ -21,7 +21,7 @@ from next.partial.headers import CONTENT_TYPE
 from next.router import ZoneShed
 from next.router.navigation import errs, failed, passed
 from next.testing import AsyncNextClient, NextClient, override_next_settings
-from tests.support import routed, unified_view
+from tests.support import routed, unified_view, write_page
 from tests.support.navigation import NAVIGATION, get_page, navigate, write_layout_page
 
 
@@ -29,7 +29,40 @@ _ERROR_PAGE = (
     "<!doctype html><html><head><title> No \n entry &amp; more </title></head>"
     '<body class="error"><main><p>refused</p></main></body></html>'
 )
-_MISSING = "from django.http import Http404\n@context('boom')\ndef boom():\n    raise Http404('gone')\n"
+_MISSING = """
+from django.http import Http404
+
+from next.pages import context
+
+
+@context("boom")
+def boom():
+    raise Http404("gone")
+"""
+_LOST = """
+from django.http import Http404
+
+
+def render():
+    raise Http404("lost")
+"""
+_DENIED = """
+from django.core.exceptions import PermissionDenied
+
+from next.pages import context
+
+
+@context("boom")
+def boom():
+    raise PermissionDenied
+"""
+_DENYING = """
+from django.core.exceptions import PermissionDenied
+
+
+def render():
+    raise PermissionDenied
+"""
 _GUARDED = (
     "from django.http import HttpResponse\n"
     "@context('gate', guard=True)\n"
@@ -146,14 +179,6 @@ class TestNavigationErrors:
         ops = _envelope(response)["ops"]
         assert ops[0]["html"] == "<main><p>refused</p></main>"
 
-    def test_a_raised_404_is_an_envelope(self, layout_pages: dict[str, Path]) -> None:
-        page_file = write_layout_page(
-            layout_pages["a"].parent.parent / "missing", "<p>{{ boom }}</p>", _MISSING
-        )
-        response = navigate(page_file, "/sec/missing/")
-        assert response.status_code == 404
-        assert _envelope(response)["layouts"] == []
-
     def test_a_guard_answer_past_admission_is_its_response(
         self, layout_pages: dict[str, Path]
     ) -> None:
@@ -164,40 +189,37 @@ class TestNavigationErrors:
         assert response.status_code == 418
         assert _envelope(response)["ops"][0]["html"] == "<p>teapot</p>"
 
-    def test_a_document_leaves_a_raised_404_to_django(
-        self, layout_pages: dict[str, Path]
+    @pytest.mark.parametrize(
+        "ask",
+        [pytest.param(get_page, id="document"), pytest.param(navigate, id="navigate")],
+    )
+    @pytest.mark.parametrize(
+        ("source", "body"),
+        [
+            pytest.param(_MISSING, "<p>{{ boom }}</p>", id="context"),
+            pytest.param(_LOST, None, id="render"),
+        ],
+    )
+    def test_a_404_raised_past_the_access_is_left_to_django(
+        self, tmp_path: Path, ask, source: str, body: str | None
     ) -> None:
-        page_file = write_layout_page(
-            layout_pages["a"].parent.parent / "missing", "<p>{{ boom }}</p>", _MISSING
-        )
+        page_file = write_page(tmp_path, "gone", source, body=body)
         with pytest.raises(Http404):
-            get_page(page_file, "/sec/missing/")
+            ask(page_file, "/gone/")
 
-    def test_a_document_leaves_a_404_raised_by_render_to_django(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("source", "body"),
+        [
+            pytest.param(_DENIED, "<p>{{ boom }}</p>", id="context"),
+            pytest.param(_DENYING, None, id="render"),
+        ],
+    )
+    def test_a_403_raised_past_the_access_is_an_envelope(
+        self, tmp_path: Path, source: str, body: str | None
     ) -> None:
-        directory = tmp_path / "gone"
-        directory.mkdir()
-        page_file = directory / "page.py"
-        page_file.write_text(
-            "from django.http import Http404\n"
-            "def render():\n"
-            "    raise Http404('gone')\n"
-        )
-        with pytest.raises(Http404):
-            get_page(page_file, "/gone/")
-
-    def test_a_404_raised_by_render_is_an_envelope(self, tmp_path: Path) -> None:
-        directory = tmp_path / "lost"
-        directory.mkdir()
-        page_file = directory / "page.py"
-        page_file.write_text(
-            "from django.http import Http404\n"
-            "def render():\n"
-            "    raise Http404('lost')\n"
-        )
-        response = navigate(page_file, "/lost/")
-        assert response.status_code == 404
+        page_file = write_page(tmp_path, "shut", source, body=body)
+        response = navigate(page_file, "/shut/")
+        assert response.status_code == 403
         assert response["Cache-Control"] == "private, no-store"
         assert _envelope(response)["layouts"] == []
 
@@ -214,42 +236,35 @@ class TestNavigationErrors:
         assert response.status_code == 404
         assert _envelope(response)["ops"][0]["html"] == "<p>nope</p>"
 
-    def test_a_static_page_raising_is_an_envelope(self, tmp_path: Path) -> None:
-        directory = tmp_path / "static"
-        directory.mkdir()
-        page_file = directory / "page.py"
-        page_file.write_text(
-            _MISSING.replace("@context", "from next.pages import context\n@context")
-        )
-        (directory / "template.djx").write_text("<p>{{ boom }}</p>")
-        view = unified_view(page, page_file)
-        response = view(RequestFactory().get("/static/", headers=NAVIGATION))
-        assert response.status_code == 404
-
 
 @pytest.fixture()
-def site(layout_pages: dict[str, Path], tmp_path: Path) -> Iterator[Path]:
-    page_file = write_layout_page(
-        layout_pages["a"].parent.parent / "missing", "<p>{{ boom }}</p>", _MISSING
-    )
-    with routed(tmp_path / "pages", ROUTER={"ENABLED": True}):
-        yield page_file
+def site(root: Path) -> Iterator[None]:
+    write_page(root, "missing", _MISSING, body="<p>{{ boom }}</p>")
+    write_page(root, "shut", _DENIED, body="<p>{{ boom }}</p>")
+    with routed(root, ROUTER={"ENABLED": True}):
+        yield
 
 
+@pytest.mark.usefixtures("site")
+@pytest.mark.parametrize(
+    ("url", "status", "enveloped"),
+    [
+        pytest.param("/missing/", 404, False, id="not-found"),
+        pytest.param("/shut/", 403, True, id="denied"),
+    ],
+)
 class TestServedErrors:
     """A navigation error answers alike over WSGI and ASGI."""
 
-    def test_wsgi(self, site: Path) -> None:
-        navigation = NextClient().navigate("/sec/missing/", layouts="")
-        assert navigation.response.status_code == 404
-        assert navigation.envelope is not None
+    def test_wsgi(self, url: str, status: int, enveloped) -> None:
+        navigation = NextClient().navigate(url, layouts="")
+        assert navigation.response.status_code == status
+        assert (navigation.envelope is not None) is enveloped
 
-    def test_asgi(self, site: Path) -> None:
-        navigation = async_to_sync(AsyncNextClient().navigate)(
-            "/sec/missing/", layouts=""
-        )
-        assert navigation.response.status_code == 404
-        assert navigation.envelope is not None
+    def test_asgi(self, url: str, status: int, enveloped) -> None:
+        navigation = async_to_sync(AsyncNextClient().navigate)(url, layouts="")
+        assert navigation.response.status_code == status
+        assert (navigation.envelope is not None) is enveloped
 
 
 @pytest.mark.usefixtures("router_on")

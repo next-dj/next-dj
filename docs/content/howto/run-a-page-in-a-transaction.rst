@@ -60,7 +60,7 @@ Wrap one page
    <p>The invite {{ invite.token }} is accepted.</p>
 
 Every request of the page runs inside one transaction on ``TRANSACTIONS["ALIASES"]``, so a failure in ``grant_seat`` takes the claim back.
-The full page, a zone request, a boundary reload, and a client navigation of the page all read the declaration.
+The full page, a zone request, a boundary reload, and a client navigation of the page all read the declaration, and so does every request to a page outside the protocol.
 ``aliases`` names others.
 
 .. code-block:: python
@@ -152,7 +152,8 @@ An alias ``DATABASES`` does not declare is skipped, so a project without a datab
 A database alias with ``ATOMIC_REQUESTS`` set under a ``SAFE``, ``UNSAFE``, or ``RULE`` that stops following it is reported as :checkcode:`next.transactions.W001`.
 
 ``RULE`` replaces ``SAFE``, ``UNSAFE``, and ``ALIASES`` with a callable.
-The callable takes the request and the kind of the view, which is ``page``, ``zone``, ``boundary``, ``navigate``, or ``action``.
+The callable takes the request and the kind of the view, which is ``page``, ``zone``, ``boundary``, ``navigate``, ``bare``, or ``action``.
+Every request to a page outside the protocol is ``bare``, see :ref:`ref-pages-protocol`.
 It returns the aliases to wrap on entry, or an ``AtomicOverride`` that names the mode as well.
 
 .. code-block:: python

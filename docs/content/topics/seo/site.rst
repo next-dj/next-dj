@@ -120,7 +120,8 @@ A site closed to search
 A site that is not indexable for a request answers that request as follows.
 
 - Every page renders ``<meta name="robots" content="noindex, nofollow">`` in place of the robots directives its metadata declares.
-- Every page response, zone response, and SEO route carries ``X-Robots-Tag: noindex, nofollow``.
+- Every page response, zone response, and SEO route with a status below 400 carries ``X-Robots-Tag: noindex, nofollow``.
+  No engine indexes an error, so a 404 of a page matches the 404 of a missing address.
 - ``/robots.txt`` serves the groups and the ``sitemaps`` of the module ``SEO["ROBOTS"]`` names, without the framework's own ``Sitemap:`` line, and it answers 404 when no module is named.
 - ``/sitemap.xml`` answers 404.
 
@@ -130,7 +131,7 @@ The site rule overrides the page, so a page cannot opt back into the index on a 
 A site that only ``DEBUG`` closes, under the ``"auto"`` rule, still serves ``/sitemap.xml`` and its own ``/robots.txt`` for a preview, both under ``X-Robots-Tag: noindex, nofollow``.
 An explicit ``False`` or a callable answering false serves the closed documents above.
 
-Responses the framework does not build, the admin, an API view, or the media files, get the same header from ``RobotsHeaderMiddleware``.
+Responses the framework does not build, the admin, an API view, or the media files, get the same header from ``RobotsHeaderMiddleware``, and so do the error responses.
 The middleware stands below the static file middleware, so a public static site answered before it carries no ``noindex``, see the recipe in :doc:`robots`.
 
 .. code-block:: python

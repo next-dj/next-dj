@@ -127,7 +127,8 @@ HTTP 400 from form submission
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The dispatcher rejected the request because ``_next_form_origin`` is missing or does not resolve against the URLconf.
-Every action POST needs the field, and the 400 answers before any access check, guard, or handler runs.
+Every action POST needs the field.
+The same 400 answers an origin page that is outside the protocol or raises ``Http404`` for the visitor, see :doc:`/content/security/actions`.
 Always render the form through ``{% form "name" %}`` or include both ``csrf_token`` and the ``_next_form_origin`` field by hand, set to the URL path of the page with its query string, which ``{{ request.get_full_path }}`` produces, see :doc:`/content/security/csrf-and-forms`.
 A form rendered by a hand-written view re-renders only when that view carries a ``next_page_path`` attribute, see :ref:`topics-forms-templates-handwritten-views`.
 With the page tree inside :func:`django.conf.urls.i18n.i18n_patterns` and ``include("next.urls")`` outside it, the same 400 appears when the language of the visitor differs from the one of the page, because the action URL carries no prefix to read the language from.

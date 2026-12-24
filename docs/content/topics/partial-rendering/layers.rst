@@ -75,7 +75,8 @@ The template of the intercept renders the forms and actions of its own ``page.py
 A form posts with the origin of the target, and ``zone=`` on its ``{% form %}`` adds the ``X-Next-Zone`` of the intercept zone that holds it.
 A form without ``zone=`` names no zone, so its POST is the POST of the target page, and :checkcode:`next.partial.E023` refuses one whose action belongs to the ``page.py`` of a guarded intercept, since dispatch answers it 403.
 The server picks the page that serves that zone over the origin, and the dispatcher asks the joined rule of the intercept before the handler runs.
-A refusal answers its 403 or 404, the response a guard step returned, or a login redirect back to the page under the modal, and a refused POST writes nothing.
+A refusal answers its 403, the response a guard step returned, or a login redirect back to the page under the modal, and a refused POST writes nothing.
+An ``Http404`` of that rule answers the POST with 400, see :doc:`/content/security/actions`.
 An action declared in the ``page.py`` of the intercept reaches the directory of its target, so the modal posts it with the origin of the target.
 An invalid form re-renders the intercept zone, an action that returns ``None`` morphs it, and a wizard step advances inside it.
 ``Patches.morph_zone(zone)`` on such a request renders an intercept zone the origin page lacks, after the intercept page admits a GET visit of the posted origin.

@@ -11,13 +11,19 @@ from .manager import page
 from .metadata.nodes import BreadcrumbsNode, MetadataNode
 from .nodes import EndNode, FailedNode, LayoutSlotNode, PageBoundaryNode, boundary_reads
 from .ports import PageScanImpl
+from .protocol import protocol_declaration
 from .transactions import transaction_declaration
 
 
 manifest = Manifest(
     "pages",
     ports=(Bind(page_scan_slot, PageScanImpl()),),
-    declarations=(transaction_declaration, compress_declaration, defer_declaration),
+    declarations=(
+        transaction_declaration,
+        compress_declaration,
+        defer_declaration,
+        protocol_declaration,
+    ),
     reads=(
         (LayoutSlotNode, own_reads),
         (EndNode, own_reads),

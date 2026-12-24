@@ -39,6 +39,7 @@ from next.forms.transport import (
     rotation_refused,
     tunneled,
 )
+from next.forms.uid import posted_origin_path
 from next.pages import page
 from next.pages.grants import forget_result, spend_grants
 from next.pages.graph import GuardAnswer
@@ -66,7 +67,6 @@ from .permissions import (
 )
 from .responses import (
     HTTP_ERROR_FLOOR,
-    MISSING_ORIGIN,
     NO_ORIGIN_PAGE,
     ActionOutcome,
     ActionOutcomeKind,
@@ -75,6 +75,7 @@ from .responses import (
     lay_error,
     normalize_handler_response,
     refusable,
+    refused_origin,
     send_success_message,
 )
 from .wizard import dispatch_wizard, maybe_validate_only
@@ -230,18 +231,31 @@ class FormActionDispatch:
     ) -> "HttpResponseBase":
         """Answer the outcome of the action, or the denial that came in place of one.
 
-        A guard step a render inside the handler asks again may deny it midway.
+        The `Meta` login comes before the origin, so an anonymous POST gets one answer.
         """
+        guard = guard_rule(meta)
+        login = check_login(request, guard)
+        if login is not None:
+            return backend.shape_response(
+                request,
+                ActionOutcome(
+                    kind=ActionOutcomeKind.DENIED,
+                    action_name=action_name,
+                    uid=meta.uid,
+                    raw=login,
+                    origin=posted_origin_path(request),
+                ),
+            )
         origin_match = form_origin(request)
         if origin_match is None:
-            raise BadRequest(MISSING_ORIGIN)
+            raise refused_origin(request)
         state = DispatchState(
             url_kwargs=dict(origin_match.url_kwargs),
             dep_cache={},
             dep_stack=[],
             uid=meta.uid,
             origin_match=origin_match,
-            guard=guard_rule(meta),
+            guard=guard,
         )
         try:
             routed = FormActionDispatch._authorized(
@@ -367,13 +381,7 @@ class FormActionDispatch:
         action_name: str,
         state: "DispatchState",
     ) -> "HttpResponseBase | None":
-        """Return the denial of the `Meta` login, the owner, the origin page or a perm.
-
-        The login reads no row, so an anonymous flood never reaches an admission.
-        """
-        denial: HttpResponseBase | None = check_login(request, state.guard)
-        if denial is not None:
-            return denial
+        """Return the denial of the origin page or the owner, raising that of a perm."""
         denial = check_tree_access(
             request,
             meta,

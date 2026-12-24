@@ -25,6 +25,7 @@ from next.pages.codes import (
 from next.pages.guards import scans_as_refusal
 from next.pages.loaders import PAGE_MODULE, in_page_tree, layout_chain, load_page_module
 from next.pages.manager import page
+from next.pages.protocol import page_protocol
 from next.pages.skeletons import PAGE_BODY, declared_zones
 from next.permissions.access import declarations, declared, declared_files
 from next.permissions.manager import permission_manager
@@ -163,7 +164,9 @@ def check_declaring_modules(*args: object, **kwargs: object) -> list[CheckMessag
 
 
 def _hosts_zone(page_path: Path) -> bool:
-    """Return whether the body of a page or a layout over it declares a zone."""
+    """Return whether a zone of a page or a layout over it may be asked for."""
+    if not page_protocol(page_path):
+        return False
     directory = page_path.parent
     sources = (directory / PAGE_BODY, page_path, *layout_chain(page_path))
     return any(declared_zones(source) for source in sources)

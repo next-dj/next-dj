@@ -41,6 +41,7 @@ Page declaration
 ``navigate=False`` answers every navigation with a hard load of the URL and refuses every prefetch.
 ``prefetch=False`` answers a prefetch ``204`` with an empty body before any render, and ``snapshot=False`` keeps the page out of the history snapshots.
 The declaration binds its own page alone, the last call of a module wins, and an edited ``page.py`` that drops the call stops applying it once the module loads again.
+It takes no effect on a page outside the protocol, see :ref:`ref-pages-protocol`.
 A flag that is no bool raises :exc:`~django.core.exceptions.ImproperlyConfigured` and a call inside a function raises ``DeclarationOutsideModuleError`` when the module runs, while a call outside a ``page.py`` declares nothing and is reported by :checkcode:`next.router.E001`.
 
 .. _ref-router-takeover:
@@ -57,7 +58,7 @@ The router listens for clicks and ``GET`` form submits on the document and takes
 - No ancestor of the link, the link included, carries ``data-next-router="off"``, ``data-next-layer``, ``data-next-merge``, ``data-next-fetch``, ``data-next-retry``, or a ``data-next-reload`` outside a zone or a boundary wrapper.
   The layer, pagination, boundary, and reload controls of :doc:`/content/topics/partial-rendering/index` and :doc:`/content/topics/boundaries/index` keep their own behaviour.
 - The scope admits the URL, see :ref:`topics-router-scope`.
-- The path starts with none of the excluded prefixes, which are the paths of ``STATIC_URL`` and ``MEDIA_URL``, the admin site when ``django.contrib.admin`` is installed and mounted, and every prefix ``ROUTER["EXCLUDE"]`` adds.
+- The path starts with none of the excluded prefixes, which are the paths of ``STATIC_URL`` and ``MEDIA_URL``, under a scope other than ``"pages"`` the admin site when ``django.contrib.admin`` is installed and mounted, and every prefix ``ROUTER["EXCLUDE"]`` adds.
 - The tab has not already learned that the URL answers no navigation envelope, see :ref:`topics-router-foreign`.
 
 A ``GET`` form follows the same rules when its ``target`` stays in the page and the form itself carries none of ``data-next-action``, ``data-next-target``, ``data-next-trigger``, and ``data-next-validate``, the marks of a form that an action or a filter submits.
@@ -244,10 +245,13 @@ A slot morph targets ``{"slot": id}``, a body morph ``{"body": true}``, and a ha
    * - ``3xx``
      - Any other redirect the page or its access rules answered with, which the browser fetch follows.
    * - ``4xx`` or ``5xx`` envelope
-     - An error the page or its access rules answered with, the error page replacing the body under the status it carries.
+     - An error the page or its access rules answered with, a raised ``Http404`` aside, the error page replacing the body under the status it carries.
        An error response that streams, or one with an inline script the swap would not run, is sent as it is.
+   * - ``404``
+     - A raised ``Http404``, answered by Django as a ``text/html`` page with no header of the framework, which the router shows in place.
 
-Every answer is sent ``private, no-store`` and carries ``Vary`` over the partial headers, ``X-Next-Navigate``, ``X-Next-Layouts``, and ``X-Next-Prefetch`` included.
+The page access check comes first, so these answers reach only a visitor the page admits, and a page outside the protocol gives none of them.
+Every answer but that 404 is sent ``private, no-store`` and carries ``Vary`` over the partial headers, ``X-Next-Navigate``, ``X-Next-Layouts``, and ``X-Next-Prefetch`` included.
 Under ``DEBUG`` a rendered navigation names its cut in the ``X-Next-Navigate`` response header.
 
 ``X-Next-Router`` carries the directives of a response, comma separated.
@@ -266,7 +270,8 @@ The init script carries ``data-next-init`` whatever ``init_template`` spells, so
    ``scope``, ``exclude``, ``foreign``, ``prefetch``, ``prefetch_delay``, ``prefetch_ttl``, ``prefetch_shell_ttl``, ``prefetch_entries``, ``press``, ``snapshots``, ``progress``, ``progress_delay``, ``transitions``, and ``intercept`` copy the ``ROUTER`` keys of the same name.
    The string choices are the values of ``RouterScope``, ``PrefetchMode``, ``PressMode``, ``ForeignMode``, and ``InterceptMode`` of ``next.conf.router``.
 
-   ``exclude`` lists the derived prefixes of ``STATIC_URL``, ``MEDIA_URL``, and the admin site first, the admin at its address in the URLconf of the request.
+   ``exclude`` lists the derived prefixes of ``STATIC_URL`` and ``MEDIA_URL`` first, and under a scope other than ``"pages"`` the admin site, at its address in the URLconf of the request.
+   Under ``"pages"`` the route table bounds the router, so no document names the admin.
    ``routes`` stands in place of ``scope`` under the ``pages`` scope and holds the URL of the route table of the visitor, ``null`` while the URLconf of the request does not include ``next.urls``.
    The integers ``prefetch_ttl``, ``prefetch_shell_ttl``, and the other second counts are written without a fraction when they are whole.
    The most layouts a navigation declares, ``32``, is ``next.router.markers.MAX_LAYOUTS``, which the runtime reads from its generated protocol module.
@@ -283,6 +288,8 @@ Route table
 ``next.urls`` serves the route table of the requesting visitor at ``_next/routes/<digest>/``, URL name ``next:routes``, as ``application/json``.
 The digest is the first eight hex characters of the SHA-256 of the body, which the answer caches ``public, max-age=31536000, immutable`` while every row shows to everyone and ``private, max-age=31536000, immutable`` otherwise, and a request naming another digest gets the table of the visitor with ``private, no-cache``.
 The view is marked with ``open_view``, so ``LoginRequiredMiddleware`` lets a visitor who is not signed in fetch their table and ``manage.py permissions`` prints it ``public``.
+The view answers 404 while ``ROUTER["ENABLED"]`` is off or ``ROUTER["SCOPE"]`` is other than ``"pages"``, since no document names a table then.
+No row stands for a page outside the protocol or for a route of an ``AdminSite``, under any form.
 The body holds ``base``, ``slash``, and ``routes``.
 ``base`` is the script prefix, ``slash`` tells whether ``APPEND_SLASH`` and ``CommonMiddleware`` redirect a path without its slash, and ``routes`` holds one string per row in resolution order.
 

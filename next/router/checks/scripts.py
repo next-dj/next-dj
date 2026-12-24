@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING, Final
 from next.checks import NEXT, register
 from next.conf.router import router_enabled
 from next.discovery import get_template_djx_paths_for_watch
+from next.pages.checks.protocol import bare_pages
 from next.pages.loaders import template_source
+from next.pages.paths import page_template_path
 from next.router.codes import W_ROUTER_INLINE_SCRIPT_NO_NONCE
 
 from .layouts import layouts
@@ -44,8 +46,9 @@ def _inline_scripts(text: str) -> int:
 
 
 def _templates() -> Iterable[Path]:
-    """Return every page and layout template of the page trees, sorted."""
-    return sorted({*get_template_djx_paths_for_watch(), *layouts()})
+    """Return every page and layout template a navigation may insert, sorted."""
+    bare = set(map(page_template_path, bare_pages()))
+    return sorted(({*get_template_djx_paths_for_watch()} - bare).union(layouts()))
 
 
 @register(NEXT)

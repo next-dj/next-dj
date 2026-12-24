@@ -27,6 +27,7 @@ from next.pages import page
 from next.pages.access import anonymous_admitted, page_access
 from next.pages.metadata.hreflang import x_default_url
 from next.pages.metadata.normalize import X_DEFAULT
+from next.pages.protocol import page_protocol
 from next.urls.reverse import page_reverse_in
 
 from .discovery import declared_cache
@@ -181,6 +182,7 @@ def listed_trails(
 ) -> list[str]:
     """Return the static trails a sitemap lists, past exclusions, noindex and login.
 
+    A page outside the protocol is left out, so only an items callable names it.
     `noindex` reads a page's noindex, and a system check passes one that never raises.
     """
     return [
@@ -188,6 +190,7 @@ def listed_trails(
         for trail, page_path in trails.items()
         if not is_dynamic_trail(trail)
         and not is_excluded(trail, exclude)
+        and page_protocol(page_path)
         and anonymous_admitted(page_access(page_path))
         and not noindex(page_path)
     ]

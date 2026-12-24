@@ -590,12 +590,12 @@ class TestObjectRule:
         origin = f"/{trail}/{group.pk}/"
         _assert_status(_post(root, "visitor", action, origin), status, origin)
 
-    def test_a_hidden_row_is_a_404(self, tmp_path: Path) -> None:
+    def test_an_origin_of_a_hidden_row_is_a_400(self, tmp_path: Path) -> None:
         add_perm(_READ, lambda _user, _obj: True)
         group = Group.objects.create(name="other:acme")
         root = _OBJECTS.write(tmp_path / "pages")
         response = _post(root, "visitor", "owner_note", f"/owner/{group.pk}/")
-        assert response.status_code == 404
+        assert response.status_code == 400
 
     def test_an_origin_without_the_kwarg_is_a_400(self, tmp_path: Path) -> None:
         add_perm(_READ, lambda _user, _obj: True)

@@ -11,6 +11,7 @@ from next.checks import NEXT, register
 from next.conf.defer import backend_paths
 from next.defer.codes import W_DEFER_DURABLE_WITH_CONNECTION_STATE
 from next.pages.checks.contexts import load_routed_pages
+from next.pages.checks.protocol import bare_pages
 from next.pages.loaders import load_page_module, page_boundaries, serves
 from next.pages.manager import page
 
@@ -28,10 +29,16 @@ def _source_file(func: object) -> Path | None:
 
 
 def _deferred_page_sources() -> Iterator[Path | None]:
-    """Yield each page with a page boundary and the files of its deferred callables."""
+    """Yield each page a job renders and the files of the callables it defers.
+
+    A page outside the protocol renders its page boundary in place, so no job does.
+    """
+    bare = set(bare_pages())
     for _url, page_path in load_routed_pages() or []:
         chain = page_boundaries(page_path)
-        if not (chain.deferred and serves(page_path, *load_page_module(page_path))):
+        if page_path in bare or not (
+            chain.deferred and serves(page_path, *load_page_module(page_path))
+        ):
             continue
         yield page_path
         plan = page.gating_plan(page_path, chain)

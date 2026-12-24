@@ -3,13 +3,16 @@ from unittest import mock
 
 import pytest
 from django.core.exceptions import PermissionDenied
+from django.http import Http404
 
+from next.pages import page
 from next.pages.loaders import load_python_module_memo
+from next.pages.signals import page_access_denied
 from next.partial import lifecycle as partial_lifecycle
 from next.partial.headers import VARY_HEADERS, partial_intent
 from next.requests import RequestKind
-from next.testing import envelope_of
-from next.views import page_view, pages as view_pages
+from next.testing import capture_signals, envelope_of
+from next.views import kinds as view_kinds, page_view, pages as view_pages
 from tests.support import (
     build_nested_page,
     build_page_request,
@@ -19,6 +22,8 @@ from tests.support import (
     unified_view,
     write_page,
 )
+from tests.support.cases.bare import PROBES, Probe
+from tests.support.cases.protocol import HIDING_GUARD
 from tests.support.views import ZONE_HTML, ZONED_BODY, write_dynamic_page
 
 
@@ -337,12 +342,11 @@ class TestViewFollowsTheRouteDecision:
         self, page_instance, tmp_path
     ) -> None:
         page_file = build_nested_page(tmp_path, body=ZONED_BODY)
-        view = unified_view(page_instance, page_file)
 
         with mock.patch.object(
-            view_pages, "route_request", return_value=RequestKind.PAGE
+            view_kinds, "route_request", return_value=RequestKind.PAGE
         ):
-            response = view(build_zone_request("z"))
+            response = unified_view(page_instance, page_file)(build_zone_request("z"))
 
         assert response.content.startswith(b"<html><main>a ")
 
@@ -350,14 +354,28 @@ class TestViewFollowsTheRouteDecision:
         self, page_instance, tmp_path
     ) -> None:
         page_file = write_dynamic_page(tmp_path / "dynamic")
-        view = unified_view(page_instance, page_file)
 
         with mock.patch.object(
-            view_pages, "route_request", return_value=RequestKind.PAGE
+            view_kinds, "route_request", return_value=RequestKind.PAGE
         ):
-            response = view(build_zone_request("z"))
+            response = unified_view(page_instance, page_file)(build_zone_request("z"))
 
         assert response.content == b"<p>dynamic</p>"
+
+
+@pytest.mark.usefixtures("router_on")
+@pytest.mark.parametrize("probe", PROBES, ids=lambda probe: probe.id)
+def test_a_404_of_a_guard_is_announced_before_it_is_raised(
+    tmp_path, rf, probe: Probe
+) -> None:
+    page_file = write_page(tmp_path, "", HIDING_GUARD, body=ZONED_BODY)
+    view = unified_view(page, page_file)
+    with capture_signals(page_access_denied) as recorder, pytest.raises(Http404):
+        view(rf.get("/", headers=probe.headers))
+    assert [
+        (event.kwargs["file_path"], event.kwargs["status"], event.kwargs["reason"])
+        for event in recorder.events
+    ] == [(page_file, 404, "not_found")]
 
 
 class TestPlainPageRequest:

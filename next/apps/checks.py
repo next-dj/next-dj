@@ -22,7 +22,7 @@ from next.djx import (
     backend,
     backends,
 )
-from next.urlconfs import routed_views, served_urlconfs
+from next.urlconfs import admin_site, routed_views, served_urlconfs
 
 from .areas import CODE_MODULES
 from .codes import (
@@ -40,7 +40,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from django.apps import AppConfig
-    from django.contrib.admin import AdminSite
     from django.db.models import Model
     from django.template import Library
 
@@ -206,8 +205,7 @@ def _late_admin() -> AppConfig | None:
 def _unrouted_model() -> type[Model] | None:
     """Return a model a routed admin site registers and routes no view of, if any."""
     views = [view for urlconf in served_urlconfs() for view in routed_views(urlconf)]
-    # Django marks each admin view with the site and the model admin it belongs to.
-    sites: set[AdminSite | None] = {getattr(view, "admin_site", None) for view in views}
+    sites = {admin_site(view) for view in views}
     admins = {getattr(view, "model_admin", None) for view in views}
     routed = {held.model for held in admins if held is not None}
     lost = (

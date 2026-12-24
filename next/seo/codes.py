@@ -100,7 +100,8 @@ W_SITEMAP_DYNAMIC_ROUTE_UNLISTED: Final = CheckCode("next.seo.W003")
 """A dynamic route of a tree with a `sitemap.py` has no `@sitemap.items` callable.
 
 The route matches no `exclude` glob and is not `noindex` by its static metadata, so the
-sitemap lists no URL for it until an `@sitemap.items` callable names it.
+sitemap lists no URL for it until an `@sitemap.items` callable names it. The check skips
+a page `page.protocol(enabled=False)` takes out, as it hides its address.
 """
 
 W_SITEMAP_NOINDEX_ITEMS: Final = CheckCode("next.seo.W004")

@@ -84,6 +84,7 @@ class TestRegistry:
             "transaction",
             "compress",
             "defer",
+            "protocol",
             "router",
         ]
 

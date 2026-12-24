@@ -1,15 +1,10 @@
-from django.http import HttpRequest, HttpResponse
-from obs.exporter import check_scrape
+from django.http import HttpResponse
 from prometheus_client import CONTENT_TYPE_LATEST
 
-from next import Depends, context
+from next import Depends, page
 
 
-@context("scrape_admitted", guard=True)
-def scrape_admitted(request: HttpRequest) -> bool:
-    """Refuse an action or a morph that names this page without an admitted scrape."""
-    check_scrape(request)
-    return True
+page.protocol(enabled=False)
 
 
 def render(exposition: bytes = Depends("exposition")) -> HttpResponse:

@@ -156,6 +156,19 @@ with `zone=` sends `X-Next-Zone`, so dispatch finds no intercept serving the POS
 the modal and refuses it with a 403 before the handler runs.
 """
 
+E_ZONE_OUTSIDE_PROTOCOL: Final = CheckCode("next.partial.E024")
+"""The composed template of a page outside the protocol declares a `{% zone %}`.
+
+`page.protocol(enabled=False)` of the page or of the nearest `page.py` above it that
+calls `page.protocol()` applies. The page answers a zone request with its document, so
+the client loads the page again, on every interval where the zone sets `poll=`. A zone
+counts in the page template and in every layout around it, and a `{% more %}` declares
+one as well. A page with a `render()` is skipped, as it may answer without a layout, and
+an intercept page is `next.pages.E062`. Cutting the layout away, moving the zone out of
+it or `page.protocol(enabled=True)` clears it. The checks of how a zone, a `{% more %}`
+or a looped form renders in a partial request skip a page outside the protocol.
+"""
+
 W_WITH_OVER_ZONE: Final = CheckCode("next.partial.W001")
 """A `{% zone %}` is a direct child of a `{% with %}` block.
 
@@ -241,6 +254,7 @@ __all__ = [
     "E_ZONE_IN_DECIDING_BLOCK",
     "E_ZONE_IN_FOR",
     "E_ZONE_IN_IF",
+    "E_ZONE_OUTSIDE_PROTOCOL",
     "W_ASSET_VERSION_FROZEN",
     "W_FORM_BACKEND_NOT_AWARE",
     "W_FORM_IN_FOR_NO_KEY",

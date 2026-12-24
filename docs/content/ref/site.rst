@@ -34,8 +34,9 @@ The robots header
 ~~~~~~~~~~~~~~~~~
 
 ``stamp_site_robots(response, request)`` overwrites ``X-Robots-Tag`` with ``noindex, nofollow`` while the site is closed for the request, and ``site_robots`` wraps a view so everything it answers is stamped.
+Both leave a response with a status of 400 or above as it is, which ``reads_robots(response)`` decides.
 The page responses, the zone responses, and the SEO routes are stamped this way.
-``RobotsHeaderMiddleware`` stamps every response that passes it, for the form dispatch, the streams, the admin, an API, and the media files.
+``RobotsHeaderMiddleware`` stamps every response that passes it, whatever its status, for the form dispatch, the streams, the admin, an API, and the media files.
 A response a middleware above it answers never passes it, so it stands below a static file middleware whose files stay indexable.
 
 .. automodule:: next.site.headers

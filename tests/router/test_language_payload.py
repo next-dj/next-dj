@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from django.test import Client
 
@@ -12,6 +14,10 @@ def _router(client: Client, code: str) -> dict[str, object]:
     return init_payload(document)["$router"]
 
 
+def _admin(entry: dict[str, object]) -> list[str]:
+    return [prefix for prefix in entry["exclude"] if prefix.endswith("/admin/")]
+
+
 @pytest.mark.parametrize(
     "order",
     [
@@ -19,29 +25,35 @@ def _router(client: Client, code: str) -> dict[str, object]:
         pytest.param(("fr", "en"), id="french-first"),
     ],
 )
-def test_each_language_names_its_own_route_table_and_exclusions(
-    tmp_path, order
-) -> None:
-    app = write_app(tmp_path, "guide", {"pages": ("about",)})
-    (app / "pages" / "layout.djx").write_text(ROOT_LAYOUT)
-    urlconf = write_language_urlconf(
-        tmp_path, 'path("admin/", admin.site.urls)', 'path("", include("next.urls"))'
-    )
-    client = Client()
+class TestEachLanguage:
+    """A document names the route table or the exclusions of its own language."""
 
-    with two_languages(
-        tmp_path,
-        "django.contrib.admin.apps.SimpleAdminConfig",
-        "guide",
-        urlconf=urlconf,
-        framework={"ROUTER": {"ENABLED": True}},
-    ):
-        entries = [_router(client, code) for code in order]
+    def _entries(
+        self, root: Path, order: tuple[str, ...], **router: object
+    ) -> list[dict[str, object]]:
+        app = write_app(root, "guide", {"pages": ("about",)})
+        (app / "pages" / "layout.djx").write_text(ROOT_LAYOUT)
+        urlconf = write_language_urlconf(
+            root, 'path("admin/", admin.site.urls)', 'path("", include("next.urls"))'
+        )
+        client = Client()
+        with two_languages(
+            root,
+            "django.contrib.admin.apps.SimpleAdminConfig",
+            "guide",
+            urlconf=urlconf,
+            framework={"ROUTER": {"ENABLED": True, **router}},
+        ):
+            return [_router(client, code) for code in order]
 
-    tables = [entry["routes"].partition("_next/")[0] for entry in entries]
-    excluded = [
-        [prefix for prefix in entry["exclude"] if prefix.endswith("/admin/")]
-        for entry in entries
-    ]
-    assert tables == [f"/{code}/" for code in order]
-    assert excluded == [[f"/{code}/admin/"] for code in order]
+    def test_the_table_is_its_own_and_no_admin_is_named(self, tmp_path, order) -> None:
+        entries = self._entries(tmp_path, order)
+        tables = [entry["routes"].partition("_next/")[0] for entry in entries]
+        assert tables == [f"/{code}/" for code in order]
+        assert [_admin(entry) for entry in entries] == [[], []]
+
+    def test_the_admin_is_excluded_by_its_own_prefix(self, tmp_path, order) -> None:
+        entries = self._entries(tmp_path, order, SCOPE="all")
+        assert [_admin(entry) for entry in entries] == [
+            [f"/{code}/admin/"] for code in order
+        ]

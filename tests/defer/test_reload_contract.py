@@ -365,10 +365,13 @@ class TestPageAdmission:
         assert response[RELOAD_HEADER] == REFUSED_SIGNAL
         assert b"card" not in response.content
 
-    def test_a_guard_404_answers_as_the_page_does(self, gated: Path) -> None:
+    def test_a_guard_404_carries_no_header_of_a_reload(self, gated: Path) -> None:
         response = self._reload_gated(gated, "gone")
         assert response.status_code == 404
-        assert "no-store" in response["Cache-Control"]
+        assert "Cache-Control" not in response
+        assert RELOAD_HEADER not in response
+        assert "X-Next-Boundary" not in response.get("Vary", "")
+        assert RENDERED == [""]
 
     def test_a_guard_redirect_reaches_the_client_private(self, gated: Path) -> None:
         response = self._reload_gated(gated, "away")

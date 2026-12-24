@@ -24,6 +24,7 @@ from next.pages.codes import (
     E_INTERCEPT_DEFINES_RENDER,
     E_INTERCEPT_KWARG_MISSING,
     E_INTERCEPT_NESTED,
+    E_INTERCEPT_OUTSIDE_PROTOCOL,
     E_INTERCEPT_TARGET_UNROUTED,
     W_INTERCEPT_INERT_DECLARATION,
     W_INTERCEPT_LAYOUT_INERT,
@@ -32,6 +33,7 @@ from next.pages.errors import PageMetadataShapeError
 from next.pages.loaders import load_page_module, serves
 from next.pages.manager import page
 from next.pages.metadata.normalize import normalize_metadata
+from next.pages.protocol import page_protocol
 from next.ports import route_access_slot
 from next.utils import LAYOUT_TEMPLATE
 
@@ -113,15 +115,28 @@ def _read_targeted() -> tuple[ServedIntercept, ...]:
 _targeted: RunMemo[tuple[ServedIntercept, ...]] = RunMemo()
 
 
-def targeted_intercepts() -> Iterator[ServedIntercept]:
-    """Yield every intercept page that loads and whose target its tree routes.
-
-    A broken `page.py` goes to the import check, a missing target to `next.pages.E044`.
-    """
+def _loaded_intercepts() -> tuple[ServedIntercept, ...]:
+    """Return every intercept page over a routed target, read once per run."""
     route_manager, _errors = get_route_manager()
     if route_manager is None:
-        return
-    yield from _targeted.get(route_manager, _read_targeted)
+        return ()
+    return _targeted.get(route_manager, _read_targeted)
+
+
+def targeted_intercepts() -> Iterator[ServedIntercept]:
+    """Yield every intercept page that loads and whose target may ask it for a zone.
+
+    A broken `page.py` goes to the import check, a missing target to `next.pages.E044`
+    and a target outside the protocol to `next.pages.E062`.
+    """
+    for served in _loaded_intercepts():
+        if page_protocol(served.target):
+            yield served
+
+
+def intercept_targets() -> Mapping[Path, Path]:
+    """Return the page whose view answers for each intercept page, its target."""
+    return {served.hit.file: served.target for served in _loaded_intercepts()}
 
 
 def served_intercepts() -> Iterator[ServedIntercept]:
@@ -372,6 +387,42 @@ def check_intercept_inert_declarations(
     return warnings
 
 
+def _outside_error(served: ServedIntercept) -> CheckMessage | None:
+    """Return `next.pages.E062` for an intercept or a target outside the protocol."""
+    file, target = served.hit.file, served.target
+    if not page_protocol(target):
+        problem = (
+            f"over {target}, which is outside the protocol and answers a zone request "
+            "with its own document, so the intercept never opens"
+        )
+        page_path = target
+    elif not page_protocol(file):
+        problem = (
+            f"over {target} from outside the protocol, yet the target is in it and "
+            "answers its zone requests, so the declaration hides nothing"
+        )
+        page_path = file
+    else:
+        return None
+    return E_INTERCEPT_OUTSIDE_PROTOCOL.emit(
+        f"The intercept page {file} serves {problem}.",
+        hint=f"Call page.protocol(enabled=True) in {page_path}, or remove the "
+        "intercept.",
+        obj=str(file),
+    )
+
+
+@register(NEXT)
+def check_intercept_protocol(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Flag an intercept or a target outside the protocol (`next.pages.E062`)."""
+    return [
+        error
+        for served in _loaded_intercepts()
+        if serves(served.hit.file, served.module, None)
+        and (error := _outside_error(served)) is not None
+    ]
+
+
 @register(NEXT)
 def check_intercept_layouts(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn about a `layout.djx` inside an intercept directory (`next.pages.W026`)."""
@@ -403,11 +454,13 @@ __all__ = [
     "ServedIntercept",
     "check_intercept_inert_declarations",
     "check_intercept_layouts",
+    "check_intercept_protocol",
     "check_intercept_render",
     "check_intercept_scope",
     "check_intercept_targets",
     "check_intercept_url_kwargs",
     "check_nested_intercepts",
+    "intercept_targets",
     "joined",
     "routed_trails",
     "served_intercepts",

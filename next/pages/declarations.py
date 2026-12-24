@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, cast, override
 from django.core.exceptions import ImproperlyConfigured
 
 from next.caches import PageCache, lock
+from next.conf.shapes import flag
 from next.introspect import refused_declaration, registering_site
 from next.permissions.access import declaring
 from next.utils import template_edits_watched
@@ -47,6 +48,14 @@ class Inherit(enum.StrEnum):
 
     MERGE = "merge"
     """Every `page.py` at or above the page folds in, the root first, as `headers`."""
+
+
+def switch(*, enabled: bool) -> bool:
+    """Return the choice `enabled` makes, raising `ValueError` for a non-bool."""
+    if not flag(enabled):
+        msg = f"enabled must be True or False, got {enabled!r}"
+        raise ValueError(msg)
+    return enabled
 
 
 class _Call:
@@ -141,6 +150,10 @@ class PageDeclaration[**P, T]:
         if held is None or held[0] != stamp:
             held = self._held[file_path] = (stamp, self._read(file_path))
         return held[1]
+
+    def declared(self, file_path: Path) -> bool:
+        """Return whether the latest load of the `page.py` at `file_path` calls it."""
+        return self._current(file_path) is not _MISSING
 
     def outside(self) -> tuple[Path, ...]:
         """Return each module other than a `page.py` that made the call."""
@@ -293,4 +306,5 @@ __all__ = [
     "PageDeclarationRegistry",
     "page_declarations",
     "register_declaration",
+    "switch",
 ]

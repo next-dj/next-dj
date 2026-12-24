@@ -42,7 +42,7 @@ def _settled() -> _Rule:
 class RobotsHeaderMiddleware:
     """Stamp `X-Robots-Tag: noindex, nofollow` on every response of a closed site.
 
-    Pages and framework routes set it already, so this covers admin, API and media.
+    Pages and framework routes set it below 400. This adds errors, admin, API, media.
     """
 
     sync_capable: ClassVar[bool] = True

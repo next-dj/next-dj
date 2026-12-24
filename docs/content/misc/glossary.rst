@@ -152,7 +152,7 @@ Terms used throughout the next.dj documentation.
 
    gate
       What one :term:`participant` does to a request of one :term:`request kind` before the page is read, a ``next.lifecycle.Gate``.
-      Its ``admit`` answers a request that needs no render, its ``visit`` names the URL the page access asks as a GET visit, its ``refuse`` shapes an access refusal, and ``serves`` answers the kind with no page template.
+      Its ``pick`` names the page whose access is asked, its ``visit`` names the URL that access asks as a GET visit, its ``refuse`` shapes an access refusal, its ``preempt`` answers an admitted request without a render, and ``serves`` answers the kind with no page template.
       See :ref:`internals-request-lifecycle-participants`.
 
    guard
@@ -327,7 +327,7 @@ Terms used throughout the next.dj documentation.
       The dependency cache a form dispatch attaches to the request, shared by its handler and by the context functions, metadata callables, and components of the re-render.
 
    request kind
-      What a page request asks for, a ``page``, a ``zone``, a ``navigate``, or a ``boundary``, decided before the page is read.
+      What a page request asks for, a ``page``, a ``zone``, a ``navigate``, a ``boundary``, or ``bare`` for a page outside the protocol, decided before the page is read.
       The page view runs the points the participants named for that kind, see :ref:`internals-request-lifecycle-participants`.
 
    request scope

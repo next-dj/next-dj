@@ -174,6 +174,7 @@ The package splits by subject, one submodule per group of codes.
 - ``metadata`` covers the ``METADATA`` settings scope and the metadata of every routed ``page.py``, split further under `Metadata and responses`_ below.
 - ``modules`` covers what a ``page.py`` declares.
 - ``processors`` covers the context processors a render runs.
+- ``protocol`` covers a ``page.protocol()`` call outside a ``page.py`` (:checkcode:`next.pages.E061`), and tells the other checks which pages are outside the protocol.
 - ``responses`` covers the response declarations of every routed ``page.py`` and the CSRF delivery, see `Metadata and responses`_ below.
 - ``structure`` covers the shape of a tree on disk.
 
@@ -257,7 +258,7 @@ Components
 Forms
 ~~~~~
 
-The package splits into ``actions`` for the registered form classes and ``@action`` handlers, ``config`` for the ``NEXT_FRAMEWORK`` keys the subsystem reads, ``csrf`` for how a form receives its token on a page a shared cache may hold and for an action route no CSRF check guards (:checkcode:`next.forms.E030`), ``idempotency`` for the cache ``FORM_IDEMPOTENCY`` names (:checkcode:`next.forms.E031`, :checkcode:`next.forms.W020`), ``tags`` for the action names the ``{% form %}`` tags of a template spell (:checkcode:`next.forms.E027`), ``widgets`` for the ``ComponentWidget`` a field carries, and ``wizards`` for the ``FormWizard`` subclasses.
+The package splits into ``actions`` for the registered form classes and ``@action`` handlers, ``config`` for the ``NEXT_FRAMEWORK`` keys the subsystem reads, ``csrf`` for how a form receives its token on a page a shared cache may hold and for an action route no CSRF check guards (:checkcode:`next.forms.E030`), ``idempotency`` for the cache ``FORM_IDEMPOTENCY`` names (:checkcode:`next.forms.E031`, :checkcode:`next.forms.W020`), ``protocol`` for the actions and forms of a page outside the protocol (:checkcode:`next.forms.E032`), ``tags`` for the action names the ``{% form %}`` tags of a template spell (:checkcode:`next.forms.E027`), ``widgets`` for the ``ComponentWidget`` a field carries, and ``wizards`` for the ``FormWizard`` subclasses.
 ``sources`` carries no check and holds the page-tree pass every reader shares, because a page-scoped registration exists only once its ``page.py`` has run.
 
 .. automodule:: next.forms.checks

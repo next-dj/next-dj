@@ -848,11 +848,11 @@ describe("error answers", () => {
     expect(keeper.leave.mock.calls.at(-1)).toEqual([expect.any(String), undefined]);
   });
 
-  it("lands an error document through the extract path, whatever the foreign mode", async () => {
+  it.each([404, 500])("lands a %i document in place", async (status) => {
     const { router, host, ends } = setup();
     serve(
       new Response("<html><body><main><h1>Broken</h1></main></body></html>", {
-        status: 500,
+        status,
         headers: { "content-type": "text/html" },
       }),
       new Response("<html><body><main><h1>Broken</h1></main></body></html>", {

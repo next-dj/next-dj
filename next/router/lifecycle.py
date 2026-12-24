@@ -1,6 +1,6 @@
 """The part the client router takes in the requests a page answers.
 
-It claims a navigation, gates it before the page is read, renders under the router
+It claims a navigation, preempts one that needs no render, renders under the router
 state, answers with the envelope of what changed and stamps its directives last.
 """
 
@@ -323,9 +323,10 @@ def _claimed(request: HttpRequest) -> RequestKind | None:
     return RequestKind.NAVIGATE if navigates and router_enabled() else None
 
 
-_NAVIGATION_GATE: Final = Gate(admit=_gated, refuse=_refused)
-_ZONE_GATE: Final = Gate(admit=_zone_gated)
+_NAVIGATION_GATE: Final = Gate(refuse=_refused, preempt=_gated)
+_ZONE_GATE: Final = Gate(preempt=_zone_gated)
 _GATES: Final = {RequestKind.NAVIGATE: _NAVIGATION_GATE, RequestKind.ZONE: _ZONE_GATE}
+_DOCUMENTS: Final = frozenset({RequestKind.PAGE, RequestKind.BARE})
 
 
 class RouterParticipant:
@@ -344,8 +345,11 @@ class RouterParticipant:
     def share(self, facts: PageFacts) -> Share | None:
         """Return the router block and finish of a document, navigation or zone."""
         kind = facts.kind
-        if kind is RequestKind.PAGE:
-            return self._document(facts)
+        if kind is RequestKind.PAGE and router_enabled():
+            compiler = facts.compiler if facts.plain and facts.fragments else None
+            return Share(block=partial(_routed, facts.fixed, compiler), finish=_stamped)
+        if kind in _DOCUMENTS:
+            return self._unrouted(facts)
         if kind is RequestKind.NAVIGATE:
             settled = facts.chain is not None and not (
                 facts.chain.errors or facts.chain.deferred
@@ -364,11 +368,8 @@ class RouterParticipant:
             )
         return None
 
-    def _document(self, facts: PageFacts) -> Share | None:
-        """Return the router block and stamp of a document, the link pass alone off."""
-        if router_enabled():
-            compiler = facts.compiler if facts.plain and facts.fragments else None
-            return Share(block=partial(_routed, facts.fixed, compiler), finish=_stamped)
+    def _unrouted(self, facts: PageFacts) -> Share | None:
+        """Return the link pass of a document the router takes no other part in."""
         if not facts.plain:
             return Share(block=_marking) if facts.links else None
         if facts.fragments:

@@ -50,6 +50,7 @@ The kwarg is the class name in lower case, so ``library.Book`` and ``shop.Book``
 It loads through ``visible_to(scope)`` of the default manager, as a ``DObject`` parameter does, see :ref:`topics-di-dobject`.
 
 A row the scope does not see answers 404 before the permission on that row is asked, so a refused user never tells a hidden row from a missing one.
+An action POST that names such a page as its origin answers 400 for both.
 The row shares its cache entry with a ``DObject`` parameter of the same model and primary key, so a page that also shows the book reads it with one query.
 ``obj`` takes ``DObject[Model]`` alone, and a string, a ``DObject`` with a parent, or a bare model raises ``TypeError`` where the call is written, since the check runs before any context exists.
 
@@ -268,6 +269,7 @@ A zone GET over a target with intercepting pages runs in the order below.
 #. The intercepting page that serves the requested zones is picked from the zone names, with nothing rendered.
 #. That page is admitted once, its joined rule, the guard steps of the target and of the intercepting page, and their ``DObject`` rows.
    A refusal is the response, a 403, a 404, or a login redirect, sent ``private, no-store`` with the partial ``Vary`` headers, and the request never falls back to the target.
+   A target whose own access raises ``Http404`` answers as a missing address instead, whatever the intercepting page refused with, see :doc:`/content/howto/hide-a-page`.
 #. The ``render()`` of the target runs, and an ``HttpResponse`` it returns is the response.
 #. A version the client asserts that the server does not hold answers 409.
 #. The zone renders from the template of the intercepting page.
@@ -282,7 +284,8 @@ An object permission on the intercept, ``page.permission_required(perm, obj=DObj
 
 A form or an action posted from the modal names the target as its origin and the zone of the intercepting page, so the intercepting page serves the POST.
 The dispatcher asks its joined rule in place of the admission of the target before the handler runs, so a refused POST writes nothing.
-A refusal answers its 403 or 404, the response a guard step returned, or a redirect to the login page whose ``next`` is the page under the modal, and it sends the same two signals a refused zone GET sends.
+A refusal answers its 403, the response a guard step returned, or a redirect to the login page whose ``next`` is the page under the modal, and it sends the same two signals a refused zone GET sends.
+An ``Http404`` the joined rule raises answers the POST with the 400 of a missing origin, see :doc:`/content/security/actions`.
 An action keeps the rule of its owner joined with that admission, so the guard of an action protects a mutation and the modal does not lift it.
 An action declared in the intercept ``page.py`` answers to the joined rule, and it reaches the directory of the target, so the modal posts it with the origin of the target.
 

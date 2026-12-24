@@ -17,6 +17,7 @@ from next.conf.settings import next_framework_settings
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+    from django.contrib.admin import AdminSite
     from django.urls import URLPattern
 
 
@@ -93,11 +94,23 @@ def routed_views(urlconf: Urlconf) -> Iterator[Callable[..., object]]:
         yield cast("URLPattern", entry).callback
 
 
+def in_protocol(view: object) -> bool:
+    """Return whether `view` is no page a `page.protocol(enabled=False)` hides."""
+    return bool(getattr(view, "next_protocol", True))
+
+
+def admin_site(view: object) -> AdminSite | None:
+    """Return the `AdminSite` that wraps `view`, `None` for a view of no admin."""
+    return cast("AdminSite | None", getattr(view, "admin_site", None))
+
+
 __all__ = [
     "UrlPlace",
     "Urlconf",
+    "admin_site",
     "current_urlconf",
     "dotted_path",
+    "in_protocol",
     "language_prefixes",
     "routed_views",
     "served_urlconfs",

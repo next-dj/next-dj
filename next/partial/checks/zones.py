@@ -13,6 +13,7 @@ from next.conf import next_framework_settings
 from next.deps.providers import ContextReads
 from next.pages import page
 from next.pages.checks.composed import iter_composed_pages
+from next.pages.checks.protocol import BACK_HINT, bare_templates, protocol_templates
 from next.pages.loaders import PAGE_MODULE, layout_chain
 from next.pages.paths import page_template_path
 from next.pages.skeletons import PAGE_BODY, SKELETON_GLOB, declared_zones, skeleton_zone
@@ -23,6 +24,7 @@ from next.partial.codes import (
     E_ZONE_IN_DECIDING_BLOCK,
     E_ZONE_IN_FOR,
     E_ZONE_IN_IF,
+    E_ZONE_OUTSIDE_PROTOCOL,
     W_SKELETON_UNSHOWN,
     W_WITH_OVER_ZONE,
     W_ZONE_READS_UNDECLARED,
@@ -74,7 +76,7 @@ _TAG_LABELS: Final[dict[type[Node], str]] = {
 def check_duplicate_zone_names(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Error when two zones in one composed page share a name (`next.partial.E001`)."""
     messages: list[CheckMessage] = []
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         counts: dict[str, int] = {}
         for node in zone_nodes(template):
             counts[node.name] = counts.get(node.name, 0) + 1
@@ -90,6 +92,31 @@ def check_duplicate_zone_names(*args: object, **kwargs: object) -> list[CheckMes
                     obj=str(page_path),
                 )
             )
+    return messages
+
+
+@register(Tags.templates, NEXT)
+def check_zone_outside_protocol(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Error on a zone of a page outside the protocol (`next.partial.E024`)."""
+    messages: list[CheckMessage] = []
+    for page_path, template in bare_templates():
+        zones = zone_nodes(template)
+        if not zones:
+            continue
+        names = ", ".join(repr(name) for name in dict.fromkeys(z.name for z in zones))
+        polled = any(zone.options.poll is not None for zone in zones)
+        messages.append(
+            E_ZONE_OUTSIDE_PROTOCOL.emit(
+                f"{page_path} is outside the protocol, and its composed template "
+                f"declares the zones {names}. The page answers a zone request with its "
+                "whole document, so the client loads the page again"
+                f"{', and poll= repeats that on every interval' if polled else ''}.",
+                hint="Render the content without a zone. For a zone of a layout, cut "
+                "the layout away with a layout.djx marked {% layout root %} beside the "
+                f"page, or {BACK_HINT}",
+                obj=str(page_path),
+            )
+        )
     return messages
 
 
@@ -116,7 +143,7 @@ def check_zone_not_in_if(*args: object, **kwargs: object) -> list[CheckMessage]:
     messages = _ancestor_check(
         ancestor=IfNode, code=E_ZONE_IN_IF, reason=_CONDITION_REASON
     )
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         messages.extend(
             E_ZONE_IN_IF.emit(
                 f'Zone "{zone_name}" in {page_path} is nested inside a '
@@ -146,7 +173,7 @@ def check_zone_not_in_has_perm(*args: object, **kwargs: object) -> list[CheckMes
     messages = _ancestor_check(
         ancestor=HasPermNode, code=E_ZONE_IN_DECIDING_BLOCK, reason=_PERMISSION_REASON
     )
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         components = Components(manager, page_path)
         messages.extend(
             E_ZONE_IN_DECIDING_BLOCK.emit(
@@ -172,7 +199,7 @@ def _ancestor_check(
 ) -> list[CheckMessage]:
     """Return errors for every zone nested under an `ancestor` node type."""
     messages: list[CheckMessage] = []
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         messages.extend(
             code.emit(
                 f'Zone "{zone_name}" in {page_path} is nested inside a '
@@ -190,7 +217,7 @@ def check_with_directly_over_zone(
 ) -> list[CheckMessage]:
     """Warn when a `{% with %}` wraps a zone directly (`next.partial.W001`)."""
     messages: list[CheckMessage] = []
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         messages.extend(
             W_WITH_OVER_ZONE.emit(
                 f'Zone "{zone_name}" in {page_path} sits directly inside a '
@@ -212,7 +239,7 @@ def check_zone_reads_declared(*args: object, **kwargs: object) -> list[CheckMess
     """
     warned: set[str] = set()
     messages: list[CheckMessage] = []
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         zones = zones_of(template, page_path)
         for name, info in sorted(zones.items()):
             if not info.standalone:
@@ -348,7 +375,7 @@ def check_zone_skeletons_shown(*args: object, **kwargs: object) -> list[CheckMes
     """
     shown: dict[Path, bool] = {}
     found: dict[Path, tuple[Path, ...]] = {}
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         zones = zones_of(template, page_path)
         body = page_template_path(page_path)
         for directory in (
@@ -384,6 +411,7 @@ __all__ = [
     "check_zone_not_in_has_perm",
     "check_zone_not_in_if",
     "check_zone_not_in_loop",
+    "check_zone_outside_protocol",
     "check_zone_reads_declared",
     "check_zone_skeletons_have_zones",
     "check_zone_skeletons_shown",

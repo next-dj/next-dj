@@ -1,7 +1,7 @@
 """The part the partial protocol takes in the requests a page answers.
 
 It claims a zone request and serves its envelope, opens the stream block a navigation
-fills, and turns off the layer pass of a document whose templates spell no layer link.
+fills, and turns off the layer pass of a document that opens no layer.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ class _Streaming:
 
 
 class _Unlayered:
-    """The block turning the layer pass off for a render that spells no layer link."""
+    """The block turning the layer pass off for a render that opens no layer."""
 
     __slots__ = ("_token",)
 
@@ -134,7 +134,7 @@ def _picked(call: PageCall) -> None:
         call.served = served_page(request, call.file_path)
 
 
-_ZONE_GATE: Final = Gate(admit=_picked)
+_ZONE_GATE: Final = Gate(pick=_picked)
 
 
 class PartialParticipant:
@@ -158,7 +158,8 @@ class PartialParticipant:
             return Share(serve=partial(_zone, plain, links=facts.links))
         if kind is RequestKind.NAVIGATE:
             return Share(block=_Streaming)
-        if kind is RequestKind.PAGE and facts.plain and not facts.layers:
+        unlayered = facts.plain and not facts.layers
+        if kind is RequestKind.BARE or (kind is RequestKind.PAGE and unlayered):
             return Share(block=_Unlayered)
         return None
 

@@ -733,7 +733,10 @@ It implements ``next.lifecycle.Participant``, a ``name`` and the methods that pr
 ``Share`` holds these optional points.
 ``around`` wraps the serve after admission, ``block`` wraps the render, ``serve`` answers the kind in place of the page render, ``respond`` turns the HTML into a response, and ``finish`` passes every response on its way out.
 The innermost participant naming ``serve`` or ``respond`` is the one that answers.
-A ``Gate`` returned from ``gate`` runs before the page is read, its ``admit`` answering a request that needs no render, its ``visit`` naming the URL the page access asks as a GET visit, and its ``refuse`` shaping an access refusal.
+A ``Gate`` returned from ``gate`` runs before the page is read.
+Its ``pick`` names the page whose access is asked, its ``visit`` names the URL that access asks as a GET visit, its ``refuse`` shapes an access refusal, and its ``preempt`` answers an admitted request without a render.
+The ``pick`` points run before the access check and the ``preempt`` points after it.
+Every request to a page outside the protocol is ``RequestKind.BARE``, so a participant that acts on those documents too names that kind in ``share``.
 A gate with ``serves`` set answers its kind with no page template.
 ``share`` and ``gate`` run once per page or kind, not per request, and a ``share`` that returns ``None`` keeps a page on the bare render, so a participant decides there whether it applies rather than on every request.
 A participant registered after ``next`` runs its blocks inside the framework's and its finish first, and registering one under a name already taken puts it in that place.

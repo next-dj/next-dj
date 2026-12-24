@@ -14,6 +14,7 @@ from next.checks.urlconfs import in_urlconf, urlconf_name
 from next.conf.shapes import is_int
 from next.diagnostics import Capture
 from next.grammar import is_dynamic_trail
+from next.pages.protocol import page_protocol
 from next.seo.backends import PageTreeSitemapBackend, backend_path
 from next.seo.codes import (
     E_SITEMAP_ITEMS_TRAIL_UNROUTED,
@@ -151,7 +152,8 @@ def _shared_labels(
 def check_sitemap_dynamic_routes(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn of a dynamic route the sitemap neither lists nor excludes (`next.seo.W003`).
 
-    A route whose static metadata sets noindex is never listed, so it is skipped.
+    A route whose static metadata sets noindex is never listed, so it is skipped, and
+    so is a page outside the protocol, which hides its address.
     """
     roots = loaded_seo_roots()
     warnings: list[CheckMessage] = []
@@ -161,6 +163,8 @@ def check_sitemap_dynamic_routes(*args: object, **kwargs: object) -> list[CheckM
         source = root.sitemap_path
         for trail, page_path in root.trails.items():
             if not is_dynamic_trail(trail) or trail in listed:
+                continue
+            if not page_protocol(page_path):
                 continue
             if is_excluded(trail, globs) or checked_noindex(page_path):
                 continue

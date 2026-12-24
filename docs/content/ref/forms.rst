@@ -62,7 +62,7 @@ Framework machinery.
    ``RegistrationDiagnostics`` and the ``registration_diagnostics`` instance live in ``next.forms.registration``.
    ``next.forms.transport`` holds the ``Transport`` alias, the ``TRANSPORTS`` it admits, the ``data-next-transport`` and ``X-Next-Transport`` names, and the tunnel refusals ``http_only`` and ``rotation_refused`` the dispatch answers with.
    ``next.forms.idempotency`` holds ``submission_key``, which reads the ``X-Next-Idempotency-Key`` of a submission, and ``run_once``, which runs a keyed submission once and replays its answer to each resend, see :ref:`topics-forms-actions-idempotency`.
-   The forms system checks live in ``next.forms.checks``, a package of one-word submodules, ``actions``, ``config``, ``csrf``, ``idempotency``, ``tags``, ``widgets``, and ``wizards`` for the checks themselves and ``sources`` for the registration readers they share.
+   The forms system checks live in ``next.forms.checks``, a package of one-word submodules, ``actions``, ``config``, ``csrf``, ``idempotency``, ``protocol``, ``tags``, ``widgets``, and ``wizards`` for the checks themselves and ``sources`` for the registration readers they share.
    The framework application config imports the package at startup, and the forms package re-exports it, so ``next.forms.checks`` names the same package either way.
    ``next.forms.ports`` holds ``ActionOwnersImpl``, which binds the ``action_owners`` reader of ``sources`` to the ``ActionOwners`` port of :doc:`ports`.
    ``FormActionNotFoundError``, ``SessionRotationError``, and ``UnregisteredComponentError`` live in ``next.forms.errors`` and are re-exported at the package level.
@@ -489,6 +489,7 @@ A POST names two pages.
 The form page is the page that rendered the form, which the posted ``_next_form_origin`` field names.
 It decides the access of the origin, the re-render of an invalid form, the URL kwargs of ``get_initial``, the wizard step page, and the base of a relative ``Location``.
 The return page is the page the user stands on, the host a layer names in ``X-Next-Origin`` on a POST fired inside it, and the form page on any other POST.
+A POST to the URL of a page outside the protocol reads no ``X-Next-Origin``, see :ref:`ref-pages-protocol`.
 It decides only where the user goes back to, and it never takes part in access.
 
 .. list-table::

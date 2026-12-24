@@ -51,6 +51,9 @@ class RequestKind(enum.StrEnum):
     NAVIGATE = "navigate"
     """A client router navigation or prefetch."""
 
+    BARE = "bare"
+    """Any request to a page outside the protocol, which no participant claims."""
+
 
 class PrefetchDepth(enum.StrEnum):
     """How much of a page a router prefetch asks for, which `request.next.depth` names.

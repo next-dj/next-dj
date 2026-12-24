@@ -19,7 +19,7 @@ from next.defer.codes import (
     W_DEFER_GZIP_BUFFERS_STREAM,
     W_DEFER_STREAM_CSP_REFUSES_SCRIPTS,
 )
-from next.pages.checks.composed import iter_composed_pages
+from next.pages.checks.protocol import protocol_templates
 from next.partial.checks.nodes import zone_nodes
 from next.partial.more import MoreNode
 from next.partial.zone import LOADING
@@ -53,7 +53,7 @@ def _runtime_disabled() -> bool:
 
 def _template_needs() -> Iterator[str]:
     """Yield what a composed page template declares that a bundle serves."""
-    for page_path, template in iter_composed_pages():
+    for page_path, template in protocol_templates():
         for zone in zone_nodes(template):
             if zone.options.reload == LOADING:
                 yield f'the zone "{zone.name}" of {page_path} reloads to its loading UI'

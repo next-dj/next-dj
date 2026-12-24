@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import BadRequest, PermissionDenied
 from django.forms import BaseModelForm
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.http.response import HttpResponseBase
 
 from next.caches import (
@@ -37,6 +37,8 @@ from next.permissions.manager import permission_manager
 from next.permissions.markers import OPEN, AccessRule, Requirement, joined
 from next.ports import route_access_slot, served_page_slot
 from next.urlconfs import current_urlconf
+
+from .responses import refused_origin
 
 
 if TYPE_CHECKING:
@@ -390,6 +392,49 @@ def _admission(
     return answer
 
 
+def _origin_refusal(
+    served: Path,
+    request: "HttpRequest",
+    origin_match: "OriginMatch",
+    dep_cache: dict[str, Any],
+) -> HttpResponseBase | None:
+    """Return the refusal of the page serving the origin, a 404 raised as no origin.
+
+    No refusal of an intercept tells that the origin under it answers a 404 itself.
+    """
+    try:
+        denial = _admission(served, request, origin_match, dep_cache)
+    except Http404 as error:
+        raise refused_origin(request) from error
+    except (PermissionDenied, BadRequest) as error:
+        if _hides(served, request, origin_match, dep_cache):
+            raise refused_origin(request) from error
+        raise
+    if denial is not None and _hides(served, request, origin_match, dep_cache):
+        raise refused_origin(request)
+    return denial
+
+
+def _hides(
+    served: Path,
+    request: "HttpRequest",
+    origin_match: "OriginMatch",
+    dep_cache: dict[str, Any],
+) -> bool:
+    """Whether `served` is an intercept over a page that answers its visitor a 404."""
+    origin_page = origin_match.page_path
+    if origin_page is None or served == origin_page:
+        return False
+    hidden = page.hidden(
+        origin_page,
+        request,
+        origin_match.url_kwargs,
+        dep_cache,
+        visit_url=origin_match.origin,
+    )
+    return hidden is not None
+
+
 def _announce_intercept(
     request: "HttpRequest",
     page_path: Path,
@@ -416,17 +461,20 @@ def check_tree_access(
     action_name: str,
     sender: type,
 ) -> HttpResponseBase | None:
-    """Ask the file of an action, then the page serving its POST, whether each admits.
+    """Ask the page serving a POST, then the file of its action, whether each admits.
 
-    A serving intercept answers for the origin, and a forged origin lifts no owner rule.
+    The origin leads, so an owner refusal never tells a hidden page from no page. A
+    serving intercept answers for it, and a forged origin lifts no owner rule.
     """
     origin_page = origin_match.page_path
     serving = served_page_slot.get()
     served = None if origin_page is None else serving.pick(request, origin_page)
+    denial: HttpResponseBase | None = None
     try:
-        denial = _owner_refusal(request, meta, origin_match, served, dep_cache)
-        if denial is None and served is not None:
-            denial = _admission(served, request, origin_match, dep_cache)
+        if served is not None:
+            denial = _origin_refusal(served, request, origin_match, dep_cache)
+        if denial is None:
+            denial = _owner_refusal(request, meta, origin_match, served, dep_cache)
     except PermissionDenied:
         emit_form_access_denied(
             request, action_name, meta.uid, layer="page", reason="denied", sender=sender

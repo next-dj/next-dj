@@ -55,7 +55,7 @@ Routes
 ``next.seo.urls`` is the URLconf that serves the same routes under the ``next_seo`` namespace, for a project whose ``include("next.urls")`` sits under a prefix or inside :func:`~django.conf.urls.i18n.i18n_patterns`, see :ref:`topics-seo-host-root`.
 Every route answers ``GET`` and ``HEAD`` alone and a miss as a plain-text 404 that skips the project's 404 page.
 Project code that raises inside a route answers 503 with ``Retry-After``, a robots module that fails to import included, while a broken ``sitemap.py`` answers 404 under each URLconf that includes its tree.
-A site closed to search answers ``/sitemap.xml`` with 404 and ``/robots.txt`` with the declared groups, and every response carries ``X-Robots-Tag: noindex, nofollow``.
+A site closed to search answers ``/sitemap.xml`` with 404 and ``/robots.txt`` with the declared groups, and every response with a status below 400 carries ``X-Robots-Tag: noindex, nofollow``.
 A site that only ``DEBUG`` closes still serves its sitemap, under the same header, see :doc:`site`.
 
 Errors

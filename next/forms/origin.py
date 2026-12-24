@@ -9,6 +9,7 @@ from django.urls import Resolver404, get_script_prefix, resolve
 from next.conf.sentinels import UNSET
 from next.deps import RESERVED_KEYS
 from next.requests import next_of
+from next.urlconfs import in_protocol
 from next.utils import decode_url_path, meta_key, redirect_or_fallback
 
 from .uid import (
@@ -67,7 +68,8 @@ def resolve_url_to_match(
 ) -> "OriginMatch | None":
     """Resolve a same-site URL against the URLconf to a page identity.
 
-    The path decodes like `request.path`, refused when it decodes protocol-relative.
+    The path decodes like `request.path`, refused when it decodes protocol-relative. A
+    page outside the protocol gives `None`, as an address no route matches does.
     """
     path = decode_url_path(url.partition("?")[0])
     if not is_path_only(path):
@@ -78,6 +80,8 @@ def resolve_url_to_match(
     try:
         match = resolve(path, urlconf=getattr(request, "urlconf", None))
     except Resolver404:
+        return None
+    if not in_protocol(match.func):
         return None
     kwargs = dict(match.kwargs)
     return OriginMatch(
@@ -121,11 +125,14 @@ def form_origin(request: "HttpRequest") -> "OriginMatch | None":
 def return_path(request: "HttpRequest") -> str | None:
     """Return the same-site path a POST sends its user back to, `None` for any other.
 
-    A POST from a layer names its host in `X-Next-Origin`, any other the form page.
+    A layer names its host in `X-Next-Origin`, unread for a page outside the protocol.
     """
     if request.method != "POST":
         return None
-    header = validated_origin_path(request.META.get(_ORIGIN_KEY))
+    match = request.resolver_match
+    header = None
+    if match is None or in_protocol(match.func):
+        header = validated_origin_path(request.META.get(_ORIGIN_KEY))
     return header or posted_origin_path(request)
 
 
