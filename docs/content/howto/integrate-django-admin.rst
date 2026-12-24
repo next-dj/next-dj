@@ -32,15 +32,10 @@ Register the admin in ``urls.py``.
        path("", include("next.urls")),
    ]
 
-Anything starting with ``/admin/`` reaches the admin.
-Every other URL reaches the file router.
-
 Confirm INSTALLED_APPS
 ~~~~~~~~~~~~~~~~~~~~~~
 
 Add the admin and the auth apps that the admin depends on.
-The caption below assumes a single settings module.
-A project that split its settings places this in ``config/settings/base.py`` instead.
 
 .. code-block:: python
    :caption: config/settings.py, the INSTALLED_APPS setting

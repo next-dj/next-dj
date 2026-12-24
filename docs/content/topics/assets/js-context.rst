@@ -301,7 +301,6 @@ Co-located JS and inline scripts then read the value under ``window.Next.context
      console.log(`There are ${count} notes.`);
    });
 
-The runtime script defines ``window.Next`` before the collected scripts run.
 The runtime script is always the first tag in the ``scripts`` slot, ahead of every co-located, module-list, ``{% use_script %}``, and ``{% use_module %}`` asset, so any of those may safely read ``window.Next``.
 
 Client event API
@@ -375,7 +374,7 @@ An absent or empty ``NEXT_JS_OPTIONS`` uses the ``AUTO`` policy and the default 
    * - ``MANUAL``
      - Skips automatic injection in the asset manager, the same as ``DISABLED``.
        The script builder stays available for custom emission.
-     - Pages where you control placement of the script tags in a layout template.
+     - Pages whose layout template places the script tags itself.
 
 The runtime rides the ``scripts`` slot, so a layout without ``{% collect_scripts %}`` gets no ``next.min.js`` and no ``window.Next`` even under ``AUTO``.
 The preload hint needs a ``</head>`` and the ``{% collect_scripts %}`` placeholder the runtime loads from, and a page without either carries none.
@@ -407,7 +406,7 @@ A render outside ``DEBUG`` and ``STRICT_LOADING`` logs the cause and injects the
 Manual injection
 ~~~~~~~~~~~~~~~~
 
-Under ``MANUAL`` the asset manager skips both the preload hint and the ``Next._init`` wrap, exactly like ``DISABLED``, and the script builder stays available for a template tag of your own.
+Under ``MANUAL`` the asset manager skips both the preload hint and the ``Next._init`` wrap, exactly like ``DISABLED``, and the script builder stays available for a template tag of the project's own.
 Resolve the runtime URL with ``staticfiles_storage.url(NEXT_JS_STATIC_PATH)`` from ``next.assets.runtime``, then build one ``NextScriptBuilder`` from the same options the framework reads.
 
 Emit ``builder.preload_link()`` and ``builder.script_tag()`` from a custom template tag or middleware.
@@ -463,7 +462,7 @@ Pass the result of ``collector.js_context_payload(reserved=RESERVED_PAYLOAD_KEYS
 A payload built this way carries no other reserved entry, because the asset manager writes ``$csrf``, ``$dev``, ``$scripts``, and ``$consent`` only under ``AUTO``, so a page injected by hand runs no consent-gated script and no deferred CSRF.
 A payload built from ``js_context()`` alone also keeps a project key of a reserved name, which is why the example reads ``js_context_payload`` instead.
 
-The example adds ``$chunks`` for the keys of ``LISTED_CHUNK_KEYS``, since without it the runtime has no URL for any lazy chunk, so ``Next.ready("scripts")`` rejects and the stream, WebSocket, CSRF, poll, forms, layers, and diagnostics chunks never load.
+The example adds ``$chunks`` for the keys of ``LISTED_CHUNK_KEYS``, since without it the runtime has no URL for any chunk of the table above and ``Next.ready("scripts")`` rejects.
 ``CHUNK_STATIC_PATHS`` also holds the declared needs ``boundaries``, ``reload``, ``more``, ``router``, and ``intent``, whose bundles a page loads by its own ``<script>`` tag or the router names, and which never belong in ``$chunks``.
 ``init_script`` writes the entries its ``shared`` argument holds after ``$chunks``, and only when the payload carries ``$chunks``.
 The example passes none, so its payload lacks ``$version``, ``$protocol``, ``$realtime`` and ``$stream``, which the page script providers add to a page under ``AUTO``, see :ref:`topics-extending-page-scripts`.

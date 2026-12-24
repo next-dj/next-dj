@@ -86,8 +86,3 @@ Web-coupled dependency injection
 The dependency resolver is bound to the request and response cycle.
 ``ResolutionContext.request`` is typed as :class:`django.http.HttpRequest` or ``None``, and providers resolve against the request in flight.
 There is no request-free resolution mode, so a background job that wants injected dependencies builds a synthetic request first, as :doc:`/content/howto/call-an-injected-function-outside-a-request` shows.
-
-What the model costs
---------------------
-
-:doc:`/content/misc/design-philosophy` lists what the model charges for what it delivers, each cost beside the principle that incurs it.

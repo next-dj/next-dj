@@ -30,7 +30,7 @@ Optional ``key="value"`` arguments after the name render as HTML attributes on t
 
 The tag does the following.
 
-1. Looks up the action name against the nearest anchor, the enclosing ``component.py`` first when the template is a component's own, then the anchor the enclosing ``{% form %}`` tag resolved for its own action, then the current page's ``page.py``, then the shared registry.
+1. Looks up the action name against the nearest anchor, see `Scope resolution`_.
 2. Resolves the stable dispatch URL for that action.
 3. Emits ``<form action="..." method="post" data-next-action="...">``, then ``data-next-transport`` for an action that opts in to the WebSocket, then the compiled partial ``data-next-*`` attributes, then an automatic ``enctype="multipart/form-data"`` for a multipart form, then the remaining attributes passed to the tag.
 4. Emits a hidden ``csrfmiddlewaretoken`` input, except on a page whose CSRF token is deferred, where the client runtime sends the token in a header, see :ref:`security-csrf-and-forms`.
@@ -48,8 +48,6 @@ An action that opts in with ``transport="any"`` also gets ``data-next-transport=
 
 A multipart form gets ``enctype="multipart/form-data"`` automatically.
 The tag asks the form instance through ``is_multipart()``, so a ``FileField`` rendered with a stock widget or with ``ComponentFileWidget`` needs no extra argument.
-
-A name that is not in the registry raises ``FormActionNotFoundError`` at render time.
 
 HTML attributes
 ---------------
@@ -180,11 +178,8 @@ A pseudo-element renders inside a ``<button>`` and not inside an ``<input type="
 Scope resolution
 ----------------
 
-The tag resolves a name against the nearest anchor first.
-Inside a component's own template the chain runs through the component's ``component.py``, then the anchor the enclosing ``{% form %}`` tag resolved for its own action, then the enclosing page's ``page.py``, then the shared registry.
-In a page or layout template the chain is the page's ``page.py``, then the shared registry.
-An anchor match only counts when the registration carries page scope, so a shared registration answers a lookup that no anchor claims.
-This means a page-local ``NoteForm`` takes precedence over a shared ``NoteForm`` with the same derived name.
+The tag resolves a name against the nearest anchor first, in the order :ref:`topics-forms-actions-owner` lists.
+An anchor match only counts when the registration carries page scope, so a page-local ``NoteForm`` takes precedence over a shared ``NoteForm`` with the same derived name.
 
 The ``form`` variable
 ---------------------

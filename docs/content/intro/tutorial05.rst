@@ -52,15 +52,8 @@ The ``next_pages`` value resolves relative to ``pytest.ini``, so a project that 
 Further options exist, ``next_components = true`` imports every ``component.py`` once per session and ``next_clear_cache = true`` clears the default cache before each test, see :doc:`/content/topics/testing`.
 
 The project needs no ``conftest.py``.
-The plugin imports every ``page.py`` under ``notes/pages`` once per session and hands out a ``next_client`` fixture, a fresh ``NextClient`` per test.
-That fixture is named ``next_client`` rather than ``client`` so it sits next to pytest-django's own ``client`` fixture instead of replacing it.
-A test that wants Django's plain client asks for ``client`` and a test that wants the framework client asks for ``next_client``.
-
-The forms in ``notes/forms.py`` need no wiring at all.
-The ``next`` app runs form autodiscovery at startup, and pytest-django boots Django before any fixture runs, so ``CreateNoteForm``, ``EditNoteForm``, and ``DeleteNoteForm`` are already registered.
-The page import is idempotent, so the session-scoped fixture behind ``next_pages`` runs the registration once.
-Database access and the signed-in user come from pytest-django.
-Its ``admin_user`` fixture creates an account with database access, and ``force_login`` signs the client in as that account, so no extra fixture is needed.
+The plugin imports every ``page.py`` under ``notes/pages`` once per session and provides the ``next_client`` fixture, a fresh ``NextClient`` per test, beside pytest-django's own ``client``.
+The ``next`` app registers the forms of ``notes/forms.py`` at startup, and pytest-django supplies the database, the ``admin_user`` fixture, and ``force_login``.
 
 .. note::
 
@@ -106,13 +99,9 @@ The third test proves the scope, a note of another user answers 404 as a missing
 The fourth proves the access rule of the root ``page.py``.
 
 ``NextClient`` extends Django's test client with helpers for form actions, zone requests, streamed pages, boundary reloads, and client navigation, see :doc:`/content/topics/testing`.
-This part uses three of them, two for form actions and one for zone requests.
 ``post_action`` resolves an action name to its URL and POSTs in one call, and its required ``origin`` keyword fills the hidden ``_next_form_origin`` field the ``{% form %}`` tag emits in the browser.
 ``get_action_url`` returns that URL without dispatching.
 ``get_zones`` sends a GET as a partial request for the named zones, which :doc:`tutorial06` puts to work.
-
-The router itself is built lazily through Django's URL resolver, exactly as in production.
-The familiar ``client.get`` and ``client.post`` calls work unchanged.
 
 Run the tests.
 
@@ -174,7 +163,7 @@ A validation failure fires ``form_validation_failed`` instead and never reaches 
 ``SignalRecorder`` is a context manager that subscribes to the signal on entry and unsubscribes on exit.
 It accepts several signals at once and exposes ``first_for``, ``last_for``, and ``events_for`` to query the captured events per signal.
 Each captured event is a ``SignalEvent`` with ``signal``, ``sender``, and ``kwargs`` attributes.
-The ``action_dispatched`` payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``duration_ms``, ``response_status``, and ``dep_cache``.
+The full payload of ``action_dispatched`` is listed in :doc:`/content/ref/signals`.
 
 Test validation failure
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -397,7 +386,6 @@ Common pitfalls
 
 ``post_action`` raises ``FormActionNotFoundError``.
    A form class registers only when its module is imported.
-   The ``next`` application imports the ``forms.py`` of every installed application outside Django and next.dj from ``AppConfig.ready()``, so ``notes/forms.py`` needs no wiring at all.
    A form or an ``@action`` handler declared inside the page tree registers with the ``page.py`` that holds it, so check that ``next_pages`` names the page root.
    The one case that needs a manual import is a project that sets ``FORM_AUTODISCOVER`` to ``False``, which turns the ``forms.py`` sweep off for every installed application.
 

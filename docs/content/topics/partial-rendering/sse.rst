@@ -115,7 +115,6 @@ The fan-out is built on ``refresh`` rather than a ``context`` patch on purpose.
 A ``context`` patch carries the value of a registered serialize provider, and the builder reads that value from the origin page of the request that creates it.
 A stream source has no page-render origin, so it cannot build a ``context`` patch from one.
 A stream that needs to push fresh context drives a ``refresh``, and the re-fetched zone delivers the new context through its own render.
-The stream source addresses zones to refresh, not provider values to push directly.
 
 Echo suppression
 ----------------
@@ -193,9 +192,8 @@ Stream politeness
 A background tab closes the stream and the runtime reconnects on return, see :ref:`topics-realtime`.
 When the tab becomes visible the runtime re-fetches the zones the stream addressed since the connection opened.
 A tab hidden for less than three seconds reconnects the stream and skips the re-fetches.
-Each connection tracks at most 64 zones for the resume re-GET, so a long sleep cannot storm the server.
-Events missed while paused are not lost, because ``refresh`` is idempotent.
-The re-fetch brings the current state regardless of how many fan-outs were missed.
+Each connection tracks at most 64 zones for the resume re-GET.
+Events missed while paused are not lost, because the ``refresh`` re-fetch brings the current state however many fan-outs were missed.
 
 Stream telemetry
 ----------------

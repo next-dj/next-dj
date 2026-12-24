@@ -29,6 +29,8 @@ See :doc:`actions` for the registration rules.
 .. code-block:: python
    :caption: obs/forms.py, auto-registered as ``window_filter_form`` (shared)
 
+   from obs.choices import WINDOW_CHOICES
+
    from next.forms import ChoiceField, Form
 
    class WindowFilterForm(Form):
@@ -62,6 +64,7 @@ A filter form, for example, redirects with the picked value on the query string.
    :caption: obs/forms.py, redirect with the chosen window
 
    from django.http import HttpRequest, HttpResponseRedirect
+   from obs.choices import WINDOW_CHOICES
 
    from next.forms import ChoiceField, Form
 
@@ -84,6 +87,7 @@ The bulk form below declares ``enabled_names`` with an empty choice list, so a `
    :caption: flags/pages/admin/page.py, bulk update across many rows
 
    from django.http import HttpRequest, HttpResponseRedirect
+   from flags.models import Flag
 
    from next.forms import Form, MultipleChoiceField
 
@@ -121,6 +125,8 @@ Without it the control resets to the first choice on every render and shows a fi
 .. code-block:: python
    :caption: obs/forms.py, pre-select the current window
 
+   from obs.choices import WINDOW_CHOICES
+
    from next.forms import ChoiceField, Form
    from next.urls import DQuery
 
@@ -151,6 +157,8 @@ Call ``super().__init__`` first, then rewrite the field's ``choices`` or ``query
 .. code-block:: python
    :caption: flags/pages/admin/page.py, choices from current flag names
 
+   from flags.models import Flag
+
    from next.forms import Form, MultipleChoiceField
 
    class BulkToggleForm(Form):
@@ -166,6 +174,8 @@ The same pattern narrows a ``ModelChoiceField`` queryset to the submitted parent
 
 .. code-block:: python
    :caption: polls/forms.py, narrow the queryset on binding
+
+   from polls.models import Choice, Poll
 
    from next.forms import Form, ModelChoiceField
 

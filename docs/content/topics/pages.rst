@@ -43,6 +43,8 @@ A ``template`` attribute.
 
       template = "<p>ok</p>"
 
+   A ``template`` attribute outranks every loader, and ``PythonTemplateLoader`` in :doc:`/content/ref/pages` is never needed for it.
+
 A template file.
    A sibling ``template.djx`` beside the ``page.py``, read by ``DjxTemplateLoader``, the default first entry of ``NEXT_FRAMEWORK["TEMPLATE_LOADERS"]``.
    Other registered loaders read other files, see :ref:`topics-pages-custom-loaders`.
@@ -194,17 +196,6 @@ A synchronous generator works under WSGI and the development server.
 An ASGI deployment can yield from an async generator instead.
 See ``examples/live-polls`` for a worked SSE broker.
 
-The ``template`` attribute
---------------------------
-
-Assign a string to the module-level ``template`` attribute when the body is small enough to live next to the Python code, as the health page under :ref:`topics-pages-body-sources` does.
-
-A ``render`` function outranks this attribute.
-When no ``render`` function exists the ``template`` attribute is consulted before any registered template loader, so a module-level ``template`` string wins over a sibling ``template.djx``.
-Use it for trivial pages where a separate template file would be noise.
-
-The ``template`` attribute has a matching ``PythonTemplateLoader``, documented in :doc:`/content/ref/pages`.
-
 Template files
 --------------
 
@@ -243,53 +234,7 @@ The framework calls the function at request time.
 The return value lands in the template under the configured key.
 ``from next import context`` and ``from next.pages import context`` import the same decorator, and this manual uses the first.
 
-The decorator has the shapes below.
-
-Keyed single value.
-   ``@context("name")`` registers the return value under that name.
-   Templates reference it as ``{{ name }}``.
-
-Unkeyed dict.
-   ``@context`` on a function that returns a dict merges the dict into the template scope.
-   Useful when several values share a dependency you only want to resolve once.
-   The unkeyed form must return a mapping, and a return annotation that is not a mapping type reports :checkcode:`next.pages.E010`.
-   A callable that answers a non-mapping at render time raises ``next.pages.PageContextShapeError``, a :class:`TypeError` subclass carrying the name of the callable and the path of the page it was building.
-
-   .. code-block:: python
-      :caption: blog/pages/posts/[int:post]/page.py
-
-      from blog.models import Post
-
-      from next import context
-      from next.deps import DObject
-
-      @context
-      def post_context(post: DObject[Post]) -> dict[str, object]:
-          return {
-              "post": post,
-              "comments": post.comment_set.all(),
-          }
-
-The ``inherit_context=True`` flag works on the keyed and the unkeyed-dict shapes alike.
-It publishes the value to every descendant page rather than to the declaring page alone.
-See :doc:`context` for that flag and the other ways to vary the decorator.
-
-Including values in the JS context
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Pass ``serialize=True`` to include the return value in ``window.Next.context`` on the client side.
-The value must be JSON-encodable by the active serializer.
-See :ref:`Serialization for the browser <topics-context-serialization>` for the accepted shapes and common pitfalls.
-Pass ``serializer=`` with a ``JsContextSerializer`` instance to use a per-key serializer for that value instead of the global ``JS_CONTEXT_SERIALIZER`` setting.
-
-.. code-block:: python
-   :caption: notes/pages/page.py
-
-   from next import context
-
-   @context("featured", serialize=True)
-   def featured_payload() -> dict:
-       return {"id": 1, "title": "Hello"}
+``@context`` also merges a returned dict, publishes to every descendant with ``inherit_context=True``, and ships a value to the browser with ``serialize=True``, see :doc:`context`.
 
 .. _topics-pages-pagination:
 
@@ -600,46 +545,7 @@ See :doc:`/content/topics/boundaries/loading` and :doc:`/content/topics/boundari
 Custom template loaders
 -----------------------
 
-The sibling ``template.djx`` loader is one implementation of the ``next.pages.TemplateLoader`` contract.
-Register additional loaders in ``NEXT_FRAMEWORK["TEMPLATE_LOADERS"]`` to support other file formats.
-
-.. code-block:: python
-   :caption: notes/loaders.py
-
-   from pathlib import Path
-
-   import markdown
-
-   from next.pages import TemplateLoader
-
-   class MarkdownTemplateLoader(TemplateLoader):
-       source_name = "template.md"
-
-       def can_load(self, file_path: Path) -> bool:
-           return (file_path.parent / "template.md").exists()
-
-       def load_template(self, file_path: Path) -> str | None:
-           source = (file_path.parent / "template.md").read_text(encoding="utf-8")
-           return markdown.markdown(source, extensions=["fenced_code"])
-
-       def source_path(self, file_path: Path) -> Path | None:
-           candidate = file_path.parent / "template.md"
-           return candidate if candidate.exists() else None
-
-.. code-block:: python
-   :caption: config/settings.py, the NEXT_FRAMEWORK setting
-
-   NEXT_FRAMEWORK = {
-       "TEMPLATE_LOADERS": [
-           "next.pages.loaders.DjxTemplateLoader",
-           "notes.loaders.MarkdownTemplateLoader",
-       ],
-   }
-
-A user-provided ``NEXT_FRAMEWORK["TEMPLATE_LOADERS"]`` replaces the default list entirely.
-Include ``DjxTemplateLoader`` explicitly when you still want sibling ``template.djx`` files to load.
-A class repeated in the list is instantiated once, and the later entry is dropped.
-See :doc:`/content/howto/add-a-custom-template-loader` for the recipe-shaped walkthrough of a loader class.
+A loader subclasses ``next.pages.TemplateLoader`` and is listed in ``NEXT_FRAMEWORK["TEMPLATE_LOADERS"]``, which replaces the default list, so ``DjxTemplateLoader`` stays in it explicitly, see :doc:`/content/howto/add-a-custom-template-loader`.
 
 Loader contract
 ~~~~~~~~~~~~~~~
@@ -668,7 +574,7 @@ A loader sets the class attribute below, implements the required methods, and ma
 Markdown pages
 ~~~~~~~~~~~~~~
 
-With the ``MarkdownTemplateLoader`` above registered, a ``template.md`` beside ``page.py`` takes the place of a ``template.djx``.
+With the ``MarkdownTemplateLoader`` of :doc:`/content/howto/add-a-custom-template-loader` registered, a ``template.md`` beside ``page.py`` takes the place of a ``template.djx``.
 The Markdown becomes a body string that flows through the ancestor layouts, and the page module still supplies context functions and action handlers.
 The loader output renders in one Django template pass with the composed layout, so any ``{{ ... }}`` or ``{% ... %}`` token inside the Markdown source runs.
 
@@ -707,7 +613,7 @@ The sibling ``template.djx`` renders it with ``{{ body }}``.
 
 .. seealso::
 
-   :ref:`topics-pages-custom-loaders` for the ``template.md`` loader, and :repo:`markdown-blog <tree/main/examples/markdown-blog>` for a working setup.
+   :doc:`/content/howto/add-a-custom-template-loader` for the ``template.md`` loader, and :repo:`markdown-blog <tree/main/examples/markdown-blog>` for a working setup.
 
 .. _topics-pages-priority:
 
@@ -731,11 +637,7 @@ When more than one body source applies the framework picks the highest priority 
      - Consulted only when neither of the above applies.
        Loaders run in ``TEMPLATE_LOADERS`` order and the first one whose ``can_load`` returns ``True`` supplies the body.
 
-The template loaders have no fixed numbering between them.
-``DjxTemplateLoader`` matches the sibling ``template.djx``, but a custom loader placed before it in ``TEMPLATE_LOADERS`` is consulted first and wins when both could load the same directory.
-
-When a page directory declares more than one body source, :checkcode:`next.pages.W003` reports it.
-The highest-priority source is used and the others are never consulted.
+``DjxTemplateLoader`` matches the sibling ``template.djx``, and a custom loader placed before it in ``TEMPLATE_LOADERS`` wins when both could load the same directory.
 
 Seeding a composed body from code
 ---------------------------------

@@ -145,7 +145,7 @@ Change the link of the client menu from its client route to ``/tasks/`` as an or
 The page loads as a document, and from there the client router of next.dj handles every link to another page.
 Remove the task route from the router of the client so no other screen reaches the old component.
 
-Once the logs show no request to ``/api/tasks/``, delete the ``path("api/tasks/", ...)`` entry, the API view, its serializer, and the client component.
+Once the page has served a full release cycle and the logs show no request to ``/api/tasks/``, delete the ``path("api/tasks/", ...)`` entry, the API view, its serializer, and the client component.
 The next build of the client drops the component from the bundle.
 
 Roll back

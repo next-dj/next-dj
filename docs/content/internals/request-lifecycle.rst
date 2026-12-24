@@ -394,7 +394,7 @@ The one gap is a foreign morph whose caller named the page by file path, which c
 The head is rendered on the rows that compose the whole document, the full page GET and the form re-render, so a ``@page.metadata`` callable runs on those rows and on no zone row.
 ``Patches.meta`` is the one caller outside the head, and it runs the inherited callables of the origin chain only after the origin page has admitted the request.
 
-The ``@context`` column hides one difference worth naming.
+The rows also differ in which ``@context`` callables run.
 The form re-render builds the context of the whole page, so every callable runs.
 The zone GET, the origin zone morph, the wizard step morph, and the foreign morph render zones alone and pass the keys those zones read, so a callable they do not need is skipped before its dependencies resolve, see :ref:`topics-context-zone-render`.
 
@@ -404,7 +404,7 @@ What is cached between requests
 Every stage above keeps a structure that outlives the response it served, and each of those structures carries the key that invalidates it.
 
 Route index.
-   The resolver holds a static route map and a segment trie built from the concatenated CSRF, form-action, page, and SEO pattern list, versioned by a token built from the router, form-action, and SEO route versions.
+   The resolver holds a static route map and a segment trie built from the concatenated CSRF, route table, form-action, page, and SEO pattern list, versioned by a token built from the router, form-action, and SEO route versions.
    See :doc:`url-router` for the index layout and for what a reload does to it.
 
 Page modules.

@@ -80,7 +80,6 @@ Switch the section over
 Delete the ``path("blog/", ...)`` entry from the root URLconf, and the file router answers ``/blog/`` from the new tree.
 The pages carry generated route names such as ``next:page_blog`` instead of the names ``blog/urls.py`` declared, so every ``{% url %}`` and ``reverse()`` call that named an old route moves to the new name or to ``page_reverse``, see :doc:`/content/howto/reverse-urls`.
 ``uv run python manage.py routes`` prints the new names.
-A proxy rule or a middleware that fenced the old section by its URL prefix does not reach the actions of the new pages, so the section states its access in its ``page.py``, see :ref:`security-actions-path-controls`.
 
 Roll back
 ~~~~~~~~~

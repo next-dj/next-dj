@@ -59,7 +59,7 @@ The table runs roughly in order of how much it assumes.
    * - :repo:`audit-forms <tree/main/examples/audit-forms>`
      - Records an audit trail of every submission through two independent channels, a custom form action backend and receivers on ``action_dispatched`` and ``form_validation_failed``.
        Runs a multi-step wizard inside a modal layer above an audit log that pages by cursor through a ``KeysetPager``, with totals that load when they scroll into view from one aggregate query and offer a retry when their request fails.
-       Opens three intercepting routes as modals over the real pages, a ``(.)request/[int:access_request]/audit/`` peek with a polling zone inside the modal, a ``(...)`` peek of the same request from ``/admin/audit/``, and a receipt modal over a target whose body is a ``render()`` function.
+       Opens intercepting routes as modals over the real pages, a ``(.)request/[int:access_request]/audit/`` peek with a polling zone inside the modal, a ``(...)`` peek of the same request from ``/admin/audit/``, and a receipt modal over a target whose body is a ``render()`` function.
        Titles its pages, keeps the wizard and the audit pages ``noindex``, and titles a request audit by its primary key through ``@page.metadata``, so no personal data reaches a tab title.
      - :doc:`/content/topics/forms/wizard`, :doc:`/content/topics/forms/backends`, :doc:`/content/topics/forms/signals`, :doc:`/content/topics/partial-rendering/index`, :ref:`topics-file-router-intercepts`
    * - :repo:`search-catalog <tree/main/examples/search-catalog>`
@@ -101,6 +101,7 @@ The table runs roughly in order of how much it assumes.
    * - :repo:`observability <tree/main/examples/observability>`
      - Watches a running project through one receiver per signal group, refreshing a dashboard from polling zones, a component that loads on its own request, and a patch verb of its own, with a custom components backend, a custom deduplication strategy, a serializer swapped both globally and per decorator, and an opt-in hashed-manifest profile.
        Exports Prometheus metrics from the signals of the realtime streams.
+       Takes the Prometheus page out of the protocol with ``page.protocol(enabled=False)``, and keeps a 404 of a stats page a 404 through a ``@context(..., guard=True)`` callable.
        Keeps the whole dashboard ``noindex`` from one root ``metadata`` dict and titles each stats page.
        Shows every kind of deferred boundary, a streamed latency widget, a component that loads on a button through ``component.defer("manual")``, and the body of ``/stats/pages/`` as a page boundary with its own ``loading.djx`` and ``error.djx`` under ``page.defer(timeout="3s")``.
        Lets a press of a link start the full page request through the client router, which its browser tests cover, and compresses the Prometheus scrape for a client that accepts gzip.

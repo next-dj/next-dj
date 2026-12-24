@@ -27,8 +27,7 @@ The signal covers that one door.
 A module-level ``styles`` or ``scripts`` list, the ``{% use_style %}``, ``{% use_script %}``, and ``{% use_module %}`` tags, and both inline block forms call ``collector.add`` directly and emit nothing, so a receiver counting assets sees the co-located files alone.
 Those paths still resolve their reference through the backend first, so the collector holds a public URL whichever door an asset came through.
 
-Registration with the backend is per render.
-Discovery asks ``register_file`` for the URL of every discovered file on every render, so a backend free to resolve the same file to a different URL per request is asked every time, and ``asset_registered`` carries the asset that registration produced.
+Discovery asks ``register_file`` on every render, so a backend may resolve the same file to a different URL per request.
 
 .. note::
 
@@ -54,7 +53,7 @@ Discovery asks ``register_file`` for the URL of every discovered file on every r
 collector_finalized
 ~~~~~~~~~~~~~~~~~~~
 
-Fires as the first statement of injection, after template rendering has completed and before any slot is rendered.
+Fires once template rendering and the page passes of injection have completed, before any slot is rendered.
 Nothing seals the collector at that point, so ``add`` stays callable and an asset a receiver registers still reaches the slot loop that runs next.
 The sender is the asset manager.
 The payload carries ``collector``, the ``AssetCollector`` of the render, ``page_path``, the file path of the rendered page, and ``request``, the active ``HttpRequest`` or ``None`` for renders outside a request lifecycle.
@@ -81,7 +80,7 @@ Fires after placeholder replacement completes.
 The sender is the asset manager.
 
 ``html_before``
-   The raw HTML string the manager received before injection.
+   The HTML string after the page passes, before any slot token is replaced.
 
 ``html_after``
    The HTML string after every slot token was replaced.

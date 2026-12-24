@@ -14,6 +14,12 @@ Solution
 
 Install the optional broker dependency, which needs ``redis`` 8 or newer, and select ``RedisBroker`` in the framework settings.
 
+Walkthrough
+-----------
+
+Select the broker
+~~~~~~~~~~~~~~~~~
+
 .. code-block:: bash
    :caption: shell
 
@@ -49,17 +55,17 @@ It reports a ``SUBSCRIBE_MAX_CONNECTIONS`` that is not a positive integer as :ch
 .. _howto-realtime-several-workers:
 
 Run several workers or hosts
-----------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 One process
-~~~~~~~~~~~
+^^^^^^^^^^^
 
 ``MemoryBroker`` is the default because one process needs nothing more.
 ``manage.py runserver``, a single uvicorn process, or gunicorn with one worker holds every stream and every socket itself, so a publication reaches all of them.
 The state lives in memory, so a restart empties the replay log and presence, and reconnecting clients resynchronise from ``hello``.
 
 Several workers
-~~~~~~~~~~~~~~~
+^^^^^^^^^^^^^^^
 
 A ``--workers`` value above one starts that many processes, and each builds a ``MemoryBroker`` of its own.
 Every connection lands on one of them, and a ``publish()`` in one worker reaches only the SSE streams and WebSockets that worker holds.
@@ -81,7 +87,7 @@ The third serves WSGI with gunicorn sync workers, where SSE is the only transpor
 The worker counts are placeholders to size from a load run, see :ref:`deployment-capacity`.
 
 Select ``RedisBroker`` in the settings every worker and every publishing process reads.
-The settings in `Solution`_ list every option, and a minimal entry needs only the URL.
+The settings in `Select the broker`_ list every option, and a minimal entry needs only the URL.
 
 .. code-block:: python
    :caption: config/settings.py, the added keys
@@ -101,7 +107,7 @@ All processes of one project share the same ``URL`` and ``PREFIX``, since a diff
 Two projects on one Redis database keep apart by giving each its own ``PREFIX``.
 
 Preload and fork
-~~~~~~~~~~~~~~~~
+^^^^^^^^^^^^^^^^
 
 ``gunicorn --preload`` imports the application in the master process before it forks the workers.
 The broker is built on the first publish or subscription, not at import, so each worker normally builds its own.
@@ -111,7 +117,7 @@ The redis-py pool opens fresh connections in a forked process, and the framework
 It does not make ``MemoryBroker`` shared either, because each child receives a copy of the master memory that diverges at the fork.
 
 Several hosts
-~~~~~~~~~~~~~
+^^^^^^^^^^^^^
 
 Several hosts or containers behind a load balancer point at the same Redis ``URL`` and ``PREFIX``.
 Fan-out needs no sticky sessions, because Redis carries every publication to the subscribers of every process.
@@ -121,7 +127,7 @@ The hosts also share ``SECRET_KEY`` and the session store, as any Django deploym
 See :ref:`deployment-capacity` for the Redis pool and connection limits across processes.
 
 Check the deployment
-~~~~~~~~~~~~~~~~~~~~
+^^^^^^^^^^^^^^^^^^^^
 
 ``manage.py check --deploy`` reports :checkcode:`next.realtime.W007` while the configured broker is ``MemoryBroker`` or a subclass of it and the project uses realtime, through a ``REALTIME`` mapping, an ``@on`` handler, a routed ticket introspection view, or a ``TopicStream`` in a routed ``page.py``.
 A plain ``manage.py check`` stays quiet, because a development server runs one process.
@@ -137,25 +143,8 @@ Django matches an entry against the exact id and ignores one it does not know, s
 A project whose infrastructure offers another shared message system, such as NATS or a database queue, writes a ``BrokerBackend`` for it instead of running Redis, see :doc:`/content/howto/write-a-broker-backend`.
 The warning clears for any broker that is not ``MemoryBroker``.
 
-Check that it works
--------------------
-
-Start the server with two workers and open a page that streams the topic ``room:42``.
-Publish from a third process, which reaches the page only through Redis.
-
-.. code-block:: bash
-   :caption: shell
-
-   uv run uvicorn config.asgi:application --workers 2
-   uv run python manage.py realtime publish room:42 --refresh scoreboard
-   uv run python manage.py realtime positions room:42
-
-The page fetches its ``scoreboard`` zone again, and the browser's network panel shows the ``patches`` frame on the socket or the ``next-patches`` frame on the ``EventSource``.
-``positions`` prints the same ``<epoch>:<seq>`` from every host, because the counter lives in Redis.
-``redis-cli PUBSUB CHANNELS "myapp:realtime:topic:*"``, with the ``PREFIX`` of `Solution`_, lists the channel of every topic an open stream reads.
-
 Tune the Redis client
----------------------
+~~~~~~~~~~~~~~~~~~~~~
 
 ``OPTIONS['CLIENT']`` is a mapping of keyword arguments that the broker passes whole to the Redis ``from_url`` call, for the synchronous and the asynchronous client alike.
 The broker builds the options in layers.
@@ -174,7 +163,7 @@ A full subscription pool refuses the new stream with ``BrokerConnectionError``, 
 The broker logs a warning that names ``SUBSCRIBE_MAX_CONNECTIONS`` each time, see :ref:`ref-realtime`.
 
 Secure the broker
------------------
+~~~~~~~~~~~~~~~~~
 
 Redis is a trust boundary.
 Anything able to write the broker keys can publish to any topic, and a published patch reaches every subscriber of that topic.
@@ -184,21 +173,16 @@ Keep Redis on a private network that only the web and worker processes reach.
 The ``CLIENT`` mapping carries any further redis-py connection keyword, such as the certificate options of the TLS connection.
 
 Use another client
-------------------
+~~~~~~~~~~~~~~~~~~
 
 A project that reaches Redis through Sentinel or Cluster overrides ``RedisBroker.create_client(url, options, *, asynchronous)`` in a subclass and selects the subclass as ``BACKEND``.
 The method returns the synchronous client when ``asynchronous`` is false and the asynchronous one otherwise, see :doc:`/content/howto/write-a-broker-backend`.
 
 How the broker behaves
-----------------------
+~~~~~~~~~~~~~~~~~~~~~~
 
-Redis Pub/Sub supplies cross-process fan-out, and one Lua script assigns each topic's ``seq`` and ``epoch`` atomically with the publication.
-The counter and its epoch live in one hash at ``<PREFIX>:seq:{<topic>}``, so an evicted or flushed key restarts the counter with a new epoch and clients resynchronise.
-The same script writes the replay log at ``<PREFIX>:log:{<topic>}``, a list trimmed to ``REPLAY['SIZE']`` entries that expires ``REPLAY['TTL']`` seconds after the last publication.
-The braces are a Cluster hash tag that keeps the keys of a topic in one slot, and the Pub/Sub channel stays ``<PREFIX>:topic:<topic>``.
-A ``PREFIX`` with ``{`` or ``}`` would move that tag off the topic name, so the broker refuses it and ``manage.py check`` reports it as :checkcode:`next.realtime.E016`.
-The script publishes only after it writes the log, so every message a subscriber receives is already in the log.
-A subscription waits until Redis confirms every channel before the stream reads the topic positions and sends ``hello``, and it gives up with ``BrokerConnectionError`` after five seconds without that confirmation.
+``RedisBroker`` numbers, logs, and publishes each message in one Lua script, so every message a subscriber receives is already in the replay log, see :ref:`ref-realtime` for the keys it writes.
+A subscription waits until Redis confirms every channel before the stream sends ``hello``, and gives up with ``BrokerConnectionError`` after five seconds.
 
 A quiet subscription pings Redis on its own connection at every heartbeat interval.
 A ping left unanswered until the next interval ends the stream, so a half-open TCP connection cannot leave a page heartbeating on stale data.
@@ -206,8 +190,31 @@ A ping left unanswered until the next interval ends the stream, so a half-open T
 When the Redis client reconnects a subscription on its own, messages may have been lost in between, so the broker ends the stream rather than resuming it silently.
 The browser then reconnects, receives a fresh ``hello``, and requests its zones again.
 
-Under ASGI the broker keeps an asynchronous command client and stream client per running event loop, so a client never crosses loops.
-Synchronous publishers use a blocking command pool and WSGI streams a blocking stream pool of their own.
 A reconnecting stream replays what it missed from the log when the log still covers the gap.
 Otherwise the client recovers current state by refreshing the affected zones through its own page view.
-See :doc:`/content/topics/realtime` for delivery semantics and topic payload rules.
+
+Verification
+------------
+
+Start the server with two workers and open a page that streams the topic ``room:42``.
+Publish from a third process, which reaches the page only through Redis.
+
+.. code-block:: bash
+   :caption: shell
+
+   uv run uvicorn config.asgi:application --workers 2
+   uv run python manage.py realtime publish room:42 --refresh scoreboard
+   uv run python manage.py realtime positions room:42
+
+The page fetches its ``scoreboard`` zone again, and the browser's network panel shows the ``patches`` frame on the socket or the ``next-patches`` frame on the ``EventSource``.
+``positions`` prints the same ``<epoch>:<seq>`` from every host, because the counter lives in Redis.
+``redis-cli PUBSUB CHANNELS "myapp:realtime:topic:*"``, with the ``PREFIX`` of `Select the broker`_, lists the channel of every topic an open stream reads.
+
+See also
+--------
+
+.. seealso::
+
+   :doc:`/content/topics/realtime` for delivery semantics and topic payload rules.
+   :doc:`/content/ref/realtime` for the broker options and the key layout.
+   :doc:`write-a-broker-backend` for another shared message system.

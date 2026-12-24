@@ -36,7 +36,6 @@ Built-in kinds
      - ``scripts``
      - ``render_module_tag``
 
-The asset subsystem does not privilege CSS or JS in core code.
 The built-in kinds register through the same public API that a project uses for a new kind.
 
 .. _topics-assets-asset-kinds-registry:
@@ -151,6 +150,7 @@ A renderer without ``request`` fails every page holding the asset, and one witho
        renderer="render_babel_tag",
    )
 
+This registration replaces the one above, since a second ``register`` of ``jsx`` with other parameters raises ``ValueError``.
 The backend is registered through ``ASSET_BACKENDS``, see :doc:`backends`.
 The renderer choice also decides whether the kind loads on a partial render, see the next section.
 
@@ -319,7 +319,6 @@ The :checkcode:`next.assets.W006` check walks the same kinds and warns about eac
 Both checks read the registry of the running process, so a kind that was never registered is outside their reach.
 The :checkcode:`next.assets.W005` check covers the init-payload keys the framework reserves rather than the kinds, see :doc:`js-context`.
 No check validates the shape of a registration, because a bad call to ``default_kinds.register`` raises ``ValueError`` during ``AppConfig.ready``.
-Because Django runs ``ready`` for every management command and during ASGI or WSGI worker boot, the exception aborts whatever process is starting up, not only ``manage.py check``.
 
 Common patterns
 ---------------

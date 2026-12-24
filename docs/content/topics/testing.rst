@@ -100,8 +100,6 @@ The plugin is named explicitly rather than shipped as a ``pytest11`` entry point
    next_pages = myapp/pages
    next_clear_cache = true
 
-That file is the recommended starting point for a new suite, and the options it sets are described below.
-
 Ini options
 ~~~~~~~~~~~
 
@@ -143,10 +141,7 @@ Each one is inert by default, so a suite that loads the plugin and sets none of 
 The page import happens in a session-scoped autouse fixture, before the first test runs.
 The loader memoises each absolute directory, so listing the same root twice imports it once.
 
-With the default ``LAZY_COMPONENT_MODULES = False``, ``AppConfig.ready`` imports every routed ``page.py`` and every ``component.py`` and registers the component folders of the page trees, and every ``request_started`` repeats that walk once the routes or the settings move.
-``next_pages`` and ``next_components`` are therefore needed only under ``LAZY_COMPONENT_MODULES = True``, where that walk waits for the first request, or for a ``page.py`` outside a routed tree.
-``next_components`` also registers the components folders the configured page trees carry, so a component beside a page resolves in a test that renders it before any request.
-See :ref:`ref-settings` for the description of that flag.
+`Registry state between tests`_ says when a suite needs ``next_pages`` and ``next_components``.
 
 ``next_clear_cache`` drops the default cache in an autouse fixture that runs before every test.
 A suite that memoises page context or renders through a cached backend needs that isolation, and a suite that never touches the cache leaves the option off.
@@ -157,9 +152,10 @@ Fixtures
 The plugin ships the fixtures below for a test to ask for by name.
 
 ``next_client``
-   A fresh ``NextClient`` for a single test.
-   The name is deliberate.
-   Calling it ``client`` would shadow the ``client`` fixture pytest-django provides, so a test that wants Django's plain client keeps asking for ``client`` and a test that wants the framework client asks for ``next_client``.
+   A fresh ``NextClient`` for a single test, named so that pytest-django's ``client`` fixture keeps serving Django's plain client.
+
+``manual_clock``
+   Binds a ``ManualClock`` for one test and binds the replaced clock again after it, see :ref:`ref-testing-clock`.
 
 ``rendered_boundary_errors``
    Opens ``boundary_errors("render")`` for the whole test, so a failed boundary keeps its error UI in the response instead of re-raising, see `Testing deferred boundaries`_.
@@ -203,15 +199,8 @@ A suite that runs outside pytest, or one that computes its page roots at runtime
 
 Either route runs the ``@context`` and ``@action`` decorators before the first test dispatches a request.
 
-.. note::
-
-   When ``LAZY_COMPONENT_MODULES = True`` in ``NEXT_FRAMEWORK``, bulk import of ``component.py`` modules from configured component roots and of routed ``page.py`` modules is skipped during ``AppConfig.ready``.
-   Set ``next_components = true`` in ``pytest.ini``, or call ``eager_load_components()`` from ``next.testing.loaders`` once per session, to import every registered ``component.py`` regardless of the flag.
-
-With the default ``LAZY_COMPONENT_MODULES = False``, ``AppConfig.ready`` imports every routed ``page.py`` and every ``component.py`` and registers the component folders of the page trees, so a suite needs no eager loader.
-``eager_load_components()`` registers those folders itself as well, so under the flag the call covers both roots and page trees and no request has to be staged by hand.
-See :doc:`/content/howto/test-a-component-in-isolation` for the full recipe.
-See :ref:`ref-settings` for the full description of ``LAZY_COMPONENT_MODULES``.
+``eager_load_components()`` registers the component folders of the page trees itself, so under ``LAZY_COMPONENT_MODULES = True`` it covers the configured roots and the page trees and no request has to be staged.
+See :doc:`/content/howto/test-a-component-in-isolation` for the recipe and :ref:`ref-settings` for ``LAZY_COMPONENT_MODULES``.
 
 Resetting the framework
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -630,43 +619,9 @@ Testing a guard
 ---------------
 
 ``login_required`` and ``permission_required`` are enforced by the dispatcher rather than by the page that rendered the form, so the assertion belongs on a POST to the dispatch endpoint.
-An untested guard is an absent guard, and the two refusals differ enough that each one earns its own test.
-
-An anonymous caller is redirected to ``settings.LOGIN_URL`` with the validated posted origin in the ``next`` parameter.
-
-.. code-block:: python
-   :caption: tests/test_guards.py
-
-   from django.conf import settings
-
-   from next.testing.client import NextClient
-
-   def test_anonymous_is_redirected_to_login(db) -> None:
-       response = NextClient().post_action("delete_note", {"id": "1"}, origin="/notes/")
-       assert response.status_code == 302
-       assert response["Location"].startswith(settings.LOGIN_URL)
-       assert "next=/notes/" in response["Location"]
-
-An authenticated caller missing one of the declared permissions raises ``PermissionDenied``, which Django renders as a 403.
-
-.. code-block:: python
-   :caption: tests/test_guards.py
-
-   from django.contrib.auth import get_user_model
-
-   from next.testing.client import NextClient
-
-   def test_permission_is_enforced(db) -> None:
-       user = get_user_model().objects.create_user("reader", password="secret")
-       client = NextClient()
-       client.force_login(user)
-       response = client.post_action("delete_note", {"id": "1"}, origin="/notes/")
-       assert response.status_code == 403
-
-Granting that permission to the same user and asserting the handler runs is the third case, which is what proves the guard admits as well as refuses.
-The ``check_permissions`` and ``has_object_permission`` hooks are enforced on the same endpoint and are tested the same way, except that a hook returning an ``HttpResponse`` surfaces as that response instead of a 403.
-A wizard guard is enforced on every step submission, so the same two tests apply to each step URL.
-See :doc:`/content/topics/forms/actions` for the declarations themselves.
+An anonymous caller is redirected to ``settings.LOGIN_URL`` with the posted origin in ``next``, and an authenticated caller missing a declared permission gets HTTP 403.
+A ``check_permissions`` or ``has_object_permission`` hook that returns an ``HttpResponse`` surfaces as that response instead of a 403, and a wizard guard is enforced on every step submission.
+:doc:`/content/howto/test-a-page-with-actions` holds a denial test per layer with its matching success, and :doc:`/content/topics/forms/actions` holds the declarations.
 
 HTML utilities
 --------------
@@ -1033,7 +988,7 @@ A second call turns them on.
    def test_deploy_checks_pass() -> None:
        call_command("check", deploy=True, fail_level="WARNING", verbosity=0)
 
-That run adds :checkcode:`next.defer.E003`, :checkcode:`next.defer.W015`, :checkcode:`next.partial.W006`, :checkcode:`next.assets.W011`, :checkcode:`next.site.W001`, :checkcode:`next.seo.W015`, :checkcode:`next.scripts.W003`, :checkcode:`next.consent.W001`, :checkcode:`next.site.W002`, :checkcode:`next.realtime.W007`, and whatever the ``check_deployment`` hook of the configured broker returns, see :doc:`/content/deployment/checklist` for what each one reports.
+That run adds the checks registered with ``deploy=True`` and whatever the ``check_deployment`` hook of the configured broker returns, and :doc:`/content/deployment/checklist` lists each one with what it reports.
 A suite that gates on ``fail_level="WARNING"`` runs against settings that name ``SITE["URL"]``, see :doc:`seo/auditing`.
 The same suite selects a shared realtime broker, or lists :checkcode:`next.realtime.W007` in ``SILENCED_SYSTEM_CHECKS`` for a single-process deployment, because the default ``MemoryBroker`` keeps topics inside one process.
 See :ref:`ref-system-checks` for the full catalog.

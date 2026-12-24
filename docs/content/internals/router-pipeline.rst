@@ -92,7 +92,8 @@ When every layout of the target page is fixed, ``foresee`` in ``next/router/navi
 
 The page then renders only the slot the cut keeps.
 ``SlotView`` renders that one layout's slot and runs the chrome around it for its effects, the metadata fold and the CSRF token, and the HTML it returns is the whole shell of the answer.
-The prediction is trusted only for the shipped cut and the shipped digest, and a request that clears the router, or a page with errors or deferred work in its chain, renders whole.
+The prediction is trusted while the cut sets ``foresees`` and the digest sets ``source_stable``, both true on the shipped classes and kept by their subclasses.
+A request that clears the router, or a page with errors or deferred work in its chain, renders whole.
 A test compares the envelope of a foreseen navigation with the one of a full render, so the shortcut cannot drift.
 
 Active links
@@ -112,7 +113,6 @@ The document pass is the fallback.
 ``DocumentLinks`` in ``next/router/links.py`` scans the rendered HTML once for containers and marks them.
 A page uses it when a template cannot be compiled that way, when a container comes from a variable or an include the compiler cannot see, or when ``ROUTER["ACTIVE_LINKS"]["PASS"]`` is ``"document"``.
 ``PagePlan.fragments`` in ``next/views/plan.py`` is the decision, made once per page and held with the plan.
-A project backend that marks links its own way has to override ``fixed`` as well as ``mark``.
 
 Prefetch and shed
 ~~~~~~~~~~~~~~~~~

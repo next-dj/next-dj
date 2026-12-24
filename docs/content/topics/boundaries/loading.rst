@@ -117,7 +117,9 @@ A call site overrides the mode and the timeout with literal options, so one call
    {% component "recommendations" product_id=product.pk defer="visible" timeout="2s" %}
 
 The mode comes from the call site first, then from ``component.defer()``, then from the presence of a ``loading.djx``, which means ``stream``.
-``defer=`` and ``timeout=`` take literals only, and ``reload=`` and ``delay=`` are options of ``{% zone %}`` only, so a component call that writes either raises ``TemplateSyntaxError`` at parse time and a component never receives a prop under any of those names.
+``defer=`` and ``timeout=`` take literals only.
+``reload=`` and ``delay=`` are options of ``{% zone %}``, so a component call that writes either raises ``TemplateSyntaxError`` at parse time.
+A component never receives a prop under any of these names.
 A ``@component.context`` callable that takes a parameter of one of those names is :checkcode:`next.components.W002`.
 
 ``component.defer(mode, *, timeout, props, tag, parallel, tokens, snapshot)`` declares the boundary.

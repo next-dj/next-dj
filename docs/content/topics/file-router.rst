@@ -672,18 +672,6 @@ See :doc:`/content/internals/url-router` for the algorithm and :doc:`/content/re
 Common patterns
 ---------------
 
-Single page application root
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A single ``pages/page.py`` registers the empty path ``/``.
-The router treats it as the default URL for the project.
-
-Static content section
-~~~~~~~~~~~~~~~~~~~~~~
-
-Use virtual routes for marketing pages and legal copy.
-The directory holds only a ``template.djx``, no Python required.
-
 Per project page tree
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -720,25 +708,8 @@ See the URLs and Pages sections of :ref:`ref-system-checks` for every check and 
 Extension points
 ----------------
 
-The surfaces below replace or augment the router.
-
-- ``next.urls.PageBackend`` is the abstract contract for any source of URL patterns.
-- ``next.urls.FilePageBackend`` is the default file-based implementation.
-
-A custom backend is named by its dotted path under ``PAGE_BACKENDS``, exactly as every other backend family is named, and it takes that entry as its single constructor argument.
-
-Subclass ``FilePageBackend`` to add additional patterns or augment URL names without writing a backend from scratch.
-See :doc:`extending` for a worked example.
-
-Database driven routes
-----------------------
-
-A hybrid backend combines file routes with routes built from database rows.
-Subclass ``FilePageBackend`` and override ``generate_urls`` to call ``super().generate_urls()`` for the file routes, then append one named pattern per row.
-The base method returns a fresh list on every call, so appending to it never mutates the cached file routes.
-Register the backend in ``PAGE_BACKENDS`` and call ``route_manager.reload()`` from a model signal so the row-derived patterns rebuild when the data changes.
-
-See :doc:`/content/howto/write-a-page-backend` for the full worked recipe.
+A custom source of patterns subclasses ``next.urls.PageBackend``, and a hybrid of files and rows subclasses ``FilePageBackend``, calls ``super().generate_urls()``, which returns a fresh list, and appends one pattern per row.
+Either is named by its dotted path under ``PAGE_BACKENDS`` and takes that entry as its single constructor argument, see :doc:`/content/howto/write-a-page-backend`.
 
 See also
 --------

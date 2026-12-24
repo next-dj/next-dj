@@ -116,8 +116,8 @@ A POST without the field, with a value that does not resolve through the URLconf
 An origin page that answers the visitor with ``Http404``, from its rule, a guard step, or a ``DObject`` row, gives the same 400, so the origin of a POST never tells a hidden page from a missing address.
 A refusal of an intercepting page over such an origin gives it too, whatever the rule of the intercepting page answers.
 The 400 carries ``Vary: Cookie`` when the request has a session.
-Only the login of the ``Meta`` guard runs ahead of the origin, so an anonymous POST to such an action meets the login redirect whatever origin it names.
-The origin of a hand-written Django view resolves to a route with no page and answers otherwise than a missing address does, so a client can learn which such routes exist through a public action.
+
+The origin of a hand-written Django view resolves to a route with no page, so it does not answer like a missing address, and a public action lets a client learn which such routes exist.
 The rule of the origin page joins the owner rule for that request and removes none of its requirements.
 Posting ``delete_note`` with the origin of a public page therefore still meets the login of ``notes/page.py`` and the permission of the note page.
 A page-scoped action runs only under a URLconf its page has an address in, so a host that does not serve the page answers its action with HTTP 403, see :ref:`ref-urls-served`.

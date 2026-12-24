@@ -276,12 +276,7 @@ The subclass below reaches the primary through Sentinel and names its keys witho
            prefix = str(self.options.get("PREFIX", "next")).rstrip(":")
            return f"{prefix}:{kind}:{topic}"
 
-The default ``topic_key`` returns ``<PREFIX>:seq:{<topic>}`` and ``<PREFIX>:log:{<topic>}``.
-The braces are a Redis Cluster hash tag that keeps the keys of a topic in one slot, since the publish script and the replay script touch them together.
-The override drops the tag.
-That suits a single primary behind Sentinel and breaks the script on Cluster.
-An override for Cluster keeps ``{<topic>}`` in every key and returns a distinct key per ``kind``.
-The broker refuses a ``PREFIX`` with ``{`` or ``}`` when it is created, since a brace would move the tag off the topic name.
+The override drops the Cluster hash tag of the default keys, which suits a single primary behind Sentinel and breaks the scripts on Cluster, see :ref:`ref-realtime` for the key layout.
 
 The broker calls ``create_client`` twice per process and per event loop, once for commands and once for streams, and the stream call carries ``SUBSCRIBE_MAX_CONNECTIONS`` as ``max_connections`` when it is set.
 The streams of one event loop share one connection of the stream pool through the hub feed, and each blocking stream outside a loop holds one of its own, so size ``SUBSCRIBE_MAX_CONNECTIONS`` for the event loops and blocking streams of a process.

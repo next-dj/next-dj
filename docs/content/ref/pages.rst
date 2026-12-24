@@ -34,7 +34,7 @@ Public API
    :no-value:
 
    The process-wide ``Page`` coordinator that every router-built view renders through.
-   ``Page`` takes ``login_required``, ``permission_required``, and ``public`` from ``PageDeclarations`` and ``admits``, ``announce``, ``refusal_response``, ``personal``, and ``guarded`` from ``PageAdmission``, both documented with ``next.pages.access`` below.
+   ``Page`` takes ``login_required``, ``permission_required``, and ``public`` from ``PageDeclarations`` and ``admits``, ``hidden``, ``announce``, ``refusal_response``, ``personal``, and ``guarded`` from ``PageAdmission``, both documented with ``next.pages.access`` below.
    It takes ``transaction``, ``defer``, ``compress``, ``protocol``, and ``router`` from ``DeclaringCalls``, typed methods that hand each call to its registered declaration, see `Declaration registry`_.
 
 Access declarations
@@ -62,6 +62,7 @@ It then loads the row of each ``DObject`` parameter of the callables it did not 
 ``plan_admission(graph)`` of ``next.pages.gating`` plans that work as a ``Guards`` of the step indexes it runs and the rows it loads, a step whose key a row reads as its parent running whole.
 A response a guard step returns, a redirect or any other, comes back as the answer of the admission, the way the login redirect of the rule does, and it leaves no grant.
 ``Page.admits`` announces nothing and returns ``ADMITTED`` of ``next.pages.access``, or a ``PageRefusal`` with the ``file_path``, the ``status``, the ``reason``, and the ``answer``, the response or the error the refusal stands for.
+``Page.hidden(file_path, request, url_kwargs, dep_cache, *, visit_url)`` returns the ``Http404`` the admission of a page answers ``request`` with, ``None`` for any other outcome, and announces nothing.
 
 ``Page.announce(request, refusal)`` sends ``page_access_denied`` for a refusal whose response the caller shapes itself, as the action dispatch does.
 ``Page.refusal_response(request, refusal)`` turns a ``PageRefusal`` into the response a transport sends, announcing it the same way.
@@ -222,10 +223,11 @@ Cross-area contract
 ~~~~~~~~~~~~~~~~~~~
 
 The ``Page`` methods and the ``contexts`` property that carry no leading underscore and declare nothing for a ``page.py`` serve other framework areas, not application code.
-The routed views of ``next.views`` drive the render entry points ``render_plain``, ``render``, ``render_composed``, ``render_caught``, ``resolve_page_body``, ``aresolve_page_body``, ``resolve_guarded``, ``arender_context``, ``aguarded_context``, ``acontain``, ``agated_context``, ``awaits``, ``filled``, ``layout_skeleton``, ``composed_template_for``, and ``composed_chain``, and ask ``admits`` and ``refusal_response`` of each request.
-``next.forms`` renders a form through ``composed_template_for``, ``composed_chain``, ``guarded_context``, ``render_caught``, and ``render_with_assets``, and asks ``admits``, ``announce``, and ``guarded`` before an action runs.
+The routed views of ``next.views`` drive the render entry points ``render_plain``, ``render``, ``render_composed``, ``render_caught``, ``resolve_page_body``, ``aresolve_page_body``, ``resolve_guarded``, ``arender_context``, ``aguarded_context``, ``acontain``, ``agated_context``, ``awaits``, ``filled``, ``layout_skeleton``, ``composed_template_for``, and ``composed_chain``, and ask ``admits``, ``announce``, ``hidden``, and ``refusal_response`` of each request.
+``next.forms`` renders a form through ``composed_template_for``, ``composed_chain``, ``guarded_context``, ``render_caught``, and ``render_with_assets``, and asks ``admits``, ``announce``, ``guarded``, and ``hidden`` before an action runs.
 ``next.partial`` renders a zone through ``composed_template_for``, ``composed_chain``, ``guarded_context``, ``caught_context``, and ``build_render_context``, asks ``admits``, ``refusal_response``, and ``renders`` of a zone request, and folds the ``meta`` patch verb through ``fold_metadata``.
 It passes the context keys its zones read as ``reads=`` to ``guarded_context`` and ``build_render_context``, adds the keys the metadata callables of an intercept page read through ``metadata_reads``, and asks ``contexts.unread(file_path, reads)`` for the keys a render leaves out.
+``next.router`` asks ``hidden`` of the origin a navigation names under ``ROUTER["INTERCEPT"] = "links"``, so an origin hidden from the visitor counts as none.
 
 ``next.defer`` and the page checks read the shell plan of a page through ``gating_plan``, and ``contexts`` hands the registry of every ``@context`` to the checks, the run order of a page included.
 The response policy of ``next.pages.responses`` reads ``personal`` and ``static_metadata``, and the sitemap of ``next.seo`` reads ``static_metadata`` too.
@@ -477,8 +479,9 @@ System checks
 
 ``next.pages.checks`` registers the Django system checks for the pages subsystem.
 They run through ``uv run python manage.py check``.
-The package splits by subject into ``access``, ``branches``, ``composed``, ``contexts``, ``gating``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``protocol``, ``responses``, ``structure``, and ``walk``, and importing the package registers every one of them.
+The package splits by subject into ``access``, ``addresses``, ``branches``, ``composed``, ``contexts``, ``gating``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``protocol``, ``reads``, ``responses``, ``structure``, and ``walk``, and importing the package registers the checks of every one of them.
 ``gating`` owns :checkcode:`next.pages.W028` and :checkcode:`next.pages.W033`, the checks of what a deferred boundary reads and raises, and ``reads`` registers no check but finds the names a template or the chrome of a layout reads for the checks that need them.
+``addresses`` registers no check and answers the served URLconfs each routed page answers in.
 ``metadata`` is a package of its own, ``scope``, ``titles``, ``crumbs``, ``shape``, ``head``, ``ld``, ``links``, ``pages``, and ``templates``, and ``responses`` owns the ``cache``, ``headers``, ``CSRF_DELIVERY``, and ``CSRF_USE_SESSIONS`` checks, see :doc:`system-checks` for the codes each one owns.
 ``access`` owns the checks of the access declarations, :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041`, and :checkcode:`next.pages.E060` for a ``render()`` that refuses a visitor on a page without a guard step, while :checkcode:`next.deps.E007` for an ``obj=DObject[Model]`` lives with the ``DObject`` checks in ``next.deps.checks``.
 Its ``passes_down(file_path)`` tells whether a ``page.py`` passes access with ``inherit=True`` or context with ``inherit_context=True`` to the pages below, and ``declares_for_itself(file_path)`` whether it declares access only a page of its own would take.

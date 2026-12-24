@@ -3,8 +3,7 @@
 Design philosophy
 =================
 
-Read this page when a framework decision surprises you and you want to understand the reasoning behind it.
-Each section names the alternative the framework rejected and the cost it accepts in exchange.
+Each section names a decision of the framework, the alternative it rejected, and the cost it accepts in exchange.
 For a practical description of what next.dj adds to Django, see :doc:`/content/intro/overview`.
 
 .. contents::
@@ -123,7 +122,6 @@ The rejected alternative is treating every importable module as public, which tu
 Each subsystem exposes a narrow public API through its ``__init__.py`` instead, and the reference documents it.
 Every name :doc:`/content/ref/index` documents is public, the extension seams included, and :ref:`faq-safe-symbols` states the rule.
 
-Narrow does not mean small.
 The reference also publishes tooling names, such as the context graph and blame helpers of ``next.pages.graph``, because an extension that inspects or wraps pages builds on them.
 The cost is that each of those names carries the same contract as a decorator, so a change to one goes to the release notes.
 Some real capability still sits behind an undocumented name, and application and extension code stays with the symbols the reference documents.

@@ -4,8 +4,7 @@ Boundaries compared with htmx, Next.js, Turbo, and LiveView
 ===========================================================
 
 A widget that is slow to load, shows a skeleton while it loads, and shows its own message when it fails is a task every full-stack framework answers.
-This page writes that one task in next.dj and in the other stacks, and lists what the developer writes in each.
-Claims about the other stacks stay inside the model each project describes as its own, with no version-specific detail, and the code of the other stacks shows the shape of the answer rather than a complete project.
+This page writes that one task in next.dj and in the other stacks, and the code of the other stacks shows the shape of the answer rather than a complete project.
 
 .. contents::
    :local:
@@ -62,7 +61,7 @@ The widget is a component in a directory, and the fallbacks are files beside it.
 
    {% component "recs" %}
 
-The developer writes the four files and one call.
+The developer writes the files of the tree above and one call.
 No URL and no view exist for the widget, because the response fills it in.
 The mode ``stream`` follows from the ``loading.djx``, and a ``timeout`` belongs to the boundary, see :doc:`loading`.
 The same widget moves to its own request with ``component.defer("visible", props=(...))``, which adds the declared props and a token, see :doc:`loading`.
@@ -95,7 +94,7 @@ The widget is a second view behind its own URL, and the page polls it on load.
      Loading&hellip;
    </div>
 
-The developer writes a URL entry, a view with its own error handling, two partial templates, and the placeholder in the page.
+The developer writes a URL entry, a view with its own error handling, the partial templates, and the placeholder in the page.
 The view repeats whatever access check the page makes, and a timeout is set on the client or the server by hand.
 The placeholder and the call sit in the same template.
 
@@ -150,7 +149,7 @@ The placeholder sits in the page, and a response that does not hold the frame is
 Phoenix LiveView
 ----------------
 
-The widget is an assign loaded by a task, and a component renders its three states.
+The widget is an assign loaded by a task, and a component renders its loading, failed, and loaded states.
 
 .. code-block:: elixir
    :caption: product_live.ex
@@ -168,7 +167,7 @@ The widget is an assign loaded by a task, and a component renders its three stat
      <ul><li :for={item <- recs}>{item.name}</li></ul>
    </.async_result>
 
-The developer writes the ``assign_async`` call and the ``async_result`` component with its two slots, all in the view module and its template.
+The developer writes the ``assign_async`` call and the ``async_result`` component with its slots, all in the view module and its template.
 No URL exists for the widget, and the page keeps a connection open to the server for the updates.
 
 Side by side
@@ -184,7 +183,7 @@ Side by side
      - Where the fallback sits
      - Failure handling
    * - next.dj ``stream``
-     - Four files and one call, two of the files being the widget itself.
+     - The component files, the loading and error files, and one call.
      - No.
      - Beside the component, not at the call.
      - The ``error.djx``.
@@ -194,7 +193,7 @@ Side by side
      - Beside the component.
      - The same, and the access rules are checked again on the fetch.
    * - htmx
-     - A URL, a view, two partials, and the placeholder.
+     - A URL, a view, the partials, and the placeholder.
      - Yes.
      - At the call site.
      - In the view.
@@ -219,8 +218,8 @@ Where next.dj asks for more
 
 The same task costs more in next.dj in the places below.
 
-Four files per widget.
-   The loading UI and the error UI are files of their own, and a widget with both holds four.
+A file per fallback.
+   The loading UI and the error UI are files of their own beside the component.
    The other stacks keep the fallbacks in the template that calls the widget.
 
 A model of props and tokens for the modes that fetch later.
@@ -232,4 +231,4 @@ A fallback that does not show where the component is called.
    A reader of the page template sees ``{% component "recs" %}`` and nothing that says it loads later.
    The mode comes from the call, the ``component.defer()`` declaration, or the presence of a ``loading.djx``, in that order.
 
-What next.dj returns for the extra files is a widget without a URL or a view of its own, access rules and a timeout that belong to the boundary, and one component that moves between arriving in the same response and arriving on a request of its own by changing one word.
+In return the widget has no URL or view of its own, and its access rules and timeout belong to the boundary.

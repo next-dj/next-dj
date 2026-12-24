@@ -202,6 +202,9 @@ Every signal the framework emits is listed below with the subsystem that emits i
    * - ``router_cleared``
      - Router
      - Once per request whose response tells the client router to drop what it holds, after a login, a logout, a changed session key, or a ``router_clear`` call.
+   * - ``router_backend_loaded``
+     - Router
+     - After the ``ROUTER["CUT"]``, ``ROUTER["DIGEST"]``, or ``ROUTER["SHED"]`` backend is built.
    * - ``compression_backend_loaded``
      - Compression
      - Once per compression codec backend the manager builds.
@@ -263,10 +266,7 @@ The forms and asset signals have dedicated topic pages with worked receiver exam
 The partial-rendering stream signals appear in context in :doc:`/content/topics/partial-rendering/sse`.
 The realtime stream signals and their payloads are covered in :ref:`ref-signals-stream-lifecycle`.
 
-The request signals of the router share the sender ``next.router.navigation.Routing``, and each carries the ``request``.
-``navigation_rendered`` adds ``page_path``, ``purpose``, ``depth``, ``cut``, ``kept``, ``diverged_at``, ``reason``, and ``streamed``.
-``zone_shed`` adds ``page_path`` and ``waited_ms``, and ``router_cleared`` adds ``reason``.
-``router_backend_loaded`` is a backend signal like the others above, sent with the backend class.
+The request signals of the router share the sender ``next.router.navigation.Routing``, and :doc:`/content/ref/signals` lists their payloads.
 A receiver of ``navigation_rendered`` that counts body morphs and hard loads finds the layouts that never persist, see :doc:`router/layouts`.
 
 .. code-block:: python

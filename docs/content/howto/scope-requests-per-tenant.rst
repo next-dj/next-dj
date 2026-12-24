@@ -146,7 +146,7 @@ The header identifies a tenant only while every one of these holds.
 - The proxy sets the header unconditionally on every request it forwards, which overwrites any copy the client sent.
 - The application refuses a request whose header is absent instead of falling back to a default tenant.
 
-The third rule is the one that carries the isolation.
+The unconditional overwrite carries the isolation.
 A proxy that adds the header only when it is missing leaves the client's own value in place.
 
 .. code-block:: nginx

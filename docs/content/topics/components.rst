@@ -135,9 +135,8 @@ Remaining arguments are ``key=value`` props.
 Void form
 ~~~~~~~~~
 
-The tag has no closing form when the component does not take slots.
-The void form fits on one line and accepts no child markup.
-Use the block form covered under :ref:`components-multiline-tags` when the component renders slot content.
+The void form has no closing tag and accepts no child markup.
+Use the `Block form`_ when the component renders slot content.
 
 .. code-block:: jinja
    :caption: void form
@@ -296,8 +295,6 @@ The component template uses the short void form of ``{% set_slot %}`` for a slot
      {% if title %}<h2>{{ title }}</h2>{% endif %}
      {% #set_slot "content" %}<p>Nothing here yet.</p>{% /set_slot %}
    </article>
-
-Callers fill the slot with ``{% #slot %}`` inside the block form of ``{% component %}``.
 
 .. code-block:: jinja
    :caption: filling a slot
@@ -464,13 +461,6 @@ The same component code therefore raises under ``{% component "note_card" previe
 This failure leaves the render rather than degrading to an empty string, so ``STRICT_LOADING`` and ``DEBUG`` do not change it.
 A keyless callable whose returned dict literal names a prop the component declares is :checkcode:`next.components.W004`.
 
-Lookup performance
-------------------
-
-A ``{% component %}`` tag resolves its name through the mapping of names visible from the calling template, so a render costs a dictionary lookup rather than a scan over the registered components.
-The imported ``component.py`` and the parsed template body are both kept between requests, and ``settings.DEBUG`` decides whether an edited file is picked up without a restart.
-See :doc:`/content/internals/component-pipeline` for those caches and their bounds.
-
 Module loading
 --------------
 
@@ -485,8 +475,7 @@ Every path reads the module through one loader, so a ``component.py`` runs once 
 
 A ``component.py`` whose body raises while it imports closes the component.
 The loader logs the traceback and holds the exception under that file path.
-The component then renders as an empty string, because the access it would have declared is unknown.
-A declaration made before the failing line would otherwise be lost silently, so no part of the component renders without it.
+The component then renders as an empty string, because the access declarations after the failing line never ran and the component would otherwise render without them.
 
 Under ``next.conf.fail_loudly`` the render raises ``ComponentModuleImportError`` with the import failure as ``__cause__``.
 The held error is what :checkcode:`next.components.E013` reports, so a broken module that nobody noticed in a rendered page is still named by ``manage.py check``.
@@ -545,6 +534,7 @@ The development server reloads when a ``component.py`` changes inside a watched 
 The watched folders are the ``DIRS`` roots configured on a backend and the page-tree component folders the URL router walks.
 Template-only edits to ``.djx`` files trigger no reload and are instead picked up on the next request, because the template cache revalidates its entries under ``DEBUG``.
 With ``DEBUG`` off neither mechanism applies and an edited ``.djx`` waits for a restart, which :doc:`/content/deployment/settings` covers.
+:doc:`/content/internals/component-pipeline` covers the caches behind name lookup and template reuse.
 
 .. _components-backends:
 
@@ -590,8 +580,6 @@ Run them with ``uv run python manage.py check``.
 
 Common patterns
 ---------------
-
-These patterns build on the sections above.
 
 - Wrap arbitrary child markup with a block component that has a single ``content`` slot, as in cards, alerts, and dialogs.
 - Add a ``component.py`` when the template needs values computed from the surrounding context, see :doc:`/content/howto/build-a-composite-component`.

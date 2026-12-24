@@ -5,7 +5,7 @@ Page access
 
 A ``page.py`` declares who may reach its page, and with ``inherit=True`` every page below it, in the words of :func:`~django.contrib.auth.decorators.login_required` and :class:`~django.contrib.auth.mixins.PermissionRequiredMixin`.
 The framework checks the declarations on the page view, on every action posted from that part of the tree, and on every zone request of its pages.
-A check written once for the page therefore covers its form posts and partial requests as well, which removes the class of bug where an AJAX or partial path forgets the check its page performs.
+A check written once for the page therefore covers its form posts and partial requests as well.
 Inheritance is opt-in as it is for ``@context("name", inherit_context=True)``, see :doc:`context`.
 
 .. contents::

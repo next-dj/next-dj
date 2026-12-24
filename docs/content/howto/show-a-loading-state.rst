@@ -87,7 +87,7 @@ The slow work stays where it was.
 The presence of ``loading.djx`` turns each call of the component into a ``stream`` boundary.
 The shell carries the loading UI inside a wrapper element, the component's job runs while the response is written, and a chunk replaces the loading UI with the component when the job settles.
 The component reads the context of the call site, so ``product`` comes from the page as it does for an inline call.
-A reader without scripts is sent to the same page assembled whole, see :doc:`/content/topics/boundaries/streaming`.
+A reader without scripts is sent to the same page assembled inline, see :doc:`/content/topics/boundaries/streaming`.
 
 Add the error UI
 ~~~~~~~~~~~~~~~~
@@ -167,7 +167,7 @@ The mode argument of ``component.defer()`` names the delivery, and the call site
    {% component "recommendations" product_id=product.pk %}
 
 A ``visible`` component renders on its own request from its declared props alone, so it takes ``product_id`` as a prop and not the ``product`` of the page context, see :doc:`/content/topics/boundaries/loading` for the prop types and the rules of a client-trip boundary.
-``stream``, the default, ``load``, ``visible``, and ``manual`` differ only in what triggers the fill.
+``stream``, the default, fills the boundary in the same response from the call-site context, while ``load``, ``visible``, and ``manual`` fetch it on a later request from the declared props, once the page is ready, once the wrapper scrolls into view, or on a click.
 A call site names the mode with a literal, such as ``{% component "recommendations" product_id=product.pk defer="load" %}``, and overrides the declaration for that call.
 A client-trip component sends no chunk in the response, so the Verification below reads the ``stream`` version of the earlier sections.
 

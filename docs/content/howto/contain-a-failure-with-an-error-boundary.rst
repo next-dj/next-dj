@@ -71,9 +71,7 @@ It never sees the exception.
      <small>Reference {{ error.digest }}</small>
    </div>
 
-``error.kind`` is ``error``, ``timeout``, ``overloaded``, ``not_found``, ``forbidden``, or ``bad_request``, and in the browser also ``incomplete`` and ``network``.
-``error.digest`` is the id the log record of the failure carries, so a support request can quote it.
-``error.message`` and ``error.traceback`` are filled under ``DEBUG`` only.
+``error.kind`` names why the boundary failed, and ``error.message`` and ``error.traceback`` are filled under ``DEBUG`` only, see :doc:`/content/topics/boundaries/errors` for every field.
 The boundary works in every render, deferred or not, so the file guards the plain ``latency`` component as it would a deferred one.
 A deferred component without one shows the built-in error UI, one neutral sentence and a retry button, and an ``error.djx`` replaces it.
 
@@ -122,7 +120,7 @@ The page at ``/stats/pages/`` reads its rows from ``dashboard.metrics.counters()
 
 The status depends on the delivery.
 A page whose body streams has already answered 200 when its job fails, so the error UI arrives in a chunk.
-A page assembled in one piece answers 500, or the status of the kind when it has one, and still renders its layout around the error UI.
+A page assembled inline answers 500, or the status of the kind when it has one, and still renders its layout around the error UI.
 :exc:`~django.http.Http404`, :exc:`~django.core.exceptions.PermissionDenied`, and the other request errors propagate before the first byte so Django answers them with their own status.
 
 Know what happens to the database
@@ -140,9 +138,7 @@ The writes of the error UI itself stay, and so does everything outside the datab
 Retry
 ~~~~~
 
-An element with ``data-next-retry`` inside an error UI is a retry control, and the page then loads the bundle that answers it.
-A boundary that carries a token, a client-trip component or a component that declares its props, fetches itself again.
-Any other boundary reloads the nearest zone around it, and one outside every zone reloads the page.
+An element with ``data-next-retry`` inside an error UI retries the boundary, see :doc:`/content/topics/boundaries/errors` for what a retry fetches.
 A component that renders from the call site alone retries on its own once it declares its props, or declares an empty list with ``component.props()``.
 
 .. code-block:: python
@@ -202,7 +198,7 @@ The component calls ``services.latency()`` through its module, so ``monkeypatch.
 
 A component with a ``loading.djx`` settles in a chunk, which ``get_stream`` reads, see :doc:`test-a-page-with-deferred-boundaries`.
 A client-trip component, ``load``, ``visible``, or ``manual``, reloads through ``get_boundary(url, name)``, which mints the token of the component and sends the request the browser sends, and the boundary it returns has ``state`` ``error`` and the error UI in ``html``.
-A plain ``get`` of ``/stats/pages/`` assembles the page in one piece, so its failure answers 500, and ``boundary_failures`` on the response names the addressing of each failure.
+A plain ``get`` of ``/stats/pages/`` assembles the page inline, so its failure answers 500, and ``boundary_failures`` on the response names the addressing of each failure.
 
 .. code-block:: python
    :caption: tests/test_dashboard.py

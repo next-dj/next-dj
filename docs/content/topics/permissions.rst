@@ -75,7 +75,7 @@ A callable takes at most two positional parameters, and a parameter with a defau
 Every predicate that takes ``obj`` accepts ``None`` for it and answers the model-level question, because Django asks it far more often than a page does.
 ``user.has_perm(perm)``, ``{% if perms.notes.edit_note %}``, ``{% if perms.notes %}``, and ``user.get_all_permissions()`` all call the predicates with ``None``.
 ``user.has_module_perms(app_label)`` does too, and the admin index calls it for every application.
-A predicate that reads an attribute of ``obj`` without the ``None`` check raises there, which turns the admin index into a server error for every staff user.
+A predicate that reads an attribute of ``obj`` without the ``None`` check raises ``AttributeError`` or ``TypeError`` on that question, and the backend answers ``False`` for the permission and logs one warning per permission.
 A predicate that answers ``True`` for ``None`` grants the permission wherever a check names no object, such as a ``page.permission_required()`` without ``obj``, the guard of a form that creates a row, and ``{% if perms %}``.
 
 A rule over several conditions combines them with ``and``, ``or``, and ``not`` in the body of one predicate, as ``can_edit`` does above by calling the two others as the plain functions they are.
@@ -155,7 +155,7 @@ The framework checks the declaration on every request that reaches the endpoint,
 How the check runs
 ~~~~~~~~~~~~~~~~~~
 
-The rule of a page joins the ``inherit=True`` declarations of every ``page.py`` from the tree root down to the parent directory and everything the ``page.py`` itself declares, each requirement once, in that order, and a ``public()`` on the way lifts what came before it, see :ref:`topics-access`.
+The rule of a page is the chain of ``page.py`` declarations :ref:`topics-access` describes, and a ``public()`` on the way lifts what came before it.
 A rule without requirements passes without reading the user, unless the default login asks for one.
 The check follows the order of ``AccessMixin`` and ``PermissionRequiredMixin``.
 

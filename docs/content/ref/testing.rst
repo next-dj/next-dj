@@ -258,10 +258,12 @@ The ``urlconf`` keyword names the URLconf the address reverses in, the active on
 A form action answers ``POST``, which the default ``TRANSACTIONS["UNSAFE"] = "auto"`` wraps in ``transaction.atomic`` from its first line, so an ``on_commit`` hook waits for the commit, see :doc:`settings`.
 A test that posts an action therefore needs database access even when the action touches no table, the ``db`` fixture or ``@pytest.mark.django_db`` under pytest-django, which otherwise refuses the ``BEGIN`` with ``Database access not allowed``.
 An action declared with ``@action(atomic="writes")`` or ``Meta.atomic = "writes"`` opens its transaction right before its first write, so a test of an action that touches no table needs no database.
-An action that never reaches the database also opts out with ``@action(atomic=False)`` or ``Meta.atomic = False`` on its form, and a test opts its whole block out through the scope, with ``False`` or ``"writes"``.
+An action that never reaches the database opts out with ``@action(atomic=False)`` or ``Meta.atomic = False`` on its form.
+A test opts every action of a block out by setting ``TRANSACTIONS["UNSAFE"]`` to ``False`` or ``"writes"`` through ``override_next_settings``, as the example below does.
 The signals, the success flash, and the draft clearing an action owes run once its transaction commits, so a test inside the transaction of the ``db`` fixture runs them through ``django_capture_on_commit_callbacks(execute=True)``, see :ref:`topics-testing-on-commit`.
 
 .. code-block:: python
+   :caption: tests/test_preview.py
 
    from next.testing import NextClient, override_next_settings
 
@@ -294,13 +296,13 @@ A ``page.py`` comes from the page loader and a ``component.py`` from the module 
 A file that fails to import raises ``PageModuleImportError`` or ``ComponentModuleImportError`` with the original exception as its cause, a missing file raises ``FileNotFoundError``, and any other file name raises ``ValueError``.
 
 .. code-block:: python
+   :caption: tests/test_card.py
 
    from pathlib import Path
 
    from next.testing import loaded_module
 
    CARD = Path(__file__).parent.parent / "shop" / "pages" / "_components" / "card" / "component.py"
-
 
    def test_the_card_formats_the_price():
        card = loaded_module(CARD)

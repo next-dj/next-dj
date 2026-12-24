@@ -182,7 +182,7 @@ Run the component tests.
    uv run pytest -k component
 
 Every test passes.
-Each component rendered on its own, with no page or route involved.
+Each test renders its component without a page or a route.
 
 See also
 --------

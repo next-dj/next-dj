@@ -23,22 +23,16 @@ Every form and link of this section degrades to a full page cycle when JavaScrip
 - The stream bridge never opens.
 - The ``layer.open``, ``layer.close``, and ``event`` verbs never reach the page, and a ``toast`` reaches it only as a Django message, see `Some operations exist only in an envelope`_.
 
-The sections below give the detail of each one.
-
 Zones render synchronously
 --------------------------
 
 A zone renders standalone over the full page context in one synchronous pass, and it always renders inline on the first paint.
 A slow zone therefore holds its response, and a slow part of it that should not is a component with a ``loading.djx`` inside the zone.
-A component deferred with ``load``, ``visible`` or ``manual`` fills through a later client round trip, so a page without the runtime shows its loading content and nothing more.
-Content that has to reach a reader without JavaScript renders inline instead.
 
 Some operations exist only in an envelope
 -----------------------------------------
 
-``layer.open``, ``layer.close``, and ``event`` live only inside a partial envelope that the client runtime applies.
-A request without the runtime gets the full page or the redirect of the action, and none of these operations reaches it.
-A ``toast`` is the exception, since ``Patches.response`` adds every queued toast to :doc:`django.contrib.messages <django:ref/contrib/messages>` before the 303 of a request without the runtime, see :ref:`partial-toasts-without-runtime`.
+A request without the runtime gets the full page or the redirect of the action, so these operations never reach it, and ``Patches.response`` turns a queued ``toast`` into a Django message, see :ref:`partial-toasts-without-runtime`.
 
 Realtime transports
 -------------------
@@ -70,11 +64,7 @@ The wire format is a single project-wide choice rather than a per-request negoti
 Scripts in patch HTML never run
 -------------------------------
 
-A zone's co-located assets ship on a standalone render, inline bodies and URLs alike, through the envelope's asset manifest.
-A URL loads when its kind registers one of the bundled renderers, and an inline body loads when the kind also wraps it in the element that renderer's verb builds.
-A kind registered with a custom renderer reaches the browser only on a full render.
-A kind whose ``inline_tag`` names another element keeps its URL form on a patch and leaves its inline bodies to the full render, and :doc:`/content/ref/partial-protocol` names the checks that report both.
-The full render and the patch therefore agree on which element holds a body, because an inline entry that carries no verb is dropped rather than wrapped in an element the full render would not build.
+A zone's co-located assets ship on a standalone render through the asset manifest, and a kind with a custom renderer or another ``inline_tag`` reaches the browser only on a full render, see :doc:`/content/topics/assets/asset-kinds`.
 What never runs is a ``<script>`` inside the patch HTML itself, which the applier strips before the markup reaches the document.
 Every asset executes once per page lifetime, so behaviour binds through the mount idioms rather than a load-time scan.
 See :doc:`co-located-js` and :doc:`/content/topics/assets/asset-kinds`.

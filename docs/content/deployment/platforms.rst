@@ -122,7 +122,6 @@ Sizing the pooler
 A transaction pooler in front of the database absorbs those connections.
 One instance may hold ``REQUEST_CONCURRENCY`` plus ``MAX_WORKERS`` connections, and the client limit of the pooler is at least that sum multiplied by the instance count.
 A smaller ``MAX_WORKERS`` keeps the count down on such a host, and ``PARALLEL`` set to ``False`` keeps every job on the request thread with a single connection.
-Under transaction pooling Django needs ``DISABLE_SERVER_SIDE_CURSORS`` set to ``True``, see :doc:`django:ref/databases`.
 A ``ConnectionState`` replays its state with transaction-local statements, which a transaction pooler keeps on the right server connection.
 
 Checks of the budget
@@ -208,11 +207,7 @@ A transaction pooler keeps no session state between transactions, so the rules b
        },
    }
 
-Deferred blocks run on the worker threads of the executor, and each thread holds a connection of its own.
-The client connections of one instance therefore reach ``REQUEST_CONCURRENCY`` plus ``MAX_WORKERS``, and the pooler limit has to cover that sum for every instance that runs at once.
-Keep ``DEFER["EXECUTOR"]["OPTIONS"]["MAX_WORKERS"]`` small on such a host.
-:checkcode:`next.defer.W015` reports the per-process figure under ``manage.py check --deploy`` when the alias has no ``OPTIONS["pool"]``.
-The sizing rules follow in `Sizing the pooler`_, and :doc:`django:ref/databases` describes the Django side.
+Deferred blocks hold a connection per pool thread, so the pooler limit follows `Sizing the pooler`_ for every instance that runs at once.
 
 See also
 --------

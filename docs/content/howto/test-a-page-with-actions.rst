@@ -111,7 +111,8 @@ Test the guard, not the happy path
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 An action answers to the access of its page, and an action outside every page tree refuses every POST until it states its access, see :ref:`topics-forms-actions-guards`.
-The dispatch endpoint lives outside the page URL space, so a middleware scoped to a URL prefix does not reach it, and a guard dropped in a refactor breaks no test that posts as a signed-in owner.
+The dispatch endpoint lives outside the page URL space, so a middleware scoped to a URL prefix does not reach it.
+A guard dropped in a refactor breaks no test that posts as a signed-in owner.
 Every guard therefore gets at least one denial test, and each layer answers with its own status, so the test asserts the status the layer produces rather than a generic failure.
 
 Take one guarded action per layer.
@@ -246,7 +247,8 @@ A submission that both fails validation and fails the ownership check answers ``
        assert response.status_code == 403
 
 Pair every denial test with the matching success, the owner editing the row and the permitted user publishing it.
-A denial test on its own passes for the wrong reason once the action stops guarding the right thing, and it cannot pass for the wrong reason through a name typo, because ``post_action`` raises ``FormActionNotFoundError`` for an action the registry does not hold.
+A denial test alone keeps passing once the action guards the wrong thing, so the matching success proves the guard admits as well.
+A typo in the action name cannot make a denial test pass, because ``post_action`` raises ``FormActionNotFoundError`` for an action the registry does not hold.
 :doc:`/content/deployment/checklist` keeps the same rule, a denial test per guarded action, as a gate before a deploy.
 
 Run the CSRF check in one test
@@ -290,8 +292,6 @@ The GET sets the CSRF cookie that the token in those fields is checked against.
        )
        assert response.status_code == 302
 
-The two tests together say that the protection is on and that the supported rendering path satisfies it.
-
 Render the page without HTTP
 ----------------------------
 
@@ -320,7 +320,7 @@ Run the suite.
    uv run pytest -k notes
 
 Every test passes.
-The dispatch ran through the signal, the model row exists, the failure path stayed on the origin page.
+The signal reported the dispatch, the row exists, and the failure path re-rendered the origin page.
 
 See also
 --------

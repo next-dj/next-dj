@@ -12,7 +12,7 @@ Solution
 --------
 
 Replace ``settings.py`` with a ``settings`` package.
-A ``base.py`` module holds every shared value, including the full ``NEXT_FRAMEWORK`` block.
+A ``base.py`` module holds every shared value, including the shared ``NEXT_FRAMEWORK`` keys.
 A ``dev.py`` and a ``prod.py`` module import from ``base`` and override only what differs.
 The ``DJANGO_SETTINGS_MODULE`` environment variable selects one per process.
 
@@ -42,7 +42,7 @@ Define the shared base
 ~~~~~~~~~~~~~~~~~~~~~~
 
 ``base.py`` holds every value common to all environments.
-Define ``NEXT_FRAMEWORK`` here in full so the framework configuration has one source of truth.
+Define ``NEXT_FRAMEWORK`` here with only the keys every environment changes from the framework default.
 
 .. code-block:: python
    :caption: config/settings/base.py
@@ -72,15 +72,7 @@ Define ``NEXT_FRAMEWORK`` here in full so the framework configuration has one so
        },
    ]
 
-   NEXT_FRAMEWORK = {
-       "PAGE_BACKENDS": [
-           {
-               "BACKEND": "next.urls.FilePageBackend",
-               "APP_DIRS": True,
-               "PAGES_DIR": "pages",
-           },
-       ],
-   }
+   NEXT_FRAMEWORK = {"LOGIN_REQUIRED": True}
 
 ``next`` stays above ``django.contrib.staticfiles`` so its ``runserver`` wins, as :ref:`the install guide explains <intro-install-app-order>`.
 The ``TEMPLATES`` entry names ``next.templates.NextTemplates``, the backend every page, layout, and component compiles on, see :doc:`/content/ref/settings`.
@@ -134,8 +126,7 @@ Override for production
    NEXT_FRAMEWORK["STRICT_CONTEXT"] = True
 
 Override a single ``NEXT_FRAMEWORK`` key without rewriting the whole block by copying it from ``base`` and patching the copy.
-Because ``{**NEXT_FRAMEWORK}`` is a shallow copy, mutate only flat keys this way.
-A flat key such as ``STRICT_CONTEXT`` is copied and reassigned as shown here.
+``{**NEXT_FRAMEWORK}`` is a shallow copy, so patch only flat keys such as ``STRICT_CONTEXT`` this way.
 For nested backend lists use ``extend_default_backend`` or ``copy.deepcopy``.
 See :doc:`extend-a-default-backend` for the backend-list case.
 
@@ -172,8 +163,6 @@ Run the framework system checks under each module.
    DJANGO_SETTINGS_MODULE=config.settings.prod uv run python manage.py check --deploy
 
 Both runs report no errors, and the production run lists the deployment warnings the base settings still earn, such as :checkcode:`next.site.W001` for a missing ``SITE["URL"]``, and :checkcode:`next.realtime.W007` for the in-process broker once the project uses realtime.
-The development run has ``DEBUG`` on and the production run has it off.
-The production run carries the ``STRICT_CONTEXT`` override, the development run keeps the default.
 
 The production run adds ``--deploy`` so it matches what the deployment script runs, which is where the framework deployment checks and the SEO audits fire and where Django's own hardening warnings appear.
 See :doc:`/content/deployment/checklist` for that script.

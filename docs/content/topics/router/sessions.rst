@@ -40,14 +40,14 @@ Apart from the directive, every mutation empties both as it starts and as it end
 .. code-block:: python
    :caption: pages/teams/page.py
 
-   from django.http import HttpRequest
+   from django.http import HttpRequest, HttpResponse
 
    from next import action
    from next.forms import redirect_back
    from next.router import router_clear
 
    @action("switch_team")
-   def switch_team(request: HttpRequest):
+   def switch_team(request: HttpRequest) -> HttpResponse:
        request.session["team"] = request.POST.get("team")
        router_clear(request, "team")
        return redirect_back(request)

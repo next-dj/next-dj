@@ -140,8 +140,8 @@ The cases below stay visible after the steps above.
   ``APPEND_SLASH = False`` removes that redirect for every view of the project.
 - A page in the protocol that answers 404 from ``render()`` alone still answers the refusals of the protocol ahead of it.
   The check belongs in a guard step, or the page leaves the protocol.
-- Beside a catch-all page the route table holds rows for the plain Django views of the URLconf, a view mounted under the admin prefix outside an ``AdminSite`` included.
-  The router reads those rows so that it never fetches such a view.
+- Beside a catch-all page the route table lists each plain Django view of the URLconf as a row that is no page, so the client router never fetches one, and every visitor can read those paths.
+  A view an ``AdminSite`` wraps and a page outside the protocol get no row, while a plain view mounted under the admin prefix does.
 
 Verification
 ------------

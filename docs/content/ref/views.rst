@@ -59,7 +59,8 @@ A token in the URL counts only beside ``X-Next-Request``, so a link that carries
 ``note_purpose`` records on ``request.next`` why the view renders, as ``purpose``, and how much of the page a router prefetch asks for, as ``depth``, see :ref:`ref-request-next`.
 :ref:`topics-router-prefetch-visits` says why ``depth`` is no visit counter.
 
-``route_request`` answers a ``RequestKind`` of ``next.requests``, the one vocabulary of request kinds every layer shares, ``page``, ``zone``, ``boundary``, or ``navigate``, and form action dispatch adds ``action``.
+``route_request`` answers a ``RequestKind`` of ``next.requests``, ``page``, ``zone``, ``boundary``, or ``navigate``.
+The same vocabulary carries ``bare`` for a page outside the protocol and ``action`` for form action dispatch.
 A request with ``X-Next-Request: 1`` takes the most specific kind a participant claims, ``boundary`` before ``zone`` before ``navigate``, and any other request is a ``page``.
 ``bare_request`` answers ``bare`` for every request to a page outside the protocol and replaces the partial intent of the request with that of a plain one.
 ``unified_view`` picks one of the two once a page through ``page_classifier``.

@@ -370,7 +370,7 @@ Terms used throughout the next.dj documentation.
       See :ref:`topics-di-dobject`.
 
    ScriptInjectionPolicy
-      Controls whether the framework injects the runtime bundle automatically (``AUTO``), skips injection (``DISABLED``), or leaves placement to your templates (``MANUAL``).
+      Controls whether the framework injects the runtime bundle automatically (``AUTO``), skips injection (``DISABLED``), or leaves the placement to the project templates (``MANUAL``).
 
    sequence number
       The per-topic ``seq`` value used to detect duplicate or missed realtime messages.

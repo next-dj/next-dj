@@ -367,7 +367,7 @@ A layer loads a zone, so an href that names no zone has nowhere to mount its con
 To open a page in a layer, wrap the page content in a zone and pass the zone name.
 The href is validated same-site like every navigation sink.
 A cross-site value raises ``CrossSiteHrefError``.
-A relative href resolves against the page the form was rendered on, the layer page for a form in a layer body, and the operation carries the absolute path.
+On a POST a relative href resolves against the page the form was rendered on, the layer page for a form in a layer body, and on a GET against the request URL, so the operation carries the absolute path.
 A relative href on a POST that carries no form origin raises ``RelativeHrefError``.
 
 The client ``data-next-layer="record"`` opener and the server ``layer_open(href, zone)`` do the same work.

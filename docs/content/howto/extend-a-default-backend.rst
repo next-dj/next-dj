@@ -19,7 +19,7 @@ Both failures surface at Django startup, not at request time.
 Walkthrough
 -----------
 
-Pick the backend list.
+The helper accepts the backend lists below.
 
 .. list-table::
    :header-rows: 1
@@ -37,8 +37,6 @@ Pick the backend list.
      - Form action dispatch.
    * - ``PARTIAL_BACKENDS``
      - Partial rendering protocol and patch wire format.
-
-The helper supports these backend list settings.
 
 Call the helper with the setting name and the keys to override.
 

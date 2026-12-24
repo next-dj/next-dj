@@ -4,7 +4,6 @@ Response compression
 ====================
 
 next.dj encodes a response in the content coding the client accepts.
-The application compresses because a streamed page has to be compressed and flushed write by write, and a proxy that compresses often buffers the stream and hides the early shell, see `Why the application compresses`_.
 One middleware compresses every buffered response, and a streamed page compresses itself so the browser decodes each chunk as it arrives.
 The codecs, the middleware, and the settings are in :doc:`/content/ref/compression`, and :doc:`/content/howto/enable-response-compression` walks through turning it on.
 

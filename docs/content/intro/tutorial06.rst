@@ -29,8 +29,7 @@ Wrap the note list in a zone
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A ``{% zone %}`` block marks a :term:`zone`, a slice of a template the server can re-render on its own.
-A zone is an optimisation rather than required markup.
-The page renders identically without one, and naming the region lets a response carry only that slice instead of the whole document.
+The page renders the same without a zone, and the name lets a response carry only that slice.
 
 Wrap the list in ``notes/pages/template.djx`` and give each row a stable key.
 
@@ -150,7 +149,6 @@ The runtime syncs the address bar with ``history.replaceState``, so ``/?q=gro`` 
 A new keystroke aborts an in-flight request, and a stale response that arrives after a fresher one is discarded.
 
 Without the runtime the same form is a plain ``GET`` that reloads the whole page with the filtered list.
-The ``notes`` callable reads ``request.GET`` either way, so the zone fetch reuses the exact query parsing the full page uses.
 
 Create a note in place
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -453,15 +451,6 @@ The files this part created or changed read as follows.
           assert envelope.zone_targets() == ["note-list"]
           assert Note.objects.filter(title="From test").exists()
 
-What the first six parts built
-------------------------------
-
-The Notes application after these six parts is four pages, eight page context callables, one component with its own context and assets, and three form actions.
-
-In plain Django each page is a view plus a ``path()`` entry in a URL configuration, each context callable is a branch of a ``get_context_data`` on the view that owns it, and each form action is a further view with its own URL entry and its own redirect on success.
-Here a page is a directory holding a ``page.py`` and a ``template.djx``, a context callable is a decorated function beside them, and a form action is a class declaration that registers itself under a name derived from the class.
-The root URL configuration gained the ``include("next.urls")`` line in :doc:`install` and the login entry in :doc:`tutorial04`, and nothing else across the first six parts.
-
 Common pitfalls
 ---------------
 
@@ -476,10 +465,6 @@ The new note appears twice for a moment.
    Confirm each ``<li>`` carries ``data-next-key="{{ note.id }}"``.
    The key lets the morph match a row to the node it already owns instead of duplicating it.
 
-The create form keeps the previous title.
-   The morph targets the ``note-list`` zone and the form sits outside it, so nothing resets the inputs.
-   Wrap the form in a zone and add a second ``morph(zone=...)`` that re-renders it.
-
 See :doc:`/content/faq/troubleshooting` for the full catalog of errors and fixes.
 
 Next steps
@@ -492,5 +477,6 @@ The last part adds a slow block that shows a loading UI and contains its own fai
 
    :doc:`tutorial07` adds a block that loads after the shell, with a loading UI and an error UI.
    :doc:`whatsnext` lists where to go next, by topic.
+   :doc:`why` sets the same index beside Django with htmx and beside an API with a client framework.
    :doc:`/content/topics/partial-rendering/index` covers zones, patches, modals, components that load later, and the SSE bridge.
    :doc:`/content/topics/partial-rendering/scenarios` walks partial-rendering tasks from markup to handler.

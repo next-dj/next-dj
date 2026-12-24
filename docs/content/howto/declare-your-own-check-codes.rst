@@ -25,7 +25,8 @@ Declare the codes
 An id reads ``<label>.<level letter><number>``.
 The label is lowercase and may be dotted, the letter is ``C``, ``D``, ``E``, ``I``, or ``W`` for the Django classes ``Critical``, ``Debug``, ``Error``, ``Info``, and ``Warning``, and the number has three digits.
 Construction raises ``ValueError`` for any other shape.
-Name each constant after its level and its condition, with the level letter and ``_`` first, as ``E_`` or ``W_``, so the level reads at the call site, which ``code_problems`` holds the module to.
+Name each constant with its level letter and ``_`` first, as ``E_`` or ``W_``, then the condition, so the level reads at the call site.
+``code_problems`` checks the prefix.
 Put errors first and warnings after, each block in the order of its numbers, and start each level at ``001``.
 
 .. code-block:: python

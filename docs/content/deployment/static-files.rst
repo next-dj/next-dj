@@ -173,7 +173,7 @@ System checks
 Run ``uv run python manage.py check --deploy`` before shipping.
 
 The framework asset checks validate the backend chain, the registered asset kinds, the inline asset bodies, the JS context serializer, and the finder wiring on every ``manage.py check``, so the build catches a malformed backend long before the deploy step.
-``--deploy`` adds Django's own hardening pass over ``STATIC_ROOT`` and ``STATIC_URL`` and the framework deployment checks, among them :checkcode:`next.assets.W011` for a runtime bundle the storage cannot serve, see :doc:`checklist`.
+``--deploy`` adds the framework deployment checks, among them :checkcode:`next.assets.W011` for a runtime bundle the storage cannot serve, and Django's ``caches.W002`` for a file-based cache inside ``STATIC_ROOT``, see :doc:`checklist`.
 
 See also
 --------

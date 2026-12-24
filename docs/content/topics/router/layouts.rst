@@ -84,9 +84,6 @@ A key that page context sets.
    The scan leaves out reads inside a ``{% zone %}`` and inside the ``{% template %}`` slot, keys a context processor provides, and keys an ``inherit_context`` callable of the layout's own directory or above provides, since that callable feeds every page below the layout alike.
    Wrap the part that reads the key in a ``{% zone %}``, which a kept layout morphs on its own, or move it into the page slot.
 
-Under ``DEBUG`` the first navigation that diverges at a layout by its digest logs one ``INFO`` record on the ``next.router`` logger, once per layout and process.
-The record names the layout file and repeats the ``X-Next-Navigate`` text, so the runserver console shows which layout the router could not keep.
-
 A deferred boundary in the chrome.
    The ids and tokens of a deferred boundary carry the seal of their response, so a layout whose chrome holds one differs on every response and is never kept.
    Keep deferred components inside the page, or inside a layout deeper than the part that should persist.
@@ -110,6 +107,9 @@ A value that changes on every render.
 A new deploy.
    An edited layout has a new id and diverges.
    A navigation that asserts an asset version other than the one the server holds is answered ``409`` before any render, and the browser follows it with a hard load.
+
+Under ``DEBUG`` the first navigation that diverges at a layout by its digest logs one ``INFO`` record on the ``next.router`` logger, once per layout and process.
+The record names the layout file and repeats the ``X-Next-Navigate`` text, so the runserver console shows which layout the router could not keep.
 
 Kept chrome zones
 -----------------
@@ -147,6 +147,8 @@ Replacing the cut and the digest
 
 ``ROUTER["CUT"]`` names the ``NavigationCut`` subclass that decides the outcome, and ``ROUTER["DIGEST"]`` the ``ChromeDigest`` that normalises and digests the chrome.
 A digest subclass strips a per-response token of its own on top of the default normalisation.
+A ``NavigationCut`` subclass sets ``foresees = True`` only when ids and digests alone decide its cut, and a ``ChromeDigest`` subclass that digests what no template source holds sets ``source_stable = False``.
+With either one false, every navigation renders the whole chrome before it cuts, see :doc:`/content/internals/router-pipeline`.
 
 .. code-block:: python
    :caption: myproject/router.py

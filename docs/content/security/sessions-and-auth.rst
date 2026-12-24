@@ -46,7 +46,7 @@ The target decides the default login, so an intercept that declares nothing over
 Where the framework writes to the session
 -----------------------------------------
 
-Two subsystems write, the multi-step ``FormWizard`` and the WebSocket ticket negotiation of realtime streams.
+The multi-step ``FormWizard`` and the WebSocket ticket negotiation of realtime streams write to the session.
 The posted data of each step another step follows is persisted between requests so the flow can span several POSTs, and the store is a ``FormWizardBackend`` chosen through ``FORM_WIZARD_BACKEND``.
 The last step is never persisted, so what it collects stays inside the request that submits it.
 The dispatcher validates every step again from that data before ``done``, so a stored step never reaches ``done`` without passing its form.

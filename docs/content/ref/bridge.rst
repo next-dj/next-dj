@@ -62,7 +62,6 @@ Both run the call in a copy of the caller's context.
 A cancellation the call raises reaches the awaiting caller as itself, and any other exception outside ``Exception`` as a ``RuntimeError`` caused by it, while the thread serves on.
 
 ``shared_pool`` starts threads on demand up to the size of the default executor of a loop, retires them as the interpreter exits, and forgets them in a forked child.
-A contract test fails on any call in the framework that runs on a default executor, and on a module that starts a thread of its own without saying how that thread treats its database connections.
 
 .. autoclass:: next.bridge.workers.WorkerPool
    :members: run, offload, submit, reset

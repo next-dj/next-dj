@@ -275,13 +275,7 @@ The envelope then carries the ``url`` op first, ``action: "push"`` or ``action: 
 Their active links are marked for ``href``, not for the posted origin, so a navigation inside a zone highlights the address the browser moves to, see :doc:`/content/topics/router/active-links`.
 A ``meta()`` chained after it folds the head for the same URL, since ``meta()`` reads the last queued address.
 
-A verb beyond this set is registered on both sides.
-``register_patch_op("confetti")`` on the server registers the name and earns the generic ``op()`` channel on the builder.
-``register_patch_op`` raises ``BuiltinPatchOpError`` for a built-in verb name, because the client applies the built-in verb and a custom handler under that name would never run.
-``manage.py check`` reads the registered names and reports :checkcode:`next.partial.E010` for a name that is not a valid verb token.
-An unregistered name fails at runtime with ``UnknownPatchOpError``.
-``Next.partial.defineOp("confetti", handler)`` on the client supplies the handler.
-See :doc:`/content/topics/partial-rendering/extending` for the end-to-end recipe, the ``context`` and ``event`` seams, and the custom-verb exceptions.
+A verb beyond this set is registered on both sides, ``register_patch_op`` on the server and ``Next.partial.defineOp`` on the client, see :doc:`/content/topics/partial-rendering/extending`.
 
 An event name that starts with ``partial:`` or ``next:``, or equals ``ready`` or ``context-updated``, is reserved for the runtime lifecycle.
 ``Patches.event()`` rejects such a name with ``ReservedEventNameError``, symmetric to ``op()`` rejecting a built-in verb on the generic channel, so an application cannot forge a lifecycle event.

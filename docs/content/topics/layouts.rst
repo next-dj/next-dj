@@ -26,10 +26,6 @@ The composition is purely structural, driven by directory placement.
 Layout discovery
 ----------------
 
-The framework walks every ancestor directory upward from the page directory, bounded at 64 levels.
-Every directory along the way is inspected for a ``layout.djx`` file.
-The collected layouts are composed in order, with the closest layout wrapping the page body and the farthest layout wrapping everything else.
-
 The walk does not stop at the page root.
 A ``layout.djx`` in a directory above the page root, such as the application package directory, also joins the chain and wraps every page below it.
 Keep layout files inside the page tree unless that wrapping is intended.
@@ -48,15 +44,9 @@ A ``{% layout root %}`` marker in a layout ends the walk, see :ref:`topics-layou
          template.djx
          page.py
 
-A request to ``/notes/42/`` composes three layouts.
-The innermost wraps the page body.
-The middle layout wraps the result.
-The outermost layout wraps the result again.
+A request to ``/notes/42/`` composes the three layouts, ``[id]/layout.djx`` innermost.
 
-The cost of that composition follows the depth of the page directory, which the bounded walk caps, not the number of pages in the project.
-The composed template is kept per page and reused by later requests, under a snapshot of every file the composition read, each ancestor ``layout.djx`` among them, and of the directories the walk visited.
-In a process that watches template edits a layout that is edited, created, or deleted therefore reaches the next render rather than the next restart.
-See :doc:`/content/internals/page-discovery` for the snapshot and the staleness check that reads it.
+Under ``DEBUG`` an edited, created, or deleted ``layout.djx`` reaches the next render, see :doc:`/content/internals/page-discovery`.
 
 .. _topics-layouts-no-body:
 
@@ -322,19 +312,6 @@ Add a layout inside a section to share a sub navigation across every page under 
      </nav>
      {% template %}
    </section>
-
-Empty pass through
-~~~~~~~~~~~~~~~~~~
-
-Sometimes a directory needs a visual-only layout boundary for context but no extra HTML.
-Use an empty layout that contains only the placeholder.
-
-.. code-block:: jinja
-   :caption: notes/pages/api/layout.djx
-
-   {% template %}
-
-A sibling ``page.py`` in the same directory can publish inherited context for every page under ``/api/`` without that layout injecting any visible markup.
 
 Layout scoped assets
 ~~~~~~~~~~~~~~~~~~~~

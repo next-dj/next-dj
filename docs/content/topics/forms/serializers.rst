@@ -27,6 +27,7 @@ FieldSpec.
 FormsetRowSpec.
    One row inside a formset spec.
    Includes the row fields, the hidden HTML, the delete field, the row errors, and an ``is_extra`` flag.
+   ``hidden_html`` joins the hidden inputs of the row into one HTML string, which a Django template renders with ``|safe``.
 
 FormsetSpec.
    Template-friendly view of a Django formset.
@@ -60,6 +61,8 @@ The module provides constructor helpers.
        ("Basic info", {"fields": ["title", "body"]}),
        ("Meta", {"fields": ["tags", "is_public"], "description": "Optional"}),
    ])
+
+Without the second argument ``form_spec`` returns one unlabelled section holding every field of the form.
 
 The second argument of ``form_spec`` is a Django admin style ``fieldsets`` sequence of ``(label, options)`` pairs.
 Each ``options`` mapping carries a ``fields`` list and an optional ``description``.

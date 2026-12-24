@@ -5,7 +5,6 @@ Form signals
 
 The forms subsystem emits ``action_registered``, ``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``, ``form_backend_loaded``, and ``wizard_backend_loaded`` from ``next.forms.signals``.
 Each imports equivalently from the owning module or from the aggregator ``next.signals``.
-Receivers in the ``signals.py`` of an app connect at startup, before the first request.
 
 Every dispatch-time signal (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) carries shared keyword arguments.
 ``uid`` is the registry identity of the action, the same value the dispatch URL and the ``data-next-action`` markup attribute carry, or ``None`` when a custom backend stores no uid in its meta.
@@ -82,7 +81,6 @@ A step advance runs no handler and reports ``duration_ms`` as ``0.0``, and the f
 The sender is ``FormActionDispatch``.
 
 The payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``duration_ms``, ``response_status``, and ``dep_cache``.
-``uid`` and ``request`` follow the shared contract described at the top of this page.
 
 ``form``.
    The bound form after the handler returns normally, or ``None`` for a handler-only action registered without a ``form_class``.
@@ -272,7 +270,6 @@ The dispatcher builds the payload and sends the signal only when at least one re
 
 A receiver runs inside the dispatch, so keep it cheap.
 It runs outside any transaction the dispatch opened, after a refusal on the bound row has rolled back, so a row it writes and a :func:`~django.db.transaction.on_commit` hook it registers persist.
-``uid`` and ``request`` follow the shared contract described at the top of this page.
 
 .. _topics-forms-signals-form-backend-loaded:
 

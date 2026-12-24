@@ -63,17 +63,13 @@ Drop the flag for values that should stay local to the current page only.
 Without ``inherit_context=True`` the value is available only when ``notes/pages/page.py`` handles the request directly.
 Descendant routes do not receive it.
 
-To scope an inherited value to part of the tree, declare it with ``inherit_context=True`` in the ``page.py`` at the root of that subtree.
-Only the routes below that directory receive it.
-
 A descendant page that declares the same key with its own ``@context`` overrides the inherited value for that request.
 The page's own function runs after the inherited ones, so its value wins across the whole render, layout chain included.
 
 Verification
 ------------
 
-Visit two pages under the directory that hosts the ``page.py`` and confirm the value renders on both.
-Visit a page outside that directory and confirm the value is undefined.
+Visit ``/`` and a page under ``/notes/`` and confirm both render the count.
 
 See also
 --------

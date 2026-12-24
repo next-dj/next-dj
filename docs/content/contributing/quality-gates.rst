@@ -16,7 +16,7 @@ Where the gates run
 ``make ci`` runs the core gates locally in one command.
 It runs ``lint``, ``type-check``, ``build-js``, ``lint-js``, ``format-js-check``, ``type-check-js``, ``test-js-coverage``, ``test``, ``test-benchmarks``, ``test-examples``, and ``test-compat`` in that order.
 ``test-benchmarks`` runs every benchmark once as a plain test with no timing.
-GitHub Actions runs the same work split across jobs, and adds the documentation build, the support matrix, the supply-chain checks, and the benchmark comparison, which ``make ci`` leaves out.
+GitHub Actions runs the same work split across jobs, and adds the documentation build, the support matrix, the browser suites of the examples, the supply-chain checks, and the benchmark comparison, which ``make ci`` leaves out.
 
 .. list-table:: Gates and where they run
    :header-rows: 1
@@ -31,6 +31,9 @@ GitHub Actions runs the same work split across jobs, and adds the documentation 
    * - Example projects
      - ``make test-examples``
      - ``test-examples`` job
+   * - Example browser suites
+     - ``make test-examples-e2e``
+     - ``test-examples-e2e`` job
    * - Ecosystem compatibility
      - ``make test-compat``
      - ``test-compat`` job
@@ -151,8 +154,9 @@ Each matrix job then installs the latest patch of its Django series with ``uv pi
 The matrix covers every combination the *Requirements* list in :doc:`/content/intro/install` names.
 The matrix checkout leaves out ``next/client/`` and ``docs/``, so a ``test-source`` job runs the tests that compare the core with those trees on a full checkout and fails if any of them skips.
 
-A separate ``test-compat`` job runs ``pytest tests/compat`` with the ``compat`` dependency group, which declares a minimum for django-crispy-forms, crispy-bootstrap5, django-widget-tweaks, django-htmx, and django-allauth.
+A separate ``test-compat`` job runs ``pytest tests/compat`` with the ``compat`` dependency group of ``pyproject.toml``, which declares a minimum for each ecosystem package it lists.
 That job checks the framework against the ecosystem packages a project is likely to have installed already.
+An ``asgiref`` job runs the suite against the lowest supported ``asgiref`` release and against the main branch of asgiref, and a failure on the main branch does not fail the run.
 
 Client runtime
 --------------

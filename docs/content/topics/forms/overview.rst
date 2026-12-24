@@ -158,7 +158,6 @@ next.dj keeps the same set of decisions and moves them onto the form class itsel
      - ``Meta.instance_from_url``, which loads the row through ``Model._default_manager.visible_to(scope)`` and answers 404 for a row the scope cannot see
      - :doc:`modelforms`
 
-A few differences are worth stating rather than inferring.
 The ``Meta`` guard keys are static and freeze at import time, while ``check_permissions`` and its object-level sibling ``has_object_permission`` run per request and may read the database.
 A ``permission_required`` name registered in a ``permissions.py`` is checked on the bound row rather than at import time, see :ref:`topics-permissions`.
 The guards also protect the POST endpoint rather than the page, so rendering a guarded form on a public page is allowed and hiding it in the template is the author's job.
@@ -205,29 +204,11 @@ Shared dependency cache
 An expensive provider such as a tenant lookup or a permission check runs once per request, even when validation fails and the page re-renders.
 See :doc:`validation-rerender` for the cache mechanics and the access path.
 
-Form-less actions
------------------
+Form-less actions and the form tag
+----------------------------------
 
-Use ``@action`` to register a plain function when no form fields are needed, such as a logout button or a delete confirmation.
-The name is optional, and a bare ``@action`` registers the function under its own name.
-The template tag works the same way, but ``form`` is ``None`` inside the block because there is no form class.
-See :doc:`actions` for the decorator arguments, the handler signature, and the return contract.
-
-Template usage
---------------
-
-The ``{% form "name" %}`` block tag renders the ``<form>`` element, injects the CSRF token, and publishes ``form`` inside the block body.
-
-.. code-block:: jinja
-   :caption: notes/pages/notes/[int:note]/edit/template.djx
-
-   {% form "note_edit_form" %}
-     {{ form.title }}
-     {{ form.body }}
-     <button type="submit">Save</button>
-   {% endform %}
-
-See :doc:`templates` for the full tag reference.
+A plain function registers through ``@action`` when no form fields are needed, see :doc:`actions`.
+The ``{% form "name" %}`` block renders the ``<form>`` element with its CSRF token and publishes ``form`` inside the block, see :doc:`templates`.
 
 See also
 --------

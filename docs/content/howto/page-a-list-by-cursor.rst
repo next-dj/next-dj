@@ -87,7 +87,7 @@ A header that shows the total builds the pager with ``count=True`` and reads ``r
 Keep the address and the memory in step
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``prune=`` and ``url=`` options of the tag make a long list behave after many batches.
+The ``prune=`` and ``url=`` options of the tag bound the rows a long list holds and keep its address restorable.
 
 .. code-block:: jinja
    :caption: feed/pages/feed/template.djx

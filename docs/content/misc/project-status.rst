@@ -16,8 +16,6 @@ Maturity
 The framework is under active development, and the distribution carries the Alpha development-status classifier to say so.
 A deployment therefore pins an exact release and reads the release notes before it upgrades, as `Stability policy`_ describes.
 Run ``uv run python manage.py check`` after an upgrade, because the framework reports a configuration mistake with a code and a hint, as :doc:`/content/ref/system-checks` describes.
-
-What that classifier does not describe is how the code is held, which is the part a reader evaluating the project can verify.
 Every merge passes the coverage, typing, benchmark, and bundle budget gates, and :doc:`/content/contributing/quality-gates` states what each gate measures and which command reproduces it.
 
 .. _misc-project-status-scope:
@@ -28,7 +26,6 @@ Scope
 next.dj covers the interaction layer of a Django site, the routing, layouts, components, forms, partial updates, deferred boundaries, and realtime updates that otherwise push a frontend off Django.
 It leaves the data layer to Django, so models, migrations, the admin, and auth stay Django's.
 It does not cover state that lives in the browser, JSON APIs for other clients, or a backend that is not a Django project, as :ref:`intro-why-does-not-fit` lists.
-Every subsystem of that scope passes the same gates on every merge, so the breadth of the surface is held by the checks :doc:`/content/contributing/quality-gates` describes.
 
 .. _misc-project-status-maintainers:
 

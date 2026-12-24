@@ -20,12 +20,13 @@ The socket is part of the framework and runs on plain ASGI, so an ASGI server is
    :local:
    :depth: 1
 
-Mount the socket
-----------------
+Walkthrough
+-----------
 
-The socket rechecks its session on the server while it stays open, so ``SESSION_ENGINE`` should store sessions on the server.
-The ``db``, ``cache``, ``cached_db``, and ``file`` engines work.
-The signed-cookie engine breaks the default ticket binding, and ``WebSocketApp`` logs that as :checkcode:`next.realtime.W002` when it is created, while ``manage.py check`` reports it only once ``REALTIME['TRANSPORTS']`` lists ``"ws"``, see :ref:`topics-realtime-signed-cookie`.
+Mount the socket
+~~~~~~~~~~~~~~~~
+
+The socket rechecks its session while it stays open, so ``SESSION_ENGINE`` stores sessions on the server, see :ref:`topics-realtime-signed-cookie` for the signed-cookie engine.
 
 Wrap Django's HTTP ASGI application with ``next.realtime.application``.
 The helper serves the socket at ``REALTIME['WS_PATH']``, loads the Django session from the cookie, and validates the WebSocket Origin the way Django's CSRF check does.
@@ -89,7 +90,7 @@ Publish a ``refresh`` operation for private zones.
 Each subscriber then loads current HTML through its own guarded HTTP request and cookies.
 
 Run the server
---------------
+~~~~~~~~~~~~~~
 
 ``manage.py runserver`` of next.dj serves the project over ASGI on uvicorn and mounts the socket, so development needs no separate server command.
 It needs uvicorn with a WebSocket implementation, which the ``standard`` extra installs.
@@ -127,40 +128,18 @@ Every worker imports ``config/asgi.py`` itself, so each one mounts the socket an
 The default ``MemoryBroker`` reaches subscribers in one process only.
 Use ``RedisBroker`` once there is more than one worker, see :doc:`fan-out-across-processes-with-redis`.
 
-The socket sends a ``ping`` frame once a ``NEXT_FRAMEWORK["REALTIME"]["HEARTBEAT"]``, 25 seconds by default, passes with nothing to send or with no frame from the client, and any frame from the client answers it.
-A peer that sent nothing for more than two heartbeats after an unanswered ping is dropped without a close frame, leaves presence, and fires ``stream_unsubscribed`` with the reason ``client``.
-A busy topic does not hold the ping back, so a half-open peer is dropped before the send buffer of the kernel fills.
-A peer whose send stays blocked for longer than one heartbeat is dropped the same way, so a client that stopped reading never holds a busy topic back.
-Keep that value below the idle timeout of every proxy in front of it.
+The socket pings an idle peer once a ``NEXT_FRAMEWORK["REALTIME"]["HEARTBEAT"]``, 25 seconds by default, and drops a peer that stays silent or stops reading, see :ref:`ref-realtime-protocol`.
+Keep the heartbeat below the idle timeout of every proxy in front of it.
+
 The browser renews a ticket when it reconnects.
 Tests drive the socket and the SSE stream with the helpers of :doc:`/content/ref/testing`.
 A project on the signed-cookie session engine or another identity source binds tickets through :doc:`bind-tickets-to-your-own-identity`.
 See :doc:`/content/deployment/wsgi-asgi` for proxy settings.
 
-Check that it works
--------------------
-
-``runserver`` prints ``Starting ASGI development server with the realtime WebSocket`` once the socket is mounted and uvicorn finds a WebSocket library.
-Open a page with a stream and filter the browser's network panel by ``WS``.
-
-- The ``GET`` of the stream page answers a JSON ticket whose ``transport`` is ``ws``.
-- A request to ``/_next/ws/`` follows with status ``101``.
-- Its messages start with the client ``sub`` frame and the server ``hello`` frame, and each publication adds a ``patches`` frame.
-
-A page that shows an ``EventSource`` instead stayed on SSE, and the stream page answers ``406`` when it has no importable ``authorize`` callback.
-A handshake from a foreign Origin is refused before it opens.
-
-.. code-block:: bash
-   :caption: shell
-
-   curl -si http://127.0.0.1:8000/_next/ws/ -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: https://evil.example" | head -1
-
-The status line reads ``403``.
-
 .. _howto-stream-over-websockets-origin:
 
 Change the Origin or authentication
------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The default Origin rule accepts the scheme and validated ``Host`` of the socket and ``CSRF_TRUSTED_ORIGINS``, and it refuses a connection with no Origin.
 An explicit list replaces that rule.
@@ -211,13 +190,20 @@ The override passes ``tunnel=self.tunnel(scope)`` and ``limits=self.limits`` on,
 .. _howto-stream-over-websockets-router:
 
 Mount the socket inside another ASGI router
--------------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The shortest route wraps the whole router in ``next.realtime.application``.
 It serves ``WS_PATH`` itself, passes every other WebSocket path and the lifespan to the router, and closes the broker on shutdown.
 
 .. code-block:: python
    :caption: config/asgi.py
+
+   import os
+
+   from django.core.asgi import get_asgi_application
+
+   os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+   django_application = get_asgi_application()
 
    from channels.routing import ProtocolTypeRouter, URLRouter
    from chat.consumers import ChatConsumer
@@ -245,6 +231,13 @@ A bare mounted socket and a ``TopicSocket`` gateway run no tunneled requests.
 
 .. code-block:: python
    :caption: config/asgi.py
+
+   import os
+
+   from django.core.asgi import get_asgi_application
+
+   os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+   django_application = get_asgi_application()
 
    from channels.routing import ProtocolTypeRouter, URLRouter
    from django.urls import path
@@ -291,7 +284,7 @@ It sends the live sockets away through ``WebSocketApp.shutdown()``, waits for th
        await broker_manager.aclose()
 
 Serve the protocol from a Python gateway
-----------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A gateway built on another WebSocket library reuses the connection logic through ``TopicSocket``.
 It supplies a ``SocketPort``, whose coroutines ``send`` and ``close`` write one text frame and close with a code, and a ``Handshake`` for the identity it accepted.
@@ -365,7 +358,7 @@ The handshake derives its opaque ``subject`` from the credential, and that diges
 At ``expires_at`` the socket rechecks the credential and stays open when HTTP requests have renewed it.
 
 Bring your own WebSocket server
--------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A gateway in Go, Rust, or Node cannot import the ticket code.
 It asks the project's ticket introspection endpoint instead, which keeps the signing key and the session store inside Django.
@@ -436,7 +429,7 @@ A gateway that applies the transform itself gets a reply from an override of ``g
 Mount the subclass on a path of its own with ``as_view()``.
 
 Pick a broker for several processes
------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For a single process, the default ``MemoryBroker`` works.
 A deployment with several workers or hosts selects ``RedisBroker``, which shares publications and sequence numbers.
@@ -447,4 +440,31 @@ Use a durable outbox if the application needs guaranteed delivery after a databa
 
 The same socket carries events from the page to the server and form submissions, see :ref:`topics-realtime-upstream` and :ref:`topics-realtime-tunnel`.
 
-See :doc:`/content/topics/realtime` for topic delivery and recovery guarantees, :doc:`/content/ref/realtime` for the complete API and the frame specification, and :doc:`/content/deployment/wsgi-asgi` for ASGI deployment.
+Verification
+------------
+
+``runserver`` prints ``Starting ASGI development server with the realtime WebSocket`` once the socket is mounted and uvicorn finds a WebSocket library.
+Open a page with a stream and filter the browser's network panel by ``WS``.
+
+- The ``GET`` of the stream page answers a JSON ticket whose ``transport`` is ``ws``.
+- A request to ``/_next/ws/`` follows with status ``101``.
+- Its messages start with the client ``sub`` frame and the server ``hello`` frame, and each publication adds a ``patches`` frame.
+
+A page that shows an ``EventSource`` instead stayed on SSE, and the stream page answers ``406`` when it has no importable ``authorize`` callback.
+A handshake from a foreign Origin is refused before it opens.
+
+.. code-block:: bash
+   :caption: shell
+
+   curl -si http://127.0.0.1:8000/_next/ws/ -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: https://evil.example" | head -1
+
+The status line reads ``403``.
+
+See also
+--------
+
+.. seealso::
+
+   :doc:`/content/topics/realtime` for topic delivery and recovery guarantees.
+   :doc:`/content/ref/realtime` for the complete API and the frame specification.
+   :doc:`/content/deployment/wsgi-asgi` for ASGI deployment.

@@ -28,7 +28,7 @@ A full prefetch, sent at the press of a link, goes through the rows as a navigat
    * - ``prefetch``
      - The browser sent ``Sec-Purpose: prefetch``, a speculative load.
    * - ``method``
-     - The method is not ``GET``, so a form post renders its page whole inside its transaction.
+     - The method is not ``GET``, so a form post renders its page assembled inline inside its transaction.
    * - ``noscript``
      - The query carries ``_nojs=1``, the address a streamed page sends a reader without scripts to.
    * - ``bot``
@@ -78,7 +78,6 @@ No standard lets a server, a proxy, or a CDN declare that it buffers a response.
 An adapter that turns a function invocation into a WSGI or ASGI call collects the whole body and still reports ordinary values, and a server that forwards every write may claim to run a single thread.
 The claims are therefore advisory, and the options state the truth where they are wrong.
 Anything past the process boundary, a CDN, a reverse proxy with response buffering on, or a function invoke mode that buffers, is invisible to the request, so a deployment behind one sets ``INCREMENTAL`` to ``False``.
-A page assembled in one piece still runs its deferred jobs in parallel, so it costs the slowest job rather than the sum of them.
 
 A project subclasses ``ServerProbe`` for a host of its own, and its ``facts(request)`` returns a ``ServerFacts``.
 
@@ -238,7 +237,7 @@ See :doc:`/content/ref/client` for the payloads.
        .then(release);
    });
 
-Without scripts a chunk never applies, so ``DEFER["NOSCRIPT"]``, on by default, opens the ``<head>`` of a streamed page with a ``<noscript>`` that refreshes to the same address with ``_nojs=1`` added to its query string, and the policy assembles that request whole under the ``noscript`` reason.
+Without scripts a chunk never applies, so ``DEFER["NOSCRIPT"]``, on by default, opens the ``<head>`` of a streamed page with a ``<noscript>`` that refreshes to the same address with ``_nojs=1`` added to its query string, and the policy assembles that request inline under the ``noscript`` reason.
 The same ``<noscript>`` hides each wrapper still ``loading`` meanwhile, for a reader that ignores the refresh.
 The flag changes the address, so a cache keys the assembled page apart from the streamed one, and a streamed page is ``private`` already.
 The flag stays out of the self URL of the page, so the canonical link and the ``hreflang`` alternates of the assembled page name the address without it.
@@ -248,25 +247,9 @@ Deployment
 ----------
 
 The transport decides what streams, and :doc:`/content/deployment/platforms` covers serverless and platform hosts.
-
-WSGI, one request per worker
-   The ``sync_worker`` row assembles every page inline, so a slow job holds the worker but never an open connection.
-   ``SYNC_WORKERS="stream"`` streams anyway, with the worker held for the whole stream.
-WSGI, threaded workers
-   Pages stream, and ``MAX_STREAMS`` of ``"auto"`` allows half the request threads of the process, at least one.
-   The process counts the live request threads that served a page with deferred boundaries, so ``gunicorn --threads 8`` reaches four streams once its threads have served such pages, and ``DEFER["REQUEST_CONCURRENCY"]`` is the floor of that count before they have.
-   Set ``REQUEST_CONCURRENCY`` to the threads of one worker anyway, since it also sizes the database connections :checkcode:`next.defer.W006` compares a pool against.
-ASGI
-   Pages stream with an async body, and ``"auto"`` allows four streams per pool worker, ``EXECUTOR["OPTIONS"]["MAX_WORKERS"]``.
-
-A proxy in front of a streaming project passes each write on.
-nginx reads ``X-Accel-Buffering: no`` from the response, and another proxy or a CDN needs response buffering turned off for the page routes, or ``SERVER["OPTIONS"]["INCREMENTAL"]`` set to ``False``.
-Its idle read timeout stays at or above ``DEFER["DEADLINE"]``, since a job on the request thread keeps a WSGI stream quiet while it runs, see :doc:`/content/intro/limitations`.
+The server topology decides how many streams a process holds, see :ref:`deployment-topologies`.
+A proxy in front passes each write on, and nginx reads ``X-Accel-Buffering: no`` from the response, see :doc:`/content/deployment/boundaries`.
 A CSP middleware needs ``CSP_NONCE`` on and the nonce in its ``script-src``, or the browser refuses every chunk, which :checkcode:`next.defer.W005` reports.
-
-A PostgreSQL connection pool holds at least ``REQUEST_CONCURRENCY`` plus ``MAX_WORKERS`` connections, :checkcode:`next.defer.W006`, and waits no longer than the deadline for one, :checkcode:`next.defer.W009`.
-``REQUEST_CONCURRENCY`` counts the requests one process serves at once, the threads of a WSGI worker or the concurrency limit of an ASGI one, such as ``uvicorn --limit-concurrency``.
-:doc:`/content/deployment/wsgi-asgi` covers the server setup and the capacity estimate.
 
 .. _topics-boundaries-streaming-limits:
 

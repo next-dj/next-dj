@@ -95,8 +95,7 @@ Each project points at the shared directory through ``DIRS``.
 The page backend reads ``chrome/layout.djx`` from inside the project, plus every application directory.
 The component backend reads from the shared components folder.
 
-Each project picks its own ``COMPONENTS_DIR`` and its own ``PAGES_DIR``.
-Different projects can use different names without affecting one another.
+Each project picks its own ``COMPONENTS_DIR`` and ``PAGES_DIR``.
 
 Static files
 ------------
@@ -120,10 +119,6 @@ Shared components convention
 Shared components live inside ``_shared/_components/``.
 Each path in ``DIRS`` is scanned directly as a components root, so its on-disk name is free to be anything.
 ``COMPONENTS_DIR`` only names the folder the URL router treats as a component namespace inside a page tree.
-The framework does not consult ``COMPONENTS_DIR`` when it scans the ``DIRS`` roots.
-
-The shared components folder ships UI primitives such as buttons, cards, dialogs, and form widgets.
-Each project consumes them through ``{% component "name" %}`` without redeclaring anything.
 
 Per project components
 ----------------------
@@ -158,8 +153,6 @@ Every directory listed in a component backend ``DIRS`` contributes its own ``**/
 The shared ``_shared/_components/`` root participates the same way.
 Each project runs its own development server with its own reloader process.
 A change to a ``component.py`` inside ``_shared/_components/`` restarts only the project processes whose configuration includes that root.
-
-The ``components_registered`` signal carries only the batch of one bulk registration call, so a receiver that needs the whole set reads ``ComponentsManager.backends`` and asks each backend for ``iter_components``.
 
 Common variations
 -----------------

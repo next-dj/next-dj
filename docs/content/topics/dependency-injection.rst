@@ -46,7 +46,7 @@ A parameter annotated ``DUrl[int]`` receives the URL segment of the same name, c
 A model row the URL addresses is read through ``DObject`` instead, which scopes the lookup, see `Model rows with DObject`_.
 
 A value the request does not carry under a segment or a query key comes from a named dependency, which the next section registers.
-Every example runs through the same pipeline, and the list under `Built-in providers`_ is how it decides which provider fills which parameter.
+`Built-in providers`_ lists which provider fills which parameter.
 
 .. _topics-di-named-dependencies:
 
@@ -67,7 +67,6 @@ Register one for a value several callables share, such as the scope every row lo
    def scope(request: HttpRequest):
        return request.user
 
-This is the form :ref:`the tutorial <intro-tutorial04>` writes, and it is all a project needs for the ``scope`` every row lookup reads.
 At startup the ``next`` application imports the ``deps.py`` of every installed application outside Django and next.dj, ahead of any ``forms.py`` or ``component.py``, so the decorator runs before the first request with no ``AppConfig.ready`` code.
 The registered function is resolved like any other callable, so its own parameters take the markers this page describes.
 Custom providers live in the same module, see :doc:`project-layout`.
@@ -147,38 +146,34 @@ Each one carries an explicit ``priority`` value, the resolver consults them from
 5. Context by name provider (priority 30).
    A parameter whose name matches a context key receives that context value.
 6. Form provider (priority 40).
-   A parameter named ``form`` or annotated ``DForm[FormClass]`` receives the bound form during action dispatch, the bound last step form on a wizard ``done()``.
+   A parameter named ``form`` or annotated ``DForm[FormClass]`` receives the bound form during action dispatch and the bound last step form on a wizard ``done()``.
 7. Cleaned data provider (priority 40).
    A parameter named ``cleaned_data`` receives the merged wizard cleaned data on a wizard ``done()`` handler.
 8. HttpRequest provider (priority 50).
-   A parameter named ``request`` with no annotation or one any request fits, such as ``object``, and one annotated ``HttpRequest`` or ``HttpRequest | None``, receives the current request, and one annotated with a concrete subclass receives it only when the request is an instance of that subclass.
+   A parameter annotated ``HttpRequest`` or ``HttpRequest | None`` receives the current request.
+   A parameter named ``request`` receives it too when it has no annotation or one any request fits, such as ``object``.
+   A parameter annotated with a concrete subclass receives the request only when the request is an instance of that subclass.
    A call made without a request gives such a parameter its default, or ``None`` without one.
 9. Consent provider (priority 50).
-   A parameter annotated ``Consent`` receives the visitor's consent, and an undecided visitor on a page a shared cache holds, see :doc:`/content/topics/scripts/consent`.
+   A parameter annotated ``Consent`` receives the consent of the visitor, and a render a shared cache may store receives an undecided visitor, see :doc:`/content/topics/scripts/consent`.
 10. URL annotation provider (priority 60).
     A parameter annotated ``DUrl[T]`` reads the captured URL segment and coerces it to ``T``.
 11. URL kwargs provider (priority 70).
     A parameter whose name matches a captured URL segment receives that value, read as its annotation under the rules of `DUrl`_.
 12. Query string provider (priority 80).
     A parameter annotated ``DQuery[T]`` reads ``request.GET`` by parameter name and coerces to ``T``.
-    ``DUrl`` and ``DQuery`` read ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, ``datetime``, an ``Enum`` by member value, and a ``Literal`` of ``str``, ``int`` or ``bool`` values, and a value outside a ``Literal`` or an ``Enum`` answers 400.
-    Any other type raises ``TypeError`` on the first call, and ``manage.py check`` reports it as :checkcode:`next.deps.E009`.
+    ``DUrl`` and ``DQuery`` read the types `DUrl`_ lists, and ``manage.py check`` reports any other type as :checkcode:`next.deps.E009`.
 13. Unserved object provider (priority 1000).
     A ``DObject`` parameter that no earlier provider loaded raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
 
-The object provider comes first so that nothing reaches a ``DObject`` parameter around ``visible_to``, neither a ``Depends`` default nor a context value or URL kwarg of the same name.
-The context by name and URL kwargs providers refuse a ``DObject`` annotation as well, and a ``DObject`` parameter that no provider loads raises :exc:`~django.core.exceptions.ImproperlyConfigured` instead of receiving the raw kwarg.
-A marker or a default claims its parameter before any name-based provider can.
-``Depends`` and ``Context`` look only at the parameter default.
-``DUrl`` and ``DQuery`` look only at the annotation.
-The context-by-name provider sits ahead of the form, URL, and query providers because a context key under the same name is considered a deliberate publication.
+The object provider comes first, so neither a ``Depends`` default nor a context value or URL kwarg of the same name reaches a ``DObject`` parameter around ``visible_to``.
+A marker or a default claims its parameter before any name-based provider can, ``Depends`` and ``Context`` by the default and ``DUrl`` and ``DQuery`` by the annotation.
 
 The form provider matches the parameter name ``form``, the marker ``DForm[FormClass]``, and a plain annotation naming a ``django.forms.BaseForm`` or ``django.forms.BaseFormSet`` subclass the bound form is an instance of.
 An annotation that names anything else is ruled out before the form is even consulted, so a parameter typed ``int`` or ``MyService`` never reaches this provider.
 The request provider tests a concrete subclass annotation against the request in flight, so ``request: ASGIRequest`` under a WSGI server receives the parameter default instead of a request whose interface it would go on to call.
 The bare ``HttpRequest`` annotation names no subclass and takes whatever the context carries.
 
-The URL-kwargs provider is the by-name fallback after the ``Depends``, ``Context``, form, request, and ``DUrl`` providers.
 The URL-kwargs provider runs before the ``DQuery`` provider, so a ``DQuery`` parameter that shares a captured segment name receives the URL value, not the query value, read as the type of the marker.
 A parameter with no default that no provider fills raises ``UnansweredParameterError`` on the call, which names the parameter, the callable, and the closest context key or URL kwarg the call received.
 A default marks a value that may be absent, so such a parameter takes its default instead.
@@ -211,19 +206,7 @@ See :doc:`/content/howto/share-context-across-pages` for the full pattern.
 DUrl
 ~~~~
 
-The URL path provider coerces the captured segment to the requested type.
-
-.. code-block:: python
-   :caption: notes/pages/notes/archive/[year]/page.py
-
-   from next import context
-   from next.urls import DUrl
-
-   @context("heading")
-   def heading(year: DUrl[int]) -> str:
-       return f"Notes from {year}"
-
-In the simplest form ``DUrl[T]`` matches the captured segment whose name equals the parameter name, then coerces the captured value to ``T``.
+``DUrl[T]`` matches the captured segment whose name equals the parameter name, as the ``heading`` example under `Examples first`_ shows, and coerces the captured value to ``T``.
 ``T`` may be ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, ``datetime``, an ``Enum`` read by member value, or a ``Literal`` of ``str``, ``int`` or ``bool`` values, and a value outside the ``Enum`` or the ``Literal`` answers ``400``.
 Any other ``T`` raises ``TypeError`` on the first segment it reads, and ``manage.py check`` reports it as :checkcode:`next.deps.E009` unless some route builds that segment with a converter other than Django's ``str``, ``int``, ``slug``, ``uuid`` and ``path``.
 A value a path converter already built passes untouched when it is of type ``T``, ``T | None`` included, such as the :class:`~uuid.UUID` of ``[uuid:id]`` or the model instance a converter of the project returns for ``item: DUrl[Product]``.
@@ -340,7 +323,7 @@ The provider supports scalar types and lists.
 ``DQuery`` has no named form, so the parameter name is the query key, and ``query: DQuery[str]`` reads ``?query=``.
 The provider returns the parameter default when the key is absent.
 
-``DQuery`` accepts the same types as ``DUrl``, ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, ``datetime``, an ``Enum``, and a ``Literal``, plus ``list[T]`` of any of them.
+``DQuery`` accepts the types of `DUrl`_ plus ``list[T]`` of any of them.
 A value that fails to parse answers ``400`` the same way, and the default stands in for an absent key or an empty value of a type other than ``str``, never for a malformed value.
 The type says nothing of the range of a value, so a bound belongs in the callable, see :doc:`/content/security/di-and-untrusted-input`.
 
@@ -378,7 +361,6 @@ The context markers fill parameters from distinct data sources.
    The marker falls back to the parameter name and resolves it as the named form.
    An unregistered parameter name raises the same ``UnknownDependencyError``.
 
-Import the exception from ``next.deps`` as ``from next.deps import UnknownDependencyError``.
 See :doc:`/content/internals/di-resolver` for the cycle and cache mechanics.
 
 The example below reads the ``scope`` dependency that `Registering named dependencies`_ registers and a ``user_name`` key a layout publishes.
@@ -426,8 +408,6 @@ The callable form ``Depends(some_factory)`` runs under the same guard, with the 
    next.deps.errors.DependencyCycleError: Circular dependency: profile -> settings -> profile
 
 The chain in the message is the resolution path that closed the loop, read left to right.
-The traceback lists the fully qualified path ``next.deps.errors.DependencyCycleError`` because that is where the exception class is defined.
-Examples import it from ``next.deps`` with ``from next.deps import DependencyCycleError``, the shorter of the two documented paths.
 Break the cycle by removing one ``Depends`` edge.
 Here ``settings`` does not need ``profile`` at all, so the fix is to drop that parameter.
 
@@ -525,7 +505,7 @@ The scope dependency
 
 The framework does not decide what a scope is and ships no default for it.
 The project registers the named dependency ``scope`` once, in the ``deps.py`` of one of its applications, and ``visible_to`` receives exactly the value it returns.
-A site whose rows belong to users returns the user, as the ``deps.py`` example under `Examples first`_ shows.
+A site whose rows belong to users returns the user, as the ``deps.py`` example under `Registering named dependencies`_ shows.
 A site whose rows belong to tenants returns the tenant the request acts under, and ``visible_to`` filters on it.
 
 .. code-block:: python
@@ -682,7 +662,7 @@ The method is not optional.
 A provider handed to ``add_provider``, ``prepend_provider``, ``register``, or the resolver constructor without a callable ``static_can_handle`` is refused with a ``TypeError`` naming the class, rather than failing later from inside the plan compiler.
 
 A provider that answers ``True`` may go one step further and implement ``compile_resolve(param)``, which returns the call the plan makes with the resolution context alone.
-That hook is spelled by ``CompilingParameterProvider``, a second protocol extending ``ParameterProvider``, so a provider that stops at the mandatory methods still satisfies the first one.
+``CompilingParameterProvider``, a protocol extending ``ParameterProvider``, declares that hook, so a provider without it still satisfies ``ParameterProvider``.
 ``HeaderProvider`` above would read ``get_args(param.annotation)`` and the header name there, once per plan, and return a closure that is left with the header read.
 Returning ``None`` from the hook keeps the parameter on the plain ``resolve`` path, and so does leaving the hook undefined.
 
@@ -725,18 +705,15 @@ Outside a form dispatch the function answers a fresh empty dict the request neve
 
 More recipes for diagnosing missing markers and CSRF or dispatch errors live in :doc:`/content/faq/troubleshooting`.
 
-Resolution performance
-----------------------
+Choosing the resolver
+---------------------
 
-The signature and the type hints of a callable are read once per process rather than once per request, and every later resolve reads that memo.
-The provider that fills each parameter is settled at the same time and compiled into the injection plan of the callable, so a request replays that plan instead of asking every provider about every parameter.
-A parameter the signature alone cannot settle keeps its remaining candidates and replays their ``can_handle``, which is the only provider walk left on the request path.
-The cost of a resolve therefore follows the number of parameters the callable declares, not the number of pages, components, or forms in the project.
-Values behind ``Depends("name")`` are reused for the rest of the pass, as `Resolution cache`_ above describes.
+A callable compiles once per process into an injection plan that names the provider of each parameter, so a request replays the plan instead of asking every provider, see :doc:`/content/internals/di-resolver`.
 
 ``DEPENDENCY_RESOLVER`` in ``NEXT_FRAMEWORK`` names the class that performs every injection.
 The key selects between the shipped resolvers, ``next.deps.DependencyResolver`` and ``next.deps.linear.LinearDependencyResolver``, and it equally accepts a ``DependencyResolver`` subclass of your own.
 The framework reads it at startup and on every settings reload, never per request.
+A swap at runtime drops every named dependency, see :doc:`/content/ref/deps`.
 See :doc:`/content/internals/di-resolver` for how a plan is compiled, cached, and invalidated, :doc:`/content/ref/settings` for the setting, and :doc:`extending` for where it sits among the extension mechanisms.
 
 .. _topics-di-future-annotations:

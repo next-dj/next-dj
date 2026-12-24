@@ -161,6 +161,11 @@ The access keys are read along the class hierarchy key by key, so an own ``Meta`
      - ``()``
      - With ``Meta``
      - :doc:`/content/topics/forms/wizard`
+   * - ``push_steps``
+     - ``bool``, on a ``FormWizard``
+     - The ``PUSH_WIZARD_STEPS`` option of the partial backend
+     - With ``Meta``
+     - :doc:`/content/topics/forms/wizard`
 
 Public API
 ----------

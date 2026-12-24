@@ -138,8 +138,6 @@ The fingerprint covers the files of the page trees and the backend list, not the
 The index and every section share the wrapper, and with several trees the shortest declared ``cache`` wins, one that forbids storing beating every age.
 Only a 200 carries the declared ``Cache-Control`` and is stored, so no shared cache holds a 404 or a 503 for its age, and ``cache`` in the robots module works the same way for ``/robots.txt``.
 
-Items callables run on every uncached request, so a large table pays one ``COUNT`` and one page query per crawler visit.
-
 .. _topics-seo-host-root:
 
 Mounting at the host root

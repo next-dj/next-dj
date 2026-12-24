@@ -6,7 +6,7 @@ Add a new asset kind
 Problem
 -------
 
-You want discovery to recognise files with a new extension such as ``.jsx`` and emit a matching script tag.
+Discovery has to recognise files with a new extension such as ``.jsx`` and emit a matching script tag.
 
 Solution
 --------
@@ -78,10 +78,7 @@ When the new kind needs a tag shape that the bundled methods do not produce, add
        ) -> str:
            return f'<script type="text/babel" src="{escape(url)}"{nonce_attr(nonce)}></script>'
 
-A renderer method builds markup the template engine never sees, so an override escapes the URL itself rather than relying on the engine to do it.
-The injector always passes ``request`` and passes ``nonce`` whenever the request carries a CSP nonce, and ``nonce_attr(nonce)`` writes the nonce, or nothing without one.
-A renderer without ``request`` fails every page holding the asset, and one without ``nonce`` fails every page that carries a nonce.
-:checkcode:`next.assets.E009` reports both before the first render.
+The method keeps the ``request`` and ``nonce`` keywords that :checkcode:`next.assets.E009` checks and escapes the URL itself, see :doc:`/content/topics/assets/asset-kinds`.
 
 Register the kind against the new method and register the backend.
 Replace the ``ready`` registration from the walkthrough with this one, keeping a single registration per kind.

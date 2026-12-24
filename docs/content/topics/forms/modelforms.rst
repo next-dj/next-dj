@@ -4,9 +4,7 @@ ModelForms
 ==========
 
 On a :doc:`ModelForm <django:topics/forms/modelforms>`, ``Meta.instance_from_url`` loads the row the URL addresses, so an edit form carries no lookup of its own.
-The `Before and after`_ section below shows the delta against the hand-written lookup.
-
-next.dj supports ModelForms anywhere a plain ``Form`` works.
+Subclassing ``next.forms.ModelForm`` registers the form, see :doc:`actions`.
 
 .. contents::
    :local:
@@ -37,30 +35,6 @@ An edit form loads the row it changes through one of the mechanisms below, and t
      - `Custom get_initial escape hatch`_
 
 A handler registered through ``@action(form_class=...)`` gets its row through the same hooks on that form class, see :ref:`topics-forms-actions-form-kwargs`.
-
-Base class setup
-----------------
-
-Subclass the framework's ``ModelForm`` base class.
-The class is the unit of registration.
-Declaring it is enough to make it reachable by name from any template, and the action name is the ``snake_case`` of the class name.
-
-.. code-block:: python
-   :caption: notes/pages/notes/edit/[slug]/page.py, auto-registered as ``note_edit_form``
-
-   from notes.models import Note
-
-   from next.forms import ModelForm
-
-   class NoteEditForm(ModelForm):
-       class Meta:
-           model = Note
-           fields = ["slug", "title", "body"]
-           instance_from_url = "slug"
-
-There is no ``@action`` decorator on the class and no ``form_class`` argument anywhere.
-Subclassing ``next.forms.ModelForm`` registers the form through the ``__init_subclass__`` hook the moment Python runs the ``class`` statement.
-See :doc:`actions` for the full registration rules and scope derivation.
 
 Loading an instance from the URL
 --------------------------------

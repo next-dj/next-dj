@@ -219,10 +219,7 @@ It is concrete on the base class and returns the reference unchanged, so a backe
 
 The manifest is read once when the manager builds the backend, and :doc:`/content/howto/build-a-custom-asset-backend` shows a Vite manifest backend that reads it lazily on the first lookup.
 ``next.assets.static_name`` is what the default backend resolves through, and a custom lookup calls it and handles the ``None`` it answers for a reference that is already a URL, see :ref:`ref-assets` for the full return contract.
-``resolve_url`` and ``asset_url`` carry different jobs.
-``resolve_url`` turns an authored reference into a public URL, while ``asset_url`` rewrites an already resolved URL on every render, which is where a per-request scheme belongs.
-A template tag calls ``resolve_url`` on every render while a module-level list resolves once per asset plan, so an override that does real work memoises its answers the way ``StaticFilesBackend`` does.
-See :doc:`backends` for the full contract.
+``resolve_url`` turns an authored reference into a public URL, while ``asset_url`` rewrites an already resolved URL on every render, see :doc:`backends` for the full contract.
 
 See also
 --------

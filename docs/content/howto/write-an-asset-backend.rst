@@ -9,7 +9,7 @@ To resolve asset URLs through an external manifest, see :doc:`/content/howto/bui
 Problem
 -------
 
-You want collected assets to render with extra attributes such as ``crossorigin`` or to load from a host that depends on the request.
+Collected assets have to render with extra attributes such as ``crossorigin`` or load from a host that depends on the request.
 
 Solution
 --------
@@ -45,49 +45,12 @@ Bake the attributes into the tag format strings.
 
 The format string must contain the ``{url}`` placeholder, and ``{nonce_attr}`` carries the CSP nonce of the request where the attributes go.
 
-Subclass for URL rewriting
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-When the URL itself must change per request, subclass ``StaticFilesBackend`` and override ``asset_url``.
-
-.. code-block:: python
-   :caption: notes/backends.py
-
-   from django.http import HttpRequest
-   from notes.middleware import active_shard
-
-   from next.assets import StaticFilesBackend
-
-   class ShardedCdnBackend(StaticFilesBackend):
-       def asset_url(self, url: str, *, request: HttpRequest | None = None) -> str:
-           host = active_shard(request)
-           return f"{host}{url}" if url.startswith("/") else url
-
-``asset_url`` receives the URL and an optional ``request`` keyword.
-One override covers ``.css``, ``.js``, and ``.mjs`` assets plus the ``next.min.js`` runtime bundle and its preload hint, in a full-page render and in the asset manifest of a partial patch envelope alike.
-The configured tag templates still shape the markup around the rewritten URL.
-A subclass that overrides a renderer such as ``render_script_tag`` keeps its signature, ``(self, url, *, request=None, nonce=None)``, since the injector always passes ``request`` and passes ``nonce`` whenever the request carries a CSP nonce, and ``manage.py check`` reports a renderer without them.
-
-Register the backend.
-
-.. code-block:: python
-   :caption: config/settings.py
-
-   NEXT_FRAMEWORK = {
-       "ASSET_BACKENDS": [
-           {"BACKEND": "notes.backends.ShardedCdnBackend", "OPTIONS": {}}
-       ]
-   }
-
 .. _howto-asset-backend-tenant-prefix:
 
 Tenant URL prefix
 ~~~~~~~~~~~~~~~~~
 
-The asset manager passes the current request to ``asset_url`` and to every renderer call, so a backend can vary its output per visitor.
-A common multi-tenant pattern is to prefix every asset URL with a tenant slug so static files are scoped per tenant.
-Override ``asset_url`` and leave absolute URLs untouched.
-The shipped multi-tenant example implements this pattern.
+A multi-tenant site prefixes every asset URL with the tenant slug, and the shipped multi-tenant example implements this pattern.
 
 .. code-block:: python
    :caption: notes/backends.py
@@ -117,6 +80,9 @@ The shipped multi-tenant example implements this pattern.
 
 ``get_active_tenant`` is a project-level helper that reads ``request.tenant`` set by middleware.
 See :doc:`/content/howto/scope-requests-per-tenant` for the full middleware and provider setup.
+
+One override covers ``.css``, ``.js``, and ``.mjs`` assets plus the ``next.min.js`` runtime bundle and its preload hint, in a full-page render and in the asset manifest of a partial patch envelope alike.
+A subclass that overrides a renderer such as ``render_script_tag`` keeps its signature, ``(self, url, *, request=None, nonce=None)``, since the injector always passes ``request`` and passes ``nonce`` whenever the request carries a CSP nonce, and ``manage.py check`` reports a renderer without them.
 
 Verification
 ------------

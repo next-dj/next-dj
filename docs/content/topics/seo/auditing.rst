@@ -33,8 +33,8 @@ The checks run without a request, so the indexability rule reads as it does for 
 
 .. _topics-seo-auditing-own-checks:
 
-Checks of your own
-~~~~~~~~~~~~~~~~~~
+Project checks
+~~~~~~~~~~~~~~
 
 A project or a package registers its own SEO checks with ``@register(NEXT, SEO)`` from ``next.checks``, so ``--tag seo`` runs them beside the framework ones.
 :doc:`/content/howto/declare-your-own-check-codes` gives each condition a stable id and registers the module from ``AppConfig.ready``.
