@@ -60,9 +60,9 @@ describe.each([
   ["forms", () => import("./entries/forms")],
   ["intent", () => import("./entries/intent")],
   ["layers", () => import("./entries/layers")],
-  ["poll", () => import("./entries/poll")],
   ["stream", () => import("./entries/stream")],
   ["ws", () => import("./entries/ws")],
+  ["zones", () => import("./entries/zones")],
 ])("the %s chunk entry", (name, load) => {
   it("hands the runtime what the chunk exports under its own name", async () => {
     const extend = vi.spyOn(win.Next, "_extend");

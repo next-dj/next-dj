@@ -18,7 +18,6 @@ import type { Leaves, LeavesDeps, SessionStore } from "./leave";
 import { createNavigation } from "./navigation";
 import type { Navigation, NavigationDeps } from "./navigation";
 import type { PartialRequest } from "./partial";
-import { createPoller } from "./poll";
 import { REQUEST_TIMEOUT_MS, absolute, currentUrl } from "./protocol";
 import type { PageUrl } from "./protocol";
 import type { HistoryHost } from "./router";
@@ -27,6 +26,7 @@ import { createTriggers } from "./triggers";
 import type { TriggerDeps, Triggers } from "./triggers";
 import { Wire } from "./wire";
 import { createWebSocketTransport } from "./ws";
+import { createZones } from "./zones";
 import type { VisibilityAdapter } from "./sse";
 import type { Clock, Outcome, WireDeps } from "./wire";
 
@@ -143,8 +143,6 @@ export function manualVisibility(): VisibilityAdapter & {
   };
 }
 
-export const STUB_OWNER = "/owner/";
-
 const select = (selector: string, root: ParentNode): Element | null =>
   root.querySelector(selector);
 
@@ -152,7 +150,6 @@ export function stubBridge(overrides: Partial<LayerBridge> = {}): LayerBridge {
   return {
     resolveZone: (name, root) => select(`[data-next-zone="${name}"]`, root),
     resolveSelector: select,
-    urlFor: () => STUB_OWNER,
     open: vi.fn<LayerBridge["open"]>(),
     close: vi.fn<LayerBridge["close"]>(),
     head: vi.fn<LayerBridge["head"]>(),
@@ -190,7 +187,6 @@ export function applierOf({
     visit: nothing,
     mount: { run: nothing },
     refresh: nothing,
-    here: () => currentUrl(doc),
     slot: nothing,
     rotate: nothing,
     hooks: { before: [], ops: [], applied: [] },
@@ -204,7 +200,7 @@ export const navigationOf = (over: Partial<NavigationDeps> = {}): Navigation =>
 
 // The triggers of a page with no layer, pager or dev channel.
 export function triggersOf(
-  over: Partial<TriggerDeps> & Pick<TriggerDeps, "fetch" | "abort" | "poll">,
+  over: Partial<TriggerDeps> & Pick<TriggerDeps, "fetch" | "abort" | "zones">,
 ): Triggers {
   const doc = over.document ?? document;
   return createTriggers({
@@ -248,7 +244,7 @@ export const chunkModules = {
   stream: landed(createSse),
   ws: landed(createWebSocketTransport),
   csrf: landed(mintCsrf),
-  poll: landed(createPoller),
+  zones: landed(createZones),
   forms: landed(createForms),
   layers: landed(createLayers),
 };

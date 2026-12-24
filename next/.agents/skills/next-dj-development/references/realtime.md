@@ -129,7 +129,7 @@ def render(request: HttpRequest, note: DObject[Note]) -> TopicStream:
 
 - `authorize` is a synchronous module-level function that returns exactly `True` to grant the topic. A truthy object or a coroutine denies it.
 - A topic name holds ASCII letters, digits, `_`, `.`, `:` and `-`, at most 200 characters, and does not start with `next:`. Build it from a primary key.
-- Choose the narrowest audience. A `refresh` costs one zone request per subscribed tab, so one topic per note is cheaper and safer than one topic for all notes.
+- Choose the narrowest audience. A `refresh` costs one zone request per subscribed tab that shows the zone, so one topic per note is cheaper and safer than one topic for all notes.
 
 ## Publish from anywhere
 
@@ -231,7 +231,7 @@ NEXT_FRAMEWORK = {
 
 ## Gotchas
 
-- Delivery is best effort. A hidden tab closes its stream, and on return it refreshes the zones instead of replaying every event. Keep the truth in the database and let the zone render it. An event that must arrive needs an outbox table.
+- Delivery is best effort. A hidden tab closes its stream, and on return it refreshes the zones when it missed a message. Data that changes without a publication stays old on the page, so publish every change or give the zone `poll=`. Keep the truth in the database and let the zone render it. An event that must arrive needs an outbox table.
 - `manage.py shell` and a task worker reach no page under `MemoryBroker`, because they are other processes. No error says so.
 - The signed-cookie session engine breaks WebSocket negotiation in part, and `next.realtime.W002` is logged at startup. Use the `db`, `cache` or `cached_db` engine.
 - A lambda or a nested function as `authorize`, `transform` or `presence` keeps the stream on SSE, because the WebSocket ticket stores a dotted path.

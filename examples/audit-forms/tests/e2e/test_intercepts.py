@@ -178,7 +178,6 @@ def test_the_poll_closes_the_peek_once_the_filing_lands_and_refreshes_the_list(
     refetched = next_probe.partial_requests("request-list")
     assert [response.url for response in refetched] == [f"{base_url}/"]
     assert [response.status for response in refetched] == [200]
-    assert all("x-next-origin" in response.request.headers for response in refetched)
 
 
 def test_a_peek_opened_after_the_filing_stays_open(

@@ -116,14 +116,14 @@ function frame(seq: number, epoch = "e"): Record<string, unknown> {
 const position = (seq: number, epoch = "e") => ({ room: { epoch, seq } });
 
 let applied: unknown[];
-let fetched: { url: string; zone: string }[];
+let refreshed: string[];
 let gaps: Record<string, unknown>[];
 
 function start(harness: Harness, visibility = manualVisibility()) {
   return createSse({
     apply: (raw) => applied.push((raw as { seq: unknown }).seq),
-    fetch: (request) => {
-      fetched.push(request);
+    refresh: (names) => {
+      refreshed.push(names);
       return Promise.resolve();
     },
     dispatch: (event, detail) => {
@@ -151,7 +151,7 @@ beforeEach(() => {
   document.body.innerHTML =
     '<div data-next-stream="/stream/"></div><div data-next-zone="results"></div>';
   applied = [];
-  fetched = [];
+  refreshed = [];
   gaps = [];
 });
 
@@ -171,7 +171,7 @@ describe.each([
     harness.send(frame(5));
     harness.send(frame(6));
     expect(applied).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(gaps).toEqual([]);
     sse._reset();
   });
@@ -183,7 +183,7 @@ describe.each([
     harness.send(frame(5));
     harness.hello(position(5));
     expect(applied).toEqual([1, 2, 3, 4, 5]);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(gaps).toEqual([]);
     sse._reset();
   });
@@ -199,7 +199,7 @@ describe.each([
     harness.send(frame(5));
     harness.send(frame(6));
     expect(applied).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(gaps).toEqual([]);
     sse._reset();
   });
@@ -212,7 +212,7 @@ describe.each([
     harness.send(frame(6));
     harness.send(frame(7));
     expect(applied).toEqual([1, 2, 3, 4, 7]);
-    expect(fetched).toEqual([{ url: "/", zone: "results" }]);
+    expect(refreshed).toEqual(["results"]);
     expect(gaps).toEqual([{ topic: "room", from: 4, to: 6 }]);
     sse._reset();
   });
@@ -223,7 +223,7 @@ describe.each([
     harness.send(frame(5));
     harness.hello(position(5));
     expect(applied).toEqual([1, 2, 3, 5]);
-    expect(fetched).toEqual([{ url: "/", zone: "results" }]);
+    expect(refreshed).toEqual(["results"]);
     expect(gaps).toEqual([{ topic: "room", from: 3, to: 5 }]);
     sse._reset();
   });
@@ -249,7 +249,7 @@ describe.each([
     harness.send(frame(2, "f"));
     harness.send(frame(2, "f"));
     expect(applied).toEqual([1, 2, 3, 1, 2]);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(gaps).toEqual([]);
     sse._reset();
   });
@@ -261,7 +261,7 @@ describe.each([
     harness.send({ ...frame(1, "f"), request_id: "own" });
     harness.send(frame(2, "f"));
     expect(applied).toEqual([1, 2, 3, 2]);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     sse._reset();
   });
 
@@ -270,7 +270,7 @@ describe.each([
     const sse = await opened(harness);
     harness.send(frame(3, "f"));
     expect(applied).toEqual([1, 2, 3, 3]);
-    expect(fetched).toEqual([{ url: "/", zone: "results" }]);
+    expect(refreshed).toEqual(["results"]);
     expect(gaps).toEqual([{ topic: "room", from: 3, to: 3 }]);
     sse._reset();
   });
@@ -280,10 +280,7 @@ describe.each([
     const sse = await opened(harness);
     harness.send(frame(5));
     harness.send(frame(1, "f"));
-    expect(fetched).toEqual([
-      { url: "/", zone: "results" },
-      { url: "/", zone: "results" },
-    ]);
+    expect(refreshed).toEqual(["results", "results"]);
     expect(gaps).toEqual([
       { topic: "room", from: 3, to: 5 },
       { topic: "room", from: 5, to: 1 },
@@ -295,7 +292,7 @@ describe.each([
     const harness = make();
     const sse = await live(harness);
     harness.send(frame(1, "f"));
-    expect(fetched).toEqual([{ url: "/", zone: "results" }]);
+    expect(refreshed).toEqual(["results"]);
     expect(gaps).toEqual([{ topic: "room", from: 3, to: 1 }]);
     sse._reset();
   });
@@ -306,7 +303,7 @@ describe.each([
     harness.hello(position(1, "f"));
     harness.send(frame(2, "f"));
     expect(applied).toEqual([1, 2, 3, 2]);
-    expect(fetched).toEqual([{ url: "/", zone: "results" }]);
+    expect(refreshed).toEqual(["results"]);
     expect(gaps).toEqual([{ topic: "room", from: 3, to: 1 }]);
     sse._reset();
   });
@@ -344,7 +341,7 @@ describe.each([
     const harness = make();
     const { sse, seen } = await watched(harness);
     harness.hello(position(2, "e"));
-    fetched.length = 0;
+    refreshed.length = 0;
     gaps.length = 0;
     harness.send(presence(1));
     harness.send(frame(3));
@@ -366,7 +363,7 @@ describe.each([
         },
       },
     ]);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(gaps).toEqual([]);
     sse._reset();
   });
@@ -388,7 +385,7 @@ describe.each([
       { count: 2 },
       { count: 3 },
     ]);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(gaps).toEqual([]);
     sse._reset();
   });
@@ -481,7 +478,7 @@ describe("sse event ids", () => {
 
   function run(ids: boolean) {
     applied = [];
-    fetched = [];
+    refreshed = [];
     gaps = [];
     vi.stubGlobal("EventSource", FakeEventSource);
     const sse = start({ ...sseHarness(), deps: {} });
@@ -499,7 +496,7 @@ describe("sse event ids", () => {
     source.emit("next-patches", frame(4), ids ? "e:9" : undefined);
     source.emit("next-patches", frame(6), id(6));
     sse._reset();
-    return { applied, fetched, gaps };
+    return { applied, refreshed, gaps };
   }
 
   it("handles a message event with an id exactly like one without", () => {
@@ -525,7 +522,7 @@ describe("sse event ids", () => {
     source.emit("next-patches", frame(2), "e:2");
     expect(counts).toEqual([1, 2]);
     expect(applied).toEqual([undefined, 1, undefined, 2]);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(gaps).toEqual([]);
     sse._reset();
   });

@@ -382,7 +382,8 @@ The client keeps an ``(epoch, seq)`` cursor per topic.
 On the first ``hello`` with a nonzero sequence, the client revalidates the page's zones because the HTML render may predate the subscription.
 A frame whose ``seq`` skips ahead in the same epoch is a gap, and a frame or hello whose epoch differs from the cursor resets the cursor to the new position.
 A change from the empty epoch of a topic that was never published at ``hello`` is contiguous when the frame's ``seq`` is ``1`` and a gap when it is higher.
-Either case requests the page's bound zones in one guarded GET with a comma-separated ``X-Next-Zone`` header, and a newer gap cancels a GET already in flight for the same page.
+Either case requests every zone the document holds at that moment, an open layer included, in one guarded GET per page with a comma-separated ``X-Next-Zone`` header.
+A newer gap takes the zones over from a GET still in flight.
 The gap check runs before the client drops its own echo, so an echoed frame cannot hide a lost one.
 
 Each page view applies its own guards and cookies.
@@ -401,7 +402,10 @@ Client disconnect also does not roll back a completed mutation or stop a synchro
 What a publication costs
 ------------------------
 
-A ``refresh`` costs one zone GET per open subscriber tab, so the zone traffic of a topic is its subscriber count times its publication rate.
+A ``refresh`` costs one zone GET per open subscriber tab that shows the zone, so the zone traffic of a topic is its subscriber count times its publication rate.
+Several zones of one page refreshed by one publication share a GET.
+A tab whose page has no such zone sends nothing.
+It keeps the name, and sends the GET once a layer, a streamed boundary, or a navigation brings the zone.
 Each GET runs the access rule, the guards, and the context of the page as a visit does, which is the price of never sending one visitor's HTML to another.
 
 The client sends the GET as the frame arrives, with no jitter and no delay.
@@ -465,6 +469,8 @@ The browser client closes its streams while the tab is hidden and opens them aga
 A WebSocket closes after a brief drain, once the tunneled requests and acknowledged ``up`` frames already sent on it get their replies.
 A page loaded in a hidden tab opens its streams on the first show.
 Over SSE that is a new ``EventSource``, which sends no ``Last-Event-ID``, so a stream resumed after a visibility change resynchronises instead of replaying.
+The ``hello`` of the reopened stream decides, so a tab that missed no message sends no GET.
+Content that changes without a publication does not refresh on return, and such a zone polls with ``poll=``.
 
 .. _topics-realtime-presence:
 

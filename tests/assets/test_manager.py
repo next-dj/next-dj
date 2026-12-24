@@ -351,7 +351,7 @@ class TestChunkUrlMemo:
             "scripts",
             "stream",
             "csrf",
-            "poll",
+            "zones",
             "dev",
             "forms",
             "layers",
@@ -404,7 +404,7 @@ class TestListedChunks:
             "scripts",
             "stream",
             "csrf",
-            "poll",
+            "zones",
             "forms",
             "layers",
         ]
@@ -426,14 +426,14 @@ class TestListedChunks:
     ) -> None:
         with mock.patch(
             "next.assets.manager.staticfiles_storage.url",
-            side_effect=_storage_without("next/next.poll.min.js"),
+            side_effect=_storage_without("next/next.zones.min.js"),
         ):
             first = fresh_manager.listed_chunks(frozenset())
             second = fresh_manager.listed_chunks(frozenset())
-        assert "poll" not in {name for name, _ in first}
+        assert "zones" not in {name for name, _ in first}
         assert second == first
         assert second is not first
-        assert "next/next.poll.min.js" in caplog.text
+        assert "next/next.zones.min.js" in caplog.text
 
 
 class TestAssetUrlHook:

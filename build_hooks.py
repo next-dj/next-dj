@@ -18,7 +18,7 @@ _BUNDLES = (
     "next.stream.min.js",
     "next.ws.min.js",
     "next.csrf.min.js",
-    "next.poll.min.js",
+    "next.zones.min.js",
     "next.dev.min.js",
     "next.forms.min.js",
     "next.layers.min.js",

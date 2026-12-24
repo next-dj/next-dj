@@ -32,7 +32,8 @@ const madeStacks: Stack[] = [];
 // The runtime shares one navigation with the applier. A case that brings none gets
 // one over its history seam, or over window.history.
 function createTrackedLayers(
-  deps: Omit<LayerDeps, "navigation" | "mark"> & {
+  deps: Omit<LayerDeps, "navigation" | "mark" | "refresh"> & {
+    refresh?: LayerDeps["refresh"];
     navigation?: Navigation;
     history?: HistoryAdapter;
     popstate?: PopStateAdapter;
@@ -50,7 +51,8 @@ function createTrackedLayers(
     dispatch: deps.dispatch,
     ...(deps.document !== undefined ? { document: deps.document } : {}),
     chunk: landed(createLayers),
-    build: (factory) => factory({ ...rest, navigation, mark: markBusy }),
+    build: (factory) =>
+      factory({ refresh: () => undefined, ...rest, navigation, mark: markBusy }),
     popped: () => navigation.popped(() => undefined),
     navigate: () => undefined,
   });
@@ -228,17 +230,11 @@ describe("layer stack", () => {
     expect(found!.textContent).toBe("page");
   });
 
-  it("accept fires layer-accepted with the result and re-GETs the host zone", async () => {
-    const opener = document.createElement("a");
-    opener.setAttribute("href", "/wizard/");
-    opener.setAttribute("data-next-accepted", "request-list");
-    document.body.append(opener);
-    await layers.open(opener, "/wizard/", "access-wizard");
-    fetched.length = 0;
+  it("accept fires layer-accepted with the result", async () => {
+    await layers.open(null, "/wizard/", "access-wizard");
     layers.close({ result: { id: 42 } });
     const accepted = dispatched.find((d) => d.event === "partial:layer-accepted");
     expect(accepted?.detail.result).toEqual({ id: 42 });
-    expect(fetched.some((f) => f.zone === "request-list")).toBe(true);
     expect(layers.size()).toBe(0);
   });
 
@@ -757,46 +753,10 @@ describe("layer requests carry the host origin", () => {
     expect(requests[0]!.headers?.[HEADER_ZONE]).toBe("access-wizard");
   });
 
-  it("re-GETs the host zone on accept with the same captured origin", async () => {
-    const { layers, requests } = makeOriginStack();
-    const opener = document.createElement("a");
-    opener.setAttribute("href", "/wizard/identity/");
-    opener.setAttribute("data-next-accepted", "request-list");
-    document.body.append(opener);
-    await layers.open(opener, "/wizard/identity/", "access-wizard");
-    requests.length = 0;
-    layers.close({ result: { id: 7 } });
-    expect(requests[0]!.url).toBe(resolved("/host/page/"));
-    expect(requests[0]!.headers?.[HEADER_ORIGIN]).toBe("/host/page/");
-    expect(requests[0]!.headers?.[HEADER_ZONE]).toBe("request-list");
-  });
-
-  it("keeps the open-time host even after a later navigation", async () => {
-    const { layers, requests } = makeOriginStack();
-    const opener = document.createElement("a");
-    opener.setAttribute("href", "/wizard/identity/");
-    opener.setAttribute("data-next-accepted", "request-list");
-    document.body.append(opener);
-    await layers.open(opener, "/wizard/identity/", "access-wizard");
-    window.history.replaceState(null, "", "/moved/elsewhere/");
-    requests.length = 0;
-    layers.close({ result: { id: 7 } });
-    expect(requests[0]!.url).toBe(resolved("/host/page/"));
-    expect(requests[0]!.headers?.[HEADER_ORIGIN]).toBe("/host/page/");
-  });
-
-  it("keeps the host query string in the origin and the accept re-GET", async () => {
+  it("keeps the host query string in the origin", async () => {
     window.history.replaceState(null, "", "/host/page/?window=1h");
     const { layers, requests } = makeOriginStack();
-    const opener = document.createElement("a");
-    opener.setAttribute("href", "/wizard/identity/");
-    opener.setAttribute("data-next-accepted", "request-list");
-    document.body.append(opener);
-    await layers.open(opener, "/wizard/identity/", "access-wizard");
-    expect(requests[0]!.headers?.[HEADER_ORIGIN]).toBe("/host/page/?window=1h");
-    requests.length = 0;
-    layers.close({ result: { id: 7 } });
-    expect(requests[0]!.url).toBe(resolved("/host/page/?window=1h"));
+    await layers.open(null, "/wizard/identity/", "access-wizard");
     expect(requests[0]!.headers?.[HEADER_ORIGIN]).toBe("/host/page/?window=1h");
   });
 });
@@ -804,18 +764,17 @@ describe("layer requests carry the host origin", () => {
 describe("a zone marked done accepts the layer that holds it", () => {
   let layers: Stack;
   let dispatched: Dispatched[];
-  let requests: { url: string; zone: string; headers?: Record<string, string> }[];
+  let refreshed: string[];
 
   beforeEach(() => {
     document.body.innerHTML = "";
     window.history.replaceState(null, "", "/host/");
     dispatched = [];
-    requests = [];
+    refreshed = [];
     layers = createTrackedLayers({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
-      fetch: async (request) => {
-        requests.push(request);
-      },
+      fetch: async () => undefined,
+      refresh: (names) => void refreshed.push(names),
       document,
       dialog: mockDialog().adapter,
     });
@@ -839,22 +798,15 @@ describe("a zone marked done accepts the layer that holds it", () => {
     return document.querySelector(`dialog [data-next-zone="${zone}"]`)!;
   }
 
-  it("accepts with the parsed result and re-GETs the opener's zone for the host", async () => {
+  it("accepts with the parsed result and refreshes the zones the opener names", async () => {
     const opener = document.createElement("a");
-    opener.setAttribute("data-next-accepted", "request-list");
+    opener.setAttribute("data-next-accepted", "request-list,request-count");
     document.body.append(opener);
     await layers.open(opener, "/export/", "export");
-    requests.length = 0;
     rootOf("export").innerHTML = `<p data-next-close='{"id":42}'>done</p>`;
     layers.scan(rootOf("export"));
     expect(closes()).toEqual(['accepted {"id":42}']);
-    expect(requests).toEqual([
-      {
-        url: resolved("/host/"),
-        zone: "request-list",
-        headers: { [HEADER_ZONE]: "request-list", [HEADER_ORIGIN]: "/host/" },
-      },
-    ]);
+    expect(refreshed).toEqual(["request-list,request-count"]);
     expect(layers.size()).toBe(0);
   });
 

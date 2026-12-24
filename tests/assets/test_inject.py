@@ -64,7 +64,7 @@ LAZY_CHUNKS = (
     '"scripts":"/static/next/next.scripts.min.js",'
     '"stream":"/static/next/next.stream.min.js",'
     '"csrf":"/static/next/next.csrf.min.js",'
-    '"poll":"/static/next/next.poll.min.js",'
+    '"zones":"/static/next/next.zones.min.js",'
     '"forms":"/static/next/next.forms.min.js",'
     '"layers":"/static/next/next.layers.min.js"'
 )
@@ -78,7 +78,7 @@ HASHED = {
     "next/next.stream.min.js": "/static/next/next.stream.min.7a8b.js",
     "next/next.ws.min.js": "/static/next/next.ws.min.8c9d.js",
     "next/next.csrf.min.js": "/static/next/next.csrf.min.9c0d.js",
-    "next/next.poll.min.js": "/static/next/next.poll.min.1e2f.js",
+    "next/next.zones.min.js": "/static/next/next.zones.min.1e2f.js",
     "next/next.dev.min.js": "/static/next/next.dev.min.5e6f.js",
     "next/next.forms.min.js": "/static/next/next.forms.min.2a3b.js",
     "next/next.layers.min.js": "/static/next/next.layers.min.4c5d.js",
@@ -87,7 +87,7 @@ HASHED_CHUNKS = (
     '"$chunks":{"scripts":"/static/next/next.scripts.min.3c4d.js",'
     '"stream":"/static/next/next.stream.min.7a8b.js",'
     '"csrf":"/static/next/next.csrf.min.9c0d.js",'
-    '"poll":"/static/next/next.poll.min.1e2f.js",'
+    '"zones":"/static/next/next.zones.min.1e2f.js",'
     '"forms":"/static/next/next.forms.min.2a3b.js",'
     '"layers":"/static/next/next.layers.min.4c5d.js"}'
 )
@@ -970,7 +970,7 @@ class TestBackendRewritesEveryAssetUrl:
             mock.call("/static/next/next.scripts.min.js", request=mock.ANY),
             mock.call("/static/next/next.stream.min.js", request=mock.ANY),
             mock.call("/static/next/next.csrf.min.js", request=mock.ANY),
-            mock.call("/static/next/next.poll.min.js", request=mock.ANY),
+            mock.call("/static/next/next.zones.min.js", request=mock.ANY),
             mock.call("/static/next/next.forms.min.js", request=mock.ANY),
             mock.call("/static/next/next.layers.min.js", request=mock.ANY),
         ]
@@ -1039,7 +1039,7 @@ class TestBrokenRuntimeConfiguration:
         ):
             page = AssetManager().inject(self.PAGE, AssetCollector())
         assert '"stream":"/static/next/next.stream.min.js"' not in page
-        assert '"poll":"/static/next/next.poll.min.js"' in page
+        assert '"zones":"/static/next/next.zones.min.js"' in page
         [message] = _records(caplog)
         assert "next/next.stream.min.js" in message
 
@@ -1217,7 +1217,7 @@ class TestChunkUrlsWithoutARewrite:
             ) as asset_url:
                 second = manager.inject(html, AssetCollector())
         assert second == first
-        assert '"poll":"/static/next/next.poll.min.js?v=v1"' in second
+        assert '"zones":"/static/next/next.zones.min.js?v=v1"' in second
         assert asset_url.call_args_list == [mock.call(NEXT_JS_URL, request=None)]
 
 

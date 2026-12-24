@@ -15,7 +15,6 @@ import {
   ATTR_KEY,
   ATTR_MORPH_EVENTS,
   ATTR_ZONE,
-  HEADER_ZONE,
   asString,
   fire,
   isRecord,
@@ -81,7 +80,6 @@ export interface RemovePatch {
 
 export interface RefreshPatch {
   op: "refresh";
-  target?: Target;
   zone?: string;
 }
 
@@ -230,7 +228,6 @@ export interface ApplyContext {
 export interface LayerBridge {
   resolveZone(name: string, root: ParentNode, page?: string): Element | null;
   resolveSelector(selector: string, root: ParentNode): Element | null;
-  urlFor(el: Element): string;
   open(opener: null, href?: PageUrl, zone?: string): unknown;
   close(
     detail: { result?: unknown; dismiss?: boolean; reason?: string },
@@ -270,13 +267,6 @@ export function mountNodes(nodes: readonly Element[], registry: MountRegistry): 
     registry.run(node);
   }
 }
-
-/** The fetch bridge the refresh verb uses to re-GET a zone. */
-export type ZoneFetch = (request: {
-  url: string;
-  zone: string;
-  headers?: Record<string, string>;
-}) => void;
 
 // The mutable state of one apply, threaded through the ops so two overlapping applies
 // (the second starting while the first defers behind loadCss) stay apart.
@@ -372,10 +362,8 @@ export interface ApplyDeps {
   visit: (href: string) => void;
   // The mount registry, run over inserted subtrees.
   mount: MountRegistry;
-  // The zone re-GET used by the refresh verb.
-  refresh: ZoneFetch;
-  // The current URL, which a zone absent from the page is refreshed on.
-  here: () => string;
+  // Mark a zone name stale, which the zones chunk re-GETs once the ops have run.
+  refresh: (zone: string) => void;
   slot: (target: Target) => Bounds | undefined;
   // The token store a csrf meta rotates with the form inputs.
   rotate: (csrf: NonNullable<Envelope["csrf"]>) => void;
@@ -526,15 +514,10 @@ export class Applier {
       fireRemoved(node);
       node.remove();
     },
-    // refresh re-GETs the zone with its own cookies, against the page that owns
-    // the zone so a base-page zone refreshes even while a modal holds the address
-    // bar. A zone absent from the DOM falls back to the current URL.
-    refresh(applier, patch, state) {
-      const zone = patch.zone ?? patch.target?.zone;
-      if (zone === undefined) return;
-      const node = applier.#resolve({ zone }, state);
-      const url = node !== null ? applier.#layers().urlFor(node) : applier.#here();
-      applier.#refresh({ url, zone, headers: { [HEADER_ZONE]: zone } });
+    // The op says that the data under a name is stale. Which pages show the zone is read
+    // once every op has run, so the op resolves no element and no URL.
+    refresh(applier, patch) {
+      if (patch.zone !== undefined) applier.#refresh(patch.zone);
     },
     event(applier, patch) {
       if (patch.name === undefined) return;
@@ -601,8 +584,7 @@ export class Applier {
   readonly #assets: () => AssetBridge;
   readonly #visit: ApplyDeps["visit"];
   readonly #mount: MountRegistry;
-  readonly #refresh: ZoneFetch;
-  readonly #here: () => string;
+  readonly #refresh: ApplyDeps["refresh"];
   readonly #slot: (target: Target) => Bounds | undefined;
   readonly #rotate: ApplyDeps["rotate"];
   readonly #hooks: ApplyHooks;
@@ -626,7 +608,6 @@ export class Applier {
     this.#visit = deps.visit;
     this.#mount = deps.mount;
     this.#refresh = deps.refresh;
-    this.#here = deps.here;
     this.#slot = deps.slot;
     this.#rotate = deps.rotate;
     this.#hooks = deps.hooks;

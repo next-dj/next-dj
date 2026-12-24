@@ -6,7 +6,7 @@ import "./entries/scripts";
 import "./entries/stream";
 import "./entries/ws";
 import "./entries/csrf";
-import "./entries/poll";
+import "./entries/zones";
 
 interface Consent {
   get(): Readonly<Record<string, boolean>>;

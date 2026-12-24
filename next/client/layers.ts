@@ -94,7 +94,7 @@ interface Layer {
 /** The seams createLayers needs, each defaulting to a platform adapter. */
 export interface LayerDeps {
   dispatch: (event: string, detail: Record<string, unknown>) => void;
-  // The partial fetch, GETs the layer body and the host re-GET on accept.
+  // The partial fetch, which GETs the layer body.
   fetch: (request: {
     url: PageUrl;
     zone: string;
@@ -103,6 +103,8 @@ export interface LayerDeps {
     turn?: "page" | undefined;
     send?: SendAdapter | undefined;
   }) => Promise<unknown>;
+  // Mark comma-joined zone names stale, the zones an accepted layer changed.
+  refresh: (names: string) => void;
   // The hand-over of a prefetched layer body, undefined until the prefetch serves it.
   take?: (href: PageUrl, zone: string) => SendAdapter | undefined;
   // Abort a queued fetch, so a closed layer drops its body in flight.
@@ -394,16 +396,9 @@ export function createLayers(deps: LayerDeps): Layers {
     }
     remove(layer);
     emit("partial:layer-accepted", { result: detail.result });
+    // The zones the opener names are stale now, so the list under the modal morphs.
     const accepted = layer.opener?.getAttribute(ACCEPTED_ATTR);
-    if (accepted) {
-      // On accept the host page is re-GET for the opener's named zone, so the list
-      // under the modal morphs. The host is sent as X-Next-Origin for the server.
-      void deps.fetch({
-        url: page(layer.back),
-        zone: accepted,
-        headers: { [HEADER_ZONE]: accepted, [HEADER_ORIGIN]: layer.host },
-      });
-    }
+    if (accepted) deps.refresh(accepted);
   }
 
   // A zone whose render marks the work done accepts the landed layer holding it, once

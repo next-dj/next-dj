@@ -773,8 +773,6 @@ describe("createPartial surface", () => {
       expect(new URL(call.url).origin).toBe(location.origin);
       expect(call.init.mode).toBe("same-origin");
     }
-    const origin = new Headers(calls[2]!.init.headers).get("X-Next-Origin");
-    expect(origin).toBe("//attacker.example/x/");
     dropLayers(partial);
     window.history.replaceState(null, "", "/");
   });
@@ -1234,33 +1232,17 @@ describe("createPartial surface", () => {
     expect(source.opened[0]!.closed).toBe(true);
   });
 
-  it("a completed stream resync does not abort a later GET on teardown", async () => {
+  it("a stream resync outlives the container of its stream", async () => {
     window.history.replaceState(null, "", "/");
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="z">old</div>';
     const source = mockSource();
-    const signals: AbortSignal[] = [];
-    let finishLatest: (() => void) | undefined;
+    let answer: ((response: Response) => void) | undefined;
     partial._configure({
       document,
       source: source.adapter,
       visibility: manualVisibility(),
-      fetch: async (_url, init) => {
-        signals.push(init.signal!);
-        if (signals.length === 1) {
-          return patchesResponse(
-            JSON.stringify({
-              version: "v1",
-              ops: [{ op: "inner", target: { zone: "z" }, html: "synced" }],
-              assets: [],
-              form: null,
-            }),
-          );
-        }
-        return new Promise<Response>((resolve) => {
-          finishLatest = () => resolve(patchesResponse());
-        });
-      },
+      fetch: () => new Promise<Response>((resolve) => (answer = resolve)),
       navigate: () => undefined,
     });
     partial.stream.scan(document);
@@ -1268,51 +1250,24 @@ describe("createPartial surface", () => {
       "next-hello",
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 1 } } }),
     );
-    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    document.querySelector('[data-next-stream="/stream/"]')!.remove();
+    await vi.waitFor(() => expect(source.opened[0]!.closed).toBe(true));
+    answer!(
+      patchesResponse(
+        JSON.stringify({
+          version: "v1",
+          ops: [{ op: "inner", target: { zone: "z" }, html: "synced" }],
+          assets: [],
+          form: null,
+        }),
+      ),
+    );
     await vi.waitFor(() =>
       expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe(
         "synced",
       ),
     );
-    await Promise.resolve();
-    const newer = partial.fetch({ url: "/", zone: "z" });
-    await vi.waitFor(() => expect(signals).toHaveLength(2));
-    document.querySelector('[data-next-stream="/stream/"]')!.remove();
-    await vi.waitFor(() => expect(source.opened[0]!.closed).toBe(true));
-    expect(signals[1]!.aborted).toBe(false);
-    finishLatest!();
-    await newer;
-  });
-
-  it("teardown aborts a still pending stream resync", async () => {
-    window.history.replaceState(null, "", "/");
-    document.body.innerHTML =
-      '<div data-next-stream="/stream/"></div><div data-next-zone="z">old</div>';
-    const source = mockSource();
-    let signal: AbortSignal | undefined;
-    partial._configure({
-      document,
-      source: source.adapter,
-      visibility: manualVisibility(),
-      fetch: (_url, init) => {
-        signal = init.signal!;
-        return new Promise<Response>((resolve) => {
-          signal!.addEventListener("abort", () => resolve(patchesResponse()), {
-            once: true,
-          });
-        });
-      },
-      navigate: () => undefined,
-    });
-    partial.stream.scan(document);
-    source.opened[0]!.control(
-      "next-hello",
-      JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 1 } } }),
-    );
-    await vi.waitFor(() => expect(signal).toBeDefined());
-    document.querySelector('[data-next-stream="/stream/"]')!.remove();
-    await vi.waitFor(() => expect(source.opened[0]!.closed).toBe(true));
-    expect(signal!.aborted).toBe(true);
   });
 
   it("a host meta from a stream or a zone GET under a layer survives its close", async () => {
@@ -1349,8 +1304,9 @@ describe("createPartial surface", () => {
     expect(document.title).toBe("Inbox (4)");
   });
 
-  it("an SSE resume re-GETs the bound zones through the wire", async () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+  it("an SSE resume re-GETs the zones of the page through the wire", async () => {
+    document.body.innerHTML =
+      '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
     const source = mockSource();
     const visibility = manualVisibility();
     const calls: { url: string; init: RequestInit }[] = [];

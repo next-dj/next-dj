@@ -129,7 +129,7 @@ class CreateNoteForm(ModelForm):
 
 - One handler serves both browsers. Without JavaScript `response()` answers 303 back to the page of the form and turns the toast into a Django message. Branch on `is_partial_request(request)` only when the two answers have to differ, for example a redirect to the new row.
 - `morph(zone=...)` renders a zone of the page that holds the form, in this response. Here it empties the form.
-- `refresh(zone=...)` tells the browser to fetch the zone again under its current URL. Use it for a zone that follows the query string, because a morph renders from the POST request, whose query string is empty, and the filter would be lost.
+- `refresh(zone=...)` tells the browser to fetch the zone again under its current URL. Use it for a zone that follows the query string, because a morph renders from the POST request, whose query string is empty, and the filter would be lost. A misspelled name sends no request and raises no error, and with `DEBUG` the browser console says that the refresh waits for such a zone.
 - `zone=` on `{% form %}` makes an invalid submission re-render that zone instead of the whole page on the server. It is an optimisation.
 - `validate="blur"` on `{% form %}` checks a field when focus leaves it, with no server code. Leave it out of a form that repeats in a loop, because the message lands in the first form of the list even with `key=`.
 

@@ -71,7 +71,7 @@ class TestChunkLists:
             "stream",
             "ws",
             "csrf",
-            "poll",
+            "zones",
             "dev",
             "forms",
             "layers",

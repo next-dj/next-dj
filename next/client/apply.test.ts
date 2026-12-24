@@ -1131,13 +1131,6 @@ describe("Applier dev timing", () => {
     );
   });
 
-  it("measures a refresh carrying its zone in the target under that zone", () => {
-    const timing = spyTiming();
-    const { applier } = makeApplier(true);
-    applier.apply(envelope([{ op: "refresh", target: { zone: "feed" } }]));
-    expect(timing.measure).toHaveBeenCalledWith("next:apply:feed", expect.any(String));
-  });
-
   it("measures a layer.open under the zone it seeds", () => {
     const timing = spyTiming();
     const { applier } = makeApplier(true);
@@ -2489,6 +2482,7 @@ describe("Applier layer.close shuts the layer its request came from", () => {
         factory({
           dispatch,
           fetch: async () => undefined,
+          refresh: () => undefined,
           document,
           dialog: { open: () => () => undefined },
           navigation: navigationOf({ dispatch: () => undefined }),

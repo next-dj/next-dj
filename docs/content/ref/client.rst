@@ -27,8 +27,9 @@ The core bundle loads on every page, and the lazy chunks below load only for a p
      - The WebSocket transport, its upstream events, and the request tunnel, fetched only when the server enables WebSockets for a stream.
    * - ``csrf``
      - The fetch of a deferred CSRF token, fetched on the first need of a page that shipped only the endpoint.
-   * - ``poll``
-     - The zone poller, fetched once a scan finds a ``data-next-poll`` zone.
+   * - ``zones``
+     - The zone refresh and the zone poller, fetched once a scan finds a ``data-next-stream`` container or a ``data-next-poll`` zone, an envelope holds a ``refresh`` op, or a layer whose link carries ``data-next-accepted`` is accepted.
+       A refresh asked for before it lands is sent once it does.
    * - ``forms``
      - Inline validation and filter forms, fetched once a scan finds a ``form[data-next-validate]`` or a ``data-next-trigger`` element.
        A blur or an input before it lands is not sent, and the form still posts as it would without it.
@@ -769,7 +770,7 @@ A body travels only as a string, ``URLSearchParams``, or ``FormData`` without fi
 
 A refusal the server marks ``retry`` never reached the application, so the client resends the request over ``fetch`` once.
 Any other refusal ends a mutation in ``partial:error`` of kind ``undelivered`` whose ``reason`` is the refusal code.
-When the echo of such a mutation already arrived and the ring dropped it, the stream resyncs the zones of its page once, and an echo that arrives later applies as a foreign event.
+When the echo of such a mutation already arrived and the ring dropped it, the stream resyncs the zones of the document once, and an echo that arrives later applies as a foreign event.
 The codes with a rule of their own are in the table.
 
 .. list-table::
@@ -908,7 +909,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
        So does a click the pagination rule of ``data-next-merge`` leaves to the browser, such as a Ctrl-click that opens the URL in a new tab.
    * - ``data-next-accepted``
      - Hand-written on the opening ``<a>``
-     - The layer stack, which re-fetches the named zone of the host page once the layer closes by accept, with or without a result.
+     - The layer stack, which refreshes the named zones once the layer closes by accept, with or without a result.
    * - ``data-next-dismiss``
      - Hand-written on a control inside a layer
      - The layer stack, which dismisses the layer holding the control on a click, with the value as the reason, see :ref:`topics-partial-rendering-layers-closing`.
@@ -1103,7 +1104,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``layers.ts``
      - Modal layers over the native ``<dialog>`` and top-down target resolution, shipped in the layers chunk.
    * - ``triggers.ts``
-     - The delegated ``data-next-*`` handlers, the ``data-next-defer`` triggers, and the fetch of the poll and forms chunks.
+     - The delegated ``data-next-*`` handlers, the ``data-next-defer`` triggers, and the fetch of the zones and forms chunks.
    * - ``sse.ts``
      - The ``EventSource`` transport and the factory that builds the SSE side of a stream.
    * - ``stream.ts``
@@ -1143,8 +1144,8 @@ None of these modules is reachable from application code, so the names serve rea
      - Inline validation and the auto-submit of filter forms, shipped in the forms chunk.
    * - ``consent.ts``, ``scripts.ts``
      - Consent and the script manifest loader, shipped in the scripts chunk.
-   * - ``poll.ts``
-     - The zone poller, its interval groups, and the pause and resume on tab visibility, shipped in the poll chunk.
+   * - ``zones.ts``
+     - The zone refresh with the names that wait for their zone, the batch of one GET per page, the zone poller with its interval groups, and the pause and resume on tab visibility, shipped in the zones chunk.
    * - ``drain.ts``
      - The queue that applies the fills of a streamed page or partial response in batches sized to a time budget and marks a boundary left ``loading`` as ``incomplete``, shipped in the boundaries bundle.
        A document chunk carries its markup in a ``<template>`` the parser already streamed in, so the queue hands its nodes to the boundary operation and removes the template as the chunk is taken, landed or dropped.
@@ -1173,7 +1174,7 @@ None of these modules is reachable from application code, so the names serve rea
      - The client pass of active links, shipped in the intent bundle.
    * - ``submit.ts``
      - The URL a ``GET`` form navigates to, built from its fields and its submit button, shipped in the router bundle.
-   * - ``entries/scripts.ts``, ``entries/stream.ts``, ``entries/ws.ts``, ``entries/csrf.ts``, ``entries/poll.ts``, ``entries/dev.ts``, ``entries/forms.ts``, ``entries/layers.ts``
+   * - ``entries/scripts.ts``, ``entries/stream.ts``, ``entries/ws.ts``, ``entries/csrf.ts``, ``entries/zones.ts``, ``entries/dev.ts``, ``entries/forms.ts``, ``entries/layers.ts``
      - The entry of each lazy chunk, one module per chunk named after it.
    * - ``entries/boundaries.ts``, ``entries/reload.ts``, ``entries/more.ts``, ``entries/router.ts``, ``entries/intent.ts``
      - The entry of each declared bundle.

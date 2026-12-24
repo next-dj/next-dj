@@ -37,6 +37,7 @@ function build(chunk: Chunk = unloaded<LayersFactory>("layers")) {
       factory({
         dispatch: () => undefined,
         fetch,
+        refresh: () => undefined,
         navigation,
         dialog,
         mark: markBusy,

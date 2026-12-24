@@ -187,9 +187,9 @@ The ``test-js`` job type-checks the TypeScript sources with ``tsc --noEmit``, ch
    * - ``next.csrf.min.js``
      - ``next/client/entries/csrf.ts``
      - Only when a mutation or the first focus in an action form needs a deferred CSRF token, for the fetch that mints it.
-   * - ``next.poll.min.js``
-     - ``next/client/entries/poll.ts``
-     - Only once a scan finds a ``data-next-poll`` zone, for the zone poller.
+   * - ``next.zones.min.js``
+     - ``next/client/entries/zones.ts``
+     - Only for a stream container, a ``data-next-poll`` zone, a ``refresh`` operation, or an accepted layer that names zones, for the zone refresh and the zone poller.
    * - ``next.dev.min.js``
      - ``next/client/entries/dev.ts``
      - Only under ``DEBUG``, when the payload carries ``$dev``, for the development diagnostics.

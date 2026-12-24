@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ApplyDeps, AssetBridge, Asset, MountRegistry, ZoneFetch } from "./apply";
-import { STUB_OWNER, applierOf, stubBridge } from "./test-doubles";
+import type { ApplyDeps, AssetBridge, Asset, MountRegistry } from "./apply";
+import { applierOf } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -20,19 +20,6 @@ function makeApplier(over: Partial<Omit<ApplyDeps, "dev">> = {}) {
 
 function envelope(ops: unknown[], extra: Record<string, unknown> = {}): unknown {
   return { version: "v1", ops, assets: [], form: null, ...extra };
-}
-
-// A document whose location is overridden but whose DOM surface delegates to the
-// real jsdom document, so the default #here reads our pathname and search while
-// the apply pipeline keeps a working createElement and dispatchEvent.
-function docAt(pathname: string, search: string): Document {
-  return new Proxy(document, {
-    get(target, prop, receiver) {
-      if (prop === "location") return { pathname, search } as Location;
-      const value = Reflect.get(target, prop, receiver);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
 }
 
 describe("append and prepend dedup", () => {
@@ -751,92 +738,15 @@ describe("refresh verb", () => {
     document.body.innerHTML = "";
   });
 
-  it("refresh re-GETs the named zone", () => {
-    const refresh = vi.fn<ZoneFetch>();
-    const { applier } = makeApplier({ refresh, here: () => "/page/" });
-    applier.apply(envelope([{ op: "refresh", zone: "feed" }]));
-    expect(refresh).toHaveBeenCalledWith({
-      url: "/page/",
-      zone: "feed",
-      headers: { "X-Next-Zone": "feed" },
-    });
-  });
-
-  it("refresh derives the zone from the target when no top-level zone is set", () => {
-    const refresh = vi.fn<ZoneFetch>();
-    const { applier } = makeApplier({ refresh, here: () => "/page/" });
-    applier.apply(envelope([{ op: "refresh", target: { zone: "feed" } }]));
-    expect(refresh).toHaveBeenCalledWith({
-      url: "/page/",
-      zone: "feed",
-      headers: { "X-Next-Zone": "feed" },
-    });
-  });
-
-  it("refresh without any zone is a no-op", () => {
-    const refresh = vi.fn<ZoneFetch>();
+  it.each([
+    ["marks the named zone stale", { zone: "feed" }, [["feed"]]],
+    ["does nothing without a zone", {}, []],
+    ["reads no zone from a target", { target: { zone: "feed" } }, []],
+  ])("refresh %s", (_label, extra, calls) => {
+    const refresh = vi.fn<ApplyDeps["refresh"]>();
     const { applier } = makeApplier({ refresh });
-    applier.apply(envelope([{ op: "refresh" }]));
-    expect(refresh).not.toHaveBeenCalled();
-  });
-
-  it("refresh targets the zone's owning page, not the address bar", () => {
-    document.body.innerHTML = '<div data-next-zone="feed">x</div>';
-    const refresh = vi.fn<ZoneFetch>();
-    // A modal holds the address bar (here), so a base-page zone must refresh
-    // against the page the layer stack says owns it, not the modal route.
-    const layers = stubBridge();
-    const { applier } = makeApplier({
-      refresh,
-      layers: () => layers,
-      here: () => "/modal/",
-    });
-    applier.apply(envelope([{ op: "refresh", zone: "feed" }]));
-    expect(refresh).toHaveBeenCalledWith({
-      url: STUB_OWNER,
-      zone: "feed",
-      headers: { "X-Next-Zone": "feed" },
-    });
-  });
-
-  it("refresh falls back to the current URL when the zone is absent", () => {
-    const refresh = vi.fn<ZoneFetch>();
-    const layers = stubBridge({ resolveZone: () => null });
-    const { applier } = makeApplier({
-      refresh,
-      layers: () => layers,
-      here: () => "/page/",
-    });
-    applier.apply(envelope([{ op: "refresh", zone: "gone" }]));
-    expect(refresh).toHaveBeenCalledWith({
-      url: "/page/",
-      zone: "gone",
-      headers: { "X-Next-Zone": "gone" },
-    });
-  });
-
-  it("default here keeps the query of the current URL on a re-GET", () => {
-    const refresh = vi.fn<ZoneFetch>();
-    const doc = docAt("/feed", "?q=foo");
-    const { applier } = makeApplier({ refresh, document: doc });
-    applier.apply(envelope([{ op: "refresh", zone: "feed" }]));
-    expect(refresh).toHaveBeenCalledWith({
-      url: "/feed?q=foo",
-      zone: "feed",
-      headers: { "X-Next-Zone": "feed" },
-    });
-  });
-
-  it("default here is the bare path when there is no query", () => {
-    const refresh = vi.fn<ZoneFetch>();
-    const doc = docAt("/feed", "");
-    const { applier } = makeApplier({ refresh, document: doc });
-    applier.apply(envelope([{ op: "refresh", zone: "feed" }]));
-    expect(refresh).toHaveBeenCalledWith({
-      url: "/feed",
-      zone: "feed",
-      headers: { "X-Next-Zone": "feed" },
-    });
+    applier.apply(envelope([{ op: "refresh", ...extra }]));
+    expect(refresh.mock.calls).toEqual(calls);
   });
 });
 
