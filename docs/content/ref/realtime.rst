@@ -711,8 +711,9 @@ Client frames
      - The server answers ``{"type": "error", "code": "unsupported"}`` and keeps the socket open.
        This includes a second well-formed ``sub``.
 
-Frames that are not JSON objects close with ``4400``.
+Frames that are not strict JSON objects close with ``4400``.
 That covers an empty text frame, invalid JSON, a JSON value that is not an object, and every binary frame.
+A frame is invalid too when it holds ``NaN``, ``Infinity``, a number past the range of a float, or a string with a lone surrogate.
 A frame over 64 KiB closes with ``1009``.
 
 The server replays what the ``last_seq`` cursor missed when the replay log covers the gap, and then sends the current positions in ``hello``.

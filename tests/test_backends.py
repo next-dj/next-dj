@@ -12,6 +12,7 @@ from next.backends import (
     BackendListManager,
     SingleBackendManager,
     backend_entries,
+    build_setting,
     load_backends,
     resolve_backend_class,
     resolve_setting_class,
@@ -22,6 +23,7 @@ from next.errors import (
     AbstractBackendError,
     BackendImportError,
     BackendNotSubclassError,
+    SettingBuildError,
     SettingImportError,
     SettingNotSubclassError,
 )
@@ -872,3 +874,43 @@ class TestResolveSettingClassRefusals:
                 shipped=ConcreteFakeBackend,
                 base_path=ABSTRACT,
             )
+
+
+class _Seam:
+    """The base of a family whose members take no argument."""
+
+
+class _RaisingSeam(_Seam):
+    """A member whose constructor raises."""
+
+    def __init__(self) -> None:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+
+class TestBuildSetting:
+    """A dotted-path setting is built, a raising constructor named with its key."""
+
+    @staticmethod
+    def _build(dotted: str) -> _Seam:
+        with override_settings(NEXT_FRAMEWORK={"ROUTER": {"CUT": dotted}}):
+            return build_setting(
+                "CUT",
+                scope="ROUTER",
+                base=_Seam,
+                shipped=_Seam,
+                base_path=f"{__name__}._Seam",
+            )
+
+    def test_the_named_class_is_built(self) -> None:
+        assert type(self._build(f"{__name__}._Seam")) is _Seam
+
+    def test_a_raising_constructor_is_named_with_its_key(self) -> None:
+        with pytest.raises(SettingBuildError, match="RuntimeError: boom") as caught:
+            self._build(f"{__name__}._RaisingSeam")
+
+        assert "NEXT_FRAMEWORK['ROUTER']['CUT']" in str(caught.value)
+        assert caught.value.setting == "CUT"
+        assert caught.value.scope == "ROUTER"
+        assert caught.value.dotted == f"{__name__}._RaisingSeam"
+        assert isinstance(caught.value.__cause__, RuntimeError)

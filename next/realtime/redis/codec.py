@@ -6,10 +6,11 @@ JSON escapes a line feed, so a frame splits back into the lines it was joined fr
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from next.realtime.messages import Message
 from next.realtime.roster import Member, Presence, decode_member, snapshot_message
+from next.serializers import loads
 
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ def encode_presence_head(topic: str, version: str, published_at: float) -> str:
 
 
 def decode_message(payload: object) -> Message | None:
-    """Decode one published frame, logging and skipping a malformed one."""
+    """Decode one published frame, logging and skipping one that is no strict JSON."""
     try:
         return _decoded(payload)
     except (KeyError, TypeError, ValueError):
@@ -60,11 +61,16 @@ def _decoded(payload: object) -> Message:
         raise TypeError(msg)
     first, second, rest = payload.split("\n", 2)
     if first == _PRESENCE:
-        return _decoded_presence(json.loads(second), rest.split("\n"))
-    body = json.loads(rest)
+        return _decoded_presence(_line(second), rest.split("\n"))
+    body = _line(rest)
     seq = int(first)
     position = {"seq": seq, "epoch": second} if seq else {}
     return Message.from_dict({**body, **position})
+
+
+def _line(text: str) -> Mapping[str, object]:
+    """Read one line as `_dumped` wrote it, a value of another type failing later."""
+    return cast("Mapping[str, object]", loads(text))
 
 
 def _decoded_presence(head: Mapping[str, object], row: Sequence[str]) -> Message:
@@ -89,7 +95,7 @@ def decode_presence(row: Sequence[Any]) -> Presence:
 def _members(payloads: Sequence[Any]) -> tuple[Member, ...]:
     """Decode the stored members in one call, one by one when any row is malformed."""
     try:
-        decoded = json.loads(f"[{','.join(payloads)}]")
+        decoded = cast("list[Any]", loads(f"[{','.join(payloads)}]"))
     except (TypeError, ValueError):
         decoded = []
     if len(decoded) == len(payloads) and all(isinstance(m, dict) for m in decoded):

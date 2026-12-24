@@ -1,14 +1,22 @@
 import asyncio
+import datetime as dt
 import logging
+import math
 import threading
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from decimal import Decimal
+from uuid import UUID
 
 import pytest
 from django.db import transaction
 from django.test import RequestFactory, TestCase
+from django.utils.translation import gettext_lazy, override
 
 from next.partial import Envelope, Patch, Patches
+from next.partial.errors import PatchValueError
 from next.partial.headers import REQUEST_ID
+from next.partial.manager import partial_backend_manager
+from next.partial.stream import StreamMeta
 from next.realtime import (
     MemoryBroker,
     TopicPayloadError,
@@ -17,9 +25,12 @@ from next.realtime import (
     outbox,
     publish,
 )
+from next.realtime.frames import shared_patches
 from next.realtime.messages import Message
+from next.realtime.redis.codec import decode_message, encode_body
 from next.realtime.roster import announce
 from next.realtime.signals import message_published, publish_failed
+from next.serializers import MAX_DEPTH
 from next.testing import SignalRecorder
 
 
@@ -146,8 +157,22 @@ async def test_apublish_async_receiver_is_awaited_before_return(
         message_published.disconnect(receiver, sender=MemoryBroker)
 
 
+def _built(detail: dict[str, object]) -> tuple[object, Callable[[], object]]:
+    patches = Patches(None).event("poll:update", detail)
+    return patches, lambda: patches.toast("late")
+
+
+def _hand_built(detail: dict[str, object]) -> tuple[object, Callable[[], object]]:
+    ops = [Patch(op="event", extras={"name": "poll:update", "detail": detail})]
+    late = Patch(op="morph", html="<p>private</p>")
+    return Envelope(version="v1", ops=ops), lambda: ops.append(late)
+
+
+@pytest.mark.parametrize("build", [_built, _hand_built], ids=["builder", "envelope"])
 def test_publish_deferred_payload_mutation_is_not_delivered(
-    memory_broker: MemoryBroker, monkeypatch: pytest.MonkeyPatch
+    memory_broker: MemoryBroker,
+    monkeypatch: pytest.MonkeyPatch,
+    build: Callable[[dict[str, object]], tuple[object, Callable[[], object]]],
 ) -> None:
     callbacks = []
     monkeypatch.setattr(
@@ -156,11 +181,10 @@ def test_publish_deferred_payload_mutation_is_not_delivered(
         lambda callback, **kwargs: callbacks.append(callback),
     )
     detail = {"choices": []}
-    ops = [Patch(op="event", extras={"name": "poll:update", "detail": detail})]
-    envelope = Envelope(version="v1", ops=ops)
-    publish("poll:snapshot", envelope)
+    payload, add_late = build(detail)
+    publish("poll:snapshot", payload)
     detail["choices"].append("late")
-    ops.append(Patch(op="morph", html="<p>private</p>"))
+    add_late()
     with memory_broker.subscribe(["poll:snapshot"], timeout=0.01) as messages:
         callbacks[0]()
         message = next(messages)
@@ -178,12 +202,105 @@ def test_publish_deferred_payload_mutation_is_not_delivered(
         _envelope(assets=(object(),)),
         _envelope(form=object()),
         _envelope(csrf={"token": "secret"}),
-        _envelope(Patch(op="event", extras={"detail": {"bad": object()}})),
     ],
 )
-def test_publish_unsafe_envelope_raises(envelope: Envelope) -> None:
-    with pytest.raises(TopicPayloadError):
+def test_publish_unsafe_envelope_advises_a_refresh(envelope: Envelope) -> None:
+    with pytest.raises(TopicPayloadError, match=r"Send refresh\(zone=\.\.\.\)"):
         publish("room:1", envelope, on_commit=False)
+
+
+async def _publish_now(topic: str, patches: object) -> Message:
+    return publish(topic, patches, on_commit=False)
+
+
+_SENDERS = pytest.mark.parametrize(
+    "send", [_publish_now, apublish], ids=["publish", "apublish"]
+)
+
+
+@_SENDERS
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(gettext_lazy("Yes"), "Ja", id="lazy-text"),
+        pytest.param(dt.date(2026, 1, 2), "2026-01-02", id="date"),
+        pytest.param(Decimal("1.50"), "1.50", id="decimal"),
+        pytest.param(UUID(int=7), str(UUID(int=7)), id="uuid"),
+    ],
+)
+async def test_a_builder_value_is_published_in_the_publishers_language(
+    memory_broker: MemoryBroker,
+    send: Callable[[str, object], Awaitable[Message]],
+    value: object,
+    expected: str,
+) -> None:
+    with override("de"):
+        message = await send("room:1", Patches(None).event("saved", {"v": value}))
+    assert message.envelope.ops[0].extras["detail"] == {"v": expected}
+
+
+def _cycle() -> list[object]:
+    rows: list[object] = []
+    rows.append(rows)
+    return rows
+
+
+def _nested() -> list[object]:
+    rows: list[object] = []
+    for _ in range(200_000):
+        rows = [rows]
+    return rows
+
+
+@_SENDERS
+@pytest.mark.parametrize(
+    ("value", "cause"),
+    [
+        pytest.param(lambda: Decimal("1.50"), "Decimal is not JSON", id="decimal"),
+        pytest.param(lambda: math.nan, "not JSON compliant", id="nan"),
+        pytest.param(lambda: "\ud800", "surrogates not allowed", id="surrogate"),
+        pytest.param(_cycle, "Circular reference", id="cycle"),
+        pytest.param(_nested, "JSON cannot carry", id="too-deep"),
+    ],
+)
+async def test_a_hand_built_value_json_cannot_carry_is_refused_with_its_cause(
+    memory_broker: MemoryBroker,
+    send: Callable[[str, object], Awaitable[Message]],
+    value: Callable[[], object],
+    cause: str,
+) -> None:
+    extras = {"name": "saved", "detail": {"v": value()}}
+    with pytest.raises(TopicPayloadError, match=cause) as caught:
+        await send("room:1", _envelope(Patch(op="event", extras=extras)))
+    assert "refresh(zone=" not in str(caught.value)
+    assert memory_broker.positions(["room:1"])["room:1"].seq == 0
+
+
+def test_the_deepest_value_a_builder_takes_fits_every_frame(
+    memory_broker: MemoryBroker,
+) -> None:
+    detail: dict[str, object] = {}
+    for _ in range(MAX_DEPTH - 1):
+        detail = {"v": detail}
+    message = publish("room:1", Patches(None).event("saved", detail), on_commit=False)
+    backend = partial_backend_manager.get()
+    meta = StreamMeta.of(message, 1)
+    assert decode_message(f"{message.seq}\n{message.epoch}\n{encode_body(message)}")
+    assert backend.sse_stream_event(message.envelope, meta).encode()
+    assert shared_patches(message, backend, server_time=1).text(1)
+    with pytest.raises(PatchValueError, match="nests too deep"):
+        Patches(None).event("saved", {"v": detail})
+
+
+def test_two_publishes_of_one_builder_share_nothing(
+    memory_broker: MemoryBroker,
+) -> None:
+    patches = Patches(None).event("saved", {"id": 1})
+    staff = publish("staff", patches, on_commit=False)
+    public = publish("public", patches, on_commit=False)
+    staff.envelope.ops[0].extras["detail"]["note"] = "staff only"
+    assert public.envelope.ops[0].extras["detail"] == {"id": 1}
+    assert patches.envelope().ops[0].extras["detail"] == {"id": 1}
 
 
 def test_publish_non_envelope_raises() -> None:

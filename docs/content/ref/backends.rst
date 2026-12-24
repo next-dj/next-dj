@@ -11,8 +11,10 @@ Module summary
 ``BackendListManager`` is the base every list-valued family manager is built on, holding the loaded list and reading the settings on the first access after a reset.
 ``backend_entries`` returns the dict entries under one list-valued framework settings key, dropping any entry that is not a dict.
 
-``resolve_setting_class`` serves the other shape, a key holding a single dotted path rather than a list of backend entries, and is what reads ``URL_RESOLVER``, ``ROUTE_VISIBILITY``, ``DEPENDENCY_RESOLVER``, and ``COMPONENT_TEMPLATE_LOADER``.
-Its ``scope`` argument reads the key inside a mapping setting instead of at the top level, which is how ``RENDERER`` inside ``METADATA`` and ``CUT``, ``DIGEST``, and ``SHED`` inside ``ROUTER`` are read, and a key missing from that mapping reads as its default.
+``resolve_setting_class`` serves the other shape, a key holding a single dotted path rather than a list of backend entries, and is what reads ``URL_RESOLVER``, ``DEPENDENCY_RESOLVER``, and ``RENDERER`` inside ``METADATA``.
+Its ``scope`` argument reads the key inside a mapping setting instead of at the top level, and a key missing from that mapping reads as its default.
+``build_setting`` takes the same arguments and also builds the class without arguments, which is how ``COMPONENT_TEMPLATE_LOADER``, ``JSON_SERIALIZER``, ``ROUTE_VISIBILITY``, and ``CUT``, ``DIGEST``, and ``SHED`` inside ``ROUTER`` are read.
+A constructor that raises comes out of it as ``SettingBuildError``, which names the key and the path, see :doc:`errors`.
 ``BackendRoot`` is the type alias each family uses to pass its abstract root class to these helpers.
 
 The loading paths differ in how they treat a misconfigured entry.
@@ -56,6 +58,8 @@ Public API
 .. autofunction:: next.backends.instantiate_backend
 
 .. autofunction:: next.backends.resolve_setting_class
+
+.. autofunction:: next.backends.build_setting
 
 .. autoclass:: next.backends.BackendListManager
    :members:

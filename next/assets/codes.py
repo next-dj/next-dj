@@ -72,12 +72,6 @@ W_ASSET_BACKENDS_EMPTY: Final = CheckCode("next.assets.W001")
 W_ASSET_TAG_TEMPLATE_NO_URL: Final = CheckCode("next.assets.W002")
 """An `OPTIONS` tag template is missing the `{url}` placeholder."""
 
-W_ASSET_SERIALIZER_NOT_STRING: Final = CheckCode("next.assets.W003")
-"""`JS_CONTEXT_SERIALIZER` holds a value that is not a dotted-path string.
-
-The failures of a path that is one carry `next.assets.W007` to `next.assets.W010`.
-"""
-
 W_ASSET_CONTEXT_KEY_RESERVED: Final = CheckCode("next.assets.W005")
 """A keyed `serialize=True` context uses a name the `next.min.js` init payload reserves.
 
@@ -96,21 +90,6 @@ The `inline_tag` is not the element that renderer's verb builds. The URL form of
 kind travels in a patch envelope while its inline bodies carry no insertion verb and
 reach the browser only on a full page render. Pair `render_link_tag` with
 `inline_tag="style"` or `render_script_tag` with `inline_tag="script"`.
-"""
-
-W_ASSET_SERIALIZER_IMPORT_FAILED: Final = CheckCode("next.assets.W007")
-"""The `JS_CONTEXT_SERIALIZER` dotted path cannot be imported."""
-
-W_ASSET_SERIALIZER_NOT_CLASS: Final = CheckCode("next.assets.W008")
-"""The `JS_CONTEXT_SERIALIZER` path imports into something that is no class."""
-
-W_ASSET_SERIALIZER_UNINSTANTIABLE: Final = CheckCode("next.assets.W009")
-"""The `JS_CONTEXT_SERIALIZER` class cannot be instantiated with no arguments."""
-
-W_ASSET_SERIALIZER_PROTOCOL: Final = CheckCode("next.assets.W010")
-"""The `JS_CONTEXT_SERIALIZER` instance does not implement `JsContextSerializer`.
-
-The protocol needs a `dumps(value) -> str` method.
 """
 
 W_ASSET_RUNTIME_BUNDLE_UNDEPLOYED: Final = CheckCode("next.assets.W011")
@@ -187,10 +166,5 @@ __all__ = [
     "W_ASSET_NONCE_PRIVATE_PAGES",
     "W_ASSET_PAGE_ROOT_NO_KEY",
     "W_ASSET_RUNTIME_BUNDLE_UNDEPLOYED",
-    "W_ASSET_SERIALIZER_IMPORT_FAILED",
-    "W_ASSET_SERIALIZER_NOT_CLASS",
-    "W_ASSET_SERIALIZER_NOT_STRING",
-    "W_ASSET_SERIALIZER_PROTOCOL",
-    "W_ASSET_SERIALIZER_UNINSTANTIABLE",
     "W_ASSET_TAG_TEMPLATE_NO_URL",
 ]

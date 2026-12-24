@@ -183,6 +183,7 @@ Asset pipeline
 
    Registers a CSS asset on the active collector.
    The reference is a Django staticfiles name or a finished URL, see :doc:`/content/topics/assets/name-resolution`.
+   A context variable may hold it as a string or a lazy string, and any other value registers nothing.
    The asset is prepended so shared dependencies load before co-located styles.
    The tag takes no ``kind`` argument and always registers a ``css`` asset, so an asset of another kind goes through ``{% use_script %}`` with an explicit ``kind``.
 
@@ -249,7 +250,7 @@ Partial rendering
 
    ``close=<result>`` accepts the layer that holds the zone once the zone renders with a result.
    It takes a literal, a variable, or a filter chain, such as ``close=job.summary``, and every render of the zone resolves it before the body.
-   ``None``, ``""``, ``False``, and a missing variable write nothing, and any other result, ``0`` included, writes ``data-next-close`` on the wrapper with the result serialized by the js-context serializer.
+   ``None``, ``""``, ``False``, and a missing variable write nothing, and any other result, ``0`` included, writes ``data-next-close`` on the wrapper with the result written by the ``JSON_SERIALIZER``, see :doc:`serializers`.
    The runtime accepts the layer whose dialog holds the wrapper with the parsed result once an answer adds the attribute to an open layer, while a layer body that arrives with it and a wrapper outside every layer close nothing.
    A result the serializer cannot encode raises ``TemplateSyntaxError`` under ``DEBUG`` or ``STRICT_LOADING`` and otherwise renders the wrapper without the attribute with a logged warning, see :ref:`topics-partial-rendering-layers-close-from-state`.
    The error UI of a boundary around the zone never carries the attribute.
@@ -362,6 +363,7 @@ Scripts and consent
 .. describe:: {% script "<name>" %}
 
    Runs the script ``name`` of the tree's ``scripts.py`` on this page, for a script declared with ``auto=False``.
+   A context variable may hold the name as a string or a lazy string.
    Renders nothing where it stands, and a name the tree does not declare logs one warning per page.
 
 .. describe:: {% #consented "<category>" %}...{% else %}...{% /consented %}

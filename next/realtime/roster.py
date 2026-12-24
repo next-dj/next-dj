@@ -23,6 +23,7 @@ from next.connections import checked, close_connections
 from next.partial.envelope import Envelope, Patch
 from next.partial.manager import asset_version
 from next.ports import current_clock
+from next.serializers import loads
 
 from .errors import InvalidMemberError
 from .lifecycle import published
@@ -197,9 +198,10 @@ def _plain(value: object) -> object:
 
 
 def decode_member(payload: object) -> Member | None:
-    """Decode a stored member, logging and skipping one that no longer parses."""
+    """Decode a stored member, logging and skipping one that is no strict JSON."""
     try:
-        decoded = json.loads(payload) if isinstance(payload, str | bytes) else None
+        text = payload.decode() if isinstance(payload, bytes) else payload
+        decoded = loads(text) if isinstance(text, str) else None
     except ValueError:
         decoded = None
     if not isinstance(decoded, dict):

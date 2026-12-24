@@ -24,7 +24,6 @@ from .merge import (
     OPTIONAL_STR_KEYS,
     STR_KEYS,
     UNSET,
-    WARNED_KEYS,
     accepted_value,
     misfit_sentence,
 )
@@ -76,15 +75,13 @@ def check_next_framework_unknown_top_level_keys(
 
 # next.forms and next.partial carry their own raw per-key checks for these.
 _TYPED_KEYS: Final = (
-    (LIST_KEYS | DICT_KEYS | STR_KEYS | OPTIONAL_STR_KEYS | BOOL_KEYS)
-    - WARNED_KEYS
-    - {
-        "FORM_ACTION_BACKENDS",
-        "FORM_ANCHOR_FILES",
-        "FORM_WIZARD_BACKEND",
-        "PARTIAL_BACKENDS",
-    }
-)
+    LIST_KEYS | DICT_KEYS | STR_KEYS | OPTIONAL_STR_KEYS | BOOL_KEYS
+) - {
+    "FORM_ACTION_BACKENDS",
+    "FORM_ANCHOR_FILES",
+    "FORM_WIZARD_BACKEND",
+    "PARTIAL_BACKENDS",
+}
 
 _SILENCE_HINT = (
     "Fix the value in settings.NEXT_FRAMEWORK, or silence this check by "

@@ -11,6 +11,7 @@ from typing import Any, Final, NamedTuple
 from next.partial import keys
 from next.partial.backends import PartialProtocolBackend
 from next.partial.stream import StreamMeta, StreamPosition, StreamSkip, stream_hello
+from next.serializers import loads
 
 from .messages import MAX_TOPICS, Message, Position
 
@@ -170,7 +171,10 @@ _UNSUPPORTED: Final = Unsupported()
 
 
 def parse(text: str | None, data: bytes | None = None) -> Inbound:
-    """Decode one inbound frame, raising `FrameError` for one that ends the socket."""
+    """Decode one inbound frame, raising `FrameError` for one that ends the socket.
+
+    A frame that is not strict JSON is refused, so no handler is given such a value.
+    """
     if data is not None:
         too_big = len(data) > MAX_INBOUND_BYTES
         raise FrameError(Close.TOO_BIG if too_big else Close.PROTOCOL)
@@ -179,8 +183,8 @@ def parse(text: str | None, data: bytes | None = None) -> Inbound:
     if _oversized(text):
         raise FrameError(Close.TOO_BIG)
     try:
-        frame = json.loads(text)
-    except (ValueError, RecursionError) as exc:
+        frame = loads(text)
+    except ValueError as exc:
         raise FrameError from exc
     if not isinstance(frame, dict):
         raise FrameError
@@ -203,7 +207,7 @@ def _oversized(text: str) -> bool:
 
 
 def _utf8_length(text: str) -> int:
-    return len(text) if text.isascii() else len(text.encode(errors="surrogatepass"))
+    return len(text) if text.isascii() else len(text.encode())
 
 
 def _subscribe(frame: dict[str, object]) -> Subscribe:

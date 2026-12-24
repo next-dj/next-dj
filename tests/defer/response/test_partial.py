@@ -23,18 +23,12 @@ from next.defer.markers import Delta, Job, Piece, Rendered
 from next.defer.policy import StreamSlot, StreamSlots, open_streams
 from next.defer.response import Payloads, StreamGrant, errored, shell, wrappers
 from next.defer.response.lifetime import Lifetime
-from next.defer.response.partial import CACHE_CONTROL, CONTENT_TYPE, frame
+from next.defer.response.partial import CACHE_CONTROL, CONTENT_TYPE
 from next.diagnostics import reset_failure_logs
 from next.partial.backends import JsonPartialProtocolBackend
 from next.partial.envelope import Envelope, Patch
 from next.partial.sse import sse_heartbeat_seconds
-from next.testing import (
-    SseEvent,
-    capture_signals,
-    of_request,
-    override_next_settings,
-    sse_events,
-)
+from next.testing import capture_signals, of_request, override_next_settings, sse_events
 from tests.support.boundaries import make_call, make_job, open_session
 from tests.support.logs import count_logged, logged
 from tests.support.sse import of_response
@@ -169,24 +163,6 @@ def make_stream(rf: RequestFactory) -> Callable[..., tuple[PartialStream, _Batch
 def _decoded(writes: list[bytes]) -> list[tuple[str, dict[str, object]]]:
     body = b"".join(writes).decode()
     return [(event.event, json.loads(event.data)) for event in sse_events(body)[0]]
-
-
-def _data(written: str) -> str:
-    return written.split("\n")[1].removeprefix("data: ")
-
-
-class TestFrame:
-    """One event holds its JSON on one `data:` line whatever the payload carries."""
-
-    def test_line_breaks_inside_a_payload_stay_escaped(self) -> None:
-        text = "a\nb\r\ndata: evil\n\nevent: end\n" + chr(0x2028) + chr(0x2029)
-        written = frame("patch", {"html": text}).decode()
-        assert written.count("\n") == 3
-        assert written.startswith("event: patch\ndata: {")
-        assert written.endswith("}\n\n")
-        assert "\r" not in written
-        assert sse_events(written) == ([SseEvent("patch", _data(written))], False)
-        assert json.loads(_data(written)) == {"html": text}
 
 
 class TestPartialStream:

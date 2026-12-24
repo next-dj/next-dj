@@ -150,8 +150,10 @@ Modules
    ``resolve_nonce`` reads the CSP nonce of a render once while ``CSP_NONCE`` is on, and marks the render personal when a nonce was minted.
    The injector resolves it on the first tag it writes and hands it to the script builder and to every backend renderer as the ``nonce`` keyword, so a render that writes no tag mints no nonce and stays shareable.
 
-``next.assets.serializers``.
-   ``JsContextSerializer`` protocol plus ``JsonJsContextSerializer`` and ``PydanticJsContextSerializer``.
+``next.serializers``.
+   ``JsonSerializer`` protocol plus ``DjangoJsonSerializer`` and ``PydanticJsonSerializer``, at the root of the package because the partial and realtime areas write through it too.
+   The collector encodes every context value through ``encode`` with the serializer of its key, or the one ``JSON_SERIALIZER`` names.
+   The injector writes the framework keys and the ``entries`` of the providers through ``BUILTIN``, which no setting replaces.
 
 ``next.assets.finders``.
    ``NextStaticFilesFinder`` exposes co-located page and component assets to Django staticfiles, so ``collectstatic`` copies them into ``STATIC_ROOT``.

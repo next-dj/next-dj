@@ -112,9 +112,9 @@ every reserved name to rename the directory away from.
 E_URLS_ROUTE_VISIBILITY_UNUSABLE: Final = CheckCode("next.urls.E023")
 """`ROUTE_VISIBILITY` names no concrete `next.urls.RouteVisibility` subclass.
 
-The path does not import, or names no class, a class outside the family or an abstract
-one, so the route table fetch and every document the router routes under its `pages`
-scope raise `ImproperlyConfigured`. A value that is no string is `next.conf.E005`.
+The path does not import or names no concrete class of the family that builds without
+arguments, so the route table fetch and every document routed under its `pages` scope
+raise `ImproperlyConfigured`. A value that is no string is `next.conf.E005`.
 """
 
 E_URLS_DIRS_INVALID: Final = CheckCode("next.urls.E024")

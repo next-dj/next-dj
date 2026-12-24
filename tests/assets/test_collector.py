@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -26,13 +27,20 @@ from next.assets.collector import (
     require_bundle,
 )
 from next.assets.runtime import BUNDLE_NOTE, URGENT_NOTE
-from next.assets.serializers import JsonJsContextSerializer
 from next.seeding import COLLECTOR_KEY
+from next.serializers import DjangoJsonSerializer
 
 
 CSS_URL = "https://example.com/a.css"
 BUNDLE_URL = "/static/next/next.reload.min.js"
 JS_URL = "https://example.com/a.js"
+
+
+class _Loose:
+    """A project serializer that leaves NaN and every escape in its output."""
+
+    def dumps(self, value: object) -> str:
+        return json.dumps(value)
 
 
 class TestAssetCollectorOrdering:
@@ -347,8 +355,31 @@ class TestJsContextPolicyIntegration:
             collector.add_js_context("k", object())
         assert "k" not in collector.js_context()
 
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(math.nan, id="nan"),
+            pytest.param({"a": [math.inf]}, id="nested-infinity"),
+            pytest.param("a\ud800b", id="lone-surrogate"),
+            pytest.param({"\udfff": 1}, id="lone-surrogate-key"),
+        ],
+    )
+    @pytest.mark.parametrize("serializer", [None, _Loose()], ids=["strict", "loose"])
+    def test_a_value_json_cannot_carry_names_its_key(
+        self, collector: AssetCollector, serializer, value
+    ) -> None:
+        with pytest.raises(TypeError, match="key 'k' is not serialisable"):
+            collector.add_js_context("k", value, serializer=serializer)
+        assert "k" not in collector.js_context()
 
-class TestJsContextSerializerOverride:
+    def test_the_project_serializer_writes_a_key_without_one_of_its_own(self) -> None:
+        collector = AssetCollector(js_serializer=_Loose())
+        collector.add_js_context("k", [1, 2])
+        assert collector.js_context() == {"k": [1, 2]}
+        assert collector.js_context_encoded() == {"k": "[1, 2]"}
+
+
+class TestSerializerOverride:
     """`add_js_context(serializer=)` routes one key through a custom encoder."""
 
     class _CustomSerializer:
@@ -634,7 +665,7 @@ def _mutate(collector: AssetCollector, draws: _Draws, step: int) -> None:
     elif choice == 4:
         collector.add_js_context(draws.pick(["p", "q"]), {str(step % 3): step})
     else:
-        serializer = draws.pick([None, JsonJsContextSerializer()])
+        serializer = draws.pick([None, DjangoJsonSerializer()])
         collector.add_js_context(draws.pick(["q", "r"]), step, serializer=serializer)
 
 
@@ -730,7 +761,7 @@ class TestCollectorJournal:
 
     def test_a_rollback_restores_an_overwritten_value(self) -> None:
         collector = AssetCollector(js_context_policy=LastWinsPolicy())
-        custom = JsonJsContextSerializer()
+        custom = DjangoJsonSerializer()
         collector.add_js_context("k", "first", serializer=custom)
         mark = collector.mark()
         collector.add_js_context("k", "second")

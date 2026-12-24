@@ -49,6 +49,7 @@ Register the name once on the server.
 ``register_patch_op`` runs at import, so a page module or an app ``ready`` hook is a natural home.
 ``op(name, **payload)`` emits the verb with an open payload the handler reads on the client.
 A payload key may be anything except the structural keys ``op``, ``target``, and ``html``, which raise ``ReservedPatchKeyError``.
+A payload value is any the project serializer writes, see :ref:`ref-partial-values`.
 
 Supply the handler on the client through a co-located asset.
 
@@ -191,11 +192,12 @@ It is the seam for a server-authored signal that no morph expresses, a notificat
        order = form.save()
        return (
            Patches(request)
-           .event("order-placed", {"id": order.pk, "total": str(order.total)})
+           .event("order-placed", {"id": order.pk, "total": order.total})
            .toast("Order placed", variant="success")
            .response()
        )
 
+The detail is a mapping of the values :ref:`ref-serializers-values` lists, so the ``Decimal`` of ``order.total`` arrives as a string such as ``"9.50"``.
 Consume it with a delegated document listener or the ``Next.on`` bus.
 
 .. code-block:: javascript

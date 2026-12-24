@@ -20,8 +20,9 @@ Each class carries the attributes of its own failure and nothing else, so a hand
 ``BackendPathError`` names an entry whose ``BACKEND`` is no dotted path, ``BackendImportError`` an entry whose path does not import, ``BackendNotSubclassError`` a class outside the family root, and ``AbstractBackendError`` an entry that names the abstract root itself or a subclass that still leaves an abstract method open.
 ``AbstractBackendError`` lists those methods in its message and, sorted, on its ``missing`` attribute beside ``dotted``.
 ``SettingImportError`` and ``SettingNotSubclassError`` report the same failures for the other settings shape, a key holding one dotted path, so they name that key alongside the path, and ``scope`` names the mapping setting holding it, ``METADATA`` for the metadata renderer and ``None`` for a top-level key.
+``SettingBuildError`` reports a class such a key names whose constructor raises, with the ``setting``, ``scope``, and ``dotted`` attributes and the original exception as its cause.
 
-``SettingError`` is the base of the errors a system check names as an unusable ``NEXT_FRAMEWORK`` value, ``SettingImportError``, ``SettingNotSubclassError``, and ``SettingShapeError``.
+``SettingError`` is the base of the errors a system check names as an unusable ``NEXT_FRAMEWORK`` value, ``SettingImportError``, ``SettingNotSubclassError``, ``SettingBuildError``, and ``SettingShapeError``.
 A framework check that meets one yields to the check of that value, see :doc:`system-checks`.
 ``SettingShapeError`` reports a value outside the shape its key takes, one sentence per value on its ``problems`` attribute, each naming the key, the value found, and the shape it takes.
 The first read of a scope raises it for a value inside the scope, and every page view and form action view raises it at its entry while a top-level value has a type its key does not take.

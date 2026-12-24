@@ -1,6 +1,7 @@
 import importlib
 import os
 import sys
+from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,7 +21,9 @@ from django.http.multipartparser import MultiPartParserError
 from django.middleware.locale import LocaleMiddleware
 from django.template import Template
 from django.test import override_settings
+from django.utils.functional import SimpleLazyObject, lazy
 from django.utils.module_loading import import_string
+from django.utils.safestring import SafeString, mark_safe
 
 from next.caches import FRAMEWORK, SETTINGS
 from next.conf import next_framework_settings
@@ -50,6 +53,7 @@ from next.utils import (
     redirects,
     resolve_base_dir,
     template_edits_watched,
+    text_of,
     walk_page_tree,
 )
 from tests.support import rewrite_in_tick, write_page
@@ -57,6 +61,34 @@ from tests.support.apps import fake_app_configs, throwaway_apps
 
 
 _OVERSIZE_TARGET = "/search/?q=" + "\u044f" * 3000
+
+
+_Mixed = Enum("_Mixed", {"ONE": "one"}, type=str)
+
+
+class TestTextOf:
+    """`text_of` answers a plain string where the value is one, lazy or not."""
+
+    @pytest.mark.parametrize(
+        ("build", "expected"),
+        [
+            pytest.param(lambda: "one", "one", id="text"),
+            pytest.param(lambda: _Mixed.ONE, "one", id="enum-member"),
+            pytest.param(lazy(lambda: "one", str), "one", id="lazy-text"),
+            pytest.param(lambda: SimpleLazyObject(lambda: "one"), "one", id="object"),
+        ],
+    )
+    def test_a_text(self, build, expected) -> None:
+        text = text_of(build())
+        assert text == expected
+        assert type(text) is str
+
+    def test_a_safe_string_stays_safe(self) -> None:
+        assert type(text_of(mark_safe("<b>"))) is SafeString
+
+    @pytest.mark.parametrize("value", [None, 5, b"one", ["one"]])
+    def test_any_other_value_is_no_text(self, value) -> None:
+        assert text_of(value) is None
 
 
 class TestIsWithin:

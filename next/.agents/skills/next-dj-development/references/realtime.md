@@ -140,7 +140,7 @@ def render(request: HttpRequest, note: DObject[Note]) -> TopicStream:
 - A topic accepts `refresh`, `event`, `toast` and `remove`. A `morph` raises `TopicPayloadError`, because its HTML was rendered for one user.
 - After a bulk change publish once, not once per row.
 
-Use `refresh` for anything private. `Patches(None).event("note:archived", {"id": 7})` sends the data itself to every subscriber, and a page listens with `Next.partial.stream.on(topic, "note:archived", callback)`.
+Use `refresh` for anything private. `Patches(None).event("note:archived", {"id": 7})` sends the data itself to every subscriber, and a page listens with `Next.partial.stream.on(topic, "note:archived", callback)`. A translated text goes out in the language of the publishing code, so use `refresh` when subscribers read different languages.
 
 ## Presence
 

@@ -133,6 +133,7 @@ Import utilities
 
 ``import_target`` and ``import_backend_class`` import a dotted path with any failure of the module folded into ``ImportError``, so a raising module neither aborts a check run nor the request that loads it.
 ``class_fault`` answers why an imported object is no concrete subclass of a base, and ``class_problem`` and ``callable_problem`` combine the import and the test into the reason a system check reports.
+``instance_problem`` also builds the class without arguments and answers why the constructor raises.
 
 ``next.conf.imports.clear_import_cache`` is framework-internal.
 ``import_class_cached`` follows the ``FRAMEWORK`` source of ``next.caches``, so ``next_framework_settings.reload()`` drops the cached imports by moving it, and the helper clears them by hand.

@@ -333,7 +333,18 @@ def test_check_warns_presence_settings_on_a_broker_without_presence() -> None:
     assert warning.id == "next.realtime.W004"
 
 
-@pytest.mark.parametrize("payload", [b"{broken", '"text"', None])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(b"{broken", id="broken-bytes"),
+        pytest.param(b'{"id":"\xff"}', id="not-utf8"),
+        pytest.param('"text"', id="text"),
+        pytest.param(None, id="none"),
+        pytest.param('{"id":NaN}', id="nan"),
+        pytest.param('{"id":"\\ud800"}', id="surrogate"),
+        pytest.param("[" * 100_000, id="too-deep"),
+    ],
+)
 def test_decode_member_skips_a_malformed_record(payload: object, caplog) -> None:
     assert decode_member(payload) is None
     assert "Skipped a malformed presence member" in caplog.text

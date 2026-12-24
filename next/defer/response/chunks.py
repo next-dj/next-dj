@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Final
@@ -20,6 +19,7 @@ from next.partial import keys
 from next.partial.envelope import Patch
 from next.partial.patches import Patches
 from next.partial.render import ZoneRenderResult
+from next.serializers import dumps
 
 from .markup import closed, strip, wrappers
 
@@ -183,7 +183,7 @@ class Chunks(Payloads):
 
     def end(self) -> str:
         """Return the script marking that no chunk follows."""
-        return self._builder.chunk_script(json.dumps(keys.CHUNK_END), nonce=self._nonce)
+        return self._builder.chunk_script(dumps(keys.CHUNK_END), nonce=self._nonce)
 
     def script(self, piece: Piece) -> str:
         """Return the template and the chunk script of one piece."""
@@ -194,8 +194,7 @@ class Chunks(Payloads):
             name = f"{_TEMPLATE_HEAD}{piece.id}"
             data[keys.CHUNK_TEMPLATE] = name
             template = f'<template id="{name}">{html}</template>'
-        payload = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
-        return template + self._builder.chunk_script(payload, nonce=self._nonce)
+        return template + self._builder.chunk_script(dumps(data), nonce=self._nonce)
 
 
 __all__ = ["Chunks", "Payloads", "failure_log"]

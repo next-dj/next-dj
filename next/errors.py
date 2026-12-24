@@ -84,6 +84,22 @@ class SettingImportError(SettingError):
         )
 
 
+class SettingBuildError(SettingError):
+    """Raised when the class one dotted-path settings key names fails to build."""
+
+    def __init__(
+        self, setting: str, dotted: str, exc: Exception, *, scope: str | None = None
+    ) -> None:
+        """Store the settings key, the scope holding it and the dotted path."""
+        self.setting = setting
+        self.scope = scope
+        self.dotted = dotted
+        super().__init__(
+            f"{_setting_address(setting, scope)} {dotted!r} could not be instantiated: "
+            f"{type(exc).__name__}: {exc}"
+        )
+
+
 class BackendNotSubclassError(ImproperlyConfigured):
     """Raised when the class a backend entry names is outside its family."""
 
@@ -98,17 +114,29 @@ class SettingNotSubclassError(SettingError):
     """Raised when the class one dotted-path key names stands outside its family."""
 
     def __init__(
-        self, setting: str, dotted: object, base_name: str, *, scope: str | None = None
+        self,
+        setting: str,
+        dotted: object,
+        base_name: str,
+        *,
+        scope: str | None = None,
+        methods: "Iterable[str]" = (),
     ) -> None:
-        """Store the settings key, its scope, the named value and the family root."""
+        """Store the settings key, its scope, the named value and the family root.
+
+        A protocol root names the `methods` it asks for, as no subclassing is needed.
+        """
         self.setting = setting
         self.scope = scope
         self.dotted = dotted
         self.base_name = base_name
-        super().__init__(
-            f"{_setting_address(setting, scope)} {dotted!r} is not a subclass of "
-            f"{base_name}."
+        asked = ", ".join(methods)
+        fault = (
+            f"names no class that defines {asked}, which {base_name} asks for"
+            if asked
+            else f"is not a subclass of {base_name}"
         )
+        super().__init__(f"{_setting_address(setting, scope)} {dotted!r} {fault}.")
 
 
 class AbstractBackendError(ImproperlyConfigured):
@@ -165,6 +193,7 @@ __all__ = [
     "BackendPathError",
     "DurationError",
     "InvalidDirsError",
+    "SettingBuildError",
     "SettingError",
     "SettingImportError",
     "SettingNotSubclassError",

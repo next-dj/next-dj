@@ -863,14 +863,19 @@ async def test_client_leaving_before_subscribing_closes_nothing() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "text",
+    ["{", '{"type":"up","topic":"room:42","name":"n","data":NaN}'],
+    ids=["truncated", "loose_value"],
+)
 async def test_malformed_frame_after_subscribing_stops_the_stream(
-    session_ticket: SocketTicket, streams: LiveStreams
+    session_ticket: SocketTicket, streams: LiveStreams, text: str
 ) -> None:
     broker = MemoryBroker()
     port = MemoryPort()
     socket = _socket(port, session_ticket, broker)
     task, _ = await _open(socket, port, session_ticket)
-    port.push("{")
+    port.push(text)
     assert await _frame(port) == {"type": "error", "code": "protocol"}
     await _finish(task)
     assert port.close_code == Close.PROTOCOL

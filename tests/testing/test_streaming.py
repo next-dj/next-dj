@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 from collections.abc import Callable
 from pathlib import Path
 
@@ -316,6 +317,10 @@ class TestStreamedPartial:
         )
         (chunk,) = page.chunks
         assert (chunk.state, chunk.kind, chunk.digest) == ("error", "error", "d")
+
+    def test_a_frame_that_is_not_strict_json_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="NaN is not JSON"):
+            _partial(_event("patch", {"e": math.nan}))
 
     def test_a_stream_cut_before_its_envelope_holds_no_shell(self) -> None:
         page = _partial(_event("hello", {"protocol": 2, "streamed": True}))

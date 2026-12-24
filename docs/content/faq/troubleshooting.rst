@@ -274,35 +274,30 @@ next.assets.E003 duplicate BACKEND entries
 Two identical ``BACKEND`` dotted paths appear in ``ASSET_BACKENDS``.
 Remove or rename one entry so each backend class appears once.
 
-next.assets.W003 JS_CONTEXT_SERIALIZER is not a string
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.conf.E005 JSON_SERIALIZER is not a string
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``JS_CONTEXT_SERIALIZER`` holds a class object, a list, or any other non-string value.
-The key takes a dotted path string, so write the path rather than the imported object.
+``JSON_SERIALIZER`` holds a class object, ``None``, or any other non-string value.
+The key takes a dotted path string, so write the path rather than the imported object, or drop the key for the default.
 
-next.assets.W007 JS_CONTEXT_SERIALIZER does not import
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.conf.E004 JSON_SERIALIZER names no usable class
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The dotted path is a string, but importing it raises ``ImportError`` and the report carries the message.
-Fix the path, or install the optional dependency the module needs, such as ``pydantic`` for ``PydanticJsContextSerializer``.
+The report carries the reason, and every page that loads the runtime raises :exc:`~django.core.exceptions.ImproperlyConfigured` until the path is fixed.
 
-next.assets.W008 JS_CONTEXT_SERIALIZER is not a class
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+- The path does not import, so fix it.
+- The path names a function or an instance, so point it at the serializer class.
+- The class has no ``dumps(value) -> str`` method, so add it or subclass a bundled serializer.
+- The class does not build without arguments, so give every constructor parameter a default.
+  ``PydanticJsonSerializer`` reports this way until the ``pydantic`` package is installed.
 
-The dotted path imports, but it names a function, a module attribute, or an instance rather than a class.
-Point the path at the serializer class itself.
+A value JSON cannot carry
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
-next.assets.W009 JS_CONTEXT_SERIALIZER does not instantiate
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The class imports, but calling it with no arguments raises ``TypeError`` or ``ImportError``.
-The framework builds the serializer without arguments, so give every constructor parameter a default.
-
-next.assets.W010 JS_CONTEXT_SERIALIZER has no dumps
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The instance does not implement the ``JsContextSerializer`` protocol, which needs a ``dumps(value) -> str`` method.
-Add the method, or subclass one of the bundled serializers.
+A ``serialize=True`` value raises ``TypeError`` naming its key, and a ``Patches`` method raises ``PatchValueError`` naming the argument.
+The value holds a type the serializer does not write, such as a model instance or a ``set``, or a ``NaN``, which is no JSON.
+Return plain data, such as ``list(queryset.values("id", "title"))`` for a queryset, or name a serializer that writes the type.
+:ref:`ref-serializers-values` lists what the default serializer accepts.
 
 next.partial.W003 manifest version without manifest storage
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

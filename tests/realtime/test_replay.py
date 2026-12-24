@@ -30,7 +30,12 @@ from next.realtime.replay import (
     parse_event_id,
     replay_after,
 )
-from tests.support.realtime import ServerClock, freeze_fakeredis, refresh_envelope
+from tests.support.realtime import (
+    ServerClock,
+    event_body,
+    freeze_fakeredis,
+    refresh_envelope,
+)
 
 
 EPOCH = "0123456789abcdef"
@@ -456,13 +461,16 @@ def test_redis_epoch_change_clears_the_log_in_the_publish_script(
     assert [message.seq for message in fresh.messages] == [restarted.seq]
 
 
+@pytest.mark.parametrize(
+    "body", ["not json", event_body("NaN")], ids=["garbage", "loose-value"]
+)
 def test_redis_replay_over_a_malformed_log_entry_is_incomplete(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, body: str
 ) -> None:
     harness = _Harness("redis", monkeypatch, asynchronous=False)
     broker = harness.broker()
     first, *_ = _publish(broker, 2)
-    harness.redis.lset("next:log:{poll:1}", 0, "not json")
+    harness.redis.lset("next:log:{poll:1}", 0, f"2\n{first.epoch}\n{body}")
     assert broker.replay("poll:1", Position(first.epoch, 1)) == INCOMPLETE
     assert "malformed realtime message" in caplog.text
     assert _seqs(broker.replay("poll:1", Position(first.epoch, 2))) == []

@@ -260,6 +260,8 @@ Reverse helpers
 
 .. autofunction:: next.urls.reverse.with_query
 
+``with_query`` takes a string or a lazy one, such as the result of ``page_reverse_lazy``, resolves it at the call, and returns a plain string.
+
 Markers
 ~~~~~~~
 

@@ -187,8 +187,9 @@ Terms used throughout the next.dj documentation.
       Algorithm class that resolves duplicate serialised keys for ``window.Next.context``.
       Selected through ``JS_CONTEXT_POLICY`` inside asset backend ``OPTIONS``, see :doc:`/content/topics/assets/js-context`.
 
-   JS context serializer
-      Implementations of ``next.assets.JsContextSerializer`` that encode values for ``window.Next.context``.
+   JSON serializer
+      Implementations of ``next.serializers.JsonSerializer`` that write the values a project sends to client code, in ``window.Next.context`` and in patches.
+      Selected through ``JSON_SERIALIZER``, see :doc:`/content/ref/serializers`.
       Not the frozen form specs in ``next.forms.serializers``.
 
    lane

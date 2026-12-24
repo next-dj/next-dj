@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 from django.template import Context, Template, TemplateSyntaxError
 from django.test import RequestFactory, override_settings
+from django.utils.functional import lazy
 
 from next.assets import AssetCollector, CollectedAsset, default_kinds
 from next.pages.responses import cookie_varies, mark_shared_render
@@ -39,6 +40,21 @@ class TestScriptTag:
         out, collector, _request = _render('{% script "chat" %}{% script "" %}')
         assert out == ""
         assert list(collector.notes(SCRIPT_NOTE)) == ["chat"]
+
+    @pytest.mark.parametrize(
+        ("name", "noted"),
+        [
+            pytest.param(lazy(lambda: "chat", str)(), ["chat"], id="lazy"),
+            pytest.param(5, [], id="number"),
+            pytest.param(None, [], id="none"),
+        ],
+    )
+    def test_a_name_from_the_context(self, name, noted) -> None:
+        collector = AssetCollector()
+        context = Context({"name": name, COLLECTOR_KEY: collector})
+        assert Template("{% script name %}").render(context) == ""
+        assert list(collector.notes(SCRIPT_NOTE)) == noted
+        assert all(type(text) is str for text in collector.notes(SCRIPT_NOTE))
 
     def test_without_a_collector_nothing_is_noted(self) -> None:
         assert Template('{% script "chat" %}').render(Context({})) == ""

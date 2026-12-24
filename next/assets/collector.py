@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import enum
 import hashlib
-import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -14,10 +13,10 @@ from django.template import Context
 
 from next.caches import Registry
 from next.seeding import COLLECTOR_KEY
+from next.serializers import JsonSerializer, encode, loads, resolve_serializer
 
 from .assets import CollectedAsset, default_kinds
 from .runtime import BUNDLE_NOTE, DECLARED_CHUNK_KEYS, URGENT_NOTE
-from .serializers import JsContextSerializer, resolve_serializer
 
 
 if TYPE_CHECKING:
@@ -241,7 +240,7 @@ class JsContextPayload(NamedTuple):
 
     values: dict[str, Any]
     encoded: dict[str, str]
-    serializers: dict[str, JsContextSerializer]
+    serializers: dict[str, JsonSerializer]
 
 
 class _Absent(enum.Enum):
@@ -274,7 +273,7 @@ class _Merged(NamedTuple):
     context: dict[str, Any]
     value: _Previous[object]
     encoded: _Previous[str]
-    serializer: _Previous[JsContextSerializer]
+    serializer: _Previous[JsonSerializer]
 
 
 type _Entry = _Added | _Noted | _Merged
@@ -304,7 +303,7 @@ class AssetCollector:
         *,
         dedup: DedupStrategy | None = None,
         js_context_policy: JsContextPolicy | None = None,
-        js_serializer: JsContextSerializer | None = None,
+        js_serializer: JsonSerializer | None = None,
         bundle_url: BundleUrl | None = None,
     ) -> None:
         """Wire up dedup, JS-context policy, JS serializer, and the bundle URLs.
@@ -321,7 +320,7 @@ class AssetCollector:
         self._buckets: dict[str, list[CollectedAsset]] = {}
         self._prepend_idx: dict[str, int] = {}
         self._js_context: dict[str, Any] = {}
-        self._js_context_serializers: dict[str, JsContextSerializer] = {}
+        self._js_context_serializers: dict[str, JsonSerializer] = {}
         self._js_context_encoded: dict[str, str] = {}
         self._notes: dict[str, list[object]] = {}
         self._journal: list[_Entry] | None = None
@@ -444,13 +443,13 @@ class AssetCollector:
         self.add(CollectedAsset(url=url, kind=_BUNDLE_KIND))
         self.note(BUNDLE_NOTE, url)
 
-    def _get_js_serializer(self) -> JsContextSerializer:
+    def _get_js_serializer(self) -> JsonSerializer:
         if self._js_serializer is None:
             self._js_serializer = resolve_serializer()
         return self._js_serializer
 
     def add_js_context(
-        self, key: str, value: object, *, serializer: JsContextSerializer | None = None
+        self, key: str, value: object, *, serializer: JsonSerializer | None = None
     ) -> None:
         """Merge the value under the key through the JS-context policy.
 
@@ -458,7 +457,7 @@ class AssetCollector:
         """
         active = serializer if serializer is not None else self._get_js_serializer()
         try:
-            encoded = active.dumps(value)
+            encoded = encode(value, active)
         except (TypeError, ValueError) as e:
             msg = f"JS context value for key {key!r} is not serialisable: {e}"
             raise TypeError(msg) from e
@@ -478,11 +477,7 @@ class AssetCollector:
         journal.append(entry)
 
     def _merge_js_context(
-        self,
-        key: str,
-        value: object,
-        encoded: str,
-        serializer: JsContextSerializer | None,
+        self, key: str, value: object, encoded: str, serializer: JsonSerializer | None
     ) -> None:
         self._js_context = self._js_policy.merge(self._js_context, key, value)
         if self._js_context.get(key) is value:
@@ -499,7 +494,7 @@ class AssetCollector:
         """
         return self._js_context
 
-    def js_context_serializers(self) -> dict[str, JsContextSerializer]:
+    def js_context_serializers(self) -> dict[str, JsonSerializer]:
         """Return the per-key serializer overrides recorded so far.
 
         Empty when every key uses the global serializer, and callers must not mutate it.
@@ -507,13 +502,13 @@ class AssetCollector:
         return self._js_context_serializers
 
     def _encoded_fragment(
-        self, key: str, value: object, default: JsContextSerializer
+        self, key: str, value: object, default: JsonSerializer
     ) -> str:
         """Return the cached JSON fragment for a key or re-encode on miss."""
         encoded = self._js_context_encoded.get(key)
         if encoded is None:
             serializer = self._js_context_serializers.get(key, default)
-            encoded = serializer.dumps(value)
+            encoded = encode(value, serializer)
         return encoded
 
     def js_context_encoded(self) -> dict[str, str]:
@@ -548,7 +543,7 @@ class AssetCollector:
         """Return the merged js-context as wire-ready JSON values."""
         default = self._get_js_serializer()
         return {
-            key: json.loads(self._encoded_fragment(key, value, default))
+            key: loads(self._encoded_fragment(key, value, default))
             for key, value in self._js_context.items()
         }
 

@@ -18,10 +18,12 @@ E_CONF_UNUSABLE_PATH: Final = CheckCode("next.conf.E004")
 """A `NEXT_FRAMEWORK` dotted path does not import or names no usable class or callable.
 
 It covers the backend, hook, and rule paths of the `DEFER`, `COMPRESSION`, `ROUTER`,
-`TRANSACTIONS`, and `BOUNDARIES` scopes, `COMPONENT_TEMPLATE_LOADER`, the
-`PARTIAL_BACKENDS` entries, and `SEO["ROBOTS"]`, each of which would otherwise fail only
-at its first use. A robots module that raises on import is `next.seo.E015`. A value that
-is no string is left to `next.conf.E005` or `next.partial.E008`.
+`TRANSACTIONS`, and `BOUNDARIES` scopes, `COMPONENT_TEMPLATE_LOADER`, `JSON_SERIALIZER`,
+the `PARTIAL_BACKENDS` entries, and `SEO["ROBOTS"]`, each of which would otherwise fail
+only at its first use. The `ROUTER` backends and the two top-level classes are also
+built with no arguments, so a constructor that raises is reported, and `JSON_SERIALIZER`
+needs a `dumps(value) -> str` method. A robots module that raises on import is
+`next.seo.E015`, a value that is no string `next.conf.E005` or `next.partial.E008`.
 """
 
 E_CONF_WRONG_SHAPE: Final = CheckCode("next.conf.E005")

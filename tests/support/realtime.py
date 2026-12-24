@@ -156,6 +156,13 @@ def message_payload(**overrides: object) -> dict[str, object]:
     return payload
 
 
+def event_body(detail: str) -> str:
+    """Write the stored body of an event message around the raw JSON text `detail`."""
+    op = f'{{"op":"event","name":"e","detail":{detail}}}'
+    envelope = f'{{"version":"v","ops":[{op}]}}'
+    return f'{{"topic":"poll:1","envelope":{envelope},"published_at":1.5}}'
+
+
 async def anext_item[T](source: AsyncIterator[T | None]) -> T:
     """Return the next item of a topic source, skipping its heartbeat `None`."""
     item = await anext(source)

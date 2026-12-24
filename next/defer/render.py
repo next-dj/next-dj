@@ -33,9 +33,9 @@ if TYPE_CHECKING:
     from django.template import Context, Engine, Template
 
     from next.assets.assets import CollectedAsset
-    from next.assets.serializers import JsContextSerializer
     from next.boundaries.calls import DeferredCall
     from next.boundaries.failures import BoundaryFailure, ErrorKind
+    from next.serializers import JsonSerializer
 
     from .components import SiteCapture
     from .ledger import ResponseJobs
@@ -89,7 +89,7 @@ class Recording(AssetCollector):
 
     @override
     def add_js_context(
-        self, key: str, value: object, *, serializer: JsContextSerializer | None = None
+        self, key: str, value: object, *, serializer: JsonSerializer | None = None
     ) -> None:
         """Merge the entry and record it once it serialized."""
         super().add_js_context(key, value, serializer=serializer)

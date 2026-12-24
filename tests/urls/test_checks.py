@@ -19,7 +19,7 @@ from next.forms import RegistryFormActionBackend
 from next.forms.manager import form_action_manager
 from next.forms.uid import reverse_form_action
 from next.testing import override_next_settings, reset_framework
-from next.urls import PageBackend, PageRoot
+from next.urls import PageBackend, PageRoot, PageRuleVisibility
 from next.urls.checks import (
     _collect_url_patterns,
     check_framework_routes_reachable,
@@ -991,6 +991,13 @@ class TestRouteGroupConflict:
         assert "(public)/login/page.py" in conflicts[0].msg
 
 
+class _UnbuildableVisibility(PageRuleVisibility):
+    """A concrete visibility the framework cannot build, as it takes an argument."""
+
+    def __init__(self, role: str) -> None:
+        self.role = role
+
+
 class TestRouteVisibility:
     """`ROUTE_VISIBILITY` names a concrete `RouteVisibility`, or `next.urls.E023`."""
 
@@ -1004,7 +1011,12 @@ class TestRouteVisibility:
 
     @pytest.mark.parametrize(
         "dotted",
-        ["nowhere.Missing", "next.urls.RouteVisibility", "next.urls.PageBackend"],
+        [
+            "nowhere.Missing",
+            "next.urls.RouteVisibility",
+            "next.urls.PageBackend",
+            f"{__name__}._UnbuildableVisibility",
+        ],
     )
     def test_an_unusable_class_is_reported(self, dotted: str) -> None:
         with override_next_settings(ROUTE_VISIBILITY=dotted):

@@ -14,14 +14,13 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, override
 
 from next.caches import DEFAULT_CACHE_SIZE, pure_cache
 from next.diagnostics import FailureLog
-
-from .serializers import resolve_serializer
+from next.serializers import encode, resolve_serializer
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
 
-    from .serializers import JsContextSerializer
+    from next.serializers import JsonSerializer
 
 
 logger = logging.getLogger(__name__)
@@ -532,7 +531,7 @@ class NextScriptBuilder:
         self,
         js_context: Mapping[str, Any],
         *,
-        key_serializers: Mapping[str, JsContextSerializer] | None = None,
+        key_serializers: Mapping[str, JsonSerializer] | None = None,
         encoded: Mapping[str, str] | None = None,
         shared: Sequence[str] = (),
         nonce: str | None = None,
@@ -549,7 +548,7 @@ class NextScriptBuilder:
         for k, v in js_context.items():
             frag = encoded.get(k) if encoded is not None else None
             if frag is None:
-                frag = serializers.get(k, default).dumps(v)
+                frag = encode(v, serializers.get(k, default))
             if k == CHUNKS_PAYLOAD_KEY:
                 chunks = frag
             else:

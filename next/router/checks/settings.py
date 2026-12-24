@@ -10,7 +10,7 @@ from django.conf import settings
 from next.checks import NEXT, register
 from next.checks.common import raw_scope
 from next.conf.checks import error_for_misfit, error_for_unusable_path
-from next.conf.imports import class_problem
+from next.conf.imports import instance_problem
 from next.conf.router import SCOPE, SHAPE, Eagerness, speculation_problem
 from next.conf.shapes import alternatives, misfits
 from next.router.backends import ChromeDigest, NavigationCut, ZoneShed
@@ -56,7 +56,7 @@ def check_router_seams(*args: object, **kwargs: object) -> list[CheckMessage]:
     for where, dotted, base, cost in _seams(scope):
         if not isinstance(dotted, str) or not dotted:
             continue
-        problem = class_problem(dotted, base)
+        problem = instance_problem(dotted, base)
         if problem is not None:
             errors.append(
                 error_for_unusable_path(

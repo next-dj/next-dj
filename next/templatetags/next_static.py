@@ -18,11 +18,14 @@ from next.assets import (
     get_asset_manager,
 )
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
+from next.utils import text_of
 
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
     from django.template.base import Parser, Token
+
+    from next.pages.metadata.dicts import Url
 
 
 register = template.Library()
@@ -59,14 +62,14 @@ def collect_scripts() -> SafeString:
 
 
 @register.simple_tag(takes_context=True)
-def use_style(context: template.Context, url: str) -> str:
+def use_style(context: template.Context, url: Url) -> str:
     """Register an external CSS URL on the active collector for later injection."""
     _register_asset(context, url, _KIND_CSS)
     return ""
 
 
 @register.simple_tag(takes_context=True)
-def use_script(context: template.Context, url: str, kind: str = _KIND_JS) -> str:
+def use_script(context: template.Context, url: Url, kind: str = _KIND_JS) -> str:
     """Register an external URL on the active collector under the given kind.
 
     The kind reaches the registry unchanged, so a custom kind needs no tag of its own.
@@ -76,37 +79,39 @@ def use_script(context: template.Context, url: str, kind: str = _KIND_JS) -> str
 
 
 @register.simple_tag(takes_context=True)
-def use_module(context: template.Context, url: str) -> str:
+def use_module(context: template.Context, url: Url) -> str:
     """Register an ES module URL, the ``kind="module"`` shorthand for use_script."""
     _register_asset(context, url, _KIND_MODULE)
     return ""
 
 
 @register.simple_tag(takes_context=True)
-def asset(context: template.Context, reference: str, *, version: object = None) -> str:
+def asset(context: template.Context, reference: Url, *, version: object = None) -> str:
     """Return the public URL a reference names, ready for a raw `href` or `src`.
 
     An empty reference renders nothing, and no collector is needed or touched.
     """
-    if not isinstance(reference, str) or not reference:
+    text = text_of(reference)
+    if not text:
         return ""
     manager = get_asset_manager()
     request = cast("HttpRequest | None", context.get(REQUEST_KEY))
-    url = manager.resolve_url(reference)
+    url = manager.resolve_url(text)
     return manager.asset_url(url, request=request, version=version)
 
 
-def _register_asset(context: template.Context, url: str, kind: str) -> None:
+def _register_asset(context: template.Context, url: Url, kind: str) -> None:
     """Prepend an asset to the render's ``AssetCollector`` when context carries one.
 
     URL-tag assets are shared dependencies, so they go ahead of co-located files.
     """
-    if not isinstance(url, str) or not url:
+    text = text_of(url)
+    if not text:
         return
     collector = context.get(COLLECTOR_KEY)
     if not isinstance(collector, AssetCollector):
         return
-    resolved = get_asset_manager().resolve_url(url)
+    resolved = get_asset_manager().resolve_url(text)
     collector.add(CollectedAsset(url=resolved, kind=kind), prepend=True)
 
 

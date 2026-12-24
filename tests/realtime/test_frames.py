@@ -16,6 +16,7 @@ from next.realtime.frames import (
     Unsupported,
 )
 from next.realtime.messages import Message, Position
+from tests.support.cases.realtime import LOOSE_VALUES
 from tests.support.codecs import MimeJsonCodec, TextDataJsonCodec, TextStreamCodec
 from tests.support.realtime import refresh_envelope
 
@@ -166,6 +167,21 @@ def test_parse_object_of_unknown_type_is_unsupported(text: str) -> None:
 def test_parse_empty_garbage_or_non_object_text_is_a_protocol_error(text: str) -> None:
     with pytest.raises(FrameError) as caught:
         frames.parse(text)
+    assert caught.value.code is Close.PROTOCOL
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        *(pytest.param(value, id=name) for name, value in LOOSE_VALUES.items()),
+        pytest.param('{"a":[NaN]}', id="nested"),
+        pytest.param('{"\\udfff":1}', id="surrogate-key"),
+        pytest.param('"\ud800"', id="raw-surrogate"),
+    ],
+)
+def test_parse_refuses_a_frame_that_is_not_strict_json(value: str) -> None:
+    with pytest.raises(FrameError) as caught:
+        frames.parse(f'{{"type":"up","topic":"t","name":"n","data":{value}}}')
     assert caught.value.code is Close.PROTOCOL
 
 

@@ -30,8 +30,8 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
-    from next.assets.serializers import JsContextSerializer
     from next.deps.resolver import DependencyResolver
+    from next.serializers import JsonSerializer
 
     from .context import ContextResult
     from .graph import ContextGraph, Step
@@ -467,7 +467,7 @@ class Advanced:
 
     layer: dict[str, object]
     published: dict[str, object]
-    serializers: Mapping[str, JsContextSerializer]
+    serializers: Mapping[str, JsonSerializer]
 
 
 @dataclass(frozen=True, slots=True)

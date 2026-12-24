@@ -3,14 +3,14 @@
 `manage.py realtime` wraps these, so a framework CLI can reach the broker the same way.
 """
 
-import json
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 
 from django.core.exceptions import ImproperlyConfigured
 
-from next.partial.errors import ReservedEventNameError
+from next.partial.errors import PatchValueError, ReservedEventNameError
 from next.partial.patches import Patches
+from next.serializers import loads
 
 from .backends import BrokerBackend, MemoryBroker
 from .delivery import publish
@@ -29,6 +29,7 @@ from .roster import Presence, PresenceBroker
 _REFUSED = (
     ImproperlyConfigured,
     InvalidTopicError,
+    PatchValueError,
     ReservedEventNameError,
     TopicPayloadError,
 )
@@ -75,12 +76,12 @@ def publish_patches(
     if process_local():
         raise ConsoleError(_PROCESS_LOCAL)
     patches = Patches(None)
-    for zone in zones:
-        if not zone:
-            msg = "A zone to refresh needs a name."
-            raise ConsoleError(msg)
-        patches.refresh(zone=zone)
     with refused():
+        for zone in zones:
+            if not zone:
+                msg = "A zone to refresh needs a name."
+                raise ConsoleError(msg)
+            patches.refresh(zone=zone)
         if event is not None:
             patches.event(event, _detail(data))
         elif data is not None:
@@ -90,12 +91,12 @@ def publish_patches(
 
 
 def _detail(data: str | None) -> dict[str, object] | None:
-    """Decode the event detail, a JSON object."""
+    """Decode the event detail, a strict JSON object."""
     if data is None:
         return None
     try:
-        detail = json.loads(data)
-    except json.JSONDecodeError as exc:
+        detail = loads(data)
+    except ValueError as exc:
         msg = f"--data is not JSON. {exc}."
         raise ConsoleError(msg) from exc
     if not isinstance(detail, dict):

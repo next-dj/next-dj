@@ -25,7 +25,9 @@ from django.core.handlers.exception import response_for_exception
 from django.http import HttpResponseRedirect
 from django.template.base import NodeList
 from django.utils.encoding import repercent_broken_unicode
+from django.utils.functional import Promise
 from django.utils.module_loading import import_string, module_has_submodule
+from django.utils.safestring import SafeString
 
 from next.caches import (
     DEFAULT_CACHE_SIZE,
@@ -71,6 +73,19 @@ WEB_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
 """The URL schemes a page, a head tag or a sitemap may point a crawler at."""
 
 _REDIRECTS: Final = range(300, 400)
+
+
+def text_of(value: object) -> str | None:
+    """Return the text of a string or a lazy string, `None` for any other value.
+
+    A lazy object reports `str` as its class, yet `json` and `urllib` refuse it.
+    """
+    if type(value) is str or type(value) is SafeString:
+        return value
+    if isinstance(value, str) and issubclass(type(value), str):
+        # The text itself, where `str()` of a mixed-in enum member gives its name.
+        return str.__str__(value)
+    return str(value) if isinstance(value, str | Promise) else None
 
 
 def decode_url_path(path: str) -> str:

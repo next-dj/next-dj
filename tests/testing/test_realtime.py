@@ -557,6 +557,8 @@ class TestSseReader:
         assert SseEvent("message", '{"a": 1}').json() == {"a": 1}
         with pytest.raises(AssertionError, match="JSON object"):
             SseEvent("message", "[1]").json()
+        with pytest.raises(ValueError, match="NaN is not JSON"):
+            SseEvent("message", '{"a": NaN}').json()
 
     def test_closing_runs_the_stream_cleanup(self) -> None:
         finished: list[str] = []

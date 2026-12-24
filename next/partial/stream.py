@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol, Self, runtime_checkable
 
+from next.serializers import dumps
+
 from . import keys
 from .headers import accepts_event_stream
 
@@ -33,6 +35,14 @@ END_EVENT: Final = "end"
 """The event name of the last frame of a streamed partial response."""
 
 _GET: Final = "GET"
+
+
+def sse_event(name: str, data: Mapping[str, object]) -> str:
+    """Return one SSE event whose data is a single line of compact JSON.
+
+    JSON escapes every CR and LF inside a string, so no payload can end the line.
+    """
+    return f"event: {name}\ndata: {dumps(data)}\n\n"
 
 
 class StreamPosition(Protocol):
@@ -304,6 +314,7 @@ __all__ = [
     "TopicPosition",
     "current_streamable",
     "owned",
+    "sse_event",
     "stream_hello",
     "streamable",
 ]

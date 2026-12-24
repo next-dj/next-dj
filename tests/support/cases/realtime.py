@@ -28,6 +28,15 @@ INVALID_REDIS_URLS: tuple[object, ...] = (
 )
 
 
+LOOSE_VALUES: Mapping[str, str] = {
+    "nan": "NaN",
+    "infinity": "-Infinity",
+    "overflow": "1e999",
+    "surrogate": '"\\ud800"',
+}
+"""Values the `json` module reads by default and strict JSON does not carry, by name."""
+
+
 @dataclass(frozen=True, slots=True)
 class RefusedFrameCase:
     """One ``websocket.receive`` payload the consumer refuses, its error and close code."""
@@ -63,6 +72,7 @@ RAW_FRAME_CASES: tuple[RefusedFrameCase, ...] = (
     RefusedFrameCase("empty", {"text": ""}),
     RefusedFrameCase("binary", {"bytes": b'{"type":"sub"}'}),
     RefusedFrameCase("deeply_nested", {"text": "[" * 100_000}),
+    RefusedFrameCase("loose_value", {"text": '{"type":"sub","ticket":NaN}'}),
 )
 
 

@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
-    from next.assets.serializers import JsContextSerializer
+    from next.serializers import JsonSerializer
 
 
 def awaits(func: Callable[..., Any]) -> bool:
@@ -57,7 +57,7 @@ class ContextFunction:
     func: Callable[..., Any]
     key: str | None
     serialize: bool = False
-    serializer: JsContextSerializer | None = None
+    serializer: JsonSerializer | None = None
     is_async: bool = False
 
 
@@ -119,7 +119,7 @@ class ComponentContextRegistry:
         func: Callable[..., Any],
         *,
         serialize: bool = False,
-        serializer: JsContextSerializer | None = None,
+        serializer: JsonSerializer | None = None,
     ) -> None:
         """Register `func` under `key` for `component_path`, rejecting reserved keys."""
         is_async = awaits(func)
@@ -234,14 +234,14 @@ class ComponentContextManager:
         func_or_key: str | None = None,
         *,
         serialize: bool = False,
-        serializer: JsContextSerializer | None = None,
+        serializer: JsonSerializer | None = None,
     ) -> Callable[[C], C]: ...
     def context(
         self,
         func_or_key: Callable[..., Any] | str | None = None,
         *,
         serialize: bool = False,
-        serializer: JsContextSerializer | None = None,
+        serializer: JsonSerializer | None = None,
     ) -> Callable[..., Any]:
         """Mark a function so it fills template variables for this component module.
 

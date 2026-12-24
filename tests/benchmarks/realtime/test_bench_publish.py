@@ -28,7 +28,7 @@ class TestBenchBrokerPublish:
 
 
 class TestBenchPublicPublish:
-    """Publish through the configured broker, paying validation, snapshot and signal."""
+    """Publish through the configured broker, paying the builder, its check and signal."""
 
     @pytest.mark.walltime()
     @pytest.mark.benchmark(group="realtime.publish")

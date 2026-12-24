@@ -1184,7 +1184,8 @@ Configuration
 Nothing configures the runtime from the browser side.
 ``NEXT_JS_OPTIONS`` inside ``NEXT_FRAMEWORK`` decides how the bundle and the inline ``_init`` payload reach the page, over the ``auto``, ``manual``, and ``disabled`` injection policies and the tag templates.
 The ``boundaries``, ``reload``, ``more``, and ``router`` bundles a page needs are declared by script tags right after the runtime, rendered through ``script_tag_template``, at the top of ``{% collect_scripts %}`` under ``manual`` and nowhere under ``disabled``.
-``JS_CONTEXT_SERIALIZER`` decides how a context value is encoded on its way into ``Next.context``.
+``JSON_SERIALIZER`` decides how a context value is encoded on its way into ``Next.context``, and how the ``detail`` of an event and the result of a layer are.
+An integer past ``Number.MAX_SAFE_INTEGER`` is rounded when the runtime parses it, so the server sends such an id as a string.
 See :doc:`settings` for both keys and :doc:`/content/topics/assets/js-context` for the full option table.
 
 The dev channel follows Django ``DEBUG`` rather than a client switch, see :ref:`ref-partial-protocol-dev`.

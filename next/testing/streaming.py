@@ -26,6 +26,7 @@ from next.partial.keys import (
     STATE_ATTR,
 )
 from next.partial.stream import END_EVENT, HELLO_EVENT
+from next.serializers import loads
 from next.testing.boundaries import HeldFailures, page_boundary, release_gates
 from next.testing.capture import SignalRecorder, capture_signals
 from next.testing.realtime import sse_events
@@ -249,7 +250,7 @@ class StreamedPage:
         events, pending = sse_events(text)
         for event in events:
             name = event.event
-            payload = json.loads(event.data)
+            payload = cast("dict[str, Any]", loads(event.data))
             if name == HELLO_EVENT:
                 self.hello = payload
             elif name == END_EVENT:

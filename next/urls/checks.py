@@ -16,7 +16,7 @@ from next.checks.common import WALK_HINT
 from next.checks.urlconfs import active_urlconf, in_urlconf, urlconf_name
 from next.conf import import_class_cached, next_framework_settings
 from next.conf.checks import errors_for_unknown_keys
-from next.conf.imports import class_problem
+from next.conf.imports import instance_problem
 from next.csrf import csrf_url, csrf_view
 from next.discovery import get_page_roots, get_route_manager, page_tree_skip_names
 from next.forms.uid import URL_NAME_FORM_ACTION, reverse_form_action
@@ -364,7 +364,7 @@ def check_route_visibility(*args: object, **kwargs: object) -> list[CheckMessage
     dotted = next_framework_settings.ROUTE_VISIBILITY
     if not isinstance(dotted, str) or not dotted:
         return []
-    problem = class_problem(dotted, RouteVisibility)
+    problem = instance_problem(dotted, RouteVisibility)
     if problem is None:
         return []
     return [

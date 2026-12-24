@@ -1,4 +1,5 @@
 import functools
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -773,6 +774,13 @@ class TestZonePollFromContext:
         assert warnings[0].endswith(". The zone renders unpolled.")
 
 
+class _SpacedSerializer:
+    """A project serializer that wraps every value and writes spaces."""
+
+    def dumps(self, value: object) -> str:
+        return json.dumps({"data": value})
+
+
 def _circular() -> list[object]:
     loop: list[object] = []
     loop.append(loop)
@@ -783,6 +791,8 @@ def _circular() -> list[object]:
 _UNSERIALIZABLE = (
     pytest.param(object, id="object"),
     pytest.param(_circular, id="circular"),
+    pytest.param(lambda: float("nan"), id="nan"),
+    pytest.param(lambda: "\ud800", id="lone-surrogate"),
 )
 _CLOSER = '{% zone "t" close=result class="c" %}b{% endzone %}'
 
@@ -836,6 +846,14 @@ class TestZoneCloseFromContext:
         self, render, context: dict[str, object]
     ) -> None:
         assert render(_CLOSER, **context) == f'<div {ZONE_ATTR}="t" class="c">b</div>'
+
+    def test_the_project_serializer_writes_the_result_and_not_its_spacing(
+        self, render
+    ) -> None:
+        with override_next_settings(JSON_SERIALIZER=f"{__name__}._SpacedSerializer"):
+            out = render(_CLOSER, result=1)
+        attr = f'{CLOSE_ATTR}="{{&quot;data&quot;:1}}"'
+        assert out == f'<div {ZONE_ATTR}="t" class="c" {attr}>b</div>'
 
     @pytest.mark.parametrize("loud", _LOUD)
     @pytest.mark.parametrize("build", _UNSERIALIZABLE)

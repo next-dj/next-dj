@@ -19,8 +19,8 @@ if TYPE_CHECKING:
 
     from next.assets.assets import CollectedAsset
     from next.assets.collector import AssetCollector
-    from next.assets.serializers import JsContextSerializer
     from next.boundaries.options import BoundaryOptions
+    from next.serializers import JsonSerializer
 
 
 class Delivery(enum.StrEnum):
@@ -128,7 +128,7 @@ class Merged:
 
     key: str
     value: object
-    serializer: JsContextSerializer | None = None
+    serializer: JsonSerializer | None = None
 
 
 type Step = Added | Noted | Merged

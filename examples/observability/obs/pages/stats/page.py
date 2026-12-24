@@ -4,7 +4,7 @@ from django.http import HttpRequest
 from obs import metrics
 from obs.cdn import CHART_JS
 from obs.forms import DEFAULT_WINDOW
-from obs.serializers import WrappedJsContextSerializer
+from obs.serializers import WrappedJsonSerializer
 
 from next import context
 from next.pages import MetadataDict
@@ -42,7 +42,7 @@ def window(request: HttpRequest) -> str:
     "live_stats",
     inherit_context=True,
     serialize=True,
-    serializer=WrappedJsContextSerializer(),
+    serializer=WrappedJsonSerializer(),
 )
 def live_stats(window: str = DEFAULT_WINDOW) -> dict[str, Any]:
     """Build the windowed snapshot exposed under `window.Next.context.live_stats`.

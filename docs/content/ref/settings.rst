@@ -84,7 +84,7 @@ Each key accepts one shape, and a value of any other type is never merged into i
 - The list keys (``PAGE_BACKENDS``, ``COMPONENT_BACKENDS``, ``ASSET_BACKENDS``, ``FORM_ACTION_BACKENDS``, ``PARTIAL_BACKENDS``, ``TEMPLATE_LOADERS``, ``FORM_ANCHOR_FILES``, ``URLCONFS``) accept a list or a tuple.
   Every element of ``URLCONFS`` is a string that is not empty, and one element of another shape makes the whole list a mistyped value.
 - The mapping keys (``NEXT_JS_OPTIONS``, ``FORM_WIZARD_BACKEND``, ``FORM_IDEMPOTENCY``, ``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, ``CONSENT``, ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``BRIDGE``, ``DEFER``, ``COMPRESSION``, ``ROUTER``) accept a dict.
-- The dotted-path keys (``URL_RESOLVER``, ``ROUTE_VISIBILITY``, ``DEPENDENCY_RESOLVER``, ``DEV_SERVER``, ``COMPONENT_TEMPLATE_LOADER``) accept a string naming an importable class, and ``JS_CONTEXT_SERIALIZER`` accepts such a dotted path or ``None``.
+- The dotted-path keys (``URL_RESOLVER``, ``ROUTE_VISIBILITY``, ``DEPENDENCY_RESOLVER``, ``DEV_SERVER``, ``COMPONENT_TEMPLATE_LOADER``, ``JSON_SERIALIZER``) accept a string naming an importable class.
 - ``CSRF_DELIVERY`` accepts a string naming a mode.
 - ``ASSET_VERSION`` accepts a string or ``None``.
 - ``URL_NAME_TEMPLATE`` also accepts a string, but a format template such as ``page_{name}`` rather than a dotted path.
@@ -92,7 +92,6 @@ Each key accepts one shape, and a value of any other type is never merged into i
 
 A mistyped value, a bool flag holding a non-bool included, is reported at ``manage.py check`` as :checkcode:`next.conf.E005`, or under the code the key owns where it carries one.
 The checks and the startup read the default in its place, so ``manage.py check``, ``runserver``, and ``migrate`` reach the report rather than a traceback, and the refusal waits for the first request.
-``JS_CONTEXT_SERIALIZER`` is the one key a mistyped value never refuses requests for, since its reader falls back to the JSON serializer and :checkcode:`next.assets.W003` warns about it.
 A top-level key that is not in this catalog is reported as :checkcode:`next.conf.E001`, and the merged view raises ``AttributeError`` for it, so a typo never reaches a read site as a default.
 See :doc:`system-checks` for the conditions.
 
@@ -565,8 +564,8 @@ Default value ``"next.urls.PageRuleVisibility"``.
 
 The default shows a row by the rules of its pages read without a row, so a visitor gets the pages their login and model permissions open.
 A custom value must name a concrete ``next.urls.RouteVisibility`` subclass, whose ``gate(row)`` says who gets a row and whose ``held(request, sets)`` says which of the sets those gates name a visitor holds, see :ref:`topics-router-visibility`.
-A path that names no such class is reported as :checkcode:`next.urls.E023`, and the fetch of the route table and every document the router routes under the ``pages`` scope raise :exc:`~django.core.exceptions.ImproperlyConfigured`.
-The key is read through ``next.backends.resolve_setting_class`` and built again on every settings reload.
+A path that names no such class, or one that does not build without arguments, is reported as :checkcode:`next.urls.E023`, and the fetch of the route table and every document the router routes under the ``pages`` scope raise :exc:`~django.core.exceptions.ImproperlyConfigured`.
+The key is read through ``next.backends.build_setting`` and built again on every settings reload.
 
 Dependency injection
 --------------------
@@ -644,24 +643,28 @@ Under ``manual`` those bundle tags open the ``{% collect_scripts %}`` slot, so t
 
 Default value ``{}`` (automatic injection with default templates).
 
-Serialisation of ``window.Next.context`` is controlled by ``JS_CONTEXT_SERIALIZER`` and by ``@context(..., serialize=True)``, not by this dict.
+Serialisation of ``window.Next.context`` is controlled by ``JSON_SERIALIZER`` and by ``@context(..., serialize=True)``, not by this dict.
 
 See :doc:`/content/topics/assets/js-context` under *Runtime script options* for the full table and examples.
 
-JS_CONTEXT_SERIALIZER
-~~~~~~~~~~~~~~~~~~~~~
+.. _ref-settings-json-serializer:
 
-Dotted path to a class that implements the ``JsContextSerializer`` protocol.
-The class is instantiated with no arguments and its ``dumps`` method encodes every value bound for ``window.Next.context``.
+JSON_SERIALIZER
+~~~~~~~~~~~~~~~
 
-Default value ``None``, which selects the built-in ``JsonJsContextSerializer``.
+Dotted path to the class that writes the values a project sends to client code as JSON.
+It writes the ``serialize=True`` context values, the values of ``Patches`` operations, and ``close=`` of a ``{% zone %}``, and :doc:`serializers` lists what it accepts.
 
-``resolve_serializer`` reads this setting on every call, so ``override_settings`` takes effect without a restart.
-``manage.py check`` reports a value that is no dotted-path string as :checkcode:`next.assets.W003`, a path that does not import as :checkcode:`next.assets.W007`, a path naming something other than a class as :checkcode:`next.assets.W008`, a class that refuses to instantiate with no arguments as :checkcode:`next.assets.W009`, and an instance without a ``dumps`` method as :checkcode:`next.assets.W010`.
-A value that cannot serialize falls back to ``JsonJsContextSerializer`` with an error in the log.
-The same failure raises when ``DEBUG`` or ``STRICT_LOADING`` is on, see :ref:`topics-failure-containment`.
+Default value ``"next.serializers.DjangoJsonSerializer"``.
 
-See :doc:`assets` under *JS context serializer* for the protocol and the bundled serializers.
+A custom value names a class that builds without arguments and has a ``dumps(value) -> str`` method, the ``next.serializers.JsonSerializer`` protocol.
+The class is built once and built again on every settings reload.
+
+A path that does not import, names no such class, or names one whose constructor raises is reported as :checkcode:`next.conf.E004`.
+Every page that loads the runtime then raises :exc:`~django.core.exceptions.ImproperlyConfigured`, whatever ``DEBUG`` and ``STRICT_LOADING`` hold.
+A value that is no string, ``None`` included, is :checkcode:`next.conf.E005`.
+
+See :doc:`/content/howto/override-the-json-serializer` for a serializer of your own.
 
 Access
 ------
@@ -1201,7 +1204,7 @@ The string choices of ``SCOPE``, ``FOREIGN``, ``PREFETCH``, ``PRESS``, ``INTERCE
    ``ACTIVE_LINKS["CONTAINERS"]`` lists the navigation containers whose links are marked, each a tag name, ``[attr]``, or ``[attr=value]`` with the value bare or quoted.
 
 A missing key takes its default, nested ``ACTIVE_LINKS`` keys included, an unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape is reported as :checkcode:`next.conf.E005` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of the scope.
-A ``CUT``, ``DIGEST``, or ``SHED`` path that names no usable class is reported as :checkcode:`next.conf.E004`.
+A ``CUT``, ``DIGEST``, or ``SHED`` path that names no usable class, or one that does not build without arguments, is reported as :checkcode:`next.conf.E004`.
 See :doc:`/content/topics/router/index`, :doc:`/content/topics/router/prefetch`, and :doc:`router`.
 
 Strictness
@@ -1288,8 +1291,8 @@ Set the key to ``"next.components.ComponentTemplateLoader"`` to drop that cache 
 Both shipped classes produce the same HTML for the same sources, so the choice is a cost, not a behaviour.
 
 A custom value must name a ``next.components.ComponentTemplateLoader`` subclass.
-A path that fails to import, or one that names anything other than such a subclass, raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
-The key is read through ``next.backends.resolve_setting_class``, documented in :doc:`backends`, the same helper ``URL_RESOLVER`` goes through.
+A path that fails to import, names anything other than such a subclass, or names one that does not build without arguments raises :exc:`~django.core.exceptions.ImproperlyConfigured` and is reported as :checkcode:`next.conf.E004`.
+The key is read through ``next.backends.build_setting``, documented in :doc:`backends`.
 
 The key is read when the render pipeline is built, never per render.
 A settings reload drops the pipeline, so ``override_settings`` swaps the loader without a restart.

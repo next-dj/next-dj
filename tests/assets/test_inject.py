@@ -33,12 +33,13 @@ from next.assets.runtime import (
     DEV_PAYLOAD_KEY,
     html_finish,
 )
-from next.assets.serializers import JsonJsContextSerializer
 from next.csrf import defer_token
 from next.defer.payload import partial_streams
 from next.diagnostics import QUIET_PERIOD, degraded, watch_degraded
+from next.errors import SettingNotSubclassError
 from next.ports import PortList, ScriptShare
 from next.router.render import RouterRender, RouterScripts, router_render
+from next.serializers import DjangoJsonSerializer
 from next.testing import ManualClock, override_next_settings
 from tests.support import (
     PREFIXED_BACKENDS,
@@ -348,13 +349,6 @@ class TestScriptsChunkUrl:
         ) in out
 
 
-class _SpacedSerializer(JsonJsContextSerializer):
-    """Encodes with default separators, so its bytes differ from the default one."""
-
-    def dumps(self, value: object) -> str:
-        return json.dumps(value)
-
-
 class TestWebSocketChunk:
     """The WebSocket adapter is listed only while the `ws` transport is active."""
 
@@ -384,8 +378,12 @@ class TestWebSocketChunk:
         assert "$realtime" not in out
 
 
+class _NotASerializer:
+    """A class `JSON_SERIALIZER` may name by mistake."""
+
+
 class TestChunksEncoding:
-    """The `$chunks` entry is encoded again only once a URL or the serializer moves."""
+    """The `$chunks` entry is encoded again only once a URL moves."""
 
     HTML = f"<body>{SCRIPTS_PLACEHOLDER}</body>"
 
@@ -402,10 +400,10 @@ class TestChunksEncoding:
         self, fresh_manager: AssetManager
     ) -> None:
         with mock.patch.object(
-            JsonJsContextSerializer,
+            DjangoJsonSerializer,
             "dumps",
             autospec=True,
-            side_effect=JsonJsContextSerializer.dumps,
+            side_effect=DjangoJsonSerializer.dumps,
         ) as dumps:
             first = self.inject(fresh_manager)
             second = self.inject(fresh_manager)
@@ -431,15 +429,13 @@ class TestChunksEncoding:
             out = fresh_manager.inject(self.HTML, AssetCollector())
         assert f"{HASHED_CHUNKS}{WIRE}}})" in out
 
-    def test_another_serializer_encodes_it_again(
+    def test_a_broken_serializer_setting_raises_out_of_every_render(
         self, fresh_manager: AssetManager
     ) -> None:
-        self.inject(fresh_manager)
-        with mock.patch(
-            "next.assets.inject.resolve_serializer", return_value=_SpacedSerializer()
-        ):
-            out = self.inject(fresh_manager)
-        assert '"$chunks":{"scripts": "/static/next/next.scripts.min.js", ' in out
+        with override_next_settings(JSON_SERIALIZER=f"{__name__}._NotASerializer"):
+            for _ in range(2):
+                with pytest.raises(SettingNotSubclassError, match="JSON_SERIALIZER"):
+                    self.inject(fresh_manager)
 
 
 class TestInjectDevPayload:
@@ -1113,10 +1109,6 @@ class TestTheNonceIsResolvedOnDemand:
         assert self._resolved(html, collector, **DISABLED) == 1
 
 
-class _NotASerializer:
-    """A class `JS_CONTEXT_SERIALIZER` may name by mistake."""
-
-
 class TestMemoisedFallbacksDegradeEveryRender:
     """A fallback a contained failure built marks every render that reuses it.
 
@@ -1189,17 +1181,6 @@ class TestMemoisedFallbacksDegradeEveryRender:
         assert [r.levelname for r in records] == ["WARNING", "WARNING"]
         assert "has no next/next.stream.min.js" in records[0].getMessage()
         assert records[1].suppressed > 0
-
-    def test_a_broken_serializer(self, caplog) -> None:
-        path = f"{__name__}._NotASerializer"
-        with (
-            override_next_settings(JS_CONTEXT_SERIALIZER=path),
-            mock.patch(
-                "next.assets.manager.staticfiles_storage.url", side_effect=_storage_url
-            ),
-        ):
-            assert self._degraded_renders() == [True, True, True]
-        self._assert_logged_again(caplog, "still cannot serialize")
 
     def test_a_backend_tag_template_that_cannot_format(self, caplog) -> None:
         backends = [

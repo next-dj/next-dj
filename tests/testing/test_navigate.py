@@ -1,4 +1,5 @@
 import json
+import math
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -63,6 +64,10 @@ class TestDeclaredLayouts:
     def test_the_chain_is_trimmed_to_max_layouts(self) -> None:
         declared = declared_layouts(_document([["a", "b", None]] * (MAX_LAYOUTS + 3)))
         assert declared.split(",") == ["a.b"] * MAX_LAYOUTS
+
+    def test_a_block_that_is_not_strict_json_raises(self) -> None:
+        with pytest.raises(ValueError, match="NaN is not JSON"):
+            declared_layouts(_document([["a", "b", math.nan]]))
 
 
 class TestNavigate:

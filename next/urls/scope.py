@@ -39,7 +39,7 @@ from django.urls.resolvers import RegexPattern, RoutePattern
 from django.utils import translation
 from django.utils.cache import patch_cache_control
 
-from next.backends import resolve_setting_class
+from next.backends import build_setting
 from next.bridge.routes import require_route_contract, route_language, translated_route
 from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache, LruCache, Memo, memo
 from next.conf.router import RouterScope, router_settings
@@ -756,12 +756,12 @@ class _Gates:
 
 def _built() -> RouteVisibility:
     """Build the visibility `ROUTE_VISIBILITY` names."""
-    return resolve_setting_class(
+    return build_setting(
         "ROUTE_VISIBILITY",
         base=RouteVisibility,
         shipped=PageRuleVisibility,
         base_path="next.urls.RouteVisibility",
-    )()
+    )
 
 
 _VISIBILITY: Final = Memo[RouteVisibility](depends=(SETTINGS,))

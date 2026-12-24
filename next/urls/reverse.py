@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.urls import reverse
-from django.utils.functional import lazy
+from django.utils.functional import Promise, lazy
 
 from next.conf import next_framework_settings
 
@@ -54,12 +54,12 @@ def _reverse(
 page_reverse_lazy = lazy(page_reverse, str)
 
 
-def with_query(base: str, **overrides: object) -> str:
+def with_query(base: str | Promise, **overrides: object) -> str:
     """Return `base` with its query string updated by `overrides`.
 
     A `None` or empty list drops its key and a non-empty one sets a multi-value key.
     """
-    parts = urlsplit(base)
+    parts = urlsplit(str(base) if isinstance(base, Promise) else base)
     params = parse_qsl(parts.query, keep_blank_values=True)
     for key in overrides:
         params = [(k, v) for (k, v) in params if k != key]

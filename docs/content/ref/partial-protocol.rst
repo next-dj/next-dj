@@ -116,6 +116,7 @@ The server is the only author of a target, and the client never names one.
 ``Patches(request)`` opens the builder in a handler.
 ``Patches.versioned(version, *, echo_of=None, request=None)`` opens the same builder for a path that already holds the asset version and renders its own HTML, pinning that version literally instead of resolving it.
 Pass ``request`` whenever one exists, so the asset URLs of the envelope stay scoped per request, and ``echo_of`` to stamp the request id a stream envelope echoes.
+Each method settles its arguments at the call, a lazy string in the language active there, see :ref:`ref-partial-values`.
 
 .. list-table::
    :header-rows: 1

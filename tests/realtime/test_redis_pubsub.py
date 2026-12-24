@@ -8,6 +8,7 @@ import redis
 from next.realtime import BrokerConnectionError, Message
 from next.realtime.hub import BrokerFeed
 from next.testing import ManualClock
+from tests.support.cases.realtime import LOOSE_VALUES
 from tests.support.logs import count_logged, logged
 from tests.support.pubsub import (
     SILENCE,
@@ -17,6 +18,7 @@ from tests.support.pubsub import (
     delivered,
     published_frame,
 )
+from tests.support.realtime import event_body
 from tests.support.waits import WAIT, until_loop
 
 
@@ -122,17 +124,28 @@ async def test_a_read_that_ends_before_the_probe_time_sends_no_ping(
     await broker.aclose()
 
 
-async def test_a_malformed_frame_is_skipped_and_logged(
-    clock: ManualClock, mode: str, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param("not a frame", id="one-line"),
+        pytest.param("x\n\n{}", id="seq"),
+        *(
+            pytest.param(f"3\ne1\n{event_body(value)}", id=name)
+            for name, value in LOOSE_VALUES.items()
+        ),
+    ],
+)
+async def test_a_malformed_frame_is_skipped_and_the_next_one_read(
+    clock: ManualClock, mode: str, payload: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     script = PubSubScript(clock)
     broker = ScriptedRedisBroker(script)
     event, message = published_frame(broker)
     async with _reading(broker, mode) as read:
-        script.push(delivered("not a frame"), delivered("x\n\n{}"), event)
+        script.push(delivered(payload), event)
         assert await read() == message
     skipped = count_logged(caplog, "next.realtime.redis.codec", "Skipped a malformed")
-    assert skipped == 2
+    assert skipped == 1
     await broker.aclose()
 
 

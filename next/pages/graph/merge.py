@@ -13,8 +13,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from next.assets.serializers import JsContextSerializer
     from next.pages.registry import PageContextEntry
+    from next.serializers import JsonSerializer
 
 
 def keyless_shape_error(
@@ -48,7 +48,7 @@ class Step(NamedTuple):
     func: Callable[..., object]
     is_async: bool
     serialize: bool
-    serializer: JsContextSerializer | None
+    serializer: JsonSerializer | None
     group: int
     guard: bool = False
     inherits: bool = False
@@ -117,7 +117,7 @@ class Merge:
             None if steps and steps[0].group >= 0 else self.inherited
         )
         self.js_context: dict[str, object] = {}
-        self.serializers: dict[str, JsContextSerializer] = {}
+        self.serializers: dict[str, JsonSerializer] = {}
         self._group = -1
         self._merged: tuple[str, ...] = ()
 

@@ -5,11 +5,12 @@ A repeated single-valued tag or a non-JSON JSON-LD body raises `HeadParseError`.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Final, override
+
+from next.serializers import loads
 
 from .responses import response_text
 
@@ -163,7 +164,7 @@ class _HeadParser(HTMLParser):
             self.tags.title = text
             return
         try:
-            node = json.loads(text)
+            node = loads(text)
         except ValueError as exc:
             msg = f"a JSON-LD script holds no JSON ({exc}): {text!r}"
             raise HeadParseError(msg) from exc

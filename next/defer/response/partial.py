@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterator
 from contextlib import aclosing
@@ -20,6 +19,7 @@ from next.partial.stream import (
     StreamEnd,
     StreamHello,
     StreamPatch,
+    sse_event,
 )
 
 from .lifetime import Lifetime, StreamGrant
@@ -28,7 +28,7 @@ from .writer import Writer
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable
 
     from django.http import HttpRequest
 
@@ -62,19 +62,14 @@ def _opening(envelope: Envelope) -> bytes:
     """Return the hello and the envelope, padded for a reader that buffers less."""
     hello = StreamHello(server_time=int(time.time() * 1000), topics={}, streamed=True)
     first = StreamPatch({keys.CHUNK_ENVELOPE: envelope.as_dict()})
-    data = frame(HELLO_EVENT, hello.as_dict()) + frame(PATCH_EVENT, first.as_dict())
+    events = (
+        sse_event(HELLO_EVENT, hello.as_dict()),
+        sse_event(PATCH_EVENT, first.as_dict()),
+    )
+    data = "".join(events).encode()
     if len(data) < _PAD_TO:
         data += b":" + b" " * (_PAD_TO - len(data) - _PAD_FRAME) + b"\n\n"
     return data
-
-
-def frame(event: str, data: Mapping[str, object]) -> bytes:
-    """Return one SSE event whose data is a single line of compact JSON.
-
-    JSON escapes every CR and LF inside a string, so no payload can end the line.
-    """
-    payload = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
-    return f"event: {event}\ndata: {payload}\n\n".encode()
 
 
 class _Events(Writer):
@@ -90,7 +85,7 @@ class _Events(Writer):
     @override
     def frame(self, piece: Piece) -> bytes:
         """Return the `patch` frame of one settled piece."""
-        return frame(PATCH_EVENT, self.payloads.payload(piece))
+        return sse_event(PATCH_EVENT, self.payloads.payload(piece)).encode()
 
     def end(self) -> bytes:
         """Return the `end` frame, a failure of the stream or its jobs named first."""
@@ -102,7 +97,7 @@ class _Events(Writer):
             code = DEADLINE
         else:
             code = COMPLETE
-        return frame(END_EVENT, StreamEnd(code).as_dict())
+        return sse_event(END_EVENT, StreamEnd(code).as_dict()).encode()
 
 
 type _Item = bytes | None
@@ -272,5 +267,4 @@ __all__ = [
     "DEADLINE",
     "FAILED",
     "PartialStream",
-    "frame",
 ]

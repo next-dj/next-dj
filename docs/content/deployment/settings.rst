@@ -74,22 +74,22 @@ Asset version
 
 Set a version only for a deployment that cannot run a hashed staticfiles manifest, see :doc:`static-files`.
 
-JS context serializer
----------------------
+JSON serializer
+---------------
 
 .. code-block:: python
    :caption: config/settings.py
 
-   NEXT_FRAMEWORK["JS_CONTEXT_SERIALIZER"] = "next.assets.PydanticJsContextSerializer"
+   NEXT_FRAMEWORK["JSON_SERIALIZER"] = "next.serializers.PydanticJsonSerializer"
 
-Set the serializer when context values include types beyond the standard JSON set.
-``PydanticJsContextSerializer`` handles Pydantic models and falls back to the Django JSON encoder for plain values.
+Set the serializer when the values sent to client code include types beyond those :ref:`ref-serializers-values` lists.
+``PydanticJsonSerializer`` handles Pydantic models and falls back to the Django JSON encoder for plain values.
 
 .. note::
 
-   ``PydanticJsContextSerializer`` requires the ``pydantic`` package, which is not a dependency of next.dj.
+   ``PydanticJsonSerializer`` requires the ``pydantic`` package, which is not a dependency of next.dj.
    Install it with ``uv add pydantic`` before enabling this serializer.
-   Without ``pydantic`` the serializer fails to build, so a production render falls back to the JSON serializer and logs the error, while ``DEBUG`` or ``STRICT_LOADING`` raises ``ImportError``.
+   Without ``pydantic`` every page that loads the runtime raises :exc:`~django.core.exceptions.ImproperlyConfigured`, and ``manage.py check`` reports :checkcode:`next.conf.E004`.
 
 Page backends with context processors
 -------------------------------------
@@ -164,7 +164,7 @@ When several recommendations apply at once, merge them into a single ``NEXT_FRAM
    NEXT_FRAMEWORK = {
        "STRICT_CONTEXT": True,
        "STRICT_LOADING": True,
-       "JS_CONTEXT_SERIALIZER": "next.assets.PydanticJsContextSerializer",
+       "JSON_SERIALIZER": "next.serializers.PydanticJsonSerializer",
        "PAGE_BACKENDS": extend_default_backend(
            "PAGE_BACKENDS",
            OPTIONS={"context_processors": [

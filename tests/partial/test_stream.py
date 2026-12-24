@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -13,11 +14,12 @@ from next.partial.stream import (
     StreamPatch,
     current_streamable,
     owned,
+    sse_event,
     stream_hello,
     streamable,
 )
 from next.realtime.messages import Position
-from next.testing import capture_signals
+from next.testing import SseEvent, capture_signals, sse_events
 from tests.support.sse import of_response
 
 
@@ -91,6 +93,16 @@ def test_a_patch_frame_copies_its_data() -> None:
     body = patch.as_dict()
     body["s"] = "error"
     assert patch.as_dict() == data
+
+
+def test_an_event_keeps_the_line_breaks_of_its_payload_escaped() -> None:
+    text = "a\nb\r\ndata: evil\n\nevent: end\n" + chr(0x2028) + chr(0x2029)
+    written = sse_event("patch", {"html": text})
+    data = written.split("\n")[1].removeprefix("data: ")
+    assert written == f"event: patch\ndata: {data}\n\n"
+    assert "\r" not in written
+    assert sse_events(written) == ([SseEvent("patch", data)], False)
+    assert json.loads(data) == {"html": text}
 
 
 def test_a_streaming_get_opens_a_block_for_its_render() -> None:

@@ -11,16 +11,17 @@ from django.contrib.staticfiles import finders
 from django.contrib.staticfiles.storage import staticfiles_storage
 from django.core.checks import CheckMessage, Tags
 
-from next.checks import NEXT, CheckCode, register
+from next.checks import NEXT, register
 from next.components.sources import iter_serialized_component_context_keys
 from next.conf import import_class_cached, next_framework_settings
-from next.conf.imports import import_backend_class
-from next.conf.settings import user_settings
+from next.conf.checks import error_for_unusable_path
+from next.conf.imports import import_backend_class, instance_problem
 from next.discovery import get_page_root_keys_for_watch, get_route_manager
 from next.introspect import signature_of
 from next.pages.checks.layouts import iter_layout_ancestry
 from next.pages.checks.responses import private_pages_warning
 from next.pages.scan import iter_serialized_page_context_keys
+from next.serializers import JsonSerializer
 
 from .assets import default_kinds
 from .backends import DEFAULT_ASSET_BACKEND, AssetBackend, StaticFilesBackend
@@ -44,11 +45,6 @@ from .codes import (
     W_ASSET_NONCE_PRIVATE_PAGES,
     W_ASSET_PAGE_ROOT_NO_KEY,
     W_ASSET_RUNTIME_BUNDLE_UNDEPLOYED,
-    W_ASSET_SERIALIZER_IMPORT_FAILED,
-    W_ASSET_SERIALIZER_NOT_CLASS,
-    W_ASSET_SERIALIZER_NOT_STRING,
-    W_ASSET_SERIALIZER_PROTOCOL,
-    W_ASSET_SERIALIZER_UNINSTANTIABLE,
     W_ASSET_TAG_TEMPLATE_NO_URL,
 )
 from .discovery import PathResolver, default_stems, find_role_files
@@ -69,7 +65,6 @@ from .runtime import (
     dry_run_template,
     payload_in_script,
 )
-from .serializers import JsContextSerializer
 
 
 if TYPE_CHECKING:
@@ -338,63 +333,23 @@ def check_reserved_js_context_keys(
     ]
 
 
-def _serializer_warning(message: str, code: CheckCode) -> CheckMessage:
-    """Return a JS_CONTEXT_SERIALIZER warning tied to settings as the object."""
-    return code.emit(message, obj=settings)
-
-
 @register(NEXT)
-def check_js_context_serializer(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate that `JS_CONTEXT_SERIALIZER` resolves to a protocol implementation."""
-    message = _js_context_serializer_message()
-    return [message] if message is not None else []
-
-
-def _js_context_serializer_message() -> CheckMessage | None:
-    """Return the configuration warning for `JS_CONTEXT_SERIALIZER`, if any."""
-    raw_framework = user_settings()
-    if raw_framework is None:
-        return None
-    path = raw_framework.get("JS_CONTEXT_SERIALIZER")
-    if path is None or path == "":
-        return None
-    if not isinstance(path, str):
-        return _serializer_warning(
-            f"NEXT_FRAMEWORK['JS_CONTEXT_SERIALIZER'] must be a dotted path "
-            f"string, got {type(path).__name__!r}.",
-            W_ASSET_SERIALIZER_NOT_STRING,
+def check_json_serializer(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Report a `JSON_SERIALIZER` path that names no usable one (`next.conf.E004`)."""
+    dotted = next_framework_settings.JSON_SERIALIZER
+    problem = instance_problem(dotted, JsonSerializer)
+    if problem is None:
+        return []
+    return [
+        error_for_unusable_path(
+            "NEXT_FRAMEWORK['JSON_SERIALIZER']",
+            dotted,
+            problem,
+            "every page render raises ImproperlyConfigured",
+            "Name a class that builds without arguments and has a dumps(value) -> str "
+            "method, such as 'next.serializers.DjangoJsonSerializer'.",
         )
-    return _js_context_serializer_instance_message(path)
-
-
-def _js_context_serializer_instance_message(path: str) -> CheckMessage | None:
-    """Import and instantiate the configured serializer, reporting any failure."""
-    try:
-        cls: Any = import_class_cached(path)
-    except ImportError as e:
-        return _serializer_warning(
-            f"Cannot import JS_CONTEXT_SERIALIZER {path!r}: {e}",
-            W_ASSET_SERIALIZER_IMPORT_FAILED,
-        )
-    if not isinstance(cls, type):
-        return _serializer_warning(
-            f"JS_CONTEXT_SERIALIZER {path!r} is not a class.",
-            W_ASSET_SERIALIZER_NOT_CLASS,
-        )
-    try:
-        instance = cls()
-    except (TypeError, ImportError) as e:
-        return _serializer_warning(
-            f"JS_CONTEXT_SERIALIZER {path!r} cannot be instantiated: {e}",
-            W_ASSET_SERIALIZER_UNINSTANTIABLE,
-        )
-    if not isinstance(instance, JsContextSerializer):
-        return _serializer_warning(
-            f"JS_CONTEXT_SERIALIZER {path!r} does not implement the "
-            "JsContextSerializer protocol (needs a `dumps(value) -> str` method).",
-            W_ASSET_SERIALIZER_PROTOCOL,
-        )
-    return None
+    ]
 
 
 _FINDER: Final = "next.assets.NextStaticFilesFinder"

@@ -161,6 +161,12 @@ class TestPageReverseLazy:
         with override_settings(ROOT_URLCONF=NAMESPACED_URLCONF):
             assert str(value) == "/items/7/"
 
+    def test_with_query_takes_the_deferred_url(self, page_tree) -> None:
+        value = page_reverse_lazy("login")
+
+        with override_settings(ROOT_URLCONF=NAMESPACED_URLCONF):
+            assert with_query(value, step=2) == "/login/?step=2"
+
 
 class TestPageReverseRouteGroups:
     """A route group is a directory name only, so the template leaves it out."""

@@ -4,11 +4,10 @@ A transform sees the message alone, so each loop runs it once per message.
 """
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from asgiref.sync import async_to_sync
 
@@ -18,6 +17,7 @@ from next.partial.backends import PartialProtocolBackend
 from next.partial.envelope import Envelope
 from next.partial.headers import partial_intent
 from next.partial.patches import Patches
+from next.serializers import dumps, loads
 
 from .deadlines import retrieved
 from .errors import TopicPayloadError
@@ -30,6 +30,9 @@ from .roster import counted
 logger = logging.getLogger(__name__)
 
 _ALLOWED_OPS = frozenset({"refresh", "event", "toast", "remove"})
+_PLAIN_VALUES = (
+    "Pass plain data, or publish the Patches builder, which writes a date or a Decimal."
+)
 _TRANSFORM_FAILED = "Realtime transform failed on %s seq %s, skipping it"
 _RECENT = 1024
 
@@ -38,7 +41,10 @@ type _AsyncTransform = Callable[[Message], Awaitable[object]]
 
 
 def prepare(patches: object) -> Envelope:
-    """Build an envelope, stamp request echo metadata, and validate its wire form."""
+    """Return the envelope a topic may carry, detached from what the caller still holds.
+
+    Each publish copies it, so a transform editing one message never edits another.
+    """
     if isinstance(patches, Patches):
         envelope = patches.envelope()
         if envelope.request_id is None and patches.request is not None:
@@ -50,11 +56,12 @@ def prepare(patches: object) -> Envelope:
     else:
         msg = "publish() requires a Patches builder or partial Envelope."
         raise TypeError(msg)
-    return _validate_topic_payload(envelope)
+    _require_shareable(envelope)
+    return _detached(envelope)
 
 
-def _validate_topic_payload(envelope: Envelope) -> Envelope:
-    """Validate and detach JSON data before deferred publication can retain it."""
+def _require_shareable(envelope: Envelope) -> None:
+    """Refuse an operation or content that belongs to one subscriber."""
     if envelope.assets:
         reason = "assets are not allowed"
         raise TopicPayloadError(reason)
@@ -71,12 +78,16 @@ def _validate_topic_payload(envelope: Envelope) -> Envelope:
         if patch.html is not None:
             reason = f"patch operation {patch.op!r} carries HTML"
             raise TopicPayloadError(reason)
+
+
+def _detached(envelope: Envelope) -> Envelope:
+    """Return a copy of `envelope`, refusing a value JSON cannot carry."""
     try:
-        snapshot = json.loads(json.dumps(envelope.as_dict(), allow_nan=False))
+        snapshot = loads(dumps(envelope.as_dict()))
     except (TypeError, ValueError) as exc:
-        reason = "the envelope is not JSON serializable"
-        raise TopicPayloadError(reason) from exc
-    return Envelope.from_dict(snapshot)
+        reason = f"it holds a value JSON cannot carry. {exc}"
+        raise TopicPayloadError(reason, _PLAIN_VALUES) from exc
+    return Envelope.from_dict(cast("dict[str, Any]", snapshot))
 
 
 def _applied(message: Message, result: object) -> Message | None:

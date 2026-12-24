@@ -171,7 +171,7 @@ With either one false, every navigation renders the whole chrome before it cuts,
        "ROUTER": {"DIGEST": "myproject.router.BuildStampDigest"},
    }
 
-A path that does not import, or names no concrete subclass, is reported as :checkcode:`next.conf.E004`, and every navigation raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
+A path that does not import, names no concrete subclass, or names a class that does not build without arguments is reported as :checkcode:`next.conf.E004`, and every navigation raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
 Each backend is built once per process and again after a settings reload.
 
 .. seealso::

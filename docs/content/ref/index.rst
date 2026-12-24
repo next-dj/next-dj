@@ -155,6 +155,9 @@ It covers underscore-free methods that one ``next`` area calls on another, which
 :doc:`ports`
    ``next.ports`` for the narrow protocols one subsystem calls another through.
 
+:doc:`serializers`
+   ``next.serializers`` for the JSON of the values a project sends to client code.
+
 .. rubric:: Client runtime
 
 :doc:`client`
@@ -217,6 +220,7 @@ It covers underscore-free methods that one ``next`` area calls on another, which
    errors
    backends
    ports
+   serializers
    client
    client-extras
    settings

@@ -130,7 +130,7 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         "LAZY_COMPONENT_MODULES": False,
         "FORM_AUTODISCOVER": True,
         "FORM_ANCHOR_FILES": None,
-        "JS_CONTEXT_SERIALIZER": None,
+        "JSON_SERIALIZER": "next.serializers.DjangoJsonSerializer",
         "FORM_WIZARD_BACKEND": {
             "BACKEND": "next.forms.SessionFormWizardBackend",
             "OPTIONS": {},

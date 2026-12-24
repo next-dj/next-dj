@@ -85,6 +85,8 @@ Modules
    The builder also has ``morph_zone``, ``morph_foreign_zone``, and ``morph_url``, which render before recording.
    Each asks the page it renders, the intercepting page that serves the zone included, before the render and raises ``ForeignPageNotAuthorizedError`` on a refusal.
    It has ``add_asset`` for an asset the render did not collect and ``op`` for a registered project verb.
+   Every method settles its arguments at the call, a text through ``text_of`` of ``next.utils`` and a value through ``plain`` of ``next.serializers``, so ``Patch`` and ``Envelope`` hold plain data alone.
+   ``_wire_context`` reads the serializer of each key from ``contexts.published``, which builds the origin page context only for a keyless ``serialize=True`` provider.
 
 ``next.partial.envelope``.
    ``Patch``, ``Asset``, ``FormMeta``, and ``Envelope``, the value objects of the wire form.
@@ -110,7 +112,7 @@ Modules
    ``FormShaper``, the default ``ResponseShaper`` of every form backend.
 
 ``next.partial.errors``.
-   The exceptions a caller that breaks a wire contract meets, from ``UnknownZoneError`` and ``UnknownPatchOpError`` to ``ForeignPageNotAuthorizedError`` and ``UnsafeHrefError``.
+   The exceptions a caller that breaks a wire contract meets, from ``UnknownZoneError``, ``UnknownPatchOpError``, and ``PatchValueError`` to ``ForeignPageNotAuthorizedError`` and ``UnsafeHrefError``.
 
 ``next.partial.checks``.
    The checks package, split into ``backends``, ``forms``, ``intercepts``, ``more``, ``ops``, ``templates``, and ``zones``, with ``nodes`` holding the node walk the zone and form checks share.

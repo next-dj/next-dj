@@ -1,16 +1,16 @@
 """Pluggable protocol-backend contract and its JSON wire format implementation."""
 
-import json
 import re
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Final, TypeGuard, override
+from typing import TYPE_CHECKING, Any, Final, TypeGuard, cast, override
 
 from next.conf.shapes import require
+from next.serializers import dumps, loads
 
 from . import keys
 from .envelope import Envelope
 from .headers import CONTENT_TYPE
-from .stream import StreamMeta
+from .stream import StreamMeta, sse_event
 
 
 if TYPE_CHECKING:
@@ -28,16 +28,10 @@ def options_valid(value: object) -> TypeGuard[dict[str, Any] | None]:
     return value is None or isinstance(value, dict)
 
 
-def _sse_json_event(name: str, data: object) -> str:
-    """Encode one control event using compact JSON and standard SSE framing."""
-    payload = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
-    return f"event: {name}\ndata: {payload}\n\n"
-
-
 def _sse_data_event(name: str, data: dict[str, Any] | str) -> str:
     """Frame text as one `data:` line per line, and an object as compact JSON."""
     if not isinstance(data, str):
-        return _sse_json_event(name, data)
+        return sse_event(name, data)
     lines = "".join(f"data: {line}\n" for line in _LINE_BREAK.split(data))
     return f"event: {name}\n{lines}\n"
 
@@ -89,15 +83,15 @@ class PartialProtocolBackend(ABC):
 
     def sse_hello(self, frame: "Mapping[str, object]") -> str:
         """Serialize a stream handshake control frame in the fixed JSON schema."""
-        return _sse_json_event(keys.SSE_HELLO, frame)
+        return sse_event(keys.SSE_HELLO, frame)
 
     def sse_skip(self, frame: "Mapping[str, object]") -> str:
         """Serialize a filtered-message acknowledgment in the fixed JSON schema."""
-        return _sse_json_event(keys.SSE_SKIP, frame)
+        return sse_event(keys.SSE_SKIP, frame)
 
     def sse_end(self, frame: "Mapping[str, object]") -> str:
         """Serialize the terminal stream frame in the fixed JSON schema."""
-        return _sse_json_event(keys.SSE_END, frame)
+        return sse_event(keys.SSE_END, frame)
 
     @abstractmethod
     def deserialize_envelope(self, body: bytes) -> "Envelope":
@@ -115,14 +109,10 @@ class JsonPartialProtocolBackend(PartialProtocolBackend):
 
     content_type = CONTENT_TYPE
 
-    def _dumps(self, envelope: "Envelope") -> str:
-        """Serialise an envelope to a compact JSON string."""
-        return json.dumps(envelope.as_dict(), separators=(",", ":"), ensure_ascii=False)
-
     @override
     def serialize_envelope(self, envelope: "Envelope") -> bytes:
         """Serialize one envelope for an HTTP response body."""
-        return self._dumps(envelope).encode("utf-8")
+        return dumps(envelope.as_dict()).encode()
 
     @override
     def stream_data(
@@ -134,13 +124,13 @@ class JsonPartialProtocolBackend(PartialProtocolBackend):
         """
         frame = _stream_frame(envelope, meta)
         if self.content_type != CONTENT_TYPE:
-            return json.dumps(frame, separators=(",", ":"), ensure_ascii=False)
+            return dumps(frame)
         return frame
 
     @override
     def deserialize_envelope(self, body: bytes) -> "Envelope":
-        """Rebuild one envelope from a compact JSON response body."""
-        return Envelope.from_dict(json.loads(body.decode("utf-8")))
+        """Rebuild one envelope from a response body, refusing one no browser reads."""
+        return Envelope.from_dict(cast("dict[str, Any]", loads(body.decode())))
 
 
 __all__ = [
