@@ -145,6 +145,8 @@ The rule it enforces is stated in :doc:`style-guide`.
 ``docs/snippet_lint.py`` checks the code blocks themselves.
 It parses every Python code block with :mod:`ast` to catch a syntax error, flags a ``NEXT_FRAMEWORK`` key that ``next/conf/defaults.py`` does not define, and reports an unbalanced DJX or Django template tag in a template block.
 ``make docs-lint`` runs it after ``docs/prose_lint.py``, and the ``docs`` job runs it as its own "Check documentation code snippets" step.
+Both runs also cover the fenced code blocks of the agent skill under ``next/.agents/``.
+``tests/test_skills.py`` checks the skill itself, its format, its links, the check codes and attributes it names, and that the project its example files describe passes ``manage.py check`` and its own test.
 
 Support matrix
 --------------

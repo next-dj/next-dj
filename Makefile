@@ -242,7 +242,7 @@ dev-setup: # setup development environment
 
 docs-lint: # check the documentation prose and its code snippets
 	uv run python docs/prose_lint.py docs/content
-	uv run python docs/snippet_lint.py docs/content
+	uv run python docs/snippet_lint.py docs/content next/.agents
 
 docs: docs-lint # build documentation
 	uv run --group docs sphinx-build -aETW --keep-going -b html docs docs/_build

@@ -186,6 +186,7 @@ Coverage map
 ------------
 
 A change to ``next/`` code comes with a check of whether the corresponding documentation needs updating.
+The agent skill under ``next/.agents/skills/`` ships in the package and teaches the same API, so a change that alters a recommended pattern updates the reference file of its area there as well.
 The table below lists the public package, its primary narrative page, and its reference page.
 
 .. list-table::
