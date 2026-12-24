@@ -30,7 +30,7 @@ from next.partial.keys import KEY_ATTR, TARGET_ATTR
 from next.reads import Reading, Reads
 from next.testing import NextClient
 from tests.forms.actions import SimpleForm
-from tests.support import routed, write_page
+from tests.support import routed, touch_later, write_page
 from tests.support.access import COMPONENTS
 from tests.support.forms import serve_form_backends
 
@@ -219,13 +219,13 @@ class TestRenderInvalidPage:
         assert "<p>v1</p>" in first
         assert "<html>" in first
 
-        template_djx.write_text("<p>v2</p>")
+        touch_later(template_djx, "<p>v2</p>")
         second = backend.render_invalid_page(
             request, "simple_form", form, page_file_path=page_file
         )
         assert "<p>v2</p>" in second
 
-        layout.write_text("<main>{% template %}</main>")
+        touch_later(layout, "<main>{% template %}</main>")
         third = backend.render_invalid_page(
             request, "simple_form", form, page_file_path=page_file
         )

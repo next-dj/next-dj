@@ -1324,6 +1324,21 @@ class TestScopeLifetime:
         assert isinstance(failed, RuntimeError)
         assert CLOSED in str(failed)
 
+    async def test_closing_the_scope_takes_an_open_batch_before_its_window_ends(
+        self,
+    ) -> None:
+        loader = Loader(recording([]), window=3600)
+        scope = open_request()
+        waiter = asyncio.create_task(loader.load(1))
+        await polled(lambda: bool(scope._tree.slots))
+        batch = scope._tree.slots[_HUB].hub.cached(loader, 1).batch
+        taken: list[bool] = []
+        batch.closed.add_done_callback(lambda _: taken.append(batch.task.claimed))
+        await scope.close()
+        with pytest.raises(RuntimeError, match=CLOSED):
+            await waiter
+        assert taken == [True]
+
     async def test_closing_the_scope_wakes_a_thread_waiting_on_a_running_batch(
         self,
     ) -> None:

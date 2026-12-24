@@ -38,6 +38,7 @@ from tests.defer.coordinator.drivers.doubles import (
     LingeringPermits,
     RefusingPermits,
     ScriptedAdmission,
+    StartedPool,
     advancing_body,
     batches_of,
     consume_stream,
@@ -487,6 +488,28 @@ class TestAsyncDriver:
         assert html_of(item) == str(view)
         assert item.timing.lane is Lane.REQUEST
         assert executor.queued == []
+
+    async def test_a_unit_a_worker_runs_stays_with_it_as_a_queued_one_is_taken_over(
+        self, clock
+    ) -> None:
+        taken = threading.Event()
+
+        def queued() -> Rendered:
+            taken.set()
+            return ident_body()
+
+        executor = StartedPool()
+        coordinator = coordinator_over(executor)
+        with queue_timeout(1):
+            consuming = asyncio.ensure_future(
+                consume_stream(coordinator, ASGI, waking_body(taken), queued)
+            )
+            await until_loop(lambda: 1 in clock.armed)
+            clock.advance(1)
+            batches, view = await consuming
+        executor.join()
+        lanes = {html_of(item): item.timing.lane for item in items_of(batches).values()}
+        assert lanes == {"woken": Lane.POOL, str(view): Lane.REQUEST}
 
     async def test_a_queued_unit_waits_for_a_permit_to_be_taken_over(
         self, clock

@@ -586,10 +586,10 @@ The router
      - Navigate to ``url`` as a click would, resolving once the navigation settled or a form stopped it.
        A URL that names a place on the page on screen scrolls there on every call, without a request.
        ``replace`` replaces the history entry, ``scroll: false`` keeps the scroll position, and a URL the router does not take over loads hard.
-       Under the ``pages`` scope a call made before the route table has loaded loads hard as well, while a click waits for the table.
+       Under the ``pages`` scope a call made before the route table has loaded waits for the table, as a click does.
    * - ``prefetch(url)``
      - ``Promise<void>``
-     - Prefetch ``url`` into the cache a navigation applies, loading the ``intent`` bundle first when needed, whatever ``ROUTER["PREFETCH"]`` says, see :doc:`/content/topics/router/prefetch`.
+     - Prefetch ``url`` into the cache a navigation applies, waiting for the ``intent`` bundle and the route table first when needed, whatever ``ROUTER["PREFETCH"]`` says, see :doc:`/content/topics/router/prefetch`.
        A call made while a mutation is in flight resolves without a request.
    * - ``flush()``
      - ``void``

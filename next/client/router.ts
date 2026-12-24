@@ -956,8 +956,12 @@ export function createRouter(
         trip.target = new URL(layers.urlFor(doc.body), location.href);
       trip.replace = true;
     }
-    void (trip.passed ? navigate : decide)(trip);
+    void start(trip.passed, trip);
   }
+
+  // Set out at once for a page known to be one, else once the route table tells.
+  const start = (known: boolean | undefined, trip: Trip): Promise<void> =>
+    (known ? navigate : decide)(trip);
 
   // Stop the attempt of a visit for the mutations around it.
   function hold(trip: Trip): void {
@@ -1067,7 +1071,7 @@ export function createRouter(
     if (claimed === false) return;
     event.preventDefault();
     const how = { trigger, scroll: !trigger.closest(`[${ATTR_SCROLL}=preserve]`) };
-    void (claimed ? navigate : decide)(setOut(url, how));
+    void start(claimed, setOut(url, how));
   };
 
   const refreshKey = (): void => {
@@ -1156,13 +1160,18 @@ export function createRouter(
       const target = kernel.webUrl(href, doc);
       if (target === undefined) return;
       const url = new URL(target);
-      if (owned(url)) return navigate(setOut(url, options));
+      const claimed = claim(url);
+      if (claimed !== false) return start(claimed, setOut(url, options));
       if (jumps(url)) host.jump(target);
       else kernel.leave(target);
     },
     async prefetch(href) {
       const target = kernel.webUrl(href, doc);
-      if (target !== undefined) await (await loadIntent())?.prefetch(target);
+      if (target === undefined) return;
+      const made = await loadIntent();
+      // Without the table no page is known to be one, so nothing would be fetched.
+      await routing;
+      await made?.prefetch(target);
     },
     flush: () => flush(true),
     configure(options) {

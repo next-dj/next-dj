@@ -480,7 +480,9 @@ export function createPartial(deps: PartialDeps): Runtime {
       parse: (body: string) => wire.parseStream(contentType, body),
       refresh,
       dispatch: announce(adapters),
-      pageUrl: (el: Element) => layers.urlFor(el),
+      // A pop moves the address bar before its page lands, and a frame that names that
+      // address would pass for the answer of the pop.
+      pageUrl: (el: Element) => navigation.left() ?? layers.urlFor(el),
       release: (current: boolean) => assets.release(current),
     };
   }

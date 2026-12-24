@@ -83,7 +83,8 @@ class Liveness:
         with self._lock:
             held = self._reads.get(read.key)
             if held is not None and (
-                not held.answer.done() or (now < held.at + held.ttl and not read.force)
+                not held.answer.done()
+                or (now < held.at + held.ttl and not read.force and _answered(held))
             ):
                 return held
             answer = worker_pool.submit(read.reload, read.key[1])
@@ -92,8 +93,11 @@ class Liveness:
         return held
 
     def _settled(self, key: tuple[type, str], held: _Read, _done: object) -> None:
-        """Drop a read that failed or was cancelled, so the next caller reads again."""
-        if not held.answer.cancelled() and held.answer.exception() is None:
+        """Drop a read that failed or was cancelled, so it holds no traceback.
+
+        A caller woken before this callback runs starts a new read by itself.
+        """
+        if _answered(held):
             return
         with self._lock:
             if self._reads.get(key) is held:
@@ -103,6 +107,11 @@ class Liveness:
         """Forget every read, so the next recheck reads the store again."""
         with self._lock:
             self._reads.clear()
+
+
+def _answered(held: _Read) -> bool:
+    """Whether the store answered a read that ended, neither failed nor cancelled."""
+    return not held.answer.cancelled() and held.answer.exception() is None
 
 
 def _live(held: _Read, live: LiveIdentity | None) -> Live:

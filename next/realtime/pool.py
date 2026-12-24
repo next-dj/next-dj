@@ -152,11 +152,14 @@ class PoolThread:
             await outcome
 
     def _returned(self, loop: asyncio.AbstractEventLoop) -> None:
-        """Give the thread back from wherever its call ended, the lease on `loop`."""
-        self._pool.release(self._share)
+        """Give the thread back from wherever its call ended, the lease on `loop`.
+
+        The lease goes first, so no event after the release is refused over it.
+        """
         if self._lease is not None:
             with suppress(RuntimeError):
                 loop.call_soon_threadsafe(self._lease.give)
+        self._pool.release(self._share)
 
 
 class _Returning(Executor):

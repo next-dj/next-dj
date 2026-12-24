@@ -11,6 +11,7 @@ from e2e_support.browser import (
     applied_count,
     expect_no_partial_request,
     request_baseline,
+    stop_clock,
     wait_for_apply,
     wait_for_runtime,
 )
@@ -144,6 +145,7 @@ def test_the_polling_zone_refreshes_its_counters_on_its_own(
     page.clock.install()
     page.goto(base_url)
     wait_for_runtime(page)
+    stop_clock(page)
     before = stat_number(page, "Pages rendered")
 
     for _ in range(3):
@@ -177,6 +179,7 @@ def test_the_auto_refresh_picker_stops_and_restarts_the_totals_poll(
     choose_refresh(page, "5s")
     expect(page).to_have_url(f"{base_url}/?refresh=5s")
     expect(polled_totals(page)).to_have_attribute("data-next-poll", "5000")
+    stop_clock(page)
     since = len(next_probe.responses)
     with page.expect_response(is_totals_poll) as tick:
         page.clock.run_for(5_000)

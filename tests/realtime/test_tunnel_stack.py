@@ -46,9 +46,11 @@ from next.testing.realtime import (
 from tests.support.logs import logged
 from tests.support.realtime import (
     ROOM_AUTHORIZER_REF,
+    ServerClock,
     issue_session_ticket,
     signed_in_session,
 )
+from tests.support.waits import WAIT, until_loop
 
 
 _ORIGIN = "http://testserver"
@@ -570,20 +572,22 @@ async def _connect(
 
 
 async def test_sync_view_past_the_timeout_never_blocks_the_loop(
-    ticket: SocketTicket, csrf: tuple[str, str]
+    clock: ServerClock, ticket: SocketTicket, csrf: tuple[str, str]
 ) -> None:
     secret, token = csrf
     _SLOW.update(
         started=threading.Event(), release=threading.Event(), finished=threading.Event()
     )
     frame = _frame(_url("tunnel_slow"), {"csrfmiddlewaretoken": token})
-    # The view must start inside the timeout, which a slow runner's thread hops delay.
     tunnel = {"TIMEOUT": 1.0, "CONCURRENCY": 1}
     framework = {**settings.NEXT_FRAMEWORK, "REALTIME": {"TUNNEL": tunnel}}
     with override_settings(NEXT_FRAMEWORK=framework):
         communicator, _ = await _connect(_QuickSocket(), ticket, secret)
         await communicator.send_json_to({"type": "http", "id": "1", **frame})
-        assert await asyncio.to_thread(_SLOW["started"].wait, 5)
+        assert await asyncio.to_thread(_SLOW["started"].wait, WAIT)
+        clock.advance(1.0)
+        await until_loop(lambda: 1.0 + _QuickTunnel.grace in clock.armed)
+        clock.advance(_QuickTunnel.grace)
         first = await communicator.receive_json_from()
         await communicator.send_json_to({"type": "http", "id": "2", **frame})
         second = await communicator.receive_json_from()

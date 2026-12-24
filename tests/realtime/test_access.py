@@ -699,6 +699,28 @@ def test_a_failed_liveness_read_is_retried_by_the_next_caller(
     assert calls == ["k", "k"]
 
 
+class _Unheard(Future[object]):
+    def add_done_callback(self, fn: object) -> None:
+        del fn
+
+
+def test_a_caller_woken_before_a_failed_read_is_dropped_reads_again(
+    clock: ServerClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = _HeldPool()
+    monkeypatch.setattr(access_module, "worker_pool", pool)
+    cache = Liveness()
+    failed = _Unheard()
+    pool.submit = lambda *_args: failed
+    failed.set_exception(ConnectionError("k"))
+    with pytest.raises(ConnectionError):
+        cache.load(_read("k", _gone))
+    answered: Future[object] = Future()
+    answered.set_result(None)
+    pool.submit = lambda *_args: answered
+    assert cache.load(_read("k", _gone)) is None
+
+
 def test_a_check_reports_when_it_falls_due(clock: ServerClock) -> None:
     check = AccessCheck(
         ("a",),

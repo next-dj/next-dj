@@ -159,7 +159,7 @@ class TestComposedTemplateCache:
         djx.write_text("<h1>{{ title }}</h1>")
         page_instance.render(page_file, url_kwargs={"title": "One"})
         compiled = page_instance._templates.compiled[page_file]
-        djx.write_text("<h2>{{ title }}</h2>")
+        touch_later(djx, "<h2>{{ title }}</h2>")
         result = page_instance.render(page_file, url_kwargs={"title": "Two"})
         assert page_instance._templates.compiled[page_file] is not compiled
         assert "<h2>Two</h2>" in result
@@ -176,7 +176,7 @@ class TestComposedTemplateCache:
         page_file.write_text("x = 1")
         (page_dir / "template.djx").write_text("<p>body</p>")
         assert "<html>" in page_instance.render(page_file)
-        layout.write_text("<main>{% template %}</main>")
+        touch_later(layout, "<main>{% template %}</main>")
         assert "<main>" in page_instance.render(page_file)
 
     def test_register_template_drops_compiled_entry(
@@ -399,8 +399,9 @@ class TestTemplateStalenessGate:
         view = unified_view(page_instance, page_file)
         assert b"first" in view(build_zone_request("z")).content
 
-        (tmp_path / "layout.djx").write_text(
-            '<html>{% zone "z" %}<p>second</p>{% endzone %}{% template %}</html>'
+        touch_later(
+            tmp_path / "layout.djx",
+            '<html>{% zone "z" %}<p>second</p>{% endzone %}{% template %}</html>',
         )
 
         assert b"second" in view(build_zone_request("z")).content

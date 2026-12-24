@@ -19,6 +19,9 @@ WEBSOCKET_IMPLEMENTATION = "websockets-sansio"
 
 DRAIN_POLL_S = 0.01
 
+HANG_S = 30.0
+"""The seconds after which a server that does not answer counts as hung."""
+
 
 class LiveAsgiServer(uvicorn.Server):
     """Uvicorn server a browser suite drives from its own thread, cut and drained."""
@@ -34,7 +37,7 @@ class LiveAsgiServer(uvicorn.Server):
         """The origin the server listens on."""
         return f"http://{self.config.host}:{self.config.port}"
 
-    def drop_connections(self, timeout: float = 5.0) -> None:
+    def drop_connections(self, timeout: float = HANG_S) -> None:
         """Abort every open connection the way a cut network would."""
         loop = self.loop
         if loop is None:
@@ -46,7 +49,7 @@ class LiveAsgiServer(uvicorn.Server):
             aborted.cancel()
             pytest.fail(f"the ASGI server did not cut its connections in {timeout}s.")
 
-    def drain(self, timeout: float = 5.0) -> None:
+    def drain(self, timeout: float = HANG_S) -> None:
         """Wait until the browser closed every connection and each request finished.
 
         A request the browser dropped still runs to its `request_finished` here.
@@ -109,14 +112,14 @@ def serve_asgi(
     except BaseException:
         sock.close()
         raise
-    if not server.ready.wait(timeout=5):
+    if not server.ready.wait(timeout=HANG_S):
         died = not thread.is_alive()
         server.should_exit = True
         thread.join(timeout=5)
         sock.close()
         if died:
             pytest.fail("uvicorn exited while starting the ASGI app.")
-        pytest.fail("uvicorn did not start the ASGI app within 5 seconds.")
+        pytest.fail("uvicorn did not start the ASGI app in time.")
     try:
         yield server
     finally:

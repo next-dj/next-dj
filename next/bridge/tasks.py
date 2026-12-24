@@ -38,11 +38,16 @@ class StealableTask[R]:
         self._hook: tuple[Callable[[], object], threading.Lock] | None = None
         self.future: Future[R] = Future()
 
+    @property
+    def claimed(self) -> bool:
+        """Whether a claimant took the work, true before the future says it runs."""
+        return self._claim.locked()
+
     def when_claimed(self, hook: Callable[[], object]) -> None:
         """Call `hook` once, when the work is claimed or its future ends unclaimed."""
         self._hook = (hook, brief_lock())
         self.future.add_done_callback(self._ended)
-        if self._claim.locked():
+        if self.claimed:
             self._fire()
 
     def claim(self) -> bool:

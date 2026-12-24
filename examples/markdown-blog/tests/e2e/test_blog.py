@@ -3,6 +3,7 @@ from blog.posts import load_post
 from e2e_support.browser import (
     PageProbe,
     assert_same_document,
+    hold_requests,
     mark_document,
     wait_for_runtime,
 )
@@ -190,11 +191,6 @@ def serve_tall(route: Route) -> None:
 def test_a_return_to_a_full_height_page_restores_its_scroll_as_the_page_grows(
     page: Page, base_url: str
 ) -> None:
-    held: list[Route] = []
-
-    def hold(route: Route) -> None:
-        held.append(route)
-
     def inject(route: Route) -> None:
         body = route.fetch().text()
         body = body.replace("</head>", f"{FULL_HEIGHT}</head>")
@@ -209,8 +205,7 @@ def test_a_return_to_a_full_height_page_restores_its_scroll_as_the_page_grows(
     page.evaluate("() => scrollTo(0, 2000)")
     page.wait_for_function("() => scrollY === 2000")
 
-    page.unroute(f"{base_url}/tall.svg", serve_tall)
-    page.route(f"{base_url}/tall.svg", hold)
+    tall = hold_requests(page, f"{base_url}/tall.svg")
     page.goto(f"{base_url}/posts/welcome/")
     wait_for_runtime(page)
     page.go_back(wait_until="commit")
@@ -218,6 +213,5 @@ def test_a_return_to_a_full_height_page_restores_its_scroll_as_the_page_grows(
     expect(page.locator("img[src='/tall.svg']")).to_have_count(1)
     assert page.evaluate("() => document.documentElement.scrollHeight") < 2000
 
-    for route in held:
-        serve_tall(route)
+    tall.release()
     page.wait_for_function("() => scrollY === 2000")

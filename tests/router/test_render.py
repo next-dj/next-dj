@@ -133,8 +133,8 @@ class TestRouterScripts:
         assert share.finish is str.strip
         assert share.enclose is not None
         assert share.enclose("x") == "<!--nx:a 5ea1-->x<!--/nx:a 5ea1-->"
-        assert share.after is not None
-        assert share.after("n1") == (
+        assert share.before is not None
+        assert share.before("n1") == (
             '<script type="application/json" data-next-layouts nonce="n1">'
             '"nx:layouts 5ea1"</script>'
         )

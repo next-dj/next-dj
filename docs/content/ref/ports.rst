@@ -64,7 +64,7 @@ The parts of a ``ScriptShare`` merge in rank order.
 * ``head`` holds tags written before ``</head>``.
 * ``entries`` holds payload values of this request alone, written by the default serializer whatever ``JSON_SERIALIZER`` names.
 * ``shared`` holds encoded entries every request of one configuration repeats, written after ``$chunks`` and escaped once per value.
-* ``after`` writes markup after the init script, given the request nonce.
+* ``before`` writes markup ahead of the init script, given the request nonce, so a bundle the init script boots finds it in the document.
 * ``eager`` names declared bundles the page needs at once, their tags first and loaded ``async``.
 * ``bundles`` names declared bundles the page needs, loaded as its urgency says.
 * ``listed`` names the optional ``$chunks`` entries the page turns on, such as ``ws``.

@@ -3,12 +3,14 @@ from e2e_support.browser import (
     PageProbe,
     applied_count,
     assert_same_document,
+    hold_requests,
     mark_document,
     wait_for_apply,
+    wait_for_prefetch,
     wait_for_runtime,
 )
 from kanban.models import Board
-from playwright.sync_api import Locator, Page, Request, Route, expect
+from playwright.sync_api import Locator, Page, Request, expect
 
 
 pytestmark = pytest.mark.e2e
@@ -114,12 +116,7 @@ def test_the_peek_shows_its_loading_state_until_the_summary_arrives(
     page: Page, base_url: str, board: Board
 ) -> None:
     open_index(page, base_url)
-    held: list[Route] = []
-
-    def hold(route: Route) -> None:
-        held.append(route)
-
-    page.route(f"{base_url}/board/{board.pk}/", hold)
+    summary = hold_requests(page, f"{base_url}/board/{board.pk}/")
 
     peek_link(page, board).click()
 
@@ -130,8 +127,7 @@ def test_the_peek_shows_its_loading_state_until_the_summary_arrives(
     )
     expect(dialog.locator("[data-board-peek]")).to_have_count(0)
 
-    for route in held:
-        route.continue_()
+    summary.release()
 
     expect(dialog.locator("[data-board-peek]")).to_be_visible()
     expect(dialog.locator("[data-board-peek-loading]")).to_have_count(0)
@@ -144,6 +140,7 @@ def test_a_hovered_peek_opens_filled_with_the_prefetched_summary(
     page: Page, base_url: str, board: Board, next_probe: PageProbe
 ) -> None:
     open_index(page, base_url)
+    wait_for_prefetch(page)
     link = peek_link(page, board)
 
     with page.expect_response(lambda response: layer_prefetch(response.request)):

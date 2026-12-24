@@ -291,7 +291,7 @@ class TestPageHasTemplateAndLazyRender:
         djx.write_text("<h1>{{ title }}</h1>")
         result1 = page_instance.render(page_file, url_kwargs={"title": "First"})
         assert "First" in result1
-        djx.write_text("<h2>{{ title }}</h2>")
+        touch_later(djx, "<h2>{{ title }}</h2>")
         result2 = page_instance.render(page_file, url_kwargs={"title": "Second"})
         assert "<h2>Second</h2>" in result2
 

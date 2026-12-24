@@ -60,6 +60,8 @@ export interface Navigation {
    * pop the answerer takes is announced by the commit that claims its page.
    */
   popped(during: () => string | undefined): void;
+  /** The path a taken pop leaves, its page on screen until the answer lands. */
+  left(): string | undefined;
 }
 
 /** The page a popstate lands on and what to do once the navigation has recorded it. */
@@ -179,6 +181,7 @@ export function createNavigation(deps: NavigationDeps): Navigation {
 
   return {
     current,
+    left: () => taken?.from.path,
     hold(owner, href, onCommit) {
       // The fragment too, so a revert lands on the anchor the page was scrolled to.
       const entry = {

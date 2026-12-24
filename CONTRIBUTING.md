@@ -141,7 +141,7 @@ Run **`make ci`**. It runs, in order: `lint`, `type-check`, `build-js`, `lint-js
 GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) additionally:
 
 - Builds the wheel in a dedicated `build` job, then runs the test matrix against the installed wheel (not `uv run`). See [.github/workflows/test-matrix.yml](.github/workflows/test-matrix.yml). Python 3.12–3.15 × Django 5.2–6.1 with matrix exclusions.
-- Builds docs with warnings as errors (`sphinx-build -W --keep-going`) and runs linkcheck.
+- Builds docs with warnings as errors (`sphinx-build -W --keep-going`). The link check runs weekly in [.github/workflows/links.yml](.github/workflows/links.yml), not on a pull request.
 - Runs `test-source` on a full checkout: the tests that compare the core with `next/client/` and `docs/` skip in the sparse matrix checkout, and this job fails if any of them skips.
 - Runs the `security` job: typos and `uv-lock` via pre-commit.
 - On pull requests: dependency review (`dependency-review` job).

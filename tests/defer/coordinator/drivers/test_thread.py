@@ -176,12 +176,22 @@ class TestThreadDriver:
         lanes = {timing.lane for timing in timings_of(batches).values()}
         assert lanes == {Lane.POOL, Lane.REQUEST}
 
-    def test_a_stream_steals_nothing_while_its_own_unit_runs(self) -> None:
+    def test_a_stream_steals_nothing_while_its_own_unit_runs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         log: list[str] = []
+        blocked = threading.Event()
+        block = thread.wait
+
+        def blocking(*args: object, **kwargs: object) -> None:
+            blocked.set()
+            block(*args, **kwargs)
+
+        monkeypatch.setattr(thread, "wait", blocking)
 
         def running() -> Rendered:
             log.append("running")
-            time.sleep(QUIET)
+            blocked.wait(WAIT)
             log.append("ran")
             return Rendered("running", "")
 

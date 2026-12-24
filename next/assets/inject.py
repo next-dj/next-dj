@@ -122,7 +122,7 @@ class _Parts:
     """
 
     __slots__ = (
-        "after",
+        "before",
         "eager",
         "enclose",
         "entries",
@@ -139,7 +139,7 @@ class _Parts:
         self.head = ""
         self.entries: Mapping[str, object] = _NO_ENTRIES
         self.shared: tuple[str, ...] = ()
-        self.after: tuple[Callable[[str | None], str], ...] = ()
+        self.before: tuple[Callable[[str | None], str], ...] = ()
         self.eager: tuple[str, ...] = ()
         self.needs: tuple[str, ...] = ()
         self.listed: frozenset[str] = frozenset()
@@ -153,8 +153,8 @@ class _Parts:
                 self.entries = {**self.entries, **share.entries}
             if share.shared:
                 self.shared += (share.shared,)
-            if share.after is not None:
-                self.after += (share.after,)
+            if share.before is not None:
+                self.before += (share.before,)
             if share.eager or share.bundles or share.listed:
                 self._need(share)
             if share.enclose or share.finish or share.stylesheet:
@@ -549,8 +549,9 @@ class PlaceholderInjector:
             shared=render.parts.shared,
             nonce=nonce,
         )
-        if after := render.parts.after:
-            init_payload += "".join(write(nonce) for write in after)
+        # The init script boots a bundle that already landed, which reads only above it.
+        if before := render.parts.before:
+            init_payload = "".join(write(nonce) for write in before) + init_payload
         tag = builder.script_tag(render.runtime_url, nonce=nonce)
         next_scripts = f"{tag}\n{bundles}{init_payload}\n"
         return next_scripts + user_tags if user_tags else next_scripts

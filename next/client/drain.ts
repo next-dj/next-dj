@@ -208,11 +208,13 @@ export function createDrain(
     while (queue.length > 0 && spent < BUDGET) {
       const size = Math.max(1, Math.floor((BUDGET - spent) / cost));
       const batch = queue.splice(0, size);
+      const waiting = applying;
       const before = performance.now();
       applyBatch(batch);
       const after = performance.now();
       // An apply waiting on its stylesheets ran nothing yet, so it teaches no cost.
-      if (after > before) cost = (after - before) / batch.length;
+      if (after > before && applying === waiting)
+        cost = (after - before) / batch.length;
       spent = after - start;
     }
     if (queue.length > 0) schedule();

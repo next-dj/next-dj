@@ -157,7 +157,7 @@ class ThreadDriver(Driver):
         """Whether a unit of this response runs on a worker right now."""
         for run in self._running:
             work = run.work
-            if work is not None and work.future.running():
+            if work is not None and work.claimed and not work.future.done():
                 return True
         return False
 

@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 
 _ROUTER_ENTRY: Final = f"{json.dumps(ROUTER_PAYLOAD_KEY)}:"
+_SCRIPT_END: Final = "</script>"
 
 
 class Routing:
@@ -100,14 +101,16 @@ class Routing:
             html, response_id, layout_ids(self.file_path), backend, fixed
         )
         mark = self.render.mark
-        # The layouts block closes the page, so the search starts from its end.
+        # The layouts block stands near the end, so the search starts from there.
         at = html.rfind(mark)
         hidden = NOTHING
         if at >= 0:
             entries = layout_entries(layouts, response_id)
             payload = json.dumps(entries, separators=(",", ":"))
             html = f"{html[:at]}{payload}{html[at + len(mark) :]}"
-            hidden = (html.rfind(_ROUTER_ENTRY, 0, at), at)
+            # The init script that holds the entry follows the block.
+            start = html.find(_ROUTER_ENTRY, at)
+            hidden = (start, html.find(_SCRIPT_END, start))
         if not self.fragments:
             html = marked_links(html, self.request, hidden)
         self.html = html

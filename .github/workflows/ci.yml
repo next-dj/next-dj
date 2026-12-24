@@ -21,6 +21,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -56,7 +57,7 @@ jobs:
       packages: read
     uses: ./.github/workflows/test-matrix.yml
     with:
-      test-command: "uv run --no-project pytest tests/ -n auto -v --junitxml=junit.xml --cov=next --cov-report=xml --cov-report=term-missing --cov-fail-under=100"
+      test-command: "uv run --no-project pytest tests/ -n auto -v -o faulthandler_timeout=120 --junitxml=junit.xml --cov=next --cov-report=xml --cov-report=term-missing --cov-fail-under=100"
       upload-codecov: true
     secrets: inherit
 
@@ -67,6 +68,7 @@ jobs:
 
   test-compat:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup-python-uv
@@ -107,6 +109,7 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup-python-uv
@@ -117,6 +120,7 @@ jobs:
 
   type-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup-python-uv
@@ -125,6 +129,7 @@ jobs:
 
   security:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup-python-uv
@@ -135,6 +140,7 @@ jobs:
 
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       DJANGO_SETTINGS_MODULE: django.conf.global_settings
     steps:
@@ -146,13 +152,19 @@ jobs:
         run: uv run python docs/snippet_lint.py docs/content next/.agents
       - name: Install docs dependencies as Read the Docs does
         run: uv sync --frozen --no-dev --group docs
+      # A warning fails the build, and so would a documentation host that is down, so the
+      # inventories come from the cache whatever their age and leave it with the lockfile.
+      - name: Cache the intersphinx inventories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: docs/_build/.doctrees/__intersphinx_cache__
+          key: intersphinx-${{ hashFiles('docs/conf.py', 'uv.lock') }}
       - name: Build documentation (fail on warnings)
-        run: uv run --no-sync sphinx-build -T -W --keep-going -b html docs docs/_build
-      - name: Check documentation links
-        run: uv run --no-sync sphinx-build -b linkcheck docs docs/_build
+        run: uv run --no-sync sphinx-build -T -W --keep-going -D intersphinx_cache_limit=-1 -b html docs docs/_build
 
   test-js:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -188,6 +200,7 @@ jobs:
 
   dependency-review:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: github.event_name == 'pull_request'
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -422,7 +422,7 @@ The reader is a context manager of both kinds.
        assert patches.json()["topic"] == "poll:1"
        assert len(published) == 1
 
-``WebSocketCommunicator(app, path, headers=(), subprotocols=(), *, timeout=1)`` drives any ASGI application through one WebSocket connection.
+``WebSocketCommunicator(app, path, headers=(), subprotocols=(), *, timeout=10)`` drives any ASGI application through one WebSocket connection.
 The ``timeout`` in seconds belongs to the constructor and bounds every receive and every wait below, because a receive that times out ends the application.
 ``subscribe(ticket, last_seq=None)`` sends the ``sub`` frame of a ``SocketTicket`` and returns the ``hello`` frame as a dict.
 ``send_up(topic, name, data=None)`` sends an ``up`` event with a fresh id and returns ``None`` once the handler ran, or the ``UpstreamError`` its ``ack`` names.

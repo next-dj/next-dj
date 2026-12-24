@@ -7,6 +7,7 @@ from e2e_support.browser import (
     PageProbe,
     expect_no_partial_request,
     request_baseline,
+    stop_clock,
     wait_for_runtime,
 )
 from playwright.sync_api import Page, expect
@@ -26,6 +27,7 @@ RECORD_GAPS = """() => {
     window.Next.on("next:stream-gap", (gap) => window.gaps.push(gap));
 }"""
 COUNT_GAPS = "() => window.gaps.length"
+RECONNECT_MS = 30_000
 STREAM = re.compile(r"/stream/$")
 WEBSOCKET = re.compile(r"/_next/ws/$")
 
@@ -129,6 +131,7 @@ def test_an_offline_tab_catches_up_through_replay_without_a_zone_get(
     cut_network: Callable[[], None],
 ) -> None:
     tabs = tabs_or_spaces.choices.get(text="Tabs")
+    page.clock.install()
     open_poll(page, base_url, tabs_or_spaces)
     cast_vote(tabs_or_spaces, tabs)
     expect(page.locator(ANNOUNCEMENT)).to_have_text("1 total votes")
@@ -139,13 +142,17 @@ def test_an_offline_tab_catches_up_through_replay_without_a_zone_get(
     requests = record(page, "request")
     sockets = record(page, "websocket")
 
+    stop_clock(page)
     page.context.set_offline(True)
     cut_network()
     cast_vote(tabs_or_spaces, tabs)
     cast_vote(tabs_or_spaces, tabs)
     page.context.set_offline(False)
+    page.clock.resume()
 
-    expect(page.locator(ANNOUNCEMENT)).to_have_text("3 total votes")
+    expect(page.locator(ANNOUNCEMENT)).to_have_text(
+        "3 total votes", timeout=RECONNECT_MS
+    )
     expect_no_partial_request(page, next_probe, baseline)
     fetched = [
         request.url

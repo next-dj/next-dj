@@ -9,6 +9,7 @@ from e2e_support.browser import (
     mark_document,
     request_baseline,
     wait_for_apply,
+    wait_for_prefetch,
     wait_for_runtime,
 )
 from playwright.sync_api import Page, Request, expect
@@ -79,7 +80,7 @@ def test_a_hover_while_a_link_is_created_keeps_no_list_without_it(
 ) -> None:
     page.clock.install()
     page.goto(base_url)
-    wait_for_runtime(page)
+    wait_for_prefetch(page)
     prefetched: list[Request] = []
 
     def record(request: Request) -> None:

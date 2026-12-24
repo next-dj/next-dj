@@ -38,7 +38,7 @@ from tests.support.realtime import (
     silent_schedule,
 )
 from tests.support.starts import Request, held, spied_starts
-from tests.support.waits import WAIT, until_loop
+from tests.support.waits import WAIT, until, until_loop
 
 
 def _identify(user: object, topic: str) -> dict[str, object]:
@@ -193,13 +193,14 @@ def test_the_schedule_thread_starts_outside_the_context_of_the_caller(
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_a_closed_schedule_publishes_the_pending_topics_and_joins_its_thread(
-    *, asynchronous: bool
+    clock: ServerClock, *, asynchronous: bool
 ) -> None:
     published: list[str] = []
     schedule = PresenceSchedule(published.append)
     schedule.schedule("room:1", 60)
     thread = schedule._thread
     assert thread is not None
+    until(lambda: 60 in clock.armed)
 
     async def publish(topic: str) -> None:
         published.append(topic)

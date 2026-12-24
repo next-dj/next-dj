@@ -1479,7 +1479,10 @@ class TestRoutedRender:
         assert (
             f'"$router":{{"scope":"all","boundaries":"{BOUNDARIES_URL}",'
             f'"intent":"{INTENT_URL}"}}}});</script>'
+        ) in out
+        assert (
             '<script type="application/json" data-next-layouts>[]</script>'
+            "<script data-next-init>Next._init("
         ) in out
         assert f'src="{BOUNDARIES_URL}"' not in out
         assert f'src="{INTENT_URL}"' not in out
@@ -1723,7 +1726,7 @@ class TestPageScriptProviders:
                 head="<meta late>",
                 entries={"$late": 2},
                 shared='"$b":2',
-                after=lambda nonce: f"<i late {nonce}>",
+                before=lambda nonce: f"<i late {nonce}>",
             ),
         )
         early = _Provider(
@@ -1733,14 +1736,14 @@ class TestPageScriptProviders:
                 head="<meta early>",
                 entries={"$early": 1},
                 shared='"$a":1',
-                after="<i early>".format,
+                before="<i early>".format,
             ),
         )
         out = self._inject(fresh_manager, late, early)
         assert "<meta early>\n<meta late>\n" in out.split("</head>")[0]
         payload = out.split("Next._init(", 1)[1].split(");</script>", 1)[0]
         assert list(json.loads(payload)) == ["$early", "$late", "$chunks", "$a", "$b"]
-        assert ");</script><i early><i late None>\n" in out
+        assert "<i early><i late None><script data-next-init>Next._init(" in out
 
     def test_a_provider_that_does_not_apply_is_never_asked(
         self, fresh_manager: AssetManager

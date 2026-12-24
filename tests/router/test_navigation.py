@@ -30,6 +30,7 @@ from next.partial.patches import Envelope
 from next.requests import Purpose, next_of
 from next.router import Cut, CutKind, Divergence, router_clear, router_cleared
 from next.router.declarations import RouterOptions
+from next.router.links import CONTAINERS
 from next.router.markers import ClientLayouts, LayoutKey, ScannedLayout, ScannedPage
 from next.router.navigation import (
     CLEAR,
@@ -335,6 +336,12 @@ class TestRoutingLinksOff:
             assert finish(NAV) is NAV
 
 
+def _booted(held: Routing) -> str:
+    entry = f'{{"$router":{held.render.encoded()}}}'
+    init = f"<script data-next-init>Next._init({entry});</script>"
+    return f"{held.render.layouts(None)}{init}"
+
+
 @pytest.mark.usefixtures("router_on")
 class TestRouting:
     """The routed render state while the router is on."""
@@ -381,26 +388,24 @@ class TestRouting:
     def test_the_router_entry_opens_no_container(self, tmp_path: Path, rf) -> None:
         request = rf.get("/docs/")
         held = Routing(request, tmp_path / "page.py", Purpose.DOCUMENT)
-        entry = held.render.encoded()
-        script = f'<script>({{"$router":{entry},"$layouts":{held.render.mark}}})'
-        html = f'<body><p><a href="/docs/">D</a></p>{script}</script></body>'
+        html = f'<body><p><a href="/docs/">D</a></p>{_booted(held)}</body>'
         with mock.patch.object(request, "get_full_path") as path:
             done = held.finish(html)
         path.assert_not_called()
         assert done == html.replace(held.render.mark, "[]")
-        assert '"[data-next-nav]"' in entry
+        assert '"[data-next-nav]"' in held.render.encoded()
 
+    @pytest.mark.parametrize("containers", [CONTAINERS, ("nav",)], ids=["all", "tag"])
     @pytest.mark.parametrize("before", [True, False])
     def test_a_container_beside_the_router_entry_is_marked(
-        self, tmp_path: Path, rf, *, before: bool
+        self, tmp_path: Path, rf, containers: tuple[str, ...], *, before: bool
     ) -> None:
-        held = Routing(rf.get("/docs/"), tmp_path / "page.py", Purpose.DOCUMENT)
-        script = (
-            f'<script>({{"$router":{held.render.encoded()},'
-            f'"$layouts":{held.render.mark}}})</script>'
-        )
-        body = f"{NAV}{script}" if before else f"{script}{NAV}"
-        done = held.finish(f"<html><body>{body}</body></html>")
+        router = {"ENABLED": True, "ACTIVE_LINKS": {"CONTAINERS": containers}}
+        with override_next_settings(ROUTER=router):
+            held = Routing(rf.get("/docs/"), tmp_path / "page.py", Purpose.DOCUMENT)
+            script = _booted(held)
+            body = f"{NAV}{script}" if before else f"{script}{NAV}"
+            done = held.finish(f"<html><body>{body}</body></html>")
         shell = held.settled(done)
         assert DOCS_MARKED in done
         start, end = shell.body or (0, 0)

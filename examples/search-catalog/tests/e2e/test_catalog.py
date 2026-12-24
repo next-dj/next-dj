@@ -7,6 +7,7 @@ from e2e_support.browser import (
     assert_same_document,
     expect_no_partial_request,
     mark_document,
+    type_at_once,
     wait_for_apply,
     wait_for_runtime,
 )
@@ -90,7 +91,7 @@ def test_a_burst_of_keystrokes_collapses_into_one_request(
     open_listing(page, base_url)
 
     seen = applied_count(page)
-    page.locator(SEARCH).press_sequentially("Item 1", delay=20)
+    type_at_once(page.locator(SEARCH), "Item 1")
     wait_for_apply(page, seen)
 
     expect(page.locator(SEARCH)).to_have_value("Item 1")
@@ -193,7 +194,7 @@ def test_the_sentinel_walks_the_pages_once_and_then_retires(
     page.locator(SENTINEL).click()
 
     seen = applied_count(page)
-    page.locator(SEARCH).press_sequentially("iph", delay=30)
+    type_at_once(page.locator(SEARCH), "iph")
     wait_for_apply(page, seen)
 
     settled = [

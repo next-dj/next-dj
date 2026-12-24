@@ -1304,6 +1304,41 @@ describe("createPartial surface", () => {
     expect(document.title).toBe("Inbox (4)");
   });
 
+  it("a stream frame leaves a pop still on its way to the answer of the pop", () => {
+    window.history.replaceState(null, "", "/list/");
+    document.title = "List";
+    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+    const source = mockSource();
+    let back: (() => void) | undefined;
+    partial._configure({
+      document,
+      source: source.adapter,
+      visibility: manualVisibility(),
+      popstate: {
+        listen(handler) {
+          back = handler;
+          return () => undefined;
+        },
+      },
+    });
+    kernelOf(partial).serve("pop", () => ["/detail/", () => undefined]);
+    partial.stream.scan(document);
+    const moves = () =>
+      dispatched
+        .filter(({ event }) => event === "next:navigated")
+        .map(({ detail }) => [detail.action, detail.title]);
+    window.history.replaceState(null, "", "/detail/");
+    back!();
+    source.opened[0]!.message(ENVELOPE_OK);
+    expect(moves()).toEqual([]);
+    partial.apply(
+      { version: "v1", ops: [{ op: "meta", title: "Detail" }] },
+      { owner: "/detail/" },
+    );
+    expect(moves()).toEqual([["pop", "Detail"]]);
+    window.history.replaceState(null, "", "/");
+  });
+
   it("an SSE resume re-GETs the zones of the page through the wire", async () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
