@@ -18,7 +18,7 @@ from next.forms.markers import CleanedDataProvider, FormProvider
 from next.introspect import loading
 from next.pages.context import ContextByNameProvider
 from next.testing import capture_signals
-from next.urls import QueryParamProvider, UrlKwargsProvider
+from next.urls import UrlKwargsProvider
 from tests.support import DeferringProvider, restored_provider_registry
 
 
@@ -155,10 +155,10 @@ class TestResolverSync:
         assert (
             _index_of(planned, ContextByNameProvider)
             < _index_of(planned, middle)
-            < _index_of(planned, FormProvider)
+            < _index_of(planned, CleanedDataProvider)
         )
         assert _index_of(planned, last) == len(planned._providers) - 1
-        assert _index_of(planned, QueryParamProvider) < _index_of(planned, last)
+        assert _index_of(planned, UrlKwargsProvider) < _index_of(planned, last)
 
     def test_equal_priority_keeps_definition_order(self) -> None:
         planned = DependencyResolver()

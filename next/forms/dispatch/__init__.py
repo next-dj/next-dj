@@ -2,12 +2,13 @@
 
 import logging
 import time
+from copy import copy
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from django.core.exceptions import BadRequest
-from django.db.models import Model
+from django.db.models import Model, QuerySet
 from django.http import (
     HttpResponse,
     HttpResponseBadRequest,
@@ -19,11 +20,12 @@ from next.boundaries.failures import kind_of
 from next.conf.settings import refuse_mistyped
 from next.deps import UnboundObjectError, bind_dep_cache
 from next.deps.resolver import current_resolver
-from next.forms.build import construct_form, form_for_class, resolve_form_class
+from next.forms.build import build_form, resolve_form_class
 from next.forms.errors import SessionRotationError
 from next.forms.formsets import error_field_names, error_message_count
 from next.forms.idempotency import run_once
 from next.forms.origin import form_origin
+from next.forms.rendering import forget_edited, render_origin_page
 from next.forms.signals import (
     action_dispatched,
     form_validation_failed,
@@ -41,7 +43,7 @@ from next.forms.transport import (
 )
 from next.forms.uid import posted_origin_path
 from next.pages import page
-from next.pages.grants import forget_result, spend_grants
+from next.pages.grants import spend_grants
 from next.pages.graph import GuardAnswer
 from next.pages.responses import frame_page_response
 from next.permissions.markers import OPEN
@@ -64,6 +66,7 @@ from .permissions import (
     enforce_view_permissions,
     guard_rule,
     object_permissions,
+    produced_rule,
 )
 from .responses import (
     HTTP_ERROR_FLOOR,
@@ -98,11 +101,13 @@ if TYPE_CHECKING:
     from next.permissions.markers import AccessRule
 
     from .permissions import DenialReason, HookLayer
+    from .responses import SuccessMessageSource
 
 
 logger = logging.getLogger(__name__)
 
 _SERVER_ERROR: Final = 500
+_ROWS: Final = (Model, QuerySet)
 
 
 class FormActionDispatch:
@@ -405,7 +410,8 @@ class FormActionDispatch:
     ) -> "HttpResponseBase | ActionOutcome":
         """Resolve the form class, then bind and dispatch.
 
-        A class a factory produced answers its view check here, inside the transaction.
+        A class a factory produced answers its `Meta` guard and its view check here,
+        inside the transaction.
         """
         declared = meta.form_class
         resolved_form_class, init_kwargs = resolve_form_class(
@@ -415,7 +421,13 @@ class FormActionDispatch:
             (state.dep_cache, state.dep_stack),
             action_name=action_name,
         )
+        produced = OPEN
         if not isinstance(declared, type):
+            produced = produced_rule(resolved_form_class, meta)
+            login = check_login(request, produced)
+            if login is not None:
+                return login
+            check_permissions(request, produced)
             denial = enforce_view_permissions(resolved_form_class, request, state)
             if denial is not None:
                 return denial
@@ -424,7 +436,10 @@ class FormActionDispatch:
             handler=meta.handler,
             form_class=resolved_form_class,
             init_kwargs=init_kwargs,
-            object_permissions=object_permissions(state.guard),
+            object_permissions=(
+                *object_permissions(state.guard),
+                *object_permissions(produced),
+            ),
         )
         return FormActionDispatch._dispatch_with_form(backend, request, params, state)
 
@@ -468,19 +483,15 @@ class FormActionDispatch:
         params: "_FormDispatchParams",
         state: "DispatchState",
     ) -> "HttpResponseBase | ActionOutcome":
-        if params.init_kwargs:
-            form = construct_form(
-                params.form_class, params.init_kwargs, request=request
-            )
-        else:
-            form = form_for_class(
-                params.form_class,
-                request,
-                state.url_kwargs,
-                deps=(state.dep_cache, state.dep_stack),
-                bound=True,
-                action_name=params.action_name,
-            )
+        form = build_form(
+            params.form_class,
+            params.init_kwargs,
+            request,
+            state.url_kwargs,
+            deps=(state.dep_cache, state.dep_stack),
+            bound=True,
+            action_name=params.action_name,
+        )
         enforce_registered_permissions(form, request, params.object_permissions, state)
         denial = enforce_object_permissions(form, request, state)
         if denial is not None:
@@ -492,8 +503,7 @@ class FormActionDispatch:
             return validated
         if not form.is_valid():
             state.emit_form_validation_failed(request, params.action_name, form)
-            state.forget_rows(request, getattr(form, "instance", None))
-            return state.invalid(params.action_name, form)
+            return state.invalid(request, params.action_name, form)
 
         spend_grants(request)
         answered: Callable[..., object]
@@ -520,7 +530,7 @@ class FormActionDispatch:
         raw = refusable(answered, resolved, form)
         duration_ms = (time.perf_counter() - start) * 1000
         result = normalize_handler_response(raw, answered)
-        state.succeed(request, form, dict(form.cleaned_data), rerenders=result is None)
+        state.succeed(request, form, rerenders=result is None)
         state.reports.append(
             partial(
                 state.emit_action_dispatched,
@@ -549,7 +559,8 @@ class FormActionDispatch:
         if outcome.kind == ActionOutcomeKind.INVALID:
             if outcome.page_path is None:
                 raise BadRequest(NO_ORIGIN_PAGE)
-            html = backend.render_invalid_page(
+            html = render_origin_page(
+                backend,
                 request,
                 outcome.action_name,
                 outcome.form,
@@ -684,15 +695,20 @@ class DispatchState:
         self,
         request: "HttpRequest",
         source: object,
-        cleaned_data: dict[str, Any],
         *,
         rerenders: bool,
+        merged: dict[str, Any] | None = None,
     ) -> None:
         """Flash the success message of `source` once the action commits.
 
-        An in-place re-render shows it, so it goes ahead of the response there.
+        It reads a copy of the data `source` cleaned, or what a wizard `merged`. An
+        in-place re-render shows it, so it goes ahead of the response there.
         """
-        flash: Effect = partial(send_success_message, request, source, cleaned_data)
+        if not hasattr(source, "get_success_message"):
+            return
+        worded = cast("SuccessMessageSource", source)
+        cleaned = copy(worded.cleaned_data) if merged is None else merged
+        flash: Effect = partial(send_success_message, request, worded, cleaned)
         if rerenders and self.page_path is not None:
             self.prelude.append(flash)
             return
@@ -734,27 +750,22 @@ class DispatchState:
         """Return the validated origin URL path."""
         return self.origin_match.origin
 
-    def forget_rows(self, request: "HttpRequest", *rows: object) -> None:
-        """Drop each cache entry holding a model row of `rows`, so a re-render reads it.
-
-        A failed `ModelForm` still writes posted values into the row the contexts read.
-        """
-        held = {id(row): row for row in rows if isinstance(row, Model)}
-        if not held:
-            return
-        for row in held.values():
-            forget_result(request, row)
-        stale = [key for key, value in self.dep_cache.items() if id(value) in held]
-        for key in stale:
-            del self.dep_cache[key]
-
     def invalid(
         self,
+        request: "HttpRequest",
         action_name: str,
         form: "BaseForm | BaseFormSet[BaseForm]",
         wizard: "FormWizard | None" = None,
     ) -> ActionOutcome:
-        """Return the outcome that re-renders the origin with the bound `form`."""
+        """Return the outcome that re-renders the origin with the bound `form`.
+
+        A failed form or a rolled back handler wrote into the rows the cache and the
+        guard results hold, so an `on_invalid` hook and the render load them again.
+        """
+        forget_edited(request, form)
+        cache = self.dep_cache
+        for key in [k for k, held in cache.items() if isinstance(held, _ROWS)]:
+            del cache[key]
         return ActionOutcome(
             kind=ActionOutcomeKind.INVALID,
             action_name=action_name,
@@ -769,20 +780,15 @@ class DispatchState:
     def refused(
         self, request: "HttpRequest", action_name: str, refusal: RefusalError
     ) -> ActionOutcome:
-        """Lay a refusal on its form once the block rolled back, dropping what it owed.
-
-        Rows the action changed before it refused are read again by the re-render.
-        """
+        """Lay a refusal on its form once the block rolled back, its effects dropped."""
         self.prelude.clear()
         self.reports.clear()
         form, wizard = refusal.form, refusal.wizard
         lay_error(form, refusal.error)
         if wizard is not None:
             wizard.forget_held_step()
-        rows = (getattr(form, "instance", None), *self.dep_cache.values())
-        self.forget_rows(request, *rows)
         self.emit_form_validation_failed(request, action_name, form)
-        return self.invalid(action_name, form, wizard)
+        return self.invalid(request, action_name, form, wizard)
 
     def answer_invalid(
         self, request: "HttpRequest", form: "django_forms.Form | None"

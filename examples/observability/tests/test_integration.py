@@ -882,20 +882,42 @@ class TestFlushHistory:
 class TestMetricPulseVerb:
     """A partial apply morphs the totals zone and emits the custom verb."""
 
-    def test_partial_apply_morphs_zone_and_emits_metric_pulse(
+    def test_partial_apply_moves_the_address_and_emits_metric_pulse(
         self, apply_window
     ) -> None:
         response = apply_window("1h")
         assert response.status_code == 200
         envelope = envelope_of(response)
         assert envelope.op_verbs() == [
+            "url",
             "morph",
-            "context",
             "morph",
             "context",
             "metric-pulse",
         ]
+        assert envelope.ops[0]["href"] == "/stats/?window=1h"
+        assert envelope.ops[0]["action"] == "push"
         assert envelope.zone_targets() == ["live-totals", "stats-window"]
+
+    def test_the_window_of_the_origin_gives_way_to_the_chosen_one(
+        self, next_client
+    ) -> None:
+        response = next_client.post_action(
+            "window_filter_form",
+            {"window": "1m"},
+            origin="/stats/?window=1h",
+            partial="live-totals",
+        )
+        envelope = envelope_of(response)
+        assert envelope.ops[0]["href"] == "/stats/?window=1m"
+        assert "Window: 1m" in envelope.html_for_zone("stats-window")
+
+    def test_a_rejected_window_keeps_the_window_of_the_page(self, next_client) -> None:
+        response = next_client.post_action(
+            "window_filter_form", {"window": "2d"}, origin="/stats/?window=1h"
+        )
+        assert response["X-Next-Form"] == "invalid"
+        assert "Window: 1h" in response.content.decode()
 
     def test_partial_apply_morphs_the_window_label_beside_the_totals(
         self, apply_window

@@ -3,7 +3,7 @@
 import types
 from typing import TYPE_CHECKING
 
-from next.forms.origin import form_origin, resolve_url_to_match
+from next.forms.origin import form_origin
 from next.partial.headers import partial_intent
 from next.partial.intercept import served_page
 from next.partial.manager import partial_backend_manager
@@ -78,19 +78,6 @@ def zone_overrides(
     if wizard is not None:
         overrides["wizard"] = wizard
     return overrides
-
-
-def resolve_step_target(
-    request: "HttpRequest", href: str
-) -> "tuple[Path, dict[str, object]] | None":
-    """Resolve the next step URL to its page identity and URL kwargs.
-
-    Uses the origin's URLconf without running the step view, kwargs left unfiltered.
-    """
-    match = resolve_url_to_match(href, request, filter_reserved=False)
-    if match is None or match.page_path is None:
-        return None
-    return match.page_path, dict(match.url_kwargs)
 
 
 def should_push_steps(wizard: "FormWizard") -> bool:

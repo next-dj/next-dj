@@ -21,7 +21,7 @@ from next.deps.runner import run_isolated
 from next.pages.grants import guard_seed
 
 from .blame import blame, blame_watch
-from .merge import Merge, Ordered, RunOrder, keyless_shape_error
+from .merge import Merge, Ordered, keyless_shape_error, refuse_cycle
 from .variables import (
     LocalAccessor,
     Values,
@@ -40,7 +40,6 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
-    from next.deps.cache import DependencyCache
     from next.deps.resolver import DependencyResolver
     from next.pages.context import ContextResult
 
@@ -89,13 +88,6 @@ def _failure(task: asyncio.Task[object]) -> BaseException | None:
     return None if task.cancelled() else task.exception()
 
 
-def _hold_rows(cache: DependencyCache, rows: Mapping[str, object]) -> None:
-    """Put each row an admission loaded into `cache`, a row already there kept."""
-    for key, row in rows.items():
-        if key not in cache:
-            cache.set(key, row)
-
-
 class _Run:
     """One collection of a page context along its steps, sync or async."""
 
@@ -126,7 +118,12 @@ class _Run:
         selected: frozenset[int] | None = None,
         groups: frozenset[int] | None = None,
     ) -> None:
-        """Hold what every step resolves against, `selected` and `groups` cutting it."""
+        """Hold what every step resolves against, `selected` and `groups` cutting it.
+
+        A circle of reads is refused here, so no step ever runs on a default for one.
+        """
+        if order.cycle is not None:
+            refuse_cycle(order)
         self.order = order
         self.steps = steps = order.steps
         self.file_path = file_path
@@ -145,7 +142,8 @@ class _Run:
         self.seeded = seed.taken
         self.asks = seed.visit
         if seed.rows:
-            _hold_rows(base.cache, seed.rows)
+            for key, row in seed.rows.items():
+                base.cache.set(key, row)
 
     def select(self, phase: Phase) -> dict[int, object]:
         """Run only the steps of `phase` and return the mapping its results go to."""
@@ -647,7 +645,7 @@ def merged(
 
 
 def collect(
-    order: RunOrder,
+    order: Ordered,
     file_path: Path,
     *,
     request: HttpRequest | None,

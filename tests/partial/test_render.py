@@ -1,4 +1,5 @@
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -13,7 +14,13 @@ from next.partial.registry import zones_of
 from next.partial.signals import zone_rendered
 from next.partial.zone import CLOSE_ATTR, POLL_ATTR, ZONE_ATTR
 from next.testing import boundary_errors, capture_signals
-from tests.support import counting_provider, plain_get, rewrite_in_tick, write_page
+from tests.support import (
+    bound_dependency,
+    counting_provider,
+    plain_get,
+    rewrite_in_tick,
+    write_page,
+)
 from tests.support.components import component_info
 
 
@@ -141,9 +148,11 @@ def _template_card(tmp_path: Path) -> tuple[ComponentInfo, Path]:
     return info, info.template_path
 
 
-def _module_card(tmp_path: Path) -> tuple[ComponentInfo, Path]:
+def _module_card(
+    tmp_path: Path, source: str = "def render(title):\n    return title\n"
+) -> tuple[ComponentInfo, Path]:
     module = (tmp_path / "component.py").resolve()
-    module.write_text("def render(title):\n    return title\n")
+    module.write_text(source)
     return component_info(tmp_path, name="card", module=module), module
 
 
@@ -187,6 +196,30 @@ def test_a_batch_reads_again_once_a_file_it_walked_moved(
         found = render_module._context_reads(template, page_file, ("z",), zones, None)
 
     assert found.keys == {key}
+
+
+@pytest.mark.usefixtures("framework_providers")
+def test_a_batch_reads_again_once_a_dependency_is_rebound(tmp_path: Path) -> None:
+    source = (
+        "from next.deps import Depends\n\n\n"
+        'def render(shelf=Depends("shelf")):\n    return shelf\n'
+    )
+    info, _module = _module_card(tmp_path, source)
+    page_file = tmp_path / "page.py"
+    page_file.write_text("x = 1\n")
+    template = Template('{% zone "z" %}{% component "card" %}{% endzone %}')
+    zones = zones_of(template, page_file)
+    read = partial(
+        render_module._context_reads, template, page_file, ("z",), zones, None
+    )
+
+    with patch.object(components_manager, "get_component", return_value=info):
+        with bound_dependency("shelf", lambda first=None: first):
+            before = read()
+        with bound_dependency("shelf", lambda second=None: second):
+            after = read()
+
+    assert (before.keys, after.keys) == ({"first"}, {"second"})
 
 
 class TestRenderZoneBatch:

@@ -41,6 +41,7 @@ from .codes import (
     E_COMPONENT_BACKEND_NOT_STRING,
     E_COMPONENT_BACKEND_NOT_SUBCLASS,
     E_COMPONENT_BACKENDS_EMPTY,
+    E_COMPONENT_CONTEXT_CYCLE,
     E_COMPONENT_CONTEXT_UNCOLLECTED,
     E_COMPONENT_DIR_NOT_STRING,
     E_COMPONENT_DIRS_NOT_A_SEQUENCE,
@@ -57,6 +58,7 @@ from .codes import (
 )
 from .context import component
 from .defer import defer_declarations
+from .errors import ComponentContextCycleError
 from .modules import last_load_error
 from .nodes import ComponentTagNode
 from .renderers import ComponentTemplateLoader
@@ -516,6 +518,21 @@ def check_component_context_reserved_parameters(
     ]
 
 
+@register(NEXT)
+def check_component_context_cycles(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Refuse functions reading each other in a circle (`next.components.E018`)."""
+    _import_component_modules()
+    return [
+        E_COMPONENT_CONTEXT_CYCLE.emit(
+            str(ComponentContextCycleError(cycle, file_path)), obj=str(file_path)
+        )
+        for file_path in component.registry.registered()
+        if (cycle := component.lookup(file_path).cycle)
+    ]
+
+
 def _self_calling_error(info: ComponentInfo) -> Path | None:
     """Return the `error.djx` of `info` when one of its component tags names `info`."""
     files = info.files
@@ -700,6 +717,7 @@ def check_keyless_context_props(*args: object, **kwargs: object) -> list[CheckMe
 
 
 __all__ = [
+    "check_component_context_cycles",
     "check_component_context_registration_files",
     "check_component_context_reserved_parameters",
     "check_component_error_self_reference",

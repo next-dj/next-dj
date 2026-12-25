@@ -30,11 +30,7 @@ from next.components import (
 )
 from next.components.manager import _configured_template_loader
 from next.components.modules import load_component_module
-from next.components.renderers import (
-    TemplateSource,
-    _CompiledTemplate,
-    _merge_csrf_context,
-)
+from next.components.renderers import TemplateSource, _CompiledTemplate
 from next.components.signals import component_backend_loaded
 from next.conf import next_framework_settings
 from next.djx import Template
@@ -734,21 +730,18 @@ class TestComponentRenderers:
         html = render_component(info, {}, request=req)
         assert "csrfmiddlewaretoken" in html
 
-    def test_merge_csrf_context_no_op_without_request(self) -> None:
-        """Early return when ``request`` is None (defensive API)."""
-        ctx: dict[str, object] = {}
-        _merge_csrf_context(ctx, None)
-        assert "csrf_token" not in ctx
+    def test_a_render_without_a_request_holds_no_token(self, tmp_path: Path) -> None:
+        (tmp_path / "s.djx").write_text("[{{ csrf_token }}]")
+        info = ComponentInfo("s", tmp_path, "", tmp_path / "s.djx", None, True)
+        assert render_component(info, {}) == "[]"
 
-    def test_merge_csrf_context_skips_when_csrf_token_present(
-        self, rf: RequestFactory
+    def test_a_token_the_caller_supplies_wins(
+        self, tmp_path: Path, rf: RequestFactory
     ) -> None:
-        """Do not replace an existing ``csrf_token`` (caller supplied)."""
-        req = rf.get("/")
-        existing = "__test_merge_csrf_existing__"
-        ctx: dict[str, object] = {"csrf_token": existing}
-        _merge_csrf_context(ctx, req)
-        assert ctx["csrf_token"] == existing
+        (tmp_path / "s.djx").write_text("[{{ csrf_token }}]")
+        info = ComponentInfo("s", tmp_path, "", tmp_path / "s.djx", None, True)
+        html = render_component(info, {"csrf_token": "own"}, request=rf.get("/"))
+        assert html == "[own]"
 
     def test_render_with_template_returns_empty_when_no_template_string(
         self, tmp_path: Path

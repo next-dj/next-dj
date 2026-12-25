@@ -5,13 +5,14 @@ from django.contrib.auth.models import AnonymousUser, User
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest
 
-from next.conf.sentinels import UNSET
 from next.deps.cache import DependencyCache
 from next.deps.context import ResolutionContext
 from next.pages import access as pages_access, grants as pages_grants, page
 from next.pages.access import ADMITTED, Admission, PageRefusal
 from next.pages.grants import (
     Grant,
+    GuardVisit,
+    admitted_visit,
     forget_result,
     granted,
     guard_seed,
@@ -19,7 +20,7 @@ from next.pages.grants import (
     spend_grants,
 )
 from next.pages.loaders import load_page_module
-from next.pages.visits import visit_request
+from next.pages.visits import Visit, visit_request
 from next.requests import next_of
 from tests.support import routed, write_page
 from tests.support.cases.admission import RAN
@@ -105,7 +106,7 @@ def _post(rf, user: object, url: str = "/_next/form/x/") -> HttpRequest:
 
 
 def _admit(page_path: Path, request: HttpRequest, **options: object) -> Admission:
-    options.setdefault("visit_url", "/p/")
+    options.setdefault("visit", Visit("/p/"))
     return page.admits(page_path, request, {}, {}, **options)
 
 
@@ -133,7 +134,7 @@ class TestOneGrantARequest:
         request = _post(rf, member)
 
         _admit(page_path, request)
-        denied = _admit(page_path, request, visit_url="/p/?deny=1")
+        denied = _admit(page_path, request, visit=Visit("/p/?deny=1"))
 
         assert isinstance(denied, PageRefusal)
         assert isinstance(denied.error, PermissionDenied)
@@ -162,7 +163,7 @@ class TestOneGrantARequest:
         other = User.objects.create_user("other", password="x")
 
         _admit(page_path, request)
-        page.admits(page_path, request, {"pk": 3}, {}, visit_url="/p/")
+        page.admits(page_path, request, {"pk": 3}, {}, visit=Visit("/p/"))
         request.user = other
         _admit(page_path, request)
         _admit(page_path, _post(rf, other))
@@ -187,13 +188,26 @@ class TestOneGrantARequest:
 
         assert next_of(visit_request(request, "/p/")).grants is None
 
+    @pytest.mark.parametrize(
+        ("url", "carried"), [(None, True), ("/p/", False)], ids=("no_url", "url")
+    )
+    def test_a_rule_alone_rides_only_a_visit_without_a_url(
+        self, tmp_path, rf, member, url, carried
+    ) -> None:
+        page_path = _page(tmp_path)
+        request = _post(rf, member)
+        _admit(page_path, request, guards=False)
+
+        with admitted_visit(request, Visit(url)) as visit:
+            assert (granted(visit, page_path, {}) is not None) is carried
+
     def test_a_lifted_default_login_keeps_no_grant(self, tmp_path, rf) -> None:
         page_path = _page(tmp_path, "open", _UNDECLARED)
         request = _post(rf, AnonymousUser())
 
         with routed(tmp_path, LOGIN_REQUIRED=True):
-            lifted = _admit(page_path, request, visit_url="/open/", lifted=True)
-            asked = _admit(page_path, request, visit_url="/open/")
+            lifted = _admit(page_path, request, visit=Visit("/open/"), lifted=True)
+            asked = _admit(page_path, request, visit=Visit("/open/"))
 
         assert (_status(lifted), _status(asked)) == (None, 302)
 
@@ -258,7 +272,7 @@ class TestGuardResults:
         page_path = _page(tmp_path)
         request = _post(rf, member)
 
-        _admit(page_path, request, visit_url=UNSET)
+        _admit(page_path, request, visit=None)
         spend_grants(request)
         page.build_render_context(page_path, request, {})
 
@@ -273,9 +287,9 @@ class TestGuardResults:
         spend_grants(request)
         built: list[str | None] = []
 
-        def visit(live: HttpRequest, url: str | None) -> HttpRequest:
+        def visit(live: HttpRequest, url: str | None, match: None) -> HttpRequest:
             built.append(url)
-            return visit_request(live, url)
+            return visit_request(live, url, match)
 
         monkeypatch.setattr(pages_grants, "visit_request", visit)
         steps = page.contexts.graph(page_path).steps
@@ -299,6 +313,51 @@ class TestGuardResults:
         (grant,) = next_of(request).grants
         forget_result(request, grant.taken[2])
         page.build_render_context(page_path, request, {})
+
+        assert ran == ["early", "gate GET", "favor", "gate GET", "late"]
+
+    def test_a_visit_takes_the_answers_of_its_url_and_spends_them(
+        self, tmp_path, rf, member, ran, asked
+    ) -> None:
+        page_path = _page(tmp_path)
+        request = _post(rf, member)
+        _admit(page_path, request)
+
+        for _ in range(2):
+            with admitted_visit(request, Visit("/p/")) as visit:
+                page.build_render_context(page_path, visit, {})
+
+        first = ["early", "gate GET", "favor", "late"]
+        assert ran == [*first, "early", "favor", "gate GET", "late"]
+        assert _admit(page_path, request) is ADMITTED
+        assert len(asked) == 1
+
+    def test_a_visit_of_another_url_takes_and_spends_nothing(
+        self, tmp_path, rf, member, ran
+    ) -> None:
+        page_path = _page(tmp_path)
+        request = _post(rf, member)
+        _admit(page_path, request)
+
+        with admitted_visit(request, Visit("/p/?q=1")) as visit:
+            page.build_render_context(page_path, visit, {})
+        page.build_render_context(page_path, request, {})
+
+        again = ["early", "favor", "gate GET", "late"]
+        assert ran == ["early", "gate GET", *again, "favor", "late"]
+
+    def test_a_forgotten_answer_is_asked_on_the_visit_without_another(
+        self, tmp_path, rf, member, ran, monkeypatch
+    ) -> None:
+        page_path = _page(tmp_path)
+        request = _post(rf, member)
+        _admit(page_path, request)
+        (grant,) = next_of(request).grants
+        forget_result(request, grant.taken[2])
+        monkeypatch.setattr(GuardVisit, "asking", None)
+
+        with admitted_visit(request, Visit("/p/")) as visit:
+            page.build_render_context(page_path, visit, {})
 
         assert ran == ["early", "gate GET", "favor", "gate GET", "late"]
 

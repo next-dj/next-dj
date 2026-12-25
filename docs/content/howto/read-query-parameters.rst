@@ -14,6 +14,7 @@ Solution
 
 Annotate a ``@context`` parameter with the ``DQuery[T]`` marker.
 The framework reads :attr:`request.GET <django:django.http.HttpRequest.GET>`, coerces the value to the annotated type, and injects it.
+The marker claims the parameter, so a context key or a captured URL segment of the same name never fills it.
 ``DQuery`` supports ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, ``datetime``, and ``list[T]`` for multi-value parameters.
 
 Walkthrough

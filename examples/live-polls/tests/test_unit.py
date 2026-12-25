@@ -203,60 +203,39 @@ class TestRefusalWithoutBuildOrDevServer:
             backend.register_file(asset_path, "component", "vue")
 
 
-def consume(active: DPoll[Poll]) -> Poll | None:
+def consume(active: DPoll[Poll]) -> Poll:
     """Test fixture function whose `active` parameter the resolver fills."""
     return active
 
 
+POLL_MISSES = pytest.mark.parametrize(
+    "url_kwargs", [{"id": 99999}, {}], ids=["unknown_id", "no_id"]
+)
+
+
 class TestDPollResolution:
-    """`DPoll[Poll]` reads the poll from URL kwargs or POST body."""
+    """`DPoll[Poll]` reads the poll the URL names."""
 
     def test_resolves_from_url_kwargs(self, poll: Poll) -> None:
         """`DPoll[Poll]` matches when `id` is in URL kwargs."""
         kwargs = resolve_call(consume, url_kwargs={"id": poll.pk})
         assert kwargs["active"] == poll
 
-    def test_falls_back_to_post_poll(self, rf, poll: Poll) -> None:
-        """`DPoll[Poll]` reads `request.POST['poll']` when URL kwargs are empty."""
-        request = rf.post("/", data={"poll": str(poll.pk)})
-        kwargs = resolve_call(consume, request=request)
-        assert kwargs["active"] == poll
-
-    def test_returns_none_when_no_source(self) -> None:
-        """`DPoll[Poll]` resolves to `None` without a URL kwarg or a POST field."""
-        kwargs = resolve_call(consume)
-        assert kwargs["active"] is None
-
-    def test_raises_404_when_poll_missing(self) -> None:
-        """An unknown id raises `Http404` so the dispatcher returns the right page."""
+    @POLL_MISSES
+    def test_a_url_that_names_no_poll_is_a_404(self, url_kwargs) -> None:
         with pytest.raises(Http404):
-            resolve_call(consume, url_kwargs={"id": 99999})
+            resolve_call(consume, url_kwargs=url_kwargs)
 
 
 def _poll_param(annotation: object) -> inspect.Parameter:
-    """Build the parameter a page or an action handler declares for the poll."""
+    """Build the parameter a page declares for the poll."""
     return inspect.Parameter(
         "active", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=annotation
     )
 
 
-def _url_kwarg_context(poll: Poll, _rf) -> object:
-    """Build the context a page render hands the provider."""
-    return make_resolution_context(url_kwargs={"id": poll.pk})
-
-
-def _post_field_context(poll: Poll, rf) -> object:
-    """Build the context a `VoteForm` dispatch hands the provider."""
-    return make_resolution_context(request=rf.post("/", data={"poll": str(poll.pk)}))
-
-
-def _sourceless_context(_poll: Poll, _rf) -> object:
-    """Build the context of a call that names no poll at all."""
-    return make_resolution_context()
-
-
 class TestPollProviderPaths:
-    """The compiled filler answers exactly what `resolve` answers, source by source."""
+    """The compiled filler answers exactly what `resolve` answers."""
 
     @pytest.mark.parametrize(
         ("annotation", "expected"),
@@ -271,31 +250,23 @@ class TestPollProviderPaths:
         assert provider.static_can_handle(param) is expected
         assert provider.can_handle(param, ctx) is expected
 
-    @pytest.mark.parametrize(
-        ("context_factory", "resolves_to_the_poll"),
-        [
-            (_url_kwarg_context, True),
-            (_post_field_context, True),
-            (_sourceless_context, False),
-        ],
-        ids=["url_kwarg", "post_field", "no_source"],
-    )
-    def test_filler_matches_resolve(
-        self, context_factory, resolves_to_the_poll, rf, poll: Poll
-    ) -> None:
-        """Each source yields one value, reached through either path."""
+    def test_filler_matches_resolve(self, poll: Poll) -> None:
+        """The URL yields one poll, reached through either path."""
         provider = PollProvider()
         param = _poll_param(DPoll[Poll])
-        ctx = context_factory(poll, rf)
+        ctx = make_resolution_context(url_kwargs={"id": poll.pk})
         filled = provider.compile_resolve(param)(ctx)
         assert filled == provider.resolve(param, ctx)
-        assert filled == (poll if resolves_to_the_poll else None)
+        assert filled == poll
 
-    def test_both_paths_raise_404_for_an_unknown_id(self) -> None:
-        """A stale id is a 404 whichever path performs the query."""
+    @POLL_MISSES
+    def test_both_paths_raise_404_for_a_url_that_names_no_poll(
+        self, url_kwargs
+    ) -> None:
+        """A miss is a 404 whichever path performs the query."""
         provider = PollProvider()
         param = _poll_param(DPoll[Poll])
-        ctx = make_resolution_context(url_kwargs={"id": 99999})
+        ctx = make_resolution_context(url_kwargs=url_kwargs)
         fill = provider.compile_resolve(param)
         with pytest.raises(Http404):
             fill(ctx)

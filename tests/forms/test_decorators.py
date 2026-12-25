@@ -289,17 +289,6 @@ class TestBaseFormGetInitial:
         """ModelForm.get_initial returns empty dict by default."""
         assert ModelForm.get_initial() == {}
 
-    def test_form_class_without_get_initial_raises_error_in_context(self) -> None:
-        """Form class without get_initial raises TypeError when lazy context runs."""
-
-        class CustomDjangoForm(django_forms.Form):
-            name = django_forms.CharField(max_length=100)
-
-        with pytest.raises(
-            TypeError, match=r"^CustomDjangoForm has no get_initial method"
-        ):
-            form_action_context_callable(CustomDjangoForm)(HttpRequest())
-
     def test_form_with_model_instance_but_not_modelform_raises_error(self) -> None:
         """Using instance parameter with non-ModelForm raises TypeError."""
 

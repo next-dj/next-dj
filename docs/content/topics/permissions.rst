@@ -270,6 +270,7 @@ The login of the static guard runs first, since it reads no row, so an anonymous
 The rule of the page tree the action belongs to runs next, see `Access on the page tree`_, and the permissions of the static guard follow, so an unregistered permission is checked before the form binds, as it is for every model permission.
 A registered permission waits for the bound form and is checked once, as ``user.has_perm(perm, form.instance)`` for a ``ModelForm`` that edits a saved row.
 A ``ModelForm`` that creates a record and a plain ``Form`` pass ``None``, the model-level question.
+A formset asks once per row, see :ref:`topics-forms-formsets-permissions`.
 A rule on the parent row a record is created under goes into ``has_object_permission`` or into the access of the page as ``permission_required(perm, obj=DObject[Model])``, see :ref:`topics-access`.
 
 The permission runs only once the row has loaded, so the way the form loads it decides what a refused user learns.

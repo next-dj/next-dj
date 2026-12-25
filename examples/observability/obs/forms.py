@@ -53,22 +53,20 @@ class WindowFilterForm(Form):
         return {"window": request.GET.get("window", DEFAULT_WINDOW)}
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
-        """Re-aggregate the totals under the picked window and pulse the change.
+        """Take the live page to the address of the picked window and pulse the change.
 
-        An apply morphs `live-totals` and `stats-window`, and emits `metric-pulse`.
+        An apply morphs its totals and its label in place, any other post redirects.
         """
         # Pick the literal out of WINDOW_CHOICES so the redirect uses trusted constants.
         chosen = next(
             value for value, _ in WINDOW_CHOICES if value == self.cleaned_data["window"]
         )
+        href = with_query(page_reverse(STATS_PAGE), window=chosen)
         if not zone_requested(request, LIVE_TOTALS_ZONE):
-            return HttpResponseRedirect(
-                with_query(page_reverse(STATS_PAGE), window=chosen)
-            )
+            return HttpResponseRedirect(href)
         return (
             Patches(request)
-            .morph(zone=LIVE_TOTALS_ZONE)
-            .morph(zone=WINDOW_LABEL_ZONE)
+            .morph_url(href, LIVE_TOTALS_ZONE, WINDOW_LABEL_ZONE)
             .op(METRIC_PULSE_OP, window=chosen, selector="[data-metric-pulse-target]")
             .response()
         )
@@ -83,20 +81,15 @@ class AutoRefreshForm(Form):
         public = True
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
-        """Morph the totals and the picker under the choice, then put it in the URL.
-
-        The action URL carries no `?refresh=`, so the overrides hand the choice over.
-        """
+        """Put the choice in the address and morph the totals and the picker for it."""
         chosen = self.cleaned_data["refresh"]
         origin = cast("OriginMatch", form_origin(request))
         href = with_query(origin.origin, refresh=chosen)
         return (
             Patches(request)
-            .morph_zone(
-                OVERVIEW_TOTALS_ZONE, overrides={"refresh_interval": poll_for(chosen)}
+            .morph_url(
+                href, OVERVIEW_TOTALS_ZONE, OVERVIEW_REFRESH_ZONE, history="replace"
             )
-            .morph_zone(OVERVIEW_REFRESH_ZONE, overrides={"refresh": chosen})
-            .replace_url(href)
             .response(fallback=href)
         )
 

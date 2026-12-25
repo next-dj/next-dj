@@ -1,4 +1,5 @@
 import re
+import types
 import warnings
 from dataclasses import dataclass
 from io import StringIO
@@ -209,6 +210,18 @@ class TestAuth:
         assert r.status_code == 200
         body = r.content.decode()
         assert "Please enter a correct" in body or "correct username" in body
+
+    def test_bad_credentials_keep_the_target_of_the_address(
+        self, next_client, admin_user
+    ):
+        r = next_client.post_action(
+            "admin:login",
+            {"username": "admin", "password": "wrong", "next": "/admin/activity/"},
+            origin="/admin/login/?next=/admin/activity/",
+        )
+        assert r["X-Next-Form"] == "invalid"
+        form = action_form(next_client, r.content.decode(), "admin:login")
+        assert form_fields(form)["next"] == "/admin/activity/"
 
 
 class TestActionGuards:
@@ -1382,6 +1395,34 @@ class TestLiveInlines:
         first.refresh_from_db()
         assert first.title == "Intro"
 
+    @pytest.mark.parametrize("action", _INLINE_ACTIONS)
+    def test_a_failed_row_shows_its_values_and_leaves_the_rest_as_stored(
+        self, admin_client, action, book_with_two_chapters
+    ):
+        book, first, _second = book_with_two_chapters
+        payload = self._payload(action, first.pk, title="", word_count="77")
+        body = admin_client.post_action(
+            action, payload, origin=change_url(book)
+        ).content.decode()
+        assert body.count('value="77"') == 1
+        assert body.count(REQUIRED) == 1
+        assert 'value="Rising"' in body
+        main = form_fields(action_form(admin_client, body, "admin:change"))
+        assert main["title"] == book.title
+
+    def test_a_failed_row_of_a_second_inline_lands_in_its_own_section(
+        self, admin_client, book_with_two_chapters, second_inline
+    ):
+        book, *_ = book_with_two_chapters
+        body = admin_client.post_action(
+            "admin:inline_add",
+            {"_inline": "book_tags", "tag": "999"},
+            origin=change_url(book),
+        ).content.decode()
+        assert body.count(INVALID_CHOICE) == 1
+        assert INVALID_CHOICE in find_form(body, contains='value="book_tags"')
+        assert REQUIRED not in body
+
     def test_invalid_partial_change_morphs_the_keyed_row_form(
         self, admin_client, book_with_two_chapters
     ):
@@ -1719,32 +1760,72 @@ class TestHistoryView:
         assert r.status_code == 404
 
 
-class TestInlineValidationFailure:
-    """The add view's batch inline formset re-renders with errors on a bad row."""
+class TagLinkInline(admin.TabularInline):
+    model = Book.tags.through
+    extra = 1
+    fields = ("tag",)
 
-    def test_inline_invalid_rerenders_with_errors(self, admin_client, author):
-        get = admin_client.get("/admin/library/book/add/")
-        rendered = form_fields(
-            action_form(admin_client, get.content.decode(), "admin:add")
-        )
+
+INVALID_CHOICE = "Select a valid choice."
+
+
+@pytest.fixture()
+def second_inline(monkeypatch):
+    """Give the book admin an inline of its tag links beside the chapters."""
+    book_admin = admin.site.get_model_admin(Book)
+    monkeypatch.setattr(book_admin, "inlines", [*book_admin.inlines, TagLinkInline])
+
+
+class TestInlineValidationFailure:
+    """A failed add view shows every posted value again, those of its rows included."""
+
+    ROW = types.MappingProxyType(
+        {
+            "title": "Dune",
+            "price": "12.50",
+            "chapters-0-number": "1",
+            "chapters-0-title": "Opening",
+            "chapters-0-word_count": "10",
+        }
+    )
+
+    @staticmethod
+    def _add(client: NextClient, author, posted: dict[str, str]) -> str:
+        """Submit the add form as a browser does and return the form that came back."""
+        origin = "/admin/library/book/add/"
+        page = client.get(origin).content.decode()
         payload = {
-            **rendered,
-            "title": "Book with bad chapter",
+            **form_fields(action_form(client, page, "admin:add")),
             "author": str(author.pk),
             "status": "draft",
             "summary": "",
-            "price": "0",
-            "chapters-0-number": "1",
-            "chapters-0-title": "",
-            "chapters-0-word_count": "10",
+            **posted,
         }
-        r = admin_client.post_action(
-            "admin:add", payload, origin="/admin/library/book/add/"
-        )
+        r = client.post_action("admin:add", payload, origin=origin)
         assert r.status_code == 200
-        body = r.content.decode()
-        assert "Book with bad chapter" in body
-        assert not Book.objects.filter(title="Book with bad chapter").exists()
+        return action_form(client, r.content.decode(), "admin:add")
+
+    @pytest.mark.parametrize("blank", ["title", "chapters-0-title"])
+    def test_a_blank_title_keeps_the_values_of_the_book_and_its_row(
+        self, admin_client, author, blank
+    ):
+        posted = {**self.ROW, blank: ""}
+        form = self._add(admin_client, author, posted)
+        shown = form_fields(form)
+        assert {name: shown[name] for name in posted} == posted
+        assert REQUIRED in form
+        assert not Book.objects.exists()
+
+    def test_a_broken_second_inline_keeps_the_rows_of_the_first(
+        self, admin_client, author, second_inline
+    ):
+        posted = dict(self.ROW)
+        form = self._add(admin_client, author, {**posted, "Book_tags-0-tag": "999"})
+        shown = form_fields(form)
+        assert {name: shown[name] for name in posted} == posted
+        assert INVALID_CHOICE in form
+        assert REQUIRED not in form
+        assert not Book.objects.exists()
 
 
 class TestSaveContinue:

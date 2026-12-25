@@ -46,9 +46,11 @@ The same text is on the [system checks page](https://next-dj.readthedocs.io/en/s
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `UnansweredParameterError`, `next.deps.E008` | Nothing fills the parameter. Look for a typo, a missing marker or a type that is imported only under `TYPE_CHECKING`. When `check` prints nothing, the call of a component omits a prop, or another callable of the same page publishes the key later, see "Which value wins" in [context-and-di.md](context-and-di.md). |
+| `UnansweredParameterError`, `next.deps.E008` | Nothing fills the parameter. Look for a typo, a missing marker or a type that is imported only under `TYPE_CHECKING`. When `check` prints nothing, the call of a component omits a prop. |
 | `UnknownDependencyError` | No `deps.py` of an installed app registers the name. |
 | `DependencyCycleError` | Two dependencies ask for each other. The message prints the chain. |
+| `PageContextCycleError`, `next.pages.E063`, `ComponentContextCycleError`, `next.components.E018` | Two context callables of one file take each other's key. Drop one of the reads. In `page.py`, write `DUrl[int]` for a parameter that means a URL segment. |
+| `next.pages.W034` | An `inherit_context=True` callable takes a key that its file publishes without `inherit_context=True`. Add the argument there too. |
 | A `DUrl` parameter is `None` | The segment has another name than the parameter. Write `DUrl["id", int]`. |
 | `AsyncCallableError`, `next.pages.E049` in `page.py`, `next.components.E015` in `component.py` | An action handler or a form hook is `async def`. Make it synchronous. In `forms.py` the error stops every `manage.py` command. |
 | `next.deps.E001` | The model under `DObject` has no `visible_to` on its default manager. |
@@ -59,7 +61,7 @@ The same text is on the [system checks page](https://next-dj.readthedocs.io/en/s
 | --- | --- |
 | 403 on every POST, `next.forms.W019` | The form lives outside the page tree and states no access. Add `Meta.login_required`, `Meta.permission_required` or `Meta.public`. |
 | 403 on some POSTs | A stale CSRF token, a missing permission, or an object permission that refuses the row. |
-| 403 on a hand-written form | `{% csrf_token %}` renders nothing. Add `django.template.context_processors.csrf` to `OPTIONS["context_processors"]`, or use `{% form %}`. |
+| 403 on a hand-written form | `{% csrf_token %}` is missing. Add it, or use `{% form %}`. |
 | 400 on POST | `_next_form_origin` is missing or does not resolve, or the page it names hides its row from this user. Render the form through `{% form %}`, and pass `origin=` in a test. |
 | The handler you edited never runs | A form of the same name is declared in the `page.py` of that page and wins over the one in `forms.py`. Keep one. |
 | 500 with `IntegrityError` on a valid form | A `ModelForm` skips a unique constraint that names a field outside `Meta.fields`, such as `owner`. Call `self.instance.full_clean()` before `self.save()`. |

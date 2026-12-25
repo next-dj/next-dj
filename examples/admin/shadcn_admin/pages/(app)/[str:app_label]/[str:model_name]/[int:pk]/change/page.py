@@ -21,8 +21,7 @@ def inline_change_form_factory(
 ) -> BoundForm:
     """Row form editing the inline row named by the POST, blank on a render."""
     inline = AdminInlineSpec.for_request(admin_spec)
-    child = inline.object() if admin_spec.request.method == "POST" else None
-    return inline.bound(child)
+    return inline.bound(inline.object())
 
 
 def inline_add_form_factory(
@@ -42,7 +41,7 @@ def render_inline_row(inline: AdminInlineSpec, obj: Model) -> str:
         "inline_row",
         TEMPLATE,
         inline.spec.request,
-        row=inline.row(obj, None),
+        row=inline.row(obj),
         token=inline.token,
         rights=inline.rights,
     )

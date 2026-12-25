@@ -17,7 +17,7 @@ class ConsentProvider(RegisteredParameterProvider):
     A render that reads no cookie sees an undecided visitor, the rest vary on `Cookie`.
     """
 
-    priority = 50
+    priority = 22
 
     @override
     def can_handle(self, param: inspect.Parameter, context: ResolutionContext) -> bool:

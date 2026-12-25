@@ -28,7 +28,7 @@ from next.pages.access import (
 )
 from next.pages.errors import PageModuleImportError
 from next.pages.loaders import load_python_module_memo
-from next.pages.visits import visit_request
+from next.pages.visits import Visit, visit_request
 from next.permissions import add_perm
 from next.permissions.access import declarations
 from next.permissions.markers import OPEN, AccessRule, Requirement
@@ -1015,8 +1015,8 @@ def visits(monkeypatch: pytest.MonkeyPatch) -> list[HttpRequest]:
     """Return every visit an admission builds, in order."""
     built: list[HttpRequest] = []
 
-    def visit(live: HttpRequest, url: str | None) -> HttpRequest:
-        made = visit_request(live, url)
+    def visit(live: HttpRequest, url: str | None, match: object) -> HttpRequest:
+        made = visit_request(live, url, match)
         built.append(made)
         return made
 
@@ -1041,7 +1041,7 @@ class TestObjectRuleVisit:
         request.user = user
         with routed(owned.parents[2]):
             return page.admits(
-                owned, request, {"group": group.pk}, {}, visit_url="/edit/?q=1"
+                owned, request, {"group": group.pk}, {}, visit=Visit("/edit/?q=1")
             )
 
     @pytest.mark.parametrize(

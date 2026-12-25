@@ -134,16 +134,18 @@ Component context resolution
 ----------------------------
 
 Each ``@component.context("key")`` function runs once per component render.
+``ComponentContextRegistry.lookup`` orders the functions of a ``component.py`` through ``file_order`` of ``next.deps.order``, the order a page uses, see :ref:`topics-context-file-order`.
+A circle of reads raises ``ComponentContextCycleError`` before any of them runs, and a keyed function keeps its name against the keyless one.
 An unkeyed callable's dict is checked before the merge, so a key naming a prop of the rendering ``{% component %}`` call site, a reserved render key, or anything carrying the ``slot_`` prefix raises ``ValueError`` rather than overwriting the entry.
 When a component's ``component.py`` fails to import, the component renders as an empty string, since the access it would have declared is unknown, and under ``next.conf.fail_loudly`` it raises ``ComponentModuleImportError`` with the import failure as ``__cause__``.
 On the template render path each component instance resolves against a copy of the request-scoped dependency cache that ``render_dep_cache`` returns.
-Named ``Depends("name")`` values resolved earlier in the dispatch are reused inside the component callables, and what one instance resolves never reaches another instance or a later ``@page.metadata`` callable.
-Only a form dispatch puts that cache on the request, so an ordinary GET leaves each component render building a ``DependencyCache`` of its own and two components asking for one name each pay for it.
+Named ``Depends("name")`` values resolved earlier in the same render are reused inside the component callables, and what one instance resolves never reaches another instance or a later ``@page.metadata`` callable.
+A render after a form action binds its cache to its request, while an ordinary GET binds none, so there each component render builds a ``DependencyCache`` of its own and two components asking for one name each pay for it.
 Provider-resolved parameters are recomputed per call.
 Page context values reach the component through the template scope, not through the DI cache.
-A component whose ``component.py`` defines a ``render`` function uses a fresh ``DependencyCache`` for that call instead of the shared request cache.
+A component whose ``component.py`` defines a ``render`` function uses a fresh ``DependencyCache`` for that call rather than a copy of the request cache.
 The surrounding template scope (props and page context variables) is still forwarded to the resolver as DI parameters.
-The lazy ``csrf_token`` and any ``@component.context`` callables are not run on this path.
+The ``@component.context`` callables are not run on this path.
 
 Ambient render frame
 ~~~~~~~~~~~~~~~~~~~~

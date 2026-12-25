@@ -19,7 +19,7 @@ from next.components import (
     components_manager,
     render_component,
 )
-from next.components.context import ContextFunction
+from next.components.context import ContextFunction, ContextLookup
 from next.components.modules import Loaded, load_component_module
 from next.components.renderers import (
     _RESERVED_CONTEXT_KEYS,
@@ -30,6 +30,7 @@ from next.components.renderers import (
     CompositeComponentRenderer,
     _BridgedContextRun,
 )
+from next.csrf import token_minted
 from next.deps import Depends, ResolutionContext
 from next.deps.cache import DependencyCache, RequestMemo, request_memo
 from next.deps.markers import factory_key
@@ -38,7 +39,7 @@ from next.deps.scope import RequestScope
 from next.marks import fragment_marks
 from next.pages import page
 from next.requests import next_of
-from next.seeding import TEMPLATE_PATH_KEY
+from next.seeding import TEMPLATE_PATH_KEY, RenderContext
 from tests.support import (
     bound_dependency,
     build_page_request,
@@ -133,6 +134,26 @@ class TestNamedDependenciesPerInstance:
         assert response.content.decode().count("<b>") == 3
         for label in ("alpha", "beta", "gamma"):
             assert f"<b>{label}={label.upper()}</b>" in response.content.decode()
+
+
+def test_a_context_keyed_as_the_token_wins_and_one_reading_it_gets_the_lazy_one(
+    tmp_path: Path, rf: RequestFactory
+) -> None:
+    mgr, info, module_path = build_composite_component(
+        tmp_path, template="{{ csrf_token }}"
+    )
+    seen: list[object] = []
+
+    def own(csrf_token: object) -> str:
+        seen.append(csrf_token)
+        return "own"
+
+    mgr.registry.register(module_path, "csrf_token", own)
+    request = rf.get("/")
+    assert render_with(mgr, info, {}, request) == "own"
+    assert not token_minted(request)
+    assert str(seen[0]) == str(seen[0])
+    assert token_minted(request)
 
 
 class TestKeylessContextCollisions:
@@ -634,7 +655,9 @@ class TestBridgedContextRun:
 
     def _run(self, tmp_path: Path, *functions: ContextFunction) -> _BridgedContextRun:
         _mgr, info, _module_path = build_composite_component(tmp_path)
-        return _BridgedContextRun(info, {}, None, functions)
+        return _BridgedContextRun(
+            info, {}, None, ContextLookup(functions, awaiting=True)
+        )
 
     def test_a_run_to_a_key_stops_after_it(self, tmp_path: Path, bridge_calls) -> None:
         async def first() -> str:
@@ -968,14 +991,38 @@ class TestScope:
             scope["missing"]
 
     def test_a_derived_scope_leaves_its_base(self) -> None:
-        base = ComponentScope({"title": "own"}, [])
-        derived = base.derived()
+        base = ComponentScope({"title": "own"}, [{}])
+        derived = base.derived(None)
         derived["title"] = "derived"
         assert (base["title"], derived["title"]) == ("own", "derived")
 
+    def test_a_call_from_a_plain_django_context_gets_the_token(
+        self, rf: RequestFactory
+    ) -> None:
+        caller = Context({"row": 1})
+        request = rf.get("/")
+        scope = ComponentScope({}, caller.dicts).derived(request)
+        assert (str(scope["csrf_token"]) != "", scope["row"]) == (True, 1)
+        assert token_minted(request)
+        assert "csrf_token" not in caller
+
+    def test_a_token_the_caller_holds_wins(self, rf: RequestFactory) -> None:
+        layers = Context({"csrf_token": "caller"}).dicts
+        assert ComponentScope({}, layers).derived(rf.get("/"))["csrf_token"] == "caller"
+
+    def test_a_component_shares_the_token_of_the_page_around_it(
+        self, rf: RequestFactory
+    ) -> None:
+        request = rf.get("/")
+        around = RenderContext({"row": 1}, request)
+        inside = ComponentScope({}, around.dicts).derived(request).context(request)
+        assert inside["csrf_token"] is around["csrf_token"]
+        assert inside.new()["csrf_token"] is around["csrf_token"]
+
     def test_a_cycle_variable_held_by_an_own_layer_is_set_there(self) -> None:
         own = {"row": "prop"}
-        context = ComponentScope(own, [{"row": "caller"}]).context()
+        layers = [*Context().dicts, {"row": "caller"}]
+        context = ComponentScope(own, layers).context(None)
         with context.push(row="pushed"):
             Template('{% cycle "a" "b" as row silent %}').render(context)
             assert context["row"] == "a"
@@ -983,7 +1030,7 @@ class TestScope:
 
     def test_a_cycle_variable_held_nowhere_lands_on_top(self) -> None:
         own: dict[str, object] = {}
-        context = ComponentScope(own, [{}]).context()
+        context = ComponentScope(own, Context().dicts).context(None)
         Template('{% cycle "a" "b" as row silent %}').render(context)
         assert own == {"row": "a"}
 

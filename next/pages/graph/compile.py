@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 from next.deps.reads import Analysis
+from next.seeding import CSRF_KEY
 
 
 if TYPE_CHECKING:
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
     from next.deps.reads import CallableReads
     from next.deps.resolver import DependencyResolver
 
-    from .merge import Step
+    from .merge import ContextCycle, Step
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +34,7 @@ class ContextGraph:
     reads: tuple[frozenset[int], ...] = ()
     shared: frozenset[str] = frozenset()
     version: int = 0
+    cycle: ContextCycle | None = None
 
     def current(self, resolver: DependencyResolver) -> bool:
         """Return whether `resolver` changed no provider or binding since the build."""
@@ -62,11 +64,14 @@ def _writers(graph: ContextGraph, key: str) -> Iterator[int]:
     """Yield the steps that may write the value a full render leaves under `key`.
 
     A keyless step of an ancestor fills only a name no keyed step took, while one of
-    the page overrides any earlier value it is not shielded from, a URL kwarg too.
+    the page overrides any earlier value it is not shielded from, a URL kwarg too. The
+    CSRF token stands in every context, so its read runs no keyless step.
     """
     steps = graph.steps
     keyed = [index for index, step in enumerate(steps) if step.key == key]
     yield from keyed
+    if key == CSRF_KEY:
+        return
     last = keyed[-1] if keyed else -1
     for index, step in enumerate(steps):
         if step.key is not None or index <= last:
@@ -100,7 +105,8 @@ def select(
 def _needs(steps: tuple[Step, ...], index: int, reads: CallableReads) -> frozenset[int]:
     """Return the earlier steps whose result the step at `index` reads.
 
-    An inherited keyed step reads the keys before it to decide whether it runs at all.
+    An inherited keyed step reads the keys before it to decide whether it runs at all,
+    and a guard step, which always runs, to leave the value an outer file gave in place.
     """
     step = steps[index]
     decides = step.group >= 0 and step.key is not None and not step.base
@@ -131,9 +137,14 @@ def _named(
 
 
 def compile_graph(
-    steps: tuple[Step, ...], resolver: DependencyResolver
+    steps: tuple[Step, ...],
+    resolver: DependencyResolver,
+    cycle: ContextCycle | None = None,
 ) -> ContextGraph:
-    """Compile the layers of `steps`, each step one layer below the last it reads."""
+    """Compile the layers of `steps`, each step one layer below the last it reads.
+
+    The `cycle` of their run order travels along, so a run of the graph refuses it.
+    """
     analysis = Analysis(resolver)
     needs: list[frozenset[int]] = []
     named: list[frozenset[int]] = []
@@ -162,6 +173,7 @@ def compile_graph(
         reads=tuple(named),
         shared=frozenset(name for name, count in counts.items() if count > 1),
         version=analysis.version,
+        cycle=cycle,
     )
 
 

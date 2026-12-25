@@ -11,13 +11,7 @@ from django.contrib.auth import get_permission_codename, logout
 from django.core.exceptions import NON_FIELD_ERRORS, PermissionDenied, ValidationError
 from django.db.models import Model, QuerySet
 from django.forms.models import BaseInlineFormSet
-from django.http import (
-    Http404,
-    HttpRequest,
-    HttpResponse,
-    HttpResponseRedirect,
-    QueryDict,
-)
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 
 from next import Depends, action
 from next.forms import cleanup_extra_initial, form_spec
@@ -113,23 +107,31 @@ class AdminFormSpec:
         return utils.history_url(self.app_label, self.model_name, self.instance.pk)
 
 
-def build_inline_formsets(spec: AdminFormSpec) -> list[BaseInlineFormSet]:
-    """Build the inline formsets for the spec, skipping any absent from a POST."""
+def submitted(form: django_forms.BaseModelForm | None) -> dict[str, Any]:
+    """Return the constructor kwargs that bind a form to what `form` was posted.
+
+    Without a `form` nothing was posted, so the kwargs are empty and bind nothing.
+    """
+    return {} if form is None else {"data": form.data, "files": form.files}
+
+
+def build_inline_formsets(
+    spec: AdminFormSpec, form: django_forms.BaseModelForm | None = None
+) -> list[BaseInlineFormSet]:
+    """Build the inline formsets of the spec, blank or bound to what `form` was posted.
+
+    A formset the POST left out is skipped, a bound one is validated already.
+    """
     formsets: list[BaseInlineFormSet] = []
     parent = spec.instance
-    is_post = spec.request.method == "POST"
     for inline in spec.model_admin.get_inline_instances(spec.request, parent):
         formset_cls = inline.get_formset(spec.request, parent)
         prefix = formset_cls.get_default_prefix()
-        if is_post:
-            if f"{prefix}-TOTAL_FORMS" not in spec.request.POST:
-                continue
-            fs = formset_cls(
-                spec.request.POST, spec.request.FILES, instance=parent, prefix=prefix
-            )
-        else:
-            fs = formset_cls(instance=parent, prefix=prefix)
+        if form is not None and f"{prefix}-TOTAL_FORMS" not in form.data:
+            continue
+        fs = formset_cls(**submitted(form), instance=parent, prefix=prefix)
         cleanup_extra_initial(fs)
+        fs.is_valid()
         formsets.append(fs)
     return formsets
 
@@ -215,7 +217,7 @@ class InlineErrors(django_forms.BaseModelForm):
         """Fail the form when a posted inline formset does not validate."""
         cleaned = super().clean()
         errors: list[ValidationError] = []
-        for fs in build_inline_formsets(self.admin_spec):
+        for fs in build_inline_formsets(self.admin_spec, self):
             if not fs.is_valid():
                 for inline_form in fs.forms:
                     for field_errors in inline_form.errors.values():
@@ -270,15 +272,15 @@ class AdminInlineSpec:
         return cls(spec, inlines[0])
 
     @classmethod
-    def build_sections(cls, spec: AdminFormSpec) -> list[RelatedSection]:
-        """Live editing blocks for every inline of the change view."""
-        request = spec.request
-        is_post = request.method == "POST"
-        token = request.POST.get("_inline", "") if is_post else ""
-        target_pk = request.POST.get("_inline_pk", "") if is_post else ""
+    def build_sections(
+        cls, spec: AdminFormSpec, failed: ParentScopedRow | None = None
+    ) -> list[RelatedSection]:
+        """Live editing blocks of the change view, `failed` shown in its own place."""
         return [
-            cls(spec, inline).section(token, target_pk)
-            for inline in spec.model_admin.get_inline_instances(request, spec.instance)
+            cls(spec, inline).section(failed)
+            for inline in spec.model_admin.get_inline_instances(
+                spec.request, spec.instance
+            )
         ]
 
     @property
@@ -356,33 +358,29 @@ class AdminInlineSpec:
         suffix = instance.pk if instance.pk is not None else "add"
         return f"id_{self.token}_{suffix}_%s"
 
-    def _bind(self, instance: Model, post: QueryDict | None) -> django_forms.ModelForm:
-        form_cls = self.row_form
-        auto_id = self._auto_id(instance)
-        if post is None:
-            return form_cls(instance=instance, auto_id=auto_id)
-        form = form_cls(post, instance=instance, auto_id=auto_id)
-        form.is_valid()
-        return form
+    def _bind(
+        self, instance: Model, failed: ParentScopedRow | None
+    ) -> django_forms.ModelForm:
+        """Build the row form of `instance`, bound when `failed` edits that same row."""
+        edited = None if failed is None else failed.instance
+        ours = isinstance(edited, self.inline.model) and edited.pk == instance.pk
+        return self.row_form(
+            **submitted(failed if ours else None),
+            instance=instance,
+            auto_id=self._auto_id(instance),
+        )
 
-    def row(self, obj: Model, post: QueryDict | None) -> RelatedRow:
-        """Build the editing row of one child, bound to `post` when it is the target."""
-        spec = form_spec(self._bind(obj, post))
+    def row(self, obj: Model, failed: ParentScopedRow | None = None) -> RelatedRow:
+        """Build the editing row of one child, with what `failed` posted for it."""
+        spec = form_spec(self._bind(obj, failed))
         return RelatedRow(
             pk=obj.pk, fields=spec.sections[0].fields, errors=spec.non_field_errors
         )
 
-    def section(self, token: str, target_pk: str) -> RelatedSection:
-        """Build the editing block of this inline, binding the row the POST targets."""
-        active = self.token == token
-        post = self.spec.request.POST
-        rows = tuple(
-            self.row(obj, post if active and target_pk == str(obj.pk) else None)
-            for obj in self.children()
-        )
-        add_spec = form_spec(
-            self._bind(self.blank(), post if active and not target_pk else None)
-        )
+    def section(self, failed: ParentScopedRow | None) -> RelatedSection:
+        """Build the editing block of this inline, its add form beside the rows."""
+        rows = tuple(self.row(obj, failed) for obj in self.children())
+        add_spec = form_spec(self._bind(self.blank(), failed))
         verbose = str(self.inline.model._meta.verbose_name)
         return RelatedSection(
             token=self.token,
@@ -425,9 +423,7 @@ def _persist(
     form: django_forms.ModelForm, spec: AdminFormSpec, *, change: bool
 ) -> tuple[Model, str]:
     obj = form.save(commit=False)
-    formsets = build_inline_formsets(spec)
-    for fs in formsets:
-        fs.is_valid()
+    formsets = build_inline_formsets(spec, form)
     spec.model_admin.save_model(spec.request, obj, form, change=change)
     form.save_m2m()
     for fs in formsets:

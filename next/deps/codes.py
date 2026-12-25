@@ -68,10 +68,12 @@ E_DEPS_PARAMETER_UNANSWERED: Final = CheckCode("next.deps.E008")
 The callable is a page `render`, a `@context` callable or guard step, a metadata
 callable, a `@component.context` callable, a form handler or hook, or a named
 dependency. No marker or provider claims the parameter, and its name is not `request`,
-no context key a context callable of the page provides, and no URL kwarg the full route
-of the page captures. A page of a tree included several times is judged at each address.
-A `render` receives no page context. A site whose keys or kwargs are open, a component
-or a form handler, has only the names it can never receive judged. At runtime the call
+no key of a context callable that runs before it, and no URL kwarg the full route of the
+page captures. The key of the callable itself, a key of a page below, and a key the same
+file keeps from an `inherit_context=True` callable are therefore no answer. A page of a
+tree included several times is judged at each address. A `render` receives no page
+context. A site whose keys or kwargs are open, a component, a form handler or a callable
+after a keyless one, has only the names it can never receive judged. At runtime the call
 raises `UnansweredParameterError` instead of passing `None`.
 """
 

@@ -68,11 +68,31 @@ Reach for ``modelformset_factory`` when the set has to load an existing queryset
                row.save()
        return redirect_back(request)
 
-Passing a formset class directly to ``form_class`` is accepted at decoration time but fails at request time, because the dispatcher calls ``get_initial`` on a directly passed class and Django formset classes have none.
-Register a factory callable that returns a ``(FormSetClass, init_kwargs)`` tuple instead.
-The ``init_kwargs`` reach the formset constructor, and a non-empty dict makes the dispatcher skip the ``get_initial`` step.
-An empty dict routes back into ``get_initial``, so keep ``init_kwargs`` non-empty, even when the only entry is a ``prefix`` or the neutral ``{"initial": {}}``.
-See :doc:`/content/howto/use-formsets` for the recipe built on this rule.
+A formset that takes no constructor arguments goes into ``form_class`` directly, as ``@action("bulk_create_notes", form_class=NoteFormSet)``.
+The factory above exists for its ``init_kwargs``, which reach the formset constructor on the page and on the POST alike, see :ref:`topics-forms-actions-dynamic-form-classes`.
+See :doc:`/content/howto/use-formsets` for a recipe.
+
+A ``modelformset_factory`` class needs such a factory, because Django edits every row of the table when no ``queryset`` narrows it.
+The dispatcher refuses a model formset without one with a ``TypeError`` that names the action, unless the class sets its rows in ``__init__`` or ``get_queryset``.
+An inline formset takes its rows from the parent ``instance`` and is not affected.
+
+.. _topics-forms-formsets-permissions:
+
+Permissions of the rows
+-----------------------
+
+The permission hooks and guards of :ref:`topics-forms-actions-dynamic-guards` apply to every row of a formset.
+
+- ``Meta.login_required`` and ``Meta.permission_required`` of the row form hold for the action of the formset.
+- ``check_permissions`` is asked of the formset class first and of the row form after it, before the formset binds.
+- ``has_object_permission`` and a permission registered through ``add_perm`` are asked of each row the handler may write, a saved row whether or not it changed, a new row with a value, and a new row the server gave an ``initial`` or an ``instance``.
+  Only an extra row with none of these is left out.
+- A set with no such row still asks a registered permission once, with ``None`` as the object.
+- The parent of an inline formset is asked nothing.
+  Ask it in the rule of the page, as ``permission_required(perm, obj=DObject[Model])``, or in ``has_object_permission`` of the row form, whose ``self.instance`` holds the parent.
+
+The first refusal refuses the whole submission and no row is written.
+Narrow the ``queryset`` to the rows the user may edit, since a saved row the user may only read refuses the set even when it was posted unchanged.
 
 Rendering the formset
 ---------------------
@@ -143,17 +163,18 @@ Use ``modelformset_factory`` for editing several existing instances.
 .. code-block:: python
    :caption: notes/forms.py
 
+   from django.forms import ModelForm, modelformset_factory
    from notes.models import Note
-
-   from next.forms import ModelForm, modelformset_factory
 
    class NoteForm(ModelForm):
        class Meta:
            model = Note
            fields = ("title", "body")
-           abstract = True
 
    NoteEditFormSet = modelformset_factory(Note, form=NoteForm, extra=0, can_delete=True)
+
+The row form comes from ``django.forms`` and serves no action of its own.
+A row form built on ``next.forms.ModelForm`` needs ``Meta.abstract = True``, because without it the row form is a POST endpoint outside the guard of the formset action, and so is the class ``modelformset_factory`` derives from it while a ``page.py`` loads.
 
 .. code-block:: python
    :caption: notes/pages/notes/edit-all/page.py
@@ -181,8 +202,8 @@ Use ``modelformset_factory`` for editing several existing instances.
        form.save()
        return redirect_back(request)
 
-The ``@context("edit_all_notes")`` callable publishes a bound formset under the action-named key the ``{% form %}`` tag reads.
-The handler receives the same formset for save.
+The ``@context("edit_all_notes")`` callable publishes an unbound formset under the action-named key the ``{% form %}`` tag reads.
+The handler receives a formset the same factory built, bound to the submission.
 
 Validation failure
 ------------------

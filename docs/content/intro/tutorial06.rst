@@ -206,6 +206,7 @@ Teach its handler to answer a :term:`partial request` with a patch instead of a 
 
 ``is_partial_request`` is ``True`` only when the runtime made the submission.
 On that path the handler saves the note and returns a morph of the ``note-list`` zone, which re-renders the list from the ``notes`` context with the new note included.
+The zone renders on a GET visit of the address the form was posted from, so a filtered list keeps its filter.
 On the no-JavaScript path ``super().on_valid`` keeps the inherited behaviour.
 It saves and answers with a 302 ``HttpResponseRedirect`` to the origin, and the reload shows the new note.
 
@@ -255,6 +256,20 @@ Both partial paths are reachable from the test client of :doc:`tutorial05`.
        envelope = envelope_of(response)
        assert envelope.zone_targets() == ["note-list"]
        assert Note.objects.filter(title="From test").exists()
+
+   def test_partial_create_keeps_the_filter(next_client, admin_user) -> None:
+       Note.objects.create(title="Groceries", body="milk", owner=admin_user)
+       Note.objects.create(title="Taxes", body="april", owner=admin_user)
+       next_client.force_login(admin_user)
+       response = next_client.post_action(
+           "create_note_form",
+           {"title": "From test", "body": "body"},
+           origin="/?q=gro",
+           partial=True,
+       )
+       html = envelope_of(response).html_for_zone("note-list")
+       assert "Groceries" in html
+       assert "Taxes" not in html
 
 ``envelope_of`` refuses a response that is not a patch envelope, so a test that loses the partial switch fails on the decode rather than on a weaker assertion.
 Drop ``partial`` from the second call and the same submission takes the ``super().on_valid`` branch, which answers with a 302 to the origin, the status :doc:`tutorial05` asserts for the same form.
@@ -450,6 +465,20 @@ The files this part created or changed read as follows.
           envelope = envelope_of(response)
           assert envelope.zone_targets() == ["note-list"]
           assert Note.objects.filter(title="From test").exists()
+
+      def test_partial_create_keeps_the_filter(next_client, admin_user) -> None:
+          Note.objects.create(title="Groceries", body="milk", owner=admin_user)
+          Note.objects.create(title="Taxes", body="april", owner=admin_user)
+          next_client.force_login(admin_user)
+          response = next_client.post_action(
+              "create_note_form",
+              {"title": "From test", "body": "body"},
+              origin="/?q=gro",
+              partial=True,
+          )
+          html = envelope_of(response).html_for_zone("note-list")
+          assert "Groceries" in html
+          assert "Taxes" not in html
 
 Common pitfalls
 ---------------

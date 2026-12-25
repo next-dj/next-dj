@@ -26,7 +26,7 @@ from next.forms import (
     RegistryFormActionBackend,
     action,
 )
-from next.forms.backends import ActionMeta, build_action_guard
+from next.forms.backends import ActionMeta
 from next.forms.base import _hook_func
 from next.forms.build import resolve_and_call
 from next.forms.checks import check_action_guard_permissions
@@ -38,6 +38,7 @@ from next.forms.dispatch.permissions import (
     emit_form_access_denied,
     guard_rule,
 )
+from next.forms.guards import build_action_guard
 from next.forms.manager import form_action_manager
 from next.forms.signals import action_dispatched, form_access_denied
 from next.permissions.markers import AccessRule

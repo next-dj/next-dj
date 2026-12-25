@@ -7,7 +7,6 @@ from django.core.validators import MinLengthValidator, RegexValidator
 from django.http import HttpResponse, HttpResponseRedirect
 from django.middleware.csrf import rotate_token
 from django.test import RequestFactory
-from django.urls import set_script_prefix
 
 from next.forms.dispatch.responses import ActionOutcome, ActionOutcomeKind
 from next.forms.formsets import error_message_count
@@ -29,7 +28,6 @@ from next.partial.shaping.scrub import (
 from next.partial.shaping.targets import (
     form_zone,
     origin_target,
-    resolve_step_target,
     should_push_steps,
     zone_overrides,
 )
@@ -333,25 +331,6 @@ class TestZoneOverrides:
         assert overrides["step_form"].form is form
         assert overrides["step_form"].wizard is None
         assert "wizard" not in overrides
-
-
-class TestResolveStepTarget:
-    """`resolve_step_target` resolves a step URL to its page identity."""
-
-    def test_unrouted_view_yields_no_target(self) -> None:
-        request = RequestFactory().post("/")
-        assert resolve_step_target(request, "/_next/form/deadbeef/") is None
-
-    def test_script_prefix_is_stripped_before_resolution(self) -> None:
-        set_script_prefix("/app/")
-        request = RequestFactory().post("/")
-        try:
-            target = resolve_step_target(request, "/app/wizard/identity/")
-            assert target is not None
-            _page_path, url_kwargs = target
-            assert url_kwargs == {"step": "identity"}
-        finally:
-            set_script_prefix("/")
 
 
 class TestActionRefIdentity:

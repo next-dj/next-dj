@@ -56,7 +56,7 @@ def search_term(q: DQuery[str] = "") -> str:
 {% endif %}
 ```
 
-An empty `?page=` reads as the default, a malformed one answers 400, and `get_page` clamps a number out of range. [partial-rendering.md](partial-rendering.md) updates such a list without a reload from the same callables. When a form on this page fails validation, the page is rendered from the POST, which has no query string, so every `DQuery` holds its default there.
+An empty `?page=` reads as the default, a malformed one answers 400, and `get_page` clamps a number out of range. [partial-rendering.md](partial-rendering.md) updates such a list without a reload from the same callables. A form on this page that fails validation renders the page as a GET of the address it was posted from, so the search and the page number stay.
 
 ## Which marker answers which need
 
@@ -116,12 +116,12 @@ def site_name() -> str:
 
 ## Which value wins
 
-- **Between ancestors** the outermost one wins, and the nearer inherited callable is not called. This holds for `guard=True` too, so give every guard step a key of its own. Page metadata folds the other way, the nearest wins.
+- **Between ancestors** the outermost one wins, and the nearer inherited callable is not called. A `guard=True` step is called all the same, and only its value gives way. Page metadata folds the other way, the nearest wins.
 - **Between an ancestor and the page** the page wins, in its layouts too. The pages below it still get the ancestor's value.
-- **Within one page** the callables without `inherit_context` run in alphabetical order of their keys, not in the order of the file.
-- **A sibling key** is therefore no safe parameter. `notes(query: str)` fails with `UnansweredParameterError`, because `notes` runs before `query`, and `check` does not see it. Let both read `q: DQuery[str]`, or put the shared value into a named dependency. The keys of ancestors and the `inherit_context=True` keys of the page are there earlier.
+- **Within one file** a callable runs after the callables whose keys it takes, wherever they stand, so `note_count(notes: list[Note])` reads the sibling key `notes`. The same holds in `component.py`. Two callables that take each other's key fail every render, `next.pages.E063` and `next.components.E018`.
+- **An `inherit_context=True` callable** runs before the other callables of its file and cannot take their keys, `next.pages.W034`. Publish both with `inherit_context=True`.
 - **A context processor** runs last and overwrites both, so avoid the keys `request`, `user`, `messages` and `perms`.
-- **For a parameter** a context key of its name beats a URL segment, and a URL segment beats a query parameter. This holds for `DUrl[T]` and `DQuery[T]` too. If an ancestor publishes `page`, then `page: DQuery[int]` receives that object, so do not publish a key named like a query parameter unless it holds the same value.
+- **For a parameter** a marker reads its own source alone, so `page: DQuery[int]` holds the query parameter even where a context key or a URL segment is called `page`. A plain parameter takes the context key before the URL segment of that name, so annotate it `DUrl[int]` when you mean the segment.
 
 ## Register a named dependency
 

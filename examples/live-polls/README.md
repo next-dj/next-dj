@@ -222,16 +222,8 @@ Two serialize providers feed one JS object here, the component-level `results` a
 ### 7. DI through `DPoll[Poll]`
 
 ```python
-def _by_url_or_post(model_cls, context):
-    pk = context.url_kwargs.get("id")
-    if pk is None and context.request is not None:
-        pk = context.request.POST.get("poll")
-    if pk is None:
-        return None
-    try:
-        return model_cls.objects.get(pk=pk)
-    except model_cls.DoesNotExist as exc:
-        raise Http404 from exc
+def _by_url_id(model_cls, context):
+    return get_object_or_404(model_cls, pk=context.url_kwargs.get("id"))
 
 
 class PollProvider(RegisteredParameterProvider):
@@ -243,16 +235,16 @@ class PollProvider(RegisteredParameterProvider):
 
     def resolve(self, param, context):
         (model_cls,) = get_args(param.annotation)
-        return _by_url_or_post(model_cls, context)
+        return _by_url_id(model_cls, context)
 
     def compile_resolve(self, param):
         (model_cls,) = get_args(param.annotation)
-        return partial(_by_url_or_post, model_cls)
+        return partial(_by_url_id, model_cls)
 ```
 
-`DPoll[Poll]` resolves the URL kwarg `id` for page rendering and falls back to the POST `poll` field, the hidden input `VoteForm` already carries, when the dispatcher hands over a form-action request that has no URL kwargs of its own. The stream endpoint and the page-level `poll` callable both consume the same provider, so the model fetch lives in one place. The lookup returns `None` rather than raising when neither source names a poll, which lets a caller with a default keep working, and it maps a missing row to `Http404` so a stale poll id answers `404` instead of `500`.
+`DPoll[Poll]` resolves the URL kwarg `id`. The stream endpoint and the page-level `poll` callable both consume the same provider, so the model fetch lives in one place. After a vote the `poll-results` zone renders for a GET visit of the page the vote came from, so its `id` is there as on a page load and the provider reads nothing of the POST. A URL that names no poll, a stale id included, answers `404`.
 
-`static_can_handle` reads the verdict off the annotation, so the plan compiler hands the parameter to `PollProvider` once per callable rather than polling every provider on each request, and `compile_resolve` unpacks the model out of `DPoll[Poll]` once per plan so a vote pays for the query alone. Both the filler and `resolve` call `_by_url_or_post`, so the two paths cannot drift apart.
+`static_can_handle` reads the verdict off the annotation, so the plan compiler hands the parameter to `PollProvider` once per callable rather than polling every provider on each request, and `compile_resolve` unpacks the model out of `DPoll[Poll]` once per plan so a vote pays for the query alone. Both the filler and `resolve` call `_by_url_id`, so the two paths cannot drift apart.
 
 Page and component modules that use `DPoll[Poll]` never start with `from __future__ import annotations` and import both names at runtime. The resolver does evaluate string hints through `get_type_hints`, but a single name it cannot evaluate, such as a marker or a model imported only under `if TYPE_CHECKING`, drops the whole callable back to its raw annotations, where `get_origin` sees a string and the marker's provider never claims the parameter. A provider that claims it by name, such as a URL kwarg of the same name, then fills it, and with none the call raises `UnansweredParameterError`, which `manage.py check` reports ahead as `next.deps.E008` wherever it knows every name the callable can receive.
 

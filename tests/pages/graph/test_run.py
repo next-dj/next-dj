@@ -130,12 +130,8 @@ class TestSerial:
         result = await registry.acollect_context(LEAF)
 
         assert result.context_data == {"rows": [1, 2], "spread": 1, "total": 2}
-        assert result.js_context == {"rows": 0, "spread": 1, "total": 2}
-        assert result.js_context_serializers == {
-            "rows": _JS,
-            "spread": _JS,
-            "total": _JS,
-        }
+        assert result.js_context == {"rows": [1, 2], "spread": 1, "total": 2}
+        assert result.js_context_serializers == {"spread": _JS, "total": _JS}
 
     async def test_a_read_skips_the_callables_of_unread_keys(
         self, registry, inline
@@ -250,7 +246,12 @@ class TestParallel:
         for file_path, inherit in ((ROOT, True), (MID, True), (LEAF, False)):
             for position in range(1 + picks.below(4)):
                 key = picks.choice(["k1", "k2", "k3", "k4", None])
-                reads = [name for name in ("k1", "k2", "k3") if picks.chance(30)]
+                # A key reads the ones before it alone, so no draw closes a circle.
+                reads = [
+                    name
+                    for name in ("k1", "k2", "k3")
+                    if picks.chance(30) and (key is None or name <= key)
+                ]
                 func = _random_callable(
                     f"f{file_path.parent.name}{position}",
                     key,
@@ -266,6 +267,7 @@ class TestParallel:
                     inherit_context=inherited,
                     serialize=picks.chance(50),
                 )
+                registry.declare_guard(file_path, key, guard=picks.chance(30))
         graph = registry.graph(LEAF)
         chosen = frozenset(
             index for index in range(len(graph.steps)) if picks.chance(50)

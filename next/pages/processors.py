@@ -1,4 +1,4 @@
-"""Context-processor discovery and loading, and the context a page renders in.
+"""Context-processor discovery and loading.
 
 Processors come from `PAGE_BACKENDS`, then from the engine every page compiles on.
 """
@@ -9,8 +9,6 @@ import logging
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from django.core.exceptions import ImproperlyConfigured
-from django.http import HttpRequest
-from django.template import Context
 
 from next import djx
 from next.caches import SETTINGS, memo
@@ -105,39 +103,3 @@ def processor_names() -> frozenset[str]:
             for processor in _get_context_processors()
         )
     )
-
-
-class PageContext(Context):
-    """A template context that carries its request, as a `RequestContext` does.
-
-    The page ran its processors already, so binding a template runs none again.
-    """
-
-    def __init__(
-        self,
-        dict_: dict[str, object],
-        request: HttpRequest,
-        *,
-        autoescape: bool = True,
-        use_l10n: bool | None = None,
-        use_tz: bool | None = None,
-    ) -> None:
-        """Hold `dict_` and the request a tag such as `{% url %}` reads its app from."""
-        super().__init__(dict_, autoescape=autoescape, use_l10n=use_l10n, use_tz=use_tz)
-        self.request = request
-
-
-def page_context(
-    data: dict[str, object],
-    request: object,
-    *,
-    autoescape: bool = True,
-    use_l10n: bool | None = None,
-    use_tz: bool | None = None,
-) -> Context:
-    """Return the context a page or a boundary renders in, carrying its request."""
-    if isinstance(request, HttpRequest):
-        return PageContext(
-            data, request, autoescape=autoescape, use_l10n=use_l10n, use_tz=use_tz
-        )
-    return Context(data, autoescape=autoescape, use_l10n=use_l10n, use_tz=use_tz)

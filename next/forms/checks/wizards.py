@@ -4,12 +4,13 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.checks import CheckMessage
-from django.forms import FileField
+from django.forms import BaseFormSet, FileField
 
 from next.checks import NEXT, register
 from next.conf import import_class_cached, next_framework_settings
 from next.forms.codes import (
     E_FORMS_WIZARD_NO_STEPS,
+    E_FORMS_WIZARD_STEP_IS_FORMSET,
     E_FORMS_WIZARD_URL_PARAM_MISSING,
     W_FORMS_WIZARD_FIELD_COLLISION,
     W_FORMS_WIZARD_SESSIONS_MISSING,
@@ -161,6 +162,31 @@ def check_wizard_step_file_fields(
     return messages
 
 
+def _is_formset(step_class: object) -> bool:
+    """Return whether a step declares a formset class where a form class belongs."""
+    return isinstance(step_class, type) and issubclass(step_class, BaseFormSet)
+
+
+@register(NEXT)
+def check_wizard_step_formsets(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Error when a static wizard step is a formset, whose rows no draft can merge.
+
+    Only static Meta.steps are inspected, `get_steps` dynamics are not visible.
+    """
+    return [
+        E_FORMS_WIZARD_STEP_IS_FORMSET.emit(
+            f"FormWizard {wizard_class.__name__!r} step {step_name!r} is the formset "
+            f"{step_class.__name__!r}. A wizard merges the cleaned data of its steps "
+            "as dicts, and a formset cleans a list. Serve the formset as an action "
+            "of its own, or build it inside the form of the step."
+        )
+        for meta in iter_registered_actions()
+        if (wizard_class := meta.wizard_class) is not None
+        for step_name, step_class in wizard_class.static_steps()
+        if _is_formset(step_class)
+    ]
+
+
 def _shared_fields(wizard_class: type) -> frozenset[str]:
     """Return the field names `Meta.shared_fields` says the steps share on purpose.
 
@@ -217,5 +243,6 @@ __all__ = [
     "check_wizard_step_actions",
     "check_wizard_step_field_collisions",
     "check_wizard_step_file_fields",
+    "check_wizard_step_formsets",
     "check_wizard_url_param_route",
 ]

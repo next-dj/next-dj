@@ -11,7 +11,11 @@ from .context import (
     component,
     context,
 )
-from .errors import ComponentContextConflictError, ComponentModuleImportError
+from .errors import (
+    ComponentContextConflictError,
+    ComponentContextCycleError,
+    ComponentModuleImportError,
+)
 from .facade import (
     collect_visible_components,
     get_component,
@@ -44,6 +48,7 @@ from .watch import (
 __all__ = [
     "CachedComponentTemplateLoader",
     "ComponentContextConflictError",
+    "ComponentContextCycleError",
     "ComponentContextManager",
     "ComponentContextRegistry",
     "ComponentInfo",

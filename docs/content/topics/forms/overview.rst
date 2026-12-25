@@ -200,8 +200,9 @@ A view that answers something other than a page, such as JSON for another client
 Shared dependency cache
 -----------------------
 
-``get_initial``, ``get_form_kwargs``, the handler, and the re-render share one per-request dependency cache.
-An expensive provider such as a tenant lookup or a permission check runs once per request, even when validation fails and the page re-renders.
+``get_initial``, ``get_form_kwargs``, and the handler share one dependency cache for the POST.
+A named dependency such as a tenant lookup resolves once across them.
+A render that follows the action, the re-render of a failed validation included, has a cache of its own and resolves the dependency again.
 See :doc:`validation-rerender` for the cache mechanics and the access path.
 
 Form-less actions and the form tag

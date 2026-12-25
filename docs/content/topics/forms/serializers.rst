@@ -208,6 +208,6 @@ See also
 
 .. seealso::
 
-   :doc:`validation-rerender` for how the dispatcher reuses the dependency cache.
+   :doc:`validation-rerender` for what a render after a failed submission reads.
    :doc:`/content/ref/forms` for the public ``next.forms.serializers`` API.
    :doc:`/content/internals/action-dispatch` for the dispatch pipeline.

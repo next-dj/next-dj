@@ -54,15 +54,16 @@ The stamps of such a rule cover the chains of both pages, and ``PageAccess.table
 The joined ``rule`` holds the requirements in the order the chain declared them and ``sources`` naming the files of the requirements, or the file that opened a public rule.
 
 ``enforce(rule, broken, request, url_kwargs, dep_cache, *, undeclared, gate)`` checks one rule.
-``Page.admits(file_path, request, url_kwargs, dep_cache, *, visit_url, guards, lifted)`` is the one answer every entry of a page asks, the page view and a zone GET, an action POST, a zone morph, a wizard step, and a boundary reload.
-It refuses a broken chain, enforces the rule, and runs the guard steps of the page, against a GET visit of ``visit_url`` when the caller names one and against the request itself otherwise, ``guards=False`` asks the rule alone, and ``lifted=True`` asks no default login, which a public action passes for its owner.
+``Page.admits(file_path, request, url_kwargs, dep_cache, *, visit, guards, lifted)`` is the one answer every entry of a page asks, the page view and a zone GET, an action POST, a zone morph, a wizard step, and a boundary reload.
+It refuses a broken chain, enforces the rule, and runs the guard steps of the page, against a GET visit of ``visit`` when the caller names one and against the request itself otherwise, ``guards=False`` asks the rule alone, and ``lifted=True`` asks no default login, which a public action passes for its owner.
+``visit`` is a ``Visit`` of ``next.pages.visits``, the ``url`` to visit and the ``match`` the visit carries, and ``Visit(None)`` visits the path of the request.
 It runs the guard steps with the steps they read and nothing else, so a context callable no guard step reads runs in the render alone.
 It then loads the row of each ``DObject`` parameter of the callables it did not run, without calling their bodies, and a row the scope cannot see refuses with 404.
 
 ``plan_admission(graph)`` of ``next.pages.gating`` plans that work as a ``Guards`` of the step indexes it runs and the rows it loads, a step whose key a row reads as its parent running whole.
 A response a guard step returns, a redirect or any other, comes back as the answer of the admission, the way the login redirect of the rule does, and it leaves no grant.
 ``Page.admits`` announces nothing and returns ``ADMITTED`` of ``next.pages.access``, or a ``PageRefusal`` with the ``file_path``, the ``status``, the ``reason``, and the ``answer``, the response or the error the refusal stands for.
-``Page.hidden(file_path, request, url_kwargs, dep_cache, *, visit_url)`` returns the ``Http404`` the admission of a page answers ``request`` with, ``None`` for any other outcome, and announces nothing.
+``Page.hidden(file_path, request, url_kwargs, dep_cache, *, visit)`` returns the ``Http404`` the admission of a page answers ``request`` with, ``None`` for any other outcome, and announces nothing.
 
 ``Page.announce(request, refusal)`` sends ``page_access_denied`` for a refusal whose response the caller shapes itself, as the action dispatch does.
 ``Page.refusal_response(request, refusal)`` turns a ``PageRefusal`` into the response a transport sends, announcing it the same way.
@@ -279,7 +280,7 @@ Context graph
 The steps are the guard steps with the steps a ``DObject`` row reads as its parent, every ``serialize=True`` step, and the steps that may write the final value of each read key outside the ``given`` names, with the ``closure`` of what they read, see :ref:`topics-context-zone-render`.
 The registry asks ``selected(file_path, reads)`` for the steps of a render, and ``unread(file_path, reads)`` for each key the selection leaves out with the callable that provides it.
 ``collect`` and ``acollect`` run only the ``selected`` steps when the caller passes them, and every step otherwise.
-A context variable or an asgiref ``Local`` a callable writes reaches the later callables and the caller in declaration order.
+A context variable or an asgiref ``Local`` a callable writes reaches the later callables and the caller in run order.
 The sync callables of an overlapped layer hand their writes back through the segment runner, so the caller sees them even when the runner runs the callables in a copy of the context.
 The language, the URLconf and the script prefix keep what the last callable that changed them set, even when a later one switched one and restored it, and ``register_local_accessor`` registers a ``LocalAccessor``, an object with ``read()`` and ``write(value)``, that gives a value of the project the same treatment.
 A layer whose callables wrote nothing reads none of these values.
@@ -400,6 +401,16 @@ The :checkcode:`next.pages.E010` check reports the same mistake statically, from
 .. autoclass:: next.pages.PageContextShapeError
    :members:
 
+Context order
+~~~~~~~~~~~~~
+
+The context callables of one ``page.py`` run in the order their reads give, see :ref:`topics-context-file-order`.
+Callables that read each other in a circle raise ``PageContextCycleError``, a ``DependencyCycleError`` subclass carrying the chain of keys as ``cycle`` and the declaring file as ``file_path``.
+The error comes before any callable or guard step of the page runs, and :checkcode:`next.pages.E063` reports the circle ahead of a request.
+
+.. autoclass:: next.pages.PageContextCycleError
+   :members:
+
 Metadata
 ~~~~~~~~
 
@@ -459,13 +470,21 @@ Processors
 Context-processor discovery has no public callable of its own.
 The merged list comes from ``OPTIONS.context_processors`` on each ``PAGE_BACKENDS`` entry followed by ``OPTIONS.context_processors`` on the first ``TEMPLATES`` entry that names ``next.templates.NextTemplates``, the engine every page compiles on, deduplicated by dotted path with the first occurrence kept, and it is memoised until either source setting changes.
 See :ref:`topics-context-resolution-order` for where the merged list sits among the other context sources.
-A page renders on a context that carries its request, as a ``RequestContext`` does with its processors already run, so ``{% url %}`` reverses into ``request.current_app``.
+Every template of a page renders on ``next.seeding.RenderContext``, the page and its zones, components, loading UI, and error UI alike.
+It carries the request, as a ``RequestContext`` does with its processors already run, so ``{% url %}`` reverses into ``request.current_app`` and ``{% querystring %}`` reads the query of the page.
+It also answers ``csrf_token`` with a lazy token, so ``{% csrf_token %}`` needs no context processor, and a page that shows no token sets no CSRF cookie.
+A keyed context callable or a processor that writes a ``csrf_token`` of its own wins over the lazy one in every render.
+A zone runs no keyless callable for that name, so a keyless one wins only where the callable runs for another reason.
+Code that receives the token may join it, measure it, and call the methods of ``str`` on it.
 
 Visits
 ~~~~~~
 
 ``next.pages.visits`` holds ``visit_request``, which builds from a live request a new one of the same class for a GET of one page URL, with no body, an empty stream, and empty ``FILES``, and with what a middleware attached carried over by reference.
-``Page.admits`` asks a page through that visit inside ``visiting``, so a rule or a guard step reading the method, the path, or the query string answers an out-of-band caller as it answers a visit.
+The visit takes a :class:`~django.urls.ResolverMatch` as ``match`` for its ``resolver_match``, ``None`` without one.
+``Visit(url, match=None)`` names a visit to ask a page on, a ``url`` of ``None`` keeping the path of the request, and two are equal by their ``url`` alone.
+``render_visit`` takes one and yields its request with an empty dependency cache of its own, which a render of a page after a form action runs on.
+``Page.admits`` asks a page through a visit inside ``visiting``, so a rule or a guard step reading the method, the path, or the query string answers an out-of-band caller as it answers a visit.
 Its refusal holds the login redirect of the rule, the response a guard step returned, or the 403, the 404, or the 400 its rule or a guard step raises, the one answer every caller shares, and it builds no visit for a page with an open rule and no guard step.
 The user, the session, and every other attribute a middleware attached come through untouched, and the method, the path, the query, and the body of the live request stay as they were.
 The visit gets its own fork of ``request.next``, and when it ends what a guard step marked for the response comes back to the live request, the personal, bound, and cookie flags, the CSP nonce, and the CSRF cookie state.
@@ -488,6 +507,7 @@ Its ``passes_down(file_path)`` tells whether a ``page.py`` passes access with ``
 ``modules`` builds on them with ``load_page(file_path)``, one load of a ``page.py`` and whether it routes, which every body check reads instead of loading the file again.
 Its ``faulty(file_path, loaded)`` tells whether :checkcode:`next.pages.E005`, :checkcode:`next.pages.E006`, or :checkcode:`next.forms.E022` names a ``page.py``, so :checkcode:`next.forms.W012` leaves to that error the branch it names and still reports every other empty branch around it.
 :checkcode:`next.pages.E005`, :checkcode:`next.forms.E022`, and :checkcode:`next.forms.W012` read the directories that declare actions through the one ``ActionOwners`` port of :doc:`ports`.
+``contexts`` owns, among the checks of the ``@context`` callables, :checkcode:`next.pages.E063` for a circle of reads and :checkcode:`next.pages.W034` for an inheritable callable that reads a key its file does not pass down.
 ``branches`` finds the directories with no page and no action for :checkcode:`next.forms.W012`, which ``next.forms.checks.actions`` registers, since only the forms area knows the actions.
 ``walk`` owns ``tree_listing(directory)``, through which the checks of directory names and contents list a page tree, and ``holds_files(directory)``, which tells a directory with a visible file from what a removed page leaves behind.
 Both answer from one reading of each directory per run.

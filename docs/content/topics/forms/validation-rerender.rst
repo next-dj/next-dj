@@ -3,7 +3,7 @@
 Validation and re-render
 ========================
 
-A failing POST re-renders the origin page with the bound form, the cached dependencies, and a fresh CSRF token, so the visitor gets back the entered values with the field errors in place.
+A failing POST renders the origin page on a GET visit of its URL, with the bound form and a fresh CSRF token, so the visitor gets back the entered values with the field errors in place.
 
 .. contents::
    :local:
@@ -57,7 +57,7 @@ A request to ``/_next/form/<uid>/`` follows a fixed pipeline.
 3. The posted origin resolves to its page module and typed URL kwargs, and a missing origin answers HTTP 400.
 4. The page that owns the action and the origin page admit the request, and then the permissions of the static guard run, see :ref:`topics-forms-actions-guards`.
    A permission registered in a ``permissions.py`` waits for the bound form on a class-bound form.
-5. The shared dependency cache is installed on the request.
+5. The dependency cache of the dispatch is installed on the request.
 6. The form class resolves through the dependency resolver and ``check_permissions`` runs on it, see :ref:`topics-forms-actions-dynamic-guards`.
 7. The form is constructed with POST data, uploaded files, and the kwargs that ``get_form_kwargs`` returns, or the initial data of ``get_initial`` when the class does not override that hook.
 8. The registered permissions of ``Meta.permission_required`` are checked on the bound row as ``user.has_perm(perm, obj)``, see :ref:`topics-permissions`.
@@ -66,7 +66,7 @@ A request to ``/_next/form/<uid>/`` follows a fixed pipeline.
     The form validates, the response carries only the errors of the named fields, and the handler never runs.
 11. ``form.is_valid()`` runs.
     On a valid form the handler is called with the dependency-resolved parameters and its return value goes to the client.
-    On an invalid form the dispatcher loads the origin page, reattaches the cached dependencies, and re-renders the template with ``form`` set to the bound failing form.
+    On an invalid form the dispatcher loads the origin page and renders its template on a visit of the posted origin, with ``form`` set to the bound failing form.
 12. A handler, an ``on_valid``, or a wizard ``done`` that raises :class:`~django.core.exceptions.ValidationError` from its body refuses the valid form.
     The transaction rolls back, the errors land on the bound form, and the origin page re-renders exactly as for an invalid form.
 13. The ``on_invalid`` hook of an invalid or refused form runs once the transaction has closed, and a value it returns answers the request in place of the re-render.
@@ -99,25 +99,53 @@ The status and the headers are behaviour of the default backend, not a guarantee
 A request carrying the partial-runtime headers receives the same outcome as a patch envelope instead of the full page, see :doc:`/content/topics/partial-rendering/how-it-works`.
 See :doc:`backends` for the override signature and the bundled implementation.
 
+.. _topics-forms-validation-rerender-visit:
+
+What the render reads
+---------------------
+
+Every render of the origin page that follows an action runs on a GET visit of the posted origin.
+That covers the renders below.
+
+- The re-render of an invalid or refused form.
+- The re-render after a handler that returns ``None``.
+- A zone or form morph, a wizard step advance, and a field validation.
+- The context build behind ``Patches.meta`` and ``Patches.context``.
+
+A wizard step advance visits the URL of the next step, and a call that names another URL, such as ``Patches.morph_url``, visits that one.
+Context callables, components, context processors, and template tags read the request of the visit.
+
+- ``request.method`` is ``GET`` and ``request.POST`` is empty.
+- ``request.path``, ``request.GET``, ``request.resolver_match``, and a ``DQuery`` parameter describe the visited page.
+- ``next.forms.return_path(request)`` answers ``None``.
+- The user, the session, and everything else a middleware attached come through from the live request.
+
+The handler, the form construction, and the form hooks run on the live POST.
+A template reads the submitted data of a failed form through ``form.data`` and ``form.files``.
+
 What survives re-render
 -----------------------
 
-The dependency cache of the dispatch carries over into the re-render.
+The bound form carries over with its data and its errors.
 The re-render is a document, so ``request.next.purpose`` is ``Purpose.DOCUMENT`` and ``request.next.depth`` is ``None`` there, see :ref:`ref-request-next`.
 
 Dependency cache.
-   Read the per-request cache through ``next.deps.render_dep_cache(request)``.
-   The dispatcher binds it to the request so the helper can find it.
-   The re-render reuses each cached value without rerunning the provider.
-   The one exception is a cached row that a failing ``ModelForm`` holds as its instance, such as a ``DObject`` row handed over through ``get_initial`` or ``get_form_kwargs``.
-   Django validation writes the posted values into that instance, so the dispatcher drops every cache entry that holds it, and the page contexts load the row afresh and show what is stored while the form keeps the posted values and its errors.
-   After a refusal the dispatcher drops every cached model row, since the code that refused may have changed any of them before the rollback.
-   A custom DI provider must therefore be idempotent across a render cycle.
+   Each render has a dependency cache of its own, which ``next.deps.render_dep_cache(request)`` answers for the request of that render.
+   A value that ``Depends`` resolved in the handler or in ``get_initial`` does not reach it, so the page shows what the handler wrote.
+   Two morphs in one handler each read the state at their own moment.
+   A custom DI provider must therefore be idempotent across the dispatch and the render.
+
+Guard steps.
+   The dispatcher asks them once before the handler, and the re-render of a failed validation takes those answers.
+   A render that follows a handler asks them again on its visit.
+
+Rows the dispatch holds.
+   A failed form or a rolled back handler writes into the model rows the dispatch cache holds.
+   An ``on_invalid`` hook and a later access check therefore load model rows and querysets again.
 
 .. note::
 
-   A dependency shared between the action handler and a page context function resolves only once per request, so a failed validation never re-queries it.
-   Register expensive lookups such as tenant queries and permission checks as named dependencies to get this caching for free.
+   Register an expensive lookup such as a tenant query as a named dependency, so the POST and each render resolve it once apiece.
 
 The frozen ``FormSpec`` descriptors in :doc:`serializers` are a separate user-facing tool.
 The dispatcher does not attach a ``FormSpec`` to the request on its own.
@@ -133,7 +161,7 @@ Page module body source.
 
 Layout chain.
    Every ancestor ``layout.djx`` renders again.
-   The inherited context functions of ancestor ``page.py`` files still run, with the cached values where the cache hit, with fresh evaluation where it did not.
+   The inherited context functions of ancestor ``page.py`` files still run, over the cache of this render.
 
 Asset collector.
    The collector restarts so the rendered HTML contains the right set of asset links.
@@ -205,6 +233,8 @@ The origin field on both paths
 
 The single hidden ``_next_form_origin`` field serves both directions of the round trip.
 The query string rides along in that one value, so the success redirect returns the visitor to the same filters, search terms, and page they submitted from.
+A live filter or a pager may change the query string after the form rendered, so the client runtime writes the new address into the field of every form that rendered at the old one.
+A form that arrived with a later batch of a list rendered at the address of that batch and keeps it.
 
 Re-render path.
    The dispatcher resolves the field through the URLconf to recover the origin page module and the typed URL kwargs, as :ref:`topics-forms-validation-rerender-origin` describes.
@@ -225,7 +255,7 @@ An external call it made before the refusal stays done in every mode.
 
    A page level context function runs again on every re-render, so any write or external call it makes happens a second time on every validation failure.
    Keep context functions read only.
-   Put writes inside the action handler where they run once on success, or in a custom provider whose result is cached on the request.
+   Put writes inside the action handler, where they run once on success.
 
 Signals
 -------

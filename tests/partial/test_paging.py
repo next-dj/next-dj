@@ -23,7 +23,7 @@ from django.template import Context, Template
 from django.test import RequestFactory, override_settings
 from django.test.utils import isolate_apps
 
-from next.deps import ResolutionContext, current_resolver
+from next.deps import READS_NOTHING, ResolutionContext, current_resolver
 from next.deps.cache import DependencyCache
 from next.partial import (
     KeysetPager,
@@ -875,6 +875,10 @@ class TestPagingProvider:
     def test_it_never_blocks(self) -> None:
         param = inspect_parameter("page", Annotated[Paging, LEDGER])
         assert PagingProvider().static_blocking(param) is False
+
+    def test_it_reads_nothing_of_the_page_context(self) -> None:
+        param = inspect_parameter("page", Annotated[Paging, LEDGER])
+        assert PagingProvider().static_reads(param) is READS_NOTHING
 
     def test_it_claims_every_paging_annotation(self) -> None:
         provider = PagingProvider()

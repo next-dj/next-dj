@@ -440,7 +440,9 @@ Override ``render_invalid_page`` to return custom HTML for the validation error 
 The override signature is ``render_invalid_page(request, action_name, form, page_file_path=None, url_kwargs=None, overrides=None, *, uid=None)``.
 Every caller in the pipeline passes ``uid`` as a keyword, so an override declares it even when it ignores the value.
 ``uid`` names the dispatched action, which tells apart an action a ``component.py`` declares from a page action of the same name.
-The dispatcher passes the page source path and the URL kwargs it resolved from the posted origin, so the hook never parses the request itself.
+The ``request`` the hook receives is a GET visit of the page, so an override reads the address from ``request.get_full_path()`` and the submitted data from ``form.data``.
+A response shaper of a project keeps that rule by calling ``next.forms.render_origin_page`` instead of the hook, see :doc:`/content/ref/forms`.
+The dispatcher passes the page source path and the URL kwargs of the visited URL, so the hook never resolves that URL itself.
 ``overrides`` carries context overrides that merge into the re-render context last, such as the wizard binding a partial step advance supplies.
 The same hook renders the success re-render of a handler that returns ``None``, where ``form`` is ``None``, so an override must tolerate the missing form.
 The abstract base returns an empty string, and the bundled implementation does the same when ``page_file_path`` is ``None``.

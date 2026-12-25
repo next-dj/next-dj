@@ -50,6 +50,7 @@ Keep a value local to one page
 ------------------------------
 
 Drop the flag for values that should stay local to the current page only.
+An inheritable callable never sees such a local key of its own file, which ``manage.py check`` reports as :checkcode:`next.pages.W034`, see :ref:`topics-context-file-order`.
 
 .. code-block:: python
    :caption: notes/pages/page.py

@@ -386,11 +386,12 @@ The request a rule and a guard step are asked with describes the page, not the e
 The framework builds a new request of the same class for a GET of the URL under admission, so ``request.method`` is ``GET``, ``request.path`` is the page URL, ``request.GET`` holds that URL's query string, and the body, the stream, and ``request.FILES`` are empty.
 The user, the session, and everything else a middleware attached come through as the same objects, while no middleware runs again, so a value a middleware computed from the live path, such as the language of an ``i18n_patterns`` prefix, stays the one of the live request.
 A guard step that reads a query parameter, the method, or the path therefore answers a submission exactly as it answers a visit.
-``Patches.morph(zone=..., page=...)`` names its foreign page by file path rather than by URL, so its admission asks as a GET with no query and the live path in place.
+A ``Patches.morph(zone=..., page=...)`` that names its foreign page by file path has no URL of that page to visit, so it asks and renders on a GET visit of the posted origin, or of the request's own URL in a view that answers a GET.
 
 The live request keeps its method, path, and POST, so the dispatcher reads its own POST once the page has admitted the request, and a cookie or CSRF token a guard step used reaches the response it sends.
-A page admits a request once, and until the action handler runs a re-render takes what the guard steps returned and the rows the admission loaded for the visit, while every other callable runs on the live request.
-Once the handler has run, a re-render or a zone morph calls every context callable again, a guard step on the same GET visit and every other callable on the live request, so it shows what the handler wrote.
+A render of the origin page after an action runs on a GET visit of the posted origin too, so a context callable, a component, a context processor, and a template tag read the same request as a guard step, see :ref:`topics-forms-validation-rerender-visit`.
+A page admits a request once, and the re-render of a failed validation takes what the guard steps returned and the rows the admission loaded before the handler.
+Once a handler has run, a re-render or a zone morph calls the guard steps and loads those rows again, so it shows what the handler wrote.
 See :doc:`/content/internals/request-lifecycle` for the grant that holds the verdict and what each re-render reuses.
 
 .. _topics-pages-framing:

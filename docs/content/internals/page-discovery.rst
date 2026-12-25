@@ -103,7 +103,7 @@ Modules
 
 ``next.pages.errors``.
    Defines the exceptions the area raises.
-   ``PageModuleImportError`` is what a broken ``page.py`` raises on the request path, ``PageContextShapeError`` is what a keyless ``@context`` answering a non-mapping raises during the context merge, and the ``PageMetadata*`` errors name a metadata declaration the schema, the title template, or the one-form rule refuses, and a self URL resolved without a request.
+   ``PageModuleImportError`` is what a broken ``page.py`` raises on the request path, ``PageContextShapeError`` is what a keyless ``@context`` answering a non-mapping raises during the context merge, ``PageContextCycleError`` is what callables reading each other in a circle raise before any of them runs, and the ``PageMetadata*`` errors name a metadata declaration the schema, the title template, or the one-form rule refuses, and a self URL resolved without a request.
 
 ``next.pages.ports``.
    Holds ``PageScanImpl``, which binds the page-tree scan to the ``PageScan`` port so discovery reaches the scan without an import that would close the cycle.
@@ -232,10 +232,11 @@ Context resolution
 2. ``PageContextRegistry.collect_context`` runs in the sub-steps below.
 
    a. Inherited context.
-      Every ``@context(..., inherit_context=True)`` callable registered in an ancestor ``page.py``, bounded at 64 levels, the outermost file first and each file in declaration order.
-      Each resolves against the inherited context collected so far, a key an outer file owns skips the nearer callable, and the page's own file is left out of this pass.
+      Every ``@context(..., inherit_context=True)`` callable registered in an ancestor ``page.py``, bounded at 64 levels, the outermost file first and each file in the order of ``file_order`` of ``next.deps.order``.
+      Each resolves against the inherited context collected so far, a key an outer file owns skips the nearer callable unless it is a guard step, and the page's own file is left out of this pass.
    b. Page-level context.
-      The ``@context`` callables declared in the current ``page.py``, its inheritable ones first in declaration order and once, then the keyless one, then the keyed ones by key, evaluated after inherited values are in place so the page can shadow any inherited key.
+      The ``@context`` callables declared in the current ``page.py``, its inheritable ones first as one block and once, then the others, each block ordered by what its callables read, evaluated after inherited values are in place so the page can shadow any inherited key.
+      :ref:`topics-context-file-order` states the rule, and :checkcode:`next.pages.E063` and :checkcode:`next.pages.W034` report the reads no order can serve.
 
    A ``reads=`` that names keys runs only the callables those keys need in both sub-steps, the order unchanged, and a render of zones passes the keys its zones read, see :ref:`topics-context-zone-render`.
 
@@ -247,7 +248,7 @@ Context resolution
 
 The dependency resolver shares one cache between the inherited and page-level sub-steps of a single ``collect_context`` call, so a value resolved at an ancestor is not recomputed for the page.
 On a regular GET that cache does not extend to components, and each component render starts its own cache.
-A cache that spans the page and its components exists only on the form-dispatch re-render after a validation failure, where the dispatcher attaches its cache to the request.
+A cache that spans the page and its components exists on a render after a form action, where the visit of the page carries a cache of its own and each component reads a copy.
 Within one page view a single cache serves ``render()`` when the page has one, the context build, and the metadata thunk, and it is never stored on the request, so a ``Depends`` value resolves once across them.
 
 The canonical description is in :doc:`/content/topics/context`.

@@ -550,11 +550,9 @@ class TestUrls:
         asked: list[object] = []
         original = page_manager.admits
 
-        def _spy(page_path, request, url_kwargs, dep_cache, *, visit_url):
-            asked.append(visit_url)
-            return original(
-                page_path, request, url_kwargs, dep_cache, visit_url=visit_url
-            )
+        def _spy(page_path, request, url_kwargs, dep_cache, *, visit):
+            asked.append(visit.url)
+            return original(page_path, request, url_kwargs, dep_cache, visit=visit)
 
         monkeypatch.setattr(page_manager, "admits", _spy)
         body = argument.recorded(_proxy("/zoned/"))

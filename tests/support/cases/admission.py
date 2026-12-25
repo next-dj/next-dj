@@ -76,6 +76,37 @@ def render(request: HttpRequest) -> HttpResponseRedirect:
     return HttpResponseRedirect("/away/")
 """
 
+OUTER_GATE = """
+from next.pages import context, page
+
+page.public()
+
+
+@context("gate", inherit_context=True)
+def gate() -> str:
+    return "outer"
+"""
+"""The page that takes the key a guard step below it is declared under."""
+
+INNER_GATE = """
+from django.core.exceptions import PermissionDenied
+from django.http import HttpRequest
+
+from next.pages import context, page
+from tests.support.cases.admission import RAN
+
+page.public()
+
+
+@context("gate", inherit_context=True, guard=True)
+def gate(request: HttpRequest) -> str:
+    RAN.append("gate")
+    if not getattr(request, "user", None) or not request.user.is_authenticated:
+        raise PermissionDenied
+    return "inner"
+"""
+"""The page whose guard step holds for the pages below it, its key taken above."""
+
 
 @dataclass(frozen=True, slots=True)
 class AdmissionCase:
@@ -89,11 +120,18 @@ class AdmissionCase:
     refused: int | None = None
     renders: bool = False
     raises: bool = False
+    above: tuple[str, ...] = ()
+    """The sources of the pages above it, outermost first, each one directory up."""
+
+    @property
+    def trail(self) -> str:
+        """Return the directory of the page of the case under the routed root."""
+        return "/".join((self.id, *("in" for _source in self.above)))
 
     @property
     def url(self) -> str:
         """Return the URL the page of the case routes at."""
-        return f"/{self.id}/"
+        return f"/{self.trail}/"
 
     @property
     def action(self) -> str:
@@ -102,8 +140,12 @@ class AdmissionCase:
 
     def write(self, root: Path) -> Path:
         """Write and load the page of the case under `root`, a zone in its body."""
+        directory = root / self.id
+        for source in self.above:
+            load_page_module(write_page(directory, "", source, body=BODY))
+            directory /= "in"
         source = _SOURCE.format(declares=self.declares, action=self.action)
-        page_path = write_page(root, self.id, source, body=BODY)
+        page_path = write_page(root, self.trail, source, body=BODY)
         load_page_module(page_path)
         return page_path
 
@@ -122,4 +164,14 @@ ADMISSION_CASES = (
     ),
     AdmissionCase("admitted", _ADMITTED),
     AdmissionCase("render", _RENDER, renders=True),
+    AdmissionCase(
+        "shadowed", _ADMITTED, refused=403, raises=True, above=(OUTER_GATE, INNER_GATE)
+    ),
+    AdmissionCase(
+        "shadowed_async",
+        _ADMITTED,
+        refused=403,
+        raises=True,
+        above=(OUTER_GATE, INNER_GATE.replace("def gate", "async def gate")),
+    ),
 )

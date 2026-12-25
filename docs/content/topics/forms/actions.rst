@@ -100,6 +100,7 @@ The exceptions to the rule are listed below.
 - A module the page imports for the first time keeps its own forms, because it holds each of them under the name of the class.
 - A class no module file declares serves no action, registers nothing, and issues one ``RuntimeWarning`` that names it, such as a ``modelform_factory`` call outside a page load, a class typed into a shell, or a class built inside a function a request calls.
 - A class with ``Meta.abstract = True`` registers nothing and needs no owner, see :ref:`topics-forms-actions-abstract`.
+- A class ``modelform_factory`` or ``modelformset_factory`` builds over an abstract form of the project registers nothing either.
 - ``class Meta: scope = "page"`` or ``class Meta: scope = "shared"`` pins the scope whatever the file, and any other value is :checkcode:`next.forms.E005` and leaves the class unregistered.
 - ``NEXT_FRAMEWORK["FORM_ANCHOR_FILES"]`` replaces the set of anchor files, ``page.py`` and ``component.py`` under the default ``None``, so a list that drops ``page.py`` turns the forms of page modules shared.
 
@@ -191,6 +192,7 @@ It runs for a form that fails validation, for a refusal raised from a handler, `
 ``self`` is the bound form with its errors.
 The hook resolves through the injector like ``on_valid``, with ``request`` by its name, URL kwargs by name, and the dependency cache the dispatch shares, and an ``async def`` one raises ``AsyncCallableError`` when its class registers.
 The dispatcher calls it once the action transaction has closed and before the backend shapes the response, so a write the hook makes commits on its own.
+The hook loads a model row or a queryset again rather than reading it from that cache, since the failed validation or the rolled back handler wrote into it.
 A response answers the request, a string becomes the body of an HTTP 200 response, and a model instance with a ``get_absolute_url`` method redirects to that URL.
 Under the client runtime a redirect of the hook arrives as a ``visit``, like the redirect of a handler.
 ``None``, the default, leaves the answer to the ``ResponseShaper`` of the backend and the default re-render, see :doc:`validation-rerender`.
@@ -436,7 +438,7 @@ A service that checks what the form cannot see, such as stock or a balance, rais
   A formset takes every message among its ``non_form_errors()``.
 - The origin page re-renders with the user's input through the invalid path, HTTP 200 with ``X-Next-Form: invalid``, and the ``on_invalid`` hook of the form answers first when it is declared.
 - One ``form_validation_failed`` is sent, and no ``action_dispatched`` and no success message.
-- A row the dependency cache holds is read again by the re-render, so the page shows what the database stores after the rollback.
+- The re-render resolves over a dependency cache of its own, so the page shows what the database stores after the rollback.
 
 Only the call of the body is guarded, so a ``ValidationError`` from a dependency the handler declares, from ``get_initial``, or from a form factory raises like any other exception.
 A handler-only action registered without a ``form_class`` has no form to carry the errors, so a ``ValidationError`` it raises rolls the transaction back and answers as a server error.
@@ -452,13 +454,14 @@ Dynamic form classes
 A ``form_class=`` argument may be a factory callable instead of a form class.
 The factory is dependency-injected, so it can read ``request`` and URL kwargs, and it returns one of the shapes below.
 
-A plain form class.
+A form or formset class.
    The dispatcher then calls ``get_form_kwargs`` or ``get_initial`` on it and binds the form as usual.
+   A class that declares neither hook, such as a formset or a plain ``django.forms.Form``, is built with the submitted data alone.
 
 A ``(FormClass, init_kwargs)`` tuple.
    When ``init_kwargs`` is non-empty, the dispatcher passes ``**init_kwargs`` straight to the form constructor and skips both ``get_form_kwargs`` and ``get_initial``.
-   An empty dict behaves like returning the bare class, so a class with no ``get_initial`` needs at least the neutral ``{"initial": {}}``.
-   Use the tuple for a class that has no hooks of its own, such as a formset or a third-party form.
+   An empty dict behaves like returning the bare class.
+   Use the tuple to pass constructor arguments to a class that has no hooks of its own, such as a formset or a third-party form.
    A ``next.forms`` class takes the same arguments from its own ``get_form_kwargs``, see :ref:`topics-forms-actions-form-kwargs`.
 
 .. code-block:: python
@@ -488,7 +491,7 @@ A ``(FormClass, init_kwargs)`` tuple.
 
 The tuple path bypasses ``get_initial`` only while ``init_kwargs`` stays non-empty, so do not rely on the skip when a factory may return an empty dict.
 See :doc:`formsets` for the same pattern applied to formset and inline-formset actions.
-:doc:`/content/howto/integrate-django-allauth-forms` shows the ``{"initial": {}}`` idiom on a class without ``get_initial``.
+:doc:`/content/howto/integrate-django-allauth-forms` applies it to third-party forms that carry no hooks.
 
 .. _topics-forms-actions-abstract:
 
@@ -522,7 +525,8 @@ The same ``Meta.abstract`` flag works on a ``FormWizard`` base class.
 ``Meta.abstract`` is the one ``Meta`` key that is never inherited, neither through an absent ``Meta`` nor through ``class Meta(TenantForm.Meta)``, so only the ``Meta`` a class declares itself opts it out.
 Every other key follows plain class-attribute lookup.
 ``next.forms.Form`` and ``next.forms.ModelForm`` are abstract themselves, which is why they register no action.
-The heir of an abstract base is therefore a POST endpoint like any other form class, and its ``Meta`` needs a guard of its own or an inherited one, see :ref:`topics-forms-actions-guards`.
+The heir a ``class`` statement declares is therefore a POST endpoint like any other form class, and its ``Meta`` needs a guard of its own or an inherited one, see :ref:`topics-forms-actions-guards`.
+A class ``modelform_factory`` or ``modelformset_factory`` builds over an abstract form of the project stays out of the registry, so the rows of a formset open no endpoint beside the action of the formset.
 
 .. _topics-forms-actions-guards:
 
@@ -562,6 +566,8 @@ The rule of the page in the directory joins the ``inherit=True`` declarations of
 The admission of the origin page runs its access rule and its guard steps, the ``@context(..., guard=True)`` callables, and loads the ``DObject`` rows of its other callables, so a page that refuses a visitor refuses that visitor's submissions as well, see :doc:`/content/topics/pages`.
 A ``render()`` runs only when its own page is visited, so a refusal written there never answers a submission.
 ``Meta.login_required`` and ``Meta.permission_required`` guard a class-bound form, and the same names are keyword arguments on ``@action``.
+An ``@action`` with a ``form_class`` asks both, its own keywords and the ``Meta`` of the form, and for a formset the ``Meta`` of its row form.
+``Meta.public`` of such a form opens nothing, only ``@action(public=True)`` does.
 ``Meta.public = True``, or ``@action(public=True)`` on a handler, means what ``page.public()`` means for a page.
 
 .. code-block:: python
@@ -600,6 +606,7 @@ A permission registered through ``add_perm`` in a ``permissions.py`` is an objec
 The static guard leaves it out, and once the form binds the dispatcher asks ``user.has_perm(perm, form.instance)`` for a ``ModelForm`` that edits a saved row, or ``user.has_perm(perm, None)`` for a new record and a plain ``Form``.
 A new record is therefore never checked against the row it is created under, and a rule on that parent row goes into ``has_object_permission`` or into the access of the page as ``permission_required(perm, obj=DObject[Model])`` in its ``page.py``, see :ref:`topics-access`.
 The check runs once, before ``has_object_permission`` and validation, and a refusal is HTTP 403 with ``form_access_denied`` sent as ``layer="object"`` and ``reason="denied"``.
+A formset asks it for each of its rows, see :ref:`topics-forms-formsets-permissions`.
 A ``FormWizard`` and a handler-only ``@action`` bind no form at that point, so their guard checks every listed permission up front with no object, registered ones included.
 ``Meta.instance_from_url`` loads the row through ``visible_to(scope)``, so a row the scope cannot see answers 404 before the permission runs, see :ref:`topics-di-dobject`.
 See :ref:`topics-permissions` for the predicates and the backend that answers them.
@@ -721,6 +728,7 @@ A request it denies never reaches a dynamic hook, so the static guard stays the 
 ``check_permissions`` runs next, then the form binds, then the registered permissions of ``Meta.permission_required`` are checked on the bound row, then ``has_object_permission`` runs on the bound form.
 
 The view hook resolves on the resolved form class, so a factory ``form_class`` is covered as well, see `Dynamic form classes`_.
+A plain ``django.forms`` class that declares one of the hooks has it enforced too, and a formset asks both hooks of its row form, see :ref:`topics-forms-formsets-permissions`.
 A handler-only ``@action`` carries no class to host a method, so it has no dynamic hook.
 Such a handler runs its own check in the body and raises :exc:`~django.core.exceptions.PermissionDenied` or returns a redirect, the same pattern shown for ``messages.success`` under `Success messages`_.
 
@@ -730,7 +738,8 @@ The hook runs on the bound form before validation, so the 403 is a deliberate au
 This differs from a validation failure, which re-renders the origin with field errors, see :doc:`validation-rerender`.
 
 The hooks share the per-request dependency cache with ``get_form_kwargs``, ``get_initial``, and ``on_valid``.
-A provider resolved inside a hook is not resolved again downstream in the same dispatch, so a tenant or permission lookup runs once across the hook and the rest of the pipeline.
+A ``Depends`` value resolved inside a hook is not resolved again downstream in the same dispatch, so a tenant or permission lookup runs once across the hooks and the handler.
+A render that follows the action resolves it again over a cache of its own.
 
 The ``form_access_denied`` signal fires on an origin-page denial, a dynamic-hook denial, and a registered permission refused on the bound form, never on the static guard path, see :ref:`topics-forms-signals-form-access-denied` for its sender, payload, and receiver rules.
 

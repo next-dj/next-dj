@@ -11,7 +11,7 @@ You want the allauth login, signup, and password-reset forms inside next.dj page
 Solution
 --------
 
-Register each allauth form through an action whose ``form_class`` is a factory returning ``(FormClass, init_kwargs)``, and let the handler return the allauth flow response as is.
+Register each allauth form through an action, with a ``form_class`` factory returning ``(FormClass, init_kwargs)`` where the form needs constructor arguments, and let the handler return the allauth flow response as is.
 For the next-forms style, a thin subclass with ``on_valid`` works too, with one mandatory line for request-aware forms.
 No bridge code is involved.
 Verified with django-allauth 65.x on Django 5.2 through 6.1.
@@ -95,12 +95,10 @@ The ``init_kwargs`` reach both the POST constructor and the GET render, so the d
 Wrong credentials answer with HTTP 200, ``X-Next-Form: invalid``, the allauth error message, and the entered login preserved.
 Valid credentials answer with the allauth redirect to ``LOGIN_REDIRECT_URL`` and an authenticated session.
 
-Signup and the ``{"initial": {}}`` idiom
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Signup
+~~~~~~
 
-``SignupForm`` takes no ``request`` kwarg, but the factory must still return non-empty ``init_kwargs``.
-A factory that returns a bare class or an empty dict routes the dispatcher into its ``get_initial`` branch, and an allauth form has no ``get_initial``, so the request fails with a ``TypeError``.
-The neutral ``{"initial": {}}`` keeps construction on the factory path, see :ref:`topics-forms-actions-dynamic-form-classes`.
+``SignupForm`` takes no ``request`` kwarg, so the action names the class itself and needs no factory.
 
 .. code-block:: python
    :caption: accounts/pages/signup/page.py
@@ -112,10 +110,7 @@ The neutral ``{"initial": {}}`` keeps construction on the factory path, see :ref
 
    from next import action
 
-   def signup_form_factory() -> tuple[type[SignupForm], dict[str, dict[str, object]]]:
-       return SignupForm, {"initial": {}}
-
-   @action("signup", form_class=signup_form_factory)
+   @action("signup", form_class=SignupForm)
    def signup(request: HttpRequest, form: SignupForm) -> HttpResponse:
        user, response = form.try_save(request)
        if response is not None:
@@ -137,10 +132,7 @@ Password reset
 
    from next import action
 
-   def reset_form_factory() -> tuple[type[ResetPasswordForm], dict[str, dict[str, object]]]:
-       return ResetPasswordForm, {"initial": {}}
-
-   @action("password_reset", form_class=reset_form_factory)
+   @action("password_reset", form_class=ResetPasswordForm)
    def password_reset(request: HttpRequest, form: ResetPasswordForm) -> HttpResponseRedirect:
        form.save(request)
        return HttpResponseRedirect("/password-reset/sent/")
@@ -246,4 +238,4 @@ See also
 
    :doc:`/content/topics/forms/actions` for the factory and handler contracts.
    :doc:`/content/topics/forms/validation-rerender` for the invalid-path behaviour.
-   :doc:`/content/topics/forms/formsets` for the non-empty ``init_kwargs`` rule.
+   :ref:`topics-forms-actions-dynamic-form-classes` for the shapes a factory returns.

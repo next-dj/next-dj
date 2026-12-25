@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ from django.http import Http404, HttpResponse, HttpResponseRedirect
 from next.assets.assets import CollectedAsset
 from next.assets.manager import get_asset_manager
 from next.pages.access import PageRefusal
+from next.pages.visits import Visit
 from next.partial import ZoneRenderResult
 from next.partial.headers import CONTENT_TYPE
 from next.partial.shaping import outcomes as outcomes_module
@@ -108,7 +110,7 @@ class TestWizardAdvanceHonoursTheStepAdmission:
         asked = outcomes_module.page_manager.admits
 
         def admits(page_path, request, url_kwargs, dep_cache, **narrowed):
-            if narrowed.get("visit_url") == "/wizard/scope/":
+            if narrowed.get("visit") == Visit("/wizard/scope/"):
                 return refusal
             return asked(page_path, request, url_kwargs, dep_cache, **narrowed)
 
@@ -120,13 +122,13 @@ class TestWizardAdvanceHonoursTheStepAdmission:
     def test_a_step_url_on_another_page_is_a_redirect_not_its_zone(
         self, next_client: NextClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        resolve = outcomes_module.resolve_step_target
+        resolve = outcomes_module.resolve_url_to_match
 
-        def elsewhere(request, href):
-            _page, kwargs = resolve(request, href)
-            return Path("/elsewhere/page.py"), kwargs
+        def elsewhere(url, request, **options):
+            step = resolve(url, request, **options)
+            return replace(step, page_path=Path("/elsewhere/page.py"))
 
-        monkeypatch.setattr(outcomes_module, "resolve_step_target", elsewhere)
+        monkeypatch.setattr(outcomes_module, "resolve_url_to_match", elsewhere)
         response = _advance_identity(next_client, partial="wizard-zone")
         assert response.status_code == 302
         assert response["Location"] == "/wizard/scope/"

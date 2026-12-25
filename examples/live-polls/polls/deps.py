@@ -3,7 +3,7 @@ from functools import partial
 from typing import get_args, get_origin
 
 from django.db.models import Model
-from django.http import Http404
+from django.shortcuts import get_object_or_404
 
 from next.deps import (
     DDependencyBase,
@@ -19,24 +19,13 @@ class DPoll[T](DDependencyBase[T]):
     __slots__ = ()
 
 
-def _by_url_or_post(model_cls: type[Model], context: ResolutionContext) -> Model | None:
-    """Fetch the poll named by `url_kwargs["id"]`, falling back to POST `poll`.
-
-    The POST field is the one `VoteForm` carries, so an action reaches the same row.
-    """
-    pk = context.url_kwargs.get("id")
-    if pk is None and context.request is not None:
-        pk = context.request.POST.get("poll")
-    if pk is None:
-        return None
-    try:
-        return model_cls.objects.get(pk=pk)
-    except model_cls.DoesNotExist as exc:
-        raise Http404 from exc
+def _by_url_id(model_cls: type[Model], context: ResolutionContext) -> Model:
+    """Fetch the poll the URL `id` names, or raise `Http404` without one."""
+    return get_object_or_404(model_cls, pk=context.url_kwargs.get("id"))
 
 
 class PollProvider(RegisteredParameterProvider):
-    """Resolve ``DPoll[Model]`` parameters from URL or POST."""
+    """Resolve ``DPoll[Model]`` parameters by looking up the URL ``id``."""
 
     def can_handle(self, param: inspect.Parameter, _context: ResolutionContext) -> bool:
         """Defer to the static verdict, which no resolution context changes."""
@@ -47,11 +36,11 @@ class PollProvider(RegisteredParameterProvider):
         return get_origin(param.annotation) is DPoll
 
     def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> object:
-        """Fetch the poll matching the URL ``id`` or POST ``poll``."""
+        """Fetch the poll matching the URL ``id``, or raise ``Http404``."""
         (model_cls,) = get_args(param.annotation)
-        return _by_url_or_post(model_cls, context)
+        return _by_url_id(model_cls, context)
 
     def compile_resolve(self, param: inspect.Parameter) -> ParameterFiller:
         """Read the model off the annotation once, leaving the query to the plan."""
         (model_cls,) = get_args(param.annotation)
-        return partial(_by_url_or_post, model_cls)
+        return partial(_by_url_id, model_cls)

@@ -2,15 +2,12 @@ from unittest.mock import patch
 
 import pytest
 from django.http import HttpRequest
-from django.template import Template
 from django.test import override_settings
 
-from next import djx
 from next.conf import next_framework_settings
 from next.pages.processors import (
     _get_context_processors,
     context_processors,
-    page_context,
     processor_names,
 )
 from tests.support import file_router_config_entry
@@ -208,35 +205,3 @@ def test_the_names_the_processors_write_on_every_render(
         found = processor_names()
     _get_context_processors.cache_clear()
     assert found == names
-
-
-@pytest.mark.urls("tests.support.instances")
-class TestPageContext:
-    """A page renders on a context carrying its request, as `{% url %}` reads it."""
-
-    def test_url_reverses_into_the_current_app(self, rf) -> None:
-        request = rf.get("/")
-        request.current_app = "first"
-        html = Template("{% url 'polls:index' %}").render(page_context({}, request))
-        assert html == "/first/"
-
-    def test_without_a_request_the_last_instance_answers(self) -> None:
-        html = Template("{% url 'polls:index' %}").render(page_context({}, None))
-        assert html == "/second/"
-
-    def test_a_page_render_reverses_into_the_current_app(
-        self, rf, page_instance, tmp_path
-    ) -> None:
-        request = rf.get("/")
-        request.current_app = "first"
-        html, _ = page_instance.render_with_assets(
-            tmp_path / "page.py",
-            djx.Template("{% url 'polls:index' %}"),
-            {},
-            request=request,
-        )
-        assert html == "/first/"
-
-    def test_the_options_reach_the_context(self, rf) -> None:
-        context = page_context({}, rf.get("/"), autoescape=False, use_tz=True)
-        assert (context.autoescape, context.use_tz) == (False, True)

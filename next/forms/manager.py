@@ -402,7 +402,7 @@ def build_form_namespace_from_meta(
     fc = meta.form_class
     if fc is None:
         return None
-    return form_action_context_callable(fc)(request, dep_cache)
+    return form_action_context_callable(fc, meta.name)(request, dep_cache)
 
 
 __all__ = [

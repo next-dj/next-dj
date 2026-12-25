@@ -477,7 +477,7 @@ How re-render works
 ~~~~~~~~~~~~~~~~~~~
 
 A failing validation re-renders the origin page rather than producing an error page.
-The re-render runs the same context functions, so the surrounding page stays consistent, and a per-request dependency cache keeps values resolved during dispatch from being computed again, see :doc:`/content/topics/dependency-injection`.
+The re-render runs the same context functions on a GET visit of the address the form was posted from, so the surrounding page stays consistent, see :ref:`topics-forms-validation-rerender-visit`.
 The full contract is in :doc:`/content/topics/forms/validation-rerender`.
 
 Submitting the create form with an empty title confirms this.

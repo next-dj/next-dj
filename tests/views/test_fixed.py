@@ -92,6 +92,7 @@ SLOT_BODY = (
     '{% load components %}{% component "card" %}'
 )
 _RESPONSE_ID = re.compile(r"[0-9a-f]{16}(?=--)|[0-9a-f]{32}")
+_TOKEN = re.compile(r'"token": "\w+"')
 
 
 def _fixed_tree(root: Path, *, section: str = FIXED_SECTION) -> dict[str, Path]:
@@ -117,7 +118,9 @@ def _navigation(pages: dict[str, Path], tmp_path: Path) -> dict[str, object]:
 
 
 def _without_ids(found: object) -> object:
-    return json.loads(_RESPONSE_ID.sub("id", json.dumps(found, sort_keys=True)))
+    """Return an envelope without the response ids and the mask of its CSRF token."""
+    text = _TOKEN.sub('"token": "token"', json.dumps(found, sort_keys=True))
+    return json.loads(_RESPONSE_ID.sub("id", text))
 
 
 class TestSlotView:

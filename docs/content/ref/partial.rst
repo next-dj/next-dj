@@ -316,6 +316,7 @@ Origin and authorization
 The header is validated as sent, percent-encoded like the form origin, and ``morph`` decodes its path the way Django builds ``request.path`` only once split from the query, so an encoded ``?`` stays in its segment.
 The return page never takes part in access.
 The core reads the form page, ``next.forms.form_origin``, for every dispatch, re-render, and ``morph(zone=)``, see :doc:`/content/ref/forms`.
+A render after an action runs on a GET visit, where ``return_path`` answers ``None``, so a handler reads the host before it hands it to ``morph``.
 
 Shaping
 ~~~~~~~

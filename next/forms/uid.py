@@ -123,9 +123,6 @@ ORIGIN_FIELD_NAME = "_next_form_origin"
 
 ORIGIN_HEADER = "X-Next-Origin"
 
-# Render-context key set on a wizard advance to override the form's _next_form_origin.
-FORM_ORIGIN_OVERRIDE_KEY = "form_origin_override"
-
 # Django's redirect Location cap, pinned because Django before 5.2.9 has no constant.
 MAX_ORIGIN_LENGTH = 16384
 
@@ -170,7 +167,6 @@ def posted_origin_path(request: HttpRequest) -> str | None:
 
 __all__ = [
     "FORM_ACTION_REVERSE_NAME",
-    "FORM_ORIGIN_OVERRIDE_KEY",
     "MAX_ORIGIN_LENGTH",
     "ORIGIN_FIELD_NAME",
     "ORIGIN_HEADER",

@@ -346,7 +346,7 @@ SECRET = "s" * 32
 
 
 class TestTokenState:
-    """Only `next.csrf` reads and writes the token state Django keeps in `META`."""
+    """`next.csrf` answers for the token state Django keeps in `META`."""
 
     def test_a_request_that_read_no_token_holds_none(self) -> None:
         request = RequestFactory().get("/")

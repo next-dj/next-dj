@@ -449,6 +449,18 @@ nothing. Bringing the page back with `page.protocol(enabled=True)` clears it, an
 does removing the intercept. Any other intercept check skips such a target.
 """
 
+E_CONTEXT_CYCLE: Final = CheckCode("next.pages.E063")
+"""The `@context` callables of one `page.py` read each other in a circle.
+
+A callable reads a key of its file by a parameter name or `Context("key")`, directly or
+through a dependency or a factory, and runs after the callable giving it. A circle
+leaves no such order, with a default on a parameter too, so every render, zone and
+admission of the page raises `PageContextCycleError`, and of the pages below when every
+callable of the circle is `inherit_context=True`. The message names the chain of keys.
+Dropping one of the reads clears it. A key of the file takes the name before a URL
+segment does, so a parameter meant for the segment is annotated `DUrl[...]`.
+"""
+
 W_LAYOUT_PLACEHOLDER_MISSING: Final = CheckCode("next.pages.W001")
 """A `layout.djx` carries no `{% template %}` placeholder.
 
@@ -678,7 +690,20 @@ callable `@context(..., guard=True)` clears it, and so does moving the status ch
 a callable of its own declared so, which every admission then runs first.
 """
 
+W_CONTEXT_INHERITED_READ_KEPT: Final = CheckCode("next.pages.W034")
+"""An inheritable `@context` callable reads a key its own `page.py` keeps to itself.
+
+The callable is declared `inherit_context=True` and the one giving the key is not. The
+inheritable callables of a file run first and alone on the pages below, so the key is
+never there. A parameter with a default takes it without a word, and one without raises
+`UnansweredParameterError` unless a page above or a URL segment holds the name. A read
+through a dependency or a factory counts as well. Declaring the callable that gives the
+key `inherit_context=True` clears it, and so does the annotation `DUrl[...]` on a
+parameter meant for the segment.
+"""
+
 __all__ = [
+    "E_CONTEXT_CYCLE",
     "E_INTERCEPT_CLIMBS_ABOVE_ROOT",
     "E_INTERCEPT_DEFINES_RENDER",
     "E_INTERCEPT_KWARG_MISSING",
@@ -736,6 +761,7 @@ __all__ = [
     "E_PAGE_STRUCTURE_WALK_FAILED",
     "E_PARENTHESISED_NAME_UNREADABLE",
     "W_CONTEXT_ASYNC_CYCLE",
+    "W_CONTEXT_INHERITED_READ_KEPT",
     "W_CONTEXT_SYNC_READS_ASYNC",
     "W_CONTEXT_UNGUARDED_STATUS",
     "W_DEFERRED_READ_OUTSIDE_BOUNDARY",

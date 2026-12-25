@@ -1,4 +1,5 @@
 import functools
+import inspect
 import logging
 from collections.abc import Callable, Generator
 from pathlib import Path
@@ -13,7 +14,7 @@ from django.test import override_settings
 
 from next.deps import Depends, DObject
 from next.deps.objects import SCOPE_DEPENDENCY
-from next.pages import gating
+from next.pages import PageContextCycleError, gating
 from next.pages.gating import (
     GATE_KEY,
     SLOW_SHELL,
@@ -31,7 +32,7 @@ from next.pages.graph import Blame, ContextGraph, Phase, Step, merged, run_phase
 from next.pages.loaders import BoundaryChain, PageBoundary
 from next.pages.registry import PageContextRegistry
 from next.serializers import DjangoJsonSerializer
-from next.testing import NextClient
+from next.testing import NextClient, override_provider
 from tests.support import bound_dependency, file_router_config_entry, routed, write_page
 from tests.support.logs import logged
 from tests.support.streams import streaming
@@ -211,11 +212,12 @@ class TestGuards:
     def test_a_callable_after_the_last_guard_stays_in_the_job(
         self, layered_registry
     ) -> None:
-        _guard(layered_registry, "aa_found", _missing)
+        _guard(layered_registry, "found", _missing)
+        layered_registry.register_context(LEAF, "late", lambda: "L")
 
         plan = _plan(layered_registry, _loading(0, LEAF_LOADING))
 
-        assert _keys(plan, plan.split.job(LEAF_LOADING)) == {"body", "extra"}
+        assert _keys(plan, plan.split.job(LEAF_LOADING)) == {"late"}
 
     def test_an_undeclared_raising_callable_stays_in_the_job(
         self, layered_registry
@@ -462,6 +464,19 @@ async def _refused() -> str:
     raise PermissionDenied
 
 
+class _Silent:
+    """A provider that tells neither which parameters it claims nor what it reads."""
+
+    def can_handle(self, param: inspect.Parameter, context: object) -> bool:
+        return False
+
+    def static_can_handle(self, param: inspect.Parameter) -> None:
+        return None
+
+    def resolve(self, param: inspect.Parameter, context: object) -> object:
+        raise NotImplementedError
+
+
 class TestRunGuards:
     """The guard steps of a page run alone, read once per graph of its path."""
 
@@ -483,6 +498,48 @@ class TestRunGuards:
 
         with pytest.raises(Http404):
             run_guards(graph, LEAF, rf.get("/"), {}, {})
+
+    @pytest.mark.parametrize("guard", [True, False], ids=["guard-step", "row"])
+    def test_a_circle_is_refused_before_a_guard_meets_a_default(
+        self, layered_registry, rf, *, guard: bool
+    ) -> None:
+        ran: list[str] = []
+
+        def limit(allowed=None, row: DObject[Group] = None) -> None:
+            ran.append("limit")
+
+        def allowed(limit=None) -> None:
+            ran.append("allowed")
+
+        layered_registry.register_context(LEAF, "limit", limit)
+        layered_registry.register_context(LEAF, "allowed", allowed)
+        layered_registry.declare_guard(LEAF, "allowed", guard=guard)
+        graph = layered_registry.graph(LEAF)
+
+        with pytest.raises(PageContextCycleError, match="limit -> allowed -> limit"):
+            run_guards(graph, LEAF, rf.get("/"), {}, {})
+
+        assert ran == []
+        assert page_guards(graph, LEAF).asks is True
+
+    @pytest.mark.usefixtures("framework_providers")
+    def test_a_provider_silent_on_its_reads_keeps_a_guard_ahead_of_the_work(
+        self, layered_registry, rf
+    ) -> None:
+        ran: list[str] = []
+
+        def known(pk: int) -> None:
+            ran.append("guard")
+
+        layered_registry.register_context(LEAF, "known", known)
+        layered_registry.declare_guard(LEAF, "known", guard=True)
+        layered_registry.register_context(LEAF, "rows", lambda: ran.append("rows"))
+
+        with override_provider(_Silent()):
+            graph = layered_registry.graph(LEAF)
+            run_guards(graph, LEAF, rf.get("/"), {"pk": 1}, {})
+
+        assert ran == ["guard"]
 
     def test_a_step_past_the_last_guard_never_runs(self, layered_registry, rf) -> None:
         ran: list[str] = []

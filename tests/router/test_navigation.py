@@ -1017,8 +1017,13 @@ class TestNavigationCut:
 
 MODAL = '{% zone "modal" %}<p>modal</p>{% endzone %}'
 _OPENS = """
+from django.http import Http404
+
+
 @context("gate", guard=True)
-def gate():
+def gate(request):
+    if request.resolver_match is None:
+        raise Http404
     return "open"
 """
 _HIDES = """

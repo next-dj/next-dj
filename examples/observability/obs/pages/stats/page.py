@@ -34,8 +34,8 @@ def live_zone() -> str:
 
 @context("window", inherit_context=True)
 def window(request: HttpRequest) -> str:
-    """Return the active aggregation window, propagated to nested pages."""
-    return request.POST.get("window") or request.GET.get("window", DEFAULT_WINDOW)
+    """Return the window the address names, propagated to nested pages."""
+    return request.GET.get("window", DEFAULT_WINDOW)
 
 
 @context(

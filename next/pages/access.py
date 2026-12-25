@@ -14,7 +14,6 @@ from django.core.exceptions import PermissionDenied
 from django.http import Http404
 
 from next.caches import FRAMEWORK, PageCache
-from next.conf.sentinels import UNSET
 from next.deps.objects import loaded_rows, object_target, row_reads_request, url_row
 from next.intercept import intercepts
 from next.introspect import registering_site
@@ -62,13 +61,13 @@ if TYPE_CHECKING:
     from django.http import HttpRequest, HttpResponseRedirect
     from django.http.response import HttpResponseBase
 
-    from next.conf.sentinels import Unset
     from next.deps.objects import DObject
     from next.permissions.access import Lookup
     from next.permissions.markers import AccessObject, AccessRule
 
     from .graph import ContextGraph
     from .registry import PageContextRegistry
+    from .visits import Visit
 
 
 def _url_model(obj: object) -> type[Model] | None:
@@ -376,12 +375,9 @@ def enforce(
 
 
 def _visit(
-    access: PageAccess,
-    graph: ContextGraph | None,
-    request: HttpRequest,
-    visit_url: str | None,
+    access: PageAccess, graph: ContextGraph | None, request: HttpRequest, visit: Visit
 ) -> HttpRequest | None:
-    """Return the GET visit of `visit_url` an admission asks, `None` to ask `request`.
+    """Return the GET request of `visit` an admission asks, `None` to ask `request`.
 
     A signed-in user gets the same answer with no visit when the rule reads no request.
     """
@@ -389,7 +385,7 @@ def _visit(
         user = getattr(request, "user", None)
         if signed_in(user) and (access.rowless or not row_reads_request()):
             return None
-    return visit_request(request, visit_url)
+    return visit_request(request, visit.url, visit.match)
 
 
 @dataclass(frozen=True, slots=True)
@@ -468,13 +464,13 @@ class PageAdmission:
         url_kwargs: Mapping[str, object],
         dep_cache: dict[str, Any],
         *,
-        visit_url: str | Unset | None = UNSET,
+        visit: Visit | None = None,
         guards: bool = True,
         lifted: bool = False,
     ) -> Admission:
         """Return whether a page admits `request`, announcing nothing.
 
-        `visit_url` asks a GET visit of it, `guards` and `lifted` narrow what is asked.
+        `visit` asks a GET in place of `request`, `guards` and `lifted` narrow the ask.
         """
         access = page_access(file_path)
         graph = self._context_manager.admission_graph(file_path) if guards else None
@@ -484,13 +480,7 @@ class PageAdmission:
         if graph is None and access.broken is None and not asks:
             return ADMITTED
         return self._asked(
-            access,
-            graph,
-            request,
-            url_kwargs,
-            dep_cache,
-            visit_url=visit_url,
-            lifted=lifted,
+            access, graph, request, url_kwargs, dep_cache, visit=visit, lifted=lifted
         )
 
     def hidden(
@@ -500,12 +490,10 @@ class PageAdmission:
         url_kwargs: Mapping[str, object],
         dep_cache: dict[str, Any],
         *,
-        visit_url: str | Unset | None = UNSET,
+        visit: Visit | None = None,
     ) -> Http404 | None:
         """Return the 404 a page answers `request` with, announcing nothing."""
-        outcome = self.admits(
-            file_path, request, url_kwargs, dep_cache, visit_url=visit_url
-        )
+        outcome = self.admits(file_path, request, url_kwargs, dep_cache, visit=visit)
         return None if isinstance(outcome, Admitted) else outcome.missing
 
     def refusal_response(
@@ -551,7 +539,7 @@ class PageAdmission:
         url_kwargs: Mapping[str, object],
         dep_cache: dict[str, Any],
         *,
-        visit_url: str | Unset | None,
+        visit: Visit | None,
         lifted: bool,
     ) -> Admission:
         """Ask the rule of `access`, then the guard steps and rows of `graph`, once.
@@ -562,12 +550,10 @@ class PageAdmission:
         rule = access.rule
         grant = granted(request, file_path, url_kwargs)
         ruled = grant is not None
-        if grant is not None and (graph is None or grant.holds(graph.steps, visit_url)):
+        if grant is not None and (graph is None or grant.holds(graph.steps, visit)):
             return ADMITTED
-        visit = (
-            None if visit_url is UNSET else _visit(access, graph, request, visit_url)
-        )
-        asked = request if visit is None else visit
+        stand_in = None if visit is None else _visit(access, graph, request, visit)
+        asked = request if stand_in is None else stand_in
         refused: PageRefusal | None = None
         seed = _UNSEEDED
         try:
@@ -586,19 +572,21 @@ class PageAdmission:
                         file_path, denial.status_code, "login", denial
                     )
             if refused is None and graph is not None:
-                seed = _guarded(graph, file_path, asked, url_kwargs, dep_cache, visit)
+                seed = _guarded(
+                    graph, file_path, asked, url_kwargs, dep_cache, stand_in
+                )
         except GuardAnswer as answered:
             response = answered.response
             refused = PageRefusal(file_path, response.status_code, "guard", response)
         except GUARD_RAISES as error:
             refused = _raised(file_path, error)
         finally:
-            if visit is not None:
-                hand_back(visit, request)
+            if stand_in is not None:
+                hand_back(stand_in, request)
         if refused is not None:
             return refused
         if not lifted or not rule.undeclared:
-            _keep(grant, request, file_path, url_kwargs, graph, visit_url, seed)
+            _keep(grant, request, file_path, url_kwargs, graph, visit, seed)
         return ADMITTED
 
 
@@ -608,13 +596,13 @@ def _guarded(
     asked: HttpRequest,
     url_kwargs: Mapping[str, object],
     dep_cache: dict[str, Any],
-    visit: HttpRequest | None,
+    stand_in: HttpRequest | None,
 ) -> GuardSeed:
     """Run the guard steps and rows of `graph`, a visit on a cache of its own.
 
     The rows a visit loads go to the grant, so a render of the page alone reads them.
     """
-    if visit is None:
+    if stand_in is None:
         return GuardSeed(run_guards(graph, file_path, asked, url_kwargs, dep_cache))
     cache = dict(dep_cache)
     taken = run_guards(graph, file_path, asked, url_kwargs, cache)
@@ -627,7 +615,7 @@ def _keep(
     file_path: Path,
     url_kwargs: Mapping[str, object],
     graph: ContextGraph | None,
-    visit_url: str | Unset | None,
+    visit: Visit | None,
     seed: GuardSeed,
 ) -> None:
     """Keep the grant an admission settled, with what its guard steps ran and loaded."""
@@ -635,7 +623,7 @@ def _keep(
         grant = Grant(file_path, dict(url_kwargs), getattr(request, "user", None))
         keep_grant(request, grant)
     if graph is not None:
-        grant.visit_url = visit_url
+        grant.visit = visit
         grant.steps = graph.steps
         grant.taken = seed.taken
         grant.rows = seed.rows

@@ -54,13 +54,12 @@ from next.pages.processors import context_processors
 from next.permissions.access import declared
 from next.permissions.nodes import HasPermNode
 from next.reads import read_names, reads
+from next.seeding import CSRF_KEY, REQUEST_KEY
 from next.urls.routes import page_routes
 from next.utils import child_nodelists
 
 
-_GIVEN: Final = frozenset(
-    {"request", "csrf_token", "children", "True", "False", "None"}
-)
+_GIVEN: Final = frozenset({REQUEST_KEY, CSRF_KEY, "children", "True", "False", "None"})
 _GIVEN_PREFIXES: Final = ("_", "slot_", "current_")
 _VISITOR: Final = frozenset({"user", "request", "perms"})
 """The names a template reads the visitor through, whom a loop over them follows."""

@@ -405,7 +405,7 @@ class ComponentNode(ComponentTagNode):
             # Slot content lives under ``slot_<name>`` so it cannot shadow a prop.
             own[f"{SLOT_KEY_PREFIX}{slot_name}"] = content
 
-        scope = ComponentScope(own, context.dicts[1:])
+        scope = ComponentScope(own, context.dicts)
         return render_component(info, scope, request=scope.get(REQUEST_KEY))
 
     @property
@@ -823,7 +823,8 @@ def component_reads(node: Node, reading: Reading) -> Reads:
 def _body_reads(node: Node, info: ComponentInfo, reading: Reading) -> Reads:
     """Return what the body of `info` reads, its `component.py` code included.
 
-    A `render` replaces the template, and a context key the template reads is its own.
+    A `render` replaces the template, which reads the context keys of the component. A
+    function reads the keys of those before it, and its own key from outside.
     """
     module_path = info.module_path
     if info.is_simple or module_path is None:
@@ -840,12 +841,16 @@ def _body_reads(node: Node, info: ComponentInfo, reading: Reading) -> Reads:
     render = getattr(module, "render", None)
     if callable(render):
         return found | _code_reads(node, render)
-    functions, _awaiting = component.lookup(module_path)
+    context = component.lookup(module_path)
     found |= _template_reads(info, reading)
-    for function in functions:
-        found |= _code_reads(node, function.func)
-    keys = frozenset(function.key for function in functions if function.key)
-    return Reads(found.names - keys, found.opaque)
+    found = Reads(found.names - context.keyed, found.opaque)
+    given: set[str] = set()
+    for function in context.functions:
+        read = _code_reads(node, function.func)
+        found |= Reads(read.names - given, read.opaque)
+        if function.key is not None:
+            given.add(function.key)
+    return found
 
 
 def _code_reads(node: Node, func: Callable[..., object]) -> Reads:

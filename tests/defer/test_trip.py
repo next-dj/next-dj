@@ -17,6 +17,7 @@ from next.defer.tokens import BoundaryTokenBackend
 from next.defer.tokens.props import DEFAULT_LIMIT
 from next.diagnostics import reset_failure_logs
 from next.pages.responses import personal_render
+from next.pages.visits import visit_request
 from next.testing import override_next_settings
 from tests.support.boundaries import make_call, make_site
 from tests.support.logs import logged
@@ -98,6 +99,22 @@ class TestRoute:
         request = rf.get("/")
         request.resolver_match = SimpleNamespace(kwargs={"slug": "x"})
         assert trip.route_kwargs(request) == {"slug": "x"}
+
+    @pytest.mark.parametrize(
+        ("match", "kwargs"),
+        [
+            pytest.param(None, {"id": 3}, id="the-same-page"),
+            pytest.param(
+                SimpleNamespace(kwargs={"id": 7}), {"id": 7}, id="another-page"
+            ),
+        ],
+    )
+    def test_the_match_of_a_visit_leads_the_noted_kwargs(
+        self, rf, match, kwargs: dict[str, int]
+    ) -> None:
+        request = rf.get("/shelf/3/")
+        trip.note_route(request, {"id": 3})
+        assert trip.route_kwargs(visit_request(request, "/", match)) == kwargs
 
     def test_no_route_reads_as_no_kwargs(self, rf) -> None:
         assert trip.route_kwargs(rf.get("/")) == {}

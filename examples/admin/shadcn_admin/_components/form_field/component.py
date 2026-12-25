@@ -31,6 +31,12 @@ def is_group(info: FieldSpec) -> bool:
     return info.kind in GROUP_KINDS
 
 
+@component.context("is_blank")
+def is_blank(info: FieldSpec) -> bool:
+    """Tell a field of an extra row nobody posted, which shows no initial value."""
+    return info.is_extra and not info.bound.form.is_bound
+
+
 @component.context("widget_attrs")
 def widget_attrs(info: FieldSpec) -> SafeString:
     """Flatten the widget attributes Django derived, such as a decimal's `step`."""

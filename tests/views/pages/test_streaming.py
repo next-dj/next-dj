@@ -176,7 +176,7 @@ def _plain(html: str) -> str:
     """Return `html` without what only differs between two renders of one page."""
     html = re.sub(r"<!--/?b-[0-9a-f]{8}-\d+:?[a-z]*-->", "", html)
     html = re.sub(r"b-[0-9a-f]{8}-", "b-", html)
-    html = re.sub(r'"token":"[^"]+"', "", html)
+    html = re.sub(r'"\$csrf":\{[^}]*\}', "", html)
     html = re.sub(r"<link[^>]*>\n?", "", html)
     html = html.replace(" data-next-streamed", "")
     html = re.sub(

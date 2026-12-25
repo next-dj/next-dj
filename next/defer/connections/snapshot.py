@@ -31,11 +31,12 @@ def _fresh(value: object) -> object:
 def fresh_querysets(data: Mapping[str, object]) -> dict[str, object]:
     """Return a shallow copy with every unevaluated top-level queryset cloned, lazily.
 
-    A Django `Page` is copied with its `object_list` cloned the same way.
+    A Django `Page` is copied with its `object_list` cloned the same way. The type of a
+    value answers, as `isinstance` evaluates a lazy object such as a CSRF token.
     """
     require_queryset_contract()
     return {
-        key: _fresh(value) if isinstance(value, _LAZY) else value
+        key: _fresh(value) if issubclass(type(value), _LAZY) else value
         for key, value in data.items()
     }
 

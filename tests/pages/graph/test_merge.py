@@ -7,7 +7,7 @@ import pytest
 
 from next.pages import PageContextShapeError
 from next.pages.context import ContextResult
-from next.pages.graph import merged
+from next.pages.graph import blaming, merged
 from next.pages.registry import PageContextRegistry
 from tests.support.graphs import (
     CARRIER,
@@ -91,6 +91,62 @@ class TestMerge:
 
         assert collect(registry).context_data == {"k": "root"}
         assert called == []
+
+    @pytest.mark.parametrize("colour", ["async", "sync"])
+    @pytest.mark.parametrize(
+        "outer",
+        [("k", returning("root")), (None, returning({"k": "root"}))],
+        ids=["keyed", "keyless"],
+    )
+    def test_a_guard_step_under_a_taken_key_runs_and_keeps_the_outer_value(
+        self,
+        registry,
+        inline,
+        outer: tuple[str | None, Callable[[], object]],
+        colour: str,
+    ) -> None:
+        seen: list[str] = []
+
+        async def guard_async(k: str) -> str:
+            seen.append(k)
+            return "mid"
+
+        def guard_sync(k: str) -> str:
+            seen.append(k)
+            return "mid"
+
+        async def beside() -> str:
+            return "beside"
+
+        guard = guard_async if colour == "async" else guard_sync
+        registry.register_context(ROOT, *outer, inherit_context=True)
+        registry.register_context(MID, "k", guard, inherit_context=True)
+        registry.register_context(MID, "beside", beside, inherit_context=True)
+        registry.declare_guard(MID, "k", guard=True)
+
+        with blaming() as blamed:
+            found = collect(registry)
+
+        assert found.context_data == {"k": "root", "beside": "beside"}
+        assert seen == ["root"]
+        assert blamed.cut(frozenset({0, 1})) == found.context_data
+
+    @pytest.mark.parametrize("first", ["keyed", "keyless"])
+    def test_a_guard_step_keeps_its_key_over_the_keyless_one_of_its_file(
+        self, registry, first: str
+    ) -> None:
+        declared = (
+            (MID, "k", "keyed", True),
+            (MID, None, {"k": "spread", "more": 1}, True),
+        )
+        declare(registry, declared if first == "keyed" else declared[::-1])
+        registry.declare_guard(MID, "k", guard=True)
+
+        with blaming() as blamed:
+            found = registry.collect_context(LEAF)
+
+        assert found.context_data == {"k": "keyed", "more": 1}
+        assert blamed.cut(frozenset({0})) == found.context_data
 
     def test_the_merge_equals_the_sequential_run(self, registry, inline) -> None:
         async def one() -> dict[str, int]:

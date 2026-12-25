@@ -1,9 +1,9 @@
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-from django import template as django_template
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.template import Context, Template, TemplateDoesNotExist
@@ -11,6 +11,7 @@ from django.template.base import NodeList
 from django.template.exceptions import TemplateSyntaxError
 from django.template.loader_tags import BlockNode
 from django.test import override_settings
+from django.utils import timezone, translation
 
 from next.assets import ScriptInjectionPolicy
 from next.boundaries import boundary_failed, contain
@@ -318,17 +319,21 @@ class TestPageBoundaryNode:
     def test_the_error_file_keeps_the_localisation_of_the_render(
         self, error_file
     ) -> None:
-        markup = Template(boundary_tag(error_file, "{{ boom }}"))
-        with mock.patch.object(
-            django_template, "Context", wraps=django_template.Context
-        ) as made:
-            markup.render(Context({"boom": boom}, use_l10n=False, use_tz=False))
+        error_file.write_text('{{ when|date:"H" }}|{{ rate }}|{{ mark }}')
+        forget_layout_texts()
+        when = datetime(2026, 1, 1, 12, tzinfo=UTC)
+        shell = error_shell(error_file, when=when, rate=1.5, mark="<")
+        context = Context(
+            {"boom": boom, SHELL_KEY: shell},
+            autoescape=False,
+            use_l10n=False,
+            use_tz=False,
+        )
 
-        assert made.call_args.kwargs == {
-            "autoescape": True,
-            "use_l10n": False,
-            "use_tz": False,
-        }
+        with timezone.override("Asia/Tokyo"), translation.override("de"):
+            html = Template(boundary_tag(error_file, "{{ boom }}")).render(context)
+
+        assert "12|1.5|<" in html
         watch_degraded()
 
     def test_the_error_file_resolves_components_from_its_own_path(

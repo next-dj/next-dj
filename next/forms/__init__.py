@@ -15,7 +15,6 @@ from django.forms import (
 from . import checks, signals
 from .autodiscover import autodiscover_forms, declare_every_action
 from .backends import (
-    ActionGuard,
     ActionRegistration,
     FormActionBackend,
     RegistryBackendSnapshot,
@@ -84,6 +83,7 @@ from .errors import (
     UnregisteredComponentError,
 )
 from .formsets import cleanup_extra_initial
+from .guards import ActionGuard
 from .markers import DForm
 from .origin import (
     OriginMatch,
@@ -93,6 +93,7 @@ from .origin import (
     resolve_url_to_page,
     return_path,
 )
+from .rendering import render_origin_page
 from .serializers import (
     FieldKind,
     FieldSpec,
@@ -228,6 +229,7 @@ __all__ = [
     "modelform_factory",
     "modelformset_factory",
     "redirect_back",
+    "render_origin_page",
     "resolve_url_to_match",
     "resolve_url_to_page",
     "return_path",

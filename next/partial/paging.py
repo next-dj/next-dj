@@ -33,7 +33,7 @@ from django.http import HttpRequest
 from django.utils import timezone
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 
-from next.deps import RegisteredParameterProvider
+from next.deps import READS_NOTHING, ContextReads, RegisteredParameterProvider
 from next.deps.markers import unwrap_annotated
 
 from .headers import SLUG
@@ -850,6 +850,11 @@ class PagingProvider(RegisteredParameterProvider):
     def static_can_handle(self, param: "inspect.Parameter") -> bool:
         """Claim every `Paging` annotation, so one naming no pager fails loudly."""
         return unwrap_annotated(param.annotation) is Paging
+
+    @override
+    def static_reads(self, _param: "inspect.Parameter") -> ContextReads:
+        """Report that filling the parameter reads nothing of the page context."""
+        return READS_NOTHING
 
     @override
     def resolve(

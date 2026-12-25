@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from http import HTTPStatus
 
 import pytest
 from e2e_support.browser import (
@@ -144,31 +145,27 @@ def test_a_hover_prefetch_puts_the_shell_on_screen_at_the_click(
     assert depths(router_requests) == ["1", "full"]
 
 
-def test_a_filter_applied_after_a_click_asks_the_clicked_page_again(
+def test_a_filter_applied_after_a_click_takes_the_place_of_the_click(
     page: Page, base_url: str, router_requests: list[Request]
 ) -> None:
     open_stats(page, base_url)
-    overview = f"{base_url}/"
-    opening = hold_requests(page, overview)
+    filtered = f"{base_url}/stats/?window=1h"
+    opening = hold_requests(page, f"{base_url}/")
     with page.expect_request(is_depth(base_url, "full")) as pressed:
         overview_link(page).click()
 
     page.get_by_label("Window").select_option("1h")
-    with (
-        page.expect_event("requestfailed", lambda failed: failed == pressed.value),
-        page.expect_request(
-            lambda request: request.url == overview and request != pressed.value
-        ) as repeated,
-    ):
+    with page.expect_event("requestfailed", lambda failed: failed == pressed.value):
         page.get_by_role("button", name="Apply").click()
     expect(page.get_by_text("Window: 1h")).to_be_visible()
-    expect(page).to_have_url(f"{base_url}/stats/")
+    expect(page).to_have_url(filtered)
     opening.release()
 
-    expect(page).to_have_url(overview)
-    expect_ready(page)
-    assert "x-next-prefetch" not in repeated.value.headers
-    assert router_requests[-1] == repeated.value
+    answered = "(url) => fetch(url).then((response) => response.status)"
+    assert page.evaluate(answered, filtered) == HTTPStatus.OK
+    assert router_requests == [pressed.value]
+    expect(page.get_by_role("heading", name="Stats", exact=True)).to_be_visible()
+    assert history_entries(page) == ["/stats/", "/stats/?window=1h"]
 
 
 def test_a_refresh_picked_on_the_prefetched_shell_still_brings_the_page(

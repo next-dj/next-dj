@@ -690,6 +690,13 @@ class TestSharedDowngrade:
         assert response["Cache-Control"] == "private, max-age=60"
         assert response.cookies["csrftoken"].value
 
+    def test_a_page_showing_the_token_goes_private(self, tmp_path) -> None:
+        source = "template = '{% csrf_token %}'\ncache = 60\n"
+        response = _get(_tree(tmp_path, ("", source)))
+        assert 'name="csrfmiddlewaretoken"' in response.content.decode()
+        assert response["Cache-Control"] == "private, max-age=60"
+        assert response.cookies["csrftoken"].value
+
     def test_the_warning_is_logged_once_per_page(self, tmp_path, caplog) -> None:
         root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
         with (

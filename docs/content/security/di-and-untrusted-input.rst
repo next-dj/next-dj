@@ -189,8 +189,9 @@ Browsers read a leading double slash as a protocol relative URL and treat ``//ev
 Django ships ``url_has_allowed_host_and_scheme`` in ``django.utils.http`` for this task.
 
 A ``DQuery`` marker reads ``request.GET``, which is empty on the POST that ``{% form %}`` sends to the dispatch endpoint rather than to the page URL, the same rule :doc:`/content/faq/usage` states for reconstructing a redirect's query string from ``cleaned_data``.
-The calls that do read the origin's query string are the access rule and the guard steps of the origin page, because the dispatcher asks them against a GET visit of the origin URL, see :doc:`/content/topics/pages`.
-That visit ends before the handler runs, so the handler itself still sees an empty ``request.GET``.
+The access rule and the guard steps of the origin page, and every render of that page after the action, read the origin's query string, because each runs on a GET visit of the origin URL, see :doc:`/content/topics/pages`.
+That query string is client input like the rest of the posted origin.
+The handler and the form hooks run on the live POST, so they see an empty ``request.GET``.
 A login page needs the destination to survive that hop, so forward it as a hidden form field populated from the page's own query string, or read it from the origin page's query string through the already-resolved origin ``next.forms.form_origin`` returns, instead of relying on ``DQuery`` directly.
 The field below is the hidden-field form, rendered by the login page as ``{{ form.next_url }}`` with its initial value read from ``request.GET.get("next", "/")``.
 

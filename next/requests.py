@@ -18,7 +18,6 @@ from next.wire import SEC_FETCH_SITE
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
-    from django.utils.functional import SimpleLazyObject
 
     from next.components.info import ComponentInfo
     from next.conf.sentinels import Unset
@@ -85,6 +84,9 @@ class RequestInfo:
 NEXT_ATTR: Final = "next"
 """The request attribute next.dj keeps its state under, read by user code."""
 
+CSRF_HELD_META: Final = "CSRF_COOKIE"
+"""The `META` key Django holds the CSRF secret under, which `token_contract` checks."""
+
 _INFOS: Final[dict[tuple[Purpose, PrefetchDepth | None], RequestInfo]] = {
     key: RequestInfo(*key)
     for key in (
@@ -108,7 +110,6 @@ class RequestNext:
     __slots__ = (
         "bound_render",
         "boundary_token",
-        "component_csrf",
         "component_lookups",
         "consent",
         "cookie_vary",
@@ -147,7 +148,6 @@ class RequestNext:
         self.csrf_deferred = False
         self.csrf_payload: tuple[str | None, dict[str, str]] | None = None
         self.nonce: str | Unset | None = UNSET
-        self.component_csrf: SimpleLazyObject[str] | None = None
         self.component_lookups: dict[tuple[str, str], ComponentInfo] | None = None
         self.origin_match: OriginMatch | Unset | None = UNSET
         self.wizard_loads: dict[str, object] | None = None
@@ -294,6 +294,7 @@ def depth_of(request: object) -> PrefetchDepth | None:
 
 
 __all__ = [
+    "CSRF_HELD_META",
     "NEXT_ATTR",
     "PrefetchDepth",
     "Purpose",

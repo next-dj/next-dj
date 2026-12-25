@@ -298,6 +298,14 @@ form and its action to a page in the protocol clears it, and so does cutting the
 away with `{% layout root %}` or a `page.protocol(enabled=True)` of the page.
 """
 
+E_FORMS_WIZARD_STEP_IS_FORMSET: Final = CheckCode("next.forms.E033")
+"""A static `Meta.steps` entry of a `FormWizard` is a formset class.
+
+A wizard merges the cleaned data of its steps as dicts and a formset cleans a list, so
+the step fails once it validates. Only `Meta.steps` is read, never what `get_steps`
+returns. Serve the formset as an action of its own, or build it inside the step form.
+"""
+
 W_FORMS_IDEMPOTENCY_CACHE_DUMMY: Final = CheckCode("next.forms.W020")
 """`FORM_IDEMPOTENCY["CACHE_ALIAS"]` names a `DummyCache`, which keeps no key.
 
@@ -342,6 +350,7 @@ __all__ = [
     "E_FORMS_WIZARD_BACKEND_NOT_STRING",
     "E_FORMS_WIZARD_BACKEND_WRONG_BASE",
     "E_FORMS_WIZARD_NO_STEPS",
+    "E_FORMS_WIZARD_STEP_IS_FORMSET",
     "E_FORMS_WIZARD_URL_PARAM_MISSING",
     "W_FORMS_ACTION_ACCESS_UNDECLARED",
     "W_FORMS_CSRF_EAGER_SHARED_PAGE",

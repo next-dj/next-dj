@@ -52,6 +52,7 @@ Wrapping the form in a ``{% zone %}`` and naming it on the tag trades the full r
 The ``zone="rename-board"`` argument compiles to ``data-next-target`` on the ``<form>``.
 The submission carries the zone name, and the server re-renders only that zone with the bound form in its context.
 The envelope addresses the zone by name and the client morphs it in place.
+A zone morph after an action renders on a GET visit of the posted origin, so a list filtered by the query string keeps its filter, see :ref:`topics-forms-validation-rerender-visit`.
 
 .. code-block:: json
    :caption: a zone morph envelope

@@ -314,7 +314,7 @@ Terms used throughout the next.dj documentation.
       It implements ``can_handle``, ``resolve``, and ``static_can_handle``, and a ``RegisteredParameterProvider`` subclass inherits a ``static_can_handle`` that returns ``None``.
 
    re-render
-      The dispatch path that re-renders the origin page after a failed form validation.
+      The dispatch path that re-renders the origin page after a failed form validation, on a GET visit of the posted origin.
 
    realtime topic
       A named broker channel to which an application publishes safe patch operations or events.
@@ -326,7 +326,8 @@ Terms used throughout the next.dj documentation.
       See :ref:`topics-realtime`.
 
    request cache
-      The dependency cache a form dispatch attaches to the request, shared by its handler and by the context functions, metadata callables, and components of the re-render.
+      The dependency cache bound to a request.
+      A form dispatch shares one between its access checks, form hooks, and handler, and each render after the action has another for its context functions, metadata callables, and components.
 
    request kind
       What a page request asks for, a ``page``, a ``zone``, a ``navigate``, a ``boundary``, or ``bare`` for a page outside the protocol, decided before the page is read.

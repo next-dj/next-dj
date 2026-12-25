@@ -7,10 +7,9 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
-from next.conf.sentinels import UNSET
 from next.requests import held_next, next_of
 
-from .visits import hand_back, visit_request
+from .visits import hand_back, opened, visit_request
 
 
 if TYPE_CHECKING:
@@ -19,10 +18,10 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
-    from next.conf.sentinels import Unset
     from next.deps.context import ResolutionContext
 
     from .graph import Step
+    from .visits import Visit
 
 
 _NONE: Final[Mapping[int, object]] = MappingProxyType({})
@@ -47,15 +46,21 @@ class Grant:
     page_path: Path
     url_kwargs: dict[str, object]
     user: object
-    visit_url: str | Unset | None = None
+    visit: Visit | None = None
     steps: tuple[Step, ...] | None = None
     taken: Mapping[int, object] = _NONE
     rows: Mapping[str, object] = _NO_ROWS
     asked: frozenset[int] = _NO_STEPS
 
-    def holds(self, steps: tuple[Step, ...], visit_url: str | Unset | None) -> bool:
-        """Whether the guard `steps` already answered a visit of `visit_url`."""
-        return self.steps is steps and self.visit_url == visit_url
+    def holds(self, steps: tuple[Step, ...], visit: Visit | None) -> bool:
+        """Whether the guard `steps` already answered `visit`."""
+        return self.steps is steps and self.visit == visit
+
+    def rides(self, visit: Visit) -> bool:
+        """Whether a render of `visit` takes it, a rule alone only one without a URL."""
+        if self.steps is None:
+            return visit.url is None
+        return self.visit == visit
 
 
 def granted(
@@ -90,27 +95,28 @@ def keep_grant(request: object, grant: Grant) -> None:
 class GuardVisit:
     """The visit an admission asked, built once a later render asks a guard step."""
 
-    __slots__ = ("_visit", "request", "steps", "url")
+    __slots__ = ("_built", "request", "steps", "visit")
 
     def __init__(
-        self, steps: frozenset[int], request: HttpRequest, url: str | None
+        self, steps: frozenset[int], request: HttpRequest, visit: Visit
     ) -> None:
-        """Hold the guard steps to ask and the URL of their visit, built later."""
+        """Hold the guard steps to ask and their visit, its request built later."""
         self.steps = steps
         self.request = request
-        self.url = url
-        self._visit: HttpRequest | None = None
+        self.visit = visit
+        self._built: HttpRequest | None = None
 
     @contextmanager
     def asking(self, context: ResolutionContext) -> Iterator[ResolutionContext]:
         """Yield `context` over the visit, handed back to the live request on exit."""
-        visit = self._visit
-        if visit is None:
-            visit = self._visit = visit_request(self.request, self.url)
+        built = self._built
+        if built is None:
+            visit = self.visit
+            built = self._built = visit_request(self.request, visit.url, visit.match)
         try:
-            yield replace(context, request=visit)
+            yield replace(context, request=built)
         finally:
-            hand_back(visit, self.request)
+            hand_back(built, self.request)
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,10 +149,24 @@ def guard_seed(
     grant = granted(request, page_path, url_kwargs)
     if grant is None or grant.steps is not steps:
         return _NO_SEED
-    url = grant.visit_url
-    if not grant.asked or url is UNSET:
+    visit = grant.visit
+    if not grant.asked or visit is None:
         return GuardSeed(grant.taken, rows=grant.rows)
-    return GuardSeed(grant.taken, GuardVisit(grant.asked, request, url), grant.rows)
+    return GuardSeed(grant.taken, GuardVisit(grant.asked, request, visit), grant.rows)
+
+
+def _held(request: object) -> Iterable[Grant]:
+    """Return the grants `request` keeps, none while no admission made one."""
+    namespace = held_next(request)
+    return () if namespace is None else namespace.grants or ()
+
+
+def _spend(grants: Iterable[Grant]) -> None:
+    """Drop what the guard steps of `grants` returned and loaded."""
+    for grant in grants:
+        grant.asked = _declared(grant.steps, range(len(grant.steps or ())))
+        grant.taken = _NONE
+        grant.rows = _NO_ROWS
 
 
 def spend_grants(request: object) -> None:
@@ -154,19 +174,29 @@ def spend_grants(request: object) -> None:
 
     A handler may change what any step reads, so a render after it calls each again.
     """
-    namespace = held_next(request)
-    held = None if namespace is None else namespace.grants
-    for grant in held or ():
-        grant.asked = _declared(grant.steps, range(len(grant.steps or ())))
-        grant.taken = _NONE
-        grant.rows = _NO_ROWS
+    _spend(_held(request))
+
+
+@contextmanager
+def admitted_visit(request: HttpRequest, visit: Visit) -> Iterator[HttpRequest]:
+    """Yield the request one render reads of a page `request` admitted on `visit`.
+
+    It takes the guard answers held for the visit and spends them, so a write between
+    two renders is asked about again. A step without an answer runs on the visit itself.
+    """
+    held = [grant for grant in _held(request) if grant.rides(visit)]
+    built = opened(request, visit)
+    next_of(built).grants = [replace(grant, asked=_NO_STEPS) for grant in held]
+    try:
+        yield built
+    finally:
+        _spend(held)
+        hand_back(built, request)
 
 
 def forget_result(request: object, value: object) -> None:
     """Drop every guard result that is `value`, so the step that gave it runs again."""
-    namespace = held_next(request)
-    held = None if namespace is None else namespace.grants
-    for grant in held or ():
+    for grant in _held(request):
         dropped = [index for index, taken in grant.taken.items() if taken is value]
         if dropped:
             grant.asked |= _declared(grant.steps, dropped)
@@ -181,6 +211,7 @@ __all__ = [
     "Grant",
     "GuardSeed",
     "GuardVisit",
+    "admitted_visit",
     "forget_result",
     "granted",
     "guard_seed",

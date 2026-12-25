@@ -101,6 +101,17 @@ looked up from the page or the component template that holds the tag, as a rende
 E_COMPONENT_DIRS_NOT_A_SEQUENCE: Final = CheckCode("next.components.E017")
 """A component backend `DIRS` value is not a list or a tuple."""
 
+E_COMPONENT_CONTEXT_CYCLE: Final = CheckCode("next.components.E018")
+"""The `@component.context` functions of one `component.py` read each other in a circle.
+
+A function reads a key of its file by a parameter name or `Context("key")`, directly or
+through a dependency or a factory, and runs after the function giving it. A circle
+leaves no such order, with a default on a parameter too, so every render of the
+component raises `ComponentContextCycleError`. The message names the chain of keys.
+Dropping one of the reads clears it, and so does renaming a parameter meant for a prop
+or a page value, since a key of the component takes the name first.
+"""
+
 W_COMPONENT_DEFERRED_NO_LOADING: Final = CheckCode("next.components.W001")
 """A deferred component has no `loading.djx` and no default loading template.
 
@@ -144,6 +155,7 @@ __all__ = [
     "E_COMPONENT_BACKEND_KEY_MISSING",
     "E_COMPONENT_BACKEND_NOT_STRING",
     "E_COMPONENT_BACKEND_NOT_SUBCLASS",
+    "E_COMPONENT_CONTEXT_CYCLE",
     "E_COMPONENT_CONTEXT_UNCOLLECTED",
     "E_COMPONENT_DIRS_NOT_A_SEQUENCE",
     "E_COMPONENT_DIR_NOT_STRING",

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from next.forms.formsets import error_message_count
+from next.forms.rendering import forget_edited, render_origin_page
 from next.partial.manager import partial_backend_manager
 from next.partial.patches import Patches
 from next.partial.signals import field_validated
@@ -46,6 +47,7 @@ def shape_validate(
     """
     rotated = csrf_rotated(request)
     form.is_valid()
+    forget_edited(request, form)
     requested = validate_targets(form, intent.validate_fields)
     scrub_errors(form, requested)
 
@@ -57,8 +59,8 @@ def shape_validate(
         overrides = zone_overrides(form, wizard, action.action_name)
         patches.morph(zone=zone, overrides=overrides, context=False)
     else:
-        html = backend.render_invalid_page(
-            request, action.action_name, form, page_path, url_kwargs, uid=uid
+        html = render_origin_page(
+            backend, request, action.action_name, form, page_path, url_kwargs, uid=uid
         )
         patches.morph_form(uid, html)
     patches.set_form(form_meta(uid, form))

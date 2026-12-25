@@ -54,6 +54,12 @@ The shell of a deferred call refuses a signed-out visitor or a missing model per
 .. autoclass:: next.components.ComponentContextConflictError
    :members:
 
+``ComponentContextCycleError`` is raised at render when context functions of one ``component.py`` read each other in a circle, before any of them runs.
+It is a ``DependencyCycleError`` subclass carrying the chain of keys as ``cycle`` and the path of the ``component.py`` as ``file_path``, see :ref:`topics-context-file-order`.
+
+.. autoclass:: next.components.ComponentContextCycleError
+   :members:
+
 .. autofunction:: next.components.get_component
 
 .. autofunction:: next.components.collect_visible_components
@@ -212,6 +218,7 @@ They run through ``uv run python manage.py check``.
 
 The module exports the check callables below.
 
+- ``check_component_context_cycles``.
 - ``check_component_context_registration_files``.
 - ``check_component_context_reserved_parameters``.
 - ``check_component_error_self_reference``.

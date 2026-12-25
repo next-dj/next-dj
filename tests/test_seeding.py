@@ -1,11 +1,16 @@
+import copy
+from collections.abc import Callable, Iterator
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 from django.http import HttpRequest
+from django.template import Context, Template
+from django.test import RequestFactory
 
 from next.assets import AssetCollector
+from next.csrf import token_minted
 from next.seeding import (
     ACTION_ANCHOR_KEY,
     COLLECTOR_KEY,
@@ -15,8 +20,11 @@ from next.seeding import (
     PAGE_MODULE_PATH_KEY,
     REQUEST_KEY,
     TEMPLATE_PATH_KEY,
+    CsrfToken,
+    RenderContext,
     RenderFrame,
     ambient_frame,
+    base_layer,
     current_ambient_frame,
     seed_collector,
 )
@@ -104,6 +112,85 @@ class TestSeedCollector:
             collector = seed_collector(page_path, {})
 
         assets.discover_page_assets.assert_called_once_with(page_path, collector)
+
+
+class TestCsrfToken:
+    """A token reads as its text and mints a secret for nothing but that text."""
+
+    def test_it_reads_as_the_text_it_shows(self, rf: RequestFactory) -> None:
+        token = CsrfToken(rf.get("/"))
+        text = str(token)
+        assert token == text
+        assert hash(token) == hash(text)
+        assert token != CsrfToken(rf.get("/"))
+
+    def test_code_joins_and_measures_it_as_text(self, rf: RequestFactory) -> None:
+        token = CsrfToken(rf.get("/"))
+        text = str(token)
+        assert "Token " + token == f"Token {text}"
+        assert token + "!" == f"{text}!"
+        assert len(token) == len(text)
+        assert token.upper() == text.upper()
+
+    @pytest.mark.parametrize(
+        "read",
+        [
+            pytest.param(lambda token: hasattr(token, "resolve"), id="missing-name"),
+            pytest.param(bool, id="truth"),
+            pytest.param(copy.copy, id="copy"),
+            pytest.param(lambda token: isinstance(token, Iterator), id="isinstance"),
+            pytest.param(lambda token: token == 1, id="compare"),
+        ],
+    )
+    def test_a_read_of_no_text_mints_nothing(
+        self, rf: RequestFactory, read: Callable[[CsrfToken], object]
+    ) -> None:
+        request = rf.get("/")
+        read(CsrfToken(request))
+        assert not token_minted(request)
+
+
+class TestRenderContext:
+    """The context of every render carries its request and the token under its data."""
+
+    def test_the_base_layer_is_the_one_django_builds(self) -> None:
+        assert base_layer(None) == Context().dicts[0]
+
+    @pytest.mark.parametrize(
+        "derive",
+        [
+            pytest.param(lambda context: context.new({}), id="new"),
+            pytest.param(copy.copy, id="copy"),
+        ],
+    )
+    def test_a_context_made_of_it_keeps_the_request_and_the_token(
+        self, rf: RequestFactory, derive: Callable[[RenderContext], RenderContext]
+    ) -> None:
+        request = rf.get("/")
+        context = RenderContext({"row": 1}, request, autoescape=False, use_tz=True)
+        made = derive(context)
+        assert made.request is request
+        assert made["csrf_token"] is context["csrf_token"]
+        assert (made.autoescape, made.use_tz) == (False, True)
+
+    def test_a_new_context_drops_the_data(self, rf: RequestFactory) -> None:
+        made = RenderContext({"row": 1}, rf.get("/")).new({"cell": 2})
+        assert ("row" in made, made["cell"], made["True"]) == (False, 2, True)
+
+    def test_a_name_set_on_a_new_context_stays_there(self, rf: RequestFactory) -> None:
+        context = RenderContext({"row": 1}, rf.get("/"))
+        context.new()["cell"] = 2
+        assert "cell" not in context
+
+    def test_data_of_the_name_shadows_the_token(self, rf: RequestFactory) -> None:
+        context = RenderContext({"csrf_token": "own"}, rf.get("/"))
+        assert context["csrf_token"] == context.flatten()["csrf_token"] == "own"
+
+    @pytest.mark.urls("tests.support.instances")
+    def test_a_render_without_a_request_answers_as_django_does(self) -> None:
+        context = RenderContext()
+        assert "csrf_token" not in context
+        assert Template("{% url 'polls:index' %}").render(context) == "/second/"
 
 
 class TestRenderFrame:

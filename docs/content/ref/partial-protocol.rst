@@ -134,6 +134,8 @@ Each method settles its arguments at the call, a lazy string in the language act
        Morph the target into the HTML.
        The target names a zone or a form by uid.
        ``extract: true`` carries a whole document the client trims to the target, and ``morph_form(uid, html)`` is the builder route that sets it.
+       ``morph(zone=)`` renders the zone on a GET visit of the posted origin, see :ref:`topics-forms-validation-rerender-visit`.
+       ``morph(zone=, page=)`` renders a zone of another page, where a URL gives the render its query string and URL kwargs, ``url_kwargs=`` adds to those kwargs and raises ``ValueError`` for a value the URL contradicts, and a file path renders at the address of the posted origin.
        ``morph(zone=, overrides=)`` merges a mapping into the zone's render context, so a handler can bind a value the zone body reads without registering a provider for it.
        ``morph(zone=)`` follows the morph with the ``context`` op a zone GET sends, ``context=`` merges a mapping of serialize-provider values over it, and ``context=False`` leaves the client context alone.
        ``morph_url(href, *zones, history="push")`` renders the named zones of the page a same-site ``href`` routes to for a GET visit of that URL, its path and its query, see `Morphing zones under a URL`_.
@@ -255,6 +257,7 @@ Morphing zones under a URL
 
 ``Patches.morph_url(href, *zones, history="push")`` answers an action with the zones a GET of another URL renders, a preset filter or a saved view jumping the listing to its canonical query.
 The zones render for a GET visit of ``href``, a request of its own built through ``next.pages.visits.visit_request``, so ``request.GET``, the path, the dependency cache, and every context processor of the render read that URL.
+A ``{% form %}`` inside those zones binds to the URL kwargs of ``href`` and posts ``href`` as its origin.
 The POST the handler runs in stays as it arrived, so nothing that already read its query disagrees with the zones.
 A relative ``href`` resolves against the page the form was rendered on, or against the request URL for a GET, and the pushed URL is the address the zones rendered for.
 

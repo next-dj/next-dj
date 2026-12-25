@@ -371,6 +371,7 @@ DependencyCycleError
 
 The resolver raises ``DependencyCycleError`` when two dependencies depend on each other, whether they are registered names or the factories a callable ``Depends(factory)`` names.
 Read the chain printed on the exception, remove one ``Depends`` edge, or merge the two callables.
+Its subclasses ``PageContextCycleError`` and ``ComponentContextCycleError`` name context callables of one file that read each other, see :ref:`topics-context-file-order`.
 See :doc:`/content/topics/dependency-injection` for request-cache interactions during form re-renders.
 
 UnknownDependencyError

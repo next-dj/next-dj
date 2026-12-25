@@ -178,21 +178,15 @@ class TestMetricSnapshotConstraints:
 
 
 class TestWindowContext:
-    """`@context("window")` reads the posted window, then the query, then the default."""
+    """`@context("window")` reads the query, then the default."""
 
     @pytest.mark.parametrize(
-        ("query", "posted", "expected"),
-        [
-            ("", {}, "5m"),
-            ("window=1h", {}, "1h"),
-            ("window=1h", {"window": "1m"}, "1m"),
-        ],
-        ids=["default", "query", "posted_wins"],
+        ("query", "expected"),
+        [("", "5m"), ("window=1h", "1h")],
+        ids=["default", "query"],
     )
-    def test_the_window_comes_from_the_request(self, query, posted, expected) -> None:
-        factory = RequestFactory()
-        url = f"/stats/?{query}"
-        request = factory.post(url, posted) if posted else factory.get(url)
+    def test_the_window_comes_from_the_address(self, query, expected) -> None:
+        request = RequestFactory().get(f"/stats/?{query}")
         assert resolve_call(window, request=request) == {"request": request}
         assert window(request) == expected
 

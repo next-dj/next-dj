@@ -106,6 +106,20 @@ _LEFT_TO_THE_READER = {
             "    assert next_client.post_action(\n"
             '        "settings_form", data, origin="/settings/"\n'
             "    ).status_code == 302\n"
+            "\ndef test_bulk_page_saves_own_rows(next_client, admin_user) -> None:\n"
+            '    note = Note.objects.create(owner=admin_user, title="Old")\n'
+            "    next_client.force_login(admin_user)\n"
+            '    rows = {"form-TOTAL_FORMS": "1", "form-INITIAL_FORMS": "1"}\n'
+            '    rows |= {"form-0-id": str(note.pk), "form-0-title": "New"}\n'
+            '    origin = "/notes/bulk/"\n'
+            '    assert b"Old" in next_client.get(origin).content\n'
+            '    refused = rows | {"form-0-title": ""}\n'
+            '    response = next_client.post_action("save_notes", refused, origin=origin)\n'
+            "    assert response.status_code == 200\n"
+            '    response = next_client.post_action("save_notes", rows, origin=origin)\n'
+            "    assert response.status_code == 302\n"
+            "    note.refresh_from_db()\n"
+            '    assert note.title == "New"\n'
         ),
     },
 }
