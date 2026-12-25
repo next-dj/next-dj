@@ -323,10 +323,7 @@ class TestGetSuccessMessageDefaults:
 
 
 class TestSendSuccessMessage:
-    """send_success_message duck-typing and failure behaviour."""
-
-    def test_source_without_hook_is_skipped(self, rf) -> None:
-        send_success_message(rf.post("/"), object(), {})
+    """send_success_message empty and failure behaviour."""
 
     def test_empty_message_is_skipped(self, rf) -> None:
         send_success_message(rf.post("/"), _Silent(), {})

@@ -38,8 +38,8 @@ The tag does the following.
 6. Publishes ``form`` inside the block body (see `The form variable`_ below).
 7. Publishes ``wizard`` alongside ``form`` when the action is a ``FormWizard``.
 
-On the validation-error re-render the request targets the dispatch endpoint, so the tag re-emits the posted origin of the original page instead of the URL of the current request.
-On a wizard advance in a partial render the shaping layer sets the ``FORM_ORIGIN_OVERRIDE_KEY`` context key to the next step URL, and that value wins over the posted origin.
+A render that follows an action runs on a GET visit of the posted origin, so the tag emits that origin again rather than the URL of the dispatch endpoint, see :ref:`topics-forms-validation-rerender-visit`.
+A wizard advance in a partial render runs on a visit of the next step URL, so the forms it renders carry that URL.
 
 The ``data-next-action`` attribute carries the action UID, the registry identity that also names the dispatch URL.
 The tag emits it when the action meta is available, which makes the form addressable from client-side scripts without parsing the ``action`` URL.
@@ -284,6 +284,7 @@ Manual CSRF
 
 The tag emits ``csrfmiddlewaretoken`` automatically on a page that renders its token eagerly, and leaves it out on a page that defers the token.
 Add Django's ``{% csrf_token %}`` manually only to a ``<form>`` element built by hand without the tag.
+It works in a page, a layout, a zone, and a component without the ``csrf`` context processor.
 A page that defers its token keeps ``{% csrf_token %}`` out of a hand-written form, because the token would then sit in HTML a shared cache keeps.
 A hand-crafted form must also include the ``_next_form_origin`` hidden field, because the dispatcher answers HTTP 400 to an action POST without it.
 Set it to the URL the page was rendered under with its query string, which ``{{ request.get_full_path }}`` produces, the same value the tag emits.

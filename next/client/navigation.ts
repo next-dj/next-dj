@@ -5,7 +5,7 @@
 import { defaultHistory } from "./adapters";
 import type { HistoryAdapter } from "./apply";
 import { normTitle } from "./head";
-import { absolute, currentUrl, entry, fire, uid } from "./protocol";
+import { ORIGIN_FIELD, absolute, currentUrl, entry, fire, uid } from "./protocol";
 import type { PageUrl, PartialError } from "./protocol";
 
 export type NavigationAction = "push" | "replace" | "pop" | "none";
@@ -110,8 +110,15 @@ export function createNavigation(deps: NavigationDeps): Navigation {
   // A pushState that throws (a browser rate limit) loses the entry and is reported.
   function record(intent: Intent, kind = "nav"): boolean {
     try {
+      const from = currentUrl(doc);
       history[intent.action](intent.href, entry(kind, uid()));
       here = currentUrl(doc);
+      // The server renders the page at the origin a form posts, so a form that rendered
+      // at the address the page leaves takes the new query, as a live filter moves it.
+      if (from.split("?")[0] === here.split("?")[0])
+        for (const field of doc.getElementsByName(ORIGIN_FIELD))
+          if ((field as HTMLInputElement).value === from)
+            (field as HTMLInputElement).value = here;
       wrote = true;
       return true;
     } catch (error) {

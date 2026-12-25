@@ -1,4 +1,4 @@
-"""The render-context keys every area shares and the ambient frame a render inherits.
+"""The context every template renders in, its shared keys and the frame it inherits.
 
 It sits outside `next.assets` because the page render reaches that area through a port.
 """
@@ -8,9 +8,13 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast, override
+
+from django.middleware.csrf import get_token
+from django.template import Context
 
 from next.ports import assets_slot
+from next.requests import CSRF_HELD_META
 
 
 if TYPE_CHECKING:
@@ -37,6 +41,9 @@ ACTION_ANCHOR_KEY: Final = "current_action_anchor"
 REQUEST_KEY: Final = "request"
 """Context key the render binds the live request under."""
 
+CSRF_KEY: Final = "csrf_token"
+"""Context key every render answers with the CSRF token of its request."""
+
 COLLECTOR_KEY: Final = "_asset_collector"
 """Context key the render binds its `AssetCollector` under."""
 
@@ -51,6 +58,114 @@ METADATA_KEY: Final = "_next_metadata"
 
 DEP_CACHE_KEY: Final = "_next_dep_cache"
 """Context key carrying the dependency cache the contexts of a page render filled."""
+
+
+class CsrfToken:
+    """The CSRF token of a request as lazy text, masked anew once a login moved it.
+
+    Only its text mints a token, so a copy or an `isinstance` of it sets no cookie.
+    """
+
+    __slots__ = ("_held", "_request")
+
+    def __init__(self, request: HttpRequest) -> None:
+        """Hold the request and no token yet."""
+        self._request = request
+        self._held: tuple[str | None, str] = (None, "")
+
+    @override
+    def __str__(self) -> str:
+        """Return the token, masked once per secret the request holds."""
+        meta = self._request.META
+        secret, token = self._held
+        if secret is None or meta.get(CSRF_HELD_META) != secret:
+            token = get_token(self._request)
+            self._held = (meta[CSRF_HELD_META], token)
+        return token
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        """Compare as the text of the token does."""
+        if isinstance(other, str | CsrfToken):
+            return str(self) == str(other)
+        return NotImplemented
+
+    @override
+    def __hash__(self) -> int:
+        """Hash as the text of the token does."""
+        return hash(str(self))
+
+    def __bool__(self) -> bool:
+        """Return True with no token minted, as the text is never empty."""
+        return True
+
+    def __len__(self) -> int:
+        """Return the length of the text."""
+        return len(str(self))
+
+    def __add__(self, other: str) -> str:
+        """Return the text followed by `other`."""
+        return str(self) + other
+
+    def __radd__(self, other: str) -> str:
+        """Return the text behind `other`."""
+        return other + str(self)
+
+    def __getattr__(self, name: str) -> object:
+        """Return a public `str` method over the text, a miss minting no token."""
+        if name.startswith("_") or not hasattr(str, name):
+            msg = f"{type(self).__name__!r} object has no attribute {name!r}"
+            raise AttributeError(msg)
+        return getattr(str(self), name)
+
+
+def base_layer(request: HttpRequest | None) -> dict[str, Any]:
+    """Return the bottom layer of a context, Django's constants and the lazy token."""
+    layer: dict[str, Any] = {"True": True, "False": False, "None": None}
+    if request is not None:
+        layer[CSRF_KEY] = CsrfToken(request)
+    return layer
+
+
+class RenderContext(Context):
+    """The context a template renders in, its request and token as a view gives them.
+
+    The token sits in the bottom layer, where any data of that name shadows it. The page
+    ran its context processors already, so binding a template runs none again.
+    """
+
+    def __init__(
+        self,
+        data: dict[str, Any] | None = None,
+        request: HttpRequest | None = None,
+        *,
+        autoescape: bool = True,
+        use_l10n: bool | None = None,
+        use_tz: bool | None = None,
+    ) -> None:
+        """Hold `data` and the request a tag such as `{% url %}` reads its app from."""
+        super().__init__(data, autoescape=autoescape, use_l10n=use_l10n, use_tz=use_tz)
+        self.request = request
+        if request is not None:
+            self.dicts[0][CSRF_KEY] = CsrfToken(request)
+
+    @override
+    def new(self, values: Any | None = None) -> RenderContext:
+        """Return a context over `values` alone, the request and the token kept."""
+        made = cast("RenderContext", super().new(values))
+        made.dicts[0] = dict(self.dicts[0])
+        return made
+
+
+def beside(data: dict[str, Any], context: Context) -> RenderContext:
+    """Return a context over `data` with the request and the formats of `context`."""
+    return RenderContext(
+        data,
+        context.get(REQUEST_KEY),
+        autoescape=context.autoescape,
+        use_l10n=context.use_l10n,
+        use_tz=context.use_tz,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +239,7 @@ __all__ = [
     "ACTION_ANCHOR_KEY",
     "COLLECTOR_KEY",
     "COMPONENT_MODULE_PATH_KEY",
+    "CSRF_KEY",
     "DEP_CACHE_KEY",
     "EMPTY_FRAME",
     "JS_CONTEXT_KEY",
@@ -132,8 +248,12 @@ __all__ = [
     "PAGE_MODULE_PATH_KEY",
     "REQUEST_KEY",
     "TEMPLATE_PATH_KEY",
+    "CsrfToken",
+    "RenderContext",
     "RenderFrame",
     "ambient_frame",
+    "base_layer",
+    "beside",
     "current_ambient_frame",
     "seed_collector",
 ]

@@ -18,7 +18,6 @@ from .base import (
     PermissionOutcome,
     format_success_message,
     meta_atomic,
-    meta_policy,
     meta_requires_runtime,
     meta_transport,
     refuse_async_hooks,
@@ -28,6 +27,7 @@ from .base import (
     when_owned,
 )
 from .drafts import FormWizardBackend, StepData, WizardDraft
+from .guards import meta_policy
 from .manager import form_action_manager
 from .registration import registration_diagnostics
 from .signals import wizard_backend_loaded

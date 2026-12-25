@@ -6,7 +6,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast, override
 
-from django import template
 from django.template.base import NodeList
 from django.template.context import Context
 
@@ -26,7 +25,7 @@ from next.boundaries.protection import guarded, protect
 from next.boundaries.scope import claim_wrapper, keep_held
 from next.boundaries.stash import loading_content
 from next.permissions.nodes import rendered_under, rendering_guards
-from next.seeding import COLLECTOR_KEY, REQUEST_KEY, TEMPLATE_PATH_KEY
+from next.seeding import COLLECTOR_KEY, REQUEST_KEY, TEMPLATE_PATH_KEY, beside
 
 from .boundaries import (
     CAUGHT_KEY,
@@ -51,14 +50,7 @@ _JOB_KEYS: Final = (*_LIVE_KEYS, DEFERRALS_KEY)
 
 def _rendered(source: Path, data: dict[str, object], context: Context) -> str:
     """Render the boundary file at `source` over `data`, as `context` renders."""
-    return boundary_template(source).render(
-        template.Context(
-            data,
-            autoescape=context.autoescape,
-            use_l10n=context.use_l10n,
-            use_tz=context.use_tz,
-        )
-    )
+    return boundary_template(source).render(beside(data, context))
 
 
 def _loading_rendered(source: Path, data: dict[str, object], context: Context) -> str:

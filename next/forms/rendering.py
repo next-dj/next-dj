@@ -8,8 +8,10 @@ from next.deps.cache import render_dep_cache
 from next.diagnostics import status_kept
 from next.pages import page
 from next.pages.boundaries import Caught, boundary_scope
+from next.pages.grants import admitted_visit, forget_result
 
-from .origin import form_origin
+from .formsets import edited_records
+from .origin import form_origin, visit_of
 
 
 if TYPE_CHECKING:
@@ -18,7 +20,7 @@ if TYPE_CHECKING:
     from django.forms import BaseForm, BaseFormSet
     from django.http import HttpRequest
 
-    from .backends import ActionMeta
+    from .backends import ActionMeta, FormActionBackend
     from .wizard import FormWizard
 
 
@@ -86,17 +88,11 @@ def _bind_form(
 ) -> None:
     """Put the bound form, its wizard and the overrides into `context_data`."""
     form = params.form
-    url_kwargs = params.url_kwargs
     overrides = params.overrides or {}
     if form is not None:
         namespace = types.SimpleNamespace(form=form)
-        # An overridden wizard is bound to its step, a rebuild would use the old origin.
         if wizard_class is not None and "wizard" not in overrides:
-            origin_match = form_origin(request)
-            origin = origin_match.path if origin_match is not None else ""
-            wizard = wizard_class(
-                request=request, url_kwargs=url_kwargs, base_path=origin
-            )
+            wizard = wizard_class(request=request, url_kwargs=params.url_kwargs)
             namespace.wizard = wizard
             context_data["wizard"] = wizard
         context_data[params.action_name] = namespace
@@ -104,4 +100,37 @@ def _bind_form(
     context_data.update(overrides)
 
 
-__all__ = ["ErrorRenderParams", "render_form_page_with_errors"]
+def forget_edited(
+    request: "HttpRequest", form: "BaseForm | BaseFormSet[BaseForm]"
+) -> None:
+    """Drop the guard results validation of `form` wrote posted values into."""
+    for record in edited_records(form):
+        forget_result(request, record)
+
+
+def render_origin_page(
+    backend: "FormActionBackend",
+    request: "HttpRequest",
+    action_name: str,
+    form: "BaseForm | BaseFormSet[BaseForm] | None",
+    page_path: "Path | None",
+    url_kwargs: dict[str, object] | None,
+    *,
+    uid: str | None,
+) -> str:
+    """Return the origin page `backend` re-renders after an action, on a GET visit.
+
+    Every shaper renders through here, so no page reads the POST in place of its URL.
+    """
+    with admitted_visit(request, visit_of(form_origin(request))) as visit:
+        return backend.render_invalid_page(
+            visit, action_name, form, page_path, url_kwargs, uid=uid
+        )
+
+
+__all__ = [
+    "ErrorRenderParams",
+    "forget_edited",
+    "render_form_page_with_errors",
+    "render_origin_page",
+]

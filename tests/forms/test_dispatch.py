@@ -638,46 +638,6 @@ class TestFormDispatchRenderInvalidPageBranches:
         request = http_request(method="POST", POST=QueryDict())
         assert backend.render_invalid_page(request, "anything", None) == ""
 
-    def test_dispatch_with_form_without_get_initial(self, http_request) -> None:
-        """Dispatch raises TypeError when form class doesn't have get_initial."""
-        backend = RegistryFormActionBackend()
-
-        class CustomDjangoForm(django_forms.Form):
-            class Meta:
-                """Open to everyone on purpose."""
-
-                public = True
-
-            name = django_forms.CharField(max_length=100)
-
-        def handler(
-            request: HttpRequest, form: CustomDjangoForm
-        ) -> HttpResponseRedirect:
-            return HttpResponseRedirect("/")
-
-        backend.register_action(
-            ActionRegistration(
-                name="test_action",
-                file_path=_FAKE_FILE,
-                scope="shared",
-                handler=handler,
-                form_class=CustomDjangoForm,
-                public=True,
-            )
-        )
-
-        post = _origin_post()
-        request = http_request(method="POST", POST=post, FILES=None)
-
-        meta = backend.get_meta("test_action")
-        assert meta is not None
-
-        with pytest.raises(
-            TypeError,
-            match=r"Action 'test_action': CustomDjangoForm has no get_initial",
-        ):
-            FormActionDispatch.dispatch(backend, request, "test_action", meta)
-
     def test_dispatch_with_form_returning_instance_but_not_modelform(
         self, http_request
     ) -> None:

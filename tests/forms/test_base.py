@@ -680,6 +680,77 @@ class TestModelFormFactoryAttribution:
         assert registration_diagnostics.outside_base_dir == []
         assert not any(is_self_registered(form) for form in built)
 
+    _ROW = (
+        "from django.contrib.auth.models import Group\n"
+        "\n"
+        "from next.forms import ModelForm, modelform_factory, modelformset_factory\n"
+        "\n"
+        "\n"
+        "class GroupRow(ModelForm):\n"
+        "    class Meta:\n"
+        "        model = Group\n"
+        "        fields = ['name']\n"
+        "        abstract = True\n"
+        "\n"
+        "\n"
+    )
+
+    @pytest.mark.parametrize(
+        "built",
+        [
+            pytest.param("modelform_factory(Group, form=GroupRow)", id="form"),
+            pytest.param("modelformset_factory(Group, form=GroupRow)", id="formset"),
+            pytest.param(
+                "modelformset_factory(\n"
+                "    Group, form=modelform_factory(Group, form=GroupRow)\n"
+                ")",
+                id="formset-over-a-built-form",
+            ),
+        ],
+    )
+    def test_a_class_built_over_an_abstract_form_opens_no_action(
+        self, settings, tmp_path, built
+    ) -> None:
+        """No author declared the built class, so the page serves no POST for it."""
+        settings.BASE_DIR = tmp_path
+        page_file = _loaded_page(tmp_path, f"{self._ROW}Built = {built}\n")
+
+        backend = form_action_manager.default_backend
+        assert backend.get_meta("group_form", str(page_file)) is None
+
+    def test_a_row_form_of_a_plain_module_is_built_in_silence(
+        self, settings, tmp_path, user_module
+    ) -> None:
+        settings.BASE_DIR = tmp_path
+        module_file = tmp_path / "row_forms.py"
+        module_file.write_text(
+            f"{self._ROW}GroupRows = modelformset_factory(Group, form=GroupRow)\n"
+        )
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            module = user_module("abstract_row_module", module_file)
+
+        assert not is_self_registered(module.GroupRows.form)
+
+    @pytest.mark.parametrize(
+        "heir",
+        [
+            pytest.param("class GroupEditForm(GroupRow):\n    pass\n", id="statement"),
+            pytest.param(
+                "Built = type(GroupRow)('GroupEditForm', (GroupRow,), {})\n", id="type"
+            ),
+        ],
+    )
+    def test_any_other_heir_of_an_abstract_form_registers(
+        self, settings, tmp_path, heir
+    ) -> None:
+        settings.BASE_DIR = tmp_path
+        page_file = _loaded_page(tmp_path, f"{self._ROW}{heir}")
+
+        backend = form_action_manager.default_backend
+        assert backend.get_meta("group_edit_form", str(page_file)) is not None
+
 
 class TestAFormTypedIntoAShell:
     """A class typed into a shell or a notebook is a plain form that serves no action."""

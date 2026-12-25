@@ -9,7 +9,9 @@ from next.pages.checks.contexts import (
     annotation_mismatch,
     check_async_context_reads,
     check_async_dependency_cycles,
+    check_context_cycles,
     check_context_registration_files,
+    check_inheritable_reads,
 )
 from next.pages.loaders import load_python_module_memo
 from tests.support import (
@@ -191,6 +193,101 @@ class TestAsyncContextReads:
 
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_async_context_reads() == []
+
+
+def _reading(signature: str, *, options: str = "", rows: str = "") -> str:
+    return (
+        "from next.deps import Depends\n"
+        "from next.pages import Context, context\n"
+        "from next.urls import DUrl\n\n"
+        f"@context('total'{options})\n"
+        f"def total({signature}):\n    return 1\n\n"
+        f"@context('rows')\n"
+        f"def rows({rows}):\n    return []\n"
+    )
+
+
+_BARE = "\ntemplate = 'ok'\n"
+_PASSING = ", inherit_context=True"
+
+
+@pytest.mark.usefixtures("framework_providers")
+class TestContextCycles:
+    """next.pages.E063 names the callables of one `page.py` that read each other."""
+
+    @pytest.mark.parametrize(
+        ("signature", "expected"),
+        [
+            pytest.param("rows=()", ["next.pages.E063"], id="name"),
+            pytest.param("x=Context('rows')", ["next.pages.E063"], id="marker"),
+            pytest.param("rows: DUrl[int]", [], id="segment"),
+            pytest.param("other=0", [], id="outside"),
+        ],
+    )
+    def test_a_circle_is_an_error(
+        self, tmp_path: Path, signature: str, expected: list[str]
+    ) -> None:
+        page_file = write_page(tmp_path, "", _reading(signature, rows="total") + _BARE)
+
+        with routed(tmp_path):
+            messages = check_context_cycles()
+
+        assert [(m.id, m.obj) for m in messages] == [
+            (code, str(page_file)) for code in expected
+        ]
+        assert all("total -> rows -> total" in m.msg for m in messages)
+        assert all("DUrl" in m.msg for m in messages)
+
+    def test_an_ancestor_without_a_body_is_reported_once(self, tmp_path: Path) -> None:
+        above = write_page(tmp_path, "a", _reading("rows=()", rows="total"))
+        write_page(tmp_path, "a/b", _BARE)
+        write_page(tmp_path, "a/c", _BARE)
+
+        with routed(tmp_path):
+            messages = check_context_cycles()
+
+        assert [m.obj for m in messages] == [str(above)]
+
+
+@pytest.mark.usefixtures("framework_providers")
+class TestInheritableReads:
+    """next.pages.W034 names an inheritable callable reading a key its page keeps."""
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            pytest.param(_reading("rows", options=_PASSING), 1, id="name"),
+            pytest.param(_reading("rows=()", options=_PASSING), 1, id="default"),
+            pytest.param(
+                _reading("x=Context('rows')", options=_PASSING), 1, id="marker"
+            ),
+            pytest.param(
+                _reading("x=Depends(lambda rows: 0)", options=_PASSING), 1, id="factory"
+            ),
+            pytest.param(_reading("rows: DUrl[int]", options=_PASSING), 0, id="url"),
+            pytest.param(_reading("total=0", options=_PASSING), 0, id="own-key"),
+            pytest.param(_reading("rows"), 0, id="page-callable"),
+            pytest.param(
+                _reading("rows", options=_PASSING).replace(
+                    "'rows')", f"'rows'{_PASSING})"
+                ),
+                0,
+                id="inheritable-key",
+            ),
+        ],
+    )
+    def test_the_read_is_warned_about(
+        self, tmp_path: Path, source: str, expected: int
+    ) -> None:
+        page_file = write_page(tmp_path, "", source + _BARE)
+
+        with routed(tmp_path):
+            messages = check_inheritable_reads()
+
+        assert [(m.id, m.obj) for m in messages] == [
+            ("next.pages.W034", str(page_file))
+        ] * expected
+        assert all("'total'" in m.msg and "'rows'" in m.msg for m in messages)
 
 
 class TestAsyncDependencyCycles:

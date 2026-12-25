@@ -106,7 +106,8 @@ class _Address(NamedTuple):
 class _PageRun(NamedTuple):
     """A routed `page.py`, the addresses it answers at, and its context order.
 
-    The addresses differ in the kwargs they pass, and `metadata` runs after `steps`.
+    The addresses differ in the kwargs they pass, and `metadata` runs after `steps`. A
+    `cyclic` page has callables reading each other, so its `steps` are in no real order.
     """
 
     page_path: Path
@@ -115,6 +116,7 @@ class _PageRun(NamedTuple):
     metadata: tuple[Callable[..., Any], ...]
     objects: tuple[_ObjectDeclaration, ...]
     render: Callable[..., Any] | None = None
+    cyclic: bool = False
 
 
 class _ObjectSites(NamedTuple):
@@ -218,6 +220,7 @@ def _page_run(root: PageRoot, url_path: str, page_path: Path) -> _PageRun:
         metadata=_metadata_callables(page_path),
         objects=_object_declarations(page_path),
         render=_render_callable(page_path),
+        cyclic=page.contexts.run_steps(page_path).cycle is not None,
     )
 
 
@@ -676,10 +679,17 @@ def _unanswered_error(
     advice = "" if resolved else f" {HINT_ADVICE}"
     return E_DEPS_PARAMETER_UNANSWERED.emit(
         f'Parameter "{name}" of {describe_callable(func)} has no default, and nothing '
-        f"fills it {where}, as no context key, URL kwarg or marker supplies that name. "
-        f"Fix the name, annotate it with a marker, or give it a default.{advice}",
+        f"fills it {where}, as no context callable running before it, URL kwarg or "
+        "marker supplies that name. Fix the name, annotate it with a marker, or give "
+        f"it a default.{advice}",
         obj=describe_callable(func),
     )
+
+
+def _given(keys: Iterable[str | None]) -> frozenset[str] | None:
+    """Return the names callables under `keys` give, None past a keyless one."""
+    held = frozenset(keys)
+    return None if None in held else frozenset(key for key in held if key is not None)
 
 
 def _page_sites(
@@ -687,13 +697,14 @@ def _page_sites(
 ) -> Iterator[tuple[Callable[..., Any], _Supply]]:
     """Yield every callable a render at `address` runs with the names it receives.
 
-    A keyless context callable may return any key, so it leaves the keys open.
+    Each one receives the keys of those before it, and any key past a keyless one. A
+    circle of reads leaves no order to judge by, so there each receives every key.
     """
-    keys = [key for key, _entry in run.steps]
-    known = None if None in keys else frozenset(key for key in keys if key)
     kwargs = address.kwargs
-    for _key, entry in run.steps:
-        yield entry.func, _Supply(known, kwargs)
+    given = _given(key for key, _entry in run.steps) if run.cyclic else _given(())
+    for key, entry in run.steps:
+        yield entry.func, _Supply(given, kwargs)
+        given = None if given is None else _given((*given, key))
     for func in run.metadata:
         yield func, _Supply(None, kwargs)
     if run.render is not None:

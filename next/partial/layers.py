@@ -8,8 +8,6 @@ from contextvars import ContextVar
 from html import unescape
 from typing import TYPE_CHECKING, Final
 
-from django.template import Context
-
 from next.assets.runtime import RELOAD_CHUNK_KEY
 from next.boundaries.stash import stash_markup
 from next.caches import BoundedCache
@@ -17,7 +15,7 @@ from next.forms.origin import resolve_url_to_page
 from next.pages.loaders import module_version
 from next.pages.paths import page_template_path
 from next.pages.skeletons import render_skeleton, zone_skeleton
-from next.seeding import COLLECTOR_KEY
+from next.seeding import COLLECTOR_KEY, REQUEST_KEY, RenderContext
 from next.urlconfs import UrlPlace, url_place
 
 from .hrefs import local_path
@@ -118,8 +116,8 @@ def stash_layers(
         source = _skeleton(href, zone, request)
         if source is None:
             continue
-        context = Context({"request": request, COLLECTOR_KEY: collector})
-        loading = render_skeleton(source, context)
+        data = {REQUEST_KEY: request, COLLECTOR_KEY: collector}
+        loading = render_skeleton(source, RenderContext(data, request))
         parts += (html[last : found.start()], stash_markup(zone, loading, LAYER_ATTR))
         last = found.start()
     if not parts:

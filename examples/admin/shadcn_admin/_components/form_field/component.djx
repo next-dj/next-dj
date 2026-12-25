@@ -14,19 +14,19 @@
       <textarea name="{{ info.bound.html_name }}" id="{{ info.bound.id_for_label }}" rows="4"
                 class="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
                 {{ widget_attrs }}
-                {% if required and not info.is_extra %}required{% endif %}>{% if not info.is_extra %}{{ field_value|default_if_none:'' }}{% endif %}</textarea>
+                {% if required and not info.is_extra %}required{% endif %}>{% if not is_blank %}{{ field_value|default_if_none:'' }}{% endif %}</textarea>
     {% elif info.kind == "checkbox" %}
       <label class="inline-flex items-center gap-2 text-sm">
         <input type="checkbox" name="{{ info.bound.html_name }}" id="{{ info.bound.id_for_label }}"
                class="h-4 w-4 rounded border-input"
-               {% if field_value and not info.is_extra %}checked{% endif %}>
+               {% if field_value and not is_blank %}checked{% endif %}>
         <span>{{ info.bound.label }}</span>
       </label>
     {% elif info.kind == "select" %}
       <select name="{{ info.bound.html_name }}" id="{{ info.bound.id_for_label }}"
               class="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
         {% for value, label in info.bound.field.widget.choices %}
-          <option value="{{ value }}" {% if not info.is_extra and value|stringformat:'s' in info.selected %}selected{% endif %}>{{ label }}</option>
+          <option value="{{ value }}" {% if not is_blank and value|stringformat:'s' in info.selected %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
     {% elif is_group %}
@@ -38,7 +38,7 @@
                    class="h-4 w-4 border-input"
                    {{ widget_attrs }}
                    {% if info.kind == "radio" and required and not info.is_extra %}required{% endif %}
-                   {% if not info.is_extra and value|stringformat:'s' in info.selected %}checked{% endif %}>
+                   {% if not is_blank and value|stringformat:'s' in info.selected %}checked{% endif %}>
             <span>{{ label }}</span>
           </label>
         {% endfor %}
@@ -47,13 +47,13 @@
       <select name="{{ info.bound.html_name }}" id="{{ info.bound.id_for_label }}" multiple size="8"
               class="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
         {% for value, label in info.bound.field.widget.choices %}
-          <option value="{{ value }}" {% if not info.is_extra and value|stringformat:'s' in info.selected %}selected{% endif %}>{{ label }}</option>
+          <option value="{{ value }}" {% if not is_blank and value|stringformat:'s' in info.selected %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
     {% else %}
       <input type="{{ info.input_type }}"
              name="{{ info.bound.html_name }}" id="{{ info.bound.id_for_label }}"
-             value="{% if not info.is_extra %}{{ field_value|default_if_none:'' }}{% endif %}"
+             value="{% if not is_blank %}{{ field_value|default_if_none:'' }}{% endif %}"
              class="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
              {{ widget_attrs }}
              {% if required and not info.is_extra %}required{% endif %}>

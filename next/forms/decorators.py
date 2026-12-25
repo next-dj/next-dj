@@ -8,8 +8,9 @@ from typing import Any, Final, TypedDict, Unpack, overload
 from next.introspect import defining_file
 from next.transactions import AtomicMode, AtomicOverride
 
-from .backends import ActionGuard, ActionRegistration, build_action_guard
+from .backends import ActionRegistration
 from .base import Form, compute_scope, is_self_registered, meta_atomic
+from .guards import ActionGuard, build_action_guard, form_guard, joined_guard
 from .manager import form_action_manager
 from .registration import checked_atomic, registration_diagnostics
 from .transport import Transport, checked_transport
@@ -142,9 +143,12 @@ def action(
         )
         raise TypeError(msg)
     action_name = name if isinstance(name, str) else None
-    guard = build_action_guard(
-        login_required=options.get("login_required", False),
-        permission_required=options.get("permission_required"),
+    guard = joined_guard(
+        build_action_guard(
+            login_required=options.get("login_required", False),
+            permission_required=options.get("permission_required"),
+        ),
+        form_guard(form_class) if isinstance(form_class, type) else None,
     )
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:

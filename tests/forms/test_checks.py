@@ -37,6 +37,7 @@ from next.forms.checks import (
     check_wizard_step_actions,
     check_wizard_step_field_collisions,
     check_wizard_step_file_fields,
+    check_wizard_step_formsets,
     check_wizard_url_param_route,
 )
 from next.forms.checks.sources import diagnostics, iter_registered_actions
@@ -936,6 +937,51 @@ class TestCheckWizardStepFileFields:
         """Clean steps, step-less stubs, and plain actions yield no warnings."""
         _isolated_backend_with(monkeypatch, registration)
         assert check_wizard_step_file_fields() == []
+
+
+class _FormsetStepsWizard(FormWizard):
+    """Wizard mixing a plain static step and a formset one."""
+
+    class Meta:
+        """One form step, then a formset step."""
+
+        abstract = True
+        steps: ClassVar = [
+            ("name", _PlainStep),
+            ("rows", django_forms.formset_factory(_PlainStep)),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("registration", "reported"),
+    [
+        pytest.param(
+            _wizard_registration("formset_wizard", _FormsetStepsWizard),
+            ["'_FormsetStepsWizard' step 'rows' is the formset '_PlainStepFormSet'"],
+            id="formset-step",
+        ),
+        pytest.param(
+            _wizard_registration("clean_wizard", _CleanStepsWizard), [], id="form-step"
+        ),
+        pytest.param(
+            ActionRegistration(
+                name="plain_action",
+                file_path=_FAKE_FILE,
+                scope="shared",
+                form_class=django_forms.formset_factory(_PlainStep),
+            ),
+            [],
+            id="formset-action",
+        ),
+    ],
+)
+def test_a_formset_step_of_a_wizard_is_an_error(
+    monkeypatch, registration: ActionRegistration, reported: list[str]
+) -> None:
+    _isolated_backend_with(monkeypatch, registration)
+    errors = check_wizard_step_formsets()
+    assert [error.id for error in errors] == ["next.forms.E033"] * len(reported)
+    assert all(part in error.msg for part, error in zip(reported, errors, strict=True))
 
 
 class _EmailStepA(django_forms.Form):

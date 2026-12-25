@@ -216,11 +216,6 @@ class TestReading:
                 '{% include "missing.html" %}', _INCLUDE, id="include-missing"
             ),
             pytest.param(
-                "{% querystring %}",
-                "django.template.library.SimpleNode",
-                id="simple-tag-taking-context",
-            ),
-            pytest.param(
                 "{% debug %}", "django.template.defaulttags.DebugNode", id="undeclared"
             ),
         ],
@@ -229,6 +224,27 @@ class TestReading:
         found = _read(source)
         assert found.every
         assert found.opaque == {label}
+
+    def test_a_simple_tag_taking_the_context_may_read_any_name(self) -> None:
+        node = SimpleNode(len, takes_context=True, args=[], kwargs={}, target_var=None)
+        found = Reading().nodelist(NodeList([node]))
+        assert found.opaque == {"django.template.library.SimpleNode"}
+
+    @pytest.mark.parametrize(
+        ("source", "names"),
+        [
+            pytest.param("{% querystring %}", set(), id="bare"),
+            pytest.param(
+                "{% querystring filters page=pager.next as href %}",
+                {"filters", "pager"},
+                id="arguments",
+            ),
+        ],
+    )
+    def test_the_query_string_tag_reads_its_arguments_alone(
+        self, source: str, names: set[str]
+    ) -> None:
+        assert _read(source) == Reads(frozenset(names))
 
     def test_a_literal_include_reads_its_template(self, included: Path) -> None:
         (included / "row.html").write_text(

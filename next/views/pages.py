@@ -16,7 +16,6 @@ from django.http import Http404, HttpResponse
 from django.http.multipartparser import MultiPartParserError
 
 from next.bridge import drive
-from next.conf.sentinels import UNSET
 from next.conf.settings import refuse_mistyped
 from next.deps.cache import render_dep_cache
 from next.deps.runner import run_segment
@@ -38,6 +37,7 @@ from next.pages.responses import (
     response_policy,
     zone_policy,
 )
+from next.pages.visits import Visit
 from next.partial.headers import partial_intent, set_partial_vary
 from next.partial.intercept import intercept_refused
 from next.partial.stream import owned
@@ -168,13 +168,11 @@ def _denied(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | None
     Django answers the 404 of the page itself as it does a missing address, and no
     refusal of an intercept over the page tells that it hides.
     """
-    visit = gates.visit
-    visit_url = UNSET if visit is None else visit(call)
+    gate = gates.visit
     served = call.served
     request = call.request
-    outcome = page.admits(
-        served, request, call.kwargs, call.dep_cache, visit_url=visit_url
-    )
+    visit = None if gate is None else Visit(gate(call), request.resolver_match)
+    outcome = page.admits(served, request, call.kwargs, call.dep_cache, visit=visit)
     if isinstance(outcome, Admitted):
         return None
     page.announce(request, outcome)
@@ -184,7 +182,7 @@ def _denied(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | None
     else:
         intercept_refused(request, call.file_path, outcome)
         hidden = page.hidden(
-            call.file_path, request, call.kwargs, call.dep_cache, visit_url=visit_url
+            call.file_path, request, call.kwargs, call.dep_cache, visit=visit
         )
     if hidden is not None:
         forget_kind(request)

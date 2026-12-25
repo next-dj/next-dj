@@ -8,6 +8,7 @@ from django.urls import resolve
 
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.intercept import Intercept, intercepts
+from next.pages import page as page_manager
 from next.pages.signals import page_access_denied
 from next.partial import Patches
 from next.partial.shaping.targets import served_target
@@ -237,7 +238,17 @@ def _origin_post(zones: str | None):
 class TestMorphPicksOverTheRequestZones:
     """A morph serves from the page the whole zone set of the request picked."""
 
-    def test_a_morph_uses_the_intercept_the_zone_set_picked(self, root: Path) -> None:
+    def test_a_morph_uses_the_intercept_the_zone_set_picked(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        built: list[Path] = []
+        build = page_manager.build_render_context
+
+        def recorded(file_path: Path, *args: object, **kwargs: object) -> object:
+            built.append(file_path)
+            return build(file_path, *args, **kwargs)
+
+        monkeypatch.setattr(page_manager, "build_render_context", recorded)
         target = write_page(root, "photo/[int:pk]", PAGE_HEAD, body="<p>photo</p>")
         narrow = write_page(root, "narrow", PAGE_HEAD, body=zone_body("peek"))
         wide = write_page(root, "wide", PAGE_HEAD, body=zone_body("peek", "extra"))
@@ -253,7 +264,7 @@ class TestMorphPicksOverTheRequestZones:
 
         assert served == wide
         assert envelope.ops[0].html == '<div data-next-zone="peek">peek</div>'
-        assert patches._origin_context is None
+        assert built == [wide]
 
     def test_a_zone_the_intercept_lacks_renders_from_the_origin(
         self, root: Path

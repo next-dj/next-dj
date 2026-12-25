@@ -58,11 +58,9 @@ class TestAuthorizingOriginStillMorphs:
         calls: list[tuple[Path, str | None]] = []
         original = patches_module.page_manager.admits
 
-        def _spy(page_path, request, url_kwargs, dep_cache, *, visit_url):
-            calls.append((page_path, visit_url))
-            return original(
-                page_path, request, url_kwargs, dep_cache, visit_url=visit_url
-            )
+        def _spy(page_path, request, url_kwargs, dep_cache, *, visit):
+            calls.append((page_path, visit.url))
+            return original(page_path, request, url_kwargs, dep_cache, visit=visit)
 
         monkeypatch.setattr(patches_module.page_manager, "admits", _spy)
         Patches(partial_request(host=host)).morph(zone="alpha").morph(zone="beta")

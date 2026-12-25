@@ -19,8 +19,8 @@ from next.forms import ActionRegistration, Form, ModelForm, RegistryFormActionBa
 from next.forms.base import _instance_from_url_db_fields, _instance_lookup_from_spec
 from next.forms.build import (
     _accepts_var_keyword,
-    _call_get_initial,
     form_action_context_callable,
+    resolve_and_call,
 )
 from next.forms.checks import (
     check_instance_from_url_on_non_model_form,
@@ -396,14 +396,14 @@ class TestAcceptsVarKeyword:
 @pytest.mark.django_db()
 @pytest.mark.usefixtures("open_groups")
 class TestCallGetInitial:
-    """_call_get_initial resolves deps and feeds url_kwargs only to **kwargs forms."""
+    """resolve_and_call feeds url_kwargs only to a get_initial taking **kwargs."""
 
     def test_var_keyword_path_injects_url_kwargs(self, http_request) -> None:
         """The default ModelForm get_initial receives url_kwargs and loads the instance."""
         group = Group.objects.create(name="reviewers")
         request = http_request(method="POST")
-        result = _call_get_initial(
-            GroupByNameForm, request, {"name": "reviewers"}, deps=({}, [])
+        result = resolve_and_call(
+            GroupByNameForm.get_initial, request, {"name": "reviewers"}, deps=({}, [])
         )
         assert result == group
 
@@ -425,22 +425,12 @@ class TestCallGetInitial:
                 return {}
 
         request = http_request(method="POST")
-        result = _call_get_initial(
-            NamedOnlyForm, request, {"name": "ignored"}, deps=({}, [])
+        result = resolve_and_call(
+            NamedOnlyForm.get_initial, request, {"name": "ignored"}, deps=({}, [])
         )
         assert result == {}
         assert "request" in seen["received"]
         assert "name" not in seen["received"]
-
-    def test_missing_get_initial_raises_typeerror(self, http_request) -> None:
-        """A form class without get_initial raises TypeError."""
-
-        class NoGetInitial:
-            pass
-
-        request = http_request(method="POST")
-        with pytest.raises(TypeError, match=r"^NoGetInitial has no get_initial method"):
-            _call_get_initial(NoGetInitial, request, {}, deps=({}, []))
 
 
 @pytest.mark.django_db()
@@ -452,8 +442,8 @@ class TestSaveUpdatesExistingRow:
         """Loading via instance_from_url then saving updates the same row."""
         group = Group.objects.create(name="old-name")
         request = http_request(method="POST")
-        instance = _call_get_initial(
-            GroupByNameForm, request, {"name": "old-name"}, deps=({}, [])
+        instance = resolve_and_call(
+            GroupByNameForm.get_initial, request, {"name": "old-name"}, deps=({}, [])
         )
         form = GroupByNameForm(data={"name": "new-name"}, instance=instance)
         assert form.is_valid()

@@ -37,7 +37,6 @@ OWNERS: dict[str, str] = {
     "csrf_deferred": "next/csrf.py",
     "csrf_payload": "next/csrf.py",
     "nonce": "next/csrf.py",
-    "component_csrf": "next/components/renderers.py",
     "component_lookups": "next/forms/widgets.py",
     "origin_match": "next/forms/origin.py",
     "wizard_loads": "next/forms/wizard.py",

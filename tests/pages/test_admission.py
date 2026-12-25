@@ -6,12 +6,14 @@ from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import BadRequest, PermissionDenied, SuspiciousOperation
 from django.http import Http404, HttpRequest, HttpResponseRedirect
 
+from next.forms import OriginMatch
 from next.pages import Page, page
 from next.pages.access import ADMITTED, PageRefusal
 from next.pages.errors import PageModuleImportError
 from next.pages.grants import granted
 from next.pages.loaders import load_page_module
 from next.pages.signals import page_access_denied
+from next.pages.visits import Visit
 from next.partial import ForeignPageNotAuthorizedError, Patches
 from next.partial.errors import DynamicForeignPageError
 from next.partial.shaping.outcomes import _step_denies
@@ -21,6 +23,8 @@ from tests.support.access import client_as
 from tests.support.cases.admission import (
     ADMISSION_CASES,
     BODY,
+    INNER_GATE,
+    OUTER_GATE,
     RAN,
     RENDERED,
     ZONE,
@@ -186,6 +190,81 @@ class TestGuardStepsBeforeRender:
         assert (RAN, rendered) == (["gate"], ["/g/"])
 
 
+_ROOM = """
+from next.pages import context, page
+
+page.public()
+
+
+@context("other")
+async def other() -> str:
+    return "o"
+
+
+@context("another")
+async def another() -> str:
+    return "a"
+"""
+_SHOWN = '{{ gate }}{% zone "list" %}{{ other }}{{ gate }}{% endzone %}'
+_ASYNC_INNER_GATE = INNER_GATE.replace("def gate", "async def gate").replace(
+    'not getattr(request, "user", None) or not request.user.is_authenticated',
+    "not (await request.auser()).is_authenticated",
+)
+
+
+class TestGuardUnderATakenKey:
+    """A guard step of an ancestor runs below it, its key taken by an outer page."""
+
+    @pytest.fixture(params=[INNER_GATE, _ASYNC_INNER_GATE], ids=["sync", "async"])
+    def vault(self, tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+        root = tmp_path / "pages"
+        inner = request.param
+        load_page(write_page(root, "vault", OUTER_GATE, body=_SHOWN))
+        load_page(write_page(root, "vault/room", inner))
+        load_page(write_page(root, "vault/room/box", _ROOM, body=_SHOWN))
+        RAN.clear()
+        return root
+
+    @pytest.mark.parametrize("deferred", [False, True], ids=["whole", "deferred"])
+    @pytest.mark.parametrize(
+        "visit",
+        [
+            lambda client: client.get("/vault/room/box/"),
+            lambda client: client.get_zones("/vault/room/box/", ZONE),
+            lambda client: client.navigate("/vault/room/box/", layouts="").response,
+        ],
+        ids=["get", "zone", "navigation"],
+    )
+    def test_the_visitor_it_refuses_gets_403(
+        self, vault: Path, visit, *, deferred: bool
+    ) -> None:
+        if deferred:
+            (vault / "vault/room/box/loading.djx").write_text("wait")
+        with routed(vault):
+            assert visit(NextClient()).status_code == 403
+        assert RAN == ["gate"]
+
+    @pytest.mark.parametrize("deferred", [False, True], ids=["whole", "deferred"])
+    def test_an_admitted_visitor_reads_the_outer_value(
+        self, vault: Path, *, deferred: bool
+    ) -> None:
+        if deferred:
+            (vault / "vault/room/box/loading.djx").write_text("wait")
+        visitor = client_as("visitor")
+        with routed(vault):
+            full = visitor.get("/vault/room/box/")
+            zone = visitor.get_zones("/vault/room/box/", ZONE)
+        assert "inner" not in full.content.decode()
+        assert "outer" in full.content.decode()
+        assert "oouter" in zone.content.decode()
+        assert RAN == ["gate", "gate"]
+
+    def test_the_page_above_it_asks_nothing(self, vault: Path) -> None:
+        with routed(vault):
+            assert NextClient().get("/vault/").status_code == 200
+        assert RAN == []
+
+
 _REDIRECTING = """
 from django.http import HttpRequest, HttpResponsePermanentRedirect
 
@@ -275,7 +354,7 @@ class TestActionPost:
     def test_a_post(self, root: Path, rendered, case: AdmissionCase) -> None:
         with routed(root):
             response = NextClient().post_action(
-                case.action, {}, origin=case.url, page=root / case.id
+                case.action, {}, origin=case.url, page=root / case.trail
             )
         assert response.status_code == (case.refused or 200)
         assert (response.content == b"saved") is (case.refused is None)
@@ -313,10 +392,11 @@ class TestWizardStep:
 
     @_CASES
     def test_a_step(self, root: Path, rendered, case: AdmissionCase) -> None:
-        page_path = root / case.id / "page.py"
+        page_path = root / case.trail / "page.py"
         with routed(root):
             request = _anonymous(partial_request(origin=case.url))
-            denied = _step_denies(request, page_path, {}, case.url)
+            step = OriginMatch(page_path, {}, case.url)
+            denied = _step_denies(request, page_path, step)
         assert denied is (case.refused is not None)
         assert rendered == []
 
@@ -371,7 +451,7 @@ class TestAdmission:
         page_path = write_page(tmp_path, "a")
         request = _anonymous(rf.post("/_next/form/x/"))
         with pytest.raises(PageModuleImportError) as raised:
-            page.admits(page_path, request, {}, {}, visit_url="/a/")
+            page.admits(page_path, request, {}, {}, visit=Visit("/a/"))
         assert raised.value.file_path == guard
 
     @pytest.mark.parametrize("factory", ["rf", "async_rf"])
@@ -381,7 +461,7 @@ class TestAdmission:
         page_path = load_page(write_page(tmp_path, "shape", _SHAPE))
         built = request.getfixturevalue(factory)
         live = _anonymous(built.post("/_next/form/x/?q=0", {"note": "hi"}))
-        assert page.admits(page_path, live, {}, {}, visit_url="/s/?q=1") is ADMITTED
+        assert page.admits(page_path, live, {}, {}, visit=Visit("/s/?q=1")) is ADMITTED
         assert isinstance(_refusal(page_path, live).error, BadRequest)
 
     def test_the_rule_alone_is_asked_without_the_guards(
@@ -417,10 +497,11 @@ class TestAdmission:
 
     @_CASES
     def test_a_visit(self, root: Path, rendered, rf, case: AdmissionCase) -> None:
-        page_path = root / case.id / "page.py"
+        page_path = root / case.trail / "page.py"
         request = _anonymous(rf.post("/_next/form/x/", {"note": "hi"}))
         with routed(root):
-            outcome = page.admits(page_path, request, {}, {}, visit_url=case.url)
+            visit = Visit(case.url)
+            outcome = page.admits(page_path, request, {}, {}, visit=visit)
         refusal = outcome if isinstance(outcome, PageRefusal) else None
         assert (None if refusal is None else refusal.status) == case.refused
         raised = refusal is not None and isinstance(refusal.error, PermissionDenied)
@@ -515,7 +596,7 @@ class TestDeniedSignal:
         page_path = self._page(tmp_path, source)
         request = _anonymous(rf.post("/_next/form/x/"))
         with capture_signals(page_access_denied) as recorder:
-            refusal = _refusal(page_path, request, visit_url="/d/")
+            refusal = _refusal(page_path, request, visit=Visit("/d/"))
             page.announce(request, refusal)
         [event] = recorder.events
         assert isinstance(refusal.error, raised)

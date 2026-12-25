@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import chain
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final
 
 from django.contrib import messages
 from django.core.exceptions import BadRequest, ValidationError
@@ -12,6 +12,7 @@ from django.forms import BaseFormSet
 from django.http import HttpResponse, HttpResponseBase, HttpResponseRedirect
 
 from next.forms.origin import form_origin
+from next.forms.rendering import render_origin_page
 from next.introspect import callable_name, code_filename
 from next.pages import page
 from next.pages.responses import frame_page_response
@@ -29,10 +30,13 @@ if TYPE_CHECKING:
     from next.forms.backends import FormActionBackend
     from next.forms.wizard import FormWizard
 
-    class _SuccessMessageSource(Protocol):
-        """A form or wizard exposing a get_success_message hook."""
+    class SuccessMessageSource(Protocol):
+        """A form, a formset or a wizard exposing a get_success_message hook."""
 
-        def get_success_message(self, cleaned_data: dict[str, Any]) -> str | None: ...
+        cleaned_data: object
+
+        def get_success_message(self, cleaned_data: object) -> str | None:
+            """Return the message, worded from a dict or the list a formset cleans."""
 
 
 HTTP_ERROR_FLOOR = 400
@@ -122,12 +126,10 @@ def lay_error(form: "BaseForm | BaseFormSet[BaseForm]", error: ValidationError) 
 
 
 def send_success_message(
-    request: "HttpRequest", source: object, cleaned_data: dict[str, Any]
+    request: "HttpRequest", source: "SuccessMessageSource", cleaned_data: object
 ) -> None:
     """Flash the declared success message through django.contrib.messages."""
-    if not hasattr(source, "get_success_message"):
-        return
-    message = cast("_SuccessMessageSource", source).get_success_message(cleaned_data)
+    message = source.get_success_message(cleaned_data)
     if message:
         messages.success(request, message)
 
@@ -187,7 +189,8 @@ def _origin_rerender_response(
         raise refused_origin(request)
     if origin_match.page_path is None:
         raise BadRequest(NO_ORIGIN_PAGE)
-    html = backend.render_invalid_page(
+    html = render_origin_page(
+        backend,
         request,
         action_name,
         None,

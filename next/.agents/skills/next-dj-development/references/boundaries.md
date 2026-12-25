@@ -177,12 +177,12 @@ def period(days: DQuery[int] = 30) -> int:
     return days
 
 @context("notes")
-def notes(days: DQuery[int] = 30, scope=Depends("scope")) -> list[Note]:
-    since = timezone.now() - timedelta(days=days)
+def notes(period: int, scope=Depends("scope")) -> list[Note]:
+    since = timezone.now() - timedelta(days=period)
     return list(Note.objects.visible_to(scope).filter(created_at__gte=since))
 ```
 
-`notes` reads `days` itself. A `period` parameter would raise `UnansweredParameterError`, because the keys of one page run in alphabetical order and `guard=True` does not move a key forward for its siblings.
+`notes` takes the checked value by its key, `period`.
 
 Access rules and `DObject` parameters are checked before the first byte and need no `guard=True`.
 

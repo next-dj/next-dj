@@ -385,18 +385,23 @@ class TestParents:
         assert messages[0].obj == str(tmp_path / "pages" / CHAIN_ROUTE / "page.py")
 
     @pytest.mark.parametrize(
-        ("child_key", "expected"),
-        [("roster", []), ("group", ["next.deps.E002"])],
-        ids=["parent_runs_first", "child_runs_first"],
+        ("body", "expected"),
+        [
+            (PERMISSION_LOCAL + ROSTER_CHILD, []),
+            (ROSTER_CHILD + PERMISSION_LOCAL, []),
+            (
+                ROSTER_CHILD.replace('"roster"', '"roster", inherit_context=True')
+                + PERMISSION_LOCAL,
+                ["next.deps.E002"],
+            ),
+        ],
+        ids=["parent_above", "parent_below", "child_inheritable"],
     )
-    def test_the_merge_order_of_the_page_decides(
-        self, tmp_path: Path, child_key: str, expected: list[str]
+    def test_the_run_order_of_the_page_decides(
+        self, tmp_path: Path, body: str, expected: list[str]
     ) -> None:
-        child = ROSTER_CHILD.replace('"roster"', f'"{child_key}"')
         messages = _run(
-            tmp_path / "pages",
-            check_object_page_bindings,
-            (CHAIN_ROUTE, PERMISSION_LOCAL + child),
+            tmp_path / "pages", check_object_page_bindings, (CHAIN_ROUTE, body)
         )
         assert check_ids(messages) == expected
 
@@ -946,6 +951,11 @@ def items() -> list:
 """
 
 
+def _keyed(key: str, signature: str = "", *, inherit: bool = False) -> str:
+    flag = ", inherit_context=True" if inherit else ""
+    return f'\n@context("{key}"{flag})\ndef {key}({signature}) -> int:\n    return 0\n'
+
+
 class TestUnansweredParameters:
     """A parameter with no default is one something fills (`next.deps.E008`)."""
 
@@ -977,6 +987,56 @@ class TestUnansweredParameters:
             tmp_path / "pages", check_unanswered_parameters, ("[int:group]", body)
         )
         assert messages == []
+
+    @pytest.mark.parametrize(
+        ("pages", "named"),
+        [
+            pytest.param([("", _keyed("rows", "rows"))], ["rows"], id="own-key"),
+            pytest.param(
+                [("", _keyed("rows")), ("a", _keyed("rows", "rows"))],
+                ["rows"],
+                id="own-key-the-page-above-keeps",
+            ),
+            pytest.param(
+                [("", _keyed("rows", inherit=True)), ("a", _keyed("rows", "rows"))],
+                [],
+                id="own-key-inherited",
+            ),
+            pytest.param(
+                [("", _keyed("total", "rows", inherit=True) + _keyed("rows"))],
+                ["rows"],
+                id="inheritable-reading-a-page-key",
+            ),
+            pytest.param(
+                [("", _keyed("total", "rows=()", inherit=True)), ("a", _keyed("rows"))],
+                [],
+                id="descendant-key-with-a-default",
+            ),
+            pytest.param(
+                [("a", _keyed("total", "rows", inherit=True)), ("a/b", _keyed("rows"))],
+                ["rows", "rows"],
+                id="ancestor-reading-a-descendant-key",
+            ),
+            pytest.param(
+                [("", _keyed("total", "rows") + _keyed("rows"))], [], id="read-below"
+            ),
+            pytest.param(
+                [("", _keyed("total", "rows") + _keyed("rows", "total"))],
+                [],
+                id="circle-left-to-its-own-check",
+            ),
+        ],
+    )
+    def test_a_key_counts_from_where_it_ran(
+        self, tmp_path: Path, pages: list[tuple[str, str]], named: list[str]
+    ) -> None:
+        messages = _run(tmp_path / "pages", check_unanswered_parameters, *pages)
+
+        assert check_ids(messages) == ["next.deps.E008"] * len(named)
+        assert all(
+            f'Parameter "{name}"' in message.msg
+            for name, message in zip(named, messages, strict=True)
+        )
 
     def test_a_keyless_context_leaves_every_key_open(self, tmp_path: Path) -> None:
         body = (
@@ -1218,6 +1278,13 @@ class TestKwargTypes:
     ) -> None:
         body = _named("", key="slug").replace("def v", "def own") + _named("slug: time")
         assert self._run(tmp_path / "pages", ("[slug]", body)) == []
+
+    def test_a_key_running_later_leaves_the_kwarg_judged(self, tmp_path: Path) -> None:
+        body = _named("slug: time", inherit=True) + _named("", key="slug").replace(
+            "def v", "def own"
+        )
+        messages = self._run(tmp_path / "pages", ("[slug]", body))
+        assert check_ids(messages) == ["next.deps.E009"]
 
     def test_a_callable_many_routes_run_is_reported_once(self, tmp_path: Path) -> None:
         messages = self._run(

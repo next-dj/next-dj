@@ -6,11 +6,13 @@ The file declaring each callable is recorded, so only its component's context ru
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, Any, NamedTuple, overload
 
 from next.boundaries.options import DeferMode, WrapperTag
 from next.caches import BoundedCache
-from next.deps import RESERVED_KEYS, AsyncDependencyError
+from next.deps import RESERVED_KEYS, AsyncDependencyError, current_resolver
+from next.deps.order import file_order, keyed_first
+from next.deps.reads import Analysis
 from next.introspect import (
     MisattributedContext,
     MisattributionLog,
@@ -61,7 +63,34 @@ class ContextFunction:
     is_async: bool = False
 
 
-type ContextLookup = tuple[tuple[ContextFunction, ...], bool]
+class ContextLookup(NamedTuple):
+    """The context functions of one `component.py` in run order, as a render reads them.
+
+    `keyed` names what they own, `shielded` the part run before the keyless one, and
+    `cycle` the chain of keys that read each other in a circle.
+    """
+
+    functions: tuple[ContextFunction, ...]
+    awaiting: bool
+    shielded: frozenset[str] = frozenset()
+    keyed: frozenset[str] = frozenset()
+    cycle: tuple[str, ...] = ()
+
+
+def _looked_up(
+    declared: tuple[ContextFunction, ...], analysis: Analysis
+) -> ContextLookup:
+    """Order `declared` by what each one reads, the way a page orders its callables."""
+    found = file_order([(entry.key, entry.func) for entry in declared], analysis)
+    functions = tuple(declared[index] for index in found.indices)
+    keys = [entry.key for entry in functions]
+    return ContextLookup(
+        functions,
+        any(entry.is_async for entry in functions),
+        keyed_first(keys),
+        frozenset(key for key in keys if key is not None),
+        found.cycle,
+    )
 
 
 class ComponentContextRegistry:
@@ -73,8 +102,9 @@ class ComponentContextRegistry:
         self._misattributions = MisattributionLog()
         self._version = 0
         # Bounded because a render may spell a component path no earlier render did.
-        self._lookup_cache: BoundedCache[Path, ContextLookup] = BoundedCache()
-        self._lookup_version = 0
+        self._lookup_cache: BoundedCache[Path, tuple[int, int, ContextLookup]] = (
+            BoundedCache()
+        )
 
     @property
     def version(self) -> int:
@@ -166,24 +196,23 @@ class ComponentContextRegistry:
             self._bump()
 
     def get_functions(self, component_path: Path) -> Sequence[ContextFunction]:
-        """Return a tuple of registered context functions for `component_path`."""
-        return self.lookup(component_path)[0]
+        """Return the context functions of `component_path` in run order."""
+        return self.lookup(component_path).functions
 
     def lookup(self, component_path: Path) -> ContextLookup:
-        """Return the context functions of `component_path` and whether any is async.
+        """Return the context functions of `component_path`, each after what it reads.
 
-        Memoised per path spelling until the registry version moves.
+        Memoised per path spelling until the registry or the resolver version moves.
         """
-        if self._lookup_version != self._version:
-            self._lookup_cache.clear()
-            self._lookup_version = self._version
-        cached = self._lookup_cache.get(component_path)
-        if cached is not None:
-            return cached
-        resolved = resolved_tree(component_path)
-        functions = tuple(self._registry.get(resolved, {}).values())
-        found = (functions, any(entry.is_async for entry in functions))
-        self._lookup_cache[component_path] = found
+        version = self._version
+        active = current_resolver()
+        resolver = active.version
+        held = self._lookup_cache.get(component_path)
+        if held is not None and held[0] == version and held[1] == resolver:
+            return held[2]
+        declared = self._registry.get(resolved_tree(component_path), {})
+        found = _looked_up(tuple(declared.values()), Analysis(active))
+        self._lookup_cache[component_path] = (version, resolver, found)
         return found
 
     def _is_same_function(
@@ -309,7 +338,7 @@ class ComponentContextManager:
         return self._registry.get_functions(component_path)
 
     def lookup(self, component_path: Path) -> ContextLookup:
-        """Return the context callables of this path and whether any one is async."""
+        """Return the context callables of this path as one render reads them."""
         return self._registry.lookup(component_path)
 
 

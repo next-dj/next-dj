@@ -366,6 +366,7 @@ The partial surface
      - ``Promise<Outcome>``
      - Send a form, or an action without one, through the same pipeline as a declarative submit and resolve with its `Outcome`_.
        A form posts to its ``action`` with its fields, zone, key, and ``data-next-transport``.
+       Its ``_next_form_origin`` follows the address bar when a history write changes the query string of the address the form rendered at.
        Its lock is its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``.
        A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, background?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
        The body gains ``_next_form_origin`` with the page of ``from``, or the current path and query without it, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.

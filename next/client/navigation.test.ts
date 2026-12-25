@@ -558,6 +558,41 @@ describe("a filter submit replaces the URL through the navigation", () => {
   });
 });
 
+describe("the origin of the forms on a page whose address moves", () => {
+  const origins = () =>
+    [...document.querySelectorAll<HTMLInputElement>("input")].map((el) => el.value);
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/list/?q=a");
+    document.body.innerHTML = ["/list/?q=a", "/list/?q=a&page=2", "/steps/1/"]
+      .map(
+        (origin) => `<input type="hidden" name="_next_form_origin" value="${origin}">`,
+      )
+      .join("");
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  it.each([
+    [
+      "a filter",
+      (made: Navigation) => made.asHistory().replace(resolved("/list/?q=b")),
+    ],
+    ["a pager", (made: Navigation) => made.amend(resolved("/list/?q=b"), "push")],
+  ])("follows %s for a form that rendered at the old address", (_case, move) => {
+    move(navigationOf({ dispatch: () => undefined }));
+    expect(origins()).toEqual(["/list/?q=b", "/list/?q=a&page=2", "/steps/1/"]);
+  });
+
+  it("stays when the address moves to another path", () => {
+    navigationOf({ dispatch: () => undefined }).amend(resolved("/other/?q=b"), "push");
+    expect(origins()[0]).toBe("/list/?q=a");
+  });
+});
+
 describe("the history view of the navigation", () => {
   afterEach(() => {
     window.history.replaceState(null, "", "/");

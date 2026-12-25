@@ -235,12 +235,13 @@ Resolution order
 The framework computes the template scope in this order.
 
 1. URL kwargs from the matched route are seeded into the context dict.
-2. Inherited context functions from every ancestor ``page.py``, bounded at 64 levels, the outermost directory first, and each file's callables in the order the file declares them.
+2. Inherited context functions from every ancestor ``page.py``, bounded at 64 levels, the outermost directory first, and each file's callables in the order :ref:`topics-context-file-order` describes.
    Each one resolves its parameters against the context the pass has collected so far, so a callable reads a value an outer file or an earlier sibling published, and that value beats a captured URL segment of the same name.
    A key an outer file already published is not computed again by a nearer callable, which is skipped.
+   A ``guard=True`` step is the exception, which runs on every page below its file while the outer value stays the published one.
 3. Page level context functions declared in the current ``page.py``.
-   The page's own ``inherit_context=True`` callables run first, once, in declaration order, so the page sees what its descendants see.
-   The keyless callable follows and the remaining keyed ones come after it in the string order of their keys, so a dict merge never overwrites a value a keyed callable published.
+   The page's own ``inherit_context=True`` callables run first, once, as one block, so the page sees what its descendants see.
+   The other callables of the page follow, and each block is ordered by :ref:`what its callables read <topics-context-file-order>`.
 4. Context processors run after every ``@context`` callable.
    A processor is called with the request as its one positional argument, so the parameter name is free.
    The first source is ``OPTIONS.context_processors`` on each page backend entry inside ``PAGE_BACKENDS``.
@@ -255,6 +256,44 @@ A later step that uses the same key overrides earlier values.
 The full merged dict is shared across the entire ``layout.djx`` chain for that request, so all layout wrappers see the same final scope.
 The :ref:`topics-layouts-context-processors` section restates this from the layout side.
 A zone render keeps this order for the callables it runs and leaves out the ones its zones do not need, see `What a zone render runs`_.
+
+.. _topics-context-file-order:
+
+Order within one file
+---------------------
+
+A context callable runs after the callables of its file that it reads.
+It reads a key of the file by a parameter name, through ``Context("key")``, or through a dependency or a factory that takes the key.
+The same rules hold in a ``page.py`` and in a ``component.py``.
+
+- Callables with no reads between them run in declaration order.
+- The keyless callable leads, unless it reads a keyed one.
+
+A custom provider without ``static_reads`` may read any key unseen, see :doc:`/content/ref/deps`.
+Declare such a callable below the ones whose keys its provider reads.
+A callable that reads its own key does not depend on itself.
+It receives the inherited value, a URL kwarg, a prop, or what the keyless callable returned under that name.
+
+In a ``page.py`` the ``inherit_context=True`` callables form a block that runs ahead of the others, and a descendant runs that block in the same order.
+An inheritable callable that reads a key its file declares without ``inherit_context=True`` never sees that key.
+``manage.py check`` reports it as :checkcode:`next.pages.W034`, also when the parameter has a default.
+
+A parameter named like both a key of the file and a captured URL segment receives the key.
+A parameter with an annotation marker such as ``DUrl`` or ``DQuery`` reads the source of the marker instead, see :ref:`topics-di-built-in-providers`.
+
+A keyed callable wins over a keyless one of the same file for the same name, whichever of them ran first.
+The rule covers the template and ``window.Next.context``, so a keyed callable without ``serialize=True`` leaves that name out of the client context.
+
+Callables that read each other
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Callables of one file that read each other in a circle have no order.
+``manage.py check`` names the chain of keys, as :checkcode:`next.pages.E063` for a page and :checkcode:`next.components.E018` for a component.
+A render of a page and a submission of one of its forms raise ``next.pages.PageContextCycleError`` before any callable, guard step, or handler runs.
+A render of a component raises ``next.components.ComponentContextCycleError`` before any of its context callables runs.
+
+Both are :class:`~next.deps.errors.DependencyCycleError` subclasses that carry ``cycle`` and ``file_path``.
+In a page, ``DUrl["name", type]`` on a parameter meant for a URL segment breaks a circle that a shared name closes.
 
 .. _topics-context-zone-render:
 
@@ -279,6 +318,7 @@ A callable with a ``DObject`` parameter outside that set runs only for a name th
 
 A keyless callable may override a URL kwarg or a template path, so a name of either kind still pulls in the callables that may write it.
 Only the names the render sets after every callable pull in none, the request, the metadata, the dependency cache, the js-context, and the names the configured Django context processors always write, such as ``user`` and ``perms`` of the auth processor.
+``csrf_token`` pulls in no keyless callable, since every template has the token already.
 
 A key ``Patches.morph_zone(zone, overrides=...)`` passes in does not pull in the callable that provides it.
 
@@ -360,7 +400,7 @@ The walk follows the directories on disk, not the URL, so a tree that ``pages()`
 - A ``page.py`` at ``notes/pages/admin/`` publishes inherited values only for pages under ``/admin/``.
 - A page at ``/admin/links/`` sees both layers because it sits below both directories.
 
-When two ancestor directories publish the same inherited key, the value from the outermost ancestor wins, and the nearer callable is never called.
+When two ancestor directories publish the same inherited key, the value from the outermost ancestor wins, and the nearer callable is not called unless it is a guard step.
 The outer file owns the section, so a value it publishes, such as the tenant or the signed-in account, holds for every page below it and no nested ``page.py`` replaces it by accident.
 A page that does need another value shadows the key on its own render, as described below.
 Within one file a keyed callable always keeps its key, because an unkeyed dict that returns the same key never overwrites it, whichever of the two the file declares first.
@@ -569,6 +609,8 @@ Functions decorated with a key may return any value.
 ``check_single_keyless_context`` reports :checkcode:`next.pages.E008` for a second bare ``@context`` on the same ``page.py``.
 A ``page.py`` holds one keyless slot, so registering a second one replaces the first.
 Give each function a key or merge them.
+
+``check_context_cycles`` reports :checkcode:`next.pages.E063` for callables of a ``page.py`` that read each other in a circle, and ``check_inheritable_reads`` reports :checkcode:`next.pages.W034`, both covered by `Order within one file`_.
 
 ``check_context_registration_files`` reports :checkcode:`next.pages.E015` for a registration no page render ever collects.
 ``@context`` keys on the file that declares the callable, so an imported helper decorated in place binds to its own module and a callable imported from a sibling ``page.py`` binds to that other page, as :ref:`topics-context-shared-helper` describes.

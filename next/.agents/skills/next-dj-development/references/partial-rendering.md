@@ -129,7 +129,7 @@ class CreateNoteForm(ModelForm):
 
 - One handler serves both browsers. Without JavaScript `response()` answers 303 back to the page of the form and turns the toast into a Django message. Branch on `is_partial_request(request)` only when the two answers have to differ, for example a redirect to the new row.
 - `morph(zone=...)` renders a zone of the page that holds the form, in this response. Here it empties the form.
-- `refresh(zone=...)` tells the browser to fetch the zone again under its current URL. Use it for a zone that follows the query string, because a morph renders from the POST request, whose query string is empty, and the filter would be lost. A misspelled name sends no request and raises no error, and with `DEBUG` the browser console says that the refresh waits for such a zone.
+- `refresh(zone=...)` tells the browser to fetch the zone again under its current URL. Use it when the new state is easier to fetch than to render in the handler. Both keep a filter of the query string, one typed into a live filter included, because a morph renders as a GET of the address the page shows. A misspelled name sends no request and raises no error, and with `DEBUG` the browser console says that the refresh waits for such a zone.
 - `zone=` on `{% form %}` makes an invalid submission re-render that zone instead of the whole page on the server. It is an optimisation.
 - `validate="blur"` on `{% form %}` checks a field when focus leaves it, with no server code. Leave it out of a form that repeats in a loop, because the message lands in the first form of the list even with `key=`.
 
@@ -140,7 +140,7 @@ Import from `next.partial`. Every method except `response` returns the builder, 
 | Method | Effect |
 | --- | --- |
 | `morph(zone="x", overrides=None)` | Render a zone of the current page and merge it into the DOM. `overrides` adds values to its template context. |
-| `morph(zone="x", page="/notes/7/", url_kwargs={"note": 7})` | Do the same for a zone of another page, after that page admits the user. The URL kwargs are not read from the path, and a zone of an intercept is unknown here. |
+| `morph(zone="x", page="/notes/7/?tab=log")` | Do the same for a zone of another page, as a GET of that URL would render it, after that page admits the user. A zone of an intercept is unknown here. |
 | `morph_url(href, "x", "y", history="push")` | Render zones as a GET of `href` would and move the address bar there, `"push"` or `"replace"`. |
 | `refresh(zone="x")` | Let the browser fetch the zone with its own URL and cookies. |
 | `append(target, html, dedupe="key")`, `prepend(...)` | Add children. A row whose `data-next-key` exists replaces the old one. |
@@ -282,7 +282,6 @@ The last column of the ordering is unique and no column is nullable. The pager o
 ## Gotchas
 
 - A zone inside `{% for %}`, `{% if %}` or `{% has_perm %}` answers 400 `unknown zone`, because it cannot render alone. Put the condition inside the zone. The same holds for a zone in the slot of a component that has a `component.py`, and a `{% zone %}` in a component template is `next.partial.E005`. A zone inside `{% with %}` renders alone with that variable empty, `next.partial.W001`.
-- `{% querystring page=2 %}` works in a page and raises `AttributeError` once its zone renders alone, because the context of a zone carries no request. Return the address from a context callable, `with_query(request.get_full_path(), page=2)` from `next.urls`. `{% querystring request.GET page=2 %}` renders too, but it makes a zone request run every context callable, which `next.partial.W008` reports.
 - `data-next-target` on a plain link does nothing. A link navigates, and a filter is a GET form.
 - A `{% form %}` in a loop needs `key=note.pk`, or a failed submission updates the first form of the list.
 - `validate="off"` turns validation on, since only the presence of the argument counts. Leave it out.

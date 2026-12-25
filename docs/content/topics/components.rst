@@ -396,6 +396,15 @@ A keyed ``@component.context`` serializes its return value under the given key.
 
 An unkeyed callable merges its dict into the component scope, and the names that merge may not take over are covered under :ref:`components-merge-guard`.
 
+A context function runs after the functions of its ``component.py`` that it reads, by a parameter name, through ``Context("key")``, or through a dependency or a factory.
+Functions with no reads between them run in declaration order.
+:ref:`topics-context-file-order` gives the full rule, which a ``page.py`` follows too.
+
+A keyed function wins over the keyless one for the same name, in the template and in ``window.Next.context``, whichever of them ran first.
+A keyed function without ``serialize=True`` therefore leaves that name out of the client context.
+
+Functions that read each other in a circle are :checkcode:`next.components.E018`, and a render of the component raises ``next.components.ComponentContextCycleError`` before any of them runs.
+
 Component access
 ----------------
 
@@ -502,7 +511,7 @@ The function receives DI-resolved parameters drawn from the surrounding template
 Return an empty string to render nothing, which turns the component into a server side gate.
 
 A ``render`` function takes over completely.
-The component template, the lazy ``csrf_token``, and the ``@component.context`` callables do not run for that component.
+The component template and the ``@component.context`` callables do not run for that component.
 The function may return a string or an :class:`~django.http.HttpResponse`.
 When it returns an :class:`~django.http.HttpResponse`, the body is decoded as UTF-8 regardless of the response's ``Content-Type`` charset and spliced into the page.
 The response status code and headers are not propagated.

@@ -37,6 +37,7 @@ from django.template.defaulttags import (
     VerbatimNode,
     WidthRatioNode,
     WithNode,
+    querystring,
 )
 from django.template.library import (
     InclusionNode,
@@ -64,6 +65,7 @@ from django.templatetags.tz import GetCurrentTimezoneNode, LocalTimeNode, Timezo
 from next import djx
 from next.caches import Registry
 from next.interpolation import Interpolation
+from next.seeding import CSRF_KEY
 from next.utils import child_nodelists
 
 
@@ -79,7 +81,7 @@ _FILTERED: Final = frozenset({"var"})
 _OPERANDS: Final = ("first", "second", "value")
 _LOOP: Final = "forloop"
 _BLOCK: Final = "block"
-_CSRF: Final = frozenset({"csrf_token"})
+_CSRF: Final = frozenset({CSRF_KEY})
 _BUILTINS: Final = frozenset({"True", "False", "None"})
 """The names every Django context answers before any dict of the render."""
 
@@ -339,6 +341,15 @@ A subclass may read the context in its own `render`, so it declares its reads it
 """
 
 
+_DJANGO_TAGS: Final[Mapping[Callable[..., object], NodeReader]] = {
+    querystring: own_reads
+}
+"""The built-in simple tags reading no name through the context they take.
+
+`{% querystring %}` reads the request off the context itself, which every render holds.
+"""
+
+
 class NodeReadsRegistry(Registry):
     """The reads each node class declares, over the built-in Django ones.
 
@@ -359,7 +370,7 @@ class NodeReadsRegistry(Registry):
         """Return the declared reads of `node`, `None` for a node that declares none."""
         readers = self._readers
         if isinstance(node, TagHelperNode):
-            declared = readers.get(node.func)
+            declared = readers.get(node.func) or _DJANGO_TAGS.get(node.func)
             if declared is not None:
                 return declared
         for kind in type(node).__mro__:

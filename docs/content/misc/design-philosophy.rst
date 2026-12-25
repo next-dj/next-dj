@@ -73,7 +73,7 @@ The cost is that a name is a contract only a check reads.
 Renaming a context key, or renaming the parameter that reads it, breaks the link.
 :checkcode:`next.deps.E008` reports the break where the check walk sees the keys, and elsewhere the call raises ``UnansweredParameterError``.
 A parameter with a default takes that default instead, and nothing reports the break.
-The by-name provider also runs ahead of the URL and query providers, so publishing a context key shadows a captured URL segment carrying the same name.
+The by-name provider also runs ahead of the URL kwargs provider, so publishing a context key shadows a captured URL segment carrying the same name, while a parameter annotated ``DUrl`` or ``DQuery`` keeps its source.
 Prefer ``Depends("name")`` and ``DUrl["segment"]`` wherever the binding has to survive a rename, and read :doc:`/content/topics/dependency-injection` for the full provider order.
 
 The patch protocol is closed

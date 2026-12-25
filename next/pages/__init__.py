@@ -8,6 +8,7 @@ from __future__ import annotations
 from . import checks, signals
 from .context import Context, ContextResult
 from .errors import (
+    PageContextCycleError,
     PageContextShapeError,
     PageMetadataConflictError,
     PageMetadataRequestError,
@@ -40,6 +41,7 @@ __all__ = [
     "MetadataDict",
     "MetadataRenderer",
     "Page",
+    "PageContextCycleError",
     "PageContextShapeError",
     "PageMetadataConflictError",
     "PageMetadataRequestError",

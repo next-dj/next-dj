@@ -55,8 +55,9 @@ Register the action.
                row.save()
        return redirect_back(request)
 
-Mark the row form ``abstract`` so it registers no action of its own, and register the formset through a factory that returns a non-empty ``(FormSetClass, init_kwargs)`` tuple.
-:doc:`/content/topics/forms/formsets` explains both rules.
+Mark the row form ``abstract`` so it registers no action of its own.
+The factory passes the ``prefix`` to the formset, and a formset that needs no constructor arguments goes into ``form_class`` directly.
+:doc:`/content/topics/forms/formsets` covers both, and the permissions each row is asked for.
 
 ``redirect_back`` reads the posted origin path, so a successful submission lands back on the bulk page.
 

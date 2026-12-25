@@ -2,27 +2,30 @@ import copy
 from typing import Any
 
 from django.contrib.auth import get_permission_codename
-from django.http import HttpRequest
 from shadcn_admin.admin import RowPermissionAdmin
 from shadcn_admin.forms import (
     QUICK_EDIT_ZONE,
     AdminFormSpec,
     AdminInlineSpec,
+    InlineErrors,
+    ParentScopedRow,
     build_inline_formsets,
+    submitted,
 )
 
 from next import Depends, component
-from next.forms import form_spec, formset_spec
+from next.forms import DForm, form_spec, formset_spec
 
 
 @component.context("form_state")
 def form_state(
-    request: HttpRequest,
     zone: str,
     spec: AdminFormSpec = Depends("admin_spec"),
     pk: int | None = None,
+    failed: DForm[InlineErrors] = None,
+    failed_row: DForm[ParentScopedRow] = None,
 ) -> dict[str, Any]:
-    """Build add/change context, binding the form to POST so re-render shows errors.
+    """Build the add/change context, a re-render with what the failed form was posted.
 
     `zone` is the zone the editor lives in, which its form posts as its target.
     """
@@ -30,14 +33,9 @@ def form_state(
     form_cls = spec.model_admin.get_form(
         spec.request, spec.stored, change=spec.is_change
     )
-    working = copy.copy(spec.stored)
-    if request.method == "POST":
-        bound = form_cls(
-            request.POST, request.FILES, instance=working, auto_id=spec.auto_id
-        )
-        bound.is_valid()
-    else:
-        bound = form_cls(instance=working, auto_id=spec.auto_id)
+    form = form_cls(
+        **submitted(failed), instance=copy.copy(spec.stored), auto_id=spec.auto_id
+    )
     fieldsets = spec.model_admin.get_fieldsets(spec.request, spec.stored)
     opts = spec.model._meta
     row_rules = isinstance(spec.model_admin, RowPermissionAdmin)
@@ -50,13 +48,9 @@ def form_state(
         related_sections = []
     elif spec.is_change:
         inlines = []
-        related_sections = AdminInlineSpec.build_sections(spec)
+        related_sections = AdminInlineSpec.build_sections(spec, failed_row)
     else:
-        formsets = build_inline_formsets(spec)
-        if request.method == "POST":
-            for fs in formsets:
-                fs.is_valid()
-        inlines = [formset_spec(fs) for fs in formsets]
+        inlines = [formset_spec(fs) for fs in build_inline_formsets(spec, failed)]
         related_sections = []
     return {
         "app_label": spec.app_label,
@@ -71,8 +65,8 @@ def form_state(
         "change_perm": f"{opts.app_label}.{get_permission_codename('change', opts)}",
         "delete_perm": f"{opts.app_label}.{get_permission_codename('delete', opts)}",
         "verbose_name": str(spec.model._meta.verbose_name),
-        "form": bound,
-        "form_spec": form_spec(bound, fieldsets=fieldsets),
+        "form": form,
+        "form_spec": form_spec(form, fieldsets=fieldsets),
         "inlines": inlines,
         "related_sections": related_sections,
         "action_name": "admin:change" if spec.is_change else "admin:add",

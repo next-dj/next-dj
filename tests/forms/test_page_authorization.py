@@ -194,7 +194,7 @@ def method_reading(tmp_path: Path) -> Path:
 
 @pytest.mark.django_db()
 class TestGuardStepsAfterAHandler:
-    """A render after the handler asks a guard step on the GET visit, not the POST."""
+    """A render after the handler asks every context callable on the GET visit."""
 
     def test_the_origin_re_render_asks_the_visit(self, method_reading: Path) -> None:
         with routed(method_reading):
@@ -202,7 +202,7 @@ class TestGuardStepsAfterAHandler:
                 "visit_note_form", {"note": "ok"}, origin="/visited/"
             )
         assert response.status_code == 200
-        assert b"seen GET /visited/ live POST" in response.content
+        assert b"seen GET /visited/ live GET" in response.content
 
     def test_the_zone_morph_asks_the_visit(self, method_reading: Path) -> None:
         with routed(method_reading):
@@ -211,7 +211,7 @@ class TestGuardStepsAfterAHandler:
             )
         assert response.status_code == 200
         html = envelope_of(response).html_for_zone("seen")
-        assert "seen GET /visited/ live POST" in html
+        assert "seen GET /visited/ live GET" in html
 
 
 _LEAVING = """

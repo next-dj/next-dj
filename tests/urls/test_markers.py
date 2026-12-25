@@ -557,29 +557,6 @@ class TestKwargReadByName:
         assert kwarg_refusal(param, frozenset({"slug"})) is None
         assert kwarg_refusal(param, frozenset({"other"})) is not None
 
-    @pytest.mark.parametrize(
-        ("annotation", "expected"),
-        [
-            (DQuery[int], 21),
-            (DQuery[list[int]], [21]),
-            (Annotated[DQuery[int], "slug"], 21),
-        ],
-        ids=["scalar", "list", "annotated"],
-    )
-    def test_a_query_marker_reads_the_segment_as_its_type(
-        self, annotation, expected
-    ) -> None:
-        param = inspect_parameter("slug", annotation, default=None)
-        assert kwarg_refusal(param) is None
-        ctx = _ctx(url_kwargs={"slug": "21"})
-        assert UrlKwargsProvider().resolve(param, ctx) == expected
-
-    def test_an_unreadable_query_marker_is_refused_as_a_marker(self) -> None:
-        param = inspect_parameter("slug", DQuery[time], default=None)
-        assert kwarg_refusal(param) is None
-        with pytest.raises(TypeError, match="reads its DQuery value as time"):
-            UrlKwargsProvider().resolve(param, _ctx(url_kwargs={"slug": "21"}))
-
 
 class TestMalformedValuesAnswer400:
     """A page answers 400 to a value one of its parameters cannot read."""
@@ -591,6 +568,7 @@ class TestMalformedValuesAnswer400:
         write_page(tmp_path, "named/[key]", _NAMED)
         write_page(tmp_path, "flag/[on]", _FLAG)
         write_page(tmp_path, "clock/[slug]", _CLOCK)
+        write_page(tmp_path, "list/[int:page]", _LISTED)
         config = default_page_router_config(tmp_path)
         with override_next_settings(PAGE_BACKENDS=config):
             yield
@@ -611,6 +589,8 @@ class TestMalformedValuesAnswer400:
             ("/flag/Yes/", 200, b"True"),
             ("/flag/no/", 200, b"False"),
             ("/flag/zzz/", 400, None),
+            ("/list/7/?page=2", 200, b"2:0"),
+            ("/list/7/", 200, b"1:0"),
         ],
     )
     def test_a_page_reads_or_refuses(self, pages, url, status, content, client) -> None:
@@ -707,7 +687,6 @@ class TestConvertedValues:
             (UrlKwargsProvider(), int, 7),
             (UrlKwargsProvider(), UUID, _UUID),
             (UrlKwargsProvider(), int | str, 7),
-            (UrlKwargsProvider(), DQuery[int], 7),
             (UrlByAnnotationProvider(), DUrl[Fraction], Fraction(1, 3)),
             (UrlByAnnotationProvider(), DUrl["item", Fraction | None], Fraction(1, 3)),
             (UrlByAnnotationProvider(), DUrl[int], 7),
@@ -720,7 +699,6 @@ class TestConvertedValues:
             "plain_int",
             "plain_uuid",
             "plain_union",
-            "query_marker",
             "marked",
             "marked_named_optional",
             "marked_int",
@@ -733,12 +711,6 @@ class TestConvertedValues:
     ) -> None:
         param = inspect_parameter("item", annotation)
         assert provider.resolve(param, _ctx(url_kwargs={"item": value})) is value
-
-    def test_a_query_list_marker_takes_the_converted_value_as_its_one_item(
-        self,
-    ) -> None:
-        param = inspect_parameter("item", DQuery[list[int]], default=())
-        assert UrlKwargsProvider().resolve(param, _ctx(url_kwargs={"item": 7})) == [7]
 
     @pytest.mark.parametrize(
         ("provider", "annotation", "value", "expected"),

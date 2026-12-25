@@ -26,8 +26,10 @@ from next.forms.dispatch.responses import MISSING_ORIGIN
 from next.forms.signals import action_dispatched
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.pages.loaders import _load_python_module
+from next.partial.headers import VALIDATE
 from next.testing import NextClient, capture_signals, envelope_of
 from tests.support import bound_dependency, routed, write_page
+from tests.support.access import client_as
 from tests.support.cases.admission import RAN
 from tests.support.statements import group_reads
 
@@ -208,8 +210,8 @@ from django.core.exceptions import ValidationError
 from django.http import HttpResponse
 
 from next import context
-from next.deps import DObject
-from next.forms import Form, ModelForm, action
+from next.deps import Depends, DObject
+from next.forms import Form, ModelForm, action, formset_factory
 
 template = "<h1>{{ shown.name }}</h1>{{ title }}"
 
@@ -265,7 +267,106 @@ def refuse_group(group: DObject[Group]) -> HttpResponse:
     group.name = "t:changed"
     group.save()
     raise ValidationError("Taken")
+
+
+class GroupToldForm(GroupEditForm):
+    class Meta(GroupEditForm.Meta):
+        pass
+
+    def on_invalid(self, group: DObject[Group]) -> HttpResponse:
+        return HttpResponse(f"told {group.name}")
+
+
+@action("group_told", form_class=GroupToldForm)
+def tell_group(group: DObject[Group]) -> HttpResponse:
+    return refuse_group(group)
+
+
+class GroupRowForm(GroupEditForm):
+    class Meta(GroupEditForm.Meta):
+        abstract = True
+
+
+def group_rows(group: DObject[Group]) -> tuple[type, dict[str, object]]:
+    return formset_factory(GroupRowForm), {"form_kwargs": {"instance": group}}
+
+
+@action("group_rows", form_class=group_rows)
+def save_group_rows(form) -> HttpResponse:
+    return HttpResponse("saved")
+
+
+class GroupsToldForm(Form):
+    class Meta:
+        abstract = True
+
+    def on_invalid(self, groups=Depends("groups")) -> HttpResponse:
+        return HttpResponse(",".join(group.name for group in groups))
+
+
+@action("groups_told", form_class=GroupsToldForm)
+def tell_groups(groups=Depends("groups")) -> HttpResponse:
+    for group in groups:
+        group.name = "t:changed"
+    raise ValidationError("Taken")
 """
+
+_RULED_EDIT_PAGE = "from next.pages import page\n" + _EDIT_PAGE.replace(
+    '@context("shown")',
+    'page.permission_required("auth.change_group", obj=DObject[Group])\n\n\n'
+    '@context("shown", guard=True)',
+)
+
+
+@pytest.fixture()
+def ruled_edit_page(
+    tmp_path: Path, scoped_models: None
+) -> Generator[NextClient, None, None]:
+    """Route an edit page whose rule loads the row its guard step returns."""
+    root = tmp_path / "pages"
+    _load_python_module(write_page(root, "[int:group]", _RULED_EDIT_PAGE))
+    with bound_dependency(SCOPE_DEPENDENCY, lambda: "t"), routed(root):
+        yield client_as("superuser")
+
+
+@pytest.mark.django_db()
+@pytest.mark.parametrize(
+    ("partial", "headers"),
+    [
+        pytest.param(False, {}, id="full"),
+        pytest.param(True, {}, id="partial"),
+        pytest.param(True, {VALIDATE: "name"}, id="validated"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("action", "data"),
+    [
+        pytest.param("group_edit", {"name": "t:new"}, id="form"),
+        pytest.param(
+            "group_rows",
+            {
+                "form-TOTAL_FORMS": "1",
+                "form-INITIAL_FORMS": "0",
+                "form-0-name": "t:new",
+            },
+            id="formset",
+        ),
+    ],
+)
+def test_a_guard_answer_the_form_wrote_into_is_asked_again(
+    ruled_edit_page: NextClient,
+    action: str,
+    data: dict[str, str],
+    headers: dict[str, str],
+    *,
+    partial: bool,
+) -> None:
+    group = Group.objects.create(name="t:old")
+    response = ruled_edit_page.post_action(
+        action, data, origin=f"/{group.pk}/", partial=partial, headers=headers
+    )
+    assert response.status_code == 200
+    assert "<h1>t:old</h1>" in response.content.decode()
 
 
 @pytest.fixture()
@@ -309,16 +410,14 @@ class TestInvalidModelFormRerender:
 
     @pytest.mark.parametrize("partial", [False, True], ids=["full", "partial"])
     @pytest.mark.parametrize(
-        ("action", "data", "heading"),
+        ("action", "data"),
         [
-            pytest.param(
-                "group_edit", {"name": "t:new"}, "<h1>t:old</h1>", id="admission-row"
-            ),
-            pytest.param("group_mark", {}, "<h1>t:marked</h1>", id="live-row"),
+            pytest.param("group_edit", {"name": "t:new"}, id="edited-by-the-form"),
+            pytest.param("group_mark", {}, id="changed-by-a-hook"),
         ],
     )
-    def test_the_re_render_reads_a_held_row_without_a_query(
-        self, action: str, data: dict[str, str], heading: str, *, partial: bool
+    def test_the_re_render_reads_the_admission_row_without_a_query(
+        self, action: str, data: dict[str, str], *, partial: bool
     ) -> None:
         group = Group.objects.create(name="t:old")
 
@@ -328,7 +427,23 @@ class TestInvalidModelFormRerender:
             )
 
         assert (response["X-Next-Form"], len(group_reads(queries))) == ("invalid", 2)
-        assert heading in response.content.decode()
+        assert "<h1>t:old</h1>" in response.content.decode()
+
+    @pytest.mark.parametrize("confirm", ["", "y"], ids=["invalid", "refused"])
+    def test_an_on_invalid_hook_reads_the_stored_row(self, confirm: str) -> None:
+        group = Group.objects.create(name="t:old")
+        response = NextClient().post_action(
+            "group_told", {"name": "t:new", "confirm": confirm}, origin=f"/{group.pk}/"
+        )
+        assert response.content == b"told t:old"
+
+    def test_an_on_invalid_hook_reads_a_stored_queryset(self) -> None:
+        group = Group.objects.create(name="t:old")
+        with bound_dependency("groups", Group.objects.all):
+            response = NextClient().post_action(
+                "groups_told", {}, origin=f"/{group.pk}/"
+            )
+        assert response.content == b"t:old"
 
     def test_a_valid_post_saves_through_the_shared_row(self) -> None:
         group = Group.objects.create(name="t:old")
@@ -493,7 +608,7 @@ class TestGuardStepValuesAcrossAHandler:
         NextClient().post_action(
             "group_rename", {}, origin=f"/{guarded_zone.pk}/", partial="shown"
         )
-        assert RAN == ["handler", "name POST", "name POST"]
+        assert RAN == ["handler", "name GET", "name GET"]
 
     def test_a_re_render_without_a_handler_reuses_only_the_guard_answers(
         self, guarded_zone: Group
@@ -503,7 +618,7 @@ class TestGuardStepValuesAcrossAHandler:
         )
         assert response["X-Next-Form"] == "invalid"
         assert b"<p>t:old</p>" in response.content
-        assert RAN == ["label POST", "name POST"]
+        assert RAN == ["label GET", "name GET"]
 
     def test_a_handler_resolves_its_dependencies_on_the_post(
         self, guarded_zone: Group

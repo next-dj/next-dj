@@ -111,8 +111,7 @@ Both helper lines are required, and they cover two different leaks.
 
 ``helper.disable_csrf = True``
    The crispy form template gates its CSRF node on the form method and ``disable_csrf``, not on ``form_tag``, so crispy still renders the node when ``form_tag`` is ``False``.
-   A next.dj page renders without a ``csrf_token`` context variable, because the ``{% form %}`` tag injects the token itself, so the orphan node emits an empty string plus a ``UserWarning``.
-   In a template rendered through a ``RequestContext`` it would emit a duplicate hidden input instead.
+   The ``{% form %}`` tag writes the token itself, so without this line the form holds a duplicate hidden input.
 
 Define the helper as a ``@property`` rather than assigning it in ``__init__``.
 The constructor of a registered form participates in the dispatch pipeline, and the property keeps its signature untouched and adds no per-instance state.

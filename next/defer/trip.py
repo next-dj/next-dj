@@ -20,6 +20,7 @@ from next.components.trip import (
 from next.diagnostics import FailureLog
 from next.pages.responses import mark_bound_render
 from next.partial.keys import CARRIER_ATTR, TRIP_ATTR
+from next.requests import next_of, root_of
 
 from .errors import (
     BoundaryBindingError,
@@ -63,11 +64,14 @@ def note_route(request: HttpRequest, kwargs: Mapping[str, object]) -> None:
 
 
 def route_kwargs(request: HttpRequest) -> Mapping[str, object]:
-    """Return the URL kwargs of the page `request` reached, its resolver match else."""
-    held = state_of(request).route
-    if held is not None:
-        return held
+    """Return the URL kwargs of the page `request` reached, its resolver match else.
+
+    A visit of another URL carries the match of that URL, which leads the noted route.
+    """
     match = getattr(request, "resolver_match", None)
+    held = state_of(request).route
+    if held is not None and (match is None or root_of(request) is next_of(request)):
+        return held
     return {} if match is None else match.kwargs
 
 

@@ -36,15 +36,24 @@ class Blame:
         return inherited[group] if 0 <= group < len(inherited) else -1
 
     def cut(self, groups: frozenset[int]) -> dict[str, object]:
-        """Return the context the inherited `groups` merged, in run order."""
+        """Return the context the ancestor `groups` merged, in run order.
+
+        A guard step under a key an outer group gave ran for its answer alone. The
+        target of an intercept merges by another rule, and `groups_at` never names it.
+        """
         merged: dict[str, object] = {}
+        current = -1
+        added: tuple[str, ...] = ()
         for group, key, value in self.settled:
             if group not in groups:
                 continue
-            if key is not None:
+            if group != current:
+                current = group
+                added = ()
+            if key is None:
+                added = spread(merged, cast("dict[str, object]", value))
+            elif key not in merged or key in added:
                 merged[key] = value
-            else:
-                spread(merged, cast("dict[str, object]", value))
         return merged
 
 

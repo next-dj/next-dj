@@ -15,6 +15,7 @@ from next.components import (
     FileComponentsBackend,
 )
 from next.components.checks import (
+    check_component_context_cycles,
     check_component_context_registration_files,
     check_component_context_reserved_parameters,
     check_component_error_self_reference,
@@ -1121,6 +1122,51 @@ class TestKeylessContextProps:
             _KEYLESS.replace('component.props("x", "y")', 'component.props("w")'),
         )
         assert self._messages(module_path) == []
+
+
+_READING = """
+from next.components import component
+
+
+@component.context("rows")
+def rows(total=0):
+    return [total]
+
+
+@component.context("total")
+def total({signature}):
+    return 1
+"""
+
+
+@pytest.mark.usefixtures("framework_providers")
+class TestContextCycles:
+    """next.components.E018 names functions of one component that read each other."""
+
+    @pytest.fixture()
+    def module_path(self, tmp_path: Path) -> Iterator[Path]:
+        path = tmp_path.resolve() / "card" / "component.py"
+        path.parent.mkdir()
+        yield path
+        component.registry.unregister(path)
+
+    @pytest.mark.parametrize(
+        ("signature", "expected"),
+        [("rows=()", ["next.components.E018"]), ("other=()", [])],
+        ids=["circle", "chain"],
+    )
+    def test_a_circle_is_an_error(
+        self, module_path: Path, signature: str, expected: list[str]
+    ) -> None:
+        module_path.write_text(_READING.format(signature=signature))
+        load_component_module(module_path)
+
+        messages = [
+            m for m in check_component_context_cycles() if m.obj == str(module_path)
+        ]
+
+        assert [m.id for m in messages] == expected
+        assert all("rows -> total -> rows" in m.msg for m in messages)
 
 
 def _named_tree(root: Path, body: str, **files: str) -> None:

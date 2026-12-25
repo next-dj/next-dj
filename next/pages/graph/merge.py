@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from next.introspect import callable_name
 from next.pages.context import ContextResult
-from next.pages.errors import PageContextShapeError
+from next.pages.errors import PageContextCycleError, PageContextShapeError
 
 
 if TYPE_CHECKING:
@@ -33,9 +33,14 @@ def keyless_result(
     """Return the mapping a keyless callable returned, without the shielded keys."""
     if not isinstance(result, dict):
         raise keyless_shape_error(entry.func, file_path)
-    if not shielded:
+    return _apart(result, shielded)
+
+
+def _apart(result: dict[str, object], names: frozenset[str]) -> dict[str, object]:
+    """Return `result` without `names`, the mapping itself when there are none."""
+    if not names:
         return result
-    return {name: value for name, value in result.items() if name not in shielded}
+    return {name: value for name, value in result.items() if name not in names}
 
 
 class Step(NamedTuple):
@@ -55,7 +60,16 @@ class Step(NamedTuple):
     base: bool = False
     """Whether it belongs to the target an intercept serves over, merged as its own."""
     shields: frozenset[str] = frozenset()
-    """The keyed values of its page that a keyless step's merge must not overwrite."""
+    """The keyed values run before a keyless step, which its merge never overwrites."""
+    owned: frozenset[str] = frozenset()
+    """Every key the keyed callables of its page give, none of which a keyless sends."""
+
+
+class ContextCycle(NamedTuple):
+    """The file whose callables read each other in a circle, with the chain of keys."""
+
+    file_path: Path
+    keys: tuple[str, ...]
 
 
 class RunOrder(NamedTuple):
@@ -63,6 +77,7 @@ class RunOrder(NamedTuple):
 
     steps: tuple[Step, ...]
     guarded: bool
+    cycle: ContextCycle | None = None
 
 
 class Ordered(Protocol):
@@ -75,6 +90,17 @@ class Ordered(Protocol):
     @property
     def guarded(self) -> bool:
         """Return whether any step is a guard step, whose response answers the run."""
+
+    @property
+    def cycle(self) -> ContextCycle | None:
+        """Return the circle of reads that leaves no order, `None` without one."""
+
+
+def refuse_cycle(order: Ordered) -> None:
+    """Raise for an `order` no run can keep, before any step of it is called."""
+    cycle = order.cycle
+    if cycle is not None:
+        raise PageContextCycleError(cycle.keys, cycle.file_path)
 
 
 def spread(merged: dict[str, object], value: dict[str, object]) -> tuple[str, ...]:
@@ -129,21 +155,23 @@ class Merge:
     def reads(self, index: int) -> dict[str, object] | None:
         """Return the mapping the step at `index` reads, `None` when it does not run.
 
-        An inherited keyed step is skipped once an earlier group took its key.
+        An inherited keyed step is skipped once an earlier group took its key, while a
+        guard step runs all the same, since it answers for every page below its file.
         """
         step = self._steps[index]
         group = step.group
         if group < 0:
             page = self._page
             return self._open() if page is None else page
+        inherited = self.inherited
         key = step.key
-        if key is not None and not step.base:
+        if key is not None and key in inherited and not (step.base or step.guard):
             if group != self._group:
                 self._group = group
                 self._merged = ()
-            if key in self.inherited and key not in self._merged:
+            if key not in self._merged:
                 return None
-        return self.inherited
+        return inherited
 
     def add(self, index: int, value: object) -> None:
         """Merge the result of the step at `index`, publishing what it serializes."""
@@ -162,25 +190,27 @@ class Merge:
             result = keyless_result(value, step, self._file_path, step.shields)
             context_data.update(result)
             if step.serialize:
-                self.js_context.update(result)
+                sent = _apart(result, step.owned)
+                self.js_context.update(sent)
                 if step.serializer is not None:
-                    for name in result:
-                        self.serializers[name] = step.serializer
+                    self.serializers.update(dict.fromkeys(sent, step.serializer))
             return
         context_data[key] = value
-        if step.serialize and key not in self.js_context:
+        if step.serialize:
             self.js_context[key] = value
             if step.serializer is not None:
                 self.serializers[key] = step.serializer
 
     def _inherit(self, step: Step, value: object) -> None:
-        """Merge an ancestor result, a keyless one adding only the names still free."""
+        """Merge an ancestor result, one under a name an outer file gave left out."""
         group = step.group
         if group != self._group:
             self._group = group
             self._merged = ()
-        if step.key is not None:
-            self.inherited[step.key] = value
+        key = step.key
+        if key is not None:
+            if key not in self.inherited or key in self._merged:
+                self.inherited[key] = value
         elif isinstance(value, dict):
             self._merged = spread(self.inherited, value)
         else:
@@ -208,11 +238,13 @@ class Merge:
 
 
 __all__ = [
+    "ContextCycle",
     "Merge",
     "Ordered",
     "RunOrder",
     "Step",
     "keyless_result",
     "keyless_shape_error",
+    "refuse_cycle",
     "spread",
 ]

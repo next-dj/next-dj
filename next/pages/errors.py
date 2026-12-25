@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from next.deps.errors import DependencyCycleError
+
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
 
@@ -35,6 +38,24 @@ class PageContextShapeError(TypeError):
         )
         self.context_name = context_name
         self.file_path = file_path
+
+
+class PageContextCycleError(DependencyCycleError):
+    """The `@context` callables of one `page.py` read each other in a circle.
+
+    No order gives each its values, so a run refuses rather than fill in defaults.
+    """
+
+    def __init__(self, cycle: Iterable[str], file_path: Path) -> None:
+        """Compose the message from the chain of keys and the file declaring them."""
+        super().__init__(list(cycle))
+        self.file_path = file_path
+        message = (
+            f"The @context callables of {file_path} read each other in a circle, "
+            f"{' -> '.join(self.cycle)}. Drop one of the reads, or annotate a "
+            "parameter meant for a URL segment with DUrl[...]."
+        )
+        self.args = (message,)
 
 
 class PageMetadataShapeError(TypeError):
@@ -80,6 +101,7 @@ class PageMetadataTemplateError(ValueError):
 
 
 __all__ = [
+    "PageContextCycleError",
     "PageContextShapeError",
     "PageMetadataConflictError",
     "PageMetadataRequestError",

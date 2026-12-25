@@ -137,9 +137,10 @@ The redirect target is ``"/"`` because the default ``on_valid`` of :doc:`tutoria
 Capture action signals
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Every successful dispatch fires the ``action_dispatched`` signal.
+Every successful dispatch fires the ``action_dispatched`` signal once its transaction commits.
 A validation failure fires ``form_validation_failed`` instead and never reaches ``action_dispatched``.
 ``SignalRecorder`` collects events so the test can assert what happened.
+pytest-django runs each test in a transaction it rolls back, so its ``django_capture_on_commit_callbacks`` fixture runs what waits for the commit, see :ref:`topics-testing-on-commit`.
 
 .. code-block:: python
    :caption: tests/test_notes_signals.py
@@ -147,12 +148,15 @@ A validation failure fires ``form_validation_failed`` instead and never reaches 
    from next.signals import action_dispatched
    from next.testing.capture import SignalRecorder
 
-   def test_create_emits_action_dispatched(next_client, admin_user) -> None:
+   def test_create_emits_action_dispatched(
+       next_client, admin_user, django_capture_on_commit_callbacks
+   ) -> None:
        next_client.force_login(admin_user)
        with SignalRecorder(action_dispatched) as recorder:
-           next_client.post_action(
-               "create_note_form", {"title": "Signal", "body": ""}, origin="/"
-           )
+           with django_capture_on_commit_callbacks(execute=True):
+               next_client.post_action(
+                   "create_note_form", {"title": "Signal", "body": ""}, origin="/"
+               )
 
        assert len(recorder) == 1
        event = recorder.first_for(action_dispatched)
@@ -225,7 +229,7 @@ The page inherits the login rule of the root ``page.py``, so an anonymous visito
 
 .. note::
 
-   The framework emits ``action_dispatched`` after a successful handler run, recorded above through ``SignalRecorder``.
+   The framework emits ``action_dispatched`` after a successful handler run commits, recorded above through ``SignalRecorder``.
    The route manager emits a companion ``routes_reloaded`` signal each time it rebuilds its backends, for example on a settings reload.
    A test that swaps ``NEXT_FRAMEWORK`` backends can subscribe to it the same way.
    See :doc:`/content/howto/observe-framework-signals` for the full subscriber pattern.
@@ -369,12 +373,15 @@ The files this part created read as follows, and ``uv add --dev`` recorded the t
       from next.signals import action_dispatched
       from next.testing.capture import SignalRecorder
 
-      def test_create_emits_action_dispatched(next_client, admin_user) -> None:
+      def test_create_emits_action_dispatched(
+          next_client, admin_user, django_capture_on_commit_callbacks
+      ) -> None:
           next_client.force_login(admin_user)
           with SignalRecorder(action_dispatched) as recorder:
-              next_client.post_action(
-                  "create_note_form", {"title": "Signal", "body": ""}, origin="/"
-              )
+              with django_capture_on_commit_callbacks(execute=True):
+                  next_client.post_action(
+                      "create_note_form", {"title": "Signal", "body": ""}, origin="/"
+                  )
 
           assert len(recorder) == 1
           event = recorder.first_for(action_dispatched)

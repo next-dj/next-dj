@@ -4,7 +4,7 @@ import os
 import re
 import sys
 import warnings
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, cast, override
 
 from django import forms as django_forms
@@ -12,7 +12,11 @@ from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist
 from django.db.models import Model
 from django.forms.forms import BaseForm as DjangoBaseForm, DeclarativeFieldsMetaclass
-from django.forms.models import BaseModelForm as DjangoBaseModelForm, ModelFormMetaclass
+from django.forms.models import (
+    BaseModelForm as DjangoBaseModelForm,
+    ModelFormMetaclass,
+    modelform_factory,
+)
 from django.http import (
     Http404,
     HttpRequest,
@@ -40,8 +44,9 @@ from next.introspect import (
 )
 from next.transactions import AtomicOverride
 
-from .backends import ActionGuard, ActionRegistration, build_action_guard
+from .backends import ActionRegistration
 from .build import initial_form_kwargs, resolve_and_call
+from .guards import meta_policy
 from .manager import form_action_manager
 from .origin import redirect_back, url_kwargs_for_request
 from .registration import checked_atomic, registration_diagnostics
@@ -186,6 +191,20 @@ def _builder_module(meta: type) -> str | None:
     return builders[-1].__module__ if builders else None
 
 
+def _built_from_abstract(cls: type) -> bool:
+    """Return whether `modelform_factory` built `cls` over an abstract project form.
+
+    `modelformset_factory` builds its rows so, whose action would lack its guard. The
+    `Meta` the factory makes names the module of the factory.
+    """
+    meta = vars(cls).get("Meta")
+    return getattr(meta, "__module__", None) == modelform_factory.__module__ and any(
+        (declares_abstract(base) and base.__module__ != __name__)
+        or _built_from_abstract(base)
+        for base in cls.__bases__
+    )
+
+
 def _module_file_of(cls: type) -> str | None:
     """Return the file of the module that declared cls, or None when no module did.
 
@@ -271,37 +290,6 @@ def registration_gate(cls: type, file_path: str) -> tuple[str, str, str] | None:
     return scope, to_snake_case(cls.__name__), resolved_path(file_path)
 
 
-_ACCESS_KEYS: Final = ("login_required", "permission_required", "public")
-
-
-def _meta_access(cls: type) -> dict[str, object]:
-    """Return each access key the nearest `Meta` along the MRO states, in one walk.
-
-    An own `Meta` overrides only the access keys it states, so a heir never drops one.
-    """
-    found: dict[str, object] = {}
-    for klass in cls.__mro__:
-        meta = vars(klass).get("Meta")
-        if meta is None:
-            continue
-        for key in _ACCESS_KEYS:
-            if key not in found and hasattr(meta, key):
-                found[key] = getattr(meta, key)
-    return found
-
-
-def meta_policy(cls: type) -> tuple[ActionGuard | None, bool]:
-    """Return the access guard and the public statement the `Meta` classes declare."""
-    access = _meta_access(cls)
-    guard = build_action_guard(
-        login_required=bool(access.get("login_required")),
-        permission_required=cast(
-            "str | Iterable[str] | None", access.get("permission_required")
-        ),
-    )
-    return guard, bool(access.get("public"))
-
-
 def meta_requires_runtime(cls: type) -> bool:
     """Return Meta.requires_runtime, inherited like the guard."""
     return bool(getattr(getattr(cls, "Meta", None), "requires_runtime", False))
@@ -351,10 +339,10 @@ def is_self_registered(cls: type) -> bool:
 
 def _auto_register_form_class(cls: type) -> None:
     """Register a form subclass once a file owns it, or note an abstract one."""
-    if not declares_abstract(cls):
+    if declares_abstract(cls):
+        registration_diagnostics.abstract_forms[class_address(cls)] = cls
+    elif not _built_from_abstract(cls):
         when_owned(cls, _register_form_class)
-        return
-    registration_diagnostics.abstract_forms[class_address(cls)] = cls
 
 
 def _register_form_class(cls: type, file_path: str) -> None:

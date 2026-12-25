@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.forms import formsets as _django_formsets
 from django.forms.formsets import DELETION_FIELD_NAME, BaseFormSet
+from django.forms.models import BaseModelForm
 
 
 if TYPE_CHECKING:
+    from django.db.models import Model
     from django.forms import BaseForm
 
 
@@ -48,6 +50,37 @@ def error_message_count(form: BaseForm | BaseFormSet[BaseForm]) -> int:
 def error_field_names(form: BaseForm | BaseFormSet[BaseForm]) -> tuple[str, ...]:
     """List the wire names of the failed fields, formset rows prefixed."""
     return tuple(wire_errors(form))
+
+
+def saved_instance(form: BaseForm | BaseFormSet[BaseForm]) -> Model | None:
+    """Return the saved instance a model form edits, `None` for anything else."""
+    if not isinstance(form, BaseModelForm):
+        return None
+    instance: Model = form.instance
+    return None if instance._state.adding else instance
+
+
+def submitted_rows(formset: BaseFormSet[BaseForm]) -> list[BaseForm]:
+    """Return every row a handler may write, a blank extra row alone left out.
+
+    An unchanged row still counts, as it may be deleted or save what prefilled it. Only
+    an `instance` or an `initial` of the server gives a row its `initial`.
+    """
+    return [
+        row
+        for row in formset.forms
+        if not row.empty_permitted
+        or row.initial
+        or saved_instance(row) is not None
+        or row.has_changed()
+    ]
+
+
+def edited_records(form: BaseForm | BaseFormSet[BaseForm]) -> list[object]:
+    """Return the instances validation of `form` writes posted values into."""
+    members = form.forms if isinstance(form, BaseFormSet) else (form,)
+    held = (getattr(member, "instance", None) for member in members)
+    return [instance for instance in held if instance is not None]
 
 
 def _messages(form: BaseForm, prefix: str) -> dict[str, list[str]]:

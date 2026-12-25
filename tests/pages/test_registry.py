@@ -1,4 +1,5 @@
 import functools
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -7,15 +8,16 @@ from django.http import HttpRequest
 
 import next.pages.registry as registry_module
 from next.assets import AssetCollector
-from next.deps import ContextReads, DependencyResolver
+from next.deps import ContextReads, DependencyResolver, Depends, current_resolver
 from next.errors import AsyncCallableError
 from next.intercept import intercepts
-from next.pages import Context, Page, PageContextShapeError
+from next.pages import Context, Page, PageContextCycleError, PageContextShapeError
 from next.pages.context import ContextByDefaultProvider
 from next.pages.graph import blaming
 from next.pages.registry import ContextBinding, PageContextEntry, PageContextRegistry
 from next.serializers import DjangoJsonSerializer
-from tests.support import inspect_parameter, record_path_calls
+from next.urls import DUrl
+from tests.support import bound_dependency, inspect_parameter, record_path_calls
 from tests.support.graphs import (
     CARRIER,
     HOST,
@@ -28,6 +30,18 @@ from tests.support.graphs import (
     failing,
     serve_modal,
 )
+
+
+_ROOT = Path("/line/page.py")
+_MIDDLE = Path("/line/mid/page.py")
+_LEAF = Path("/line/mid/leaf/page.py")
+
+_READS_ROWS = Context("rows")
+_READS_THROUGH_FACTORY = Depends(lambda rows: rows and len(rows))
+_READS_THROUGH_NAME = Depends("graph_total")
+
+_OWN_SERIALIZER = DjangoJsonSerializer()
+_SPREAD_SERIALIZER = DjangoJsonSerializer()
 
 
 class TestPageContextRegistry:
@@ -618,17 +632,68 @@ class TestPageContextRegistrySerialize:
         result = registry.collect_context(path)
         assert result.js_context["k"] == "first"
 
-    def test_serialize_dict_merge_wins_over_later_keyed_same_jskey(
+    @pytest.mark.parametrize("first", ["keyed", "keyless"])
+    @pytest.mark.parametrize(
+        ("options", "published", "serializers"),
+        [
+            pytest.param(
+                {"serialize": True, "serializer": _OWN_SERIALIZER},
+                {"shared": "from_keyed", "more": 1},
+                {"shared": _OWN_SERIALIZER, "more": _SPREAD_SERIALIZER},
+                id="own-serializer",
+            ),
+            pytest.param(
+                {"serialize": True},
+                {"shared": "from_keyed", "more": 1},
+                {"more": _SPREAD_SERIALIZER},
+                id="default-serializer",
+            ),
+            pytest.param(
+                {}, {"more": 1}, {"more": _SPREAD_SERIALIZER}, id="unpublished"
+            ),
+        ],
+    )
+    def test_a_keyed_callable_owns_its_client_key(
+        self,
+        registry,
+        tmp_path,
+        options: dict[str, object],
+        published: dict[str, object],
+        serializers: dict[str, object],
+        first: str,
+    ) -> None:
+        """The client reads what the template reads, or nothing for an unpublished."""
+        path = tmp_path / "page.py"
+        spread = {"serialize": True, "serializer": _SPREAD_SERIALIZER}
+        registrations = [
+            ("shared", lambda: "from_keyed", options),
+            (None, lambda: {"shared": "from_dict", "more": 1}, spread),
+        ]
+        for key, func, flags in (
+            registrations if first == "keyed" else [*reversed(registrations)]
+        ):
+            registry.register_context(path, key, func, **flags)
+
+        result = registry.collect_context(path)
+
+        assert result.context_data == {"shared": "from_keyed", "more": 1}
+        assert result.js_context == published
+        assert result.js_context_serializers == serializers
+
+    def test_a_zone_publishes_no_keyless_value_of_an_unread_key(
         self, registry, tmp_path
     ) -> None:
-        """Dict-merge runs first, so it wins a js_context key both share."""
         path = tmp_path / "page.py"
         registry.register_context(
-            path, None, lambda: {"shared": "from_dict"}, serialize=True
+            path, None, lambda: {"shared": "from_dict", "more": 1}, serialize=True
         )
-        registry.register_context(path, "shared", lambda: "from_keyed", serialize=True)
-        result = registry.collect_context(path)
-        assert result.js_context["shared"] == "from_dict"
+        registry.register_context(path, "shared", lambda: "from_keyed")
+
+        result = registry.collect_context(
+            path, reads=ContextReads(keys=frozenset({"other"}))
+        )
+
+        assert result.js_context == {"more": 1}
 
     def test_published_matches_the_full_run(self, registry, tmp_path) -> None:
         """The static answer names the keys and serializers a full run publishes."""
@@ -871,7 +936,7 @@ class TestOvertakenBuild:
         fresh = context_manager.run_steps(test_file_path)
 
         assert [step.key for step in stale.steps] == ["old"]
-        assert [step.key for step in fresh.steps] == ["new", "old"]
+        assert [step.key for step in fresh.steps] == ["old", "new"]
         assert context_manager.run_steps(test_file_path) is fresh
 
     def test_a_graph_follows_the_run_order_it_was_compiled_from(
@@ -947,10 +1012,10 @@ class TestInheritedChainMemo:
 class TestMergeOrder:
     """The order the merge consumes this file's callables."""
 
-    def test_keyless_runs_first_then_keyed_in_string_order(
+    def test_keyless_runs_first_then_keyed_as_declared(
         self, context_manager, test_file_path
     ) -> None:
-        """Registration order does not decide the merge, the key string does."""
+        """Callables reading none of each other keep the order of the file."""
         calls: list[str] = []
 
         def record(name: str, value):
@@ -970,7 +1035,7 @@ class TestMergeOrder:
 
         result = context_manager.collect_context(test_file_path)
 
-        assert calls == ["keyless", "10", "2", "a", "b"]
+        assert calls == ["keyless", "b", "10", "a", "2"]
         assert result.context_data == {
             "merged": "m",
             "10": "v10",
@@ -1013,7 +1078,283 @@ class TestMergeOrder:
         calls.clear()
         context_manager.collect_context(test_file_path)
 
-        assert calls == ["a", "b", "c"]
+        assert calls == ["b", "a", "c"]
+
+
+def _total(rows) -> int:
+    return len(rows)
+
+
+def _marked_total(value=_READS_ROWS) -> int:
+    return len(value)
+
+
+def _factory_total(value=_READS_THROUGH_FACTORY) -> int:
+    return value
+
+
+def _named_total(value=_READS_THROUGH_NAME) -> int:
+    return value
+
+
+def _summary(total, rows) -> str:
+    return f"{total} of {rows}"
+
+
+def _spreading_total(rows) -> dict[str, int]:
+    return {"total": len(rows)}
+
+
+def _registered(
+    registry: PageContextRegistry,
+    file_path: Path,
+    *callables: tuple[str | None, Callable[..., object]],
+    inherit: bool = False,
+) -> None:
+    for key, func in callables:
+        registry.register_context(file_path, key, func, inherit_context=inherit)
+
+
+def _run_keys(registry: PageContextRegistry, file_path: Path) -> list[str | None]:
+    return [step.key for step in registry.run_steps(file_path).steps]
+
+
+_ROWS = ("rows", lambda: [1, 2])
+
+
+@pytest.mark.usefixtures("framework_providers")
+class TestDependencyOrder:
+    """A callable runs after the ones of its file it reads."""
+
+    @pytest.mark.parametrize("inherit", [False, True], ids=["own", "inheritable"])
+    @pytest.mark.parametrize(
+        ("callables", "order", "expected"),
+        [
+            pytest.param(
+                (("count", _total), _ROWS), ["rows", "count"], {"count": 2}, id="name"
+            ),
+            pytest.param(
+                (("count", _marked_total), _ROWS),
+                ["rows", "count"],
+                {"count": 2},
+                id="marker",
+            ),
+            pytest.param(
+                (("count", _factory_total), _ROWS),
+                ["rows", "count"],
+                {"count": 2},
+                id="factory",
+            ),
+            pytest.param(
+                (("count", _named_total), _ROWS),
+                ["rows", "count"],
+                {"count": 2},
+                id="dependency",
+            ),
+            pytest.param(
+                (("summary", _summary), ("total", _total), _ROWS),
+                ["rows", "total", "summary"],
+                {"summary": "2 of [1, 2]"},
+                id="chain",
+            ),
+            pytest.param(
+                (("early", lambda: 0), ("spread", _spreading_total), _ROWS),
+                ["early", "rows", "spread"],
+                {"early": 0},
+                id="independent-before",
+            ),
+            pytest.param(
+                (_ROWS, (None, _spreading_total)),
+                ["rows", None],
+                {"total": 2},
+                id="keyless-after-what-it-reads",
+            ),
+            pytest.param(
+                (("half", lambda total: total / 2), _ROWS, (None, _spreading_total)),
+                ["rows", None, "half"],
+                {"half": 1},
+                id="reader-of-a-keyless-name",
+            ),
+        ],
+    )
+    def test_the_page_runs_what_a_callable_reads_first(
+        self, callables, order, expected: dict[str, object], *, inherit: bool
+    ) -> None:
+        registry = PageContextRegistry()
+        _registered(registry, _MIDDLE, *callables, inherit=inherit)
+
+        with bound_dependency("graph_total", _total):
+            assert _run_keys(registry, _MIDDLE) == order
+            found = registry.collect_context(_MIDDLE).context_data
+
+        assert found.items() >= expected.items()
+
+    def test_a_descendant_runs_the_group_in_the_order_of_the_page(self) -> None:
+        registry = PageContextRegistry()
+        callables = (("summary", _summary), ("total", _total), _ROWS)
+        _registered(registry, _MIDDLE, *callables, inherit=True)
+        _registered(registry, _MIDDLE, ("own", lambda summary: summary))
+
+        own = registry.collect_context(_MIDDLE).context_data
+        below = registry.collect_context(_LEAF).context_data
+
+        assert _run_keys(registry, _LEAF) == ["rows", "total", "summary"]
+        assert _run_keys(registry, _MIDDLE)[:3] == _run_keys(registry, _LEAF)
+        assert own == {**below, "own": "2 of [1, 2]"}
+
+    def test_a_read_of_its_own_key_takes_the_inherited_value(self) -> None:
+        registry = PageContextRegistry()
+        _registered(registry, _ROOT, ("rows", lambda: [0]), inherit=True)
+        _registered(registry, _LEAF, ("rows", lambda rows: [*rows, 1]))
+
+        assert registry.collect_context(_LEAF).context_data == {"rows": [0, 1]}
+
+    def test_a_read_of_its_own_key_takes_the_keyless_value(self) -> None:
+        registry = PageContextRegistry()
+        _registered(
+            registry,
+            _LEAF,
+            ("rows", lambda rows: [*rows, 1]),
+            (None, lambda: {"rows": [0]}),
+        )
+
+        assert registry.collect_context(_LEAF).context_data == {"rows": [0, 1]}
+
+    def test_a_key_named_like_a_url_kwarg_wins_over_it(self) -> None:
+        registry = PageContextRegistry()
+        _registered(
+            registry, _LEAF, ("label", lambda slug: slug), ("slug", lambda: "key")
+        )
+
+        found = registry.collect_context(_LEAF, url_kwargs={"slug": "segment"})
+
+        assert found.context_data["label"] == "key"
+
+    def test_the_order_follows_the_binding_of_a_dependency(self) -> None:
+        registry = PageContextRegistry()
+        _registered(registry, _MIDDLE, ("total", _named_total), _ROWS, inherit=True)
+
+        with bound_dependency("graph_total", lambda: 0):
+            loose = [_run_keys(registry, path) for path in (_MIDDLE, _LEAF)]
+            assert registry.run_steps(_LEAF) is registry.run_steps(_LEAF)
+            with bound_dependency("graph_total", _total):
+                bound = [_run_keys(registry, path) for path in (_MIDDLE, _LEAF)]
+
+        assert loose == [["total", "rows"]] * 2
+        assert bound == [["rows", "total"]] * 2
+
+    async def test_an_async_page_equals_the_sequential_one(self) -> None:
+        def registered(*, colour: bool) -> PageContextRegistry:
+            async def arows() -> list[int]:
+                return [1, 2]
+
+            async def asize() -> int:
+                return 5
+
+            registry = PageContextRegistry()
+            _registered(
+                registry,
+                _LEAF,
+                ("count", _total),
+                ("rows", arows if colour else lambda: [1, 2]),
+                ("size", asize if colour else lambda: 5),
+            )
+            return registry
+
+        overlapping = registered(colour=True)
+        found = await overlapping.acollect_context(_LEAF)
+
+        assert overlapping.graph(_LEAF).parallel is True
+        assert found == registered(colour=False).collect_context(_LEAF)
+
+
+@pytest.mark.usefixtures("framework_providers")
+def test_a_binding_that_moves_no_order_keeps_the_steps() -> None:
+    registry = PageContextRegistry()
+    _registered(registry, _LEAF, ("total", _total), ("rows", lambda: [1, 2]))
+    steps = registry.run_steps(_LEAF).steps
+    version = current_resolver().version
+
+    with bound_dependency("graph_other", lambda: 1):
+        assert current_resolver().version != version
+        assert registry.run_steps(_LEAF).steps is steps
+
+
+_CIRCLE = (("rows", lambda total: total), ("total", lambda rows=(): len(rows)))
+
+
+@pytest.mark.usefixtures("framework_providers")
+class TestCircle:
+    """Callables reading each other are refused where they run, never at a build."""
+
+    @pytest.mark.parametrize(
+        "file_path",
+        [pytest.param(_MIDDLE, id="declaring"), pytest.param(_LEAF, id="descendant")],
+    )
+    def test_a_run_names_the_chain_and_the_file(self, file_path: Path) -> None:
+        registry = PageContextRegistry()
+        _registered(registry, _MIDDLE, *_CIRCLE, inherit=True)
+
+        with pytest.raises(PageContextCycleError, match="rows -> total -> rows") as met:
+            registry.collect_context(file_path)
+
+        assert met.value.cycle == ["rows", "total", "rows"]
+        assert met.value.file_path == _MIDDLE
+        assert "DUrl" in str(met.value)
+
+    def test_the_circle_of_the_target_reaches_its_intercept(self) -> None:
+        registry = PageContextRegistry()
+        _registered(registry, TARGET, *_CIRCLE)
+        assert registry.collect_context(MODAL).context_data == {}
+
+        serve_modal()
+
+        with pytest.raises(PageContextCycleError, match="rows -> total") as met:
+            registry.collect_context(MODAL)
+        assert met.value.file_path == TARGET
+
+    async def test_an_async_run_names_it_too(self) -> None:
+        async def rows(total) -> list[int]:
+            return [total]
+
+        registry = PageContextRegistry()
+        _registered(registry, _LEAF, ("rows", rows), _CIRCLE[1])
+
+        with pytest.raises(PageContextCycleError, match="rows -> total -> rows"):
+            await registry.acollect_context(_LEAF)
+
+    def test_the_circle_of_an_ancestor_page_stays_its_own(self) -> None:
+        registry = PageContextRegistry()
+        _registered(registry, _MIDDLE, *_CIRCLE)
+        _registered(registry, _MIDDLE, ("nav", lambda: "n"), inherit=True)
+
+        assert registry.collect_context(_LEAF).context_data == {"nav": "n"}
+
+    def test_a_segment_marker_opens_the_circle(self) -> None:
+        def rows(total: DUrl[int]) -> list[int]:
+            return [total]
+
+        registry = PageContextRegistry()
+        _registered(registry, _LEAF, ("rows", rows), ("total", _total))
+
+        found = registry.collect_context(_LEAF, url_kwargs={"total": "3"})
+
+        assert found.context_data == {"rows": [3], "total": 1}
+
+    @pytest.mark.parametrize(
+        ("file_path", "found"),
+        [
+            pytest.param(_MIDDLE, True, id="cyclic"),
+            pytest.param(_LEAF, False, id="unregistered"),
+        ],
+    )
+    def test_the_circle_of_one_file(self, file_path: Path, *, found: bool) -> None:
+        registry = PageContextRegistry()
+        _registered(registry, _MIDDLE, *_CIRCLE)
+
+        circle = registry.cycle(file_path)
+
+        assert (circle is not None) is found
 
 
 class TestReadsWithInheritedChain:
@@ -1353,17 +1694,13 @@ class TestAsyncContext:
         assert result.context_data == {"rows": [1]}
 
 
-_ROOT = Path("/blame/page.py")
-_LEAF = Path("/blame/mid/leaf/page.py")
-
-
 class TestFailureBlame:
     """A failed sync collection names the inherited group the failure came from."""
 
     def test_the_level_of_each_inherited_group_is_its_distance_up(self) -> None:
         registry = PageContextRegistry()
         registry.register_context(_ROOT, "nav", lambda: 1, inherit_context=True)
-        registry.register_context(_ROOT.parent / "mid" / "page.py", "x", lambda: 2)
+        registry.register_context(_MIDDLE, "x", lambda: 2)
 
         assert registry.inherited_levels(_LEAF) == (2,)
 

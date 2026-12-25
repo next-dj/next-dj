@@ -19,12 +19,7 @@ from next.forms.manager import (
     resolve_page_anchor,
 )
 from next.forms.transport import TRANSPORT_ATTR
-from next.forms.uid import (
-    FORM_ORIGIN_OVERRIDE_KEY,
-    ORIGIN_FIELD_NAME,
-    current_origin_path,
-    posted_origin_path,
-)
+from next.forms.uid import ORIGIN_FIELD_NAME, current_origin_path, posted_origin_path
 from next.forms.widgets import bind_component_widgets
 from next.reads import Reading, Reads, opaque, own_reads
 from next.seeding import (
@@ -132,9 +127,8 @@ class FormNode(template.Node):
             raise ImproperlyConfigured(msg)
         return cast("HttpRequest", request)
 
-    def _build_hidden_inputs(
-        self, context: template.Context, request: "HttpRequest"
-    ) -> str:
+    @staticmethod
+    def _build_hidden_inputs(request: "HttpRequest") -> str:
         """Build the CSRF and origin hidden inputs, omitting a deferred CSRF token.
 
         Without the field Django reads the token from the header the runtime sends.
@@ -146,21 +140,10 @@ class FormNode(template.Node):
             format_html(
                 '<input type="hidden" name="{}" value="{}">',
                 ORIGIN_FIELD_NAME,
-                self._origin_path(context, request),
+                posted_origin_path(request) or current_origin_path(request),
             )
         )
         return "\n".join(inputs)
-
-    @staticmethod
-    def _origin_path(context: template.Context, request: "HttpRequest") -> str:
-        """Return the page URL the form belongs to, query string included.
-
-        `FORM_ORIGIN_OVERRIDE_KEY` wins over both the posted origin and the current URL.
-        """
-        override = context.get(FORM_ORIGIN_OVERRIDE_KEY)
-        if override is not None:
-            return str(override)
-        return posted_origin_path(request) or current_origin_path(request)
 
     def _opening_tag(
         self,
@@ -249,7 +232,7 @@ class FormNode(template.Node):
         opening_tag = self._opening_tag(
             context, resolved_action_url, meta, form_instance
         )
-        hidden_inputs = self._build_hidden_inputs(context, request)
+        hidden_inputs = self._build_hidden_inputs(request)
 
         push_kwargs: dict[str, object] = {_FORM: form_instance}
         if wizard_instance is not None:

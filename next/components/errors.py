@@ -1,6 +1,9 @@
-"""Exceptions the components area raises for a `component.py` it cannot load."""
+"""Exceptions the components area raises for a `component.py` it cannot run."""
 
+from collections.abc import Iterable
 from pathlib import Path
+
+from next.deps.errors import DependencyCycleError
 
 
 class ComponentModuleImportError(Exception):
@@ -13,6 +16,24 @@ class ComponentModuleImportError(Exception):
         """Compose the message from the failing path."""
         super().__init__(f"{file_path} failed to import")
         self.file_path = file_path
+
+
+class ComponentContextCycleError(DependencyCycleError):
+    """The `@component.context` functions of one file read each other in a circle.
+
+    No order gives each its values, so a render refuses rather than fill in defaults.
+    """
+
+    def __init__(self, cycle: Iterable[str], file_path: Path) -> None:
+        """Compose the message from the chain of keys and the file declaring them."""
+        super().__init__(list(cycle))
+        self.file_path = file_path
+        message = (
+            f"The @component.context functions of {file_path} read each other in a "
+            f"circle, {' -> '.join(self.cycle)}. Drop one of the reads, or give a "
+            "parameter meant for a prop or a page value a name no key here takes."
+        )
+        self.args = (message,)
 
 
 class ComponentContextConflictError(ValueError):
@@ -35,4 +56,8 @@ class ComponentContextConflictError(ValueError):
         self.keys = keys
 
 
-__all__ = ["ComponentContextConflictError", "ComponentModuleImportError"]
+__all__ = [
+    "ComponentContextConflictError",
+    "ComponentContextCycleError",
+    "ComponentModuleImportError",
+]

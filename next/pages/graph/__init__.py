@@ -2,13 +2,21 @@
 
 from .blame import Blame, blame, blaming, groups_at
 from .compile import ContextGraph, Selection, closure, compile_graph, select
-from .merge import RunOrder, Step, keyless_result, keyless_shape_error
+from .merge import (
+    ContextCycle,
+    RunOrder,
+    Step,
+    keyless_result,
+    keyless_shape_error,
+    refuse_cycle,
+)
 from .run import GuardAnswer, Phase, acollect, arun_phase, collect, merged, run_phase
 from .variables import LocalAccessor, register_local_accessor
 
 
 __all__ = [
     "Blame",
+    "ContextCycle",
     "ContextGraph",
     "GuardAnswer",
     "LocalAccessor",
@@ -27,6 +35,7 @@ __all__ = [
     "keyless_result",
     "keyless_shape_error",
     "merged",
+    "refuse_cycle",
     "register_local_accessor",
     "run_phase",
     "select",

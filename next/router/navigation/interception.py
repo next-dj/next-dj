@@ -50,7 +50,7 @@ def _layer_zone(
 
 def _hidden(request: HttpRequest, source: Path, match: OriginMatch) -> bool:
     """Whether the page a client names as its origin answers this visitor a 404."""
-    hidden = page.hidden(source, request, match.url_kwargs, {}, visit_url=match.origin)
+    hidden = page.hidden(source, request, match.url_kwargs, {}, visit=match.visit)
     return hidden is not None
 
 

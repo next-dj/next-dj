@@ -20,7 +20,7 @@ from next.deps.resolver import current_resolver
 from next.deps.scope import bridged_scope
 from next.introspect import HINT_ERRORS, callable_name
 
-from .graph import Blame, Phase, arun_phase, closure, merged, run_phase
+from .graph import Blame, Phase, arun_phase, closure, merged, refuse_cycle, run_phase
 from .graph.merge import Merge
 
 
@@ -302,6 +302,7 @@ def run_guards(
 
     A guard raises as in a page render, a response as `GuardAnswer`, a hidden row 404.
     """
+    refuse_cycle(graph)
     guards = page_guards(graph, file_path)
     taken = (
         _run_guard_steps(graph, file_path, guards.steps, request, url_kwargs, dep_cache)

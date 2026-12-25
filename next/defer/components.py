@@ -72,9 +72,13 @@ def _copied(loop: dict[str, Any]) -> dict[str, Any]:
 
 
 def _one_shot(value: object) -> bool:
-    """Whether `value` is an iterator a first pass over it would exhaust."""
-    return isinstance(value, Iterator) and not isinstance(
-        value, Sequence | Mapping | IOBase
+    """Whether `value` is an iterator a first pass over it would exhaust.
+
+    The type answers, as `isinstance` evaluates a lazy object such as a CSRF token.
+    """
+    kind = type(value)
+    return issubclass(kind, Iterator) and not issubclass(
+        kind, Sequence | Mapping | IOBase
     )
 
 

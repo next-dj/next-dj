@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, cast
 
-from django.template import Context
 from django.template.base import TokenType
 from django.utils.text import unescape_string_literal
 
 from next import djx
 from next.boundaries.stash import loading_content
 from next.caches import PageCache
-from next.seeding import TEMPLATE_PATH_KEY
+from next.seeding import TEMPLATE_PATH_KEY, beside
 from next.utils import template_edits_watched
 
 from .boundaries import boundary_template
@@ -27,6 +26,8 @@ from .loaders import (
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
     from pathlib import Path
+
+    from django.template import Context
 
 
 SKELETON_PREFIX: Final = "loading."
@@ -139,14 +140,7 @@ def render_skeleton(source: Path, context: Context) -> str:
     data = cast("dict[str, object]", context.flatten())
     data[TEMPLATE_PATH_KEY] = str(source)
     with loading_content():
-        return boundary_template(source).render(
-            Context(
-                data,
-                autoescape=context.autoescape,
-                use_l10n=context.use_l10n,
-                use_tz=context.use_tz,
-            )
-        )
+        return boundary_template(source).render(beside(data, context))
 
 
 __all__ = [

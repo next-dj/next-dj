@@ -387,9 +387,9 @@ TEMPLATE_CONTEXT_CASES: tuple[TemplateContextCase, ...] = (
             "built": "True:None",
         },
     ),
-    # A template key named like a `DUrl` parameter outranks the marker.
+    # A `DUrl` parameter reads no template key of its name, and a component has no URL.
     TemplateContextCase(
-        "markers_template_names_shadow_the_url_markers",
+        "markers_template_names_never_fill_the_url_markers",
         _markers,
         None,
         {"slug": "from-context", "ident": "5"},
@@ -397,8 +397,8 @@ TEMPLATE_CONTEXT_CASES: tuple[TemplateContextCase, ...] = (
             "theme": "dark",
             "value": None,
             "named": None,
-            "slug": "from-context",
-            "ident": "5",
+            "slug": None,
+            "ident": None,
             "page": 1,
             "request": None,
             "req": None,
@@ -552,10 +552,10 @@ class TestPlanShape:
         assert result == {"theme": "dark", "value": 42}
         assert calls == []
 
-    def test_request_annotation_keeps_the_name_provider_ahead(self) -> None:
+    def test_a_request_annotation_leaves_the_name_provider_out(self) -> None:
         plan = self._plan(DependencyResolver(), _theme_request)
         entry = plan["theme"]
-        assert [type(p) for p in entry.candidates] == [ContextByNameProvider]
+        assert entry.candidates == ()
         assert entry.filler is not None
 
     def test_fallback_is_the_default_object_itself(self) -> None:

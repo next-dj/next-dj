@@ -7,7 +7,6 @@ from catalog.deps import DFilters, FiltersProvider, _decimal_or_none, parse_filt
 from catalog.forms import PRESETS, PresetFilterForm
 from catalog.models import Category, Filters, Lead, Product
 from catalog.services import cached_count, search
-from catalog.templatetags.catalog_qs import querystring
 from catalog.zones import CATEGORY_ZONES, LISTING_ZONES, zone_target
 from django.core.cache import cache
 from django.core.management import call_command
@@ -278,28 +277,6 @@ class TestPresetFilterForm:
         """Reject a preset name that is not in the table."""
         form = PresetFilterForm(data={"preset": "nonsense"})
         assert not form.is_valid()
-
-
-class TestQuerystringTemplateTag:
-    """Cover the `querystring` template helper."""
-
-    def test_querystring_without_request(self) -> None:
-        """Encode only the overrides when the context lacks a request."""
-        assert querystring({}, page=2) == "page=2"
-
-    def test_querystring_drops_none_overrides(self, rf) -> None:
-        """Skip overrides whose value is `None`."""
-        request = rf.get("/?keep=1")
-        result = querystring({"request": request}, page=None)
-        assert result == "keep=1"
-
-    def test_querystring_replaces_existing_key(self, rf) -> None:
-        """Replace existing keys when an override of the same name is given."""
-        request = rf.get("/?page=1&brand=Acme")
-        result = querystring({"request": request}, page=2)
-        assert "page=2" in result
-        assert "brand=Acme" in result
-        assert "page=1" not in result
 
 
 class TestZoneSets:

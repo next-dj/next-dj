@@ -35,9 +35,11 @@ Page-addressed morph in the response
 
 The wizard puts the morph of the list's zone into its own response, so one envelope closes the layer, refreshes the list, and shows the toast.
 
-This addresses a zone of a foreign page through ``morph(page=, url_kwargs=)``, the one path the server takes to refresh a host-page zone from a ``done`` step.
-The builder takes ``page=`` and ``url_kwargs=`` alongside ``zone=``, and the request carries ``X-Next-Origin`` with the path and query string of the page that hosts the layer.
-``return_path(request)`` reads that header back, and ``resolve_url_to_match`` resolves it into the ``page_path`` and ``url_kwargs`` the morph needs.
+This addresses a zone of a foreign page through ``morph(zone=, page=)``, the one path the server takes to refresh a host-page zone from a ``done`` step.
+The request carries ``X-Next-Origin`` with the path and query string of the page that hosts the layer, and ``return_path(request)`` reads that header back.
+``page=`` takes that URL and renders the zone with the query string and the URL kwargs of the host, so a filtered list stays filtered.
+``resolve_url_to_match`` answers whether the URL still names a page.
+``page=`` also takes the file path of a page, which has no address of its own and renders at the address of the form page.
 
 .. code-block:: python
    :caption: request/[step]/page.py
@@ -62,11 +64,7 @@ The builder takes ``page=`` and ``url_kwargs=`` alongside ``zone=``, and the req
                match = None if host is None else resolve_url_to_match(host, request)
                if match is None or match.page_path is None:
                    raise Http404
-               patches.morph(
-                   zone="request-list",
-                   page=match.page_path,
-                   url_kwargs=match.url_kwargs,
-               )
+               patches.morph(zone="request-list", page=host)
            return patches.toast("Request created", variant="success").response(
                fallback=f"/request/{access_request.pk}/audit/"
            )

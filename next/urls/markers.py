@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import inspect
 import types
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from operator import attrgetter
 from typing import (
@@ -131,7 +131,7 @@ class HttpRequestProvider(RegisteredParameterProvider):
     A parameter named `request` needs no annotation, as the name is reserved for it.
     """
 
-    priority = 50
+    priority = 22
     blocking = False
 
     @override
@@ -188,9 +188,9 @@ class HttpRequestProvider(RegisteredParameterProvider):
 
 
 class UrlByAnnotationProvider(RegisteredParameterProvider):
-    """Fill `DUrl[...]` parameters from `url_kwargs`."""
+    """Fill `DUrl[...]` parameters from `url_kwargs`, ahead of a context key."""
 
-    priority = 60
+    priority = 23
     blocking = False
 
     @override
@@ -275,8 +275,6 @@ class _Reading:
     as_is: bool
     refusal: str | None
     read: TextReader | None
-    query: bool = False
-    many: bool = False
 
 
 def _reading(
@@ -319,7 +317,7 @@ def _compiled(
 
 
 def _fill_url(reading: _Reading, context: ResolutionContext) -> object:
-    """Return the URL kwarg a `DUrl` reading names, read as its type."""
+    """Return the URL kwarg `reading` names, read as its type."""
     raw = context.url_kwargs.get(reading.key)
     if raw is None or reading.as_is:
         return raw
@@ -387,7 +385,7 @@ def kwarg_refusal(
 
     A kwarg in `converted` comes from a project converter, so any type may fit it.
     """
-    if marker_origin(param.annotation) is DQuery or param.name in converted:
+    if param.name in converted:
         return None
     hint = _kwarg_hint(param.annotation)
     if hint in _ANY_VALUE or readable(hint):
@@ -396,17 +394,9 @@ def kwarg_refusal(
 
 
 def _kwarg_reading(param: inspect.Parameter) -> _Reading:
-    """Return the reading of the URL kwarg a parameter takes by its name.
-
-    A `DQuery` refusal is raised before any reading, a plain one only for a text value.
-    """
+    """Return the reading of the URL kwarg a parameter takes by its name."""
     name = param.name
-    annotation = param.annotation
-    if marker_origin(annotation) is DQuery:
-        hint, many = _query_parts(annotation)
-        refusal = None if readable(hint) else _refusal(DQuery, name, hint)
-        return replace(_reading(name, name, hint, refusal), query=True, many=many)
-    hint = _kwarg_hint(annotation)
+    hint = _kwarg_hint(param.annotation)
     as_is = hint in _ANY_VALUE
     refusal = None if as_is or readable(hint) else _kwarg_refusal(name, hint)
     return _reading(name, name, hint, refusal, as_is=as_is)
@@ -474,32 +464,18 @@ class UrlKwargsProvider(RegisteredParameterProvider):
     @override
     def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> object:
         """Return the URL value of the parameter, read as its annotation."""
-        return _fill_kwarg(_compiled(_kwarg_reading, param), context)
+        return _fill_url(_compiled(_kwarg_reading, param), context)
 
     @override
     def compile_resolve(self, param: inspect.Parameter) -> ParameterFiller:
         """Read the type off the annotation once, for the calls that find the kwarg."""
-        return partial(_fill_kwarg, _compiled(_kwarg_reading, param))
-
-
-def _fill_kwarg(reading: _Reading, context: ResolutionContext) -> object:
-    """Return the URL kwarg of the parameter name, read as the type of `reading`.
-
-    A `DQuery[list[T]]` parameter takes the one value a segment captures as a list.
-    """
-    raw = context.url_kwargs.get(reading.key)
-    if raw is None or reading.as_is:
-        return raw
-    if reading.query and reading.refusal is not None:
-        raise TypeError(reading.refusal)
-    value = _read_segment(raw, reading, context)
-    return [value] if reading.many else value
+        return partial(_fill_url, _compiled(_kwarg_reading, param))
 
 
 class QueryParamProvider(RegisteredParameterProvider):
-    """Resolve `DQuery[...]` parameters from `request.GET`."""
+    """Fill `DQuery[...]` parameters from `request.GET` alone, never a URL kwarg."""
 
-    priority = 80
+    priority = 24
     blocking = False
 
     @override

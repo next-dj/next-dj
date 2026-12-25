@@ -5,13 +5,12 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Final, override
 
-from django.template import Context as DjangoTemplateContext
-
 from next.assets.collector import default_placeholders
 from next.boundaries.scope import keep_held
 from next.caches import PageCache
 from next.conf.settings import fail_loudly
 from next.deps.providers import READS_EVERY, ContextReads
+from next.deps.resolver import current_resolver
 from next.diagnostics import degraded_status
 from next.intercept import intercepts
 from next.pages.boundaries import Caught, boundary_scope
@@ -26,7 +25,7 @@ from next.pages.nodes import (
 from next.pages.paths import page_template_path
 from next.ports import render_deferred
 from next.reads import NOTHING, Reading, Reads, Walk
-from next.seeding import seed_collector
+from next.seeding import RenderContext, seed_collector
 from next.stamps import all_fresh, snapshot
 from next.utils import template_edits_watched
 
@@ -91,9 +90,9 @@ class ZoneRenderResult:
 _ENCLOSING: PageCache[tuple["Template", str], tuple[PageBoundaryNode, ...]] = PageCache(
     depends=()
 )
-_READS: PageCache[tuple["Template", tuple[str, ...]], tuple["Stamps", ContextReads]] = (
-    PageCache(depends=())
-)
+_READS: PageCache[
+    tuple["Template", tuple[str, ...]], tuple[int, "Stamps", ContextReads]
+] = PageCache(depends=())
 
 
 def render_zone(
@@ -210,18 +209,21 @@ def _context_reads(
 ) -> ContextReads:
     """Return the context keys a batch reads, kept once per template and batch.
 
-    A process watching edits reads a batch again once a file it walked moved. An
-    intercept adds what its metadata reads, an override drops the key it replaces.
+    A rebound dependency reads it again, as an edit of a file it walked does where edits
+    are watched. An intercept adds what its metadata reads, an override drops its key.
     """
     key = (template, zone_names)
     kept = _READS.get(key)
-    if kept is None or (
-        kept[0] and template_edits_watched() and not all_fresh(kept[0])
+    version = current_resolver().version
+    if (
+        kept is None
+        or kept[0] != version
+        or (kept[1] and template_edits_watched() and not all_fresh(kept[1]))
     ):
         found, stamps = batch_reads(template, page_path, zone_names, zones)
         read = READS_EVERY if found.every else ContextReads(keys=found.names)
-        kept = _READS[key] = (stamps, read)
-    held = kept[1]
+        kept = _READS[key] = (version, stamps, read)
+    held = kept[2]
     if held.every or not (intercept or overrides):
         return held
     keys = held.keys
@@ -293,7 +295,7 @@ def _rendered_zones(
     zones of a batch share the callables, so none of them undoes what those wrote.
     """
     collector = seed_collector(page_path, context_data)
-    django_context = DjangoTemplateContext(context_data)
+    django_context = RenderContext(context_data, request)
 
     listening = zone_rendered.has_listeners(ZoneRenderResult)
     deferred = chain is not None and defers(chain)
@@ -373,7 +375,7 @@ def _failed_zones(
         page_path, caught, request, {}, dep_cache=None, chain=chain
     )
     collector = seed_collector(page_path, context_data)
-    django_context = DjangoTemplateContext(context_data)
+    django_context = RenderContext(context_data, request)
     shown = failed_by(outward, django_context, caught.error)
     html: dict[str, str] = {}
     bodies: dict[str, str] = {}

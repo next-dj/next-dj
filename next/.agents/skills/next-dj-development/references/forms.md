@@ -265,59 +265,50 @@ class SettingsForm(Form):
 
 ## Formsets
 
-Let a form own the formset. The form stays the action, validates the rows in `clean` and saves them in `on_valid`.
+A formset is the `form_class` of an `@action`. A factory passes the rows on the GET and on the POST, so the scope stands there.
 
 `notes/pages/notes/bulk/page.py`:
 
 ```python
-from django.forms import modelformset_factory
+from django.forms import BaseModelFormSet, modelformset_factory
 from django.http import HttpRequest, HttpResponseRedirect
 from notes.models import Note
 
-from next import Depends
-from next.forms import Form, ValidationError, redirect_back
+from next import Depends, action
+from next.forms import redirect_back
 
 NoteFormSet = modelformset_factory(
     Note, fields=["title", "body"], extra=0, can_delete=True, edit_only=True
 )
 
-class BulkNoteForm(Form):
-    def __init__(self, *args, queryset, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        data = self.data if self.is_bound else None
-        self.rows = NoteFormSet(data, queryset=queryset, prefix="rows")
+def note_rows(scope=Depends("scope")) -> tuple[type[BaseModelFormSet], dict]:
+    return NoteFormSet, {"queryset": Note.objects.visible_to(scope)}
 
-    @classmethod
-    def get_form_kwargs(cls, scope=Depends("scope")) -> dict:
-        return {"queryset": Note.objects.visible_to(scope)}
-
-    def clean(self) -> dict:
-        if not self.rows.is_valid():
-            raise ValidationError("Fix the rows below.")
-        return super().clean()
-
-    def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
-        self.rows.save()
-        return redirect_back(request)
+@action("save_notes", form_class=note_rows)
+def save_notes(request: HttpRequest, form: BaseModelFormSet) -> HttpResponseRedirect:
+    form.save()
+    return redirect_back(request)
 ```
 
 `notes/pages/notes/bulk/template.djx`:
 
 ```jinja
-{% form "bulk_note_form" %}
-  {{ form.non_field_errors }}
-  {{ form.rows.management_form }}
-  {{ form.rows.non_form_errors }}
-  {% for row in form.rows %}
+{% form "save_notes" %}
+  {{ form.management_form }}
+  {{ form.non_form_errors }}
+  {% for row in form %}
     <fieldset>{{ row.as_div }}</fieldset>
   {% endfor %}
   <button type="submit">Save all</button>
 {% endform %}
 ```
 
-`extra=0` only renders no empty row. `edit_only=True` is what ignores a new row that a crafted POST adds. For a file field in a row, write `enctype="multipart/form-data"` on the tag and pass `self.files` to the formset, because the tag looks at the fields of the form itself.
+- A model formset without a `queryset` would edit the whole table, so it raises `TypeError`. A `formset_factory` class needs no factory, `form_class=NoteFormSet`.
+- `extra=0` only renders no empty row. `edit_only=True` is what ignores a new row that a crafted POST adds.
+- An object permission is asked for every row, an unchanged one included, and one refusal answers 403 for the whole set. Narrow the queryset to the rows the user may edit.
+- `login_required` and `permission_required` in the `Meta` of a `next.forms` row form hold for the action too, next to those of `@action`. `Meta.public` does not, write `@action(public=True)`.
 
-A parent row with its children has the same shape: a `ModelForm` that builds an `inlineformset_factory` class with `instance=self.instance` and saves both in `on_valid`.
+A parent row with its children is one action too, so a form owns the formset. A `ModelForm` builds an `inlineformset_factory` class with `instance=self.instance` in `__init__`, checks `is_valid()` in `clean` and saves both in `on_valid`. For a file field in a child row, write `enctype="multipart/form-data"` on the tag and pass `self.files` to the formset, because the tag looks at the fields of the form itself.
 
 ## File uploads
 
@@ -359,9 +350,8 @@ next.dj adds no size limit and no content check, and the client writes `content_
 - `Meta.success_url` is read by the default `on_valid` alone. A custom `on_valid`, an `@action` handler and a wizard ignore it.
 - `request.GET` is empty in a handler, because the POST goes to the action URL. Send what you need as a field.
 - A base class for your own forms needs `Meta.abstract = True`, or the base is a live POST endpoint.
-- A formset row and a wizard step are not actions, so build them from `django.forms`. `modelformset_factory` over a `next.forms` class in a `page.py` registers an extra action that saves a single row.
-- `@action` on a class registers nothing, `next.forms.E011`. `@action(form_class=EditNoteForm)` raises `TypeError` for a class that registered itself, so write `on_valid` instead. A ready-made `django.forms` class goes in through a factory that returns the class with its constructor arguments, as the login page of [access-and-security.md](access-and-security.md) does. A formset class does not go in this way, because valid data answers 500. Let a form own it, as above.
-- `{% csrf_token %}` in a page or a layout renders nothing until `django.template.context_processors.csrf` stands in `OPTIONS["context_processors"]`, and a hand-written POST form then answers 403. `{% form %}` writes its own token and needs no processor.
+- A formset row and a wizard step are not actions, so build them from `django.forms`, or give a `next.forms` row form `Meta.abstract = True`. Without it the row form and the class `modelformset_factory` derives from it in a `page.py` are extra actions that save a single row outside the guard of the formset.
+- `@action` on a class registers nothing, `next.forms.E011`. `@action(form_class=EditNoteForm)` raises `TypeError` for a class that registered itself, so write `on_valid` instead. A ready-made `django.forms` class goes in as it is. When it needs constructor arguments, a factory returns the class with them, as the login page of [access-and-security.md](access-and-security.md) does.
 - The client runtime drops a second click while a submission runs and marks the form and the button with `data-next-pending`. Style that attribute instead of disabling the button from a script.
 
 ## Verify

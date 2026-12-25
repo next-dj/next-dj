@@ -44,9 +44,8 @@ from next.components.trip import (
 from next.diagnostics import Capture
 from next.pages.loaders import page_tree_depth
 from next.pages.manager import page
-from next.pages.processors import page_context
 from next.pages.responses import never_store
-from next.pages.visits import visiting
+from next.pages.visits import Visit, visiting
 from next.partial import keys
 from next.partial.envelope import Patch
 from next.partial.headers import partial_intent, set_partial_vary, set_stream_vary
@@ -55,7 +54,7 @@ from next.partial.patches import Patches, PatchResponse
 from next.partial.render import ZoneRenderResult
 from next.partial.stream import Deferred, owned, streamable
 from next.permissions.access import holds
-from next.seeding import COLLECTOR_KEY, REQUEST_KEY, TEMPLATE_PATH_KEY
+from next.seeding import COLLECTOR_KEY, REQUEST_KEY, TEMPLATE_PATH_KEY, RenderContext
 from next.utils import template_edits_watched
 
 from .assembly import assembled
@@ -295,7 +294,7 @@ def _context(request: HttpRequest, collector: AssetCollector, path: Path) -> Con
     data[REQUEST_KEY] = request
     data[COLLECTOR_KEY] = collector
     data[TEMPLATE_PATH_KEY] = path
-    return page_context(data, request)
+    return RenderContext(data, request)
 
 
 def _mode(info: ComponentInfo) -> DeferMode:
@@ -426,7 +425,8 @@ def answer(
     collector = AssetCollector(bundle_url=get_asset_manager().chunk_url)
     trip = TripInput(info, _mode(info), props, claims.perms)
     renderer = isolated_renderer(info, page_path, trip)
-    with visiting(request, visit_url(request)) as visit:
+    here = Visit(visit_url(request), request.resolver_match)
+    with visiting(request, here) as visit:
         context = _context(visit, collector, page_path)
         with streamable(request) as block, wrapping(ident):
             rendered = _render(visit, context, collector, renderer, gone)

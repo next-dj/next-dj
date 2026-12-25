@@ -140,44 +140,45 @@ Each one carries an explicit ``priority`` value, the resolver consults them from
    A parameter with default ``Depends(...)`` receives the resolved dependency.
 3. Context by default provider (priority 20).
    A parameter with a ``Context(...)`` default receives the named context value.
-4. Paging provider (priority 25).
-   A parameter annotated ``Annotated[Paging, <pager>]`` receives that pager bound to the request, and its ``paginate()`` returns the window of an infinite list the query string asks for, see :ref:`topics-partial-rendering-reference-more`.
-   It sits ahead of the context by name provider, so a context value named like the parameter does not shadow the annotation.
-5. Context by name provider (priority 30).
-   A parameter whose name matches a context key receives that context value.
-6. Form provider (priority 40).
+4. Form provider (priority 21).
    A parameter named ``form`` or annotated ``DForm[FormClass]`` receives the bound form during action dispatch and the bound last step form on a wizard ``done()``.
-7. Cleaned data provider (priority 40).
-   A parameter named ``cleaned_data`` receives the merged wizard cleaned data on a wizard ``done()`` handler.
-8. HttpRequest provider (priority 50).
+5. HttpRequest provider (priority 22).
    A parameter annotated ``HttpRequest`` or ``HttpRequest | None`` receives the current request.
    A parameter named ``request`` receives it too when it has no annotation or one any request fits, such as ``object``.
    A parameter annotated with a concrete subclass receives the request only when the request is an instance of that subclass.
    A call made without a request gives such a parameter its default, or ``None`` without one.
-9. Consent provider (priority 50).
+6. Consent provider (priority 22).
    A parameter annotated ``Consent`` receives the consent of the visitor, and a render a shared cache may store receives an undecided visitor, see :doc:`/content/topics/scripts/consent`.
-10. URL annotation provider (priority 60).
-    A parameter annotated ``DUrl[T]`` reads the captured URL segment and coerces it to ``T``.
-11. URL kwargs provider (priority 70).
+7. URL annotation provider (priority 23).
+   A parameter annotated ``DUrl[T]`` reads the captured URL segment and coerces it to ``T``.
+8. Query string provider (priority 24).
+   A parameter annotated ``DQuery[T]`` reads ``request.GET`` by parameter name and coerces to ``T``.
+   ``DUrl`` and ``DQuery`` read the types `DUrl`_ lists, and ``manage.py check`` reports any other type as :checkcode:`next.deps.E009`.
+9. Paging provider (priority 25).
+   A parameter annotated ``Annotated[Paging, <pager>]`` receives that pager bound to the request, and its ``paginate()`` returns the window of an infinite list the query string asks for, see :ref:`topics-partial-rendering-reference-more`.
+10. Context by name provider (priority 30).
+    A parameter whose name matches a context key receives that context value.
+11. Cleaned data provider (priority 40).
+    A parameter named ``cleaned_data`` receives the merged wizard cleaned data on a wizard ``done()`` handler.
+12. URL kwargs provider (priority 70).
     A parameter whose name matches a captured URL segment receives that value, read as its annotation under the rules of `DUrl`_.
-12. Query string provider (priority 80).
-    A parameter annotated ``DQuery[T]`` reads ``request.GET`` by parameter name and coerces to ``T``.
-    ``DUrl`` and ``DQuery`` read the types `DUrl`_ lists, and ``manage.py check`` reports any other type as :checkcode:`next.deps.E009`.
 13. Unserved object provider (priority 1000).
     A ``DObject`` parameter that no earlier provider loaded raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
 
 The object provider comes first, so neither a ``Depends`` default nor a context value or URL kwarg of the same name reaches a ``DObject`` parameter around ``visible_to``.
-A marker or a default claims its parameter before any name-based provider can, ``Depends`` and ``Context`` by the default and ``DUrl`` and ``DQuery`` by the annotation.
+A marker or a default claims its parameter before any name-based provider can, so a context key, a prop, or a URL segment of the same name does not fill it.
+``Depends`` and ``Context`` claim by the default, while ``DUrl``, ``DQuery``, ``HttpRequest``, ``Consent``, and ``Paging`` claim by the annotation.
+``DForm`` and a form class claim only while a matching form is bound, and without one a key, a prop, or a segment of the same name fills the parameter.
 
 The form provider matches the parameter name ``form``, the marker ``DForm[FormClass]``, and a plain annotation naming a ``django.forms.BaseForm`` or ``django.forms.BaseFormSet`` subclass the bound form is an instance of.
 An annotation that names anything else is ruled out before the form is even consulted, so a parameter typed ``int`` or ``MyService`` never reaches this provider.
 The request provider tests a concrete subclass annotation against the request in flight, so ``request: ASGIRequest`` under a WSGI server receives the parameter default instead of a request whose interface it would go on to call.
 The bare ``HttpRequest`` annotation names no subclass and takes whatever the context carries.
 
-The URL-kwargs provider runs before the ``DQuery`` provider, so a ``DQuery`` parameter that shares a captured segment name receives the URL value, not the query value, read as the type of the marker.
+``DQuery`` reads ``request.GET`` alone, so a captured URL segment of the same name never fills it.
 A parameter with no default that no provider fills raises ``UnansweredParameterError`` on the call, which names the parameter, the callable, and the closest context key or URL kwarg the call received.
 A default marks a value that may be absent, so such a parameter takes its default instead.
-``manage.py check`` reports a parameter nothing can fill as :checkcode:`next.deps.E008`, judging a page callable against the context keys of the page and the kwargs of its route.
+``manage.py check`` reports a parameter nothing can fill as :checkcode:`next.deps.E008`, judging a page callable against the keys of the context callables that run before it and the kwargs of its route, see :ref:`topics-context-file-order`.
 
 This ordering is a publish-once, read-by-name escape hatch.
 An ancestor that publishes a key under ``inherit_context=True`` lets a descendant page read it by bare parameter name in preference to a same-named URL kwarg.
@@ -528,7 +529,7 @@ Nested rows
 ~~~~~~~~~~~
 
 ``DObject[Model, "parent"]`` also requires the row to belong to a parent the render loaded earlier.
-``parent`` names a context value set before the parameter resolves, by an ancestor ``@context("parent", inherit_context=True)`` or by an earlier ``@context("parent")`` in the same ``page.py``, see :ref:`topics-layouts-inherited-context` for the run order.
+``parent`` names a context value set before the parameter resolves, by an ancestor ``@context("parent", inherit_context=True)`` or by a ``@context("parent")`` of the same ``page.py``, which runs first because the parameter reads its key, see :ref:`topics-context-file-order`.
 The lookup filters the rows by the model field of that same name, so a comment URL under another post answers 404 even when both rows are visible.
 
 .. code-block:: python
@@ -642,9 +643,9 @@ Declare the provider in ``deps.py``.
    A class that registers later still joins the provider list by priority, and the plans compiled without it are recompiled.
 
 A custom provider that does not declare ``priority`` inherits the ``RegisteredParameterProvider`` default of ``100``.
-The built-in providers occupy the range ``0`` (object) through ``80`` (query string) and ``1000`` for the refusal of an unloaded ``DObject``, so the default keeps a custom provider after every one that fills a parameter.
-``FormProvider`` and ``CleanedDataProvider`` share priority ``40``.
-Set ``priority`` on the subclass when the new provider has to claim a parameter the built-ins would otherwise match, for example a value below ``60`` for an annotation that should outrank ``DUrl``.
+The built-in providers occupy the range ``0`` (object) through ``70`` (URL kwargs) and ``1000`` for the refusal of an unloaded ``DObject``, so the default keeps a custom provider after every one that fills a parameter.
+Set ``priority`` on the subclass when the new provider has to claim a parameter the built-ins would otherwise match, for example a value below ``30`` for an annotation that should outrank a context key of the same name.
+A provider that reads a context key names it in ``static_reads``, so :ref:`the callable it fills runs after the one that gives the key <topics-context-file-order>`.
 A provider that needs a named dependency, the way ``DObject`` reads ``scope``, calls ``current_resolver().resolve_callable_dependency("scope", context, param=param)``, which shares the pass cache and the cycle guard of ``Depends("scope")``.
 Such a provider also answers ``static_reach(param)`` with ``(("scope", bound),)``, the key and the bound callable, so an async render that reaches the key from two callables runs it once, as described in :doc:`/content/ref/deps`.
 
@@ -681,16 +682,16 @@ The first callable to ask pays the resolution, and every later callable in the s
 A ``Depends(factory)`` follows the same rule, and its own parameters resolve once, from the context of its first consumer.
 The rule holds on a sync and an async render alike, and :ref:`internals-di-async-cache` describes how overlapping async consumers and deferred jobs share a value.
 
-A component render is a pass of its own, with a cache that starts empty and never holds a value of the page cache.
-On an ordinary GET every ``@component.context`` callable of one component shares that cache, so a dependency the page and two components ask for runs once for the page and once per component.
-A ``render`` function in a ``component.py`` always gets a fresh cache, on a GET and inside a form dispatch alike.
+A component render is a pass of its own.
+On an ordinary GET its cache starts empty, and every ``@component.context`` callable of one component shares it, so a dependency the page and two components ask for runs once for the page and once per component.
+A ``render`` function in a ``component.py`` always gets a fresh cache, on a GET and after a form action alike.
 Keep a dependency cheap when several components ask for it, or have it read a store of its own scoped to the request.
 
-The cache lives for one form dispatch.
-Every stage of that POST, from ``get_initial`` through the validation-failure re-render, shares it.
-Each component instance of the re-rendered page reads a copy of it, so a value resolved earlier in the dispatch is reused while a value one instance resolves from its own props stays with that instance.
-``FormActionDispatch`` attaches its dependency cache to the request, and ``render_dep_cache`` reads it back.
-Outside a form dispatch the function answers a fresh empty dict the request never carries, so a caller never handles a missing cache.
+A form dispatch has a cache that every stage of the POST shares, from ``get_initial`` to the handler and the ``on_invalid`` hook.
+A render that follows the action, such as the re-render of an invalid form or a zone morph, starts a cache of its own, so it resolves again what the handler or ``get_initial`` resolved.
+Each component instance of that render reads a copy of its cache, so a value the page resolved earlier is reused while a value one instance resolves from its own props stays with that instance.
+The dispatch and each such render attach their cache to their request, and ``render_dep_cache`` reads it back.
+On an ordinary page request the function answers a fresh empty dict the request never carries, so a caller never handles a missing cache.
 
 .. code-block:: python
    :caption: reading the cache

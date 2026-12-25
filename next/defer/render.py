@@ -18,8 +18,8 @@ from next.boundaries.failures import kind_of
 from next.boundaries.markup import note_retry
 from next.boundaries.scope import render_boundaries
 from next.caches import IdentityMemo, brief_lock
-from next.pages.processors import context_processors, page_context
-from next.seeding import COLLECTOR_KEY, REQUEST_KEY
+from next.pages.processors import context_processors
+from next.seeding import COLLECTOR_KEY, REQUEST_KEY, RenderContext
 
 from .connections import effects, fresh_querysets, request_state
 from .markers import Added, Delta, Merged, Noted, Rendered, Step
@@ -178,7 +178,7 @@ def _context(capture: SiteCapture, collector: AssetCollector) -> Context:
         )
     data.update(fresh_querysets(capture.data))
     data[COLLECTOR_KEY] = collector
-    return page_context(
+    return RenderContext(
         data,
         request,
         autoescape=capture.autoescape,

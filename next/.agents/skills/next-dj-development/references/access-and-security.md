@@ -145,7 +145,7 @@ AUTHENTICATION_BACKENDS = [
 ```
 
 - A predicate takes `()`, `(user)` or `(user, obj)`. `obj` is `None` when the question names no row, so a predicate handles `None` before it reads the row. Without the backend no predicate is ever asked, `next.permissions.E002`.
-- `Meta.permission_required` with a registered name is asked about the row the form edits. For a new row, a plain `Form`, a wizard and an `@action` without a form it is asked with `None`, so `is_owner` refuses them all. Use `obj=DObject[Note]` on the page there.
+- `Meta.permission_required` with a registered name is asked about the row the form edits. For a new row, a plain `Form`, a wizard and an `@action` without a form it is asked with `None`, so `is_owner` refuses them all. Use `obj=DObject[Note]` on the page there. On a formset it is asked for every row.
 - A template asks the same question and hides what the server would refuse:
 
 ```jinja
@@ -160,7 +160,7 @@ Put `{% has_perm %}` inside a `{% zone %}`, not around it. A zone under a decisi
 
 ## Decisions per request
 
-A predicate sees the user and the row. A rule that needs the request, a flag or a URL kwarg goes into a hook of the form, `check_permissions` before the form is built or `has_object_permission` with `self.instance` loaded. Both are injected. `None` or `True` allows, `False` or `PermissionDenied` is a 403, and a returned response answers the request. These hooks run on the POST alone, so the visit still needs a page rule.
+A predicate sees the user and the row. A rule that needs the request, a flag or a URL kwarg goes into a hook of the form, `check_permissions` before the form is built or `has_object_permission` with `self.instance` loaded. Both are injected. `None` or `True` allows, `False` or `PermissionDenied` is a 403, and a returned response answers the request. For a formset the hooks stand on the row form, and one refused row refuses the whole set. These hooks run on the POST alone, so the visit still needs a page rule.
 
 ```python
 @classmethod
@@ -186,7 +186,7 @@ def staff_gate(request: HttpRequest) -> None:
         raise Http404
 ```
 
-A guard step refuses by raising `Http404` or `PermissionDenied`, or by returning a response. Any other return value admits the visitor, `False` included, and no check reports it. `inherit_context=True` extends the guard to the pages below. Its key belongs to it alone, as `staff_gate` here. When an ancestor already publishes the same key, the guard is skipped for the pages below, and no check reports that either. A guard step also runs on a prefetch, so it changes no state.
+A guard step refuses by raising `Http404` or `PermissionDenied`, or by returning a response. Any other return value admits the visitor, `False` included, and no check reports it. `inherit_context=True` extends the guard to the pages below. A guard step also runs on a prefetch, so it changes no state.
 
 ## Login and logout as pages
 
@@ -213,7 +213,7 @@ def safe_target(request: HttpRequest, candidate: str | None) -> str:
 
 @context("next_url")
 def next_url(request: HttpRequest) -> str:
-    return safe_target(request, request.POST.get("next") or request.GET.get("next"))
+    return safe_target(request, request.GET.get("next"))
 
 def login_form(request: HttpRequest) -> tuple[type[AuthenticationForm], dict]:
     return AuthenticationForm, {"request": request}
@@ -235,7 +235,7 @@ def sign_in(request: HttpRequest, form: AuthenticationForm) -> HttpResponseRedir
 {% endform %}
 ```
 
-`next_url` reads the posted field first, because a failed sign-in renders the page from the POST, whose `request.GET` is empty. Set `LOGIN_URL = "/login/"`. Logging out changes state, so it is a POST. The button stands in the layout, which several pages render, so the form lives in `forms.py`.
+The target travels as a hidden field, because `request.GET` is empty in the handler. Set `LOGIN_URL = "/login/"`. Logging out changes state, so it is a POST. The button stands in the layout, which several pages render, so the form lives in `forms.py`.
 
 `notes/forms.py`:
 
@@ -266,7 +266,7 @@ In the layout, `{% if request.user.is_authenticated %}{% form "sign_out_form" %}
 ## CSRF, CSP and output
 
 - `{% form %}` writes the CSRF field and the origin field, so prefer it to a hand-written `<form>`. Keep `CsrfViewMiddleware`. The dispatcher checks the token without it too, but nothing sets the cookie then, and every POST answers 403.
-- A hand-written `<form>` that posts to `{% action_url "name" %}` needs `{% csrf_token %}`, or it answers 403. That tag renders nothing until `django.template.context_processors.csrf` stands in `OPTIONS["context_processors"]`. It also needs a hidden field `_next_form_origin` with the address of the page, or it answers 400. Take the address from a context callable that returns `origin.origin if origin else request.get_full_path()` for `origin = form_origin(request)`, imported from `next.forms`. A plain `{{ request.get_full_path }}` is the action URL after a failed submission.
+- A hand-written `<form>` that posts to `{% action_url "name" %}` needs `{% csrf_token %}`, or it answers 403, and a hidden field `_next_form_origin` with the value `{{ request.get_full_path }}`, or it answers 400.
 - On a page a CDN may cache, the token is fetched by the client runtime, so its forms need JavaScript, see [Cache pages on a CDN](https://next-dj.readthedocs.io/en/stable/content/howto/cache-pages-on-a-cdn.html).
 - With a CSP middleware installed, every tag next.dj writes carries the nonce. Inline scripts of your own need it too, see [assets-and-javascript.md](assets-and-javascript.md).
 - `serialize=True` on a `@context` callable writes its value into the page for scripts, so never set it on a secret.
@@ -288,7 +288,7 @@ In the layout, `{% if request.user.is_authenticated %}{% form "sign_out_form" %}
 - [ ] `manage.py permissions` shows the intended rule for each new page and action, and `-` only where a guard step closes the page.
 - [ ] Each section root declares its rule with `inherit=True`, or `LOGIN_REQUIRED` is on.
 - [ ] Each action outside a page tree states its access.
-- [ ] Each guard step refuses by raising or by returning a response, under a key of its own.
+- [ ] Each guard step refuses by raising or by returning a response.
 - [ ] Each lookup by a client value goes through `DObject`, `instance_from_url` or `visible_to(scope)`.
 - [ ] A user who may read a row but not change it is stopped by a permission, not only by a hidden button.
 - [ ] No access check lives in `render()`, in a template or in JavaScript alone.

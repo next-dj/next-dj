@@ -113,6 +113,7 @@ The check reads ``Meta.steps`` alone, so a ``get_steps`` override keeps a step w
 It defaults to ``"step"``, so a route segment of ``[step]`` works with no further configuration.
 
 ``Meta.push_steps`` decides whether an advance under partial rendering pushes the next step's URL onto browser history, overriding the project-wide ``PUSH_WIZARD_STEPS`` option for this one wizard, see :doc:`/content/ref/partial-protocol`.
+A partial advance builds the wizard of the next step on a GET visit of that step URL, so ``self.request`` is the visit and its ``request.POST`` is empty there, see :ref:`topics-forms-validation-rerender-visit`.
 
 Per-step drafts persist through the configured ``FORM_WIZARD_BACKEND``, which the project sets once for every wizard.
 The draft bucket is keyed by the URL kwargs other than the step ``url_param``, so ``/orders/1/edit/<step>/`` and ``/orders/2/edit/<step>/`` keep separate drafts.
@@ -455,6 +456,8 @@ System checks
 :checkcode:`next.forms.E008` guards the steps declaration, and :checkcode:`next.forms.E009` with :checkcode:`next.forms.E016` to :checkcode:`next.forms.E018` guard the wizard backend configuration.
 :checkcode:`next.forms.E012` errors when a page-scoped wizard's page path has no ``[url_param]`` directory, so the route never captures the step kwarg and the wizard cannot advance past its first step.
 Add a ``[step]`` route segment or point ``Meta.url_param`` at the captured kwarg.
+:checkcode:`next.forms.E033` errors when a static step is a formset class, because the wizard merges the cleaned data of its steps as dicts and a formset cleans a list.
+Serve the formset as an action of its own, or build it inside the form of the step.
 :checkcode:`next.forms.W004` warns when wizards are registered and the configured backend needs Django sessions while ``django.contrib.sessions`` is not installed.
 :checkcode:`next.forms.W005` warns when a static ``Meta.steps`` form class is also registered as a standalone action, which the plain-Django-form step pattern avoids.
 :checkcode:`next.forms.W021` warns when a static step before the last declares a ``FileField`` or ``ImageField``, whose uploads the draft does not keep.

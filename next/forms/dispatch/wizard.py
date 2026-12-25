@@ -177,7 +177,7 @@ def _complete(
     raw = refusable(wizard.done, resolved, form, wizard)
     duration_ms = (time.perf_counter() - start) * 1000
     result = normalize_handler_response(raw, wizard.done)
-    state.succeed(request, wizard, merged, rerenders=result is None)
+    state.succeed(request, wizard, rerenders=result is None, merged=merged)
     wizard_class = type(wizard)
 
     def finish() -> None:
@@ -215,7 +215,7 @@ def dispatch_wizard(
     wizard, step_name, form = bound
     if not form.is_valid():
         state.emit_form_validation_failed(request, action_name, form)
-        return state.invalid(action_name, form, wizard)
+        return state.invalid(request, action_name, form, wizard)
 
     spend_grants(request)
     wizard.hold_step(step_name, form)

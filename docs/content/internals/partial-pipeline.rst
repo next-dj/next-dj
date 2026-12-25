@@ -84,6 +84,7 @@ Modules
    Every verb has a method of its own, ``morph``, ``replace``, ``inner``, ``append``, ``prepend``, ``remove``, ``refresh``, ``toast``, ``event``, ``layer_open``, ``layer_close``, ``push_url``, ``replace_url``, ``redirect``, ``context``, and ``meta``.
    The builder also has ``morph_zone``, ``morph_foreign_zone``, and ``morph_url``, which render before recording.
    Each asks the page it renders, the intercepting page that serves the zone included, before the render and raises ``ForeignPageNotAuthorizedError`` on a refusal.
+   ``morph_zone`` and ``morph_foreign_zone`` render on a GET visit through ``admitted_visit`` of ``next.pages.grants``, and ``morph_url`` through ``render_visit`` of ``next.pages.visits``.
    It has ``add_asset`` for an asset the render did not collect and ``op`` for a registered project verb.
    Every method settles its arguments at the call, a text through ``text_of`` of ``next.utils`` and a value through ``plain`` of ``next.serializers``, so ``Patch`` and ``Envelope`` hold plain data alone.
    ``_wire_context`` reads the serializer of each key from ``contexts.published``, which builds the origin page context only for a keyless ``serialize=True`` provider.
@@ -162,6 +163,7 @@ The graph of an intercepting page holds the steps of its target and of the ances
 The dependency cache a caller passes as ``dep_cache`` holds the rows the admission loaded, so the render reads them instead of querying again.
 The writers of a key are its keyed steps, a keyless step of the page after them that its own keyed steps do not shield from the key, and every keyless step when no keyed step provides the key.
 A key the render sets after every step, the request, the metadata, the dependency cache, the js-context, and the names the configured Django context processors always write, pulls in no step, while a URL kwarg or a template path still does, since a keyless step may override it.
+``csrf_token`` pulls in its keyed steps alone, since the bottom layer of every context answers the name.
 ``next.pages`` sees keys alone and no zone, so the page layer stays below the protocol, see :ref:`topics-context-zone-render` for the rule an application reads.
 
 Under ``DEBUG`` or ``STRICT_LOADING`` the context the zones render against is a ``dict`` whose ``in`` test raises ``UndeclaredReadError`` for a key of a step the selection left out.

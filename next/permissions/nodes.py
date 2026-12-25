@@ -91,7 +91,7 @@ def claimed(perms: tuple[str, ...] | None, guards: Guards) -> tuple[str, ...] | 
 def _user(context: Context) -> object:
     """Return the user of the render, read off its request before the context.
 
-    A zone or a component renders over a plain `Context` holding the request as a key.
+    A plain Django `Context` a project renders on may hold the request as a key alone.
     """
     request = getattr(context, "request", None)
     if request is None:

@@ -103,10 +103,14 @@ def test_a_plain_user_signs_in_and_lands_on_the_page_asked_for(
 
 def test_a_wrong_password_rerenders_the_form_with_its_error(next_client, alice) -> None:
     response = next_client.post_action(
-        "sign_in", {"username": "alice", "password": "wrong"}, origin=SIGN_IN
+        "sign_in",
+        {"username": "alice", "password": "wrong", "next": PAGE},
+        origin=f"{SIGN_IN}?next={PAGE}",
     )
     assert response.status_code == 200
-    assert 'role="alert"' in response.content.decode()
+    form = response.content.decode()
+    assert 'role="alert"' in form
+    assert f'<input type="hidden" name="next" value="{PAGE}">' in form
     assert next_client.get(PAGE).status_code == 302
 
 

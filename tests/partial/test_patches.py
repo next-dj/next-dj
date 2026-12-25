@@ -1097,7 +1097,7 @@ class TestOriginRenderContextMemoised:
 
 @pytest.mark.usefixtures("framework_providers")
 class TestBuilderRunsEachContextCallableOnce:
-    """A builder runs each context callable of the origin page at most once."""
+    """A builder runs each context callable of the origin page once a build."""
 
     @staticmethod
     def _run(
@@ -1136,13 +1136,16 @@ class TestBuilderRunsEachContextCallableOnce:
         calls, _ops = self._run(tmp_path, lambda b: b.context(own="z"), COUNTED_LEAF)
         assert calls == []
 
-    def test_meta_and_context_share_one_full_build(self, tmp_path: Path) -> None:
+    def test_the_names_take_one_build_and_a_head_update_one_of_its_own(
+        self, tmp_path: Path
+    ) -> None:
         calls, ops = self._run(
             tmp_path,
             lambda b: b.context(spread=False).meta("Post").context(spread=True),
             SPREAD_LEAF,
         )
-        assert calls == ["other", "own", "shared", "spread"]
+        names = ["other", "own", "shared", "spread"]
+        assert calls == sorted(names * 2)
         assert ops[1]["title"] == "Post | all"
 
     def test_a_keyless_spread_reads_its_names_from_the_full_build(

@@ -9,6 +9,7 @@ import pytest
 from next.assets import AssetCollector
 from next.caches import BoundedCache
 from next.components import (
+    ComponentContextCycleError,
     ComponentContextManager,
     ComponentContextRegistry,
     ComponentInfo,
@@ -16,14 +17,25 @@ from next.components import (
     component,
     render_component,
 )
+from next.deps import Depends
 from next.errors import AsyncCallableError
+from next.pages.loaders import load_page_module
+from next.testing import NextClient, envelope_of
 from tests.support import (
     assert_bounded_by_insert_age,
     attribution,
+    bound_dependency,
     handler_declared_here,
     record_path_calls,
+    routed,
+    write_page,
 )
-from tests.support.components import build_composite_component, render_with
+from tests.support.access import COMPONENTS
+from tests.support.components import (
+    build_composite_component,
+    render_with,
+    write_component,
+)
 
 
 # The package name `context` is the decorator, so the module comes from `sys.modules`.
@@ -708,9 +720,178 @@ class TestComponentContextColour:
             return "later"
 
         manager.registry.register(module_path, "first", lambda: "first")
-        functions, awaiting = manager.lookup(module_path)
-        assert (len(functions), awaiting) == (1, False)
+        found = manager.lookup(module_path)
+        assert (len(found.functions), found.awaiting) == (1, False)
         manager.registry.register(module_path, "later", later)
-        functions, awaiting = manager.lookup(module_path)
-        assert (len(functions), awaiting) == (2, True)
-        assert manager.get_functions(module_path) is functions
+        found = manager.lookup(module_path)
+        assert (len(found.functions), found.awaiting) == (2, True)
+        assert manager.get_functions(module_path) is found.functions
+
+
+def _total(rows) -> int:
+    return len(rows)
+
+
+def _spreading_total(rows) -> dict[str, object]:
+    return {"total": len(rows), "rows": "spread"}
+
+
+_NAMED_TOTAL = Depends("component_total")
+_ROWS = ("rows", lambda: [1, 2])
+
+
+@pytest.mark.usefixtures("framework_providers")
+class TestDependencyOrder:
+    """A component runs its functions by the rule a page runs its callables by."""
+
+    @pytest.mark.parametrize(
+        ("functions", "order", "html"),
+        [
+            pytest.param((("total", _total), _ROWS), ["rows", "total"], "2", id="name"),
+            pytest.param(
+                (("total", _total), (None, lambda: {"rows": [1]})),
+                [None, "total"],
+                "1",
+                id="keyless-first",
+            ),
+            pytest.param(
+                (_ROWS, (None, _spreading_total)), ["rows", None], "2", id="keyless"
+            ),
+            pytest.param(
+                (("total", lambda: "b"), ("other", lambda: "a")),
+                ["total", "other"],
+                "b",
+                id="as-declared",
+            ),
+        ],
+    )
+    def test_a_function_runs_after_what_it_reads(
+        self, tmp_path: Path, functions, order: list[str | None], html: str
+    ) -> None:
+        mgr, info, module_path = build_composite_component(
+            tmp_path, template="{{ total }}"
+        )
+        for key, func in functions:
+            mgr.registry.register(module_path, key, func)
+
+        assert [entry.key for entry in mgr.get_functions(module_path)] == order
+        assert render_with(mgr, info, {}) == html
+
+    def test_the_order_follows_the_binding_of_a_dependency(
+        self, tmp_path: Path
+    ) -> None:
+        def total(value=_NAMED_TOTAL) -> int:
+            return value
+
+        mgr, _info, module_path = build_composite_component(tmp_path)
+        mgr.registry.register(module_path, "total", total)
+        mgr.registry.register(module_path, *_ROWS)
+
+        with bound_dependency("component_total", lambda: 0):
+            loose = [entry.key for entry in mgr.get_functions(module_path)]
+            with bound_dependency("component_total", _total):
+                bound = [entry.key for entry in mgr.get_functions(module_path)]
+
+        assert (loose, bound) == (["total", "rows"], ["rows", "total"])
+
+    def test_a_circle_is_refused_where_it_runs(self, tmp_path: Path) -> None:
+        mgr, info, module_path = build_composite_component(tmp_path)
+        mgr.registry.register(module_path, "rows", lambda total=0: total)
+        mgr.registry.register(module_path, "total", lambda rows=(): len(rows))
+
+        assert mgr.lookup(module_path).cycle == ("rows", "total", "rows")
+        with pytest.raises(
+            ComponentContextCycleError, match="rows -> total -> rows"
+        ) as met:
+            render_with(mgr, info, {})
+        assert met.value.cycle == ["rows", "total", "rows"]
+        assert met.value.file_path == module_path
+
+
+@pytest.mark.usefixtures("framework_providers")
+class TestKeyedOverKeyless:
+    """A keyed function owns its name in the template and on the client."""
+
+    @pytest.mark.parametrize("first", ["keyed", "keyless"])
+    @pytest.mark.parametrize(
+        ("serialize", "published"),
+        [(True, {"title": "keyed", "more": 1}), (False, {"more": 1})],
+        ids=["serialized", "plain"],
+    )
+    @pytest.mark.parametrize("reads", [False, True], ids=["apart", "reading"])
+    def test_a_keyless_function_never_takes_the_name(
+        self,
+        tmp_path: Path,
+        published: dict[str, object],
+        first: str,
+        *,
+        serialize: bool,
+        reads: bool,
+    ) -> None:
+        def spread(title="") -> dict[str, object]:
+            return {"title": "keyless", "more": 1}
+
+        keyless = spread if reads else (lambda: {"title": "keyless", "more": 1})
+        mgr, info, module_path = build_composite_component(tmp_path)
+        declared = [("title", lambda: "keyed", serialize), (None, keyless, True)]
+        for key, func, flag in declared if first == "keyed" else declared[::-1]:
+            mgr.registry.register(module_path, key, func, serialize=flag)
+        collector = AssetCollector()
+
+        html = render_with(mgr, info, {"_asset_collector": collector})
+
+        assert html == "<div>keyed</div>"
+        assert collector.js_context() == published
+
+
+_OWN_KEY_PAGE = """
+from next.pages import context, page
+
+page.public()
+
+
+@context("rows")
+def rows() -> list[int]:
+    return [1]
+
+
+@context("unread")
+def unread() -> int:
+    raise LookupError
+"""
+_OWN_KEY_COMPONENT = """
+from next.components import component
+
+
+@component.context
+def spread(rows) -> dict[str, int]:
+    return {"first": rows[0]}
+
+
+@component.context("total")
+def total(rows, first) -> int:
+    return len(rows) * first
+
+
+@component.context("rows")
+def rows(rows) -> list[int]:
+    return [*rows, 2]
+"""
+
+
+class TestPageValueOfAnOwnKey:
+    """A function reading its own key takes the page value of that key."""
+
+    def test_a_zone_runs_the_page_callable_it_reads(self, tmp_path: Path) -> None:
+        root = tmp_path / "pages"
+        body = '{% zone "list" %}{% component "card" %}{% endzone %}'
+        load_page_module(write_page(root, "own", _OWN_KEY_PAGE, body=body))
+        write_component(
+            root, "card", module=_OWN_KEY_COMPONENT, body="{{ total }}", loading=None
+        )
+
+        with routed(root, COMPONENT_BACKENDS=COMPONENTS):
+            response = NextClient().get_zones("/own/", "list")
+
+        (morph,) = [op for op in envelope_of(response).ops if op["op"] == "morph"]
+        assert ">2<" in morph["html"]

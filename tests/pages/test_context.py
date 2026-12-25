@@ -116,16 +116,20 @@ class TestReadScopedContext:
         assert sorted(calls) == called
 
     @pytest.mark.parametrize(
-        ("processors", "called"),
+        ("key", "processors", "called"),
         [
             pytest.param(
-                ("django.template.context_processors.csrf",), [], id="processor"
+                "MEDIA_URL",
+                ("django.template.context_processors.media",),
+                [],
+                id="processor",
             ),
-            pytest.param((), ["spread"], id="no-processor"),
+            pytest.param("MEDIA_URL", (), ["spread"], id="no-processor"),
+            pytest.param("csrf_token", (), [], id="csrf-token"),
         ],
     )
-    def test_a_name_a_processor_writes_runs_no_keyless_step(
-        self, tmp_path, processors: tuple[str, ...], called: list[str]
+    def test_a_name_every_render_holds_runs_no_keyless_step(
+        self, tmp_path, key: str, processors: tuple[str, ...], called: list[str]
     ) -> None:
         registry = PageContextRegistry()
         page_path = tmp_path / "page.py"
@@ -138,10 +142,25 @@ class TestReadScopedContext:
 
         with override_settings(TEMPLATES=[engine], NEXT_FRAMEWORK={}):
             registry.collect_context(
-                page_path, reads=ContextReads(keys=frozenset({"csrf_token"}))
+                page_path, reads=ContextReads(keys=frozenset({key}))
             )
 
         assert calls == called
+
+    def test_a_read_token_runs_the_step_keyed_by_it(self, tmp_path) -> None:
+        registry = PageContextRegistry()
+        page_path = tmp_path / "page.py"
+        calls: list[str] = []
+        registry.register_context(page_path, None, _noting(calls, "spread", {}))
+        registry.register_context(
+            page_path, "csrf_token", _noting(calls, "own", "token")
+        )
+
+        registry.collect_context(
+            page_path, reads=ContextReads(keys=frozenset({"csrf_token"}))
+        )
+
+        assert calls == ["own"]
 
     def test_a_url_kwarg_named_like_the_argument_is_data(
         self, page_instance, tmp_path

@@ -36,13 +36,14 @@ Then build and start the process on the host.
 
    uv add gunicorn
    uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
-   uv run python manage.py check --deploy
    uv run python manage.py migrate
    uv run python manage.py collectstatic --noinput
+   uv run python manage.py check --deploy
    uv run gunicorn config.wsgi:application --worker-class gthread --threads 4 --bind 127.0.0.1:8000
 
 The second command prints a key, which the host keeps as ``DJANGO_SECRET_KEY`` in the environment of every later command, because a new key signs every visitor out.
 ``check --deploy`` reports the HTTPS settings of `Django settings`_ until the project sets them.
+It runs after ``collectstatic``, because :checkcode:`next.assets.W011` looks the runtime bundles up in the static files storage, and a hashing one such as ``ManifestStaticFilesStorage`` knows them only once they are collected.
 The proxy terminates TLS, serves ``STATIC_ROOT`` at ``STATIC_URL``, and forwards every other path to port 8000, ``/_next/`` included, see :doc:`wsgi-asgi`.
 The ``gthread`` worker streams the boundaries of :doc:`/content/intro/tutorial07`, and ``DEFER["REQUEST_CONCURRENCY"]`` set to its thread count sizes the stream limit, see :ref:`deployment-topologies`.
 The SQLite database of the tutorial suits one host, and a second host asks for a database server such as PostgreSQL, see `Database`_.

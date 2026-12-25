@@ -12,15 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, cast, override
 
 from django.http import HttpResponse
-from django.middleware.csrf import get_token
-from django.template import (
-    Context as DjangoTemplateContext,
-    Node,
-    Origin,
-    Template,
-    TemplateSyntaxError,
-)
-from django.utils.functional import SimpleLazyObject
+from django.template import Node, Origin, Template, TemplateSyntaxError
 
 from next import djx
 from next.caches import DEFAULT_CACHE_SIZE, LruCache, lock
@@ -32,14 +24,16 @@ from next.deps.runner import bridge
 from next.introspect import callable_name
 from next.marks import marked, rendered
 from next.permissions.errors import UnknownAccessObjectError
-from next.requests import next_of
 from next.seeding import (
     ACTION_ANCHOR_KEY,
     COLLECTOR_KEY,
     COMPONENT_MODULE_PATH_KEY,
+    CSRF_KEY,
     PAGE_MODULE_PATH_KEY,
     REQUEST_KEY,
     TEMPLATE_PATH_KEY,
+    RenderContext,
+    base_layer,
 )
 from next.stamps import fresh, snapshot
 from next.utils import template_edits_watched
@@ -47,7 +41,11 @@ from next.utils import template_edits_watched
 from .access import GRANTED, OPEN, AccessDecision, decide
 from .boundaries import current_attempt
 from .context import component
-from .errors import ComponentContextConflictError, ComponentModuleImportError
+from .errors import (
+    ComponentContextConflictError,
+    ComponentContextCycleError,
+    ComponentModuleImportError,
+)
 from .modules import component_load, last_load_error, load_component_module
 
 
@@ -61,7 +59,7 @@ if TYPE_CHECKING:
     from next.permissions.markers import AccessObject
     from next.serializers import JsonSerializer
 
-    from .context import ContextFunction
+    from .context import ContextFunction, ContextLookup
     from .info import ComponentInfo
     from .modules import Loaded
 
@@ -76,11 +74,11 @@ _RESERVED_CONTEXT_KEYS = frozenset(
         COLLECTOR_KEY,
         COMPONENT_MODULE_PATH_KEY,
         COMPONENT_PROPS_CONTEXT_KEY,
+        CSRF_KEY,
         PAGE_MODULE_PATH_KEY,
         REQUEST_KEY,
         TEMPLATE_PATH_KEY,
         "children",
-        "csrf_token",
     }
 )
 
@@ -92,18 +90,23 @@ def _compiled_template(text: str, path: Path, *, passes: bool) -> Template:
     return djx.Template(text, origin=Origin(str(path)), name=str(path), passes=passes)
 
 
-class ComponentContext(DjangoTemplateContext):
+class ComponentContext(RenderContext):
     """The template context of one component render, over the layers its caller reads.
 
     The caller's layers are shared, so a `cycle ... as` writes its own top layer.
     """
 
-    def __init__(self, shared: Sequence[dict[str, Any]], own: dict[str, Any]) -> None:
-        """Stack `own` over the `shared` layers, both read in place."""
+    def __init__(
+        self,
+        shared: Sequence[dict[str, Any]],
+        own: dict[str, Any],
+        request: HttpRequest | None,
+    ) -> None:
+        """Stack `own` over the `shared` layers, a base layer first, all in place."""
         super().__init__()
+        self.request = request
         self.shared = tuple(shared)
-        self.dicts.extend(self.shared)
-        self.dicts.append(own)
+        self.dicts = [*self.shared, own]
 
     @override
     def set_upward(self, key: int | str | Node, value: object) -> None:
@@ -125,10 +128,8 @@ class ComponentScope(MutableMapping[str, Any]):
 
     __slots__ = ("layers", "own")
 
-    def __init__(
-        self, own: dict[str, Any], layers: Sequence[dict[str, Any]] = ()
-    ) -> None:
-        """Hold `own` above `layers`, the innermost layer last."""
+    def __init__(self, own: dict[str, Any], layers: Sequence[dict[str, Any]]) -> None:
+        """Hold `own` above `layers`, the base layer first and the innermost last."""
         self.own = own
         self.layers = layers
 
@@ -170,20 +171,28 @@ class ComponentScope(MutableMapping[str, Any]):
         merged.update(self.own)
         return merged
 
-    def derived(self) -> ComponentScope:
-        """Return a scope over this one whose writes leave this one alone."""
-        return ComponentScope({}, (*self.layers, self.own))
+    def derived(self, request: HttpRequest | None) -> ComponentScope:
+        """Return a scope over this one whose writes leave this one alone.
 
-    def context(self) -> ComponentContext:
+        A caller's base layer without the token of `request`, as Django's own, gets one.
+        """
+        layers = self.layers
+        if request is not None and CSRF_KEY not in layers[0]:
+            return ComponentScope({}, (base_layer(request), *layers[1:], self.own))
+        return ComponentScope({}, (*layers, self.own))
+
+    def context(self, request: HttpRequest | None) -> ComponentContext:
         """Return the template context of the scope, sharing every layer."""
-        return ComponentContext(self.layers, self.own)
+        return ComponentContext(self.layers, self.own, request)
 
 
-def _scoped(context_data: Mapping[str, Any]) -> ComponentScope:
+def _scoped(
+    context_data: Mapping[str, Any], request: HttpRequest | None
+) -> ComponentScope:
     """Return a scope a strategy writes into, the caller's mapping left alone."""
     if isinstance(context_data, ComponentScope):
-        return context_data.derived()
-    return ComponentScope(dict(context_data))
+        return context_data.derived(request)
+    return ComponentScope(dict(context_data), (base_layer(request),))
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,24 +388,6 @@ def _stamp_component_anchor(
     )
 
 
-def _merge_csrf_context(
-    context_dict: MutableMapping[str, Any], request: HttpRequest | None
-) -> None:
-    """Add a lazy `csrf_token` matching the request context processor.
-
-    One lazy token serves every component of a request, as one processor run would.
-    """
-    if request is None or "csrf_token" in context_dict:
-        return
-    namespace = next_of(request)
-    held = namespace.component_csrf
-    if held is None:
-        held = namespace.component_csrf = SimpleLazyObject(
-            functools.partial(get_token, request)
-        )
-    context_dict["csrf_token"] = held
-
-
 def _guarded_keys(context_data: Mapping[str, Any]) -> frozenset[str]:
     """Return the names a keyless context function may not overwrite.
 
@@ -451,9 +442,11 @@ class _ContextRun:
         "functions",
         "guarded",
         "info",
+        "keyed",
         "position",
         "request",
         "serialized",
+        "shielded",
         "stack",
     )
 
@@ -462,16 +455,18 @@ class _ContextRun:
         info: ComponentInfo,
         context_data: MutableMapping[str, Any],
         request: HttpRequest | None,
-        functions: Sequence[ContextFunction],
+        found: ContextLookup,
     ) -> None:
-        """Start before the first of `functions`, writing into `context_data`.
+        """Start before the first function `found` holds, writing into `context_data`.
 
         The cache is a copy, so what one instance resolves from its props stays its own.
         """
         self.info = info
         self.context_data = context_data
         self.request = request
-        self.functions = functions
+        self.functions = found.functions
+        self.shielded = found.shielded
+        self.keyed = found.keyed
         self.position = 0
         self.collector: AssetCollector | None = context_data.get(COLLECTOR_KEY)
         self.guarded = _guarded_keys(context_data)
@@ -506,7 +501,10 @@ class _ContextRun:
             collector.add_js_context(key, value, serializer=serializer)
 
     def _run(self, ctx_func: ContextFunction, result: object = _UNRUN) -> None:
-        """Run one context function, or take the `result` it awaited, and store it."""
+        """Run one context function, or take the `result` it awaited, and store it.
+
+        A keyless one leaves out the names keyed functions own, as a page does.
+        """
         if result is _UNRUN:
             resolved = current_resolver().resolve_with_template_context(
                 ctx_func.func,
@@ -519,10 +517,17 @@ class _ContextRun:
         if ctx_func.key is None:
             if isinstance(result, dict):
                 _reject_collisions(self.info, result, self.guarded, ctx_func.func)
-                self.context_data.update(result)
+                shielded = self.shielded
+                self.context_data.update(
+                    {k: v for k, v in result.items() if k not in shielded}
+                    if shielded
+                    else result
+                )
                 if ctx_func.serialize:
                     self.serialized.extend(
-                        (k, v, ctx_func.serializer) for k, v in result.items()
+                        (k, v, ctx_func.serializer)
+                        for k, v in result.items()
+                        if k not in self.keyed
                     )
             return
         self.context_data[ctx_func.key] = result
@@ -602,13 +607,18 @@ def _context_run(
     context_data: MutableMapping[str, Any],
     request: HttpRequest | None,
 ) -> _ContextRun | None:
-    """Return a run over the context functions of `info`, `None` when it has none."""
-    functions, awaiting = component.lookup(module_path)
-    if not functions:
+    """Return a run over the context functions of `info`, `None` when it has none.
+
+    Functions reading each other in a circle are refused before any of them runs.
+    """
+    found = component.lookup(module_path)
+    if not found.functions:
         return None
-    if awaiting:
-        return _BridgedContextRun(info, context_data, request, functions)
-    return _ContextRun(info, context_data, request, functions)
+    if found.cycle:
+        raise ComponentContextCycleError(found.cycle, module_path)
+    if found.awaiting:
+        return _BridgedContextRun(info, context_data, request, found)
+    return _ContextRun(info, context_data, request, found)
 
 
 def _url_object_error(model: type[Model], module_path: Path) -> TypeError:
@@ -674,8 +684,7 @@ def render_error_template(
     _stamp_component_anchor(info, context_dict)
     if request is not None:
         context_dict[REQUEST_KEY] = request
-        _merge_csrf_context(context_dict, request)
-    return template.render(DjangoTemplateContext(context_dict))
+    return template.render(RenderContext(context_dict, request))
 
 
 class ComponentRenderStrategy(Protocol):
@@ -719,13 +728,12 @@ class SimpleComponentRenderer:
         template = self._loader.load_template(info)
         if template is None:
             return ""
-        scope = _scoped(context_data)
+        scope = _scoped(context_data, request)
         _stamp_component_anchor(info, scope)
-        if request is not None:
-            if REQUEST_KEY not in scope:
-                scope[REQUEST_KEY] = request
-            _merge_csrf_context(scope, request)
-        return rendered(template, functools.partial(template.render, scope.context()))
+        if request is not None and REQUEST_KEY not in scope:
+            scope[REQUEST_KEY] = request
+        context = scope.context(request)
+        return rendered(template, functools.partial(template.render, context))
 
 
 class CompositeComponentRenderer:
@@ -845,11 +853,10 @@ class CompositeComponentRenderer:
         request: HttpRequest | None,
     ) -> ComponentScope:
         """Return the scope a template render of `info` starts from."""
-        scope = _scoped(context_data)
+        scope = _scoped(context_data, request)
         _stamp_component_anchor(info, scope)
         if request is not None:
             scope[REQUEST_KEY] = request
-            _merge_csrf_context(scope, request)
         return scope
 
     def _render_with_template(
@@ -873,7 +880,8 @@ class CompositeComponentRenderer:
         if run is not None:
             run.finish()
 
-        return rendered(template, functools.partial(template.render, scope.context()))
+        context = scope.context(request)
+        return rendered(template, functools.partial(template.render, context))
 
 
 # The shipped strategies mark the links of what they render themselves.

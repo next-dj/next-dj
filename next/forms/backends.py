@@ -30,6 +30,7 @@ from next.urlconfs import UrlPlace, url_place
 from .dispatch import FormActionDispatch
 from .dispatch.responses import ActionOutcome
 from .errors import FormActionNotFoundError
+from .guards import ActionGuard
 from .registration import registration_diagnostics
 from .rendering import ErrorRenderParams, render_form_page_with_errors
 from .signals import action_registered
@@ -85,31 +86,6 @@ def record_possible_collision(
     registration_diagnostics.action_collisions.setdefault(action_name, {old_fp}).add(
         new_fp
     )
-
-
-@dataclass(frozen=True, slots=True)
-class ActionGuard:
-    """Access requirements enforced before a form action dispatches."""
-
-    login_required: bool = False
-    permissions: tuple[str, ...] = ()
-
-
-def build_action_guard(
-    *,
-    login_required: bool = False,
-    permission_required: "str | Iterable[str] | None" = None,
-) -> ActionGuard | None:
-    """Return an `ActionGuard` for the declared requirements, or None when unset."""
-    if permission_required is None:
-        permissions: tuple[str, ...] = ()
-    elif isinstance(permission_required, str):
-        permissions = (permission_required,)
-    else:
-        permissions = tuple(permission_required)
-    if not login_required and not permissions:
-        return None
-    return ActionGuard(login_required=bool(login_required), permissions=permissions)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -333,7 +309,8 @@ class FormActionBackend(ABC):
     ) -> str:
         """Return the full origin-page HTML for a failed validation.
 
-        The `uid` names the dispatched action, which a component may declare.
+        The `request` is a GET visit of the page, so the posted values are in `form`
+        alone. The `uid` names the dispatched action, which a component may declare.
         """
         del request, action_name, form, page_file_path, url_kwargs, overrides, uid
         return ""
@@ -657,14 +634,12 @@ class RegistryFormActionBackend(FormActionBackend):
 
 __all__ = [
     "CSRF_ENFORCED_ATTR",
-    "ActionGuard",
     "ActionMeta",
     "ActionRegistration",
     "FormActionBackend",
     "RegistryBackendSnapshot",
     "RegistryFormActionBackend",
     "ResponseShaper",
-    "build_action_guard",
     "csrf_enforced",
     "declaring_files",
     "record_possible_collision",

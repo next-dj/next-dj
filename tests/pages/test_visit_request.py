@@ -28,7 +28,7 @@ from next.pages.responses import (
     personal_render,
     settle_shared_cache,
 )
-from next.pages.visits import hand_back, visit_request, visiting
+from next.pages.visits import Visit, hand_back, visit_request, visiting
 from next.requests import NEXT_ATTR, next_of
 from next.testing import NextClient, envelope_of
 from tests.support.pages import write_page
@@ -81,6 +81,13 @@ class TestVisitRequestPresentsTheOriginUrl:
         dispatch_post.resolver_match = object()
         assert visit_request(dispatch_post, "/notes/").resolver_match is None
 
+    def test_a_given_match_is_the_match_of_the_visit_alone(self, dispatch_post) -> None:
+        own, given = object(), object()
+        dispatch_post.resolver_match = own
+        visit = visit_request(dispatch_post, "/notes/", given)
+        assert visit.resolver_match is given
+        assert dispatch_post.resolver_match is own
+
     def test_a_path_past_ascii_reads_as_the_handler_reads_it(
         self, dispatch_post
     ) -> None:
@@ -89,7 +96,9 @@ class TestVisitRequestPresentsTheOriginUrl:
         assert visit.GET.dict() == {"q": "я"}
 
     def test_an_unescaped_query_reads_as_text(self, dispatch_post) -> None:
-        assert visit_request(dispatch_post, "/notes/?q=я").GET.dict() == {"q": "я"}
+        visit = visit_request(dispatch_post, "/notes/?q=я")
+        assert visit.GET.dict() == {"q": "я"}
+        assert visit.get_full_path() == "/notes/?q=%D1%8F"
 
     def test_meta_restates_the_visit(self, dispatch_post) -> None:
         visit = visit_request(dispatch_post, "/notes/?page=2")
@@ -504,13 +513,13 @@ def mark() -> str:
 
 
 def _fail_a_visit(request: HttpRequest) -> None:
-    with visiting(request, "/notes/") as visit:
+    with visiting(request, Visit("/notes/")) as visit:
         visit.META["CSRF_COOKIE_NEEDS_UPDATE"] = True
         raise LookupError
 
 
 def _refused(file_path: Path, request: HttpRequest) -> HttpResponse:
-    outcome = page.admits(file_path, request, {}, {}, visit_url="/marked/")
+    outcome = page.admits(file_path, request, {}, {}, visit=Visit("/marked/"))
     assert isinstance(outcome, PageRefusal)
     assert isinstance(outcome.error, PermissionDenied)
     return HttpResponse("refused", status=403)
@@ -563,7 +572,8 @@ class TestVisitHandsBackWhatItsGuardMarked:
         self, tmp_path: Path, dispatch_post: HttpRequest
     ) -> None:
         file_path = write_page(tmp_path, "", _QUIET_GUARD)
-        outcome = page.admits(file_path, dispatch_post, {}, {}, visit_url="/marked/")
+        visit = Visit("/marked/")
+        outcome = page.admits(file_path, dispatch_post, {}, {}, visit=visit)
         assert outcome is ADMITTED
         live = next_of(dispatch_post)
         assert (live.personal_render, live.bound_render, live.cookie_vary) == (

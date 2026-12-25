@@ -458,7 +458,8 @@ class DependencyResolver:
     @property
     def version(self) -> int:
         """Return a stamp of the providers and bindings no other resolver shares."""
-        self._sync_providers()
+        if self._registry_seen != provider_registry.version:
+            self._sync_providers()
         return self._version
 
     def skips(self, param: inspect.Parameter) -> bool:

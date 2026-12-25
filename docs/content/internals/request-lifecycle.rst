@@ -296,9 +296,9 @@ A form submission enters at ``/_next/form/<str:uid>/``.
 The dispatcher resolves the UID to the registered handler and form class.
 After the login of the ``Meta`` guard it resolves the posted origin and asks the page that origin names to authorize the request, so a submission never reaches a handler on behalf of a visitor that page would refuse.
 On valid form the handler runs and returns a response that goes back to the browser.
-On invalid form the dispatcher loads the origin page and re-renders it through the same pipeline used for a fresh page request, with the bound form in the template scope.
+On invalid form the dispatcher loads the origin page and re-renders it through the same pipeline used for a fresh page request, on a GET visit of the posted origin, with the bound form in the template scope.
 
-The dependency cache is reused across the failure path, so a named dependency the dispatch already resolved is not resolved again by the re-render.
+That render has a dependency cache of its own, so a named dependency the dispatch resolved is resolved again.
 
 .. _internals-request-lifecycle-render-paths:
 
@@ -389,7 +389,8 @@ A foreign page whose module declares ``render()`` has no template source for its
 Every row but the GET rows asks with the same kind of request.
 It builds that request with ``next.pages.visits.visit_request``, a new request of the same class for a GET of the URL under admission, the posted origin on an action POST and an origin zone morph, the next step's URL on a wizard advance, the named URL on a foreign morph that was given one, the URL a ``morph_url`` names, and the page URL less the token field on a boundary reload.
 A guard step keyed on identity, on ``request.GET``, on ``request.method``, or on a canonical-URL comparison therefore answers the same on every row as it does on a visit.
-The one gap is a foreign morph whose caller named the page by file path, which carries no URL to present and leaves the live path in place, see :doc:`/content/topics/pages`.
+The one gap is a foreign morph whose caller named the page by file path, which carries no URL of that page and presents the posted origin, see :doc:`/content/topics/pages`.
+A render that follows an action runs on a visit of the same kind, so its context callables read the request its guard steps read, see :ref:`topics-forms-validation-rerender-visit`.
 
 The head is rendered on the rows that compose the whole document, the full page GET and the form re-render, so a ``@page.metadata`` callable runs on those rows and on no zone row.
 ``Patches.meta`` is the one caller outside the head, and it runs the inherited callables of the origin chain only after the origin page has admitted the request.
@@ -436,7 +437,8 @@ Asset plans.
 
 The caches hold structures and compilations, never a rendered answer.
 Every request still runs each ``@context`` function in order, resolves the parameters the compiled plan left as runtime candidates, renders the body and the layout chain against a freshly assembled scope, and fills an ``AssetCollector`` created for that request alone.
-The dependency cache lives for a single page render, shared by its ``render()``, ``@context``, and metadata callables, and the form dispatch path shares one such cache across the stages of a single POST.
+The dependency cache lives for a single page render, shared by its ``render()``, ``@context``, and metadata callables.
+The form dispatch path shares one such cache across the stages of a single POST, and each render after the action starts another.
 
 An edit to a source file reaches the next request rather than the next restart.
 The module memo compares mtimes on every load, the versions behind the route index, the component registry, and the asset plans are compared on every read, and under ``DEBUG`` the composition, component-template, and asset-plan caches re-stat their sources before a hit counts.

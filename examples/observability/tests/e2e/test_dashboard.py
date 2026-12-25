@@ -224,8 +224,12 @@ def test_switching_the_window_reaggregates_the_totals_and_pulses_them(
 
     expect(zone(page, WINDOW_ZONE)).to_have_text("Window: 1h")
     expect(page.locator(PULSE_TARGET)).to_have_attribute("data-pulse-window", "1h")
-    expect(page).to_have_url(f"{base_url}/stats/")
+    expect(page).to_have_url(f"{base_url}/stats/?window=1h")
     assert stat_number(page, "Pages") >= narrow + SEEDED_RENDERS
+
+    page.go_back()
+    expect(page).to_have_url(f"{base_url}/stats/")
+    expect(zone(page, WINDOW_ZONE)).to_have_text("Window: 5m")
 
 
 def test_a_stats_subpage_ships_neither_the_pulse_handler_nor_its_zone(

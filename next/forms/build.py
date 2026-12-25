@@ -4,7 +4,7 @@ import types
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from django.db.models import Model
-from django.forms.models import BaseModelForm as DjangoBaseModelForm
+from django.forms.models import BaseModelForm as DjangoBaseModelForm, BaseModelFormSet
 
 from next.deps import bind_dep_cache
 from next.deps.introspect import cached_accepts_var_keyword
@@ -104,30 +104,6 @@ def _call_on_request_cache(
         bind_dep_cache(request, previous)
 
 
-def _call_get_initial(
-    form_class: "type[django_forms.Form]",
-    request: "HttpRequest",
-    url_kwargs: dict[str, Any],
-    *,
-    deps: _DepsState,
-    action_name: str | None = None,
-) -> object:
-    """Resolve `get_initial` dependencies and call it, feeding url_kwargs to kwargs.
-
-    The caller's cache rides on the request, so `instance_from_url` shares its rows.
-    """
-    if not hasattr(form_class, "get_initial"):
-        msg = (
-            f"{_action_prefix(action_name)}{form_class.__name__} has no get_initial "
-            "method. Subclass next.forms.Form or next.forms.ModelForm, or define a "
-            "get_initial classmethod."
-        )
-        raise TypeError(msg)
-    return _call_on_request_cache(
-        form_class.get_initial, request, url_kwargs, deps=deps
-    )
-
-
 def _call_get_form_kwargs(
     form_class: "type[django_forms.Form]",
     request: "HttpRequest",
@@ -162,8 +138,52 @@ def _call_get_form_kwargs(
     return cast("dict[str, Any]", raw)
 
 
-def form_for_class(
+def _constructor_kwargs(
     form_class: "type[django_forms.Form]",
+    request: "HttpRequest",
+    url_kwargs: dict[str, Any],
+    *,
+    deps: _DepsState,
+    action_name: str | None,
+) -> dict[str, Any]:
+    """Return what `get_form_kwargs`, else `get_initial`, gives, empty without a hook.
+
+    A formset and a plain Django form declare neither, so they are built as they are.
+    """
+    if getattr(form_class, "_has_get_form_kwargs", False):
+        return _call_get_form_kwargs(
+            form_class, request, url_kwargs, deps=deps, action_name=action_name
+        )
+    if not hasattr(form_class, "get_initial"):
+        return {}
+    # The cache rides on the request, so `instance_from_url` shares the rows it holds.
+    initial_data = _call_on_request_cache(
+        form_class.get_initial, request, url_kwargs, deps=deps
+    )
+    return initial_form_kwargs(form_class, initial_data)
+
+
+def _refuse_whole_table(form: object, action_name: str | None) -> None:
+    """Refuse a model formset that names no rows, as Django then edits every one.
+
+    The built object answers, since a subclass may name its rows on construction.
+    """
+    if (
+        isinstance(form, BaseModelFormSet)
+        and form.queryset is None
+        and type(form).get_queryset is BaseModelFormSet.get_queryset
+    ):
+        msg = (
+            f"{_action_prefix(action_name)}{type(form).__name__} names no rows, so it "
+            "would edit the whole table past visible_to(scope). Pass a form_class "
+            f'factory that returns ({type(form).__name__}, {{"queryset": ...}}).'
+        )
+        raise TypeError(msg)
+
+
+def build_form(
+    form_class: "type[django_forms.Form]",
+    init_kwargs: dict[str, Any],
     request: "HttpRequest",
     url_kwargs: dict[str, Any],
     *,
@@ -171,19 +191,16 @@ def form_for_class(
     bound: bool,
     action_name: str | None = None,
 ) -> "django_forms.Form":
-    """Build the form through an overridden `get_form_kwargs`, else `get_initial`."""
-    target = request if bound else None
-    if getattr(form_class, "_has_get_form_kwargs", False):
-        form_kwargs = _call_get_form_kwargs(
-            form_class, request, url_kwargs, deps=deps, action_name=action_name
-        )
-        return construct_form(form_class, form_kwargs, request=target)
-    initial_data = _call_get_initial(
+    """Build the form of an action from its factory's kwargs, else from its hooks.
+
+    Rendering and dispatch both build here, so a page shows the form its POST binds.
+    """
+    form_kwargs = init_kwargs or _constructor_kwargs(
         form_class, request, url_kwargs, deps=deps, action_name=action_name
     )
-    return construct_form(
-        form_class, initial_form_kwargs(form_class, initial_data), request=target
-    )
+    form = construct_form(form_class, form_kwargs, request=request if bound else None)
+    _refuse_whole_table(form, action_name)
+    return form
 
 
 def resolve_form_class(
@@ -230,6 +247,7 @@ def resolve_form_class(
 
 def form_action_context_callable(
     form_class: "type[django_forms.Form] | Callable[..., Any]",
+    action_name: str | None = None,
 ) -> "Callable[..., types.SimpleNamespace]":
     """Return a callable building the unbound form namespace for page rendering.
 
@@ -243,19 +261,16 @@ def form_action_context_callable(
         dep_cache = {} if dep_cache is None else dep_cache
         dep_stack: list[str] = []
         resolved_form_class, init_kwargs = resolve_form_class(
-            form_class, request, url_kwargs, (dep_cache, dep_stack)
+            form_class, request, url_kwargs, (dep_cache, dep_stack), action_name
         )
-        if init_kwargs:
-            form_instance = construct_form(
-                resolved_form_class, init_kwargs, request=None
-            )
-            return types.SimpleNamespace(form=form_instance)
-        form_instance = form_for_class(
+        form_instance = build_form(
             resolved_form_class,
+            init_kwargs,
             request,
             url_kwargs,
             deps=(dep_cache, dep_stack),
             bound=False,
+            action_name=action_name,
         )
         return types.SimpleNamespace(form=form_instance)
 

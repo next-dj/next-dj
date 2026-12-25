@@ -377,7 +377,7 @@ Foreign-zone authorization
 --------------------------
 
 The layer runtime sends ``X-Next-Origin`` with the host page on the modal body fetch and a mutation fired inside the layer.
-On the mutation a handler reads the host back through ``return_path(request)``, resolves it with ``resolve_url_to_match``, and addresses a zone of that page with ``morph(page=, url_kwargs=)``, see `Answering a submission from a layer`_.
+On the mutation a handler reads the host back through ``return_path(request)`` and passes it to ``morph(zone=, page=)``, which takes the query string and the URL kwargs of the host from that URL, see :doc:`/content/topics/partial-rendering/done-choreographies`.
 ``morph(zone=)`` always renders against the posted form origin and ignores the header.
 The server authorizes the page behind every zone render whose own view did not run, the one the handler names and the one the posted form origin names alike, raising ``ForeignPageNotAuthorizedError`` when that page may not be rendered for the requester.
 This keeps a page-addressed render in a response from reaching a zone the requester has no claim on.

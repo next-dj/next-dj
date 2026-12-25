@@ -37,7 +37,7 @@ READS_NOTHING: Final = ContextReads()
 """The reads of a parameter filled without the context, as from the request."""
 
 READS_EVERY: Final = ContextReads(every=True)
-"""The reads of a parameter whose provider may read any key, which runs it last."""
+"""The reads of a parameter whose provider may read any key given before it runs."""
 
 
 @runtime_checkable
@@ -118,7 +118,7 @@ class AnsweringParameterProvider(ParameterProvider, Protocol):
 class ReadingParameterProvider(ParameterProvider, Protocol):
     """Protocol of a provider that tells the context graph what filling it reads.
 
-    A provider without the hook may read any key, so its callable runs after the rest.
+    A provider without the hook may read any key, so its callable overlaps none before.
     """
 
     def static_reads(self, param: inspect.Parameter) -> ContextReads:

@@ -37,7 +37,7 @@ Advanced.
       * - Specs
         - ``FieldSpec``, ``FormsetSpec``, ``FormSpec``, ``FormSectionSpec``, ``FormsetRowSpec``, ``FieldKind``, and the helpers ``field_spec``, ``form_spec``, ``formset_spec``
       * - Origin helpers
-        - ``OriginMatch``, ``form_origin``, ``return_path``, ``resolve_url_to_match``, ``resolve_url_to_page``
+        - ``OriginMatch``, ``form_origin``, ``return_path``, ``resolve_url_to_match``, ``resolve_url_to_page``, ``render_origin_page``
       * - Wizard storage
         - ``FormWizardBackend``, ``SessionFormWizardBackend``, ``CacheFormWizardBackend``
       * - Rendering and formsets
@@ -51,7 +51,8 @@ Framework machinery.
    ``next.forms.build`` holds the form construction that rendering and dispatch share.
    ``FormActionManager``, the ``form_action_manager`` instance, ``build_form_namespace_for_action``, ``resolve_component_anchor``, and ``resolve_page_anchor`` live in ``next.forms.manager``.
    ``resolve_page_anchor`` answers the anchor a page template looks an action name up under, the page itself, or for an intercepting page the page and then its target, with the meta registered there.
-   ``ActionMeta``, ``build_action_guard``, ``record_possible_collision``, and ``declaring_files`` live in ``next.forms.backends``.
+   ``ActionMeta``, ``record_possible_collision``, and ``declaring_files`` live in ``next.forms.backends``.
+   ``build_action_guard`` lives in ``next.forms.guards``.
    ``file_to_dotted_module`` and ``scope_key_for`` live in ``next.forms.uid``.
    ``wire_errors``, ``error_message_count``, and ``error_field_names`` live in ``next.forms.formsets`` and name the errors of a form or a formset the way the signals and the partial form meta report them.
    The ``wizard_backend_manager`` instance lives in ``next.forms.wizard``.
@@ -66,7 +67,7 @@ Framework machinery.
    The framework application config imports the package at startup, and the forms package re-exports it, so ``next.forms.checks`` names the same package either way.
    ``next.forms.ports`` holds ``ActionOwnersImpl``, which binds the ``action_owners`` reader of ``sources`` to the ``ActionOwners`` port of :doc:`ports`.
    ``FormActionNotFoundError``, ``SessionRotationError``, and ``UnregisteredComponentError`` live in ``next.forms.errors`` and are re-exported at the package level.
-   The UID helpers ``FORM_ACTION_REVERSE_NAME``, ``URL_NAME_FORM_ACTION``, ``ORIGIN_FIELD_NAME``, ``FORM_ORIGIN_OVERRIDE_KEY``, ``MAX_ORIGIN_LENGTH``, ``reverse_form_action``, ``current_origin_path``, ``is_path_only``, ``validated_origin_path``, and ``posted_origin_path`` live in ``next.forms.uid``.
+   The UID helpers ``FORM_ACTION_REVERSE_NAME``, ``URL_NAME_FORM_ACTION``, ``ORIGIN_FIELD_NAME``, ``MAX_ORIGIN_LENGTH``, ``reverse_form_action``, ``current_origin_path``, ``is_path_only``, ``validated_origin_path``, and ``posted_origin_path`` live in ``next.forms.uid``.
 
 Internal hooks.
    Underscore-prefixed helpers inside the submodules, such as the helpers of ``next.forms.build`` that only that module calls, are implementation details.
@@ -369,7 +370,7 @@ See :ref:`topics-forms-field-components-files` for the component contract.
    :members:
 
 ``bind_component_widgets`` puts one render frame on every ``ComponentWidget`` of a form before rendering, plus the field errors when they are asked for.
-The frame holds the template path of the page, the path of its page module, the anchor its actions are looked up under, the live request, and the asset collector.
+The frame holds the template path of the page, the path of its page module, the anchor its actions are looked up under, the request of the render, and the asset collector.
 The ``{% form %}`` tag calls it, so application code needs it only when rendering a component-widget form outside the tag.
 It accepts a form or a formset and binds every member form of a formset, which is how formset rendering through ``{% form %}`` carries component widgets.
 It returns the frame it bound, and the ``{% form %}`` tag publishes that frame around the body of the tag, so the widgets of ``formset.empty_form``, which the formset builds on access and therefore after the bind, render under the same anchors.
@@ -438,7 +439,7 @@ Setting it rebinds the name to this registration, which is what a test override 
 
 ``snapshot`` and ``restore`` round-trip an opaque state token so a caller can register extra actions and roll the backend back afterwards.
 
-``ActionGuard`` is the frozen access-requirement record built from ``Meta.login_required`` and ``Meta.permission_required`` or the matching ``@action`` keywords.
+``ActionGuard`` is the frozen access-requirement record built from ``Meta.login_required`` and ``Meta.permission_required``, the matching ``@action`` keywords, or both.
 It is stored in the ``guard`` field of ``ActionMeta`` and enforced by the dispatch pipeline before the form is built, so custom backends see the declared requirements without extra wiring.
 ``public`` records ``Meta.public`` or ``@action(public=True)`` in the ``public`` field of ``ActionMeta``, which :checkcode:`next.forms.W018` and :checkcode:`next.forms.W019` read and which lifts the default login of the owner of the action at dispatch.
 ``ActionMeta`` is a frozen dataclass, read-only once a registry holds it, and ``declares_access`` tells whether the action states who may post, through a guard or as public.
@@ -452,7 +453,7 @@ A file outside both keeps its absolute path.
 ``record_possible_collision`` files a name collision into the registration diagnostics when a name is re-registered with a distinct handler, feeding the :checkcode:`next.forms.E001` check.
 It takes the declaring file of each handler as ``old_file`` and ``new_file`` and tells handlers apart by file and qualname, so a page module that runs under a second module name, as when a test imports it by its dotted path, is no collision.
 ``declaring_files`` lists the files whose registered action carries a given name across the configured backends.
-``ActionMeta``, ``build_action_guard``, ``record_possible_collision``, and ``declaring_files`` all import from ``next.forms.backends`` directly.
+``ActionMeta``, ``record_possible_collision``, and ``declaring_files`` import from ``next.forms.backends`` directly, and ``build_action_guard`` from ``next.forms.guards``.
 ``file_to_dotted_module`` and ``scope_key_for`` import from ``next.forms.uid``.
 
 A custom backend stores ``transport`` in the same field of ``ActionMeta``, because the dispatch and the ``{% form %}`` tag read the transport from there, ``"http"`` by default.
@@ -539,7 +540,6 @@ It lives in ``next.forms.uid`` and is not re-exported at the package level.
 Its path is percent-encoded the way ``request.get_full_path()`` encodes it, so a ``?`` or a non-ASCII character inside a segment survives the round trip, and resolution decodes it back the way Django builds ``request.path``.
 ``validated_origin_path`` answers a posted value only when it is a same-site path of at most ``MAX_ORIGIN_LENGTH`` characters, and ``is_path_only`` is the path test it applies, see :doc:`/content/security/csrf-and-forms` for the rules.
 ``posted_origin_path`` answers the validated origin field of a POST and ``None`` for any other method.
-``FORM_ORIGIN_OVERRIDE_KEY`` names the render-context key whose value overrides the origin of a rendered form, which the partial shaping layer sets to the next step URL on a wizard advance.
 
 .. automodule:: next.forms.uid
    :members:
@@ -584,7 +584,9 @@ It decides only where the user goes back to, and it never takes part in access.
      - The posted field
 
 ``OriginMatch``, ``form_origin``, ``return_path``, ``redirect_back``, ``resolve_url_to_match``, and ``resolve_url_to_page`` are re-exported from ``next.forms``.
-``form_origin`` resolves the form page into an ``OriginMatch`` and memoises the match on the request, so the dispatcher and every ``{% form %}`` tag on a re-rendered page share one resolution.
+``form_origin`` resolves the form page into an ``OriginMatch`` and memoises the match on the request, so the access checks, the form construction, and the response shaping of a dispatch share one resolution.
+The ``resolved`` field of an ``OriginMatch`` carries the :class:`~django.urls.ResolverMatch` of the URL, which a visit of the origin takes as its ``resolver_match``.
+In a render after an action ``return_path`` answers ``None``, since that render runs on a GET visit, see :ref:`topics-forms-validation-rerender-visit`.
 ``return_path`` answers the return page of a POST as a same-site path, and ``None`` for any other method or a POST that names no page.
 The header passes the same validation as the posted field, so a forged ``X-Next-Origin`` sends the user only to a path of the site, whose own GET is admitted on its own terms.
 ``redirect_back`` builds the success redirect to the return page.
@@ -601,6 +603,10 @@ Both sit in ``next.forms.origin`` and are not re-exported at the package level.
 
 .. automodule:: next.forms.origin
    :members: OriginMatch, filter_reserved_url_kwargs, form_origin, redirect_back, resolve_url_to_match, resolve_url_to_page, return_path, url_kwargs_for_request
+
+A response shaper of a project that re-renders the origin page calls ``render_origin_page``, which hands ``render_invalid_page`` of the backend a GET visit of the page rather than the POST.
+
+.. autofunction:: next.forms.render_origin_page
 
 Formset helpers
 ~~~~~~~~~~~~~~~

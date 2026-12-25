@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from django.core.exceptions import BadRequest, PermissionDenied
-from django.forms import BaseModelForm
+from django.forms import BaseFormSet
 from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.http.response import HttpResponseBase
 
@@ -19,6 +19,8 @@ from next.caches import (
 )
 from next.discovery import iter_pages_roots_with_components_folder_names
 from next.forms.build import resolve_and_call
+from next.forms.formsets import saved_instance, submitted_rows
+from next.forms.guards import form_guard
 from next.forms.origin import return_path
 from next.forms.signals import form_access_denied
 from next.pages import page
@@ -45,12 +47,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from typing import Protocol
 
-    from django import forms as django_forms
     from django.db.models import Model
+    from django.forms import BaseForm
     from django.http import HttpRequest
 
-    from next.forms.backends import ActionGuard, ActionMeta
-    from next.forms.base import PermissionOutcome
+    from next.forms.backends import ActionMeta
+    from next.forms.guards import ActionGuard
     from next.forms.origin import OriginMatch
     from next.pages.access import PageRefusal
     from next.permissions.access import Lookup
@@ -58,17 +60,6 @@ if TYPE_CHECKING:
     from next.urlconfs import Urlconf
 
     from . import DispatchState
-
-    class _ViewPermissionHook(Protocol):
-        """Anything exposing a DI-resolved view-level check_permissions classmethod."""
-
-        @classmethod
-        def check_permissions(cls) -> "PermissionOutcome": ...
-
-    class _ObjectPermissionHook(Protocol):
-        """A bound form exposing a DI-resolved object-level permission method."""
-
-        def has_object_permission(self) -> "PermissionOutcome": ...
 
     class _PermissionHolder(Protocol):
         """A user Django's auth backends answer `has_perm` for."""
@@ -145,11 +136,20 @@ def _build_guard_rule(
 
 
 def guard_rule(meta: "ActionMeta") -> AccessRule:
-    """Return the rule the `Meta` guard of an action asks, the one dispatch enforces.
+    """Return the rule the guard of an action asks, the one dispatch enforces."""
+    return _rule_of(meta.guard, meta)
 
-    The rule is kept per guard until the permission registry changes.
+
+def produced_rule(form_class: type, meta: "ActionMeta") -> AccessRule:
+    """Return the rule the `Meta` of a class a `form_class` factory produced asks.
+
+    No registration holds it, as the class is known only once the factory ran.
     """
-    guard = meta.guard
+    return _rule_of(form_guard(form_class), meta)
+
+
+def _rule_of(guard: "ActionGuard | None", meta: "ActionMeta") -> AccessRule:
+    """Return the rule of `guard`, kept until the permission registry changes."""
     if guard is None:
         return OPEN
     file_path = meta.file_path
@@ -376,7 +376,7 @@ def _admission(
         request,
         origin_match.url_kwargs,
         dep_cache,
-        visit_url=origin_match.origin,
+        visit=origin_match.visit,
         guards=guards,
         lifted=lifted,
     )
@@ -430,7 +430,7 @@ def _hides(
         request,
         origin_match.url_kwargs,
         dep_cache,
-        visit_url=origin_match.origin,
+        visit=origin_match.visit,
     )
     return hidden is not None
 
@@ -557,17 +557,30 @@ def _resolve_permission_outcome(
     return denial
 
 
+def _declared_hook(owner: object, hook: str, flag: str) -> "Callable[..., Any] | None":
+    """Return the permission hook `owner` declares, `None` when it declares none.
+
+    A Django class carries no presence flag, so there the hook itself is the evidence.
+    """
+    return getattr(owner, hook, None) if getattr(owner, flag, True) else None
+
+
 def enforce_view_permissions(
     form_class: type, request: "HttpRequest", state: "DispatchState"
 ) -> "HttpResponse | None":
-    """Run the view-level check_permissions hook, recording a denial on `state`."""
-    present = getattr(form_class, "_has_check_permissions", False)
-    hook = (
-        cast("type[_ViewPermissionHook]", form_class).check_permissions
-        if present
-        else None
-    )
-    return _enforce_permission_hook(request, state, hook=hook, layer="view")
+    """Run the view-level check_permissions hook, recording a denial on `state`.
+
+    A formset class answers first, then the class of its rows, up to the first denial.
+    """
+    classes: tuple[object, ...] = (form_class,)
+    if issubclass(form_class, BaseFormSet):
+        classes = (form_class, getattr(form_class, "form", None))
+    for owner in classes:
+        hook = _declared_hook(owner, "check_permissions", "_has_check_permissions")
+        denial = _enforce_permission_hook(request, state, hook=hook, layer="view")
+        if denial is not None:
+            return denial
+    return None
 
 
 def declared_view_permissions(
@@ -585,40 +598,41 @@ def declared_view_permissions(
     return enforce_view_permissions(declared, request, state)
 
 
-def _permission_object(form: "django_forms.Form") -> "Model | None":
-    """Return the saved instance a model form edits, `None` for anything else."""
-    if not isinstance(form, BaseModelForm):
-        return None
-    instance: Model = form.instance
-    return None if instance._state.adding else instance
-
-
 def enforce_registered_permissions(
-    form: "django_forms.Form",
+    form: "BaseForm | BaseFormSet[BaseForm]",
     request: "HttpRequest",
     permissions: tuple[str, ...],
     state: "DispatchState",
 ) -> None:
-    """Check each registered guard permission against the object the form binds.
+    """Check each registered guard permission against every object the form binds.
 
     A denial raises PermissionDenied, as a `has_object_permission` returning False does.
+    A formset that submits no row is asked with `None`, so none passes unasked.
     """
     if not permissions:
         return
-    obj = _permission_object(form)
+    members = submitted_rows(form) if isinstance(form, BaseFormSet) else (form,)
     user = cast("_PermissionHolder", request.user)
-    for perm in permissions:
-        if not user.has_perm(perm, obj):
-            state.refuse("object", "denied")
-            raise PermissionDenied
+    for obj in [saved_instance(member) for member in members] or [None]:
+        for perm in permissions:
+            if not user.has_perm(perm, obj):
+                state.refuse("object", "denied")
+                raise PermissionDenied
 
 
 def enforce_object_permissions(
-    form: "django_forms.Form", request: "HttpRequest", state: "DispatchState"
+    form: "BaseForm | BaseFormSet[BaseForm]",
+    request: "HttpRequest",
+    state: "DispatchState",
 ) -> "HttpResponse | None":
-    """Run the object-level has_object_permission hook after the form binds."""
-    present = getattr(type(form), "_has_object_permission", False)
-    hook = (
-        cast("_ObjectPermissionHook", form).has_object_permission if present else None
-    )
-    return _enforce_permission_hook(request, state, hook=hook, layer="object")
+    """Run the object-level has_object_permission hook after the form binds.
+
+    A formset answers for itself, then each row it submits, up to the first denial.
+    """
+    rows = submitted_rows(form) if isinstance(form, BaseFormSet) else ()
+    for member in (form, *rows):
+        hook = _declared_hook(member, "has_object_permission", "_has_object_permission")
+        denial = _enforce_permission_hook(request, state, hook=hook, layer="object")
+        if denial is not None:
+            return denial
+    return None

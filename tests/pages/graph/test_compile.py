@@ -1,4 +1,5 @@
 import inspect
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -77,7 +78,7 @@ class TestCompile:
         assert graph.layers == ((0,), (1,))
 
     def test_a_parameter_named_after_a_later_key_is_no_edge(self, registry) -> None:
-        registry.register_context(LEAF, "a", lambda b=None: b)
+        registry.register_context(LEAF, "a", lambda b=None: b, inherit_context=True)
         registry.register_context(LEAF, "b", lambda: 1)
 
         assert registry.graph(LEAF).layers == ((0, 1),)
@@ -301,11 +302,76 @@ class TestCompile:
         assert registry.graph(LEAF) is not first
 
 
+def _selected_steps(
+    registry, reads: frozenset[str], file_path: Path
+) -> list[tuple[int, str | None]]:
+    steps = registry.graph(file_path).steps
+    chosen = registry.selected(file_path, ContextReads(keys=reads))
+    indices = range(len(steps)) if chosen is None else sorted(chosen)
+    return [(steps[index].group, steps[index].key) for index in indices]
+
+
 def _selected_keys(registry, reads: frozenset[str]) -> set[str | None]:
-    steps = registry.graph(MODAL).steps
-    chosen = registry.selected(MODAL, ContextReads(keys=reads))
-    indices = range(len(steps)) if chosen is None else chosen
-    return {steps[index].key for index in indices}
+    return {key for _group, key in _selected_steps(registry, reads, MODAL)}
+
+
+class TestSelection:
+    """A zone of a routed page runs the writers of the names it reads."""
+
+    @pytest.mark.parametrize(
+        ("declared", "expected"),
+        [
+            pytest.param(
+                ((ROOT, "title", "r", True), (LEAF, "title", "l", False)),
+                [(0, "title"), (-1, "title")],
+                id="every-keyed-writer",
+            ),
+            pytest.param(
+                ((ROOT, "title", "r", True), (MID, None, {"title": "m"}, True)),
+                [(0, "title")],
+                id="ancestor-keyless-left-out-of-a-taken-key",
+            ),
+            pytest.param(
+                ((ROOT, None, {"title": "r"}, True), (LEAF, "other", "l", False)),
+                [(0, None)],
+                id="ancestor-keyless-for-a-free-name",
+            ),
+            pytest.param(
+                ((LEAF, "title", "l", True), (LEAF, None, {"title": "x"}, False)),
+                [(-1, "title")],
+                id="own-keyless-shielded-by-an-inheritable-key",
+            ),
+            pytest.param(
+                ((LEAF, None, {"title": "x"}, False), (LEAF, "title", "l", False)),
+                [(-1, "title")],
+                id="own-keyless-before-the-key",
+            ),
+            pytest.param(
+                ((ROOT, "title", "r", True), (LEAF, None, {"title": "x"}, False)),
+                [(0, "title"), (-1, None)],
+                id="own-keyless-over-an-ancestor-key",
+            ),
+        ],
+    )
+    def test_the_writers_of_a_read_key(
+        self,
+        registry,
+        declared: tuple[Declared, ...],
+        expected: list[tuple[int, str | None]],
+    ) -> None:
+        declare(registry, (*declared, (LEAF, "unread", "u", False)))
+
+        assert _selected_steps(registry, frozenset({"title"}), LEAF) == expected
+
+    def test_a_key_read_by_its_own_callable_pulls_the_outer_one(self, registry) -> None:
+        registry.register_context(ROOT, "rows", lambda: [1], inherit_context=True)
+        registry.register_context(LEAF, "rows", lambda rows: [*rows, 2])
+        registry.register_context(LEAF, "unread", lambda: 0)
+
+        assert _selected_steps(registry, frozenset({"rows"}), LEAF) == [
+            (0, "rows"),
+            (-1, "rows"),
+        ]
 
 
 class TestInterceptSelection:

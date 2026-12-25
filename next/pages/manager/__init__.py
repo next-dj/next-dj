@@ -31,12 +31,11 @@ from next.pages.loaders import (
 from next.pages.metadata.registry import PageMetadataRegistry
 from next.pages.metadata.scope import forget_metadata_scope
 from next.pages.paths import clear_page_path_info, forget_page_path_info
-from next.pages.processors import page_context
 from next.pages.registry import PageContextRegistry
 from next.pages.signals import page_rendered, template_loaded
 from next.ports import assets_slot, render_deferred
 from next.requests import depth_of, purpose_of
-from next.seeding import seed_collector
+from next.seeding import RenderContext, seed_collector
 
 from .bodies import Filled, PageBodies, PageBody
 from .declaring import DeclaringCalls
@@ -150,7 +149,7 @@ class Page(
         Deferred calls settle first, so the assets their jobs add are injected too.
         """
         collector = seed_collector(file_path, context_data)
-        context = page_context(context_data, request)
+        context = RenderContext(context_data, request)
         if deferred or deferred_components.held:
             layer = context.update({})
             html = render_deferred(
@@ -397,7 +396,7 @@ class Page(
             file_path, request, url_kwargs, None, dep_cache
         )
         collector = seed_collector(file_path, context_data)
-        html = template.render(page_context(context_data, request))
+        html = template.render(RenderContext(context_data, request))
         result = assets_slot.get().inject(
             html, collector, page_path=file_path, request=request
         )

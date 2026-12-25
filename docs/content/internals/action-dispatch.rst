@@ -73,8 +73,8 @@ Pipeline
        OnInvalid -- "a response" --> HookResponse["Hook response"]
        OnInvalid -- "None or no hook" --> Origin{"Origin resolves"}
        Origin -- no --> BadRequest["HTTP 400"]
-       Origin -- yes --> ShareCache["Reuse dep cache on request"]
-       ShareCache --> RenderOrigin["Render origin page"]
+       Origin -- yes --> Visit["GET visit of the origin, dep cache of its own"]
+       Visit --> RenderOrigin["Render origin page"]
        RenderOrigin --> RerenderHTML["HTTP 200 with bound form"]
        Validate -- no --> FormFailed["form_validation_failed signal"]
        WizardValid -- no --> OnInvalid
@@ -108,11 +108,11 @@ Modules
 
 ``next.forms.dispatch``.
    ``FormActionDispatch`` runs the pipeline per request.
-   Manages the bound form, the dependency cache reuse, and the response selection.
+   Manages the bound form, the dependency cache of the POST, and the response selection.
    It is also the sender of ``form_access_denied``, ``action_dispatched``, and ``form_validation_failed``.
 
 ``next.forms.build``.
-   Form construction and hook invocation shared by rendering and dispatch, through ``resolve_form_class``, ``form_for_class``, ``construct_form``, ``initial_form_kwargs``, ``resolve_and_call``, and ``form_action_context_callable``.
+   Form construction and hook invocation shared by rendering and dispatch, through ``resolve_form_class``, ``build_form``, ``construct_form``, ``initial_form_kwargs``, ``resolve_and_call``, and ``form_action_context_callable``.
 
 ``next.forms.dispatch.permissions``, ``next.forms.dispatch.responses``, ``next.forms.dispatch.wizard``.
    The pipeline bodies behind ``FormActionDispatch``, split by concern.
@@ -133,11 +133,18 @@ Modules
    The package of one-word submodules holding the forms system checks, which read the registration diagnostics and walk every configured backend, see :ref:`ref-forms`.
 
 ``next.forms.uid``.
-   ``reverse_form_action``, ``current_origin_path``, ``is_path_only``, ``validated_origin_path``, and ``posted_origin_path`` helpers for the origin page round trip, plus the ``MAX_ORIGIN_LENGTH`` cap, the ``ORIGIN_FIELD_NAME`` wire constant, the ``ORIGIN_HEADER`` name, and the ``FORM_ORIGIN_OVERRIDE_KEY`` render-context key the partial shaping layer sets on a wizard advance.
+   ``reverse_form_action``, ``current_origin_path``, ``is_path_only``, ``validated_origin_path``, and ``posted_origin_path`` helpers for the origin page round trip, plus the ``MAX_ORIGIN_LENGTH`` cap, the ``ORIGIN_FIELD_NAME`` wire constant, and the ``ORIGIN_HEADER`` name.
 
 ``next.forms.origin``.
    ``form_origin``, the resolution of the posted origin path into the form page module and the typed URL kwargs, memoised per request.
    ``return_path`` and ``redirect_back``, the return page a POST sends its user to, the host a layer names in ``X-Next-Origin`` or else the form page.
+   ``visit_of``, the GET visit of the URL of an ``OriginMatch``.
+
+``next.forms.rendering``.
+   ``render_origin_page``, the one call through which every shaper re-renders the origin page of an action, on a GET visit of its URL.
+
+``next.forms.guards``.
+   ``ActionGuard`` and ``form_guard``, the guard the ``Meta`` of a form class states, the row form of a formset included.
 
 ``next.forms.wizard``.
    ``FormWizard`` base class and the ``wizard_backend_manager`` holder.
@@ -214,9 +221,9 @@ Any other action of a tree file asks the rule of that page alone, a ``component.
 The page serving the origin is asked for its rule, its guard steps, each run with the callables it reads and no other, and the rows of the other callables, loaded without their bodies.
 That page is the origin page itself, or the intercepting page whose zone the POST names over it, picked through the ``served_page_slot`` port of ``next.ports``, and its joined rule holds the rule of the origin.
 A page asked once as the origin is not asked again as the owner, and the grant the admission keeps on the request answers a later ``Patches.morph`` against the same page.
-The re-render after an invalid submission takes what the guard steps and the callables they read returned from that grant, and the rows the admission loaded, so a guard step runs once before the handler, and every other callable runs in the re-render on the live POST.
+The re-render after an invalid submission takes what the guard steps and the callables they read returned from that grant, and the rows the admission loaded, so a guard step runs once before the handler, and every other callable runs in the re-render on a visit of the origin.
 The dispatcher drops those values right before a handler, an ``on_valid``, or a wizard step write runs, so every render after it calls the context callables again, loads the rows again, and shows what the handler wrote.
-A guard step of such a render is asked on the GET visit the admission asked, through ``GuardSeed`` of ``next.pages.grants``, while every other callable gets the live POST.
+A guard step the grant holds no answer for runs on the visit of that render, like every other callable, see `Rendering after an action`_.
 An action stated public, with ``Meta.public = True`` or ``@action(public=True)``, lifts the default login of its owner, as ``page.public()`` lifts it for a page.
 
 An anonymous user is redirected to the login page with the return page as ``next``, the host of the layer for a POST fired inside one and the posted origin otherwise.
@@ -237,7 +244,7 @@ A page ``render()`` is no part of the admission and never runs for a submission.
 It builds the body of its own page inside the view of that page, so a redirect or a refusal it returns guards a visit alone, and ``manage.py check`` reports one on a page that hosts an action and declares no guard step as :checkcode:`next.pages.E060`, whatever access rule the page declares and whatever rows its admission loads.
 
 The rule and the guard steps do not see the POST to ``/_next/form/<uid>/``.
-``next.pages.visits.visit_request`` builds a new request of the same class for a GET of the posted origin, from an ``environ`` or an ASGI ``scope`` of its own, so ``method``, ``path``, ``path_info``, ``GET``, ``COOKIES``, ``headers`` and ``META`` are the ones a handler would derive for that visit and ``resolver_match`` is ``None``.
+``next.pages.visits.visit_request`` builds a new request of the same class for a GET of the posted origin, from an ``environ`` or an ASGI ``scope`` of its own, so ``method``, ``path``, ``path_info``, ``GET``, ``COOKIES``, ``headers`` and ``META`` are the ones a handler would derive for that visit and ``resolver_match`` is the match of the origin.
 Everything a middleware attached to the live request, the user and the session included, reaches the visit as the same object.
 The visit carries no body, so its ``body``, its stream, and its ``FILES`` are empty and its ``encoding`` is unset, while the live request keeps its own.
 A page with an open rule and no guard step is asked nothing, so no visit is built for it.
@@ -247,13 +254,14 @@ A guard step that reads the request method, a query parameter, or the path there
 
 One call at the boundary covers the handler, and some admissions live outside it.
 A wizard step advance asks the page of the next step before rendering the zone of that step, and ``Patches.morph_zone``, ``Patches.morph(zone=..., page=...)``, and ``Patches.morph_url`` carry their own because they are public API a handler reaches with any page behind it.
-``Patches.morph(zone=..., page=...)`` names a URL only when the caller addressed the foreign page by URL, and a caller addressing it by file path asks as a GET with the live path in place.
+``Patches.morph(zone=..., page=...)`` names a URL only when the caller addressed the foreign page by URL, and a caller addressing it by file path asks on a GET visit of the posted origin.
 A backend whose ``dispatch`` drives the pipeline by hand rather than delegating to ``FormActionDispatch.dispatch`` runs none of this.
 
 Access guard
 ------------
 
-An action that declares ``login_required`` or ``permission_required`` carries an ``ActionGuard`` in its registry metadata under the ``guard`` key.
+An action that declares ``login_required`` or ``permission_required``, or whose ``form_class`` states them in its ``Meta``, carries an ``ActionGuard`` in its registry metadata under the ``guard`` key.
+The ``Meta`` of a class a ``form_class`` factory returns is known only once the factory ran, so ``produced_rule`` asks its guard there, before the form binds.
 ``guard_rule(meta)`` turns it into the ``AccessRule`` the dispatcher enforces, the same rule ``manage.py permissions`` prints, a registered permission on the form branch as ``perm <name> on form``.
 The shared pipeline asks the login of this static guard before the page admission and its permissions right after it, both ahead of ``get_initial`` and form binding, so no handler, form, or permission hook runs for a request the static guard denies.
 An anonymous user receives a redirect to ``LOGIN_URL`` whose ``next`` is the return page, and an authenticated user missing a permission raises ``PermissionDenied``.
@@ -318,7 +326,8 @@ The response is shaped once the block has exited, so an invalid re-render and th
 
 A :class:`~django.core.exceptions.ValidationError` from the body of a handler, an ``on_valid``, or a wizard ``done`` leaves the block as a ``RefusalError`` of ``next.forms.dispatch.responses``, which carries the bound form, the error, and the wizard.
 The block rolls back, and the dispatcher catches the refusal after it.
-It drops the effects the success would have run, lays the errors on the form, drops the wizard step the request held, forgets every cached model row, sends ``form_validation_failed``, and answers the ``INVALID`` outcome.
+It drops the effects the success would have run, lays the errors on the form, drops the wizard step the request held, sends ``form_validation_failed``, and answers the ``INVALID`` outcome.
+Every ``INVALID`` outcome drops the model rows and querysets of the dispatch cache, so an ``on_invalid`` hook and a later access check load them again.
 Effects owed on an exit by exception, the release of a won wizard claim, run after any exception leaves the block, a refusal included, and never on a normal exit.
 
 Validate-only short circuit
@@ -338,7 +347,7 @@ The hidden ``_next_form_origin`` field on every rendered form carries the URL pa
 At dispatch the field is validated as a same-site path, the script prefix from :func:`django.urls.get_script_prefix` is stripped, and the remainder is resolved through :func:`django.urls.resolve` with the per-request URLconf from ``request.urlconf`` when one is set.
 The resolved match yields the typed URL kwargs and the origin page source.
 The typed URL kwargs come through the real URL converters, and the origin page source comes from the ``next_page_path`` attribute that the file router sets on every routed view, including the synthesised ``page.py`` location of virtual ``template.djx`` routes.
-The result is memoised on the request, because the invalid re-render reads it from the dispatcher and from every ``{% form %}`` tag on the page.
+The result is memoised on the request, because the access checks, the form construction, and the response shaping all read it.
 ``X-Next-Origin`` never reaches this resolution, the header names only the page ``return_path`` sends the user back to.
 
 A missing field, an off-site value, a path that does not resolve, or a page outside the protocol yields no origin match.
@@ -384,7 +393,7 @@ The shapes below cover every partial answer, the ``ActionOutcomeKind`` members p
 ``WIZARD_ADVANCE``.
    A step advance is a master-zone morph, never a redirect.
    An outcome with no target answers HTTP 204, and a wizard the shaper cannot resolve to a page falls back to a plain redirect, as does a next step whose page refuses to serve the request.
-   The resolved case renders the next step's zone directly, overriding the hidden origin field with the next step URL, and pushes that URL to history only when the wizard opts in.
+   The resolved case renders the next step's zone directly on a visit of the next step URL, so its form carries that URL, and pushes the URL to history only when the wizard opts in.
 
 ``RESULT``.
    A handler response, or the redirect of an ``on_invalid`` hook.
@@ -431,23 +440,33 @@ A wizard step target resolves the next step URL through the same URLconf without
 The next step renders in the zone of the page serving it, so a wizard of an intercepting page advances inside its modal.
 That page admits the advance before its zone renders, and a refusal answers with the plain step redirect a client without the runtime follows anyway, see :doc:`/content/topics/forms/wizard`.
 
-Shared dependency cache
------------------------
+Rendering after an action
+-------------------------
+
+A re-render, a zone or form morph, a wizard step advance, a field validation, and the context build behind ``Patches.meta`` and ``Patches.context`` run on a GET visit of a page URL.
+``admitted_visit`` of ``next.pages.grants`` opens it, hands the visit the guard answers held for that URL and spends them, so a later render asks again.
+An admission a render after the handler needs, of a foreign page or of the next wizard step, runs on an empty dependency cache as well, so a rule or a guard step reads what the handler wrote.
+``visit_request`` of ``next.pages.visits`` builds the visit with the :class:`~django.urls.ResolverMatch` of the origin as its ``resolver_match``, and ``admitted_visit`` binds an empty dependency cache to it.
+The handler, the form construction, and the form hooks run on the live POST.
+The render flags, the CSP nonce, and the CSRF cookie state come back from the visit to the live request.
+
+Dispatch dependency cache
+-------------------------
 
 The dispatcher creates a fresh dependency cache on every POST and shares it across each stage of the dispatch.
-``get_initial``, the factory resolution, the handler call, and any re-render after validation failure, its ``@context``, metadata, and component callables included, all read and write the same cache.
+``get_initial``, the factory resolution, the handler call, and the ``on_invalid`` hook read and write the same cache.
 The access rule of the owner and of the origin page reads and writes it too, so a row a rule loaded is the row the handler receives.
 The guard steps and the ``DObject`` rows of the admission resolve on a copy of it, since they answer a GET visit of the origin, so a ``Depends`` value or a row they resolved never reaches the handler, which resolves its own on the live POST.
 The grant keeps those rows for a re-render before the handler alone.
 This has the consequences below.
 
 - Custom providers are idempotent across the dispatch stages.
-- Re-render after a validation failure is cheap because layouts and context functions reuse the values cached during the initial bind.
+- A render after the action resolves over a cache of its own, so a named dependency resolves again there.
 
 The cache hangs on ``request`` through ``bind_dep_cache``.
 Read it through ``next.deps.render_dep_cache(request)``.
 
-The origin-page re-render also reuses the compiled page template.
+The origin-page re-render reuses the compiled page template.
 The page manager caches the composed template source and its compiled ``Template`` keyed by source mtime, so a warm re-render performs no file reads and no template parsing.
 
 Signals

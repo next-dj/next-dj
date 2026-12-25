@@ -198,6 +198,7 @@ Both backends claim the completion through the cache that `CACHE_ALIAS` names, `
 - `done` is required and returns a response. `None` renders the emptied last step, which looks like a failure.
 - `Meta.success_url` does nothing on a wizard, since only the default `on_valid` reads it.
 - `get_initial` and `on_valid` of a step form are never called. Prefill through `get_form_kwargs` of the wizard and write in `done`.
+- A formset cannot be a step, `next.forms.E033`. Build it inside the form of the step.
 - A `FileField` goes on the last step. Uploads of an earlier step are dropped, which `next.forms.W021` reports.
 - Two steps with the same field name overwrite each other in `cleaned_data`, which `next.forms.W017` reports. Read each with `get_cleaned_data_for_step`, or name the field in `shared_fields`.
 - An unknown step in the URL shows the first step, not a 404.

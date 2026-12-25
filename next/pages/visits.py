@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from io import BytesIO
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, Final
@@ -9,15 +10,18 @@ from typing import TYPE_CHECKING, Any, Final
 from django.core.handlers.asgi import ASGIRequest
 from django.core.handlers.wsgi import WSGIRequest
 from django.urls import get_script_prefix
+from django.utils.encoding import iri_to_uri
 
 from next.caches import pure_cache
 from next.csrf import carry_token
+from next.deps.cache import bind_dep_cache
 from next.requests import NEXT_ATTR, fork_next, next_of
 from next.utils import decode_url_path
 
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
+    from django.urls import ResolverMatch
 
 
 _LINE_META: Final = frozenset(
@@ -25,25 +29,41 @@ _LINE_META: Final = frozenset(
 )
 _BODY_META: Final = frozenset({"CONTENT_TYPE", "CONTENT_LENGTH"})
 _BODY_HEADERS: Final = frozenset({b"content-type", b"content-length"})
-_REWRITE_META: Final = frozenset({"SCRIPT_URL", "REDIRECT_URL"})
+_DROPPED_META: Final = _BODY_META | {"SCRIPT_URL", "REDIRECT_URL"}
 _PARSED: Final = frozenset({"_body", "_post", "_files"})
 """What a request keeps of its parsed body, set lazily and declared on no class."""
 
 
-def visit_request(request: "HttpRequest", url: str | None) -> "HttpRequest":
+@dataclass(frozen=True, slots=True)
+class Visit:
+    """The URL a page is visited at, `None` for the path of the request, and its match.
+
+    Two are equal by their URL alone, as each resolve makes a match of its own.
+    """
+
+    url: str | None
+    match: "ResolverMatch | None" = field(default=None, compare=False)
+
+
+def visit_request(
+    request: "HttpRequest", url: str | None, match: "ResolverMatch | None" = None
+) -> "HttpRequest":
     """Return the request a handler would build for a bodiless GET visit of `url`.
 
     What middleware attached to `request` rides along, Django's own state is rebuilt.
+    The visit takes `match` as given, since resolving `url` is up to the caller.
     """
     raw, _, query = (url or "").partition("?")
     path = decode_url_path(raw) if raw else request.path
+    if not query.isascii():
+        query = iri_to_uri(query)
     if isinstance(request, ASGIRequest):
         visit: HttpRequest = _scope_visit(request, path, query)
     else:
         kind = type(request) if isinstance(request, WSGIRequest) else WSGIRequest
         visit = kind(_environ(request, path, query))
     attached = _attached(request, visit)
-    vars(visit).update(attached)
+    vars(visit).update(attached, resolver_match=match)
     fork_next(request, visit)
     return visit
 
@@ -57,14 +77,31 @@ def hand_back(visit: "HttpRequest", request: "HttpRequest") -> None:
     carry_token(visit, request)
 
 
+def opened(request: "HttpRequest", visit: Visit) -> "HttpRequest":
+    """Return the request of `visit` for one page render, over a cache of its own."""
+    built = visit_request(request, visit.url, visit.match)
+    bind_dep_cache(built, {})
+    return built
+
+
 @contextmanager
-def visiting(request: "HttpRequest", url: str | None) -> Iterator["HttpRequest"]:
-    """Yield the visit of `url` as `visit_request` builds it, handed back on exit."""
-    visit = visit_request(request, url)
+def visiting(request: "HttpRequest", visit: Visit) -> Iterator["HttpRequest"]:
+    """Yield the request of `visit`, over the live cache and handed back on exit."""
+    built = visit_request(request, visit.url, visit.match)
     try:
-        yield visit
+        yield built
     finally:
-        hand_back(visit, request)
+        hand_back(built, request)
+
+
+@contextmanager
+def render_visit(request: "HttpRequest", visit: Visit) -> Iterator["HttpRequest"]:
+    """Yield the request one page render of `visit` reads, handed back on exit."""
+    built = opened(request, visit)
+    try:
+        yield built
+    finally:
+        hand_back(built, request)
 
 
 def _environ(request: "HttpRequest", path: str, query: str) -> dict[str, Any]:
@@ -72,14 +109,12 @@ def _environ(request: "HttpRequest", path: str, query: str) -> dict[str, Any]:
 
     A request no handler built is visited as a WSGI one, under its own scheme.
     """
-    environ = {
-        key: value
-        for key, value in request.META.items()
-        if key not in _BODY_META and key not in _REWRITE_META
-    }
+    environ = dict(request.META)
+    for key in _DROPPED_META:
+        environ.pop(key, None)
     script, info = _mount(path)
     environ["REQUEST_METHOD"] = "GET"
-    environ["QUERY_STRING"] = _wsgi(query)
+    environ["QUERY_STRING"] = query
     environ["SCRIPT_NAME"] = _wsgi(script)
     environ["PATH_INFO"] = _wsgi(info)
     environ["wsgi.input"] = BytesIO()
@@ -152,4 +187,4 @@ def _owned(kind: type) -> frozenset[str]:
     return frozenset(declared | _PARSED | {NEXT_ATTR})
 
 
-__all__ = ["hand_back", "visit_request", "visiting"]
+__all__ = ["Visit", "hand_back", "opened", "render_visit", "visit_request", "visiting"]

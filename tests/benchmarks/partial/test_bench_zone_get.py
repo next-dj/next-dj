@@ -9,7 +9,7 @@ import pytest
 from django.test import RequestFactory, override_settings
 from django.urls import resolve
 
-from next.forms import resolve_url_to_match, return_path
+from next.forms import return_path
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.pages.loaders import load_python_module_memo
 from next.pages.manager import page as page_singleton
@@ -292,7 +292,9 @@ class TestBenchLayerPost:
     """A POST from a layer, morphing the zone of the host page it opened over."""
 
     @pytest.mark.benchmark(group="partial.zone_get")
-    def test_layer_post_morphs_host_zone(self, tmp_path: Path, benchmark) -> None:
+    def test_layer_post_morphs_zone_of_host_url(
+        self, tmp_path: Path, benchmark
+    ) -> None:
         _photo_site(tmp_path, target=_PEEK, intercept=_PEEK)
         with routed(tmp_path):
             resolve("/photo/3/")
@@ -305,15 +307,7 @@ class TestBenchLayerPost:
                 )
                 host = return_path(request)
                 assert host is not None
-                origin = resolve_url_to_match(host, request)
-                assert origin is not None
-                envelope = (
-                    Patches(request)
-                    .morph(
-                        zone="peek", page=origin.page_path, url_kwargs=origin.url_kwargs
-                    )
-                    .envelope()
-                )
+                envelope = Patches(request).morph(zone="peek", page=host).envelope()
                 return json.dumps(envelope.ops[0].as_dict()).encode()
 
             assert b"peek 3" in run()

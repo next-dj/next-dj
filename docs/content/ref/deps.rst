@@ -138,7 +138,8 @@ Cache
 ~~~~~
 
 ``DependencyCache`` stores what a named ``Depends("name")`` and a ``Depends(factory)`` returned and the rows ``DObject`` loads, so each of them runs once per cache, within one render unit on a sync and an async render alike, see :ref:`topics-dependency-injection`.
-A form action dispatch binds its cache to the request through ``bind_dep_cache``, and ``render_dep_cache`` hands a render that cache, so a hook and the render it triggers share their providers.
+A form action dispatch binds its cache to the request through ``bind_dep_cache``, so the form hooks and the handler share their named dependencies.
+A render that follows the action binds a cache of its own to its visit, which ``render_dep_cache`` hands that render.
 
 .. automodule:: next.deps.cache
    :members:

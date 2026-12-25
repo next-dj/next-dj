@@ -1,6 +1,6 @@
 """The form page a POST names and the return page it sends its user back to."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -8,6 +8,7 @@ from django.urls import Resolver404, get_script_prefix, resolve
 
 from next.conf.sentinels import UNSET
 from next.deps import RESERVED_KEYS
+from next.pages.visits import Visit
 from next.requests import next_of
 from next.urlconfs import in_protocol
 from next.utils import decode_url_path, meta_key, redirect_or_fallback
@@ -23,6 +24,7 @@ from .uid import (
 
 if TYPE_CHECKING:
     from django.http import HttpRequest, HttpResponseRedirect
+    from django.urls import ResolverMatch
 
 
 _ORIGIN_KEY: Final = meta_key(ORIGIN_HEADER)
@@ -35,6 +37,8 @@ class OriginMatch:
     page_path: "Path | None"
     url_kwargs: dict[str, object]
     origin: str
+    resolved: "ResolverMatch | None" = field(default=None, compare=False, repr=False)
+    """The match of the URLconf, which a visit of the origin carries as its own."""
 
     @property
     def path(self) -> str:
@@ -43,6 +47,11 @@ class OriginMatch:
         Callers treating it as a page address, like the wizard step URL, need the path.
         """
         return self.origin.partition("?")[0]
+
+    @property
+    def visit(self) -> Visit:
+        """Return the visit of the origin URL."""
+        return Visit(self.origin, self.resolved)
 
 
 def filter_reserved_url_kwargs(url_kwargs: dict[str, object]) -> dict[str, object]:
@@ -88,6 +97,7 @@ def resolve_url_to_match(
         page_path=_page_path_from_view(match.func),
         url_kwargs=filter_reserved_url_kwargs(kwargs) if filter_reserved else kwargs,
         origin=url,
+        resolved=match,
     )
 
 
@@ -120,6 +130,11 @@ def form_origin(request: "HttpRequest") -> "OriginMatch | None":
     match = _posted_match(request)
     namespace.origin_match = match
     return match
+
+
+def visit_of(match: "OriginMatch | None") -> Visit:
+    """Return the visit of `match`, one keeping the path of the request without it."""
+    return Visit(None) if match is None else match.visit
 
 
 def return_path(request: "HttpRequest") -> str | None:
@@ -167,4 +182,5 @@ __all__ = [
     "resolve_url_to_page",
     "return_path",
     "url_kwargs_for_request",
+    "visit_of",
 ]

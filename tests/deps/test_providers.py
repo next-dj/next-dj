@@ -345,24 +345,24 @@ class TestBuiltinPriorityOrder:
     EXPECTED_ORDER: ClassVar[list[str]] = [
         "DependsProvider",
         "ContextByDefaultProvider",
-        "ContextByNameProvider",
         "FormProvider",
         "HttpRequestProvider",
         "UrlByAnnotationProvider",
-        "UrlKwargsProvider",
         "QueryParamProvider",
+        "ContextByNameProvider",
+        "UrlKwargsProvider",
     ]
 
     def test_builtin_priorities_are_pinned(self) -> None:
         """Each built-in provider declares its documented priority value."""
         assert DependsProvider.priority == 10
         assert ContextByDefaultProvider.priority == 20
+        assert FormProvider.priority == 21
+        assert HttpRequestProvider.priority == 22
+        assert UrlByAnnotationProvider.priority == 23
+        assert QueryParamProvider.priority == 24
         assert ContextByNameProvider.priority == 30
-        assert FormProvider.priority == 40
-        assert HttpRequestProvider.priority == 50
-        assert UrlByAnnotationProvider.priority == 60
         assert UrlKwargsProvider.priority == 70
-        assert QueryParamProvider.priority == 80
 
     def test_resolver_consults_builtins_in_priority_order(self) -> None:
         """The lazy auto-registry yields the built-in providers in priority order."""

@@ -26,23 +26,24 @@ from next.assets.collector import default_placeholders
 from next.assets.manager import get_asset_manager
 from next.assets.runtime import RESERVED_PAYLOAD_KEYS, html_finish
 from next.conf.router import router_enabled
-from next.conf.sentinels import UNSET
-from next.deps import bind_dep_cache, render_dep_cache
+from next.deps import render_dep_cache
 from next.diagnostics import FailureLog, type_name
 from next.forms.origin import (
+    OriginMatch,
     form_origin,
     resolve_url_to_match,
-    resolve_url_to_page,
     return_path,
+    visit_of,
 )
 from next.forms.uid import current_origin_path, posted_origin_path
 from next.pages import page as page_manager
 from next.pages.access import PageRefusal
+from next.pages.grants import admitted_visit
 from next.pages.metadata import resolve_metadata
 from next.pages.metadata.fold import fold_metadata
 from next.pages.metadata.normalize import normalize_metadata
 from next.pages.metadata.scope import contain_site_refusal, site_segment
-from next.pages.visits import visiting
+from next.pages.visits import Visit, render_visit
 from next.ports import marked_zones
 from next.seeding import JS_CONTEXT_KEY, JS_SERIALIZERS_KEY
 from next.serializers import BUILTIN
@@ -83,11 +84,10 @@ from .values import as_detail, as_target, as_text, as_value, unescaped
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
     from urllib.parse import SplitResult
 
     from next.assets.collector import AssetCollector
-    from next.conf.sentinels import Unset
-    from next.forms.origin import OriginMatch
     from next.pages.metadata import Metadata, MetadataDict, ResolvedMetadata, Text
     from next.pages.metadata.dicts import Url
     from next.pages.metadata.markers import Segment
@@ -192,15 +192,15 @@ def _admit(
     page_path: Path,
     request: HttpRequest,
     url_kwargs: dict[str, object],
-    visit_url: "str | Unset | None" = UNSET,
+    visit: Visit | None = None,
 ) -> None:
     """Raise `ForeignPageNotAuthorizedError` unless a page admits a visit of a URL.
 
-    Without `visit_url` the request is the visit. A 404 or a 400 is raised as is.
+    Without `visit` the request is the visit, its cache shared with the render. A
+    handler may have written before, so a `visit` reads no row the request loaded.
     """
-    outcome = page_manager.admits(
-        page_path, request, url_kwargs, render_dep_cache(request), visit_url=visit_url
-    )
+    cache = render_dep_cache(request) if visit is None else {}
+    outcome = page_manager.admits(page_path, request, url_kwargs, cache, visit=visit)
     if isinstance(outcome, PageRefusal):
         error = outcome.error
         if error is not None and not isinstance(error, PermissionDenied):
@@ -237,6 +237,32 @@ def _anchored(parts: "SplitResult") -> bool:
 def _request_base(request: HttpRequest) -> str:
     """Return the URL of `request` as a base, a leading `//` folded to one slash."""
     return "/" + current_origin_path(request).lstrip("/")
+
+
+def _own_visit(request: HttpRequest) -> Visit:
+    """Return the visit of the URL of `request`, a query only a GET keeps."""
+    url = _request_base(request) if request.method in {"GET", "HEAD"} else None
+    return Visit(url, request.resolver_match)
+
+
+def _added_kwargs(
+    match: OriginMatch | None, added: Mapping[str, object]
+) -> dict[str, object]:
+    """Return the kwargs of a URL with `added`, refusing a value the URL contradicts.
+
+    A guard reads the URL, so another value would render a page it never answered for.
+    """
+    given = {} if match is None else match.url_kwargs
+    clash = sorted(
+        name for name in added if name in given and added[name] != given[name]
+    )
+    if clash:
+        msg = (
+            f"Patches.morph(url_kwargs=...) contradicts the URL in page= on {clash}. "
+            "Pass the URL that names the page meant, without these kwargs."
+        )
+        raise ValueError(msg)
+    return {**given, **added}
 
 
 def _is_reserved_event(name: str) -> bool:
@@ -278,7 +304,7 @@ class Patches:
         self._origin: OriginMatch | None = None
         self._origin_resolved = False
         self._origin_authorized = False
-        self._origin_context: dict[str, object] | None = None
+        self._spread: Mapping[str, JsonSerializer | None] | None = None
         self._zone_context_index: int | None = None
         self._navigation: dict[str, Any] | None = None
 
@@ -413,10 +439,16 @@ class Patches:
         served = self._served_page(zone)
         if served is not None:
             request = self._require_request()
-            _admit(
-                served, request, self._origin_url_kwargs(), posted_origin_path(request)
+            origin = visit_of(self._origin_match())
+            _admit(served, request, self._origin_url_kwargs(), origin)
+        with self._origin_visit() as visit:
+            result = render_zone(
+                self._resolve_page_path() if served is None else served,
+                (zone,),
+                visit,
+                url_kwargs=self._origin_url_kwargs(),
+                overrides=dict(overrides) if overrides else None,
             )
-        result = self._render_zone(zone, overrides, served)
         self._collect_zone_assets(result)
         html = finished_zone(result.html[zone])
         self._append_morph({keys.ZONE: zone}, html, extract=False)
@@ -439,46 +471,37 @@ class Patches:
     ) -> "Patches":
         """Render a zone of a foreign page out of band, once that page admits a visit.
 
-        A page named by path has no URL, so its visit keeps the path of the request.
+        A URL gives the visit its query and kwargs, which `url_kwargs` may only add to.
+        A page named by path is visited at the posted origin, else where the request is.
         """
         zone = as_text("Patches.morph(zone=...)", zone)
         if not isinstance(page, Path):
             page = as_text("Patches.morph(page=...)", page)
         request = self._require_request()
-        foreign_path = self._foreign_page_path(page)
-        kwargs = dict(url_kwargs or {})
-        _admit(foreign_path, request, kwargs, None if isinstance(page, Path) else page)
+        foreign_path, match = self._foreign_page(page)
+        kwargs = _added_kwargs(match, url_kwargs or {})
+        named = match or self._origin_match()
+        visited = _own_visit(request) if named is None else named.visit
+        _admit(foreign_path, request, kwargs, visited)
         if page_manager.renders(foreign_path):
             raise DynamicForeignPageError(foreign_path)
-        result = self._render_foreign_zone(foreign_path, zone, request, kwargs)
+        with admitted_visit(request, visited) as visit:
+            result = render_zone(foreign_path, (zone,), visit, url_kwargs=kwargs)
         self._collect_zone_assets(result)
         html = finished_zone(result.html[zone])
         self._append_morph({keys.ZONE: zone}, html, extract=False)
         return self
 
-    def _foreign_page_path(self, page: "Path | str") -> "Path":
-        """Return the page path named by a path or a URL of the foreign page."""
+    def _foreign_page(self, page: "Path | str") -> "tuple[Path, OriginMatch | None]":
+        """Return the file of a foreign page and the match of the URL that names it."""
         if isinstance(page, Path):
-            return page
-        resolved = self._page_path_for_url(page)
-        if resolved is None:
+            return page, None
+        match = resolve_url_to_match(_page_address(page), self._require_request())
+        page_path = None if match is None else match.page_path
+        if page_path is None:
             msg = f'No page resolves the URL "{page}" for an out-of-band morph.'
             raise LookupError(msg)
-        return resolved
-
-    def _page_path_for_url(self, url: str) -> "Path | None":
-        """Resolve a URL of a foreign page to its page path through the URLconf."""
-        return resolve_url_to_page(url, self._require_request())
-
-    def _render_foreign_zone(
-        self,
-        foreign_path: "Path",
-        zone: str,
-        request: HttpRequest,
-        url_kwargs: dict[str, Any],
-    ) -> "ZoneRenderResult":
-        """Render the named zone of an already authorized foreign page."""
-        return render_zone(foreign_path, (zone,), request, url_kwargs=url_kwargs)
+        return page_path, match
 
     def morph_url(
         self, href: "Url", *zones: "Text", history: HistoryMode = "push"
@@ -507,8 +530,10 @@ class Patches:
         if page_manager.renders(page_path):
             raise DynamicForeignPageError(page_path)
         url_kwargs = dict(match.url_kwargs)
-        with visiting(request, address) as visit, marked_zones(request, address):
-            bind_dep_cache(visit, {})
+        with (
+            render_visit(request, Visit(address, match.resolved)) as visit,
+            marked_zones(request, address),
+        ):
             _admit(page_path, visit, url_kwargs)
             result = render_zone(page_path, names, visit, url_kwargs=url_kwargs)
             bodies = [finished_zone(result.html[name]) for name in names]
@@ -759,7 +784,9 @@ class Patches:
             }
             self._ops.append(Patch(op="meta", extras=extras))
             return self
-        with visiting(self._require_request(), self._head_address(match)) as visit:
+        address = self._head_address(match)
+        here = match.resolved if address.partition("?")[0] == match.path else None
+        with render_visit(self._require_request(), Visit(address, here)) as visit:
             origin_fold = self._fold_head(
                 page_path,
                 dict(match.url_kwargs),
@@ -1022,9 +1049,8 @@ class Patches:
             return
         page_path = self._resolve_page_path()
         request = self._require_request()
-        _admit(
-            page_path, request, self._origin_url_kwargs(), posted_origin_path(request)
-        )
+        visit = visit_of(self._origin_match())
+        _admit(page_path, request, self._origin_url_kwargs(), visit)
         self._origin_authorized = True
 
     def _served_page(self, zone: str) -> "Path | None":
@@ -1053,36 +1079,16 @@ class Patches:
         match = self._origin_match()
         return dict(match.url_kwargs) if match is not None else {}
 
+    def _origin_visit(self) -> "AbstractContextManager[HttpRequest]":
+        """Return the block one render of the origin page runs in."""
+        return admitted_visit(self._require_request(), visit_of(self._origin_match()))
+
     def _origin_render_context(self) -> dict[str, object]:
-        """Return a copy of the origin page render context, built once per builder."""
-        context = self._origin_context
-        if context is None:
-            context = page_manager.build_render_context(
-                self._resolve_page_path(),
-                self._require_request(),
-                self._origin_url_kwargs(),
+        """Return the render context of the origin page, built on a visit of its own."""
+        with self._origin_visit() as visit:
+            return page_manager.build_render_context(
+                self._resolve_page_path(), visit, self._origin_url_kwargs()
             )
-            self._origin_context = context
-        return dict(context)
-
-    def _render_zone(
-        self,
-        zone: str,
-        overrides: "Mapping[str, Any] | None",
-        served: "Path | None" = None,
-    ) -> "ZoneRenderResult":
-        """Render the named zone of the serving page, else of the origin page.
-
-        Only the context callables a zone GET of the zone runs are run for it.
-        """
-        page_path = self._resolve_page_path() if served is None else served
-        return render_zone(
-            page_path,
-            (zone,),
-            self._require_request(),
-            url_kwargs=self._origin_url_kwargs(),
-            overrides=dict(overrides) if overrides else None,
-        )
 
     def _published_serializers(self) -> "Mapping[str, JsonSerializer | None]":
         """Return the serialize=True names of the origin page with their serializers.
@@ -1092,12 +1098,15 @@ class Patches:
         published = page_manager.contexts.published(self._resolve_page_path())
         if published is not None:
             return published
-        context = self._origin_render_context()
-        names = cast("Mapping[str, object]", context.get(JS_CONTEXT_KEY, {}))
-        chosen = cast(
-            "Mapping[str, JsonSerializer]", context.get(JS_SERIALIZERS_KEY, {})
-        )
-        return {name: chosen.get(name) for name in names}
+        spread = self._spread
+        if spread is None:
+            context = self._origin_render_context()
+            names = cast("Mapping[str, object]", context.get(JS_CONTEXT_KEY, {}))
+            chosen = cast(
+                "Mapping[str, JsonSerializer]", context.get(JS_SERIALIZERS_KEY, {})
+            )
+            spread = self._spread = {name: chosen.get(name) for name in names}
+        return spread
 
     def _collect_zone_assets(self, result: "ZoneRenderResult") -> "Patches":
         """Record the URL-form and inline-form assets a zone body collected.

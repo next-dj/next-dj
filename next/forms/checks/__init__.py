@@ -43,6 +43,7 @@ from .wizards import (
     check_wizard_step_actions,
     check_wizard_step_field_collisions,
     check_wizard_step_file_fields,
+    check_wizard_step_formsets,
     check_wizard_url_param_route,
 )
 
@@ -83,5 +84,6 @@ __all__ = [
     "check_wizard_step_actions",
     "check_wizard_step_field_collisions",
     "check_wizard_step_file_fields",
+    "check_wizard_step_formsets",
     "check_wizard_url_param_route",
 ]

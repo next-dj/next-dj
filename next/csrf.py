@@ -29,7 +29,7 @@ from next.conf.sentinels import UNSET, Unset
 from next.conf.shapes import alternatives, member, require
 from next.diagnostics import FailureLog
 from next.permissions.access import open_view
-from next.requests import cross_site, held_next, next_of
+from next.requests import CSRF_HELD_META, cross_site, held_next, next_of
 from next.site.headers import ROBOTS_HEADER
 from next.urlconfs import UrlPlace, url_place
 from next.utils import request_header
@@ -44,9 +44,8 @@ _failures = FailureLog(logger)
 CSRF_URL_NAME: Final = "csrf"
 """The name the token endpoint answers under in the `next` namespace."""
 
-_HELD_META: Final = "CSRF_COOKIE"
 _SENT_META: Final = "CSRF_COOKIE_NEEDS_UPDATE"
-"""The `META` keys a token read sets, which no other module names.
+"""The `META` key a token read raises beside its secret, which only this module names.
 
 Django documents neither, so `token_contract` checks them against `get_token`.
 """
@@ -158,7 +157,7 @@ def token_contract() -> str | None:
     probe = HttpRequest()
     get_token(probe)
     meta = probe.META
-    if isinstance(meta.get(_HELD_META), str) and meta.get(_SENT_META) is True:
+    if isinstance(meta.get(CSRF_HELD_META), str) and meta.get(_SENT_META) is True:
         return None
     return (
         "django.middleware.csrf.get_token no longer sets META['CSRF_COOKIE'] and "
@@ -177,7 +176,7 @@ def require_token_contract() -> None:
 
 def token_secret(request: HttpRequest) -> str | None:
     """Return the CSRF secret `request` holds, `None` before one was read or made."""
-    secret: str | None = request.META.get(_HELD_META)
+    secret: str | None = request.META.get(CSRF_HELD_META)
     return secret
 
 
@@ -194,7 +193,7 @@ def seed_secret(request: HttpRequest) -> None:
 
     A later token read raises the flag again, so only a response showing one sets it.
     """
-    if _HELD_META not in request.META:
+    if CSRF_HELD_META not in request.META:
         get_token(request)
         del request.META[_SENT_META]
 
@@ -202,7 +201,7 @@ def seed_secret(request: HttpRequest) -> None:
 def carry_token(source: HttpRequest, target: HttpRequest) -> None:
     """Copy the token state of `source` to `target`, whose response sets the cookie."""
     held = source.META
-    for key in (_HELD_META, _SENT_META):
+    for key in (CSRF_HELD_META, _SENT_META):
         if key in held:
             target.META[key] = held[key]
 

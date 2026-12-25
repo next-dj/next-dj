@@ -12,6 +12,7 @@ from next.checks import NEXT, register
 from next.checks.common import RegistrationSubject, RunMemo, registration_file_errors
 from next.deps.errors import DependencyCycleError
 from next.deps.introspect import cached_type_hints
+from next.deps.reads import Analysis
 from next.deps.resolver import current_resolver
 from next.discovery import (
     discover_page_registrations,
@@ -20,12 +21,16 @@ from next.discovery import (
 )
 from next.introspect import HINT_ERRORS, callable_name
 from next.pages.codes import (
+    E_CONTEXT_CYCLE,
     E_PAGE_CONTEXT_UNCOLLECTED,
     E_PAGE_KEYLESS_CONTEXT_NOT_DICT,
     E_PAGE_KEYLESS_CONTEXT_REPEATED,
     W_CONTEXT_ASYNC_CYCLE,
+    W_CONTEXT_INHERITED_READ_KEPT,
     W_CONTEXT_SYNC_READS_ASYNC,
 )
+from next.pages.errors import PageContextCycleError
+from next.pages.loaders import PAGE_MODULE, in_page_tree
 from next.pages.manager import page
 
 from .access import tree_pages
@@ -228,6 +233,66 @@ def check_single_keyless_context(*args: object, **kwargs: object) -> list[CheckM
     return errors
 
 
+def _declaring_files() -> list[tuple[Path, tuple[ContextBinding, ...]]]:
+    """Return each `page.py` of the routed trees with its `@context`, body or not.
+
+    A file with no body routes nothing, while the pages below run what it passes down.
+    """
+    tree_pages()
+    return [
+        (file_path, bindings)
+        for file_path, bindings in sorted(page.context_bindings().items())
+        if file_path.name == PAGE_MODULE and in_page_tree(file_path.parent)
+    ]
+
+
+@register(Tags.templates, NEXT)
+def check_context_cycles(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Refuse callables of a file reading each other in a circle (`next.pages.E063`)."""
+    cycles = (page.contexts.cycle(file_path) for file_path, _ in _declaring_files())
+    return [
+        E_CONTEXT_CYCLE.emit(
+            str(PageContextCycleError(cycle.keys, cycle.file_path)),
+            obj=str(cycle.file_path),
+        )
+        for cycle in cycles
+        if cycle is not None
+    ]
+
+
+def _kept_reads(bindings: tuple[ContextBinding, ...]) -> list[tuple[str, list[str]]]:
+    """Return each inheritable callable reading keys its own page keeps, with them."""
+    kept = {binding.key for binding in bindings if not binding.inherits}
+    analysis = Analysis(current_resolver())
+    return [
+        (binding.name, sorted(keys))
+        for binding in bindings
+        if binding.inherits
+        and (keys := analysis.callable_reads(binding.func, frozenset()).keys & kept)
+    ]
+
+
+@register(Tags.templates, NEXT)
+def check_inheritable_reads(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Warn of an inheritable callable reading a key its page keeps (`next.pages.W034`).
+
+    The inheritable ones run first and alone below, so the key is never there for them.
+    """
+    return [
+        W_CONTEXT_INHERITED_READ_KEPT.emit(
+            f"The inheritable @context callable '{name}' of {file_path} reads "
+            f"{', '.join(map(repr, keys))}, which the same file gives without "
+            "inherit_context=True, so the callable runs before it and takes a value "
+            "from elsewhere or its default.",
+            hint="Declare the callable that gives the key inherit_context=True, or "
+            "annotate a parameter meant for a URL segment with DUrl[...].",
+            obj=str(file_path),
+        )
+        for file_path, bindings in _declaring_files()
+        for name, keys in _kept_reads(bindings)
+    ]
+
+
 def _async_pages() -> list[Path]:
     """Return every routed `page.py` whose render runs an async context callable."""
     return [
@@ -314,8 +379,10 @@ __all__ = [
     "annotation_mismatch",
     "check_async_context_reads",
     "check_async_dependency_cycles",
+    "check_context_cycles",
     "check_context_functions",
     "check_context_registration_files",
+    "check_inheritable_reads",
     "check_single_keyless_context",
     "load_routed_pages",
     "load_wrapped_pages",

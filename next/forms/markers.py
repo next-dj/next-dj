@@ -43,7 +43,7 @@ def _annotated_form_class(annotation: object) -> type | None:
 class FormProvider(RegisteredParameterProvider):
     """Inject a `form` instance matching the annotation or the parameter name `form`."""
 
-    priority = 40
+    priority = 21
     blocking = False
 
     @override
