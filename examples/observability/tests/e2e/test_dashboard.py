@@ -145,12 +145,15 @@ def test_the_polling_zone_refreshes_its_counters_on_its_own(
     page.clock.install()
     page.goto(base_url)
     wait_for_runtime(page)
+    expect(busiest_widget(page)).to_have_attribute("data-next-state", "ready")
     stop_clock(page)
     before = stat_number(page, "Pages rendered")
 
     for _ in range(3):
+        seen = applied_count(page)
         with page.expect_response(is_totals_poll):
             page.clock.run_for(5_000)
+        wait_for_apply(page, seen)
 
     expect(stat(page, "Pages rendered")).not_to_have_text(str(before))
     polls = next_probe.partial_requests(zone=TOTALS_ZONE)
