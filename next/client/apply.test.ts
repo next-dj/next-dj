@@ -1931,14 +1931,40 @@ describe("Applier morph verb", () => {
     expect(forms[1]!.textContent).toBe("B");
   });
 
-  it("falls back to the first uid match when the key is absent from the root", () => {
-    document.body.innerHTML = '<form data-next-action="u1"><i>A</i></form>';
-    const { applier } = makeApplier();
+  it.each([
+    ["the form without a key when no form has the key", ["a", null], ["A", "hit"]],
+    ["the form with the key ahead of one without any", [null, "3"], ["A", "hit"]],
+    ["no form when every one has another key", ["a", "b"], ["A", "B"]],
+  ])("resolves the form of a keyed request to %s", (_name, keys, texts) => {
+    document.body.innerHTML = keys
+      .map((key, at) => {
+        const attr = key === null ? "" : `data-next-key="${key}"`;
+        return `<form data-next-action="u1" ${attr}><b>${"AB"[at]!}</b></form>`;
+      })
+      .join("");
+    const { applier, dispatched } = makeApplier();
     applier.apply(
       envelope([{ op: "inner", target: { form: "u1" }, html: "<i>hit</i>" }]),
-      { key: "missing" },
+      { key: "3" },
     );
-    expect(document.querySelector('[data-next-action="u1"]')!.textContent).toBe("hit");
+    const forms = [...document.querySelectorAll("form")];
+    expect(forms.map((form) => form.textContent)).toEqual(texts);
+    expect(dispatched.filter((d) => d.event === "partial:error")).toEqual([]);
+  });
+
+  it.each([
+    ["the row of its key", "b", ["b"]],
+    ["no row of another key", "3", []],
+  ])("resolves a field of a keyed request to %s", (_name, key, removed) => {
+    const row = (name: string): string =>
+      `<form data-next-action="u1" data-next-key="${name}"><input name="f"></form>`;
+    document.body.innerHTML = row("a") + row("b");
+    const { applier } = makeApplier();
+    applier.apply(envelope([{ op: "remove", target: { field: ["u1", "f"] } }]), {
+      key,
+    });
+    const bare = [...document.querySelectorAll("form:not(:has(input))")];
+    expect(bare.map((form) => form.getAttribute("data-next-key"))).toEqual(removed);
   });
 
   it("extract carves the form instance matching the request key", () => {
@@ -2225,7 +2251,8 @@ describe("Applier layer, toast, and url verbs", () => {
       open: (opener, href, zone) =>
         calls.push({ verb: "open", args: [opener, href, zone] }),
       close: (detail) => calls.push({ verb: "close", args: [detail] }),
-      head: (patch, page) => calls.push({ verb: "head", args: [patch, page] }),
+      head: (patch, owner, page) =>
+        calls.push({ verb: "head", args: [patch, owner, page] }),
       toast: (text, variant) => {
         calls.push({ verb: "toast", args: [text, variant] });
         return document.createElement("div");
@@ -2341,18 +2368,19 @@ describe("Applier layer, toast, and url verbs", () => {
     });
   });
 
-  it("meta hands the head and the envelope's page to the stack", () => {
+  it("meta hands the head, the address and the page of the envelope to the stack", () => {
     const { applier, calls } = makeLayerApplier();
-    applier.apply(envelope([{ op: "meta", title: "Inbox (3)" }]), { page: "/inbox/" });
+    const page = document.body;
+    applier.apply(envelope([{ op: "meta", title: "Inbox (3)" }]), { owner: "/inbox/" });
     applier.apply(envelope([{ op: "meta", title: "Live", robots: null }]), {
-      page: "/a/",
+      page,
       owner: "/b/",
     });
     applier.apply(envelope([{ op: "meta", title: "Saved" }]));
     expect(calls).toEqual([
-      { verb: "head", args: [{ title: "Inbox (3)" }, "/inbox/"] },
-      { verb: "head", args: [{ title: "Live", robots: null }, "/b/"] },
-      { verb: "head", args: [{ title: "Saved" }, undefined] },
+      { verb: "head", args: [{ title: "Inbox (3)" }, "/inbox/", undefined] },
+      { verb: "head", args: [{ title: "Live", robots: null }, "/b/", page] },
+      { verb: "head", args: [{ title: "Saved" }, undefined, undefined] },
     ]);
   });
 
@@ -2365,7 +2393,10 @@ describe("Applier layer, toast, and url verbs", () => {
       ]),
     );
     expect(calls).toEqual([
-      { verb: "head", args: [{ title: "Second", description: "kept" }, undefined] },
+      {
+        verb: "head",
+        args: [{ title: "Second", description: "kept" }, undefined, undefined],
+      },
     ]);
   });
 
@@ -2376,11 +2407,11 @@ describe("Applier layer, toast, and url verbs", () => {
         { op: "meta", title: "Page 2" },
         { op: "url", href: "/list/?page=2" },
       ]),
-      { page: "/list/?page=2" },
+      { owner: "/list/?page=2" },
     );
     expect(calls).toEqual([
       { verb: "push", args: [resolved("/list/?page=2")] },
-      { verb: "head", args: [{ title: "Page 2" }, undefined] },
+      { verb: "head", args: [{ title: "Page 2" }, undefined, undefined] },
     ]);
   });
 
@@ -2501,13 +2532,13 @@ describe("Applier layer.close shuts the layer its request came from", () => {
   it.each<[string, (opened: Opened) => ApplyOptions, string[], boolean[]]>([
     [
       "the lower layer a sender inside it names",
-      ({ lower }) => ({ layer: lower }),
+      ({ lower }) => ({ page: lower }),
       ["dismissed parent", "accepted 1"],
       [false, false],
     ],
     [
-      "no layer for a sender outside every layer, whatever its page",
-      () => ({ layer: null, owner: "/b/" }),
+      "no layer for a sender outside every layer, whatever its address",
+      () => ({ page: document.body, owner: "/b/" }),
       [],
       [true, true],
     ],
@@ -2557,11 +2588,15 @@ describe("Applier layer.close shuts the layer its request came from", () => {
 
 describe("Applier page-scoped zone resolve", () => {
   function makeRecordingApplier() {
-    const pages: (string | undefined)[] = [];
+    const asked: [page: Element | undefined, alone: boolean][] = [];
     const layers = stubBridge({
-      resolveZone: (name, root, page) => {
-        pages.push(page);
+      resolveZone: (name, root, page, alone = false) => {
+        asked.push([page, alone]);
         return root.querySelector(`[data-next-zone="${name}"]`);
+      },
+      resolveSelector: (selector, root, page, alone = false) => {
+        asked.push([page, alone]);
+        return root.querySelector(selector);
       },
     });
     const applier = applierOf({
@@ -2570,34 +2605,66 @@ describe("Applier page-scoped zone resolve", () => {
       document,
       layers: () => layers,
     });
-    return { applier, pages };
+    return { applier, asked };
   }
 
   beforeEach(() => {
     document.body.innerHTML = "";
   });
 
-  it("threads the fetched page of a zone GET into the layer resolve", () => {
+  it("threads the page of an envelope into the layer resolve", () => {
     document.body.innerHTML = '<div data-next-zone="z">old</div>';
-    const { applier, pages } = makeRecordingApplier();
+    const { applier, asked } = makeRecordingApplier();
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]), {
-      page: "/host/",
+      page: document.body,
     });
-    expect(pages).toEqual(["/host/"]);
+    expect(asked).toEqual([[document.body, false]]);
     expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe("new");
   });
 
   it("a direct apply resolves zones with no page", () => {
     document.body.innerHTML = '<div data-next-zone="z">old</div>';
-    const { applier, pages } = makeRecordingApplier();
+    const { applier, asked } = makeRecordingApplier();
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]));
-    expect(pages).toEqual([undefined]);
+    expect(asked).toEqual([[undefined, false]]);
+  });
+
+  describe("of an answer sent from one page about a zone found on another", () => {
+    const found = document.createElement("dialog");
+    const sender = document.createElement("dialog");
+    const close = { op: "layer.close" };
+
+    it.each<[string, Target, unknown[], [Element, boolean]]>([
+      ["a zone the request named, only where it was", { zone: "z" }, [], [found, true]],
+      ["any other zone, from the sender on", { zone: "y" }, [], [sender, false]],
+      ["a form, only by the sender", { form: "u1" }, [], [sender, true]],
+      ["a field, only by the sender", { field: ["u1", "f"] }, [], [sender, true]],
+      [
+        "a zone the request named, from the sender on once the answer closes its layer",
+        { zone: "z" },
+        [close],
+        [sender, false],
+      ],
+      [
+        "a form, from the sender on once the answer closes its layer",
+        { form: "u1" },
+        [close],
+        [sender, false],
+      ],
+    ])("looks for %s", (_name, target, ops, wanted) => {
+      const { applier, asked } = makeRecordingApplier();
+      applier.apply(envelope([{ op: "remove", target }, ...ops]), {
+        page: sender,
+        pages: new Map([["z", found]]),
+      });
+      expect(asked).toEqual([wanted]);
+    });
   });
 
   it("resolves the boundaries of before-apply only when read, against the same page", () => {
     document.body.innerHTML =
       '<div data-next-zone="z"><i data-next-boundary="b"></i></div>';
-    const { applier, pages } = makeRecordingApplier();
+    const { applier, asked } = makeRecordingApplier();
     const read: Element[][] = [];
     document.addEventListener(
       "partial:before-apply",
@@ -2605,10 +2672,13 @@ describe("Applier page-scoped zone resolve", () => {
       { once: true },
     );
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]), {
-      page: "/host/",
+      page: document.body,
     });
     expect(read).toEqual([[expect.objectContaining({ tagName: "I" })]]);
-    expect(pages).toEqual(["/host/", "/host/"]);
+    expect(asked).toEqual([
+      [document.body, false],
+      [document.body, false],
+    ]);
   });
 });
 

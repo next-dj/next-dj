@@ -96,6 +96,7 @@ The tag compiles each one to a ``data-next-*`` attribute the client runtime read
      - ``data-next-validate``
      - The switch that turns on client-side validation on blur.
        The value is not read, so omitting the argument is the only way to keep validation off.
+       A repeated form needs ``key=`` beside it, see :doc:`/content/topics/partial-rendering/scenarios`.
    * - ``trigger``
      - ``data-next-trigger``
      - The event that triggers a partial submission.
@@ -107,7 +108,8 @@ The tag compiles each one to a ``data-next-*`` attribute the client runtime read
      - The zone the partial response replaces.
    * - ``key``
      - ``data-next-key``
-     - The match key that names the form instance among repeated forms, so a partial morph lands on the submitted copy.
+     - The match key that names the form instance among repeated forms, so the answer to a submission or an inline validation lands on the copy that sent it.
+       The value stays the same from one render of a form to the next, across the steps of a wizard too, because an answer whose form carries another key changes nothing and fires ``partial:error``.
 
 See :doc:`/content/ref/partial-protocol` for the attribute semantics and :doc:`/content/topics/partial-rendering/index` for the topic.
 
@@ -132,9 +134,9 @@ A submit that ``form.requestSubmit(button)`` fires takes the same path with ``bu
 Submits of one form that overlap keep the form marked until the last of them settles, and a request that still holds the form as a zone keeps its ``aria-busy``.
 
 A second submit of a form whose request is still in flight is dropped before it leaves, so a double click or a second Enter sends one request and the marks stay those of the first.
-The lock is held per action and ``data-next-key`` together, so the repeated forms of a list that carry different keys post side by side, each with its own marks and events.
-Forms that share both the action and the key, or carry no key at all, share one lock, and a submit of one while another is in flight is dropped the same way as a second press, with no marks and no events.
-``Next.partial.submit({ action, key })`` locks on the same pair.
+The lock is held per page on screen, action, and ``data-next-key`` together, so the repeated forms of a list that carry different keys, and one form on the page and in a layer over it, post side by side, each with its own marks and events.
+Forms of one page that share both the action and the key, or carry no key at all, share one lock, and a submit of one while another is in flight is dropped the same way as a second press, with no marks and no events.
+``Next.partial.submit({ action, key, from })`` locks on the page of ``from``, the action, and the key.
 The runtime leaves the button enabled, since disabling the focused button moves the focus away and a keyboard user loses the place.
 
 No framework CSS is applied, so a stylesheet turns the marks into feedback.

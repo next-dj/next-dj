@@ -7,6 +7,8 @@ import {
   CONTENT_TYPE,
   EVENT_STREAM,
   HEADER_ACCEPT,
+  HEADER_IDEMPOTENCY,
+  HEADER_ORIGIN,
   HEADER_PROTOCOL,
   HEADER_REQUEST_ID,
   HEADER_VERSION,
@@ -24,14 +26,17 @@ import {
   newId,
   now,
   pageKey,
+  pageOf,
   sameOrigin,
   says,
+  screenKey,
   stamp,
   stamped,
 } from "./protocol";
 import type { PageUrl, PartialError, RequestKind, WireTransport } from "./protocol";
 import { defaultClock, defaultFetch } from "./adapters";
 import type { Applied, ApplyOptions, BeforeApply, Envelope } from "./apply";
+import type { LayerStack } from "./layers";
 import type { Act, Leaves } from "./leave";
 
 const SAFE_METHODS = new Set(["GET", "HEAD"]);
@@ -137,25 +142,25 @@ export interface WireRequest {
   // Resolved by the producer as it reads the URL, so a later push cannot move it.
   url: PageUrl;
   method?: string;
-  // A mutation locks on the form uid and key, and a safe GET queues on its named queue
-  // or on url and zone. Absent both, the request runs unqueued and unlocked.
+  // A mutation locks on the page of from, the form uid and the key. Without a uid it runs
+  // unlocked.
   uid?: string;
-  // The X-Next-Zone value, absent when the answer addresses the whole page.
-  zone?: string;
-  // The queue and abort identity, defaulting to the zone. An inline validation names
-  // its own key, and the zone it declares is still sent as the header.
-  queue?: string;
+  // The X-Next-Zone value, absent when the answer addresses the whole page. The newest
+  // GET of a zone of one page aborts the older one.
+  zone?: string | undefined;
+  // The queue and abort identity that stands in for the zones. An inline validation names
+  // its form, and the zone it declares is still sent as the header.
+  queue?: string | Element;
   headers?: Record<string, string>;
   body?: BodyInit;
   // An inline validation uses a POST to send the body but mutates nothing, so it
   // joins the abortable queue and skips the mutation lock.
   abortable?: boolean;
   // The initiating form's data-next-key, threaded to apply for a repeated form.
-  key?: string;
-  // The page a mutation was submitted from, which receives the meta op of the reply.
-  owner?: string | undefined;
-  // The dialog of the sending element, null outside every layer, the one a close shuts.
-  layer?: Element | null | undefined;
+  key?: string | null;
+  // The element the request is sent from. Its layer, or the base page outside every one,
+  // is the page whose zones, title and close the answer addresses first.
+  from?: Element | undefined;
   transport?: WireTransport;
   wait?: boolean | "latest";
   navigate?: boolean;
@@ -175,13 +180,13 @@ export interface EnvelopeOptions {
   response: Response;
   // The dirty counter at fetch time, so a field touched later survives its response.
   snapshot: number;
-  key: string | undefined;
-  // The URL a safe zone GET fetched, absent on mutations.
-  page: string | undefined;
-  // The page a mutation was submitted from.
+  key: string | null | undefined;
+  // The URL a safe zone GET fetched, or the page a mutation was submitted from.
   owner: string | undefined;
-  // The dialog the request was sent from, absent for a caller that named none.
-  layer: Element | null | undefined;
+  // The page the request was sent from, absent for a caller that named none.
+  page: Element | undefined;
+  // The page each zone the request named was found on.
+  pages: ReadonlyMap<string, Element>;
   visit: NonNullable<ApplyOptions["visit"]>;
   load: ApplyOptions["load"];
   leads: ApplyOptions["leads"];
@@ -254,19 +259,28 @@ export interface WireDeps {
     init: RequestInit,
     csrf?: string,
   ) => Promise<Reply | string | undefined> | undefined;
-  resolveZone: (name: string, root: ParentNode, page?: string) => Element | null;
+  // The pages on screen, which name the page, the host and the zones of an element.
+  layers: () => Pick<LayerStack, "resolveZone" | "showing" | "urlFor" | "hostFor">;
   reader: () => StreamReader | undefined;
   // The jitter source of the overload backoff.
   random?: () => number;
 }
 
-// The lock identity of a mutation, its action and the instance of the form posting it,
-// so the rows of a repeated form post side by side. A space appears in neither part.
-const lockOf = ({
-  uid,
-  key = "",
-}: Pick<WireRequest, "uid" | "key">): string | undefined =>
-  uid === undefined ? undefined : `${uid} ${key}`;
+// The lock identity of a mutation, the page, the action and the instance of the form
+// posting it, so the rows of a repeated form, and one form on two pages, post side by
+// side. A space appears in no part.
+const lockOf = ({ uid, key, from }: Pick<WireRequest, "uid" | "key" | "from">) =>
+  screenKey(from, `${uid} ${key ?? ""}`);
+
+// The hold a request has on its queue or on a zone. lose gives up one zone, or the whole
+// request when none is named, and path is where the page of the zone was as it left.
+interface Claim {
+  lose: (zone?: string) => void;
+  path?: string | undefined;
+}
+
+/** The page an answer belongs to, read as its request leaves. */
+type Sender = Pick<EnvelopeOptions, "page" | "owner" | "pages">;
 
 /** Shapes requests, classifies responses, and queues them per target. */
 export class Wire {
@@ -285,18 +299,18 @@ export class Wire {
   readonly #rememberRequestId: (id: string) => void;
   readonly #forgetRequestId: (id: string) => void;
   readonly #tunnel: WireDeps["tunnel"];
-  readonly #resolveZone: WireDeps["resolveZone"];
+  readonly #layers: WireDeps["layers"];
   readonly #reader: WireDeps["reader"];
   readonly #random: () => number;
 
-  // Latest-wins per-target GET queues and the mutation lock per uid and key. A queue
-  // holds only its in-flight request, so a key goes once it settles or is aborted.
-  readonly #queues = new Map<string, AbortController>();
-  readonly #claims = new Map<string, (zone: string) => void>();
+  // The newest request of each named queue and of each zone of each page on screen. Only
+  // what is in flight stays, so a key goes once its request settles or is aborted.
+  readonly #claims = new Map<string | Element, Claim>();
   readonly #busy = new Map<string, ((go: boolean) => void)[]>();
   readonly #parseHooks = new Map<string, ParseHook>();
-  // The elements each queued request fills, so a sweep can stop the ones left orphaned.
-  readonly #fills = new WeakMap<AbortController, Element[]>();
+  // Every abortable request in flight with the elements it fills, so a sweep can stop the
+  // ones left orphaned.
+  readonly #fills = new Map<AbortController, Element[]>();
   // The overload breaker per origin, open until its time, struck once per overload in a
   // row. Every request reports its answer here and every background or speculative one
   // holds back while it is open.
@@ -320,12 +334,11 @@ export class Wire {
     this.#rememberRequestId = deps.rememberRequestId;
     this.#forgetRequestId = deps.forgetRequestId;
     this.#tunnel = deps.tunnel;
-    this.#resolveZone = deps.resolveZone;
+    this.#layers = deps.layers;
     this.#reader = deps.reader;
     this.#random = deps.random ?? (() => Math.random());
     TEST: this._reset = () => {
-      for (const controller of this.#queues.values()) controller.abort();
-      this.#queues.clear();
+      for (const controller of this.#fills.keys()) controller.abort();
       for (const waiters of this.#busy.values())
         for (const resume of waiters.splice(0)) resume(false);
       this.#busy.clear();
@@ -351,46 +364,28 @@ export class Wire {
   }
 
   /** Whether a mutation of the same action and form instance is still in flight. */
-  locked(request: Pick<WireRequest, "uid" | "key">): boolean {
-    return this.#busy.has(lockOf(request) ?? "");
-  }
-
-  /** The queue identity of a zone, the path of its page on this origin and its name. */
-  #zoneKey(url: string, zone: string): string {
-    return `${pageKey(url, this.#document).split("?")[0]} ${zone}`;
+  locked(request: Pick<WireRequest, "uid" | "key" | "from">): boolean {
+    return this.#busy.has(lockOf(request));
   }
 
   /**
-   * Abort the in-flight request on a queue without starting a new one, so a form submit
-   * can cancel its own inline validation and a late reply to it is dropped.
+   * Abort the in-flight request on a named queue without starting a new one, so a form
+   * submit can cancel its own inline validation and a late reply to it is dropped.
    */
-  abort(key: string): void {
-    this.#queues.get(key)?.abort();
-    this.#queues.delete(key);
+  abort(queue: string | Element): void {
+    this.#claims.get(queue)?.lose();
   }
 
   /**
-   * Abort every queued request whose targets have all left the document.
+   * Abort every queued request whose targets have all left the document or sit in root.
    *
-   * A navigation that replaced a zone or a boundary frees the server slot its still
-   * streaming answer holds, instead of reading it to the end for nothing.
+   * A closed layer or a navigation that replaced a zone frees the server slot the answer
+   * holds. A mutation queues nowhere and goes on.
    */
-  sweep(): void {
-    for (const [key, controller] of this.#queues) {
-      const fills = this.#fills.get(controller);
-      if (fills?.length && fills.every((el) => !el.isConnected)) this.abort(key);
-    }
-  }
-
-  /**
-   * Abort every queued request that fills an element inside root, a closing layer.
-   *
-   * Its page is gone from the stack, so a late answer would resolve its zones top down
-   * and morph a same-named zone of another page. A mutation queues nowhere and goes on.
-   */
-  abortWithin(root: Element): void {
-    for (const [key, controller] of this.#queues)
-      if (this.#fills.get(controller)?.some((el) => root.contains(el))) this.abort(key);
+  sweep(root?: Element): void {
+    for (const [controller, fills] of this.#fills)
+      if (fills.length && fills.every((el) => !el.isConnected || root?.contains(el)))
+        controller.abort();
   }
 
   /**
@@ -536,9 +531,18 @@ export class Wire {
     const method = (request.method ?? "GET").toUpperCase();
     const safe = SAFE_METHODS.has(method);
     const lock = lockOf(request);
+    const { from } = request;
+    const layers = this.#layers();
+    const reads = safe && request.zone !== undefined;
+    // Read now, so the reply of a submit closes the layer it came from.
+    const page = from ? pageOf(from) : reads ? layers.showing(request.url) : undefined;
+    const owner = reads
+      ? pageKey(request.url, this.#document)
+      : from && layers.urlFor(from);
+    const host = from && layers.hostFor(from);
     // An abortable POST (inline validation) queues like a safe GET, taking no lock.
     let unlock: (() => void) | undefined;
-    if (!safe && !request.abortable && lock !== undefined) {
+    if (!safe && !request.abortable && request.uid !== undefined) {
       // A second submit is dropped while busy, so a double click sends one fetch.
       const busy = this.#busy.get(lock);
       if (busy) {
@@ -557,33 +561,43 @@ export class Wire {
         else this.#busy.delete(lock);
       };
     }
-    // Queued before a token wait, so a submit can still abort its own validation.
-    const queueKey = this.#queueKey(request, safe);
+    const { queue } = request;
     const background = request.background === true;
-    if (background && queueKey !== undefined && this.#queues.has(queueKey))
-      return none("dropped");
-    const entry = queueKey !== undefined ? this.#enqueue(queueKey) : undefined;
-    const claiming = safe && request.queue === undefined;
-    const page =
-      safe && request.zone !== undefined
-        ? pageKey(request.url, this.#document)
+    const queued = safe || request.abortable === true;
+    const entry =
+      queued && (queue ?? request.zone) !== undefined
+        ? new AbortController()
         : undefined;
+    const claiming = queued && queue === undefined;
+    // An address names its page and no other one, an element where the search starts.
+    const exact = !from;
+    // The page of each zone, found once as the request leaves. A layer opened or closed
+    // later, a filter that moved the URL, or a replaced zone element changes none of it.
+    const pages = new Map<string, Element>();
     const held = new Map<string, (fault?: string | null) => void>();
-    const lose = (zone: string): void => {
+    // Give up one zone, or the whole request when none is named.
+    const lose = (zone = ""): void => {
       held.get(zone)?.();
       held.delete(zone);
-      if (held.size === 0) entry?.abort();
+      if (!zone || held.size === 0) entry?.abort();
     };
+    if (entry && queue !== undefined) {
+      const running = this.#claims.get(queue);
+      if (background && running) return none("dropped");
+      // Queued before a token wait, so a submit can still abort its own validation.
+      running?.lose();
+      this.#claims.set(queue, { lose });
+    }
     const targets = [...(request.boundaries ?? [])];
     const release = markBusy(targets);
     const free = (fault?: string | null): void => {
       release(fault);
-      for (const [zone, settle] of held) {
-        settle(fault);
-        const key = this.#zoneKey(request.url, zone);
-        if (this.#claims.get(key) === lose) this.#claims.delete(key);
-      }
+      for (const settle of held.values()) settle(fault);
+      for (const [key, claim] of this.#claims)
+        if (claim.lose === lose) this.#claims.delete(key);
+      if (entry) this.#fills.delete(entry);
     };
+    if (entry) this.#fills.set(entry, targets);
     entry?.signal.addEventListener("abort", () => free(), { once: true });
     let started = 0;
     const isCurrent = (zone?: string): boolean => {
@@ -591,23 +605,30 @@ export class Wire {
       return (
         (zone === undefined || held.has(zone)) &&
         entry?.signal.aborted !== true &&
+        // A queue an element names is its own, so its answer goes with it, as that of an
+        // inline validation does with a form a patch replaced or a layer took away.
+        !(queue instanceof Element && !queue.isConnected) &&
         !request.boundaries?.some((el) => stamped(el) > started)
       );
     };
     let fault: string | null | undefined;
     try {
       for (const zone of zones) {
-        const key = this.#zoneKey(request.url, zone);
-        const owner = claiming ? this.#claims.get(key) : undefined;
-        if (background && owner !== undefined) continue;
-        owner?.(zone);
-        const el = this.#resolveZone(zone, this.#document, page);
+        const el = layers.resolveZone(zone, this.#document, page, exact);
+        const at = el ?? page;
+        // A zone found nowhere stays open, as the answer may bring it.
+        if (at && (el || exact)) pages.set(zone, pageOf(at));
+        const key = screenKey(at, zone);
+        const path = at && layers.urlFor(at).split("?")[0];
+        const claim = claiming ? this.#claims.get(key) : undefined;
+        // A tick yields to what fills the zone, unless the page has moved on since.
+        if (background && claim && claim.path === path) continue;
+        claim?.lose(zone);
         if (el !== null) targets.push(el);
         held.set(zone, markBusy([el], background));
-        if (claiming) this.#claims.set(key, lose);
+        if (claiming) this.#claims.set(key, { lose, path });
       }
       if (held.size === 0 && zones.length > 0) return none("dropped");
-      if (entry) this.#fills.set(entry, targets);
       // A background GET waits out an overload in its queue, so the poll ticks that find
       // it still waiting are dropped and the poller backs off with the breaker. What a
       // mutation carries is sent at once, as its lock would hold back a submit.
@@ -646,7 +667,8 @@ export class Wire {
         csrf,
         entry,
         isCurrent,
-        page,
+        { page, owner, pages },
+        host,
         act,
       );
       fault = faultOf(outcome);
@@ -654,9 +676,6 @@ export class Wire {
     } finally {
       unlock?.();
       free(fault);
-      if (queueKey !== undefined && this.#queues.get(queueKey) === entry) {
-        this.#queues.delete(queueKey);
-      }
     }
   }
 
@@ -694,26 +713,6 @@ export class Wire {
     return () => this.#clock.clearTimeout(timer);
   }
 
-  // A zone GET queues per path+zone so two pages sharing a zone name run
-  // independently while a re-filtered GET of the same page supersedes its
-  // predecessor, however each caller spelled the URL. The space separator cannot
-  // appear in either part. A named queue stays bare, the key abort() addresses.
-  #queueKey(request: WireRequest, safe: boolean): string | undefined {
-    const { queue, zone } = request;
-    if (!safe && request.abortable !== true) return undefined;
-    if (queue !== undefined) return queue;
-    if (zone !== undefined) return safe ? this.#zoneKey(request.url, zone) : zone;
-  }
-
-  // A new safe GET to a target aborts the in-flight one (latest-wins). A response
-  // whose controller no longer holds the key is dropped.
-  #enqueue(key: string): AbortController {
-    this.#queues.get(key)?.abort();
-    const controller = new AbortController();
-    this.#queues.set(key, controller);
-    return controller;
-  }
-
   async #run(
     request: WireRequest,
     zones: string[],
@@ -722,17 +721,20 @@ export class Wire {
     csrf: CsrfPayload | undefined,
     entry: AbortController | undefined,
     isCurrent: (zone?: string) => boolean,
-    page: string | undefined,
+    sender: Sender,
+    host: string | undefined,
     act: Act | undefined,
   ): Promise<Outcome> {
     if (!isCurrent()) return none("dropped");
     // Snapshot the dirty counter before the request is sent. A field touched after
     // this point is dirty relative to the response it will receive.
     const snapshot = this.#dirtySnapshot();
+    const safe = SAFE_METHODS.has(method);
+    const quiet = safe || request.abortable === true;
     this.#before(
       request.url,
       method,
-      SAFE_METHODS.has(method) && request.abortable !== true ? "zone" : "action",
+      safe && request.abortable !== true ? "zone" : "action",
       request.zone,
       request.uid,
     );
@@ -747,15 +749,20 @@ export class Wire {
     let own: string | undefined;
     try {
       const headers = this.#headers(request, method, csrf);
-      // A true mutation carries a ring id so the SSE bridge suppresses its own echo.
-      if (
-        !SAFE_METHODS.has(method) &&
-        request.abortable !== true &&
-        !headers.has(HEADER_REQUEST_ID)
-      ) {
-        own = newId();
-        headers.set(HEADER_REQUEST_ID, own);
-        this.#rememberRequestId(own);
+      // What the caller names itself stays.
+      const give = (name: string, value: string | undefined): string | undefined => {
+        if (value === undefined || headers.has(name)) return;
+        headers.set(name, value);
+        return value;
+      };
+      if (!quiet) {
+        // A true mutation carries a ring id so the SSE bridge suppresses its own echo.
+        own = give(HEADER_REQUEST_ID, newId());
+        if (own !== undefined) this.#rememberRequestId(own);
+        // The server runs an action once however often the transport resends its key.
+        if (request.uid !== undefined) give(HEADER_IDEMPOTENCY, newId());
+        // Fired inside a layer, it names the page the server returns the visitor to.
+        give(HEADER_ORIGIN, host);
       }
       const init: RequestInit = {
         method,
@@ -801,8 +808,6 @@ export class Wire {
       this.#report(target, response);
       // A safe-GET response that a newer request superseded is dropped unreported.
       if (!isCurrent()) return none("dropped");
-      const safe = SAFE_METHODS.has(method);
-      const quiet = safe || request.abortable === true;
       const navigates = request.boundaries === undefined && (redirected || safe);
       // A 409 on a safe method means an asset version mismatch with an empty body. The
       // runtime then loads the current URL and nothing else.
@@ -841,9 +846,7 @@ export class Wire {
             response,
             snapshot,
             key: request.key,
-            page,
-            owner: request.owner,
-            layer: request.layer,
+            ...sender,
             visit: (href, refused) => {
               away = href;
               refusal = refused;

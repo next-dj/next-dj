@@ -37,7 +37,7 @@ export interface MorphOptions {
   // false, since a CustomEvent per node and per attribute costs a large patch dearly.
   events?: boolean;
   // Nodes with the styles the page applied, carried through the CSSOM. Default false.
-  styled?: boolean;
+  styled?: boolean | undefined;
 }
 
 type Ctx = Required<Omit<MorphOptions, "mode" | "keyed">> & {

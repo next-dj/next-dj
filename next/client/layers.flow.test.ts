@@ -17,13 +17,21 @@ interface Call {
 const ENVELOPE_TYPE = "application/vnd.next.patches+json";
 
 // A mock dialog adapter that records its dismiss callback per dialog, so a test
-// fires Esc, backdrop, or a dialog-form close without jsdom's missing showModal.
+// fires Esc, backdrop, or a dialog-form close without jsdom's missing showModal. Like
+// the native one it drops its open mark before the focused field gets change and blur.
 function mockDialog() {
   const dismissers: ((reason: string) => void)[] = [];
   const adapter: DialogAdapter = {
-    open(_dialog, onDismiss) {
+    open(dialog, onDismiss) {
       dismissers.push(onDismiss);
-      return () => undefined;
+      dialog.setAttribute("open", "");
+      return () => {
+        const focused = document.activeElement;
+        dialog.removeAttribute("open");
+        if (!(focused instanceof HTMLInputElement) || !dialog.contains(focused)) return;
+        focused.dispatchEvent(new Event("change", { bubbles: true }));
+        focused.blur();
+      };
     },
   };
   return { adapter, dismissers };
@@ -694,6 +702,286 @@ describe("layer flow through the partial surface", () => {
       await submit(document.querySelector("#base")!);
       expect(headerOf(calls[1]!, "X-Next-Origin")).toBeNull();
       expect(fields(calls[1]!)).toEqual({ n: "1", _next_form_origin: "/feed/" });
+    });
+  });
+
+  describe("a page and a layer over it with the same form", () => {
+    const FILTER =
+      '<form action="/feed/" data-next-target="rows">' +
+      '<input name="q" value="x" data-next-trigger="input"></form>' +
+      '<div data-next-zone="rows"></div>';
+
+    const form = (id: string, body: string, attrs = ""): string =>
+      `<form id="${id}" data-next-action="u" action="/_next/form/u/" ${attrs}>` +
+      `${body}</form>`;
+    const field = (value: string): string => `<input name="t" value="${value}">`;
+    const from = (address: string): string =>
+      `<input type="hidden" name="_next_form_origin" value="${address}">`;
+    const byId = (id: string): HTMLElement => document.getElementById(id)!;
+    const origins = (): (string | null)[] =>
+      [...document.querySelectorAll<HTMLInputElement>("[name=_next_form_origin]")].map(
+        (el) => el.value,
+      );
+    const typed = (): string | undefined =>
+      document.querySelector<HTMLInputElement>("body > :not(dialog) [name=t]")?.value;
+    const submit = (id: string): boolean =>
+      byId(id).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    async function open(href: string, html: string): Promise<void> {
+      respond = () =>
+        envelopeResponse(
+          JSON.stringify(envelope([{ op: "inner", target: { zone: "record" }, html }])),
+        );
+      await partial.layers.open(null, href, "record");
+      calls.length = 0;
+      respond = () => envelopeResponse(JSON.stringify(envelope([])));
+    }
+
+    // Hold the next answer, so the page changes between a request and its reply.
+    function hold(): (ops: unknown[], meta?: unknown) => Promise<void> {
+      let release!: (r: Response) => void;
+      respond = () => new Promise<Response>((r) => (release = r));
+      return (ops, meta = null) => {
+        release(envelopeResponse(JSON.stringify({ ...envelope(ops), form: meta })));
+        return flush();
+      };
+    }
+
+    describe("gives each form the address of its own page", () => {
+      beforeEach(() => {
+        window.history.replaceState(null, "", "/feed/");
+        document.body.innerHTML = form("page", from("/feed/"));
+      });
+
+      it.each(["/feed/?item=1", "/feed/", "/item/1/"])(
+        "while a layer opens on %s and Back closes it",
+        async (href) => {
+          await open(href, form("layer", from(href)));
+          expect(origins()).toEqual(["/feed/", href]);
+          if (href === "/feed/") partial.layers.close({ dismiss: true });
+          else back("/feed/");
+          expect(partial.layers.size()).toBe(0);
+          expect(origins()).toEqual(["/feed/"]);
+        },
+      );
+
+      it.each(["/feed/?item=1", "/feed/"])(
+        "while the filter of a layer on %s moves the address bar",
+        async (href) => {
+          await open(href, FILTER + form("layer", from(href)));
+          document
+            .querySelector("dialog [name=q]")!
+            .dispatchEvent(new Event("input", { bubbles: true }));
+          await flush();
+          expect(location.pathname + location.search).toBe("/feed/?q=x");
+          expect(origins()).toEqual(["/feed/", "/feed/?q=x"]);
+        },
+      );
+
+      it("so a form in the layer keeps the one a refresh of the layer GETs", async () => {
+        await open(
+          "/item/1/",
+          `<p data-next-zone="p"></p>${form("layer", from("/item/1/"))}`,
+        );
+        partial.apply(envelope([{ op: "url", href: "/item/1/?step=2" }]));
+        partial.apply(envelope([{ op: "refresh", zone: "p" }]));
+        await flush();
+        expect(location.search).toBe("?step=2");
+        expect(calls.map(({ url }) => url)).toEqual([`${location.origin}/item/1/`]);
+        expect(origins()).toEqual(["/feed/", "/item/1/"]);
+      });
+    });
+
+    describe("closing under the focus of a field", () => {
+      it.each([
+        ["validation", form("layer", field("v"), 'data-next-validate="blur"')],
+        [
+          "filter",
+          '<form action="/feed/" data-next-target="rows" data-next-trigger="change">' +
+            `${field("v")}</form>`,
+        ],
+      ])("sends no %s and leaves the page as it was", async (_name, html) => {
+        window.history.replaceState(null, "", "/feed/");
+        document.body.innerHTML =
+          form("page", field("typed"), 'data-next-validate="blur"') +
+          '<div data-next-zone="rows">old</div>';
+        await open("/item/1/", html);
+        document.querySelector<HTMLInputElement>("dialog input")!.focus();
+        dismissers.at(-1)!("escape");
+        await flush();
+        expect(partial.layers.size()).toBe(0);
+        expect(calls).toEqual([]);
+        expect(location.pathname + location.search).toBe("/feed/");
+      });
+
+      it("drops the answer to a validation sent before it", async () => {
+        document.body.innerHTML = `<div>${form("page", field("typed"))}</div>`;
+        await open("/item/1/", form("layer", field("v"), 'data-next-validate="blur"'));
+        const answer = hold();
+        document.querySelector("dialog input")!.dispatchEvent(new FocusEvent("blur"));
+        await flush();
+        expect(calls).toHaveLength(1);
+        partial.layers.close({ dismiss: true });
+        const html = form("page", field("answered"));
+        await answer([{ op: "morph", target: { form: "u" }, html }]);
+        expect(typed()).toBe("typed");
+        expect(dispatched.at(-1)!.detail.status).toBe("dropped");
+      });
+    });
+
+    describe("answers a submit of the layer dismissed meanwhile", () => {
+      const saved = `<div data-next-zone="record">${form("page", field("answered"))}</div>`;
+      const morphZone = { op: "morph", target: { zone: "record" }, html: saved };
+      const morphForm = {
+        op: "morph",
+        target: { form: "u" },
+        html: form("page", field("answered")),
+      };
+      const morphField = {
+        op: "morph",
+        target: { field: ["u", "t"] },
+        html: field("answered"),
+      };
+
+      // A layer with a form over a page with a zone and a form of the same names.
+      async function dismissed(attrs: string): Promise<ReturnType<typeof hold>> {
+        document.body.innerHTML =
+          `<div data-next-zone="record">${form("page", field("typed"))}</div>` +
+          '<div data-next-zone="list">old</div>';
+        await open("/item/1/", form("layer", field("v"), attrs));
+        const answer = hold();
+        submit("layer");
+        await flush();
+        expect(calls).toHaveLength(1);
+        partial.layers.close({ dismiss: true });
+        return answer;
+      }
+
+      const NAMED = 'data-next-target="record"';
+      const INVALID = { uid: "u", valid: false, errors: { t: ["required"] } };
+
+      it.each([
+        ["the zone the form names, saved", NAMED, morphZone, null],
+        ["the zone the form names, refused", NAMED, morphZone, INVALID],
+        ["the form, saved", "", morphForm, null],
+        ["the form, refused", "", morphForm, INVALID],
+        ["a field of the form", "", morphField, null],
+      ])("leaving its twin of %s on the page alone", async (_name, attrs, op, meta) => {
+        const answer = await dismissed(attrs);
+        await answer([op], meta);
+        expect(typed()).toBe("typed");
+        const applied = dispatched.filter((d) => d.event === "partial:applied");
+        expect(applied.at(-1)!.detail.ok).toBe(true);
+      });
+
+      it.each([
+        ["the zone the form names", NAMED, morphZone],
+        ["the form", "", morphForm],
+        ["a field of the form", "", morphField],
+      ])(
+        "changing its twin of %s on the page when it closes the layer",
+        async (_name, attrs, op) => {
+          const answer = await dismissed(attrs);
+          await answer([op, { op: "layer.close", result: 1 }]);
+          expect(typed()).toBe("answered");
+        },
+      );
+
+      it("filling a zone the form did not name, a toast shown with it", async () => {
+        const answer = await dismissed('data-next-target="record"');
+        await answer([
+          { op: "inner", target: { zone: "list" }, html: "new" },
+          { op: "toast", text: "Saved" },
+        ]);
+        expect(document.querySelector("[data-next-zone=list]")!.textContent).toBe(
+          "new",
+        );
+        expect(document.querySelector("[data-next-toast]")!.textContent).toBe("Saved");
+        expect(typed()).toBe("typed");
+      });
+    });
+
+    it("leaves the twin alone when the form of the open layer changed meanwhile", async () => {
+      document.body.innerHTML = `<div>${form("page", field("typed"))}</div>`;
+      await open("/item/1/", form("layer", field("v")));
+      const answer = hold();
+      submit("layer");
+      await flush();
+      byId("layer").outerHTML = "<p>next step</p>";
+      const html = form("layer", field("answered"));
+      await answer([{ op: "morph", target: { form: "u" }, html }]);
+      expect(typed()).toBe("typed");
+      expect(partial.layers.size()).toBe(1);
+      expect(document.querySelector("dialog")!.textContent).toBe("next step");
+    });
+
+    describe("opens a layer by an answer to a form", () => {
+      const zones = (): string[] =>
+        [...document.querySelectorAll("[data-next-zone=record]")].map(
+          (el) => el.textContent,
+        );
+      const inner = (html: string) => ({
+        op: "inner",
+        target: { zone: "record" },
+        html,
+      });
+
+      it.each([
+        ["names no zone", ""],
+        ["names the zone of the layer", 'data-next-target="record"'],
+      ])("which %s and fills it, the page kept", async (_name, attrs) => {
+        document.body.innerHTML =
+          `<div data-next-zone="record">summary</div>` + form("page", "", attrs);
+        const opened = hold();
+        submit("page");
+        await flush();
+        await opened([{ op: "layer.open", zone: "record" }, inner("full")]);
+        expect(zones()).toEqual(["summary", "full"]);
+        const next = hold();
+        submit("page");
+        await flush();
+        await next([inner("later")]);
+        expect(zones()).toEqual(["later", "full"]);
+      });
+
+      it("of the layer under it and fills the new one", async () => {
+        const html = `<div data-next-zone="cart">summary</div>${form("layer", "")}`;
+        await open("/item/1/", html);
+        const answer = hold();
+        submit("layer");
+        await flush();
+        await answer([
+          { op: "layer.open", zone: "cart" },
+          { op: "inner", target: { zone: "cart" }, html: "full" },
+        ]);
+        const carts = [...document.querySelectorAll("[data-next-zone=cart]")];
+        expect(carts.map((el) => el.textContent)).toEqual(["summary", "full"]);
+      });
+
+      it("and leaves the one that fetches its body to its own request", async () => {
+        document.body.innerHTML =
+          '<div data-next-zone="record">old</div>' + form("page", "");
+        const answer = hold();
+        submit("page");
+        await flush();
+        respond = () => new Promise(() => undefined);
+        await answer([
+          { op: "layer.open", href: "/item/1/", zone: "record" },
+          inner("new"),
+        ]);
+        expect(zones()).toEqual(["new", ""]);
+      });
+    });
+
+    it("fills a zone only the page has from a form of the layer that names it", async () => {
+      document.body.innerHTML = '<div data-next-zone="list">old</div>';
+      await open("/item/1/", form("layer", "", 'data-next-target="list"'));
+      const answer = hold();
+      submit("layer");
+      await flush();
+      await answer([{ op: "inner", target: { zone: "list" }, html: "new" }]);
+      expect(document.querySelector("[data-next-zone=list]")!.textContent).toBe("new");
+      expect(partial.layers.size()).toBe(1);
     });
   });
 

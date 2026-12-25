@@ -74,6 +74,8 @@ export interface NavigationDeps {
   // The full reload a Back or Forward onto unrendered content falls back to.
   reload: () => void;
   answer?: () => Answer | undefined;
+  // The address of the page an element is on. Absent, it is the one in the address bar.
+  pageUrl?: (el: Element) => string;
 }
 
 interface Move {
@@ -84,7 +86,7 @@ interface Move {
 export function createNavigation(deps: NavigationDeps): Navigation {
   const doc = deps.document ?? document;
   const history = deps.history ?? defaultHistory();
-  const { reload } = deps;
+  const { reload, pageUrl = () => currentUrl(doc) } = deps;
   const held = new Map<
     string,
     { from: NavigationState; back: PageUrl; onCommit: () => void }
@@ -114,11 +116,13 @@ export function createNavigation(deps: NavigationDeps): Navigation {
       history[intent.action](intent.href, entry(kind, uid()));
       here = currentUrl(doc);
       // The server renders the page at the origin a form posts, so a form that rendered
-      // at the address the page leaves takes the new query, as a live filter moves it.
+      // at the address its page leaves takes the new query, as a live filter moves it.
+      // The bar shows one page, so a form of any other one keeps its origin.
       if (from.split("?")[0] === here.split("?")[0])
-        for (const field of doc.getElementsByName(ORIGIN_FIELD))
-          if ((field as HTMLInputElement).value === from)
-            (field as HTMLInputElement).value = here;
+        for (const field of doc.getElementsByName(
+          ORIGIN_FIELD,
+        ) as NodeListOf<HTMLInputElement>)
+          if (field.value === from && pageUrl(field) === here) field.value = here;
       wrote = true;
       return true;
     } catch (error) {

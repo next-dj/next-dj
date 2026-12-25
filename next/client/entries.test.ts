@@ -11,7 +11,9 @@ interface NextStatic {
   _extend(name: string, install: (kernel: unknown) => unknown, build: string): void;
   router?: Router | undefined;
   partial: {
-    fetch(request: Element | { url: string }): Promise<{ status: string }>;
+    fetch(
+      request: Element | { url: string; zone?: string },
+    ): Promise<{ status: string }>;
     mount(nodes: readonly Element[]): void;
     onMount(selector: string, callback: (el: Element) => void): () => void;
   };
@@ -24,14 +26,6 @@ afterEach(() => {
   vi.useRealTimers();
   document.body.innerHTML = "";
 });
-
-function reload(): void {
-  document.dispatchEvent(
-    new CustomEvent("partial:before-request", {
-      detail: { url: "/", method: "GET", intent: { zone: "z" } },
-    }),
-  );
-}
 
 describe.each([
   ["boundaries", () => import("./entries/boundaries")],
@@ -169,21 +163,24 @@ describe("the chunks at work", () => {
     );
   });
 
-  it("shows the loading content of a boundary in a zone the runtime reloads", () => {
+  it("shows the loading content of a boundary in a zone the runtime reloads", async () => {
     vi.useFakeTimers();
+    let fail!: () => void;
+    const offline = new Promise((_, reject) => {
+      fail = () => reject(new TypeError("offline"));
+    });
+    vi.stubGlobal("fetch", () => offline);
     document.body.innerHTML =
       '<section data-next-zone="z" data-next-reload="loading">' +
       '<div id="b-2" data-next-boundary="b-2" data-next-state="ready">done</div>' +
       '</section><template data-next-loading="b-2"><i>wait</i></template>';
     win.Next.partial.mount([document.body]);
-    reload();
+    const reloaded = win.Next.partial.fetch({ url: "/", zone: "z" });
     vi.advanceTimersByTime(150);
     expect(document.getElementById("b-2")!.innerHTML).toBe("<i>wait</i>");
-    document.dispatchEvent(
-      new CustomEvent("partial:settled", {
-        detail: { zones: ["z"], boundaries: [], status: "ok" },
-      }),
-    );
+    fail();
+    await expect(reloaded).resolves.toMatchObject({ status: "error" });
+    expect(document.getElementById("b-2")!.innerHTML).toBe("done");
   });
 
   it("boots the router on the runtime's ready and stamps the entry it booted on", () => {

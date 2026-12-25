@@ -404,6 +404,7 @@ What a publication costs
 
 A ``refresh`` costs one zone GET per open subscriber tab that shows the zone, so the zone traffic of a topic is its subscriber count times its publication rate.
 Several zones of one page refreshed by one publication share a GET.
+A layer and the page beneath it that both show the zone send one GET each.
 A tab whose page has no such zone sends nothing.
 It keeps the name, and sends the GET once a layer, a streamed boundary, or a navigation brings the zone.
 Each GET runs the access rule, the guards, and the context of the page as a visit does, which is the price of never sending one visitor's HTML to another.

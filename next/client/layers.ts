@@ -20,6 +20,7 @@ import {
   fire,
   matching,
   pageKey,
+  pageOf,
 } from "./protocol";
 import type { PageUrl, markBusy } from "./protocol";
 import type { SendAdapter } from "./wire";
@@ -83,7 +84,8 @@ interface Layer {
   committed: boolean;
   // Set once the body has mounted, a close mark before that shows the finished result.
   landed?: boolean;
-  // The queue of the body fetch, aborted on remove so a late body is not applied.
+  // The mark of the dialog, which names the layer in the keys of the wire. The body rides
+  // a queue of that name, so a refresh meanwhile never takes the first paint away.
   key: string;
   // Drops the held push, so a layer closed before its body reverts it unannounced.
   // Absent when the layer has no history entry of its own.
@@ -97,6 +99,7 @@ export interface LayerDeps {
   fetch: (request: {
     url: PageUrl;
     zone: string;
+    from: Element;
     queue?: string;
     headers?: Record<string, string>;
     turn?: "page" | undefined;
@@ -109,7 +112,7 @@ export interface LayerDeps {
   // Abort a queued fetch, so a closed layer drops its body in flight.
   abort?: (key: string) => void;
   // Abort the requests filling a closed dialog, so a late tick morphs no other zone.
-  abortWithin?: (root: Element) => void;
+  sweep?: (root: Element) => void;
   document?: Document;
   dialog?: DialogAdapter;
   // The navigation shared with the applier, which announces the push a layer holds.
@@ -120,10 +123,25 @@ export interface LayerDeps {
 
 /** The `Next.partial.layers` surface, the runtime's stack over the layers chunk. */
 export interface LayerStack {
-  /** Resolve a zone, scoped to the page that fetched it or the top-down walk. */
-  resolveZone(name: string, root: ParentNode, page?: string): Element | null;
-  /** Resolve any selector with the top-down walk, a modal match wins. */
-  resolveSelector(selector: string, root: ParentNode): Element | null;
+  /**
+   * Resolve a selector on one page first, then top layer down, the base page last.
+   *
+   * The page is the dialog of a layer or the body, and with alone no other page is
+   * searched. Without a page only the walk runs.
+   */
+  resolveSelector(
+    selector: string,
+    root: ParentNode,
+    page?: Element,
+    alone?: boolean,
+  ): Element | null;
+  /** Resolve a zone in the order of resolveSelector. */
+  resolveZone(
+    name: string,
+    root: ParentNode,
+    page?: Element,
+    alone?: boolean,
+  ): Element | null;
   /** The URL of the page that owns an element, a poll tick GETs this not the bar. */
   urlFor(el: Element): string;
   /** The host page of the layer owning an element, absent outside every layer. */
@@ -135,13 +153,20 @@ export interface LayerStack {
   /**
    * Close a layer, a result accepts and a dismiss rejects with a reason.
    *
-   * The layer is the one whose dialog the request came from, or the one showing a
-   * stream's page, null or an unmatched page closing nothing and absent the top layer.
-   * The layers above it are dismissed first with the reason "parent".
+   * The layer is the one the element is in, an element of the base page closing nothing.
+   * Absent, it is the one at the address of owner, and without both the top layer. The
+   * layers above it are dismissed first with the reason "parent".
    */
-  close(detail: LayerCloseEvent, layer?: Element | string | null): void;
-  /** Sync a page's head tags, a page under a titled layer shows them once it closes. */
-  head(patch: HeadPatch, page?: string): void;
+  close(detail: LayerCloseEvent, from?: Element, owner?: string): void;
+  /**
+   * Sync a page's head tags, a page under a titled layer shows them once it closes.
+   *
+   * The page is the one at the address of owner, the given page first when several are.
+   * An address no page shows drops them, and without an owner the top layer takes them.
+   */
+  head(patch: HeadPatch, owner?: string, page?: Element): void;
+  /** The page at exactly this address, the dialog of a layer or the body. */
+  showing(url: string): Element | undefined;
   /** Append a toast as textContent to the page's tray or its own, return the item. */
   toast(text: string, variant: string): Element;
   /** The number of open layers. */
@@ -149,7 +174,7 @@ export interface LayerStack {
 }
 
 /** The layers the chunk builds, which the runtime's stack hands every call to. */
-export interface Layers extends Omit<LayerStack, "toast" | "open"> {
+export interface Layers extends Omit<LayerStack, "toast" | "open" | "resolveZone"> {
   /** Open a layer on a same-origin href, its dialog built before the request. */
   open(opener: HTMLElement | null, href?: PageUrl, zone?: string): Promise<void>;
   /** Close every layer above the address bar's URL after a popstate. */
@@ -190,9 +215,10 @@ export function createLayers(deps: LayerDeps): Layers {
     return [...stack].reverse();
   }
 
-  // The topmost layer holding an element, absent for one on the base page.
+  // The open layer holding an element, its dialog included, absent for the base page.
   function layerOf(el: Element): Layer | undefined {
-    return topDown().find((layer) => layer.root.contains(el));
+    const page = pageOf(el);
+    return stack.find((layer) => layer.dialog === page);
   }
 
   function currentUrl(): string {
@@ -203,37 +229,22 @@ export function createLayers(deps: LayerDeps): Layers {
     return stack[0]?.host ?? currentUrl();
   }
 
-  // A page-scoped lookup searches only that page's subtree, an unmatched page
-  // (its layer closed mid-flight) degrades to the top-down walk.
-  function resolveZone(name: string, root: ParentNode, page?: string): Element | null {
-    const selector = `[${ATTR_ZONE}="${CSS.escape(name)}"]`;
-    if (page !== undefined) {
-      const owner = topDown().find((layer) => layer.pushedUrl === page);
-      if (owner !== undefined) return findIn(owner.root, selector);
-      if (page === basePage()) return findOutsideLayers(selector, root);
-    }
-    return resolveSelector(selector, root);
-  }
-
-  // Top-down walk, the topmost layer holding a match wins and the document last.
-  function resolveSelector(selector: string, root: ParentNode): Element | null {
-    for (const layer of topDown()) {
-      const found = findIn(layer.root, selector);
-      if (found !== null) return found;
-    }
-    return root.querySelector(selector);
-  }
-
-  // The layer's container carries the zone, so it matches too, not just descendants.
-  function findIn(container: HTMLElement, selector: string): Element | null {
-    if (container.matches(selector)) return container;
-    return container.querySelector(selector);
-  }
-
-  // Dialogs live in the body, so skip matches inside any dialog subtree.
-  function findOutsideLayers(selector: string, root: ParentNode): Element | null {
-    for (const el of root.querySelectorAll(selector)) {
-      if (!stack.some((layer) => layer.dialog.contains(el))) return el;
+  // The container of a bare layer still to be filled wins, as the ops after its open are
+  // for it. The given page comes next, then the topmost layer holding a match, the base
+  // page last. A layer closed since holds no match, so the walk goes past it.
+  function resolveSelector(
+    selector: string,
+    root: ParentNode,
+    page?: Element,
+    alone = false,
+  ): Element | null {
+    const found = Array.from(root.querySelectorAll(selector));
+    const bare = topDown().find((layer) => !layer.landed && !layer.pushedUrl);
+    if (bare && found.includes(bare.root)) return bare.root;
+    const walk = [page, ...topDown().map(({ dialog }) => dialog), doc.body];
+    for (const next of page && alone ? [page] : walk) {
+      const match = found.find((el) => pageOf(el) === next);
+      if (match) return match;
     }
     return null;
   }
@@ -281,7 +292,8 @@ export function createLayers(deps: LayerDeps): Layers {
     const sharesOwner = seed !== undefined && top?.pushedUrl === seed.owner;
     if (sharesOwner && !top.committed) return;
     const dialog = doc.createElement("dialog");
-    dialog.setAttribute(ATTR_DIALOG, "");
+    const key = `layer:${++serial}`;
+    dialog.setAttribute(ATTR_DIALOG, key);
     const root = doc.createElement("div");
     // A seeded zone names the container before the request, so the first morph
     // resolves the target normally. An empty open leaves the shell unnamed.
@@ -309,7 +321,6 @@ export function createLayers(deps: LayerDeps): Layers {
       event.preventDefault();
       dismissFrom(dialog, reason === "" ? "dialog" : reason);
     });
-    serial += 1;
     const layer: Layer = {
       dialog,
       root,
@@ -321,7 +332,7 @@ export function createLayers(deps: LayerDeps): Layers {
       head: readHead(doc),
       titled: false,
       committed: false,
-      key: `layer:${serial}`,
+      key,
     };
     stack.push(layer);
     // Focus moves in at once and again as the body lands, only while it sits where the
@@ -361,7 +372,8 @@ export function createLayers(deps: LayerDeps): Layers {
         await deps.fetch({
           url: seed.url,
           zone: seed.zone,
-          queue: layer.key,
+          from: root,
+          queue: key,
           headers: { [HEADER_ORIGIN]: host },
           // A layer the server or page code opened is no action of the visitor.
           turn: opener ? "page" : undefined,
@@ -378,11 +390,9 @@ export function createLayers(deps: LayerDeps): Layers {
     }
   }
 
-  function close(detail: LayerCloseEvent, from?: Element | string | null): void {
-    const layer =
-      from === undefined
-        ? topLayer()
-        : topDown().find((entry) => entry.dialog === from || entry.pushedUrl === from);
+  function close(detail: LayerCloseEvent, from?: Element, owner?: string): void {
+    const page = from ?? (owner === undefined ? topLayer()?.dialog : showing(owner));
+    const layer = page && layerOf(page);
     if (layer === undefined) return;
     // The layers above go first, as Back dismisses every layer above its anchor.
     for (const above of topDown()) {
@@ -417,15 +427,13 @@ export function createLayers(deps: LayerDeps): Layers {
       }
       if (marked.has(el)) continue;
       marked.add(el);
-      const dialog = el.closest(`[${ATTR_DIALOG}]`);
-      if (stack.find((layer) => layer.dialog === dialog)?.landed === true)
-        close({ result }, dialog);
+      if (layerOf(el)?.landed === true) close({ result }, el);
     }
   }
 
   // A browser dismiss gesture finds its own layer by dialog and rejects it.
   function dismissFrom(dialog: HTMLDialogElement, reason: string): void {
-    const layer = stack.find((entry) => entry.dialog === dialog);
+    const layer = layerOf(dialog);
     if (layer === undefined) return;
     remove(layer);
     emit("partial:layer-dismissed", { reason });
@@ -442,7 +450,7 @@ export function createLayers(deps: LayerDeps): Layers {
       stack.splice(index, 1);
       layer.drop?.();
       deps.abort?.(layer.key);
-      deps.abortWithin?.(layer.dialog);
+      deps.sweep?.(layer.dialog);
       layer.close();
       // Fire next:removed on the detaching root so an island inside the modal
       // unmounts before the subtree leaves the document, the apply verbs' contract.
@@ -467,26 +475,19 @@ export function createLayers(deps: LayerDeps): Layers {
   }
 
   // A page's tags update the saved head of each layer above it up to the first titled
-  // one, and are written to the document only when no titled layer covers the page.
-  function head(patch: HeadPatch, page?: string): void {
-    const above = firstLayerAbove(page);
-    if (above === -1) return;
-    const owner = page === undefined ? stack[stack.length - 1] : stack[above - 1];
-    if (owner !== undefined) owner.titled = true;
-    for (const layer of stack.slice(above)) {
+  // one, and are written to the document only when no titled layer covers the page. The
+  // tags of an address no page shows any more are stale.
+  function head(patch: HeadPatch, owner?: string, page?: Element): void {
+    const at =
+      owner === undefined ? (topLayer()?.dialog ?? doc.body) : showing(owner, page);
+    if (at === undefined) return;
+    const own = layerOf(at);
+    if (own !== undefined) own.titled = true;
+    for (const layer of stack.slice(own ? stack.indexOf(own) + 1 : 0)) {
       layer.head = { ...layer.head, ...patch };
       if (layer.titled) return;
     }
     writeHead(doc, patch);
-  }
-
-  // The index of the first layer above a page, or -1 for a page no longer on the
-  // stack. Its layer closed while the envelope was in flight, so its tags are stale.
-  function firstLayerAbove(page: string | undefined): number {
-    if (page === undefined) return stack.length;
-    const owner = topDown().find((layer) => layer.pushedUrl === page);
-    if (owner !== undefined) return stack.indexOf(owner) + 1;
-    return page === basePage() ? 0 : -1;
   }
 
   // Back closes every layer above the bar's URL and answers the page left on screen.
@@ -510,8 +511,19 @@ export function createLayers(deps: LayerDeps): Layers {
     fire(doc, deps.dispatch, event, detail);
   }
 
+  // A layer may show the very address of the page under it, so the page asking wins. A
+  // layer with no address of its own shows none, and its zones answer for its host.
+  function showing(url: string, asking?: Element): Element | undefined {
+    const address = pageKey(url, doc);
+    const shown: Element[] = topDown()
+      .filter(({ pushedUrl }) => pushedUrl === address)
+      .map(({ dialog }) => dialog);
+    if (address === basePage()) shown.push(doc.body);
+    return shown.find((page) => page === asking) ?? shown[0];
+  }
+
   const exposed = {
-    resolveZone,
+    showing,
     resolveSelector,
     urlFor,
     hostFor,

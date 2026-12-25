@@ -1330,7 +1330,11 @@ describe("createPartial surface", () => {
     window.history.replaceState(null, "", "/detail/");
     back!();
     source.opened[0]!.message(ENVELOPE_OK);
+    source.opened[0]!.message(
+      JSON.stringify({ version: "v1", ops: [{ op: "meta", title: "List (2)" }] }),
+    );
     expect(moves()).toEqual([]);
+    expect(document.title).toBe("List");
     partial.apply(
       { version: "v1", ops: [{ op: "meta", title: "Detail" }] },
       { owner: "/detail/" },
@@ -2944,6 +2948,7 @@ describe("the router seams of the surface", () => {
       zone: "list",
       headers: { "X-Next-Merge": "append" },
       turn: "zone",
+      from: link,
     });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
@@ -3107,5 +3112,377 @@ describe("the kernel the chunks install against", () => {
     kernel.hook("applied", 5, () => void order.push("later"));
     surface.apply({ version: "", ops: [] });
     expect(order).toEqual(["early", "late", "later"]);
+  });
+});
+
+describe("a request and the page it was sent from", () => {
+  const URL_ACTION = "/_next/form/u/";
+
+  interface Sent {
+    get: string;
+    headers: Headers;
+    signal: AbortSignal;
+    answer(...ops: unknown[]): Promise<void>;
+  }
+
+  let sent: Sent[];
+  let partial: PartialSurface;
+  let clock: ReturnType<typeof manualPollClock>;
+
+  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+  const byId = (id: string): HTMLElement => document.getElementById(id)!;
+  const zone = (name: string, body = "old", attrs = ""): string =>
+    `<div data-next-zone="${name}" ${attrs}>${body}</div>`;
+  const form = (id: string, body = "", attrs = ""): string =>
+    `<form id="${id}" data-next-action="u" action="${URL_ACTION}" ${attrs}>${body}</form>`;
+  const texts = (name: string): string[] =>
+    [...document.querySelectorAll(`[data-next-zone="${name}"]`)].map(
+      (el) => `${el.closest("dialog") ? "layer" : "page"}: ${el.textContent}`,
+    );
+  const errors = (): string[] =>
+    [...document.querySelectorAll("i")].map(
+      (el) => `${el.closest("form")!.id}: ${el.textContent}`,
+    );
+  const submit = (el: Element): boolean =>
+    el.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  const blur = (id: string): boolean =>
+    byId(id).querySelector("input")!.dispatchEvent(new FocusEvent("blur"));
+  const change = (selector: string): boolean =>
+    document
+      .querySelector(selector)!
+      .dispatchEvent(new Event("change", { bubbles: true }));
+  const refused = (id: string, text: string, attrs = "") => ({
+    op: "morph",
+    target: { form: "u" },
+    html: form(id, `${FIELD}<i>${text}</i>`, attrs),
+  });
+  const titled = (title: string) => ({ op: "meta", title });
+  const close = { op: "layer.close", result: 1 };
+  const FIELD = '<input name="t" value="v">';
+  const VALIDATED = 'data-next-validate="blur"';
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/feed/");
+    document.title = "Feed";
+    document.body.innerHTML = "";
+    sent = [];
+    clock = manualPollClock();
+    partial = makeSurface({ $timeout: 0 }).partial;
+    partial._configure({
+      document,
+      clock,
+      visibility: manualVisibility(),
+      navigate: () => undefined,
+      dialog: {
+        open(dialog) {
+          dialog.setAttribute("open", "");
+          return () => dialog.removeAttribute("open");
+        },
+      },
+      fetch: (url, init) =>
+        new Promise((resolve) => {
+          const { pathname, search } = new URL(url);
+          const headers = new Headers(init.headers);
+          const zones = headers.get("X-Next-Zone") ?? "";
+          sent.push({
+            get: `${init.method} ${pathname}${search} ${zones}`.trim(),
+            headers,
+            signal: init.signal!,
+            answer: (...ops) => {
+              resolve(patchesResponse(JSON.stringify({ version: "v1", ops })));
+              return flush();
+            },
+          });
+        }),
+    });
+    partial.ready();
+  });
+
+  afterEach(() => {
+    dropLayers(partial);
+    window.history.replaceState(null, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  // A layer whose body is html, on an address of its own or bare without one.
+  async function open(href: string | undefined, html: string): Promise<void> {
+    const opened = partial.layers.open(null, href, "body");
+    const ops = [{ op: "inner", target: { zone: "body" }, html }];
+    await flush();
+    if (href === undefined) partial.apply({ version: "v1", ops });
+    else await sent.at(-1)!.answer(...ops);
+    await opened;
+    sent.length = 0;
+  }
+
+  const refresh = (name: string): unknown =>
+    partial.apply({ version: "v1", ops: [{ op: "refresh", zone: name }] });
+
+  describe("in a list of one repeated form", () => {
+    const row = (key: string, attrs = ""): string =>
+      form(`r${key}`, FIELD, `data-next-key="${key}" ${attrs}`);
+    const rows = (...keys: string[]): void => {
+      document.body.innerHTML = keys.map((key) => row(key, VALIDATED)).join("");
+    };
+    const required = (key: string, text = "required") =>
+      refused(`r${key}`, text, `data-next-key="${key}" ${VALIDATED}`);
+
+    it("puts the error of a validation into the row it was sent from", async () => {
+      rows("1", "2", "3");
+      const elements = [...document.querySelectorAll("form")];
+      blur("r3");
+      await sent[0]!.answer(required("3"));
+      expect(elements.map((el) => el.id)).toEqual(["r1", "r2", "r3"]);
+      expect(elements.map((el) => el.querySelector("i")?.textContent)).toEqual([
+        undefined,
+        undefined,
+        "required",
+      ]);
+    });
+
+    it("validates two rows side by side, a second blur of one replacing its first", async () => {
+      rows("1", "2");
+      for (const id of ["r1", "r2", "r2"]) blur(id);
+      await flush();
+      expect(sent.map(({ signal }) => signal.aborted)).toEqual([false, true, false]);
+      await sent[2]!.answer(required("2", "second"));
+      await sent[1]!.answer(required("2", "stale"));
+      await sent[0]!.answer(required("1", "first"));
+      expect(errors()).toEqual(["r1: first", "r2: second"]);
+    });
+
+    it("hands the refusal of a row removed meanwhile to no other row", async () => {
+      rows("1", "2", "3");
+      submit(byId("r3"));
+      await flush();
+      byId("r3").remove();
+      await sent[0]!.answer(required("3"));
+      expect(errors()).toEqual([]);
+      expect([...document.querySelectorAll("form")].map((el) => el.id)).toEqual([
+        "r1",
+        "r2",
+      ]);
+    });
+
+    it("hands the refusal of a removed form without a key to the first one left", async () => {
+      document.body.innerHTML = form("a") + form("b") + form("c");
+      submit(byId("c"));
+      await flush();
+      byId("c").remove();
+      await sent[0]!.answer(refused("a", "required"));
+      expect(errors()).toEqual(["a: required"]);
+      expect(byId("b").childElementCount).toBe(0);
+    });
+  });
+
+  it("shows the newer validation of a replaced form, the older one landing late", async () => {
+    document.body.innerHTML = form("f", FIELD, VALIDATED);
+    blur("f");
+    await flush();
+    const op = {
+      op: "replace",
+      target: { form: "u" },
+      html: form("f", FIELD, VALIDATED),
+    };
+    partial.apply({ version: "v1", ops: [op] });
+    blur("f");
+    await flush();
+    await sent[1]!.answer(refused("f", "newer", VALIDATED));
+    await sent[0]!.answer(refused("f", "older", VALIDATED));
+    expect(errors()).toEqual(["f: newer"]);
+  });
+
+  describe("with one form on the page and in a layer", () => {
+    beforeEach(async () => {
+      document.body.innerHTML = form("page", FIELD);
+      await open("/feed/?item=1", form("layer", FIELD));
+    });
+
+    it("sends each of them once and answers each in its place", async () => {
+      for (const id of ["page", "page", "layer", "layer"]) submit(byId(id));
+      await flush();
+      expect(sent.map(({ headers }) => headers.get("X-Next-Origin"))).toEqual([
+        null,
+        "/feed/",
+      ]);
+      const keys = sent.map(({ headers }) => headers.get("X-Next-Idempotency-Key"));
+      expect(new Set(keys).size).toBe(2);
+      await sent[0]!.answer(refused("page", "of the page"));
+      await sent[1]!.answer(refused("layer", "of the layer"));
+      expect(errors()).toEqual(["page: of the page", "layer: of the layer"]);
+    });
+
+    it("reaches the form of the other page only by closing the layer", async () => {
+      byId("layer").insertAdjacentHTML("afterend", "<b></b>");
+      const from = document.querySelector("b")!;
+      byId("layer").remove();
+      const first = partial.submit({ action: URL_ACTION, from });
+      await flush();
+      await sent[0]!.answer(refused("page", "lost"));
+      await first;
+      expect(errors()).toEqual([]);
+      const second = partial.submit({ action: URL_ACTION, from });
+      await flush();
+      await sent[1]!.answer(refused("page", "under it"), close);
+      await second;
+      expect(errors()).toEqual(["page: under it"]);
+    });
+  });
+
+  it("takes no key from the element a script names, so two rows go in turn", async () => {
+    document.body.innerHTML = '<li data-next-key="1"></li><li data-next-key="2"></li>';
+    for (const from of document.querySelectorAll("li"))
+      void partial.submit({ action: URL_ACTION, from });
+    await flush();
+    expect(sent).toHaveLength(1);
+    await sent[0]!.answer();
+    expect(sent).toHaveLength(2);
+  });
+
+  it.each([
+    ["the page at its url", "/feed/", undefined, ["page: new", "layer: old"]],
+    ["the page of its element", "/feed/?q=x", "body", ["page: new", "layer: old"]],
+    ["the layer of its element", "/feed/?q=x", "dialog b", ["page: old", "layer: new"]],
+    [
+      "the top layer without either",
+      "/feed/?q=x",
+      undefined,
+      ["page: old", "layer: new"],
+    ],
+  ])("a fetch of a script fills %s", async (_name, url, from, wanted) => {
+    document.body.innerHTML = zone("list");
+    await open("/item/1/", `${zone("list")}<b></b>`);
+    const reply = partial.fetch({
+      url,
+      zone: "list",
+      from: from === undefined ? undefined : document.querySelector(from)!,
+    });
+    await flush();
+    await sent[0]!.answer({ op: "inner", target: { zone: "list" }, html: "new" });
+    await reply;
+    expect(texts("list")).toEqual(wanted);
+  });
+
+  it("fills what is left of a batch once another path took one zone of it", async () => {
+    document.body.innerHTML = zone("a") + zone("b");
+    const inner = (name: string, html: string) => ({
+      op: "inner",
+      target: { zone: name },
+      html,
+    });
+    void partial.fetch({ url: "/x/", zone: "a,b" });
+    void partial.fetch({ url: "/y/", zone: "a" });
+    await flush();
+    await sent[1]!.answer(inner("a", "y"));
+    await sent[0]!.answer(inner("a", "x"), inner("b", "x"));
+    expect([...texts("a"), ...texts("b")]).toEqual(["page: y", "page: x"]);
+  });
+
+  describe("brings a title", () => {
+    const filter = (action: string): string =>
+      `<form action="${action}" data-next-target="rows" data-next-trigger="change">` +
+      '<input name="q" value="x"></form>';
+
+    it.each([
+      ["by the element of a script", '<b id="from"></b>'],
+      ["by a form", form("from")],
+    ])("to the page under a bare layer it closes, sent %s", async (_name, html) => {
+      await open(undefined, html);
+      const from = byId("from");
+      if (from instanceof HTMLFormElement) submit(from);
+      else void partial.submit({ action: URL_ACTION, from });
+      await flush();
+      await sent[0]!.answer(close, titled("Feed (2)"));
+      expect(partial.layers.size()).toBe(0);
+      expect(document.title).toBe("Feed (2)");
+    });
+
+    it("to the page under a bare layer dismissed while it ran", async () => {
+      await open(undefined, form("cart"));
+      submit(byId("cart"));
+      await flush();
+      partial.layers.close({ dismiss: true });
+      await sent[0]!.answer(titled("Feed (2)"));
+      expect(document.title).toBe("Feed (2)");
+    });
+
+    it("to the layer under a bare one it closes", async () => {
+      await open("/item/1/", "");
+      await open(undefined, form("cart"));
+      submit(byId("cart"));
+      await flush();
+      await sent[0]!.answer(close, titled("Item (2)"));
+      expect(partial.layers.size()).toBe(1);
+      expect(document.title).toBe("Item (2)");
+      partial.layers.close({ dismiss: true });
+      expect(document.title).toBe("Feed");
+    });
+
+    it("to nobody once the layer on its own address closed", async () => {
+      await open("/item/1/", form("item"));
+      submit(byId("item"));
+      await flush();
+      await sent[0]!.answer(close, titled("Item (2)"));
+      expect(document.title).toBe("Feed");
+    });
+
+    it.each([
+      ["a refresh", (): unknown => refresh("side")],
+      ["a poll tick", (): unknown => clock.tick()],
+    ])("to nobody from %s the filter of its layer outran", async (_name, ask) => {
+      const side = zone("side", "", 'data-next-poll="5000"');
+      await open("/item/1/", side + zone("rows") + filter("/item/1/"));
+      ask();
+      await flush();
+      change("dialog input");
+      await flush();
+      expect(sent.map(({ get }) => get)).toEqual([
+        "GET /item/1/ side",
+        "GET /item/1/?q=x rows",
+      ]);
+      await sent[1]!.answer(titled("Item, x"));
+      await sent[0]!.answer(titled("Item"));
+      expect(document.title).toBe("Item, x");
+    });
+
+    it("to the page under a bare layer from a zone of the layer", async () => {
+      document.body.innerHTML = zone("rows") + filter("/feed/");
+      await open(undefined, zone("cart"));
+      refresh("cart");
+      await flush();
+      change("input");
+      await flush();
+      expect(sent.map(({ get }) => get)).toEqual([
+        "GET /feed/ cart",
+        "GET /feed/?q=x rows",
+      ]);
+      await sent[1]!.answer();
+      await sent[0]!.answer(titled("Feed (2)"));
+      partial.layers.close({ dismiss: true });
+      expect(document.title).toBe("Feed (2)");
+    });
+
+    it("to nobody from a filter in a layer over the list of the page", async () => {
+      document.body.innerHTML = zone("rows");
+      await open("/item/1/", filter("/feed/"));
+      document.title = "Item";
+      change("dialog input");
+      await flush();
+      await sent[0]!.answer(titled("Feed, x"));
+      expect(document.title).toBe("Item");
+      partial.layers.close({ dismiss: true });
+      expect(document.title).toBe("Feed");
+    });
+
+    it("to the page under a layer on the very address of that page", async () => {
+      document.body.innerHTML = form("page");
+      await open("/feed/", "");
+      document.title = "Layer";
+      submit(byId("page"));
+      await flush();
+      await sent[0]!.answer(titled("Feed (2)"));
+      partial.layers.close({ dismiss: true });
+      expect(document.title).toBe("Feed (2)");
+    });
   });
 });

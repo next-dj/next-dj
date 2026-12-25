@@ -4,7 +4,14 @@ import { createAssets } from "./assets";
 import { drain } from "./drain";
 import type { DrainHost, Fill } from "./drain";
 import { isBusy, markBusy, stamp, stamped } from "./protocol";
-import { PlainWire, applierOf, fill, leavesOf, manualFrames } from "./test-doubles";
+import {
+  PlainWire,
+  applierOf,
+  basePageOnly,
+  fill,
+  leavesOf,
+  manualFrames,
+} from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -377,7 +384,10 @@ describe("the generation guard", () => {
         Promise.resolve({ envelope: raw as Envelope, ok: true, nodes: touched }),
       csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
       timeout: () => 0,
-      resolveZone: (name, root) => root.querySelector(`[data-next-zone="${name}"]`),
+      layers: () =>
+        basePageOnly({
+          resolveZone: (name, root) => root.querySelector(`[data-next-zone="${name}"]`),
+        }),
     });
   }
 

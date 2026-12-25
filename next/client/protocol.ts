@@ -347,6 +347,21 @@ export function matching(root: ParentNode, selector: string): Element[] {
   return root instanceof Element && root.matches(selector) ? [root, ...found] : found;
 }
 
+/**
+ * The dialog of a layer by the name the stack gives it, no dialog a page marked itself.
+ *
+ * A literal, so a chunk that reads no page drops it.
+ */
+export const LAYER = "[data-next-dialog^=layer]";
+
+/** The page on screen an element sits on, the dialog of its layer or the body. */
+export const pageOf = (el: Element): Element =>
+  el.closest(LAYER) ?? el.ownerDocument.body;
+
+/** The key of a name on the page of an element, a layer apart from the page under it. */
+export const screenKey = (el: Element | undefined, name: string): string =>
+  `${el?.closest(LAYER)?.getAttribute(ATTR_DIALOG) ?? ""} ${name}`;
+
 /** A URL without its fragment, the page identity a navigation and a prefetch share. */
 export const bare = (href: string): string => href.replace(/#.*/s, "");
 

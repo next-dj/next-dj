@@ -348,7 +348,7 @@ The partial surface
      - ``Promise<Outcome>``
      - Send one partial request through the queues and the mutation lock, and resolve with its `Outcome`_ once the reply is applied.
        Network, HTTP, and parse failures surface as ``partial:error`` and as an outcome rather than as a rejection.
-       A mutation sent while its lock, held per uid and key, is taken is not sent and resolves as ``dropped``.
+       A mutation sent while its lock, held per page on screen, uid, and key, is taken is not sent and resolves as ``dropped``.
        An HTTP request still unanswered after its deadline is aborted, fires ``partial:error`` of kind ``timeout`` with its ``url``, resolves as ``error``, and frees its lock.
        The default deadline is 30 seconds.
        A ``$timeout`` key of the init payload sets it in milliseconds for every HTTP request of the page, and ``0`` turns it off, while the framework writes no such key itself.
@@ -366,16 +366,18 @@ The partial surface
      - ``Promise<Outcome>``
      - Send a form, or an action without one, through the same pipeline as a declarative submit and resolve with its `Outcome`_.
        A form posts to its ``action`` with its fields, zone, key, and ``data-next-transport``.
-       Its ``_next_form_origin`` follows the address bar when a history write changes the query string of the address the form rendered at.
-       Its lock is its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``.
+       Its ``_next_form_origin`` follows the query string of the page the form sits on, see :doc:`/content/topics/forms/validation-rerender`.
+       In a layer that opened under its own URL it follows a live filter alone, and neither a ``url`` operation nor ``{% more %}`` changes it.
+       Its lock is the page it sits on and its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``.
        A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, background?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
        The body gains ``_next_form_origin`` with the page of ``from``, or the current path and query without it, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.
-       ``from`` is the element the action is fired from, and a ``from`` inside a modal layer stamps the owner page and the ``X-Next-Origin`` host the way a ``<form>`` in that layer does, so the reply resolves its zones against the owner page and a redirect back returns the user to the host, see :doc:`/content/ref/forms`.
+       ``from`` is the element the action is fired from, and it names the page of the sender as in a ``WireRequest``, see `WireRequest fields`_.
+       A ``from`` inside a modal layer stamps the ``X-Next-Origin`` host the way a ``<form>`` in that layer does, so a redirect back returns the user to the host, see :doc:`/content/ref/forms`.
        A submit while the lock is held waits for it, and the waiting submits run one by one in the order they were made, so three quick creates send three requests.
-       A ``SubmitAction`` locks on its ``action`` and its ``key`` together, so moves of two cards keyed by card id neither wait for nor replace each other.
+       A ``SubmitAction`` locks on the page of ``from``, its ``action``, and its ``key`` together, so moves of two cards keyed by card id neither wait for nor replace each other.
        Two different actions under one ``key`` do not wait for each other either.
        With a ``key`` the newest waiting submit wins and the older one resolves as ``dropped``, so only the last move of a card is sent after the one in flight.
-       The ``key`` also travels as the request key, so a ``form`` op of the reply prefers the repeated form whose ``data-next-key`` matches it.
+       The ``key`` also travels as the request key, so a ``form`` op of the reply lands on the repeated form of that key and on no form of another key, see :ref:`ref-partial-protocol-target-page`.
        With ``navigate: false`` a redirect or a ``visit`` leaves the page in place and resolves ``ok`` with its target in ``location``, over ``fetch`` and the WebSocket tunnel alike.
        A ``visit`` marked ``refused`` resolves ``error`` instead, with its target in ``location`` as well.
        ``background: true`` marks a submit the visitor did not start, such as an autosave.
@@ -438,31 +440,36 @@ WireRequest fields
    * - ``method``
      - The HTTP method.
    * - ``uid``
-     - The form uid a mutation locks on.
+     - The form uid a mutation locks on, together with ``key`` and the page of ``from``.
        Without it a mutation runs unlocked.
    * - ``zone``
      - The value of ``X-Next-Zone``, absent when the answer addresses the whole page.
+       A newer GET takes a zone of one page on screen over from the older one, which is aborted once it holds no other zone.
    * - ``queue``
-     - The queue and abort identity of a safe GET, defaulting to the zone.
-       A newer GET of the same queue aborts the older one.
+     - A string or an element that identifies a safe GET or an ``abortable`` POST in place of its zones.
+       A newer request of the same queue aborts the older one.
+       An element also ends its queue as it leaves the document, so a late answer is dropped.
    * - ``headers``
      - Extra request headers.
+       A mutation keeps the ``X-Next-Request-Id``, ``X-Next-Idempotency-Key``, and ``X-Next-Origin`` given here in place of the ones the runtime sets.
    * - ``body``
      - The request body, a ``BodyInit``.
    * - ``abortable``
      - Marks a POST that mutates nothing, such as an inline validation.
-       It joins the abortable queue and skips the mutation lock.
+       It is superseded like a GET, by its ``queue`` or its zones, and skips the mutation lock.
    * - ``key``
-     - The ``data-next-key`` of the initiating form, threaded to the apply for a repeated form.
-   * - ``owner``
-     - The page a mutation was submitted from, which receives the ``meta`` op of the reply.
-   * - ``layer``
-     - The ``data-next-dialog`` element the request was sent from, the layer a ``layer.close`` op of the reply closes, or ``null`` for a request from outside every layer, which closes none.
-       Absent, the op closes the layer whose pushed URL is ``owner``, none when no layer pushed it, and the top layer when ``owner`` is absent as well.
+     - The ``data-next-key`` of the initiating form, of a submission and of an inline validation alike, which picks the form the answer lands on.
+   * - ``from``
+     - The element the request is sent from, in the document at the call, since a detached one counts as part of the base page.
+       Its layer, or the base page outside every layer, is the page of the sender, where the answer looks for its targets first, see :ref:`ref-partial-protocol-target-page`.
+       A ``layer.close`` op of the reply closes that layer, and none for an element of the base page.
+       Absent, a zone GET whose ``url`` is the address of a page on screen looks for its zones on that page alone, and any other request looks for its targets in the layers from the top down, then on the base page.
+       A ``layer.close`` op then closes the layer at the address of the zone GET, none when no layer is there, and the top layer for any other request.
+       A mutation without ``from`` takes the lock of the base page.
    * - ``transport``
      - ``"any"`` lets a POST ride the open WebSocket, and ``"http"`` or absent keeps it on ``fetch``.
    * - ``wait``
-     - What a mutation does while its uid is locked.
+     - What a mutation does while its lock is taken.
        Absent, it is dropped and resolves as ``dropped``.
        ``true`` queues it behind the lock, and ``"latest"`` queues it and drops the older waiters.
    * - ``navigate``
@@ -471,7 +478,8 @@ WireRequest fields
    * - ``background``
      - Marks a request no visitor started, such as a poll or an autosave.
        A mutation sent this way is no action of the visitor, so it stops no navigation and its redirect waits for theirs.
-       It sets no ``aria-busy`` and is dropped while its queue holds another request.
+       It sets no ``aria-busy`` and is dropped while its ``queue`` holds another request.
+       It leaves out a zone another GET is filling, unless the page has moved to another path since, and is dropped when no zone is left.
        After a ``429`` or a ``503`` from its origin a background GET waits out the ``Retry-After``, or a growing delay when the answer names none, while a background mutation is sent at once.
    * - ``turn``
      - Makes a GET an action of the visitor, ``"zone"`` for one that fills a part of the page and ``"page"`` for one that moves the page as it lands, such as a layer.
@@ -503,7 +511,7 @@ The promise never rejects, and the usual ``partial:before-request``, ``partial:a
      - The request fired ``partial:error``, kept in ``error``, or an envelope came back with a status of 400 or above, or the CSRF chunk failed to load.
        An action the server refused with a redirect, such as one sent after the session ended, resolves ``error`` too, with the login page in ``location`` and ``error`` unset.
    * - ``"dropped"``
-     - The request was never answered for this caller, since the lock dropped it, a newer submit of the same ``key`` replaced it, or a newer GET of the same queue aborted it.
+     - The request was never answered for this caller, since the lock dropped it, a newer submit of the same ``key`` replaced it, newer requests took over its queue or all of its zones, the layer it filled closed, or the form of an inline validation left the document.
        A safe request that was redirected resolves ``dropped`` as well, with the address in ``location``, when the page the runtime opens for it has to wait.
        For a request with a ``turn`` that page always waits, since it opens only after the request has ended.
 
@@ -931,7 +939,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
        The triggers write it on a ``data-next-action`` form and on the button that submitted it while the submission is in flight, beside ``aria-busy="true"`` on the form, see :ref:`topics-forms-templates-submission-state`.
    * - ``data-next-dialog``
      - The runtime
-     - The triggers, which look up the layer a request is sent from, and the layer stack, which looks up the layer a ``data-next-close`` zone closes.
+     - The fetch layer, which reads the name of the layer a request is sent from for its lock and its zones, and the layer stack, which finds the page of a target and the layer a ``data-next-close`` zone closes.
        It also marks every layer ``<dialog>`` as the styling hook of the modal shell.
    * - ``data-next-toasts``
      - Hand-written on the page's own tray, or the runtime on the ``<div aria-live="polite">`` it appends to the body
@@ -1099,12 +1107,12 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``apply.ts``
      - Envelope parsing, the built-in patch verbs, the custom-verb registry, and script neutralisation before insertion.
    * - ``wire.ts``
-     - Request shaping, intent and CSRF headers, response classification, the per-target GET queues, and the mutation lock held per uid and key.
+     - Request shaping, intent and CSRF headers, response classification, the newest GET of each zone of a page on screen, and the mutation lock held per page, uid, and key.
    * - ``morph.ts``
      - The morph engine that reuses live nodes so focus, caret, typed values, choices, and scroll survive a patch.
        See :doc:`/content/topics/partial-rendering/zones` for the state a choice keeps.
    * - ``layers.ts``
-     - Modal layers over the native ``<dialog>`` and top-down target resolution, shipped in the layers chunk.
+     - Modal layers over the native ``<dialog>`` and the lookup of a target by its page, shipped in the layers chunk.
    * - ``triggers.ts``
      - The delegated ``data-next-*`` handlers, the ``data-next-defer`` triggers, and the fetch of the zones and forms chunks.
    * - ``sse.ts``

@@ -128,6 +128,9 @@ Cross-field non-field errors are always dropped, because a ``clean()`` belongs t
 A file field is excluded from a validate request so a multipart upload is not re-sent on every blur.
 The morph keeps the caret and any value typed in a neighbouring field during the round trip.
 
+A form that repeats in a list takes a ``key=`` beside ``validate=``, as in ``{% form "row_edit_form" key=row.pk validate="blur" %}``, so the message lands in the row the focus left and the checks of two rows run side by side.
+Such a form names no ``zone=``, because the zone renders every row with the failing form and the message shows in all of them.
+
 The guard runs before validation, so an anonymous caller on a protected action gets a denial, not an envelope.
 A uniqueness validator never becomes an enumeration oracle for an unauthorized request.
 
@@ -199,7 +202,7 @@ Typing ``ban`` debounces for 300 ms, then sends one zone GET.
 
 The runtime syncs the address bar with ``history.replaceState`` so the URL stays shareable.
 The address is written only while the form sits on the page its action names, so a form kept across a navigation, as one inside ``data-next-persist`` is, leaves the address of the next page alone.
-A new keystroke aborts the in-flight GET, an aborted request does not reach ``partial:error``, and a monotonic counter discards a stale response that arrives after a fresher one.
+A new keystroke aborts the in-flight GET, an aborted request does not reach ``partial:error``, and an answer of the older GET that still arrives is discarded.
 Each ``data-next-key`` on a row keeps the morph stable as the list changes.
 
 Without the runtime the panel stays a plain GET form whose submit reloads the page.
@@ -452,7 +455,7 @@ The dispatcher builds the next wizard and the unbound form of the next step, and
 
 A wizard advance pushes no history entry by default, in a layer or on a full page.
 ``PUSH_WIZARD_STEPS`` flips the global default and a wizard's ``Meta.push_steps`` overrides it per wizard, see :doc:`/content/ref/partial-protocol`.
-The mutation lock, held per action and ``data-next-key``, lets exactly one fetch through, so a double-click on Submit sends one request.
+The mutation lock, held per page on screen, action, and ``data-next-key``, lets exactly one fetch through, so a double-click on Submit sends one request.
 When a session expires mid-wizard, the next submit answers with a ``visit`` to the login page, and the runtime performs a full navigation there.
 
 The choreographies differ only in the last step, and :doc:`done-choreographies` compares them.

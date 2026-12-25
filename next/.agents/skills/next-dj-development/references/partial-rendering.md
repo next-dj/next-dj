@@ -131,7 +131,7 @@ class CreateNoteForm(ModelForm):
 - `morph(zone=...)` renders a zone of the page that holds the form, in this response. Here it empties the form.
 - `refresh(zone=...)` tells the browser to fetch the zone again under its current URL. Use it when the new state is easier to fetch than to render in the handler. Both keep a filter of the query string, one typed into a live filter included, because a morph renders as a GET of the address the page shows. A misspelled name sends no request and raises no error, and with `DEBUG` the browser console says that the refresh waits for such a zone.
 - `zone=` on `{% form %}` makes an invalid submission re-render that zone instead of the whole page on the server. It is an optimisation.
-- `validate="blur"` on `{% form %}` checks a field when focus leaves it, with no server code. Leave it out of a form that repeats in a loop, because the message lands in the first form of the list even with `key=`.
+- `validate="blur"` on `{% form %}` checks a field when focus leaves it, with no server code. A form that repeats in a loop needs `key=` for it, or the message lands in the first form of the list, and no `zone=`, which shows the message in every row.
 
 ## Patches operations
 
@@ -284,6 +284,8 @@ The last column of the ordering is unique and no column is nullable. The pager o
 - A zone inside `{% for %}`, `{% if %}` or `{% has_perm %}` answers 400 `unknown zone`, because it cannot render alone. Put the condition inside the zone. The same holds for a zone in the slot of a component that has a `component.py`, and a `{% zone %}` in a component template is `next.partial.E005`. A zone inside `{% with %}` renders alone with that variable empty, `next.partial.W001`.
 - `data-next-target` on a plain link does nothing. A link navigates, and a filter is a GET form.
 - A `{% form %}` in a loop needs `key=note.pk`, or a failed submission updates the first form of the list.
+- A script inside a modal passes the element it acts for, `Next.partial.submit({ action, data, from: button })`, and `Next.partial.fetch` takes `from` too. Without it the answer may fill a zone of the same name in another open page.
+- A form in a modal with `zone="note-list"` updates `note-list` of that modal only, even after the visitor closed it. To update a zone of the same name on the page under the modal, call `layer_close()` before `morph`.
 - `validate="off"` turns validation on, since only the presence of the argument counts. Leave it out.
 - A `<script>` in patched HTML never runs. Co-located component scripts load, and code binds with `Next.partial.onMount`, see [assets-and-javascript.md](assets-and-javascript.md).
 - A page whose body comes from `render()` has no zones and answers 400. Give it a `template.djx`.

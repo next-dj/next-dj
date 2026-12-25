@@ -1,4 +1,4 @@
-{% form "admin:inline_change" key=row.pk class="rounded-md border border-border p-3 space-y-3" %}
+{% form "admin:inline_change" key=row.pk validate="blur" class="rounded-md border border-border p-3 space-y-3" %}
   <input type="hidden" name="_inline" value="{{ token }}">
   <input type="hidden" name="_inline_pk" value="{{ row.pk }}">
   <div class="grid grid-cols-1 gap-3 md:grid-cols-3">

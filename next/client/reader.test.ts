@@ -18,6 +18,7 @@ import type { ReaderHost } from "./reader";
 import {
   PlainWire,
   applierOf,
+  basePageOnly,
   chunkModules,
   fill,
   leavesOf,
@@ -190,7 +191,10 @@ function harness(
     csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
     timeout: () => options.timeout ?? 0,
     ...(options.active === undefined ? {} : { active: options.active }),
-    resolveZone: (name, root) => root.querySelector(`[data-next-zone="${name}"]`),
+    layers: () =>
+      basePageOnly({
+        resolveZone: (name, root) => root.querySelector(`[data-next-zone="${name}"]`),
+      }),
     reader: () => (options.stream === false ? undefined : read),
   });
   const events = (name: string): Record<string, unknown>[] =>
@@ -643,14 +647,14 @@ describe("a streamed partial answer", () => {
 });
 
 describe("cancelling a stream", () => {
-  it("stops reading and drops the request when a newer one aborts it", async () => {
+  it("stops reading and drops the request once a sweep aborts it", async () => {
     const h = harness();
     const source = body();
     h.respond(streamed(source));
     const sent = h.load();
     source.send(HELLO + opening("b-1") + patch("b-1", "stale"));
     await flush();
-    h.wire.abort("/p/ z");
+    h.wire.sweep(document.body);
     await expect(sent).resolves.toEqual({ status: "dropped", applied: false });
     expect(source.cancel).toHaveBeenCalled();
     frame();
@@ -670,7 +674,7 @@ describe("cancelling a stream", () => {
     const sent = h.load();
     source.send(HELLO + opening("b-1") + patch("b-1", "stale") + end("complete"));
     await flush();
-    h.wire.abort("/p/ z");
+    h.wire.sweep(document.body);
     await expect(sent).resolves.toMatchObject({ status: "dropped" });
     frame();
     expect(text("b-1")).toBe("loading b-1");
@@ -725,7 +729,7 @@ describe("cancelling a stream", () => {
     );
     await flush();
     frame();
-    h.wire.abort("/p/ z");
+    h.wire.sweep(document.body);
     await expect(sent).resolves.toMatchObject({ status: "dropped" });
     loaded();
     expect(text("b-1")).toBe("loading b-1");

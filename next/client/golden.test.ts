@@ -356,7 +356,7 @@ describe("layer golden fixtures apply through the layer stack", () => {
     await layers.open(null, "/exports/7/", "export-progress");
     const meta = readMeta("zone_close");
     applier.apply(JSON.parse(readEnvelopeBytes(meta.envelope_file)), {
-      page: "/exports/7/",
+      owner: "/exports/7/",
     });
     const accepted = dispatched.find((d) => d.event === "partial:layer-accepted");
     expect(accepted?.detail.result).toEqual({ id: 42 });

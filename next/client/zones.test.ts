@@ -17,8 +17,8 @@ import type { ZonesFactory } from "./zones";
 const ENVELOPE_TYPE = "application/vnd.next.patches+json";
 const STREAM = '<div data-next-stream="/stream/"></div>';
 
-const zone = (name: string, body = "old"): string =>
-  `<div data-next-zone="${name}">${body}</div>`;
+const zone = (name: string, body = "old", attrs = ""): string =>
+  `<div data-next-zone="${name}" ${attrs}>${body}</div>`;
 
 const envelope = (ops: unknown[], extra: Record<string, unknown> = {}) => ({
   version: "v1",
@@ -55,12 +55,13 @@ function serve(
   names: string[],
   declared: Record<string, string[]>,
   bodies: Record<string, string>,
+  attrs: Record<string, string>,
 ): Response {
   const page = new URL(url);
   const known = names.filter((name) => declared[page.pathname]?.includes(name));
   if (known.length === 0) return answered("unknown zone", url, 400, "text/plain");
   const html = (name: string) =>
-    zone(name, bodies[name] ?? `${name}${page.search} fresh`);
+    zone(name, bodies[name] ?? `${name}${page.search} fresh`, attrs[name]);
   return answered(
     JSON.stringify(
       envelope(
@@ -89,6 +90,7 @@ describe("zone refresh", () => {
   let css: (() => void) | undefined;
   let declared: Record<string, string[]>;
   let bodies: Record<string, string>;
+  let attrs: Record<string, string>;
   // Holds the answers back while it is pending.
   let gate: Promise<void> | undefined;
 
@@ -121,7 +123,7 @@ describe("zone refresh", () => {
         const { pathname, search } = new URL(url);
         calls.push(`${pathname}${search} ${names}`);
         await gate;
-        return serve(url, names.split(","), declared, bodies);
+        return serve(url, names.split(","), declared, bodies, attrs);
       },
     });
   }
@@ -134,6 +136,7 @@ describe("zone refresh", () => {
     opened = [];
     css = gate = undefined;
     bodies = {};
+    attrs = {};
     navigate = vi.fn();
     visibility = manualVisibility();
     clock = manualPollClock();
@@ -222,6 +225,62 @@ describe("zone refresh", () => {
     await flush();
     expect(calls.sort()).toEqual(["/feed/ a", "/photo/ a"]);
     expect(texts("a")).toEqual(["a fresh", "a fresh"]);
+  });
+
+  it.each<[string, (string | undefined)[], string[]]>([
+    [
+      "on another query of its path",
+      ["/feed/?item=1"],
+      ["/feed/ a", "/feed/?item=1 a"],
+    ],
+    ["on the very address of the page", ["/feed/"], ["/feed/ a", "/feed/ a"]],
+    ["with no address of its own", [undefined], ["/feed/ a", "/feed/ a"]],
+    [
+      "under a second one of the same path",
+      ["/feed/?item=1", "/feed/?item=2"],
+      ["/feed/ a", "/feed/?item=1 a", "/feed/?item=2 a"],
+    ],
+  ])("refreshes a zone of the page and of a layer %s", async (_label, hrefs, gets) => {
+    document.body.innerHTML = zone("a");
+    for (const href of hrefs) await runtime.partial.layers.open(null, href, "a");
+    for (const el of document.querySelectorAll('[data-next-zone="a"]'))
+      el.textContent = "old";
+    calls.length = 0;
+    apply(refresh("a"));
+    await flush();
+    expect(calls.sort()).toEqual(gets);
+    expect(texts("a")).toEqual(
+      gets.map((get) => `a${new URL(get.split(" ")[0]!, location.href).search} fresh`),
+    );
+  });
+
+  it("fills a zone of the page beside a layer that holds only one of the names", async () => {
+    document.body.innerHTML = zone("a") + zone("b");
+    await runtime.partial.layers.open(null, "/feed/?item=1", "a");
+    calls.length = 0;
+    events.length = 0;
+    apply(refresh("a", "b"));
+    await flush();
+    expect(calls.sort()).toEqual(["/feed/ a,b", "/feed/?item=1 a"]);
+    expect(texts("a")).toEqual(["a fresh", "a?item=1 fresh"]);
+    expect(texts("b")).toEqual(["b fresh"]);
+    const settled = events.filter(({ event }) => event === "partial:settled");
+    expect(settled.map(({ detail }) => detail.status)).toEqual(["ok", "ok"]);
+  });
+
+  it("polls a zone of the page and of a layer on one path side by side", async () => {
+    attrs.a = 'data-next-poll="5000"';
+    document.body.innerHTML = zone("a", "old", attrs.a);
+    runtime.partial.ready();
+    await runtime.partial.layers.open(null, "/feed/?item=1", "a");
+    calls.length = 0;
+    for (let tick = 0; tick < 3; tick += 1) {
+      clock.tick();
+      await flush();
+    }
+    const [page, layer] = ["/feed/ a", "/feed/?item=1 a"];
+    expect(calls).toEqual([page, layer, page, layer, page, layer]);
+    expect(texts("a")).toEqual(["a fresh", "a?item=1 fresh"]);
   });
 
   it("a refresh beside a layer.close reads the page the close left", async () => {

@@ -932,7 +932,7 @@ describe("page-scoped zone resolution", () => {
     document.body.innerHTML = '<div data-next-zone="dup" id="page">page</div>';
     const { layers } = makeStack();
     await layers.open(null, "/modal/", "dup");
-    const found = layers.resolveZone("dup", document, "/host/");
+    const found = layers.resolveZone("dup", document, layers.showing("/host/"), true);
     expect(found!.id).toBe("page");
   });
 
@@ -961,21 +961,21 @@ describe("page-scoped zone resolution", () => {
     late.setAttribute("data-next-zone", "dup");
     late.id = "late";
     document.body.append(late);
-    const found = layers.resolveZone("dup", document, "/host/");
+    const found = layers.resolveZone("dup", document, document.body, true);
     expect(found!.id).toBe("late");
   });
 
   it("a base-page lookup answers null when the zone lives only in the layer", async () => {
     const { layers } = makeStack();
     await layers.open(null, "/modal/", "dup");
-    expect(layers.resolveZone("dup", document, "/host/")).toBeNull();
+    expect(layers.resolveZone("dup", document, document.body, true)).toBeNull();
   });
 
   it("a layer-page patch resolves the layer's own container", async () => {
     document.body.innerHTML = '<div data-next-zone="dup" id="page">page</div>';
     const { layers } = makeStack();
     await layers.open(null, "/modal/", "dup");
-    const found = layers.resolveZone("dup", document, "/modal/");
+    const found = layers.resolveZone("dup", document, layers.showing("/modal/"), true);
     expect(found!.closest("dialog")).not.toBeNull();
   });
 
@@ -983,22 +983,148 @@ describe("page-scoped zone resolution", () => {
     document.body.innerHTML = '<div data-next-zone="dup" id="page">page</div>';
     const { layers } = makeStack();
     await layers.open(null, "/modal/", "m");
-    expect(layers.resolveZone("dup", document, "/modal/")).toBeNull();
+    const layer = layers.showing("/modal/")!;
+    expect(layers.resolveZone("dup", document, layer, true)).toBeNull();
   });
 
   it("a page matching no open scope degrades to the top-down walk", async () => {
     document.body.innerHTML = '<div data-next-zone="dup" id="page">page</div>';
     const { layers } = makeStack();
     await layers.open(null, "/modal/", "dup");
-    const found = layers.resolveZone("dup", document, "/elsewhere/");
+    const nowhere = layers.showing("/elsewhere/");
+    expect(nowhere).toBeUndefined();
+    const found = layers.resolveZone("dup", document, nowhere, true);
     expect(found!.closest("dialog")).not.toBeNull();
   });
 
   it("a base-page lookup with no layers open answers the page zone", () => {
     document.body.innerHTML = '<div data-next-zone="solo" id="s">x</div>';
     const { layers } = makeStack();
-    const found = layers.resolveZone("solo", document, "/host/");
+    const found = layers.resolveZone("solo", document, layers.showing("/host/"), true);
     expect(found!.id).toBe("s");
+  });
+
+  describe("over a page and two layers", () => {
+    const text = (name: string, at: string): string =>
+      `<i data-next-zone="${name}">${at}</i>`;
+
+    async function opened(): Promise<{ layers: Stack; pages: Element[] }> {
+      document.body.innerHTML = text("every", "page") + text("under", "page");
+      const { layers } = makeStack();
+      await layers.open(null, "/modal/", "m");
+      await layers.open(null, undefined, "m");
+      const [lower, upper] = document.querySelectorAll("dialog");
+      lower!.insertAdjacentHTML("beforeend", text("every", "lower"));
+      lower!.insertAdjacentHTML("beforeend", text("under", "lower"));
+      upper!.insertAdjacentHTML("beforeend", text("every", "upper"));
+      return { layers, pages: [document.body, lower!, upper!] };
+    }
+
+    it.each([
+      ["every", ["page", "lower", "upper"], ["page", "lower", "upper"]],
+      ["under", ["page", "lower", "lower"], ["page", "lower", undefined]],
+    ])(
+      "a zone named %j is looked for on the named page first, and there alone if asked",
+      async (name, first, alone) => {
+        const { layers, pages } = await opened();
+        const at = (page?: Element, only?: boolean): string | undefined =>
+          layers.resolveZone(name, document, page, only)?.textContent;
+        expect(pages.map((page) => at(page))).toEqual(first);
+        expect(pages.map((page) => at(page, true))).toEqual(alone);
+        expect(at()).toBe(name === "every" ? "upper" : "lower");
+      },
+    );
+
+    it("a layer closed since is skipped, or finds nothing when asked for alone", async () => {
+      const { layers, pages } = await opened();
+      layers.close({ dismiss: true });
+      const gone = pages[2]!;
+      expect(gone.isConnected).toBe(false);
+      expect(layers.resolveZone("every", document, gone)!.textContent).toBe("lower");
+      expect(layers.resolveZone("every", document, gone, true)).toBeNull();
+    });
+  });
+
+  it.each([
+    ["its own dialog marked by the page", "data-next-dialog"],
+    ["its own dialog without a mark", ""],
+  ])("%s stays part of the base page", async (_name, mark) => {
+    document.body.innerHTML = `<dialog ${mark}><i data-next-zone="own"></i></dialog>`;
+    const el = document.querySelector("i")!;
+    const { layers } = makeStack();
+    await layers.open(null, "/modal/", "m");
+    expect(layers.resolveZone("own", document)).toBe(el);
+    expect(layers.resolveZone("own", document, document.body, true)).toBe(el);
+    expect(layers.urlFor(el)).toBe("/host/");
+    expect(layers.hostFor(el)).toBeUndefined();
+    layers.close({ result: 1 }, el);
+    expect(layers.size()).toBe(1);
+  });
+});
+
+describe("the page an address names", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    window.history.replaceState(null, "", "/host/?q=1");
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("marks each layer with a name of its own", async () => {
+    const { layers } = makeStack();
+    await layers.open(null, "/a/", "a");
+    await layers.open(null, "/b/", "b");
+    const marks = [...document.querySelectorAll("dialog")].map((el) =>
+      el.getAttribute("data-next-dialog"),
+    );
+    expect(marks).toEqual(["layer:1", "layer:2"]);
+  });
+
+  it("is the topmost one on exactly that address, a bare layer on none", async () => {
+    const { layers } = makeStack();
+    expect(layers.showing("/host/?q=1")).toBe(document.body);
+    await layers.open(null, "/a/", "a");
+    await layers.open(null, "/a/", "b");
+    await layers.open(null, undefined, "cart");
+    const [, upper] = document.querySelectorAll("dialog");
+    expect(layers.showing("/a/")).toBe(upper);
+    expect(layers.showing(`${location.origin}/a/#top`)).toBe(upper);
+    expect(layers.showing("/host/?q=1")).toBe(document.body);
+    expect(layers.showing("/host/")).toBeUndefined();
+    expect(layers.showing("/a/?q=1")).toBeUndefined();
+  });
+
+  it("is the page asking when a layer stands on the very address of its host", async () => {
+    document.title = "Host";
+    const { layers } = makeStack();
+    await layers.open(null, "/host/?q=1", "a");
+    const dialog = document.querySelector("dialog")!;
+    expect(layers.showing("/host/?q=1")).toBe(dialog);
+    layers.head({ title: "Layer" }, "/host/?q=1", dialog);
+    expect(document.title).toBe("Layer");
+    layers.head({ title: "Saved" }, "/host/?q=1", document.body);
+    expect(document.title).toBe("Layer");
+    layers.close({ result: 1 });
+    expect(document.title).toBe("Saved");
+  });
+
+  it("shuts the layer of an address, and none for an address no layer shows", async () => {
+    const { layers, dispatched } = makeStack();
+    await layers.open(null, "/a/", "a");
+    await layers.open(null, "/b/", "b");
+    layers.close({ result: 1 }, undefined, "/gone/");
+    layers.close({ result: 1 }, undefined, "/host/?q=1");
+    layers.close({ result: 1 }, document.body, "/a/");
+    expect(layers.size()).toBe(2);
+    layers.close({ result: 1 }, undefined, "/a/");
+    const ends = dispatched.filter(({ event }) => /accepted|dismissed/.test(event));
+    expect(ends).toEqual([
+      { event: "partial:layer-dismissed", detail: { reason: "parent" } },
+      { event: "partial:layer-accepted", detail: { result: 1 } },
+    ]);
+    expect(layers.size()).toBe(0);
   });
 });
 
@@ -1889,7 +2015,9 @@ describe("layer head scoping from the audit", () => {
     expect(document.title).toBe("Photo");
     const root = document.querySelector('dialog [data-next-zone="photo"]')!;
     expect(layers.urlFor(root)).toBe("/photos/1/?size=l");
-    expect(layers.resolveZone("photo", document, "/photos/1/?size=l")).toBe(root);
+    const page = layers.showing("/photos/1/?size=l");
+    expect(page).toBe(root.closest("dialog"));
+    expect(layers.resolveZone("photo", document, page, true)).toBe(root);
   });
 
   it("nested layers restore each other's head and then the host's", async () => {

@@ -65,6 +65,17 @@ export function leavesOf(over: Partial<LeavesDeps> = {}): Leaves {
   });
 }
 
+// The pages the wire asks about on a screen with no layer and no zone.
+export const basePageOnly = (
+  over: Partial<ReturnType<WireDeps["layers"]>> = {},
+): ReturnType<WireDeps["layers"]> => ({
+  resolveZone: () => null,
+  showing: nothing,
+  urlFor: () => currentUrl(document),
+  hostFor: nothing,
+  ...over,
+});
+
 type WireSeams = "fetch" | "dispatch" | "onEnvelope" | "csrf";
 
 // The wire of a page with no version, stream, tunnel or layer. It takes a request as a
@@ -80,7 +91,7 @@ export class PlainWire extends Wire {
       rememberRequestId: nothing,
       forgetRequestId: nothing,
       tunnel: nothing,
-      resolveZone: () => null,
+      layers: () => basePageOnly(),
       reader: nothing,
       ...over,
     });
@@ -212,7 +223,6 @@ export function triggersOf(
     page: (_link, request) => over.fetch(request),
     locked: no,
     pageUrl: () => currentUrl(doc),
-    layerHost: nothing,
     diagnostics: nothing,
     dispatch: nothing,
     ...over,

@@ -123,7 +123,7 @@ The **add view** binds its related rows in one batch. `build_inline_formsets(spe
 The **change view** edits each existing related row on its own. `AdminInlineSpec` wraps one inline of the parent admin and renders every child as a keyed [`inline_row`](shadcn_admin/_components/inline_row/component.djx) form, so a chapter saves without touching its siblings:
 
 ```djx
-{% form "admin:inline_change" key=row.pk %}
+{% form "admin:inline_change" key=row.pk validate="blur" %}
   <input type="hidden" name="_inline" value="{{ token }}">
   <input type="hidden" name="_inline_pk" value="{{ row.pk }}">
   {% for info in row.fields %}{% component "form_field" info=info %}{% endfor %}
@@ -132,6 +132,8 @@ The **change view** edits each existing related row on its own. `AdminInlineSpec
 ```
 
 The form repeats once per row, so every instance shares one action UID. `key=` writes `data-next-key`, so an invalid submit re-renders the submitted row rather than the first. A looped `{% form %}` with neither a `key=` nor a wrapping `zone=` raises the `next.partial.W004` system check.
+
+`validate="blur"` checks a field as the operator leaves it, before any save. The answer goes by the same key, so the message shows in the row it is about, and the checks of two rows run side by side. The row form names no `zone=`, because the server answers a zone with all of its rows, each carrying the message.
 
 Both inline actions belong to the change page and live in its [`page.py`](shadcn_admin/pages/%28app%29/%5Bstr%3Aapp_label%5D/%5Bstr%3Amodel_name%5D/%5Bint%3Apk%5D/change/page.py), beside the template that renders their forms, so they answer to the access rule of that page tree and the fragment a patch renders is anchored on `Path(__file__).parent / "template.djx"` rather than on a path spelled out of directory names. `admin:inline_change` resolves the child model from the parent admin's inlines (`_inline` on the wire), the row by primary key (`_inline_pk`), and saves just that row. A trailing `{% form "admin:inline_add" %}` creates a new row through the same inline form class. On a partial request both author patch envelopes through `Patches(request)`:
 

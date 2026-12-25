@@ -19,6 +19,7 @@ import {
   fire,
   linkUrl,
   matching,
+  pageKey,
   sameOrigin,
 } from "./protocol";
 import type { PartialError } from "./protocol";
@@ -62,8 +63,10 @@ export function createStack(deps: StackDeps): Stack {
     return (layers ??= loaded && deps.build(loaded));
   };
 
-  const resolveSelector = (selector: string, root: ParentNode): Element | null =>
-    layers ? layers.resolveSelector(selector, root) : root.querySelector(selector);
+  const resolveSelector: Stack["resolveSelector"] = (selector, root, ...page) =>
+    layers
+      ? layers.resolveSelector(selector, root, ...page)
+      : root.querySelector(selector);
 
   // A tray of the page wins top layer down, so the runtime builds one only as a fallback.
   function tray(): Element {
@@ -115,21 +118,25 @@ export function createStack(deps: StackDeps): Stack {
   }
 
   const stack: Omit<Stack, "_reset"> = {
-    resolveZone: (name, root, page) =>
-      layers
-        ? layers.resolveZone(name, root, page)
-        : root.querySelector(`[${ATTR_ZONE}="${CSS.escape(name)}"]`),
+    resolveZone: (name, ...rest) =>
+      resolveSelector(`[${ATTR_ZONE}="${CSS.escape(name)}"]`, ...rest),
     resolveSelector,
     urlFor: (el) => layers?.urlFor(el) ?? currentUrl(doc),
     hostFor: (el) => layers?.hostFor(el),
     rewrite: (el, href) => layers?.rewrite(el, href) ?? true,
     open,
-    close: (detail, layer) => layers?.close(detail, layer),
+    close: (detail, from, owner) => layers?.close(detail, from, owner),
     // With no layer open the tags of the page on screen are written as they come.
-    head(patch: HeadPatch, page?: string) {
-      if (layers) layers.head(patch, page);
-      else if (page === undefined || page === currentUrl(doc)) writeHead(doc, patch);
+    head(patch: HeadPatch, owner?: string, page?: Element) {
+      if (layers) layers.head(patch, owner, page);
+      else if (owner === undefined || owner === currentUrl(doc)) writeHead(doc, patch);
     },
+    showing: (url) =>
+      layers
+        ? layers.showing(url)
+        : pageKey(url, doc) === currentUrl(doc)
+          ? doc.body
+          : undefined,
     // textContent, never innerHTML, so a server toast string cannot smuggle markup.
     toast(text, variant) {
       const item = doc.createElement("div");

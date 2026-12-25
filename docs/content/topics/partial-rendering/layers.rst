@@ -217,8 +217,9 @@ A click that a handler or ``data-next-confirm`` cancelled leaves the layer open.
 Opened on its own page, outside every layer, the zone renders the controls as plain buttons that do nothing.
 
 Closing a layer that has another layer open above it dismisses the layers above first, each with the reason ``parent``, the order Back follows as well.
-A closed layer aborts every safe request in flight whose zones or boundaries sit inside its dialog, such as a poll tick, so a late answer never morphs a zone of the same name on the page beneath.
-A mutation sent from the layer goes on.
+A closed layer aborts every safe request in flight whose zones and boundaries all sit inside its dialog, such as a poll tick, while a GET that also fills the page beneath goes on.
+A field that loses the focus because its layer closes, as on Escape, sends neither its inline validation nor its filter, and the answer to a validation already sent is dropped.
+A mutation sent from the layer goes on, see `Answering a submission from a layer`_.
 
 .. _topics-partial-rendering-layers-close-from-state:
 
@@ -310,8 +311,10 @@ With nested layers each one restores the newest title of the layer below it.
 A mutation counts as the page its form sits in.
 That is the host page for a form outside every layer or inside a layer that pushed no URL, and the layer's own page for a form inside a layer that did.
 A programmatic ``Next.partial.apply()`` carries no page, so its title counts as the top layer's.
-A stream counts as the page that subscribed it only while that URL still matches the host or the pushed URL of a layer.
-Otherwise its title counts as the top layer's as well.
+A stream counts as the page that holds its container.
+
+A title applies while a page on screen is at the address it belongs to, the URL of a GET or the address its page had as the mutation left.
+Otherwise it is dropped, such as the title of an older GET after a filter in the layer has moved its address.
 
 .. _partial-server-layers:
 
@@ -394,8 +397,12 @@ A ``data-next-layer`` link counts as such a link, and so does a plain link that 
 Once the content of the layer has arrived, the late redirect of an earlier form does not close that layer.
 A layer that opens without a link, by an operation of the server or by page code, takes no turn, and the ``visit`` of an earlier form still leads.
 
+The answer to a form in a layer changes that form, and the zone of the layer its ``zone=`` names, in that layer alone, see :ref:`ref-partial-protocol-target-page`.
+Once the layer is closed the answer leaves both out, even when the page beneath holds the same form or a zone of the same name, while its toasts, its events, and its operations on other zones apply.
+A handler that updates the zone of that name on the page beneath calls ``layer_close`` before the ``morph``.
+
 A POST names two pages, the form page that rendered the form and the return page the user stands on, see :doc:`/content/ref/forms`.
-The runtime stamps ``X-Next-Origin`` on a POST only for a form submitted inside a layer, and ``return_path(request)`` answers that host, query string included.
+The runtime stamps ``X-Next-Origin`` on a POST only for a form submitted inside a layer or a script's mutation whose ``from`` sits in one, and ``return_path(request)`` answers that host, query string included.
 Every other POST returns to its form page, a submission outside every layer, a request without the runtime, and an inline validation request inside a layer alike.
 ``redirect_back`` and the default ``on_valid`` of a form send the user to the return page, so a valid submission inside a layer lands back on the host as a ``visit``, which reloads the host and closes every layer.
 
@@ -439,7 +446,7 @@ In both cases the next page shows the flash message once.
 The runtime reads the dialog that holds the submitting form as the request leaves, so an answer that arrives after a nested layer opened above that dialog still closes the layer of the form.
 The layers above it are dismissed first with the reason ``parent``.
 An answer to a form outside every layer closes no layer.
-A ``layer.close`` a stream pushes closes only the layer whose pushed URL is the page that subscribed the stream, so a stream of the host page closes none.
+A ``layer.close`` a stream pushes closes only the layer that holds the container of the stream, so a stream of the host page closes none.
 A programmatic ``Next.partial.apply()`` names no request, so its ``layer.close`` closes the top layer.
 
 .. _partial-toasts-without-runtime:
@@ -456,7 +463,7 @@ A partial request keeps its toasts in the envelope and adds no message, the mirr
 Styling layers and toasts
 -------------------------
 
-The runtime creates a bare ``<dialog data-next-dialog>`` for every layer.
+The runtime creates a bare ``<dialog>`` with the ``data-next-dialog`` attribute for every layer.
 Toasts go into the first element with ``data-next-toasts`` found top layer down, so a tray the layout or a modal renders receives them.
 Only a page that renders no tray gets one from the runtime, a ``<div data-next-toasts aria-live="polite">`` at the end of the body, built on the first toast.
 No framework CSS is applied.

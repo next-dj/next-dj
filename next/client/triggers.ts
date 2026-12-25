@@ -16,7 +16,6 @@ import {
   ATTR_ACTION,
   ATTR_CONFIRM,
   ATTR_DEFER,
-  ATTR_DIALOG,
   ATTR_KEY,
   ATTR_MARGIN,
   ATTR_MERGE,
@@ -24,16 +23,14 @@ import {
   ATTR_POLL,
   ATTR_TARGET,
   ATTR_TRANSPORT,
-  HEADER_IDEMPOTENCY,
   HEADER_MERGE,
-  HEADER_ORIGIN,
   fire,
   isBusy,
   matching,
-  newId,
   actionUrl,
   linkUrl,
   pageKey,
+  pageOf,
   resolveUrl,
 } from "./protocol";
 import type { Diagnostics, PageUrl, WireTransport } from "./protocol";
@@ -61,15 +58,14 @@ export interface TriggerRequest {
   url: PageUrl;
   method?: string;
   uid?: string;
-  zone?: string;
-  queue?: string;
+  zone?: string | undefined;
+  queue?: string | Element;
   headers?: Record<string, string>;
   body?: BodyInit;
   abortable?: boolean;
-  key?: string;
-  owner?: string;
-  // The dialog of the sending element, null outside every layer.
-  layer?: Element | null;
+  key?: string | null;
+  // The element the request is sent from, whose page the answer belongs to.
+  from: Element;
   transport?: WireTransport;
   background?: boolean;
   turn?: "zone" | undefined;
@@ -90,7 +86,7 @@ export interface TriggerDeps {
   // Whether a mutation is locked, so a press on its form in flight marks nothing.
   locked: (request: TriggerRequest) => boolean;
   // Abort the in-flight request on a queue, so a submit cancels its own validation.
-  abort: (key: string) => void;
+  abort: (queue: string | Element) => void;
   document?: Document;
   clock?: Clock;
   observer?: IntersectionAdapter;
@@ -102,8 +98,6 @@ export interface TriggerDeps {
   forms?: LazyModule<FormsFactory> | undefined;
   // The owning page of an element.
   pageUrl: (el: Element) => string;
-  // The host page of the layer an element sits in, undefined outside every layer.
-  layerHost: (el: Element) => string | undefined;
   // The confirm gate. Absent, the default calls window.confirm.
   confirm?: ConfirmAdapter;
   // The address-bar seam a filter submit syncs through, shared with the url verb.
@@ -138,7 +132,6 @@ export interface Triggers {
     submitter: HTMLElement | null,
     send: () => Promise<T> | T,
   ): Promise<T>;
-  sender(el?: Element): Pick<TriggerRequest, "owner" | "layer" | "headers">;
   /** Send once per entry of an element into view, the sentinels' watch. */
   watch: Watch;
   sweep(): void;
@@ -156,8 +149,8 @@ export function transportOf(form: Element): WireTransport {
 }
 
 /** The zone an interactive element targets, named on itself or an ancestor. */
-export function targetZone(el: Element): string | null {
-  return el.closest(`[${ATTR_TARGET}]`)?.getAttribute(ATTR_TARGET) ?? null;
+export function targetZone(el: Element): string | undefined {
+  return el.closest(`[${ATTR_TARGET}]`)?.getAttribute(ATTR_TARGET) ?? undefined;
 }
 
 /** Build the trigger handlers over the given seams. */
@@ -167,7 +160,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const observer = deps.observer ?? defaultObserver();
   const confirm = deps.confirm ?? defaultConfirm();
   const visibility = deps.visibility ?? defaultVisibility();
-  const { diagnostics, dispatch, layerHost, pageUrl } = deps;
+  const { diagnostics, dispatch, pageUrl } = deps;
   // The sends in flight per form, whose pending marks stay until the last one settles.
   const submitting = new WeakMap<HTMLFormElement, { count: number }>();
   // Sentinels already armed, so a re-inserted element fires no second GET.
@@ -197,7 +190,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const url = linkUrl(href, doc);
     if (url === undefined) return;
     const merge = String(el.getAttribute(ATTR_MERGE));
-    const request = { url, zone, headers: { [HEADER_MERGE]: merge }, turn };
+    const request = { url, zone, from: el, headers: { [HEADER_MERGE]: merge }, turn };
     return deps.page(el, request);
   }
 
@@ -270,35 +263,18 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     // A native submit carries the pressed button, so replay its name onto the body.
     const name = submitter?.getAttribute("name") ?? "";
     if (name !== "") body.append(name, submitter?.getAttribute("value") ?? "");
-    // The declared zone travels as the morph target, without one the server uses uid.
-    const zone = targetZone(form);
-    // The form's own key, so the response morphs this instance.
-    const key = form.getAttribute(ATTR_KEY);
     return {
       url,
       method: "POST",
       // Without an action uid the lock is the page posted to, keyed as every page is.
       uid: form.getAttribute(ATTR_ACTION) ?? pageKey(url, doc),
-      ...sender(form),
-      ...(zone !== null ? { zone } : {}),
-      ...(key !== null ? { key } : {}),
+      from: form,
+      // The declared zone travels as the morph target, without one the server uses uid.
+      zone: targetZone(form),
+      // The form's own key, so the response morphs this instance.
+      key: form.getAttribute(ATTR_KEY),
       body,
       transport: transportOf(form),
-    };
-  }
-
-  // A mutation fired from inside a layer names the host page, so the server returns
-  // the user there and not to the step page in the modal. Its key is its own, so the
-  // server runs the action once however often the transport resends it. Its dialog is
-  // read now, so a layer.close in the reply shuts the layer it came from.
-  function sender(el?: Element): Pick<TriggerRequest, "owner" | "layer" | "headers"> {
-    const origin = el && layerHost(el);
-    return {
-      ...(el && { owner: pageUrl(el), layer: el.closest(`[${ATTR_DIALOG}]`) }),
-      headers: {
-        [HEADER_IDEMPOTENCY]: newId(),
-        ...(origin !== undefined && { [HEADER_ORIGIN]: origin }),
-      },
     };
   }
 
@@ -380,10 +356,10 @@ export function createTriggers(deps: TriggerDeps): Triggers {
         clock,
         visibility,
         document: doc,
-        pageUrl,
-        fetch: (page, zone, background) => {
-          const url = resolveUrl(page, doc);
-          return url && deps.fetch({ url, zone, background });
+        pageOf,
+        fetch: (from, zone, background) => {
+          const url = resolveUrl(pageUrl(from), doc);
+          return url && deps.fetch({ url, zone, from, background });
         },
         diagnostics,
       });
@@ -451,7 +427,6 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       }),
     submission,
     pending,
-    sender,
     watch,
     sweep() {
       for (const [el, finish] of observed) if (!el.isConnected) finish();

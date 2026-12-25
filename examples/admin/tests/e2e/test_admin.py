@@ -38,6 +38,9 @@ COUNT_IDS = (
     " return ids.length - new Set(ids).size; }"
 )
 
+SKIP_NATIVE_CHECKS = (
+    "title => { title.form.noValidate = true; return title.form.action; }"
+)
 TAG_ROW = (
     "(pk) => { document.querySelector"
     "(`form[data-next-key='${pk}']`).survivedTheSave = true; }"
@@ -45,6 +48,7 @@ TAG_ROW = (
 READ_ROW_TAG = (
     "(pk) => document.querySelector(`form[data-next-key='${pk}']`).survivedTheSave"
 )
+ROW_WAS_REPLACED = f"{READ_ROW_TAG} === undefined"
 
 
 def inline_row(page: Page, pk: int) -> Locator:
@@ -58,6 +62,20 @@ def add_row_form(page: Page) -> Locator:
 def open_change_page(page: Page, base_url: str, book: Book) -> None:
     page.goto(f"{base_url}/admin/library/book/{book.pk}/change/")
     wait_for_runtime(page)
+
+
+def is_save(request: Request) -> bool:
+    return request.method == "POST" and "x-next-validate" not in request.headers
+
+
+def hold_save_without_title(
+    page: Page, title: Locator, editor: Page | Locator
+) -> HeldRequests:
+    held = hold_requests(page, title.evaluate(SKIP_NATIVE_CHECKS), is_save)
+    title.fill("")
+    with page.expect_request(is_save):
+        editor.get_by_role("button", name="Save", exact=True).first.click()
+    return held
 
 
 def submit_new_chapter(page: Page) -> Locator:
@@ -489,12 +507,12 @@ def test_saving_one_inline_row_leaves_its_neighbours_untouched(
     inline_row(page, first.pk).locator(f"#id_chapter_{first.pk}_title").fill("Typed")
     page.fill("#id_book_title", "Retitled but unsaved")
 
-    seen = applied_count(page)
+    page.evaluate(TAG_ROW, second.pk)
     inline_row(page, second.pk).locator(f"#id_chapter_{second.pk}_title").fill(
         "Rising action"
     )
     inline_row(page, second.pk).get_by_role("button", name="Save").click()
-    wait_for_apply(page, seen)
+    page.wait_for_function(ROW_WAS_REPLACED, arg=second.pk)
 
     expect(
         inline_row(page, second.pk).locator(f"#id_chapter_{second.pk}_title")
@@ -513,33 +531,103 @@ def test_saving_one_inline_row_leaves_its_neighbours_untouched(
     assert first.title == "Intro"
     assert book.title == "Book"
 
-    posts = [
+    saves = [
         response
         for response in next_probe.partial_requests()
-        if response.request.method == "POST"
+        if is_save(response.request)
     ]
-    assert [response.status for response in posts] == [200]
+    assert [response.status for response in saves] == [200]
 
 
-def test_an_empty_inline_title_never_reaches_the_server(
+def test_an_empty_inline_title_is_marked_and_never_saved(
     page: Page,
     base_url: str,
     signed_in: None,
     book_with_two_chapters: tuple[Book, Chapter, Chapter],
-    next_probe: PageProbe,
 ) -> None:
     book, _first, second = book_with_two_chapters
     open_change_page(page, base_url, book)
+    sent: list[bool] = []
+    page.on("request", lambda request: sent.append(is_save(request)))
 
-    title = inline_row(page, second.pk).locator(f"#id_chapter_{second.pk}_title")
+    row = inline_row(page, second.pk)
+    title = row.locator(f"#id_chapter_{second.pk}_title")
     title.fill("")
-    seen = request_baseline(page, next_probe)
-    inline_row(page, second.pk).get_by_role("button", name="Save").click()
+    row.get_by_role("button", name="Save").click()
 
+    expect(row.get_by_text(REQUIRED_ERROR)).to_be_visible()
     assert title.evaluate("element => element.validity.valueMissing") is True
-    expect_no_partial_request(page, next_probe, seen)
+    assert not any(sent)
     second.refresh_from_db()
     assert second.title == "Rising"
+
+
+def test_each_row_left_empty_shows_its_own_error(
+    page: Page,
+    base_url: str,
+    signed_in: None,
+    book_with_two_chapters: tuple[Book, Chapter, Chapter],
+) -> None:
+    book, first, second = book_with_two_chapters
+    open_change_page(page, base_url, book)
+    first_error = inline_row(page, first.pk).get_by_text(REQUIRED_ERROR)
+    second_error = inline_row(page, second.pk).get_by_text(REQUIRED_ERROR)
+
+    title = page.locator(f"#id_chapter_{second.pk}_title")
+    title.fill("")
+    title.blur()
+    expect(second_error).to_be_visible()
+    assert first_error.count() == 0
+
+    title = page.locator(f"#id_chapter_{first.pk}_title")
+    title.fill("")
+    title.blur()
+    expect(first_error).to_be_visible()
+    assert second_error.count() == 1
+
+
+def test_a_late_refusal_of_the_book_stays_out_of_the_chapter_editor(
+    page: Page,
+    base_url: str,
+    signed_in: None,
+    book_with_two_chapters: tuple[Book, Chapter, Chapter],
+) -> None:
+    book, *_ = book_with_two_chapters
+    open_change_page(page, base_url, book)
+    held = hold_save_without_title(page, page.locator("#id_book_title"), page)
+    dialog = submit_new_chapter(page)
+
+    seen = applied_count(page)
+    held.release()
+    wait_for_apply(page, seen)
+
+    expect(page.get_by_text(REQUIRED_ERROR)).to_have_count(1)
+    assert dialog.get_by_text(REQUIRED_ERROR).count() == 0
+    assert dialog.locator("#id_book_title").count() == 0
+    expect(dialog.locator("#id_chapter_title")).to_have_value("Climax")
+
+
+def test_a_refused_chapter_of_a_closed_layer_leaves_the_book_editor(
+    page: Page,
+    base_url: str,
+    signed_in: None,
+    book_with_two_chapters: tuple[Book, Chapter, Chapter],
+) -> None:
+    book, *_ = book_with_two_chapters
+    open_change_page(page, base_url, book)
+    page.fill("#id_book_title", "Retitled but unsaved")
+    dialog = submit_new_chapter(page)
+    title = dialog.locator("#id_chapter_title")
+    held = hold_save_without_title(page, title, dialog)
+    page.keyboard.press("Escape")
+    expect(page.locator(DIALOG)).to_have_count(0)
+
+    seen = applied_count(page)
+    held.release()
+    wait_for_apply(page, seen)
+
+    expect(page.locator("#id_book_title")).to_have_value("Retitled but unsaved")
+    assert page.locator("#id_chapter_title").count() == 0
 
 
 def test_a_server_rejected_row_re_renders_alone_with_its_error(

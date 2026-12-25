@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Applier, HistoryAdapter } from "./apply";
 import { createLayers } from "./layers";
 import type { PopStateAdapter } from "./layers";
-import { markBusy } from "./protocol";
+import { createPartial } from "./partial";
+import type { Runtime } from "./partial";
+import { CONTENT_TYPE, markBusy, pageKey, pageOf } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
 import type { Navigation } from "./navigation";
-import { pageKey } from "./protocol";
 import {
   applierOf,
   chunkModules,
@@ -101,7 +102,10 @@ describe("the commit phase", () => {
                 },
                 { op: "meta", title: "Photo" },
               ]),
-              { page: new URL(request.url, location.href).pathname },
+              {
+                owner: new URL(request.url, location.href).pathname,
+                page: pageOf(request.from),
+              },
             ),
           refresh: () => undefined,
           document,
@@ -487,7 +491,7 @@ describe("the commit phase", () => {
     );
     drop!();
     expect(location.pathname).toBe("/photos/2/");
-    applier.apply(envelope([]), { page: "/photos/2/" });
+    applier.apply(envelope([]), { owner: "/photos/2/" });
     expect(committed).toEqual(["new"]);
     again!();
   });
@@ -499,6 +503,36 @@ describe("the commit phase", () => {
     expect(location.pathname).toBe("/feed/");
     expect(writes.map((w) => w.action)).toEqual(["push", "replace"]);
     expect(navigated()).toEqual([]);
+  });
+
+  it("a drop inside an open commit leaves that commit nothing to announce", () => {
+    const drop = navigation.hold("/photos/2/", resolved("/photos/2/"), () => undefined);
+    const commit = navigation.begin();
+    drop!();
+    commit.end();
+    expect(location.pathname).toBe("/feed/");
+    expect(navigated()).toEqual([]);
+  });
+
+  it("a hold whose push the browser refuses holds nothing for its owner", () => {
+    const refusing = navigationOf({
+      dispatch: (event, detail) => void dispatched.push({ event, detail }),
+      history: {
+        push() {
+          throw new Error("rate limit");
+        },
+        replace: () => undefined,
+      },
+    });
+    const committed = vi.fn();
+    expect(
+      refusing.hold("/photos/2/", resolved("/photos/2/"), committed),
+    ).toBeUndefined();
+    const commit = refusing.begin();
+    commit.claim("/photos/2/");
+    commit.end();
+    expect(committed).not.toHaveBeenCalled();
+    expect(dispatched.map(({ event }) => event)).toEqual(["partial:error"]);
   });
 
   it("a drop rolls back to the fragment the page stood on", () => {
@@ -590,6 +624,111 @@ describe("the origin of the forms on a page whose address moves", () => {
   it("stays when the address moves to another path", () => {
     navigationOf({ dispatch: () => undefined }).amend(resolved("/other/?q=b"), "push");
     expect(origins()[0]).toBe("/list/?q=a");
+  });
+
+  it("stays for a form whose own page is not the one the address moved to", () => {
+    const pageUrl = vi.fn(() => "/list/?q=a");
+    navigationOf({ dispatch: () => undefined, pageUrl }).amend(
+      resolved("/list/?q=b"),
+      "push",
+    );
+    expect(origins()[0]).toBe("/list/?q=a");
+    expect(pageUrl).toHaveBeenCalledWith(document.querySelector("input"));
+  });
+});
+
+describe("the origin of the forms on a page and in a layer over it", () => {
+  let runtime: Runtime;
+  let back: () => void;
+  let sheet: string;
+
+  const form = (id: string, origin: string): string =>
+    `<form id="${id}"><input type="hidden" name="_next_form_origin" ` +
+    `value="${origin}"></form>`;
+  const FILTER =
+    '<form action="/feed/" data-next-target="rows" data-next-trigger="change">' +
+    '<input name="q" value="x"></form><div data-next-zone="rows"></div>';
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/feed/");
+    document.body.innerHTML = form("page", "/feed/");
+    const manual = manualPopstate();
+    back = manual.back;
+    runtime = createPartial({
+      ...chunkModules,
+      dispatch: () => undefined,
+      mergeContext: () => undefined,
+    });
+    runtime.partial._configure({
+      document,
+      navigate: () => undefined,
+      reload: () => undefined,
+      popstate: manual.popstate,
+      dialog: {
+        open: (dialog) => {
+          dialog.setAttribute("open", "");
+          return () => dialog.removeAttribute("open");
+        },
+      },
+      fetch: (url, init) => {
+        const zone = new Headers(init.headers).get("X-Next-Zone");
+        const html = `<div data-next-zone="${zone}">${zone === "sheet" ? sheet : ""}</div>`;
+        const response = new Response(
+          JSON.stringify(envelope([{ op: "morph", target: { zone }, html }])),
+          { headers: { "content-type": CONTENT_TYPE } },
+        );
+        Object.defineProperty(response, "url", { value: url });
+        return Promise.resolve(response);
+      },
+    });
+  });
+
+  afterEach(() => {
+    runtime.partial._reset();
+    window.history.replaceState(null, "", "/");
+  });
+
+  // Open a layer on an address of the page's path, its form rendered at that address.
+  function open(href: string): Promise<void> {
+    sheet = FILTER + form("layer", href);
+    return runtime.partial.layers.open(null, href, "sheet");
+  }
+
+  const originOf = (id: string): string =>
+    document.querySelector<HTMLInputElement>(`#${id} input`)!.value;
+
+  it("stays on the page as a layer opens and as Back closes it", async () => {
+    await open("/feed/?item=1");
+    expect(location.search).toBe("?item=1");
+    expect(originOf("page")).toBe("/feed/");
+    window.history.replaceState(null, "", "/feed/");
+    back();
+    expect(runtime.partial.layers.size()).toBe(0);
+    expect(originOf("page")).toBe("/feed/");
+  });
+
+  it.each(["/feed/?item=1", "/feed/"])(
+    "follows the filter of a layer on %s in that layer alone",
+    async (href) => {
+      await open(href);
+      document
+        .querySelector('dialog [name="q"]')!
+        .dispatchEvent(new Event("change", { bubbles: true }));
+      expect(location.pathname + location.search).toBe("/feed/?q=x");
+      expect(originOf("layer")).toBe("/feed/?q=x");
+      expect(originOf("page")).toBe("/feed/");
+      runtime.partial.layers.close({ dismiss: true });
+      expect(originOf("page")).toBe("/feed/");
+    },
+  );
+
+  it("keeps the address a refresh of the layer asks for under a url op", async () => {
+    await open("/feed/?item=1");
+    runtime.partial.apply(envelope([{ op: "url", href: "/feed/?item=1&step=2" }]));
+    expect(location.search).toBe("?item=1&step=2");
+    const field = document.querySelector("#layer input")!;
+    expect(originOf("layer")).toBe("/feed/?item=1");
+    expect(originOf("layer")).toBe(runtime.partial.layers.urlFor(field));
   });
 });
 

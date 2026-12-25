@@ -118,6 +118,7 @@ export function createDefer(
     const turn = auto ? undefined : "zone";
     const sent: WireRequest = {
       url: page,
+      from: el,
       headers,
       queue: el.id,
       boundaries: [el],
@@ -154,7 +155,7 @@ export function createDefer(
     if (url === undefined) return Promise.resolve(dropped());
     if (token !== null) return boundary(el, url, token, auto);
     if (zone === null) return Promise.resolve(dropped());
-    return settled(el, { url, zone, turn: auto ? undefined : "zone" });
+    return settled(el, { url, zone, from: el, turn: auto ? undefined : "zone" });
   }
 
   function retry(control: Element): void {

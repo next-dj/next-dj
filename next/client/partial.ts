@@ -372,7 +372,14 @@ export function createPartial(deps: PartialDeps): Runtime {
       dispatch: deps.dispatch,
       history,
       answer: () => handlers.pop?.(),
+      pageUrl,
     };
+  }
+
+  // The owning page of an element, so a base-page zone keeps GETting the host URL while a
+  // modal layer holds the address bar.
+  function pageUrl(el: Element): string {
+    return layers.urlFor(el);
   }
 
   // Every runtime event fires on the document and the bus alike. The wire, assets and
@@ -424,7 +431,7 @@ export function createPartial(deps: PartialDeps): Runtime {
           fetch: (request: WireRequest) => wire.fetch(request),
           refresh,
           abort: (key: string) => wire.abort(key),
-          abortWithin: (root: Element) => wire.abortWithin(root),
+          sweep: (root: Element) => wire.sweep(root),
           take: (href: PageUrl, zone: string) => handlers.take?.(href, zone),
           mark: markBusy,
         }),
@@ -441,13 +448,8 @@ export function createPartial(deps: PartialDeps): Runtime {
       page: (link: Element, request: PageRequest) =>
         handlers.page ? handlers.page(link, request) : wire.fetch(request),
       locked: (request: WireRequest) => wire.locked(request),
-      abort: (key: string) => wire.abort(key),
-      // The owning page of an element, so a base-page zone keeps GETting the
-      // host URL while a modal layer holds the address bar.
-      pageUrl: (el: Element) => layers.urlFor(el),
-      // The host page of the layer a form sits in, so a mutation fired from inside a
-      // modal stamps the origin the server resolves its zones against.
-      layerHost: (el: Element) => layers.hostFor(el),
+      abort: (queue: string | Element) => wire.abort(queue),
+      pageUrl,
       rewrite: (el: Element, href: string) => layers.rewrite(el, href),
       // A filter submit updates the URL through the navigation, so it is announced
       // like any other write.
@@ -476,13 +478,13 @@ export function createPartial(deps: PartialDeps): Runtime {
           }))),
       useWebSocket: socketFirst(),
       // A stream event carries no dirty snapshot, so the server value wins.
-      apply: (raw: unknown, page: string) => void applier.apply(raw, { owner: page }),
+      apply: (raw: unknown, options: ApplyOptions) => void applier.apply(raw, options),
       parse: (body: string) => wire.parseStream(contentType, body),
       refresh,
       dispatch: announce(adapters),
       // A pop moves the address bar before its page lands, and a frame that names that
       // address would pass for the answer of the pop.
-      pageUrl: (el: Element) => navigation.left() ?? layers.urlFor(el),
+      pageUrl: (el: Element) => navigation.left() ?? pageUrl(el),
       release: (current: boolean) => assets.release(current),
     };
   }
@@ -496,7 +498,6 @@ export function createPartial(deps: PartialDeps): Runtime {
       dispatch: announce(adapters),
       onEnvelope: (raw: unknown, options: EnvelopeOptions) =>
         new Promise<Applied>((done) => {
-          // A mutation scopes no zones, but its meta op belongs to the submitting page.
           applier.apply(raw, { ...options, done });
         }),
       version: () => assets.version(),
@@ -511,8 +512,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       forgetRequestId: (id: string) => stream.forget(id),
       tunnel: (target: string, init: RequestInit, header?: string) =>
         wsTransport?.http(target, init, header),
-      resolveZone: (name: string, root: ParentNode, page?: string) =>
-        layers.resolveZone(name, root, page),
+      layers: () => layers,
       reader: () => (deps.context().$stream === true ? handlers.read : undefined),
     };
     TEST: {
@@ -557,15 +557,14 @@ export function createPartial(deps: PartialDeps): Runtime {
           send({ ...triggers.submission(target), wait: true }, linkUrl),
         );
       try {
-        const { from, data, ...action } = target;
-        const sender = triggers.sender(from);
+        const { data, ...action } = target;
+        const { from } = target;
         return await send({
           ...action,
-          ...sender,
           url: action.action,
           method: "POST",
           uid: pageKey(action.action, shown),
-          body: fields(data, sender.owner ?? currentUrl(document)),
+          body: fields(data, from ? pageUrl(from) : currentUrl(document)),
           wait: action.key === undefined || "latest",
         });
       } catch (error) {

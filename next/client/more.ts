@@ -12,12 +12,13 @@ import {
   ATTR_PRUNE,
   ATTR_TARGET,
   ATTR_URL,
-  ATTR_ZONE,
   LESS_SUFFIX,
   MORE_SUFFIX,
   RESTORE_PARAM,
   absolute,
   asUrl,
+  pageOf,
+  screenKey,
 } from "./protocol";
 import type { Outcome } from "./wire";
 
@@ -41,8 +42,9 @@ export function createMore(
   const backs = new Map<Token, Token>();
   let batch = 0;
 
-  const zoneOf = (name: string): Element | null =>
-    partial.layers.resolveZone(name, doc);
+  // The list and its links sit on one page, so one of another page is never theirs.
+  const zoneOf = (name: string, page: Element): Element | null =>
+    partial.layers.resolveZone(name, doc, page, true);
 
   // Mark the rows each token brought, spread evenly when one answer carries several.
   function stamp(zone: Element, tokens: Token[]): void {
@@ -75,10 +77,11 @@ export function createMore(
     for (const gone of new Set(stamps.slice(0, cut))) backs.delete(gone);
     scrollBy(0, zone.getBoundingClientRect().bottom - bottom);
     const back = backs.get(stamps[cut]);
-    const less = doc.querySelector<HTMLAnchorElement>(
-      `[${ATTR_ZONE}="${CSS.escape(`${list}${LESS_SUFFIX}`)}"] a[href]`,
-    );
-    if (less === null || !back) return;
+    const less = zoneOf(
+      `${list}${LESS_SUFFIX}`,
+      pageOf(zone),
+    )?.querySelector<HTMLAnchorElement>("a[href]");
+    if (!less || !back) return;
     const href = asUrl(less.href);
     if (href === undefined) return;
     href.searchParams.set(param, back);
@@ -124,9 +127,11 @@ export function createMore(
     const back = link.getAttribute(ATTR_BACK);
     const mode = link.getAttribute(ATTR_URL);
     const limit = Number(link.getAttribute(ATTR_PRUNE));
+    const page = pageOf(link);
     const run = {};
-    loading.set(target, run);
-    const latest = (): boolean => loading.get(target) === run;
+    const key = screenKey(link, target);
+    loading.set(key, run);
+    const latest = (): boolean => loading.get(key) === run;
     // A sentinel that failed loads again, unless it left or a newer load took over.
     const outcome = await load(
       request.url,
@@ -134,8 +139,8 @@ export function createMore(
       link.hasAttribute(ATTR_DEFER) ? 3 : 0,
       () => !listening.signal?.aborted && link.isConnected && latest(),
     );
-    if (latest()) loading.delete(target);
-    const zone = zoneOf(list);
+    if (latest()) loading.delete(key);
+    const zone = zoneOf(list, page);
     if (outcome.status !== "ok" || zone === null) return outcome;
     if (less) {
       const top = zone.querySelector(`:scope>[${BATCH}]`);
@@ -157,8 +162,9 @@ export function createMore(
 
   partial.onMount(`a[${ATTR_URL}],a[${ATTR_PRUNE}]`, (link) => {
     const target = link.getAttribute(ATTR_TARGET) ?? "";
-    const zone = zoneOf(listOf(target));
-    if (zone === null || !pages(target, MORE_SUFFIX) || loading.has(target)) return;
+    const zone = zoneOf(listOf(target), pageOf(link));
+    if (!zone || !pages(target, MORE_SUFFIX) || loading.has(screenKey(link, target)))
+      return;
     stamp(zone, [null, ...(link.getAttribute(ATTR_BACKS)?.split(" ") ?? [])]);
   });
 }
