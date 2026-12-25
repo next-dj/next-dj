@@ -10,7 +10,9 @@ permissions:
 jobs:
   test-examples:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
         django-version: ["5.2"]
@@ -51,6 +53,7 @@ jobs:
 
   test-examples-js:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -129,6 +132,14 @@ jobs:
     - name: Install the system dependencies chromium links against
       if: steps.browser-cache.outputs.cache-hit == 'true'
       run: uv run --no-project playwright install-deps chromium
+    # The pages load the Tailwind Play CDN and the scripts of two examples from public
+    # hosts, so a kept copy spares the suites an outage of any of them.
+    - name: Cache the CDN files the browser suites load
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/next-dj-e2e-cdn
+        key: e2e-cdn-${{ hashFiles('examples/_shared/_components/page_head/component.djx', 'examples/observability/obs/cdn.py') }}
+        restore-keys: e2e-cdn-
     # A machine without playwright skips the browser suites with a warning rather than
     # failing, so the job asserts they are collectable before trusting a green run.
     - name: Verify the browser suites collect

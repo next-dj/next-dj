@@ -223,9 +223,9 @@ On a page whose CSRF token is deferred, ``$csrf`` names the token endpoint inste
    * - ``csrf``
      - ``next.csrf.min.js``
      - On every payload, the deferred CSRF mint.
-   * - ``poll``
-     - ``next.poll.min.js``
-     - On every payload, the zone poller.
+   * - ``zones``
+     - ``next.zones.min.js``
+     - On every payload, the zone refresh and the zone poller.
    * - ``forms``
      - ``next.forms.min.js``
      - On every payload, the inline validation and filter forms.

@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createSse } from "./sse";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSse as buildSse } from "./sse";
 import { createStream } from "./stream";
 import type { Cursor, Transport, TransportSink } from "./stream";
 import type {
   EventSourceAdapter,
   SourceControl,
+  Sse,
+  SseDeps,
   StreamMeta,
   VisibilityAdapter,
 } from "./sse";
@@ -12,6 +14,19 @@ import { PlainWire, manualVisibility, chunkModules } from "./test-doubles";
 import { createCsrf } from "./csrf";
 import type { Envelope } from "./apply";
 import { CONTENT_TYPE, HEADER_REQUEST_ID } from "./protocol";
+
+const made: Sse[] = [];
+
+// A stream observes the shared document until its reset, so each case drops its own.
+function createSse(deps: SseDeps): Sse {
+  const sse = buildSse(deps);
+  made.push(sse);
+  return sse;
+}
+
+afterEach(() => {
+  for (const sse of made.splice(0)) sse._reset();
+});
 
 interface MockSource {
   url: string;
@@ -79,7 +94,7 @@ function topicEnvelope(
 it("falls back to the platform seams and resets twice harmlessly", () => {
   const sse = createSse({
     apply: () => undefined,
-    fetch: () => Promise.resolve(),
+    refresh: () => Promise.resolve(),
     dispatch: () => undefined,
   });
   expect(sse.size()).toBe(0);
@@ -90,15 +105,14 @@ it("falls back to the platform seams and resets twice harmlessly", () => {
 
 describe("createSse", () => {
   let applied: unknown[];
-  let fetched: { url: string; zone: string }[];
-  let cancelled: { url: string; zone: string }[];
+  // The names each call marked stale, joined by commas.
+  let refreshed: string[];
   let dispatched: { event: string; detail: Record<string, unknown> }[];
 
   beforeEach(() => {
     document.body.innerHTML = "";
     applied = [];
-    fetched = [];
-    cancelled = [];
+    refreshed = [];
     dispatched = [];
   });
 
@@ -108,19 +122,14 @@ describe("createSse", () => {
     over: {
       now?: () => number;
       pageUrl?: (el: Element) => string;
-      cancel?: (request: { url: string; zone: string }) => void;
       release?: (current: boolean) => void;
     } = {},
   ) {
     return createSse({
       apply: (raw) => applied.push(raw),
-      fetch: (request) => {
-        fetched.push(request);
+      refresh: (names) => {
+        refreshed.push(names);
         return Promise.resolve();
-      },
-      cancel: (request) => {
-        cancelled.push(request);
-        over.cancel?.(request);
       },
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
@@ -136,7 +145,7 @@ describe("createSse", () => {
     let passed: unknown;
     const stream = createSse({
       apply: () => undefined,
-      fetch: () => Promise.resolve(),
+      refresh: () => Promise.resolve(),
       dispatch: () => undefined,
       useWebSocket: true,
       websocket: (deps) => {
@@ -200,36 +209,55 @@ describe("createSse", () => {
     expect(opened).toEqual([]);
   });
 
-  it("ignores removed containers whose stream attribute disappeared before cleanup", async () => {
-    const root = document.createElement("div");
-    const owner = document.createElement("div");
-    root.append(owner);
-    document.body.append(root);
-    makeSse(mockSource().adapter, manualVisibility()).scan(document);
-
-    owner.setAttribute("data-next-stream", "/never-opened/");
-    owner.remove();
-    owner.removeAttribute("data-next-stream");
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(owner.isConnected).toBe(false);
+  it.each<[string, (owner: Element, sse: Sse) => void, string[]]>([
+    [
+      "is morphed to another stream",
+      (owner, sse) => {
+        owner.setAttribute("data-next-stream", "/next/");
+        sse.scan(document);
+      },
+      ["/next/"],
+    ],
+    [
+      "leaves without its stream attribute",
+      (owner) => {
+        owner.removeAttribute("data-next-stream");
+        owner.remove();
+      },
+      [],
+    ],
+  ])("closes the stream of a container that %s", async (_label, change, left) => {
+    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+    const { adapter, opened } = mockSource();
+    const sse = makeSse(adapter, manualVisibility());
+    sse.scan(document);
+    change(document.body.firstElementChild!, sse);
+    await Promise.resolve();
+    expect(opened[0]!.closed).toBe(true);
+    expect(opened.filter(({ closed }) => !closed).map(({ url }) => url)).toEqual(left);
+    expect(sse.size()).toBe(left.length);
   });
 
   it("applies each event on behalf of the page the stream subscribed from", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     const { adapter, opened } = mockSource();
     const pages: string[] = [];
+    let page = "/inbox/";
     const sse = createSse({
-      apply: (_raw, page) => pages.push(page),
-      fetch: () => Promise.resolve(),
+      apply: (_raw, owner) => pages.push(owner),
+      refresh: () => Promise.resolve(),
       dispatch: () => undefined,
       document,
       source: adapter,
       visibility: manualVisibility(),
-      pageUrl: () => "/inbox/",
+      pageUrl: () => page,
     });
     sse.scan(document);
     opened[0]!.message(envelope([{ op: "meta", title: "Inbox (3)" }]));
-    expect(pages).toEqual(["/inbox/"]);
+    // A filter rewrote the query of the page after the stream opened.
+    page = "/inbox/?q=x";
+    opened[0]!.message(topicEnvelope([], "room", 1));
+    expect(pages).toEqual(["/inbox/", "/inbox/?q=x"]);
     sse._reset();
   });
 
@@ -291,7 +319,7 @@ describe("createSse", () => {
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 0 } } }),
     );
     opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "poll" }], "room", 1));
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(dispatched.some((event) => event.event === "next:stream-gap")).toBe(false);
   });
 
@@ -305,7 +333,7 @@ describe("createSse", () => {
       "next-hello",
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 7 } } }),
     );
-    expect(fetched).toEqual([{ url: "/", zone: "poll" }]);
+    expect(refreshed).toEqual(["poll"]);
     expect(dispatched.filter((event) => event.event === "next:stream-gap")).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 0, to: 7 } },
     ]);
@@ -325,10 +353,10 @@ describe("createSse", () => {
       "next-hello",
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 1 } } }),
     );
-    expect(fetched).toEqual([{ url: "/", zone: "main" }]);
+    expect(refreshed).toEqual(["main"]);
   });
 
-  it("caps the zones seeded by an initial hello", () => {
+  it("refreshes every zone of a page with many of them", () => {
     const zones = Array.from(
       { length: 100 },
       (_, index) => `<div data-next-zone="zone-${index}"></div>`,
@@ -341,8 +369,8 @@ describe("createSse", () => {
       "next-hello",
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 1 } } }),
     );
-    expect(fetched).toHaveLength(1);
-    expect(fetched[0]!.zone.split(",")).toHaveLength(64);
+    expect(refreshed).toHaveLength(1);
+    expect(refreshed[0]!.split(",")).toHaveLength(100);
   });
 
   it("batches initial hello gaps for several topics into one page GET", () => {
@@ -358,14 +386,14 @@ describe("createSse", () => {
         topics: { "room:1": { epoch: "e", seq: 3 }, "room:2": { epoch: "e", seq: 7 } },
       }),
     );
-    expect(fetched).toEqual([{ url: "/", zone: "poll" }]);
+    expect(refreshed).toEqual(["poll"]);
     expect(dispatched.filter((event) => event.event === "next:stream-gap")).toEqual([
       { event: "next:stream-gap", detail: { topic: "room:1", from: 0, to: 3 } },
       { event: "next:stream-gap", detail: { topic: "room:2", from: 0, to: 7 } },
     ]);
   });
 
-  it("records zones from an echo before suppressing it", () => {
+  it("advances the cursor past an echo before suppressing it", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
     const { adapter, opened } = mockSource();
@@ -383,13 +411,14 @@ describe("createSse", () => {
       ),
     );
     opened[0]!.message(topicEnvelope([], "room", 3));
-    expect(fetched).toEqual([{ url: "/", zone: "poll" }]);
+    expect(refreshed).toEqual(["poll"]);
     expect(applied).toHaveLength(1);
     expect((applied[0] as Record<string, unknown>).seq).toBe(3);
   });
 
-  it("resyncs a batched page for each sequence gap and drops duplicate frames", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+  it("resyncs the zones for each sequence gap and drops duplicate frames", () => {
+    document.body.innerHTML =
+      '<div data-next-stream="/stream/"></div><div data-next-zone="a"></div>';
     const { adapter, opened } = mockSource();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
@@ -405,11 +434,7 @@ describe("createSse", () => {
     opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "a" }], "room", 8));
     opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "a" }], "room", 8));
     opened[0]!.message(topicEnvelope([], "room", 10));
-    expect(fetched).toEqual([
-      { url: "/", zone: "a" },
-      { url: "/", zone: "a" },
-    ]);
-    expect(cancelled).toEqual([{ url: "/", zone: "a" }]);
+    expect(refreshed).toEqual(["a", "a", "a"]);
     expect(applied).toHaveLength(3);
     expect(dispatched.filter((event) => event.event === "next:stream-gap")).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 0, to: 4 } },
@@ -418,46 +443,9 @@ describe("createSse", () => {
     ]);
   });
 
-  it("cancels an in-flight resync that predates a later gap and issues a fresh one", async () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const requests: { url: string; zone: string }[] = [];
-    const cancels: { url: string; zone: string }[] = [];
-    const finishes: (() => void)[] = [];
-    const sse = createSse({
-      apply: () => undefined,
-      fetch: (request) => {
-        requests.push(request);
-        return new Promise<void>((resolve) => finishes.push(resolve));
-      },
-      cancel: (request) => cancels.push(request),
-      dispatch: () => undefined,
-      document,
-      source: adapter,
-      visibility: manualVisibility(),
-    });
-    sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
-    opened[0]!.message(topicEnvelope([], "room", 3));
-    opened[0]!.message(topicEnvelope([], "room", 5));
-    expect(requests).toEqual([
-      { url: "/", zone: "alpha" },
-      { url: "/", zone: "alpha" },
-    ]);
-    expect(cancels).toEqual([requests[0]]);
-    expect(cancels[0]).toBe(requests[0]);
-    finishes[0]!();
-    await Promise.resolve();
-    document.querySelector("[data-next-stream]")!.remove();
-    await Promise.resolve();
-    expect(cancels).toEqual([requests[0], requests[1]]);
-    expect(cancels[1]).toBe(requests[1]);
-    finishes[1]!();
-    sse._reset();
-  });
-
   it("resyncs after a reconnect hello advances the last known sequence", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+    document.body.innerHTML =
+      '<div data-next-stream="/stream/"></div><div data-next-zone="a"></div>';
     const { adapter, opened } = mockSource();
     const visibility = manualVisibility();
     const sse = makeSse(adapter, visibility);
@@ -473,7 +461,7 @@ describe("createSse", () => {
         topics: { room: { epoch: "e", seq: 9 } },
       }),
     );
-    expect(fetched).toEqual([{ url: "/", zone: "a" }]);
+    expect(refreshed).toEqual(["a"]);
     expect(
       dispatched.some(
         (event) => event.event === "next:stream-gap" && event.detail.to === 9,
@@ -502,10 +490,7 @@ describe("createSse", () => {
     opened[1]!.message(
       topicEnvelope([{ op: "refresh", zone: "results" }], "room", 3, 1000, "f"),
     );
-    expect(fetched).toEqual([
-      { url: "/", zone: "results" },
-      { url: "/", zone: "results" },
-    ]);
+    expect(refreshed).toEqual(["results", "results"]);
     expect(applied).toHaveLength(1);
     expect(dispatched.filter((event) => event.event === "next:stream-gap")).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 0, to: 12 } },
@@ -514,7 +499,8 @@ describe("createSse", () => {
   });
 
   it("acknowledges skipped messages and resyncs only when a skip exposes a gap", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+    document.body.innerHTML =
+      '<div data-next-stream="/stream/"></div><div data-next-zone="results"></div>';
     const { adapter, opened } = mockSource();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
@@ -540,7 +526,7 @@ describe("createSse", () => {
       JSON.stringify({ topic: "room", epoch: "e", seq: 4 }),
     );
     expect(applied).toHaveLength(1);
-    expect(fetched).toEqual([{ url: "/", zone: "results" }]);
+    expect(refreshed).toEqual(["results"]);
     expect(dispatched.filter((event) => event.event === "next:stream-gap")).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 2, to: 4 } },
     ]);
@@ -597,7 +583,7 @@ describe("createSse", () => {
       expect(releases).toEqual([false]);
       expect(opened[0]!.closed).toBe(true);
       expect(sse.size()).toBe(0);
-      expect(fetched).toEqual([]);
+      expect(refreshed).toEqual([]);
       expect(dispatched.at(-1)).toEqual({
         event: "next:stream-state",
         detail: {
@@ -619,7 +605,7 @@ describe("createSse", () => {
     expect(sse.size()).toBe(0);
   });
 
-  it("does not resync a sequence jump when no zone has been bound yet", () => {
+  it("reports a sequence jump on a page without a zone and refreshes nothing", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     const { adapter, opened } = mockSource();
     const sse = makeSse(adapter, manualVisibility());
@@ -636,88 +622,27 @@ describe("createSse", () => {
       "next-hello",
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 4 } } }),
     );
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(dispatched.filter((event) => event.event === "next:stream-gap")).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 0, to: 1 } },
       { event: "next:stream-gap", detail: { topic: "room", from: 1, to: 4 } },
     ]);
   });
 
-  it("batches zones across streams for the same page and cancels on container teardown", async () => {
+  it("a gap refreshes the zones the document holds now, whichever page owns them", () => {
     document.body.innerHTML =
-      '<div data-next-stream="/one/"></div><div data-next-stream="/two/"></div>';
+      '<div data-next-stream="/stream/" data-page="/"></div>' +
+      '<div data-next-zone="main" data-page="/"></div>' +
+      '<div data-next-zone="layer" data-page="/layer/"></div>';
     const { adapter, opened } = mockSource();
-    const sse = makeSse(adapter, manualVisibility());
-    sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
-    opened[1]!.message(topicEnvelope([{ op: "refresh", zone: "beta" }], "room", 1));
-    opened[0]!.message(topicEnvelope([], "room", 3));
-    expect(fetched).toEqual([{ url: "/", zone: "alpha,beta" }]);
-    document.querySelector('[data-next-stream="/one/"]')!.remove();
-    document.querySelector('[data-next-stream="/two/"]')!.remove();
-    await Promise.resolve();
-    expect(cancelled).toContainEqual({ url: "/", zone: "alpha,beta" });
-    expect(sse.size()).toBe(0);
-  });
-
-  it("transfers pending resync ownership to a later same-page connection", async () => {
-    document.body.innerHTML = '<div data-next-stream="/one/"></div>';
-    const { adapter, opened } = mockSource();
-    const cancelled: { url: string; zone: string }[] = [];
-    let finish: (() => void) | undefined;
-    const sse = createSse({
-      apply: () => undefined,
-      fetch: () => new Promise<void>((resolve) => (finish = resolve)),
-      cancel: (request) => cancelled.push(request),
-      dispatch: () => undefined,
-      document,
-      source: adapter,
-      visibility: manualVisibility(),
+    const sse = makeSse(adapter, manualVisibility(), {
+      pageUrl: (el) => el.getAttribute("data-page") ?? "/",
     });
     sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
+    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "gone" }], "room", 1));
+    document.body.insertAdjacentHTML("beforeend", '<div data-next-zone="late"></div>');
     opened[0]!.message(topicEnvelope([], "room", 3));
-    const later = document.createElement("div");
-    later.setAttribute("data-next-stream", "/two/");
-    document.body.append(later);
-    sse.scan(document);
-    document.querySelector('[data-next-stream="/one/"]')!.remove();
-    await Promise.resolve();
-    expect(cancelled).toEqual([]);
-    later.remove();
-    await Promise.resolve();
-    expect(cancelled).toEqual([{ url: "/", zone: "alpha" }]);
-    finish!();
-    await Promise.resolve();
-  });
-
-  it("drops superseded shared resync ownership without a cancel adapter", () => {
-    document.body.innerHTML =
-      '<div data-next-stream="/one/"></div><div data-next-stream="/two/"></div>';
-    const { adapter, opened } = mockSource();
-    const requests: { url: string; zone: string }[] = [];
-    const sse = createSse({
-      apply: () => undefined,
-      fetch: (request) => {
-        requests.push(request);
-        return Promise.resolve();
-      },
-      dispatch: () => undefined,
-      document,
-      source: adapter,
-      visibility: manualVisibility(),
-    });
-    sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
-    opened[1]!.message(topicEnvelope([{ op: "refresh", zone: "beta" }], "room", 1));
-    opened[0]!.message(topicEnvelope([], "room", 3));
-    opened[1]!.message(topicEnvelope([{ op: "refresh", zone: "gamma" }], "room", 2));
-    opened[1]!.message(topicEnvelope([], "room", 4));
-    expect(requests).toEqual([
-      { url: "/", zone: "alpha,beta" },
-      { url: "/", zone: "alpha,beta,gamma" },
-    ]);
-    sse._reset();
+    expect(refreshed).toEqual(["main,layer,late"]);
   });
 
   it("keeps a stream owner when its container moves within the document", async () => {
@@ -733,167 +658,83 @@ describe("createSse", () => {
     expect(opened[0]!.closed).toBe(false);
   });
 
-  it("uses the stream fetch promise to clear completed resync ownership", async () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const cancelled: { url: string; zone: string }[] = [];
-    const sse = createSse({
-      apply: () => undefined,
-      fetch: () => Promise.resolve(),
-      cancel: (request) => cancelled.push(request),
-      dispatch: () => undefined,
-      document,
-      source: adapter,
-      visibility: manualVisibility(),
-    });
-    sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
-    opened[0]!.message(topicEnvelope([], "room", 3));
-    await Promise.resolve();
-    document.querySelector("[data-next-stream]")!.remove();
-    await Promise.resolve();
-    expect(cancelled).toEqual([]);
-    expect(sse.size()).toBe(0);
-  });
-
-  it("does not let a stale resync completion release a newer page batch", async () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const requests: { url: string; zone: string }[] = [];
-    const cancelled: { url: string; zone: string }[] = [];
-    const releases: (() => void)[] = [];
-    const sse = createSse({
-      apply: () => undefined,
-      fetch: (request) => {
-        requests.push(request);
-        return new Promise<void>((resolve) => releases.push(resolve));
-      },
-      cancel: (request) => cancelled.push(request),
-      dispatch: () => undefined,
-      document,
-      source: adapter,
-      visibility: manualVisibility(),
-    });
-    sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
-    opened[0]!.message(topicEnvelope([], "room", 3));
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "beta" }], "room", 4));
-    opened[0]!.message(topicEnvelope([], "room", 6));
-    releases[0]!();
-    await Promise.resolve();
-    document.querySelector("[data-next-stream]")!.remove();
-    await Promise.resolve();
-    expect(requests.map((request) => request.zone)).toEqual(["alpha", "alpha,beta"]);
-    expect(cancelled.map((request) => request.zone)).toEqual(["alpha", "alpha,beta"]);
-  });
-
-  it("keeps a pending resync cancellable across a short visibility pause", async () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    const cancelled: { url: string; zone: string }[] = [];
-    let finish: (() => void) | undefined;
-    let currentTime = 0;
-    const sse = createSse({
-      apply: () => undefined,
-      fetch: () => new Promise<void>((resolve) => (finish = resolve)),
-      cancel: (request) => cancelled.push(request),
-      dispatch: () => undefined,
-      document,
-      now: () => currentTime,
-      source: adapter,
-      visibility,
-    });
-    sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
-    opened[0]!.message(topicEnvelope([], "room", 3));
-    visibility.setHidden(true);
-    currentTime = 1000;
-    visibility.setHidden(false);
-    document.querySelector("[data-next-stream]")!.remove();
-    await Promise.resolve();
-    expect(cancelled).toEqual([{ url: "/", zone: "alpha" }]);
-    finish!();
-    await Promise.resolve();
-  });
-
-  it("replaces a pending resync when long-pause revalidation adds zones", () => {
+  it.each([
+    ["nothing when the hello finds no gap", 1, []],
+    ["the zones once when the hello finds a gap", 4, ["alpha"]],
+  ])("a topic stream shown again refreshes %s", (_label, seq, expected) => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="alpha"></div>';
     const { adapter, opened } = mockSource();
     const visibility = manualVisibility();
-    const fetchedRequests: { url: string; zone: string }[] = [];
-    const cancelledRequests: { url: string; zone: string }[] = [];
-    let currentTime = 0;
-    const sse = createSse({
-      apply: () => undefined,
-      fetch: (request) => {
-        fetchedRequests.push(request);
-        return new Promise<void>(() => undefined);
-      },
-      cancel: (request) => cancelledRequests.push(request),
-      dispatch: () => undefined,
-      document,
-      now: () => currentTime,
-      pageUrl: () => "/",
-      source: adapter,
-      visibility,
-    });
+    let clock = 0;
+    const sse = makeSse(adapter, visibility, { now: () => clock });
     sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
-    opened[0]!.message(topicEnvelope([], "room", 3));
+    opened[0]!.message(topicEnvelope([], "room", 1));
     visibility.setHidden(true);
-    document.body.insertAdjacentHTML(
-      "beforeend",
-      '<div data-next-stream="/second/"></div><div data-next-zone="beta"></div>',
+    clock = 5000;
+    visibility.setHidden(false);
+    expect(refreshed).toEqual([]);
+    opened[1]!.control(
+      "next-hello",
+      JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq } } }),
     );
-    sse.scan(document);
-    currentTime = 5000;
-    visibility.setHidden(false);
-    expect(fetchedRequests).toEqual([
-      { url: "/", zone: "alpha" },
-      { url: "/", zone: "alpha,beta" },
-    ]);
-    expect(cancelledRequests).toEqual([{ url: "/", zone: "alpha" }]);
+    expect(refreshed).toEqual(expected);
   });
 
-  it("reuses the pending resync when long-pause revalidation has the same zones", () => {
+  // An idle topic and one whose replay TTL passed both read as never published.
+  it.each([
+    ["the zones once after a long pause", [5000], ["alpha"]],
+    ["the zones once when it hides again before the hello", [5000, 100], ["alpha"]],
+    ["nothing after a flicker", [500], []],
+  ])("an idle topic shown again refreshes %s", (_label, spans, expected) => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="alpha"></div>';
     const { adapter, opened } = mockSource();
     const visibility = manualVisibility();
-    const fetchedRequests: { url: string; zone: string }[] = [];
-    const cancelledRequests: { url: string; zone: string }[] = [];
-    let currentTime = 0;
-    const sse = createSse({
-      apply: () => undefined,
-      fetch: (request) => {
-        fetchedRequests.push(request);
-        return new Promise<void>(() => undefined);
-      },
-      cancel: (request) => cancelledRequests.push(request),
-      dispatch: () => undefined,
-      document,
-      now: () => currentTime,
-      pageUrl: () => "/",
-      source: adapter,
-      visibility,
-    });
+    let clock = 0;
+    const sse = makeSse(adapter, visibility, { now: () => clock });
+    const idle = (): void =>
+      opened
+        .at(-1)!
+        .control(
+          "next-hello",
+          JSON.stringify({ protocol: 2, topics: { room: { epoch: "", seq: 0 } } }),
+        );
     sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
-    opened[0]!.message(topicEnvelope([], "room", 3));
+    idle();
+    for (const span of spans) {
+      visibility.setHidden(true);
+      clock += span;
+      visibility.setHidden(false);
+    }
+    expect(refreshed).toEqual([]);
+    idle();
+    idle();
+    expect(refreshed).toEqual(expected);
+    expect(dispatched.some(({ event }) => event === "next:stream-gap")).toBe(false);
+  });
+
+  it("re-GETs for a lost reply whose echo was dropped before the tab hid", () => {
+    document.body.innerHTML =
+      '<div data-next-stream="/stream/"></div><div data-next-zone="alpha"></div>';
+    const { adapter, opened } = mockSource();
+    const visibility = manualVisibility();
+    const sse = makeSse(adapter, visibility);
+    sse.scan(document);
+    sse.remember("own");
+    opened[0]!.message(envelope([{ op: "refresh", zone: "alpha" }], "own"));
     visibility.setHidden(true);
-    currentTime = 5000;
     visibility.setHidden(false);
-    expect(fetchedRequests).toEqual([{ url: "/", zone: "alpha" }]);
-    expect(cancelledRequests).toEqual([]);
+    expect(refreshed).toEqual([]);
+    sse.forget("own");
+    expect(refreshed).toEqual(["alpha"]);
   });
 
   it("works with a document that has no browser window", () => {
     const detachedDocument = document.implementation.createHTMLDocument();
     const sse = createSse({
       apply: () => undefined,
-      fetch: () => Promise.resolve(),
+      refresh: () => Promise.resolve(),
       dispatch: () => undefined,
       document: detachedDocument,
       source: mockSource().adapter,
@@ -903,25 +744,7 @@ describe("createSse", () => {
     expect(sse.size()).toBe(0);
   });
 
-  it("keeps another page's stream resync independent", () => {
-    document.body.innerHTML =
-      '<div data-next-stream="/one/"></div><div data-next-stream="/two/"></div>';
-    const { adapter, opened } = mockSource();
-    const sse = makeSse(adapter, manualVisibility(), {
-      pageUrl: (el) => el.getAttribute("data-next-stream") ?? "/",
-    });
-    sse.scan(document);
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "alpha" }], "room", 1));
-    opened[1]!.message(topicEnvelope([{ op: "refresh", zone: "beta" }], "room", 1));
-    opened[0]!.message(topicEnvelope([], "room", 3));
-    opened[1]!.message(topicEnvelope([], "room", 3));
-    expect(fetched).toEqual([
-      { url: "/one/", zone: "alpha" },
-      { url: "/two/", zone: "beta" },
-    ]);
-  });
-
-  it("closes one stream without resync ownership when a same-page sibling stays open", async () => {
+  it("closes one stream when a same-page sibling stays open", async () => {
     document.body.innerHTML =
       '<div data-next-stream="/one/"></div><div data-next-stream="/two/"></div>';
     const { adapter, opened } = mockSource();
@@ -1143,7 +966,7 @@ describe("createSse", () => {
       return "too_big";
     });
     expect(applied).toHaveLength(0);
-    expect(fetched).toEqual([{ url: "/", zone: "poll" }]);
+    expect(refreshed).toEqual(["poll"]);
   });
 
   it("lets an echo after a refusal apply itself without a re-GET", async () => {
@@ -1154,7 +977,7 @@ describe("createSse", () => {
     });
     echoed();
     expect(applied).toHaveLength(1);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
   });
 
   it("neither re-GETs nor applies the echo of a delivered tunneled mutation", async () => {
@@ -1166,7 +989,7 @@ describe("createSse", () => {
       });
     });
     expect(applied).toHaveLength(0);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
   });
 
   it("fires partial:error on a malformed event and keeps the stream alive", () => {
@@ -1256,80 +1079,26 @@ describe("createSse", () => {
     expect(sse.size()).toBe(0);
   });
 
-  it("pauses in a background tab and reconnects with a re-GET of bound zones", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+  it.each([
+    ["refreshes the zones once after a long pause", 5000, ["poll,list"]],
+    ["refreshes nothing after a flicker", 500, []],
+  ])("a stream without topics closes while hidden and %s", (_label, ms, expected) => {
+    document.body.innerHTML =
+      '<div data-next-stream="/one/"></div><div data-next-stream="/two/"></div>' +
+      '<div data-next-zone="poll"></div><div data-next-zone="list"></div>';
     const { adapter, opened } = mockSource();
     const visibility = manualVisibility();
     let clock = 0;
     const sse = makeSse(adapter, visibility, { now: () => clock });
     sse.scan(document);
-    opened[0]!.message(
-      envelope([
-        { op: "refresh", zone: "poll" },
-        { op: "morph", target: { zone: "list" } },
-      ]),
-    );
+    opened[0]!.message(envelope([{ op: "refresh", zone: "gone" }]));
     visibility.setHidden(true);
-    expect(opened[0]!.closed).toBe(true);
-    // A pause past the revalidate threshold re-GETs every bound zone.
-    clock = 5000;
+    expect(opened.map((source) => source.closed)).toEqual([true, true]);
+    clock = ms;
     visibility.setHidden(false);
-    expect(opened).toHaveLength(2);
-    expect(opened[1]!.closed).toBe(false);
-    expect(sse.size()).toBe(1);
-    expect(fetched).toEqual([{ url: "/", zone: "list,poll" }]);
-  });
-
-  it("re-GETs bound zones against the path and query open captured", () => {
-    window.history.replaceState(null, "", "/catalog/?q=novel");
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    let clock = 0;
-    const sse = makeSse(adapter, visibility, { now: () => clock });
-    sse.scan(document);
-    opened[0]!.message(envelope([{ op: "refresh", zone: "poll" }]));
-    visibility.setHidden(true);
-    // The address bar moved while hidden, but resume targets the subscribed page.
-    window.history.replaceState(null, "", "/catalog/?q=other");
-    clock = 5000;
-    visibility.setHidden(false);
-    expect(fetched.find((f) => f.zone === "poll")?.url).toBe("/catalog/?q=novel");
-    window.history.replaceState(null, "", "/");
-  });
-
-  it("captures the owning page through the pageUrl seam, not the address bar", () => {
-    window.history.replaceState(null, "", "/modal/");
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    let clock = 0;
-    const sse = makeSse(adapter, visibility, {
-      now: () => clock,
-      // The layer stack answers the host page while a modal holds the address bar.
-      pageUrl: () => "/host/",
-    });
-    sse.scan(document);
-    opened[0]!.message(envelope([{ op: "refresh", zone: "poll" }]));
-    visibility.setHidden(true);
-    clock = 5000;
-    visibility.setHidden(false);
-    expect(fetched.find((f) => f.zone === "poll")?.url).toBe("/host/");
-    window.history.replaceState(null, "", "/");
-  });
-
-  it("a resume re-GET passes zone intent and stamps no headers of its own", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    let clock = 0;
-    const sse = makeSse(adapter, visibility, { now: () => clock });
-    sse.scan(document);
-    opened[0]!.message(envelope([{ op: "refresh", zone: "poll" }]));
-    visibility.setHidden(true);
-    clock = 5000;
-    visibility.setHidden(false);
-    expect(fetched).toEqual([{ url: "/", zone: "poll" }]);
+    expect(opened.map((source) => source.closed)).toEqual([true, true, false, false]);
+    expect(sse.size()).toBe(2);
+    expect(refreshed).toEqual(expected);
   });
 
   it("opens a stream when the scan root itself carries data-next-stream", () => {
@@ -1341,28 +1110,6 @@ describe("createSse", () => {
     sse.scan(el);
     expect(opened).toHaveLength(1);
     expect(opened[0]!.url).toBe("/stream/");
-  });
-
-  it("reconnects without a re-GET when the tab flickers briefly", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    let clock = 0;
-    const sse = makeSse(adapter, visibility, { now: () => clock });
-    sse.scan(document);
-    opened[0]!.message(
-      envelope([
-        { op: "refresh", zone: "poll" },
-        { op: "morph", target: { zone: "list" } },
-      ]),
-    );
-    visibility.setHidden(true);
-    clock = 500;
-    visibility.setHidden(false);
-    expect(opened).toHaveLength(2);
-    expect(opened[1]!.closed).toBe(false);
-    expect(sse.size()).toBe(1);
-    expect(fetched).toHaveLength(0);
   });
 
   it("ignores callbacks from a source closed before resume", () => {
@@ -1386,89 +1133,13 @@ describe("createSse", () => {
     expect(opened[1]!.closed).toBe(false);
   });
 
-  it("applies a non-record event body without binding any zone", () => {
+  it("applies an event body that is not a record as it came", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     const { adapter, opened } = mockSource();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.message("[1,2,3]");
     expect(applied).toEqual([[1, 2, 3]]);
-  });
-
-  it("binds no zone when the event ops field is not an array", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    let clock = 0;
-    const sse = makeSse(adapter, visibility, { now: () => clock });
-    sse.scan(document);
-    opened[0]!.message('{"ops":"nope"}');
-    visibility.setHidden(true);
-    clock = 5000;
-    visibility.setHidden(false);
-    expect(fetched).toHaveLength(0);
-  });
-
-  it("skips a non-record op and an op without a zone when binding", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    let clock = 0;
-    const sse = makeSse(adapter, visibility, { now: () => clock });
-    sse.scan(document);
-    opened[0]!.message(
-      JSON.stringify({
-        version: "v1",
-        ops: [42, { op: "event", name: "ping" }, { op: "refresh", zone: "poll" }],
-        assets: [],
-        form: null,
-      }),
-    );
-    visibility.setHidden(true);
-    clock = 5000;
-    visibility.setHidden(false);
-    expect(fetched.map((f) => f.zone)).toEqual(["poll"]);
-  });
-
-  it("resume copies bound zones so a late event on the paused stream does not leak", async () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    let clock = 0;
-    const sse = makeSse(adapter, visibility, { now: () => clock });
-    sse.scan(document);
-    opened[0]!.message(envelope([{ op: "refresh", zone: "poll" }]));
-    visibility.setHidden(true);
-    clock = 5000;
-    visibility.setHidden(false);
-    fetched.length = 0;
-    await Promise.resolve();
-    // A stray event on the paused predecessor must not bind into the resumed copy.
-    opened[0]!.message(envelope([{ op: "refresh", zone: "stale" }]));
-    clock = 10000;
-    visibility.setHidden(true);
-    clock = 15000;
-    visibility.setHidden(false);
-    expect(fetched.map((f) => f.zone)).toEqual(["poll"]);
-  });
-
-  it("caps the bound registry so a long sleep does not re-GET an unbounded set", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    let clock = 0;
-    const sse = makeSse(adapter, visibility, { now: () => clock });
-    sse.scan(document);
-    const ops = Array.from({ length: 100 }, (_, i) => ({
-      op: "refresh",
-      zone: `zone-${i}`,
-    }));
-    opened[0]!.message(envelope(ops));
-    visibility.setHidden(true);
-    clock = 5000;
-    visibility.setHidden(false);
-    expect(fetched).toHaveLength(1);
-    expect(fetched[0]!.zone.split(",")).toHaveLength(64);
   });
 
   it("ignores a data-next-stream container with an empty url", () => {
@@ -1486,7 +1157,7 @@ describe("createSse", () => {
     const detach = vi.fn();
     const sse = createSse({
       apply: (raw) => applied.push(raw),
-      fetch: () => Promise.resolve(),
+      refresh: () => Promise.resolve(),
       dispatch: () => undefined,
       document,
       source: adapter,
@@ -1523,7 +1194,7 @@ describe("createSse", () => {
       "next-hello",
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 5 } } }),
     );
-    fetched.length = 0;
+    refreshed.length = 0;
     sse.remember("own");
     opened[0]!.message(
       topicEnvelope([], "room", 7).replace(
@@ -1532,7 +1203,7 @@ describe("createSse", () => {
       ),
     );
     expect(applied).toEqual([]);
-    expect(fetched).toEqual([{ url: "/", zone: "poll" }]);
+    expect(refreshed).toEqual(["poll"]);
     expect(
       dispatched.filter((event) => event.event === "next:stream-gap"),
     ).toContainEqual({
@@ -1553,12 +1224,12 @@ describe("createSse", () => {
       "next-hello",
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 40 } } }),
     );
-    fetched.length = 0;
+    refreshed.length = 0;
     opened[0]!.message(topicEnvelope([], "room", 1, 1000, "f"));
     opened[0]!.message(topicEnvelope([], "room", 1, 1000, "f"));
     opened[0]!.message(topicEnvelope([], "room", 2, 1000, "f"));
     expect(applied).toHaveLength(2);
-    expect(fetched).toEqual([{ url: "/", zone: "poll" }]);
+    expect(refreshed).toEqual(["poll"]);
     expect(dispatched.filter((event) => event.event === "next:stream-gap")).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 0, to: 40 } },
       { event: "next:stream-gap", detail: { topic: "room", from: 40, to: 1 } },
@@ -1585,7 +1256,7 @@ describe("createSse", () => {
     source.message(topicEnvelope([], "room", 1, 1000, "fresh"));
     source.message(topicEnvelope([], "room", 2, 1000, "fresh"));
     expect(applied).toHaveLength(2);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(gaps()).toEqual([]);
   });
 
@@ -1593,7 +1264,7 @@ describe("createSse", () => {
     const { source } = emptyHello();
     source.message(topicEnvelope([], "room", 5, 1000, "fresh"));
     expect(applied).toHaveLength(1);
-    expect(fetched).toEqual([{ url: "/", zone: "poll" }]);
+    expect(refreshed).toEqual(["poll"]);
     expect(gaps()).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 0, to: 5 } },
     ]);
@@ -1609,7 +1280,7 @@ describe("createSse", () => {
       ),
     );
     expect(applied).toEqual([]);
-    expect(fetched).toEqual([]);
+    expect(refreshed).toEqual([]);
     expect(gaps()).toEqual([]);
   });
 
@@ -1618,10 +1289,19 @@ describe("createSse", () => {
     source.message(topicEnvelope([], "room", 1, 1000, "E"));
     source.message(topicEnvelope([], "room", 2, 1000, "G"));
     expect(applied).toHaveLength(2);
-    expect(fetched).toEqual([{ url: "/", zone: "poll" }]);
+    expect(refreshed).toEqual(["poll"]);
     expect(gaps()).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 1, to: 2 } },
     ]);
+  });
+
+  it("adopts a restarted topic again once its resync has settled", async () => {
+    const { source } = emptyHello();
+    source.message(topicEnvelope([], "room", 2, 1000, "E"));
+    await Promise.resolve();
+    source.message(topicEnvelope([], "room", 1, 1000, "G"));
+    expect(refreshed).toEqual(["poll"]);
+    expect(gaps()).toHaveLength(1);
   });
 
   it("resyncs a skip under a new epoch and reads a missing epoch as empty", () => {
@@ -1674,41 +1354,13 @@ describe("createSse", () => {
     expect(applied).toHaveLength(2);
   });
 
-  it("resolves the resync page at gap time, not the page captured at open", () => {
-    document.body.innerHTML =
-      '<div data-next-stream="/stream/"></div><div data-next-zone="list"></div>';
-    const { adapter, opened } = mockSource();
-    let page = "/items/?status=open";
-    const sse = makeSse(adapter, manualVisibility(), { pageUrl: () => page });
-    sse.scan(document);
-    opened[0]!.message(topicEnvelope([], "room", 1));
-    page = "/items/?status=closed";
-    opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "list" }], "room", 3));
-    expect(fetched).toEqual([{ url: "/items/?status=closed", zone: "list" }]);
-    expect(applied.length).toBe(2);
-  });
-
-  it("keeps the captured page when no stream owner is still in the document", () => {
-    document.body.innerHTML =
-      '<div data-next-stream="/stream/"></div><div data-next-zone="list"></div>';
-    const { adapter, opened } = mockSource();
-    let page = "/before/";
-    const sse = makeSse(adapter, manualVisibility(), { pageUrl: () => page });
-    sse.scan(document);
-    opened[0]!.message(topicEnvelope([], "room", 1));
-    document.querySelector("[data-next-stream]")!.remove();
-    page = "/after/";
-    opened[0]!.message(topicEnvelope([], "room", 3));
-    expect(fetched).toEqual([{ url: "/before/", zone: "list" }]);
-  });
-
   it("maps transport reconnects and clock pings onto the shared stream", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     let sink: TransportSink | undefined;
     let cursor: ReadonlyMap<string, Readonly<Cursor>> | undefined;
     const sse = createSse({
       apply: () => undefined,
-      fetch: () => Promise.resolve(),
+      refresh: () => Promise.resolve(),
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
       visibility: manualVisibility(),
@@ -1754,7 +1406,7 @@ describe("createSse", () => {
         parsed.push(body);
         return { version: "v1", ops: [], topic: "room", epoch: "e", seq: 2 };
       },
-      fetch: () => Promise.resolve(),
+      refresh: () => Promise.resolve(),
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
       visibility: manualVisibility(),
@@ -1834,7 +1486,7 @@ describe("createSse", () => {
     visibility.setHidden(false);
     visibility.setHidden(false);
     expect(opened).toHaveLength(1);
-    expect(fetched).toMatchObject([{ zone: "z" }]);
+    expect(refreshed).toEqual(["z"]);
     visibility.setHidden(true);
     visibility.setHidden(true);
     expect(opened[0]!.closed).toBe(true);
@@ -1849,7 +1501,7 @@ describe("createSse", () => {
     const control = { transport: "ws", close: () => undefined };
     const sse = createSse({
       apply: (raw) => applied.push(raw),
-      fetch: () => Promise.resolve(),
+      refresh: () => Promise.resolve(),
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
       visibility: manualVisibility(),
@@ -1900,7 +1552,7 @@ describe("stream frame boundary", () => {
           throw new TypeError("missing version");
         applied.push(raw);
       },
-      fetch: async () => undefined,
+      refresh: async () => undefined,
       dispatch: (event, detail) => events.push({ event, detail }),
       transport,
       visibility: manualVisibility(),

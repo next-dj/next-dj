@@ -1,0 +1,30 @@
+name: Links
+
+# A link breaks when the site behind it changes, not when this repository does, so it is
+# checked on a schedule and never blocks a pull request.
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: links
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  linkcheck:
+    if: github.repository == 'next-dj/next-dj'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DJANGO_SETTINGS_MODULE: django.conf.global_settings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-python-uv
+      - name: Install docs dependencies
+        run: uv sync --frozen --no-dev --group docs
+      - name: Check documentation links
+        run: uv run --no-sync sphinx-build -b linkcheck docs docs/_build

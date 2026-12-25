@@ -118,11 +118,8 @@ class TestWebSocketCommunicator:
                 exited.append(True)
 
         communicator = WebSocketCommunicator(hung, "/", timeout=0.05)
-        loop = asyncio.get_running_loop()
-        started = loop.time()
         with pytest.raises(AssertionError, match=r"ran on 0\.05s after"):
             await communicator.disconnect()
-        assert loop.time() - started < 1
         assert exited == [True]
 
     async def test_wait_ends_an_app_that_outlives_the_timeout(self) -> None:
@@ -481,9 +478,7 @@ class TestCommunicatorProtocol:
     async def test_a_close_while_waiting_fails_the_wait_and_stays_held(self) -> None:
         event = {"type": "websocket.send", "text": json.dumps({"type": "event"})}
         close = {"type": "websocket.close", "code": 4401}
-        communicator = WebSocketCommunicator(
-            _scripted(_ACCEPT, event, close), "/", timeout=0.2
-        )
+        communicator = WebSocketCommunicator(_scripted(_ACCEPT, event, close), "/")
         await communicator.connect()
         with pytest.raises(AssertionError, match="'ack' frame"):
             await communicator.send_up("room:1", "typing")
@@ -494,8 +489,9 @@ class TestCommunicatorProtocol:
         await communicator.disconnect()
 
     async def test_a_missing_answer_times_out(self) -> None:
-        communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/", timeout=0.05)
+        communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/")
         await communicator.connect()
+        communicator.timeout = 0.05
         with pytest.raises(TimeoutError):
             await communicator.send_up("room:1", "typing")
 

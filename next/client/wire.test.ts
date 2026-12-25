@@ -979,7 +979,7 @@ describe("Wire safe-GET queue", () => {
       return new Promise<Response>(() => undefined);
     });
     const pending = h.wire.fetch({ url: "?page=2", zone: "list" });
-    h.wire.abort(h.wire.zoneKey("/list/?page=9", "list"));
+    h.wire.abort("/list/ list");
     window.history.replaceState(null, "", "/");
     expect(signals[0]!.aborted).toBe(true);
     expect((await pending).status).toBe("dropped");
@@ -1107,7 +1107,7 @@ describe("Wire sweep", () => {
     await vi.waitFor(() => expect(signals).toHaveLength(1));
     h.wire.sweep();
     expect(signals[0]!.aborted).toBe(false);
-    h.wire.abort(h.wire.zoneKey("/p/", "missing"));
+    h.wire.abort("/p/ missing");
     await pending;
   });
 });

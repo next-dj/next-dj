@@ -151,8 +151,10 @@ async def test_two_visitors_are_two_members_under_their_own_subjects(
         for port, ticket in zip(ports, visitor_tickets, strict=True)
     ]
     names = {f"Guest {socket.handshake.subject[:4]}" for socket, _, _ in opened}
+    assert len({socket.handshake.subject for socket, _, _ in opened}) == 2
     members = broker.presence(_TOPIC).members
-    assert len(members) == 2
+    # Two subjects of one short name are one member, which happens once in 65536 runs.
+    assert len(members) == len(names)
     assert {member["name"] for member in members} == names
     for port, (_, task, _) in zip(ports, opened, strict=True):
         port.disconnect()

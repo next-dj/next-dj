@@ -67,7 +67,7 @@ class WebSocketCommunicator:
         headers: Iterable[tuple[bytes, bytes]] = (),
         subprotocols: Iterable[str] = (),
         *,
-        timeout: float = 1,
+        timeout: float = 10,
     ) -> None:
         """Build the websocket scope from the path, its query and request headers.
 

@@ -232,13 +232,14 @@ class ScriptShare:
     """What one provider adds to the head, init payload and bundles of one render.
 
     `shared` holds encoded entries every request of one configuration repeats, which
-    the injector escapes once, and `entries` the values of this request alone.
+    the injector escapes once, and `entries` the values of this request alone. `before`
+    writes markup ahead of the init script, which the runtime may read as it boots.
     """
 
     head: str = ""
     entries: Mapping[str, object] = _NO_ENTRIES
     shared: str = ""
-    after: Callable[[str | None], str] | None = None
+    before: Callable[[str | None], str] | None = None
     eager: tuple[str, ...] = ()
     bundles: tuple[str, ...] = ()
     listed: frozenset[str] = frozenset()

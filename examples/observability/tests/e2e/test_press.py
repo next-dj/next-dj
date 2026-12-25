@@ -8,6 +8,7 @@ from e2e_support.browser import (
     history_entries,
     hold_requests,
     mark_document,
+    wait_for_prefetch,
     wait_for_runtime,
 )
 from playwright.sync_api import Locator, Page, Request, expect
@@ -69,7 +70,7 @@ def is_depth(base_url: str, depth: str) -> Callable[[Request], bool]:
 
 def open_stats(page: Page, base_url: str) -> None:
     page.goto(f"{base_url}/stats/")
-    wait_for_runtime(page)
+    wait_for_prefetch(page)
     expect(page.get_by_role("heading", name="Stats", exact=True)).to_be_visible()
 
 

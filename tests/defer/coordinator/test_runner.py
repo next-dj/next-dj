@@ -1,15 +1,47 @@
+import contextvars
+
 import pytest
 from django.db import connection, transaction
 
-from next.defer.coordinator import Coordinator
-from next.defer.markers import Rendered
+from next.bridge.context import ContextSnapshot
+from next.defer.coordinator import Coordinator, Task, runner
+from next.defer.errors import BoundaryDeadlineError
+from next.defer.markers import Lane, LaneChoice, PoolVerdict, Rendered
+from next.testing import ManualClock
 from tests.defer.connections.shared import Timeouts, postgres_timeouts, query
-from tests.defer.coordinator.drivers.doubles import new_session, queue_job
+from tests.defer.coordinator.drivers.doubles import (
+    WSGI,
+    HeldPool,
+    new_session,
+    queue_job,
+)
 
 
 def _querying() -> Rendered:
     query("SELECT 1")
     return Rendered("done", "")
+
+
+def test_a_task_past_its_deadline_is_skipped_unrun(clock: ManualClock) -> None:
+    ran: list[bool] = []
+    session = new_session()
+
+    def body() -> Rendered:
+        ran.append(True)
+        return Rendered("late", "")
+
+    task = Task(queue_job(session, body), clock.now())
+    placement = LaneChoice(PoolVerdict.POOL)
+    snapshot = ContextSnapshot(contextvars.copy_context())
+    runtime = runner.Runtime(snapshot, session, WSGI, HeldPool(), clock)
+
+    report = runner.run(
+        runtime, "unit", task, placement, lane=Lane.POOL, queued=0.0, count=None
+    )
+
+    assert ran == []
+    assert isinstance(report.result, BoundaryDeadlineError)
+    assert (report.job, report.ended) == (task.job.id, None)
 
 
 @pytest.mark.django_db(transaction=True)

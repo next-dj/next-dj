@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Iterator
 from decimal import Decimal
 from io import StringIO
 
@@ -18,6 +19,7 @@ from django.test.utils import CaptureQueriesContext
 
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
 from next.testing import (
+    ManualClock,
     NextClient,
     assert_metadata,
     boundary_errors,
@@ -299,6 +301,13 @@ def batches(monkeypatch) -> list[list[int]]:
     return calls
 
 
+@pytest.fixture()
+def still_clock() -> Iterator[ManualClock]:
+    """Stand the clock still, so a slow machine runs past no deadline of a rail."""
+    with ManualClock() as clock:
+        yield clock
+
+
 class TestProductRails:
     """Two rails stream in beside the product and load their cards through one batch."""
 
@@ -309,7 +318,7 @@ class TestProductRails:
         assert "data-product-card" not in streamed.shell
 
     def test_each_rail_settles_in_a_chunk_of_its_own(
-        self, next_client, demo_data
+        self, next_client, demo_data, still_clock
     ) -> None:
         streamed = next_client.get_stream(PRODUCT_URL)
         assert [chunk.state for chunk in streamed.chunks] == ["ready", "ready"]
@@ -339,21 +348,23 @@ class TestProductRails:
         assert ">More in this category</h2>" in final
         assert ">At a similar price</h2>" in final
 
-    def test_a_rail_with_nothing_in_stock_says_so(self, next_client, demo_data) -> None:
+    def test_a_rail_with_nothing_in_stock_says_so(
+        self, next_client, demo_data, still_clock
+    ) -> None:
         Product.objects.exclude(slug="item-07").update(in_stock=False)
         body = next_client.get(PRODUCT_URL).content.decode()
         assert body.count("Nothing else in stock yet.") == 2
 
     @pytest.mark.django_db(transaction=True)
     def test_the_rails_on_the_pool_share_one_batch(
-        self, next_client, demo_data, batches
+        self, next_client, demo_data, batches, still_clock
     ) -> None:
         with parallel_boundaries(), override_next_settings(LOADER={"WINDOW": "1s"}):
             next_client.get_stream(PRODUCT_URL)
         assert batches == [sorted(set(_picks("price")) | set(_picks("category")))]
 
     def test_the_rails_on_the_request_thread_load_one_after_the_other(
-        self, next_client, demo_data, batches
+        self, next_client, demo_data, batches, still_clock
     ) -> None:
         next_client.get(PRODUCT_URL)
         assert batches == [sorted(_picks("category")), sorted(_picks("price"))]

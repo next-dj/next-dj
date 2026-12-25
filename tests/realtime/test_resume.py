@@ -32,7 +32,7 @@ def _stream(*topics: str, asynchronous: bool, cursor: str | None = None) -> Topi
     factory = AsyncRequestFactory() if asynchronous else RequestFactory()
     headers = {} if cursor is None else {"Last-Event-ID": cursor}
     request = factory.get("/polls/1/stream/", headers=headers)
-    return TopicStream(request, *topics, heartbeat_seconds=0.01)
+    return TopicStream(request, *topics)
 
 
 def _pulled(item: object, items: list[object], count: int) -> bool:
@@ -140,7 +140,7 @@ def test_single_topic_sse_frames_carry_the_epoch_and_seq_as_id(
     request = RequestFactory().get(
         "/polls/1/stream/", headers={"Last-Event-ID": f"{epoch}:1"}
     )
-    stream = TopicStream(request, "poll:1", heartbeat_seconds=0.01)
+    stream = TopicStream(request, "poll:1")
     with SseReader(stream) as events:
         replayed = next(events)
         hello = next(events)
@@ -155,7 +155,7 @@ def test_single_topic_sse_frames_carry_the_epoch_and_seq_as_id(
 
 def test_multi_topic_sse_frames_carry_no_id(broker: BrokerBackend) -> None:
     request = RequestFactory().get("/polls/stream/")
-    stream = TopicStream(request, "poll:1", "poll:2", heartbeat_seconds=0.01)
+    stream = TopicStream(request, "poll:1", "poll:2")
     with SseReader(stream) as events:
         assert next(events).event == "next-hello"
         broker.publish("poll:2", refresh_envelope())
@@ -171,7 +171,7 @@ async def test_async_sse_stream_resumes_from_last_event_id(
     request = AsyncRequestFactory().get(
         "/polls/1/stream/", headers={"Last-Event-ID": f"{epoch}:2"}
     )
-    stream = TopicStream(request, "poll:1", heartbeat_seconds=0.01)
+    stream = TopicStream(request, "poll:1")
     async with SseReader(stream) as events:
         replayed, hello = await anext(events), await anext(events)
         retry = events.retry
@@ -212,7 +212,7 @@ def _filtered(*topics: str, mode: str, cursor: str | None = None) -> TopicStream
     factory = AsyncRequestFactory() if mode == "async" else RequestFactory()
     headers = {} if cursor is None else {"Last-Event-ID": cursor}
     request = factory.get("/polls/1/stream/", headers=headers)
-    return TopicStream(request, *topics, transform=_skip_all, heartbeat_seconds=0.01)
+    return TopicStream(request, *topics, transform=_skip_all)
 
 
 def test_filtered_stream_resumes_past_the_log_from_its_last_skip(

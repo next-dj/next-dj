@@ -45,7 +45,6 @@ import type { SocketTransport, WebSocketAdapter, WsTransportFactory } from "./ws
 import { createCsrf } from "./csrf";
 import type { Csrf, CsrfMint } from "./csrf";
 import type { LazyModule } from "./chunks";
-import type { PollFactory } from "./poll";
 import { createNavigation } from "./navigation";
 import type { NavigationState } from "./navigation";
 import {
@@ -83,18 +82,19 @@ import {
 } from "./protocol";
 import type { Diagnostics, PageUrl, WireTransport } from "./protocol";
 import type { StreamMeta } from "./stream";
+import type { ZonesFactory } from "./zones";
 
 /** The core seams the applier and the fetch layer read from. */
 export interface PartialDeps {
   dispatch: (event: string, detail: Record<string, unknown>) => void;
   mergeContext: (data: Record<string, unknown>) => void;
   context: () => Record<string, unknown>;
-  // The stream bridge, the CSRF token fetch, the poller, the forms and the modal layers,
-  // each in its own lazy chunk.
+  // The stream bridge, the CSRF token fetch, the zone re-GETs, the forms and the modal
+  // layers, each in its own lazy chunk.
   stream: LazyModule<SseFactory>;
   ws?: LazyModule<WsTransportFactory>;
   csrf: LazyModule<CsrfMint>;
-  poll: LazyModule<PollFactory>;
+  zones: LazyModule<ZonesFactory>;
   forms?: LazyModule<FormsFactory>;
   layers: LazyModule<LayersFactory>;
   // What the kernel draws from the facade, which names all three. A harness that leaves
@@ -286,6 +286,8 @@ export function createPartial(deps: PartialDeps): Runtime {
     scan(root) {
       if (matching(root, `[${ATTR_STREAM}]:not([${ATTR_STREAM}=""])`).length === 0)
         return;
+      // Fetched beside the bridge, so the first live refresh waits for no chunk.
+      void deps.zones.load();
       const started = epoch;
       withBridge((factory) => {
         TEST: if (started !== epoch) return;
@@ -336,6 +338,11 @@ export function createPartial(deps: PartialDeps): Runtime {
   let detachLayers = layers.install(document, defaultPopState());
   let detachTriggers = triggers.install(document);
   let detachCsrf = csrf.install(document);
+
+  // Shared by the refresh op, an accepted layer and a stream gap.
+  function refresh(names: string): Promise<void> {
+    return triggers.refresh(names);
+  }
 
   function hook<K extends keyof Hooks>(phase: K, order: number, run: Hooks[K]): void {
     const at = orders[phase].filter((held) => held <= order).length;
@@ -396,8 +403,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       // The server moves the screens of a stream as it likes, so its visits never loop.
       visit: (href) => void leaves.once("", href),
       mount: { run: runMount },
-      refresh: (request) => void send(request),
-      here: () => currentUrl(shown),
+      refresh,
       slot: (target) => handlers.slot?.(target),
       rotate: (token) => surface.setCsrf(token),
       hooks: hooks satisfies ApplyHooks,
@@ -416,6 +422,7 @@ export function createPartial(deps: PartialDeps): Runtime {
           // The applier's navigation, whose commit announces the push a layer holds.
           navigation,
           fetch: (request: WireRequest) => wire.fetch(request),
+          refresh,
           abort: (key: string) => wire.abort(key),
           abortWithin: (root: Element) => wire.abortWithin(root),
           take: (href: PageUrl, zone: string) => handlers.take?.(href, zone),
@@ -447,7 +454,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       history: navigation.asHistory(),
       diagnostics: readDiagnostics,
       dispatch: deps.dispatch,
-      poll: deps.poll,
+      zones: deps.zones,
       forms: deps.forms,
     };
   }
@@ -471,11 +478,11 @@ export function createPartial(deps: PartialDeps): Runtime {
       // A stream event carries no dirty snapshot, so the server value wins.
       apply: (raw: unknown, page: string) => void applier.apply(raw, { owner: page }),
       parse: (body: string) => wire.parseStream(contentType, body),
-      fetch: (request: { url: string; zone: string }) => send(request),
-      cancel: (request: { url: string; zone: string }) =>
-        wire.abort(wire.zoneKey(request.url, request.zone)),
+      refresh,
       dispatch: announce(adapters),
-      pageUrl: (el: Element) => layers.urlFor(el),
+      // A pop moves the address bar before its page lands, and a frame that names that
+      // address would pass for the answer of the pop.
+      pageUrl: (el: Element) => navigation.left() ?? layers.urlFor(el),
       release: (current: boolean) => assets.release(current),
     };
   }

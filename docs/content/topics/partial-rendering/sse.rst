@@ -190,10 +190,11 @@ Stream politeness
 * The leading ``retry`` hint comes from ``SSE.RETRY_MS`` so the browser's native reconnect uses the configured interval.
 
 A background tab closes the stream and the runtime reconnects on return, see :ref:`topics-realtime`.
-When the tab becomes visible the runtime re-fetches the zones the stream addressed since the connection opened.
-A tab hidden for less than three seconds reconnects the stream and skips the re-fetches.
-Each connection tracks at most 64 zones for the resume re-GET.
-Events missed while paused are not lost, because the ``refresh`` re-fetch brings the current state however many fan-outs were missed.
+A ``PatchEventStream`` numbers no messages, so the runtime cannot tell what the tab missed.
+When the tab becomes visible the runtime re-fetches every zone the document holds, in one GET per page.
+A tab hidden for less than three seconds reconnects the stream and skips the re-fetch.
+A ``TopicStream`` numbers its messages, so the ``hello`` of the reopened stream decides instead, see :ref:`topics-realtime`.
+Events missed while paused are not lost, because the re-fetch brings the current state however many fan-outs were missed.
 
 Stream telemetry
 ----------------

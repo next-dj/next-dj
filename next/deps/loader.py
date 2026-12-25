@@ -543,13 +543,14 @@ class _Hub:
         for admitted in admitting:
             with suppress(InvalidStateError):
                 admitted.set_exception(RuntimeError(_CLOSED))
-        for batch in list(self._open.values()):
-            self._freeze(batch)
         entries = [entry for memo in self._memo.values() for entry in memo.values()]
         for batch in {entry.batch for entry in entries}:
             self._abandon(batch, RuntimeError(_CLOSED))
             if batch.settled:
                 self._publish(batch)
+        # A thread woken by its window runs the batch unless the scope took it first.
+        for batch in list(self._open.values()):
+            self._freeze(batch)
 
     def run_here(self, batch: _Batch) -> None:
         """Call the sync batch function in the scope context on the claiming thread.

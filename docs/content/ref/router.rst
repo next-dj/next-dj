@@ -262,7 +262,7 @@ A document cannot read its own headers, so a routed document of a page that decl
 Payload entries
 ~~~~~~~~~~~~~~~
 
-A routed document carries the ``$router`` entry in its init payload, and right after the init script a ``<script type="application/json" data-next-layouts>`` block holding ``[id, digest, response_id]`` per layout of the document, outer first, which the router reads its chain from.
+A routed document carries the ``$router`` entry in its init payload, and right before the init script a ``<script type="application/json" data-next-layouts>`` block holding ``[id, digest, response_id]`` per layout of the document, outer first, which the router reads its chain from.
 The init script carries ``data-next-init`` whatever ``init_template`` spells, so the router finds it in a foreign document by the mark alone.
 
 ``$router``

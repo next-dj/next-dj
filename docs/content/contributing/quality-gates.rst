@@ -47,8 +47,11 @@ GitHub Actions runs the same work split across jobs, and adds the documentation 
      - ``make lint-js``, ``make type-check-js``, ``make test-js-coverage``
      - ``test-js`` job
    * - Documentation
-     - ``make docs``, ``make docs-linkcheck``
+     - ``make docs``
      - ``docs`` job
+   * - Documentation links
+     - ``make docs-linkcheck``
+     - ``.github/workflows/links.yml``, on a schedule
    * - Documentation prose
      - ``make docs-lint``
      - ``docs`` job, and the ``prose-lint`` pre-commit hook
@@ -132,7 +135,9 @@ The realtime benchmarks need no running Redis, and the Redis cases run on ``fake
 Documentation build
 -------------------
 
-The ``docs`` job builds the manual with ``sphinx-build -T -W --keep-going -b html`` and then runs the link checker over the same sources.
+The ``docs`` job builds the manual with ``sphinx-build -T -W --keep-going -b html``.
+It keeps the intersphinx inventories in the workflow cache until ``docs/conf.py`` or ``uv.lock`` changes, so an unreachable documentation host does not fail a build.
+The link checker runs on a schedule in ``.github/workflows/links.yml``, because an external link breaks when its site changes rather than when a pull request does.
 The ``-W`` flag turns every Sphinx warning into an error, so an unresolved cross reference, a page missing from a toctree, or an unregistered role fails the build.
 ``make docs`` adds ``-a`` and ``-E`` to force a full rebuild, which is what picks up a change under ``docs/_templates/``.
 ``uv run doc8 docs/content`` covers the reStructuredText style rules the pre-commit hooks also run.
@@ -187,9 +192,9 @@ The ``test-js`` job type-checks the TypeScript sources with ``tsc --noEmit``, ch
    * - ``next.csrf.min.js``
      - ``next/client/entries/csrf.ts``
      - Only when a mutation or the first focus in an action form needs a deferred CSRF token, for the fetch that mints it.
-   * - ``next.poll.min.js``
-     - ``next/client/entries/poll.ts``
-     - Only once a scan finds a ``data-next-poll`` zone, for the zone poller.
+   * - ``next.zones.min.js``
+     - ``next/client/entries/zones.ts``
+     - Only for a stream container, a ``data-next-poll`` zone, a ``refresh`` operation, or an accepted layer that names zones, for the zone refresh and the zone poller.
    * - ``next.dev.min.js``
      - ``next/client/entries/dev.ts``
      - Only under ``DEBUG``, when the payload carries ``$dev``, for the development diagnostics.

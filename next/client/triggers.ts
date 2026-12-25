@@ -12,7 +12,6 @@ import type { LazyModule } from "./chunks";
 import { inPlace, isPlainActivation } from "./events";
 import { FORMS } from "./forms";
 import type { Forms, FormsFactory } from "./forms";
-import type { PollFactory, Poller } from "./poll";
 import {
   ATTR_ACTION,
   ATTR_CONFIRM,
@@ -40,6 +39,7 @@ import {
 import type { Diagnostics, PageUrl, WireTransport } from "./protocol";
 import type { VisibilityAdapter } from "./sse";
 import type { Clock } from "./wire";
+import type { Zones, ZonesFactory } from "./zones";
 
 const ARMED = 0;
 const IDLE = 1;
@@ -96,8 +96,8 @@ export interface TriggerDeps {
   observer?: IntersectionAdapter;
   // The tab-visibility seam the SSE bridge shares, a hidden tab holds no poll timers.
   visibility?: VisibilityAdapter;
-  // The zone poller, exported by the poll chunk.
-  poll: LazyModule<PollFactory>;
+  // The zone re-GETs and the poller, exported by the zones chunk.
+  zones: LazyModule<ZonesFactory>;
   // The inline validation and filter forms, exported by the forms chunk.
   forms?: LazyModule<FormsFactory> | undefined;
   // The owning page of an element.
@@ -122,8 +122,15 @@ export interface TriggerDeps {
 export interface Triggers {
   // Bind the delegated listeners once, the lifecycle of the layer stack.
   install(doc: Document): () => void;
-  // Arm the sentinels and start the polls of a freshly inserted subtree.
+  // Arm the sentinels and start the polls of a freshly inserted subtree, and look again
+  // for the zones a refresh waits for.
   scan(root: ParentNode): void;
+  /**
+   * Mark comma-joined zone names stale, settled once the GETs they caused are.
+   *
+   * A failed load of the zones chunk settles it too, and a later landing sends the GETs.
+   */
+  refresh(names: string): Promise<void>;
   submission(form: HTMLFormElement, submitter?: Element | null): Submission;
   /** Carry the pending marks of a form through one send, the submit events around it. */
   pending<T extends { status: string } | void>(
@@ -360,22 +367,28 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     else observed.set(el, finish);
   }
 
-  // The poller, built on first use once its chunk has loaded.
-  let poller: Poller | undefined;
+  // The zone re-GETs, built on first use once their chunk has loaded.
+  let zones: Zones | undefined;
   // Bumped by _reset, so a chunk landing late starts no poller for a dead instance.
   let epoch = 0;
 
-  function startPolls(factory: PollFactory, els: Element[]): void {
-    poller ??= factory({
-      clock,
-      visibility,
-      pageUrl,
-      fetch: (page, zone) => {
-        const url = resolveUrl(page, doc);
-        if (url !== undefined) void deps.fetch({ url, zone, background: true });
-      },
+  function withZones(run: (built: Zones) => void): void {
+    const started = epoch;
+    deps.zones.whenLoaded((factory) => {
+      TEST: if (started !== epoch) return;
+      zones ??= factory({
+        clock,
+        visibility,
+        document: doc,
+        pageUrl,
+        fetch: (page, zone, background) => {
+          const url = resolveUrl(page, doc);
+          return url && deps.fetch({ url, zone, background });
+        },
+        diagnostics,
+      });
+      run(zones);
     });
-    for (const el of els) poller.start(el);
   }
 
   function scan(root: ParentNode): void {
@@ -395,14 +408,14 @@ export function createTriggers(deps: TriggerDeps): Triggers {
         adopt(factory);
       });
     }
-    // A page with no poll zone never fetches the poller.
+    // The inserted subtree may hold a zone a refresh waits for.
+    void zones?.refresh();
+    // A subtree with no poll zone fetches no chunk for one.
     const polled = matching(root, `[${ATTR_POLL}]`);
-    if (polled.length === 0) return;
-    const started = epoch;
-    deps.poll.whenLoaded((factory) => {
-      TEST: if (started !== epoch) return;
-      startPolls(factory, polled);
-    });
+    if (polled.length > 0)
+      withZones((built) => {
+        for (const el of polled) built.start(el);
+      });
   }
 
   function install(target: Document): () => void {
@@ -422,7 +435,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     target.addEventListener("click", onClick, { signal });
     // The visibility subscription pauses and resumes the poll timers. Its teardown
     // runs on the signal, so a second detach stays a no-op.
-    const stopVisibility = visibility.onChange(() => poller?.wake());
+    const stopVisibility = visibility.onChange(() => zones?.wake());
     signal.addEventListener("abort", stopVisibility, { once: true });
     detach = () => controller.abort();
     return detach;
@@ -431,6 +444,11 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const exposed = {
     install,
     scan,
+    refresh: (names) =>
+      new Promise((resolve) => {
+        withZones((built) => resolve(built.refresh(names)));
+        void deps.zones.load().then((factory) => factory ?? resolve());
+      }),
     submission,
     pending,
     sender,
@@ -443,7 +461,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   TEST: {
     exposed._reset = () => {
       for (const finish of observed.values()) finish();
-      poller?._reset();
+      zones?._reset();
       epoch += 1;
       // Also remove the listeners install added, so a reset instance handles no event.
       detach?.();

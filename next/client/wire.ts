@@ -356,7 +356,7 @@ export class Wire {
   }
 
   /** The queue identity of a zone, the path of its page on this origin and its name. */
-  zoneKey(url: string, zone: string): string {
+  #zoneKey(url: string, zone: string): string {
     return `${pageKey(url, this.#document).split("?")[0]} ${zone}`;
   }
 
@@ -580,7 +580,7 @@ export class Wire {
       release(fault);
       for (const [zone, settle] of held) {
         settle(fault);
-        const key = this.zoneKey(request.url, zone);
+        const key = this.#zoneKey(request.url, zone);
         if (this.#claims.get(key) === lose) this.#claims.delete(key);
       }
     };
@@ -597,7 +597,7 @@ export class Wire {
     let fault: string | null | undefined;
     try {
       for (const zone of zones) {
-        const key = this.zoneKey(request.url, zone);
+        const key = this.#zoneKey(request.url, zone);
         const owner = claiming ? this.#claims.get(key) : undefined;
         if (background && owner !== undefined) continue;
         owner?.(zone);
@@ -702,7 +702,7 @@ export class Wire {
     const { queue, zone } = request;
     if (!safe && request.abortable !== true) return undefined;
     if (queue !== undefined) return queue;
-    if (zone !== undefined) return safe ? this.zoneKey(request.url, zone) : zone;
+    if (zone !== undefined) return safe ? this.#zoneKey(request.url, zone) : zone;
   }
 
   // A new safe GET to a target aborts the in-flight one (latest-wins). A response

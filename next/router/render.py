@@ -128,7 +128,7 @@ class RouterRender:
         return f"<!--{ASSETS_MARK} {ident}-->{html}<!--/{ASSETS_MARK} {ident}-->"
 
     def layouts(self, nonce: str | None) -> str:
-        """Return the layouts block after the init script, which `finish` fills."""
+        """Return the layouts block before the init script, which `finish` fills."""
         return _LAYOUTS_BLOCK.format(mark=self.mark, nonce_attr=nonce_attr(nonce))
 
     def share(self, render: ScriptRender) -> ScriptShare:
@@ -143,7 +143,7 @@ class RouterRender:
         return ScriptShare(
             head=speculation_tag(speculation, render.nonce()) if speculation else "",
             shared=_entry(self),
-            after=self.layouts,
+            before=self.layouts,
             eager=_EAGER,
             enclose=self.enclosed,
             finish=self.finish,

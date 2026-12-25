@@ -100,19 +100,16 @@ function reportTiming(message: string): void {
   }
 }
 
-// The zone an op addresses, read as each verb resolves it. refresh prefers its
-// top-level zone, and layer.open has only that field.
+// The zone an op addresses, read as each verb resolves it. refresh and layer.open name
+// it on the op itself, every other verb in the target.
 function zoneOf(patch: {
   op: string;
   target?: unknown;
   zone?: unknown;
 }): string | undefined {
-  const target = patch.target;
-  const inTarget = isRecord(target) ? asString(target.zone) : undefined;
-  const top = asString(patch.zone);
-  if (patch.op === "refresh") return top ?? inTarget;
-  if (patch.op === "layer.open") return top;
-  return inTarget;
+  const { op, target } = patch;
+  if (op === "refresh" || op === "layer.open") return asString(patch.zone);
+  return isRecord(target) ? asString(target.zone) : undefined;
 }
 
 // An element matched by an attribute selector has it, so the value is a string.
@@ -220,6 +217,9 @@ export function createDiagnostics(
           address ?? "no target"
         }. Behaviour ships through co-located assets and the event op.`,
       );
+    },
+    waits(zone) {
+      console.debug(`[next] refresh of "${zone}" waits, no such zone on this page`);
     },
     keyed(el) {
       console.warn(`[next.morph] ${ATTR_KEY} and id on one node`, el);

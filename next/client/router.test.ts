@@ -565,6 +565,46 @@ describe("the pages scope", () => {
     expect(host.assigned).toEqual([]);
   });
 
+  it.each([
+    ["a page soft", "/b/", [at("/b/")], []],
+    [
+      "a route that is no page hard",
+      "/accounts/logout/",
+      [],
+      [at("/accounts/logout/")],
+    ],
+  ])(
+    "holds a visit the page asks for until the table loads, then visits %s",
+    async (_name, href, requested, assigned) => {
+      const { router, host, release } = loading();
+      const visited = router.visit(href);
+      expect(calls).toHaveLength(1);
+      expect(host.assigned).toEqual([]);
+      release(table());
+      await visited;
+      expect(calls.slice(1).map((call) => call.url)).toEqual(requested);
+      expect(host.assigned).toEqual(assigned);
+    },
+  );
+
+  it("holds a prefetch the page asks for until the table loads", async () => {
+    const [reply, release] = held();
+    serve(reply);
+    const keeper = stubKeeper();
+    const { router, seams } = setup({ router: PAGES, page: LINKS, keeper });
+    const owned: boolean[] = [];
+    keeper.prefetch.mockImplementation(() => {
+      owned.push(seams.owned(new URL(at("/b/"))));
+      return Promise.resolve();
+    });
+    const prefetched = router.prefetch("/b/");
+    await wait(0);
+    expect(owned).toEqual([]);
+    release(table());
+    await prefetched;
+    expect(owned).toEqual([true]);
+  });
+
   it("visits only the latest of the clicks that waited for the table", async () => {
     const { host, release } = loading();
     expect(click(byId("page"))).toBe(true);

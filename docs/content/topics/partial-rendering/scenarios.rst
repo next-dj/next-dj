@@ -504,7 +504,6 @@ The attribute takes a comma-separated list of zones, so ``data-next-accepted="re
    GET / HTTP/1.1
    X-Next-Request: 1
    X-Next-Zone: request-list
-   X-Next-Origin: /
 
 The wizard never knows about the list, the list never knows about the wizard, and the opening link binds them.
 Without the runtime the button navigates to the full step page, steps advance with a 302 between step pages, and the last step redirects to the ``fallback`` audit page.

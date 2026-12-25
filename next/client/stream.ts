@@ -17,12 +17,9 @@ import {
 } from "./protocol";
 import type { PartialError } from "./protocol";
 
-// A visibility flip shorter than this reconnects the stream but skips the zone
-// re-GETs, so flicking between tabs does not storm the server.
+// A shorter flip re-GETs nothing for a stream that cannot tell what it missed, so
+// flicking between tabs does not storm the server.
 const RESUME_REVALIDATE_MS = 3000;
-// The cap on zones a connection tracks, so a long background sleep does not make
-// resume re-GET an unbounded backlog at once. A plain cap, not an LRU.
-const MAX_BOUND = 64;
 // The server refuses a subscribe frame whose cursor names more topics than this.
 const MAX_CURSOR = 64;
 // The placeholder control before a real socket exists, and the lasting control of
@@ -73,9 +70,8 @@ export interface StreamDeps {
   // A parsed envelope goes through the same apply pipeline as an HTTP response.
   apply: (raw: unknown, page: string) => void;
   parse?: (body: string) => unknown;
-  // The zone re-GET that revalidates bound zones on resume, intent not headers.
-  fetch: (request: { url: string; zone: string }) => Promise<unknown>;
-  cancel?: (request: { url: string; zone: string }) => void;
+  // Mark comma-joined zone names stale, settled once the GETs they caused are.
+  refresh: (names: string) => Promise<void>;
   dispatch: (event: string, detail: Record<string, unknown>) => void;
   document?: Document;
   transport: Transport;
@@ -122,20 +118,19 @@ interface Connection {
   url: string;
   control: TransportControl;
   state: "connecting" | "open" | "closed";
-  // The owning page, captured at open and refreshed from the owners on a gap resync.
-  pageUrl: string;
-  // The page zones checked at first hello, plus zones addressed since subscribing.
-  bound: Set<string>;
+  // The stream containers, whose page the stream belongs to. The last one closes it.
   owners: Set<Element>;
   cursor: Map<string, Cursor>;
   // Set once this socket's hello lands, so a frame is known to follow the live cursor.
   live?: boolean;
-  resync?: Resync;
+  // The tab was hidden past the threshold and no hello has landed since.
+  away: boolean;
 }
 
-interface Resync {
-  request: { url: string; zone: string };
-  owners: Set<Connection>;
+interface Gap extends Record<string, unknown> {
+  topic: string;
+  from: number;
+  to: number;
 }
 
 /** Metadata carried beside a topic event, never merged into its detail. */
@@ -162,39 +157,24 @@ export function createStream(deps: StreamDeps): Stream {
   const doc = deps.document ?? document;
   const transport = deps.transport;
   const visibility = deps.visibility ?? defaultVisibility();
-  const cancelRequest = deps.cancel ?? (() => undefined);
   const now = deps.now ?? (() => Date.now());
   const pageUrl = deps.pageUrl ?? (() => currentUrl(doc));
   // Keyed by url so a re-scan of a re-inserted container opens no second stream.
   const connections = new Map<string, Connection>();
-  // A ring of the last ECHO_LIMIT own ids, each mapped to the connection that
-  // dropped its echo. A Map keeps insertion order, so its first key is the oldest.
-  const echo = new Map<string, Connection | undefined>();
+  // A ring of the last ECHO_LIMIT own ids, true once an echo was dropped for the id.
+  // A Map keeps insertion order, so its first key is the oldest.
+  const echo = new Map<string, boolean>();
   // A tab loaded in the background starts paused, so its first show opens the sockets.
   let paused = visibility.hidden();
   // The clock at the last pause, so resume measures the hidden span.
   let pausedAt = paused ? now() : 0;
   let detachVisibility: (() => void) | null = null;
+  // The resyncs whose GETs have not settled yet.
+  let resyncing = 0;
   const offsets: number[] = [];
   const listeners = new Set<Listener>();
   let currentMeta: StreamMeta | undefined;
-  const observer = new MutationObserver((records) => {
-    for (const record of records) {
-      for (const node of record.removedNodes) {
-        if (!(node instanceof Element)) continue;
-        const removed = Array.from(node.querySelectorAll(STREAM_SELECTOR));
-        if (node.matches(STREAM_SELECTOR)) removed.unshift(node);
-        for (const owner of removed) {
-          if (owner.isConnected) continue;
-          const connection = connections.get(streamUrl(owner));
-          connection?.owners.delete(owner);
-          if (connection?.owners.size === 0) {
-            detachConnection(connection);
-          }
-        }
-      }
-    }
-  });
+  const observer = new MutationObserver(prune);
   observer.observe(doc.documentElement, { childList: true, subtree: true });
 
   function offset(): number {
@@ -209,14 +189,6 @@ export function createStream(deps: StreamDeps): Stream {
     if (typeof serverTime !== "number" || !Number.isFinite(serverTime)) return;
     offsets.push(serverTime - now());
     if (offsets.length > 5) offsets.shift();
-  }
-
-  function cancelResync(connection: Connection): void {
-    if (connection.resync === undefined) return;
-    const pending = connection.resync;
-    delete connection.resync;
-    pending.owners.delete(connection);
-    if (pending.owners.size === 0) cancelRequest(pending.request);
   }
 
   function setState(
@@ -238,78 +210,39 @@ export function createStream(deps: StreamDeps): Stream {
     return connections.get(connection.url) === connection;
   }
 
-  function peersOf(page: string): Connection[] {
-    return [...connections.values()].filter((peer) => peer.pageUrl === page);
-  }
-
-  // The bound zones of a page batch, sorted so equal batches compare equal.
-  function zonesOf(peers: Connection[]): string {
-    return [...new Set(peers.flatMap((peer) => [...peer.bound]))].sort().join(",");
+  // The page of a stream, read as it is needed, since a filter can change its query. A
+  // connection is dropped with its last container, so a live one always has the first.
+  function pageOf({ owners }: Connection): string {
+    return pageUrl((owners.values().next() as IteratorYieldResult<Element>).value);
   }
 
   function detachConnection(connection: Connection, code?: string): void {
     connection.control.close();
     setState(connection, "closed", code);
     connections.delete(connection.url);
-    const pagePeers = peersOf(connection.pageUrl);
-    if (pagePeers.length === 0) {
-      cancelResync(connection);
-    } else if (connection.resync !== undefined) {
-      const pending = connection.resync;
-      pending.owners.delete(connection);
-      // The batch passes to the page peers that have none of their own.
-      for (const peer of pagePeers) {
-        if (peer.resync === undefined) {
-          peer.resync = pending;
-          pending.owners.add(peer);
-        }
-      }
-      delete connection.resync;
+  }
+
+  // Drop the containers that left the document or name another stream now, and close a
+  // connection with its last one.
+  function prune(): void {
+    for (const connection of connections.values()) {
+      const { owners, url } = connection;
+      for (const el of owners)
+        if (!el.isConnected || streamUrl(el) !== url) owners.delete(el);
+      if (owners.size === 0) detachConnection(connection);
     }
   }
 
-  function trackResync(
-    request: { url: string; zone: string },
-    owners: Connection[],
-  ): void {
-    const existing = owners
-      .map((owner) => owner.resync)
-      .find(
-        (pending) =>
-          pending?.request.url === request.url && pending.request.zone === request.zone,
-      );
-    if (existing !== undefined) {
-      for (const owner of owners) {
-        owner.resync = existing;
-        existing.owners.add(owner);
-      }
-      return;
-    }
-    const pendingResync: Resync = { request, owners: new Set(owners) };
-    for (const owner of owners) owner.resync = pendingResync;
-    const pending = deps.fetch(request);
-    const clear = (): void => {
-      for (const owner of pendingResync.owners) delete owner.resync;
-      pendingResync.owners.clear();
-    };
-    void pending.then(clear, clear);
-  }
-
-  function resyncMany(
-    connection: Connection,
-    gaps: { topic: string; from: number; to: number }[],
-  ): void {
-    // A same-page navigation can change the query, so the GET follows the owners.
-    for (const candidate of connections.values()) {
-      const owner = [...candidate.owners].find((el) => el.isConnected);
-      if (owner !== undefined) candidate.pageUrl = pageUrl(owner);
-    }
-    const peers = peersOf(connection.pageUrl);
-    const zone = zonesOf(peers);
-    if (zone !== "") {
-      // A GET already in flight may predate this gap, so the latest one wins.
-      for (const peer of peers) cancelResync(peer);
-      trackResync({ url: connection.pageUrl, zone }, peers);
+  // The lost messages may have named any zone, so all of them are stale, or those of
+  // one page when it is given.
+  function resync(gaps: Gap[], page?: string): void {
+    const names = matching(doc, `[${ATTR_ZONE}]`)
+      .filter((el) => page === undefined || pageUrl(el) === page)
+      .map((el) => el.getAttribute(ATTR_ZONE));
+    if (names.length > 0) {
+      const settled = (): void => void (resyncing -= 1);
+      resyncing += 1;
+      deps.refresh(names.join()).then(settled, settled);
     }
     for (const gap of gaps) deps.dispatch("next:stream-gap", gap);
   }
@@ -328,12 +261,9 @@ export function createStream(deps: StreamDeps): Stream {
       previous !== undefined && previous[0] !== epoch && previous[0] !== "";
     // A topic idle past the replay TTL restarts at seq 1, all of it seen live.
     const adopted =
-      restarted &&
-      seq === 1 &&
-      connection.live === true &&
-      connection.resync === undefined;
+      restarted && seq === 1 && connection.live === true && resyncing === 0;
     if (previous !== undefined && !adopted && (seq > previous[1] + 1 || restarted))
-      resyncMany(connection, [{ topic, from: previous[1], to: seq }]);
+      resync([{ topic, from: previous[1], to: seq }]);
     return true;
   }
 
@@ -381,19 +311,30 @@ export function createStream(deps: StreamDeps): Stream {
     // A hello lists every granted topic, so a cursor for any other is dead weight.
     for (const topic of connection.cursor.keys())
       if (!Object.hasOwn(topics, topic)) connection.cursor.delete(topic);
-    const gaps: { topic: string; from: number; to: number }[] = [];
+    const gaps: Gap[] = [];
+    let missed = false;
     for (const [topic, position] of Object.entries(topics)) {
       if (!isRecord(position)) continue;
       const seq = position[SEQ];
       if (!isSeq(seq)) continue;
       const epoch = asString(position[EPOCH]) ?? "";
       const previous = connection.cursor.get(topic);
-      if (previous?.[0] === epoch && previous[1] === seq) continue;
+      if (previous?.[0] === epoch && previous[1] === seq) {
+        // An idle topic reads as never published once its replay TTL passes, so its
+        // equal position hides a message that came and expired while the tab was away.
+        missed ||= connection.away && epoch === "";
+        continue;
+      }
       track(connection, topic, [epoch, seq]);
+      missed ||= previous !== undefined;
       if (previous !== undefined || seq > 0)
         gaps.push({ topic, from: previous?.[1] ?? 0, to: seq });
     }
-    if (gaps.length > 0) resyncMany(connection, gaps);
+    connection.away = false;
+    // A first hello covers the time between the render of its page and the subscription,
+    // so it names the zones of that page only.
+    if (missed || gaps.length > 0)
+      resync(gaps, missed ? undefined : pageOf(connection));
   }
 
   function onSkip(connection: Connection, data: string): void {
@@ -407,7 +348,7 @@ export function createStream(deps: StreamDeps): Stream {
   function remember(id: string): void {
     // Re-inserting renews the id, so its newest use decides its age.
     echo.delete(id);
-    echo.set(id, undefined);
+    echo.set(id, false);
     if (echo.size <= ECHO_LIMIT) return;
     for (const oldest of echo.keys()) {
       echo.delete(oldest);
@@ -415,18 +356,18 @@ export function createStream(deps: StreamDeps): Stream {
     }
   }
 
-  function isEcho(connection: Connection, id: string | undefined): boolean {
+  function isEcho(id: string | undefined): boolean {
     if (id === undefined || !echo.has(id)) return false;
-    echo.set(id, connection);
+    echo.set(id, true);
     return true;
   }
 
   // A mutation with no reply may have committed, and an echo already dropped for it
-  // left the page behind, so its page re-GETs. An echo still to come applies itself.
+  // left the zones behind, so they re-GET. An echo still to come applies itself.
   function forget(id: string): void {
     const dropped = echo.get(id);
     echo.delete(id);
-    if (dropped !== undefined && isCurrent(dropped)) resyncMany(dropped, []);
+    if (dropped === true) resync([]);
   }
 
   // A frame that fails to parse or apply fires partial:error and the stream lives on.
@@ -451,11 +392,10 @@ export function createStream(deps: StreamDeps): Stream {
       const seq = raw[SEQ];
       if (topic !== undefined) {
         const epoch = asString(raw[EPOCH]) ?? "";
-        recordBound(connection, raw);
         // The gap check runs first, so an own echo cannot hide a lost frame.
         if (
           (isSeq(seq) && !advance(connection, topic, epoch, seq)) ||
-          isEcho(connection, asString(raw.request_id))
+          isEcho(asString(raw.request_id))
         )
           return;
         currentMeta = {
@@ -480,32 +420,15 @@ export function createStream(deps: StreamDeps): Stream {
               }
             }
           }
-          deps.apply(raw, connection.pageUrl);
+          deps.apply(raw, pageOf(connection));
         } finally {
           currentMeta = undefined;
         }
         return;
-      } else if (isEcho(connection, asString(raw.request_id))) {
-        return;
       }
-      recordBound(connection, raw);
+      if (isEcho(asString(raw.request_id))) return;
     }
-    deps.apply(raw, connection.pageUrl);
-  }
-
-  // Register every zone the stream addressed, the set re-GET on resume.
-  function recordBound(connection: Connection, raw: Record<string, unknown>): void {
-    if (!Array.isArray(raw.ops)) return;
-    for (const op of raw.ops) {
-      if (!isRecord(op)) continue;
-      const target = isRecord(op.target) ? op.target : undefined;
-      const zone = asString(op.zone) ?? asString(target?.zone);
-      if (zone === undefined) continue;
-      if (connection.bound.size >= MAX_BOUND && !connection.bound.has(zone)) {
-        continue;
-      }
-      connection.bound.add(zone);
-    }
+    deps.apply(raw, pageOf(connection));
   }
 
   // A fatal error evicts the connection and fires partial:error once, a transient one
@@ -518,35 +441,24 @@ export function createStream(deps: StreamDeps): Stream {
     } satisfies PartialError);
   }
 
-  // Open a stream against the resolved owning page, carrying over a paused
-  // predecessor's bound zones so resume knows what to revalidate.
+  // Open a stream for its containers, a paused predecessor handing over its cursor.
   function openConnection(
     url: string,
-    page: string,
-    previous?: Connection,
-    owner?: Element,
-  ): Connection {
+    owners: Iterable<Element>,
+    cursor?: Map<string, Cursor>,
+    away = false,
+  ): void {
     const connection: Connection = {
       url,
       control: NOOP,
       state: "closed",
-      pageUrl: page,
-      // A private copy, never the predecessor's Set by reference, so a mutation
-      // on the resumed stream cannot leak into a paused one.
-      bound: new Set(previous?.bound),
-      owners: new Set(previous?.owners),
-      cursor: new Map(previous?.cursor),
+      owners: new Set(owners),
+      cursor: new Map(cursor),
+      away,
     };
-    for (const zone of matching(doc, `[${ATTR_ZONE}]`)) {
-      if (pageUrl(zone) !== page) continue;
-      if (connection.bound.size >= MAX_BOUND) break;
-      const name = zone.getAttribute(ATTR_ZONE);
-      if (name) connection.bound.add(name);
-    }
-    if (owner !== undefined) connection.owners.add(owner);
     connections.set(url, connection);
     // A container scanned while hidden registers but defers its socket to resume.
-    if (paused) return connection;
+    if (paused) return;
     setState(connection, "connecting");
     const live =
       <T>(handle: (value: T) => void) =>
@@ -572,7 +484,6 @@ export function createStream(deps: StreamDeps): Stream {
       },
       connection.cursor,
     );
-    return connection;
   }
 
   // An element the stream selector matched carries the attribute.
@@ -581,6 +492,7 @@ export function createStream(deps: StreamDeps): Stream {
   }
 
   function scan(root: ParentNode): void {
+    prune();
     for (const el of matching(root, STREAM_SELECTOR)) {
       // A container a patch removed while the chunk was loading opens no stream.
       if (!el.isConnected) continue;
@@ -591,11 +503,11 @@ export function createStream(deps: StreamDeps): Stream {
         existing.owners.add(el);
         continue;
       }
-      openConnection(url, pageUrl(el), undefined, el);
+      openConnection(url, [el]);
     }
   }
 
-  // Pausing keeps the bound registry, so resume knows which zones to revalidate.
+  // Pausing keeps the cursors, so the next hello tells what the hidden tab missed.
   function pause(): void {
     if (paused) return;
     paused = true;
@@ -606,8 +518,9 @@ export function createStream(deps: StreamDeps): Stream {
     }
   }
 
-  // On returning visibility every paused connection reopens, and bound zones
-  // re-GET only when the tab was hidden past the threshold.
+  // On returning visibility every paused connection reopens. A stream with topics learns
+  // from its hello what it missed. One without a cursor cannot, so past the threshold
+  // the zones re-GET. A tab hidden again before the hello stays away.
   function resume(): void {
     // A second visible event must not reopen live sockets over the open ones.
     if (!paused) return;
@@ -615,29 +528,9 @@ export function createStream(deps: StreamDeps): Stream {
     const revalidate = now() - pausedAt >= RESUME_REVALIDATE_MS;
     const pending = [...connections.values()];
     connections.clear();
-    const revalidated = new Set<string>();
-    for (const previous of pending) {
-      const resumed = openConnection(previous.url, previous.pageUrl, previous);
-      if (previous.resync !== undefined) {
-        const resync = previous.resync;
-        resync.owners.delete(previous);
-        delete previous.resync;
-        resumed.resync = resync;
-        resync.owners.add(resumed);
-      }
-      if (!revalidate || revalidated.has(previous.pageUrl)) continue;
-      revalidated.add(previous.pageUrl);
-      const zone = zonesOf(
-        pending.filter((connection) => connection.pageUrl === previous.pageUrl),
-      );
-      if (zone === "") continue;
-      const request = { url: previous.pageUrl, zone };
-      const owners = peersOf(previous.pageUrl);
-      for (const owner of owners) {
-        if (owner.resync?.request.zone !== request.zone) cancelResync(owner);
-      }
-      trackResync(request, owners);
-    }
+    for (const { url, owners, cursor, away } of pending)
+      openConnection(url, owners, cursor, revalidate || away);
+    if (revalidate && pending.some(({ cursor }) => cursor.size === 0)) resync([]);
   }
 
   detachVisibility = visibility.onChange(() => {
@@ -662,10 +555,7 @@ export function createStream(deps: StreamDeps): Stream {
 
   TEST: {
     exposed._reset = () => {
-      for (const connection of connections.values()) {
-        connection.control.close();
-        cancelResync(connection);
-      }
+      for (const connection of connections.values()) connection.control.close();
       connections.clear();
       observer.disconnect();
       echo.clear();

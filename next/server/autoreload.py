@@ -22,6 +22,7 @@ from django.utils.autoreload import WatchmanReloader, file_changed, trigger_relo
 from next.components import component_watch_roots, refresh_component_files
 from next.discovery import get_pages_directories_for_watch
 from next.pages.loaders import has_body
+from next.stamps import stamp_of
 from next.urls.dispatcher import scan_pages_tree
 
 from .watcher import iter_all_autoreload_watch_specs
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-type _Signatures = dict[Path, tuple[float, int]]
+type _Signatures = dict[Path, tuple[int, int]]
 type _Routes = set[tuple[str, Path, bool]]
 
 _PREFIX: Final = "next-routes-"
@@ -46,16 +47,17 @@ _DIALECT: Final = "**/*.djx"
 _STEP_NS: Final = 1_000_000_000
 
 
-def _tree_dir_signature(root: Path) -> tuple[float, int]:
-    """Return `(max mtime, directory count)` across every subdirectory.
+def _tree_dir_signature(root: Path) -> tuple[int, int]:
+    """Return the stamp of the latest mtime and the count of the directories of a tree.
 
-    The count catches two renames that preserve the latest mtime.
+    The count catches two renames that preserve the latest mtime, and the stamp of a
+    tree written in this clock tick equals no other, as more may land in the same tick.
     """
     try:
         root_st = root.stat()
     except OSError:
-        return (0.0, 0)
-    mtimes = [root_st.st_mtime]
+        return (0, 0)
+    mtimes = [root_st.st_mtime_ns]
     stack: list[str] = [str(root)]
     while stack:
         current = stack.pop()
@@ -71,9 +73,9 @@ def _tree_dir_signature(root: Path) -> tuple[float, int]:
                     st = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                mtimes.append(st.st_mtime)
+                mtimes.append(st.st_mtime_ns)
                 stack.append(entry.path)
-    return (max(mtimes), len(mtimes))
+    return (stamp_of(max(mtimes)), len(mtimes))
 
 
 def _scan_with_intercepts(pages_path: Path) -> Iterator[tuple[str, Path]]:

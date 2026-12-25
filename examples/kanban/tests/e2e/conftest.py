@@ -19,6 +19,7 @@ from next.testing import memory_broker
 __all__ = ["base_url", "browser_context_args", "django_db_modify_db_settings"]
 
 SERVER_CARD_LIST = "[data-kanban-cards]"
+MEMBER = "[data-kanban-presence] [data-kanban-member]"
 SOCKET = re.compile(r"/_next/ws/$")
 
 type OpenBoard = Callable[..., None]
@@ -69,6 +70,7 @@ def open_board_page(
     if websocket:
         with page.expect_websocket(lambda socket: bool(SOCKET.search(socket.url))):
             _open(page, server, board)
+        expect(page.locator(MEMBER).first).to_be_visible()
     else:
         _open(page, server, board)
     expect(page.locator(SERVER_CARD_LIST)).to_have_count(0)

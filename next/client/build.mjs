@@ -21,7 +21,7 @@ const ENTRIES = {
   "next.stream.min": "next/client/entries/stream.ts",
   "next.ws.min": "next/client/entries/ws.ts",
   "next.csrf.min": "next/client/entries/csrf.ts",
-  "next.poll.min": "next/client/entries/poll.ts",
+  "next.zones.min": "next/client/entries/zones.ts",
   "next.dev.min": "next/client/entries/dev.ts",
   "next.forms.min": "next/client/entries/forms.ts",
   "next.layers.min": "next/client/entries/layers.ts",

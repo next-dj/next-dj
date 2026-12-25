@@ -261,18 +261,13 @@ describe("golden fixtures apply to the DOM", () => {
       mergeContext: () => undefined,
       document,
       refresh,
-      here: () => "/polls/7/",
     });
     const meta = readMeta("sse_refresh");
     const envelope: Envelope = applier.apply(
       JSON.parse(readEnvelopeBytes(meta.envelope_file)),
     );
     expect(envelope.request_id).toBe("r9");
-    expect(refresh).toHaveBeenCalledWith({
-      url: "/polls/7/",
-      zone: "poll-results",
-      headers: { "X-Next-Zone": "poll-results" },
-    });
+    expect(refresh).toHaveBeenCalledWith("poll-results");
   });
 
   it("context_merge feeds the serialized values into the client context", () => {
@@ -306,6 +301,7 @@ describe("layer golden fixtures apply through the layer stack", () => {
         factory({
           dispatch,
           fetch: async () => undefined,
+          refresh: () => undefined,
           document,
           dialog: noopDialog(),
           navigation: navigationOf({ dispatch: () => undefined }),

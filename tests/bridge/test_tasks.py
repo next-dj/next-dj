@@ -92,6 +92,14 @@ class TestStealableTask:
         assert task.run() is False
         assert claims == [False, True]
 
+    def test_the_work_reads_claimed_before_its_future_runs(self) -> None:
+        seen: list[tuple[bool, bool]] = []
+        task = StealableTask(lambda: None)
+        assert not task.claimed
+        task.when_claimed(lambda: seen.append((task.claimed, task.future.running())))
+        assert task.run()
+        assert seen == [(True, False)]
+
     def test_the_claim_hook_fires_for_work_claimed_before_it_was_set(self) -> None:
         claims: list[int] = []
         task = StealableTask(lambda: None)

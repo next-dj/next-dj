@@ -248,7 +248,7 @@ end
 if claimed == 0 and redis.call('EXISTS', KEYS[1], KEYS[5]) == 0 then
   local state = redis.call('HMGET', KEYS[7], 'version', 'published')
   if state[1] and state[1] ~= state[2] then
-    return {0, redis.call('PTTL', KEYS[3])}
+    return {0, math.max(redis.call('PTTL', KEYS[3]), 1)}
   end
 end
 return {claimed, 0}

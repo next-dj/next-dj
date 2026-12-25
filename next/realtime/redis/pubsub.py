@@ -14,6 +14,7 @@ from next.realtime.messages import Message
 from .machine import Action, Ask, Confirmed, Cue, Deliver, Event, Lose, Subscription
 
 
+_LEAST_READ: Final = 0.01
 _LIVENESS: Final = "next-realtime-liveness"
 _CLOSED: Final = "The Redis feed closed before Redis confirmed the subscription."
 
@@ -179,10 +180,10 @@ class RedisFeed(BrokerFeed):
         """Read until the rules answer with a message or a ping, raising once lost."""
         while True:
             clock = current_clock()
+            # A read of no length ends before the loop looks at what the socket holds.
+            wait = max(self._rules.wait(clock.now()), _LEAST_READ)
             with self._failures:
-                event = await self._pubsub.get_message(
-                    timeout=self._rules.wait(clock.now())
-                )
+                event = await self._pubsub.get_message(timeout=wait)
             action = self._rules.feed(event, clock.now())
             match action:
                 case Deliver(message):

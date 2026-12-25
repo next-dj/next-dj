@@ -193,7 +193,7 @@ class AsyncDriver(Driver):
         for _ in range(len(queued)):
             run = queued.popleft()
             work = cast("StealableTask[None]", run.work)
-            if run.abandoned or work.future.running() or work.future.done():
+            if run.abandoned or work.claimed or work.future.done():
                 continue
             due = run.queued + timeout
             if now < due:

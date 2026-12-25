@@ -14,7 +14,8 @@ from next.server.autoreload import (
     remove_sentinel_directory,
     sentinel_directory,
 )
-from tests.support import file_router_config_entry
+from next.stamps import RACY_MTIME_WINDOW_NS
+from tests.support import TICK_NS, file_router_config_entry
 from tests.support.waits import WAIT, until
 
 
@@ -228,8 +229,9 @@ class TestPoll:
             seen = sentinel.stat().st_mtime_ns
             ticks = reloader.tick()
             next(ticks)
-            (root / "hello").mkdir()
-            (root / "hello" / "page.py").write_text("#")
+            (tmp_path / "hello").mkdir()
+            (tmp_path / "hello" / "page.py").write_text("#")
+            (tmp_path / "hello").rename(root / "hello")
             until(lambda: sentinel.stat().st_mtime_ns > seen)
             next(ticks)
             watching.stop()
@@ -410,8 +412,18 @@ class TestTreeDirSignature:
     """`_tree_dir_signature` skips unreadable entries without raising."""
 
     def test_missing_root_returns_zero_signature(self, tmp_path: Path) -> None:
-        """A root path that cannot be stat'd yields `(0.0, 0)`."""
-        assert _tree_dir_signature(tmp_path / "missing") == (0.0, 0)
+        """A root path that cannot be stat'd yields `(0, 0)`."""
+        assert _tree_dir_signature(tmp_path / "missing") == (0, 0)
+
+    def test_a_tree_written_in_this_tick_equals_no_earlier_one(
+        self, tmp_path: Path, tick: list[int]
+    ) -> None:
+        root = tmp_path / "tree"
+        root.mkdir()
+        os.utime(root, ns=(TICK_NS, TICK_NS))
+        assert _tree_dir_signature(root) != _tree_dir_signature(root)
+        tick[0] += RACY_MTIME_WINDOW_NS
+        assert _tree_dir_signature(root) == _tree_dir_signature(root)
 
     def test_file_root_counts_itself_only(self, tmp_path: Path) -> None:
         """Scandir on a regular file raises, so nothing is recursed into."""

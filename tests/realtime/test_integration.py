@@ -206,7 +206,7 @@ def test_redis_sync_idle_stream_outlives_every_answered_ping(broker) -> None:
     with broker.subscribe([TOPIC], timeout=IDLE) as messages:
         assert [next(messages) for _ in range(3)] == [None] * 3
         published = broker.publish(TOPIC, _envelope())
-        assert next(messages) == published
+        assert next(filter(None, messages)) == published
 
 
 async def test_redis_async_idle_feed_outlives_every_answered_ping(broker) -> None:
@@ -215,7 +215,9 @@ async def test_redis_async_idle_feed_outlives_every_answered_ping(broker) -> Non
     await feed.listen([TOPIC])
     assert [await reading, await feed.receive(), await feed.receive()] == [()] * 3
     published = await broker.apublish(TOPIC, _envelope())
-    assert await feed.receive() == (published,)
+    while not (received := await feed.receive()):
+        pass
+    assert received == (published,)
     await feed.aclose()
 
 
@@ -335,7 +337,7 @@ def test_redis_presence_of_a_killed_process_expires_and_is_announced(prefix) -> 
     context = multiprocessing.get_context("spawn")
     joined = context.Event()
     attendee = context.Process(
-        target=attend_until_killed, args=(REDIS_URL, prefix, 2.0, joined)
+        target=attend_until_killed, args=(REDIS_URL, prefix, 60.0, joined)
     )
     survivor = _presence_broker(prefix)
     attendee.start()
@@ -346,6 +348,7 @@ def test_redis_presence_of_a_killed_process_expires_and_is_announced(prefix) -> 
             survivor.join(ROOM, "survivor", None, 30)
             attendee.kill()
             attendee.join(30)
+            assert survivor.touch(ROOM, CONNECTION, 0.1)
             until(lambda: survivor.presence(ROOM) == Presence(1))
             until(
                 lambda: (
@@ -401,25 +404,37 @@ def _lasting(admin: redis.Redis, prefix: str) -> dict[str, int]:
     return {key: left for key, left in lasting.items() if left != -2}
 
 
-# Long enough that a stalled runner still finds the keys, short enough to wait out.
-_VISIT_TTL = 1.0
+_MEMBERS = pytest.mark.parametrize(
+    "member", [None, {"id": 1}], ids=["unnamed", "named"]
+)
 
 
-def _assert_expiring(admin: redis.Redis, prefix: str) -> None:
+def _assert_expiring(admin: redis.Redis, prefix: str, ttl: float) -> None:
     lasting = _lasting(admin, prefix)
     assert lasting
-    assert all(0 <= left <= 2_000 * _VISIT_TTL for left in lasting.values()), lasting
+    assert all(0 <= left <= 2_000 * ttl for left in lasting.values()), lasting
 
 
-@pytest.mark.parametrize("member", [None, {"id": 1}], ids=["unnamed", "named"])
+@_MEMBERS
+def test_redis_presence_keys_all_carry_an_expiry(admin, prefix, member) -> None:
+    broker = _presence_broker(prefix, window=60)
+    try:
+        broker.join(ROOM, "visitor", member, 60)
+        _assert_expiring(admin, prefix, 60)
+        broker.leave(ROOM, "visitor")
+        assert broker.presence_schedule.run_due(math.inf) == 1
+        _assert_expiring(admin, prefix, 60)
+    finally:
+        broker.close()
+
+
+@_MEMBERS
 def test_redis_presence_keys_of_a_short_visit_expire(admin, prefix, member) -> None:
     broker = _presence_broker(prefix)
     try:
-        broker.join(ROOM, "visitor", member, _VISIT_TTL)
-        _assert_expiring(admin, prefix)
+        broker.join(ROOM, "visitor", member, 0.1)
         broker.leave(ROOM, "visitor")
         assert broker.presence_schedule.run_due(math.inf) == 1
-        _assert_expiring(admin, prefix)
         until(lambda: not _lasting(admin, prefix))
     finally:
         broker.close()

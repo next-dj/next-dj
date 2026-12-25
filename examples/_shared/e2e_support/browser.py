@@ -122,9 +122,24 @@ RUNTIME_READY = """
     ready = true;
   });
   off();
-  return ready;
+  const routed = window.Next.context.$router !== undefined;
+  return ready && (!routed || window.Next.router !== undefined);
 }
 """
+
+# It sends nothing for the page on screen and settles once a prefetch may be sent.
+PREFETCH_READY = "() => window.Next.router.prefetch(location.href)"
+
+# Trusted input events of one task, so no pause between two keys outlasts a debounce.
+TYPE_AT_ONCE = """
+(field, text) => {
+  field.focus();
+  for (const key of text) document.execCommand("insertText", false, key);
+}
+"""
+
+# The page clock runs on while the stop is on its way, and it never goes back.
+CLOCK_LEAD_S = 1.0
 
 
 def pytest_configure() -> None:
@@ -340,8 +355,24 @@ def _next_browser_probe(request: pytest.FixtureRequest) -> None:
 
 
 def wait_for_runtime(page: Page, timeout: int = 10_000) -> None:
-    """Block until the client runtime has booted and replayed its ready event."""
+    """Block until the runtime has booted, and the router of a routed page with it."""
     page.wait_for_function(RUNTIME_READY, timeout=timeout)
+
+
+def wait_for_prefetch(page: Page) -> None:
+    """Block until a hover or a press of a link on a routed page is heard."""
+    wait_for_runtime(page)
+    page.evaluate(PREFETCH_READY)
+
+
+def type_at_once(field: Locator, text: str) -> None:
+    """Type `text` key by key with no pause a debounce could take for the end."""
+    field.evaluate(TYPE_AT_ONCE, text)
+
+
+def stop_clock(page: Page) -> None:
+    """Stop the installed clock of the page, so only `run_for` moves its timers."""
+    page.clock.pause_at(page.evaluate("() => Date.now() / 1000") + CLOCK_LEAD_S)
 
 
 def mark_document(page: Page) -> None:
@@ -433,7 +464,9 @@ class HeldRequests:
 
 
 def hold_requests(
-    page: Page, url: str, when: Callable[[Request], bool] = lambda _request: True
+    page: Page,
+    url: str | re.Pattern[str],
+    when: Callable[[Request], bool] = lambda _request: True,
 ) -> HeldRequests:
     """Keep the requests to that URL which `when` picks from reaching the server."""
     held = HeldRequests(when)

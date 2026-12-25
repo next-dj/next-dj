@@ -6,11 +6,13 @@ from e2e_support.browser import (
     applied_count,
     assert_same_document,
     expect_no_partial_request,
+    hold_requests,
     mark_document,
+    type_at_once,
     wait_for_apply,
     wait_for_runtime,
 )
-from playwright.sync_api import Locator, Page, Route, expect
+from playwright.sync_api import Locator, Page, expect
 from wiki.models import Article
 
 
@@ -101,7 +103,7 @@ def test_a_burst_of_keystrokes_collapses_into_one_zone_request(
     wait_for_runtime(page)
 
     seen = applied_count(page)
-    page.locator(QUERY_FIELD).press_sequentially("routing", delay=20)
+    type_at_once(page.locator(QUERY_FIELD), "routing")
     wait_for_apply(page, seen)
 
     expect(page.locator(QUERY_FIELD)).to_have_value("routing")
@@ -118,25 +120,19 @@ def test_a_slow_search_shows_the_skeleton_until_the_results_land(
     seed_articles()
     page.goto(f"{base_url}/search/")
     wait_for_runtime(page)
-    held: list[Route] = []
-
-    def hold(route: Route) -> None:
-        held.append(route)
-
-    page.route(QUERY_REQUEST, hold)
+    results = hold_requests(page, QUERY_REQUEST)
     seen = applied_count(page)
     with page.expect_request(QUERY_REQUEST):
-        page.locator(QUERY_FIELD).press_sequentially("routing", delay=20)
+        type_at_once(page.locator(QUERY_FIELD), "routing")
 
     expect(page.locator(SKELETON)).to_be_visible()
 
-    held[0].continue_()
+    results.release()
     wait_for_apply(page, seen)
 
     expect(page.locator(SKELETON)).to_have_count(0)
     article_hits = results_group(page, "Article results").locator("li")
     expect(article_hits).to_have_text(["Routing internals"])
-    page.unroute(QUERY_REQUEST)
 
 
 def test_leaving_the_body_field_repaints_the_preview_from_the_server(

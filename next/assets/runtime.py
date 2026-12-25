@@ -44,8 +44,8 @@ WS_CHUNK_STATIC_PATH: Final = "next/next.ws.min.js"
 CSRF_CHUNK_STATIC_PATH: Final = "next/next.csrf.min.js"
 """The deferred CSRF token loader, fetched on the first post from a page without one."""
 
-POLL_CHUNK_STATIC_PATH: Final = "next/next.poll.min.js"
-"""The zone poller, fetched once a page marks a zone to poll."""
+ZONES_CHUNK_STATIC_PATH: Final = "next/next.zones.min.js"
+"""The zone re-GETs, fetched for the first refresh, stream or poll zone of a page."""
 
 FORMS_CHUNK_STATIC_PATH: Final = "next/next.forms.min.js"
 """Inline validation and filter forms, fetched once a page holds a form using them."""
@@ -99,7 +99,7 @@ CHUNK_STATIC_PATHS: Final[Mapping[str, str]] = MappingProxyType(
         "stream": STREAM_CHUNK_STATIC_PATH,
         WS_CHUNK_KEY: WS_CHUNK_STATIC_PATH,
         "csrf": CSRF_CHUNK_STATIC_PATH,
-        "poll": POLL_CHUNK_STATIC_PATH,
+        "zones": ZONES_CHUNK_STATIC_PATH,
         "forms": FORMS_CHUNK_STATIC_PATH,
         "layers": LAYERS_CHUNK_STATIC_PATH,
         DEV_CHUNK_KEY: DEV_CHUNK_STATIC_PATH,

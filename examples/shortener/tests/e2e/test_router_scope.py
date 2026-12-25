@@ -1,6 +1,11 @@
 import pytest
-from e2e_support.browser import assert_same_document, mark_document, wait_for_runtime
-from playwright.sync_api import Page, Request, expect
+from e2e_support.browser import (
+    assert_same_document,
+    mark_document,
+    wait_for_prefetch,
+    wait_for_runtime,
+)
+from playwright.sync_api import Page, Request, Route, expect
 from shortener.cache import pending_clicks
 from shortener.models import Link
 
@@ -18,10 +23,8 @@ def open_home(page: Page, base_url: str) -> list[Request]:
         sent.append(request)
 
     page.on("request", record)
-    with page.expect_response(lambda response: "/_next/routes/" in response.url):
-        page.goto(base_url)
-    wait_for_runtime(page)
-    page.wait_for_load_state("networkidle")
+    page.goto(base_url)
+    wait_for_prefetch(page)
     return sent
 
 
@@ -85,3 +88,24 @@ def test_clicking_a_page_of_the_tree_navigates_in_place(
     ]
     assert navigations
     assert {request.resource_type for request in navigations} == {"fetch"}
+
+
+def test_a_router_that_lands_before_the_init_script_still_navigates_in_place(
+    page: Page, base_url: str
+) -> None:
+    def land_early(route: Route) -> None:
+        answer = route.fetch()
+        blocking = answer.text().replace("<script async src=", "<script src=")
+        route.fulfill(response=answer, body=blocking)
+
+    page.route(f"{base_url}/", land_early, times=1)
+    page.goto(base_url)
+    wait_for_runtime(page)
+    mark_document(page)
+
+    page.get_by_role("navigation", name="Main").get_by_role(
+        "link", name="admin"
+    ).click()
+
+    expect(page).to_have_url(f"{base_url}/admin/")
+    assert_same_document(page)

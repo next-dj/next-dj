@@ -11,7 +11,6 @@ import type { LayersFactory } from "./layers";
 import type { Act, Leaves } from "./leave";
 import type { Bounds, Move } from "./morph";
 import type { PartialSurface } from "./partial";
-import type { PollFactory } from "./poll";
 import type {
   Diagnostics,
   PageUrl,
@@ -31,6 +30,7 @@ import type { Answer, Intent } from "./navigation";
 import type { PageRequest, Watch } from "./triggers";
 import type { Exchange, Outcome, SendAdapter, StreamReader } from "./wire";
 import type { WsTransportFactory } from "./ws";
+import type { ZonesFactory } from "./zones";
 
 /** What each chunk exports to the runtime as it installs, by chunk name. */
 export interface Modules {
@@ -38,7 +38,7 @@ export interface Modules {
   stream: SseFactory;
   ws: WsTransportFactory;
   csrf: CsrfMint;
-  poll: PollFactory;
+  zones: ZonesFactory;
   dev: Diagnostics;
   forms: FormsFactory;
   layers: LayersFactory;

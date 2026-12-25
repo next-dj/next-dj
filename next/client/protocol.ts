@@ -72,6 +72,8 @@ export interface Diagnostics {
   ): boolean;
   /** Warn that a script was stripped from a patch aimed at the described address. */
   stripped(address: string | undefined): void;
+  /** Tell that a refreshed zone is not on the page, so its refresh waits for it. */
+  waits(zone: string): void;
   /** Warn that one node carries both data-next-key and id. */
   keyed: (el: Element) => void;
   /** Warn on hand-written trigger attributes and seeded values the runtime ignores. */
@@ -343,17 +345,6 @@ export function newId(): string {
 export function matching(root: ParentNode, selector: string): Element[] {
   const found = Array.from(root.querySelectorAll(selector));
   return root instanceof Element && root.matches(selector) ? [root, ...found] : found;
-}
-
-// Add a zone to the per-page batch, one comma-joined GET per owning page.
-export function addZone(
-  batches: Map<string, string[]>,
-  url: string,
-  zone: string,
-): void {
-  const zones = batches.get(url);
-  if (zones === undefined) batches.set(url, [zone]);
-  else zones.push(zone);
 }
 
 /** A URL without its fragment, the page identity a navigation and a prefetch share. */

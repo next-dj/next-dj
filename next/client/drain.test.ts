@@ -555,6 +555,35 @@ describe("frame batching", () => {
     expect(ids.map(marks).every((mark) => mark[0] === "ready")).toBe(true);
   });
 
+  it("learns no cost from a batch that waits for its stylesheet", () => {
+    const ids = Array.from({ length: 12 }, (_, index) => `b-${index}`);
+    shell("styled", ...ids);
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const assets: AssetBridge = {
+      loadCss: (manifest, done) => {
+        if (manifest.length > 0) now += 0.01;
+        else done();
+      },
+      loadJs: () => undefined,
+      stale: () => false,
+      renew: () => undefined,
+    };
+    const { boundaries, events } = harness({ assets });
+    boundaries.drain();
+    const styled = fill("styled", "one");
+    push({
+      ...styled,
+      e: { ...styled.e, assets: [{ kind: "css", url: "/static/p.css", load: "link" }] },
+    });
+    frame();
+    push(...ids.map((id) => fill(id, id)));
+    frame();
+    expect(
+      events("partial:settled").map((d) => (d.boundaries as string[]).length),
+    ).toEqual([8, 4]);
+  });
+
   it("holds the whole batch for a listener that calls hold", () => {
     shell("b-1", "b-2");
     const { boundaries, events } = harness();

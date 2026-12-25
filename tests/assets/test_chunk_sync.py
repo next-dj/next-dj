@@ -71,7 +71,7 @@ class TestChunkLists:
             "stream",
             "ws",
             "csrf",
-            "poll",
+            "zones",
             "dev",
             "forms",
             "layers",
@@ -117,6 +117,15 @@ class TestChunkLists:
             )
         )
         assert {f"next/{name}" for name in bundles} == _static_bundles()
+
+    def test_ci_sets_a_size_budget_for_every_static_bundle(self) -> None:
+        workflow = ROOT / ".github" / "workflows" / "ci.yml"
+        entries = re.search(
+            r"for entry in (next:[^;]+);", workflow.read_text(encoding="utf-8")
+        )
+        assert entries is not None
+        budgets = dict(entry.split(":") for entry in entries.group(1).split())
+        assert {f"next/{name}.min.js" for name in budgets} == _static_bundles()
 
     @pytest.mark.parametrize("target", ["wheel", "sdist"])
     def test_packaging_ships_every_static_bundle(self, target: str) -> None:

@@ -5,6 +5,7 @@ from catalog.models import Lead
 from e2e_support.browser import (
     PageProbe,
     applied_count,
+    type_at_once,
     wait_for_apply,
     wait_for_runtime,
 )
@@ -140,7 +141,7 @@ def test_a_partial_navigation_reports_one_more_page_view(
     page.wait_for_function(f"() => ({GTAG_PAGE_VIEWS})().length === 1")
 
     seen = applied_count(page)
-    page.locator(SEARCH).press_sequentially("iph", delay=30)
+    type_at_once(page.locator(SEARCH), "iph")
     wait_for_apply(page, seen)
 
     page.wait_for_function(f"() => ({GTAG_PAGE_VIEWS})().length === 2")

@@ -103,6 +103,7 @@ describe("the commit phase", () => {
               ]),
               { page: new URL(request.url, location.href).pathname },
             ),
+          refresh: () => undefined,
           document,
           dialog: { open: () => () => undefined },
           navigation,
@@ -542,7 +543,7 @@ describe("a filter submit replaces the URL through the navigation", () => {
       fetch: () => undefined,
       abort: () => undefined,
       history: navigation.asHistory(),
-      poll: chunkModules.poll,
+      zones: chunkModules.zones,
       forms: chunkModules.forms,
     });
     const detach = triggers.install(document);

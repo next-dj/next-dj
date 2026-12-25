@@ -377,7 +377,7 @@ Terms used throughout the next.dj documentation.
    sequence number
       The per-topic ``seq`` value used to detect duplicate or missed realtime messages.
       It is unique within an ``epoch``, the random token a broker draws whenever a topic counter starts again.
-      A gap or an epoch change causes the client to re-fetch its bound zones over guarded HTTP.
+      A gap or an epoch change causes the client to re-fetch the zones of the document over guarded HTTP.
 
    shared page
       A page whose ``cache`` lets a shared cache such as a CDN keep its response, through ``public`` or ``s_maxage``, so its HTML carries no CSRF token and shows no visitor's consent.

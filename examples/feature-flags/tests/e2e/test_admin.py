@@ -34,6 +34,7 @@ def stat_value(page: Page, label: str) -> Locator:
 def save_toggles(page: Page) -> None:
     page.get_by_role("button", name="Save toggles").click()
     expect(page.get_by_role("alert")).to_have_text("Flag toggles saved.")
+    wait_for_runtime(page)
 
 
 def deny_save(page: Page, probe: PageProbe) -> None:

@@ -215,6 +215,8 @@ SECURE_CSP = {
 
 Write an inline script as `{% #use_script %}...{% /use_script %}`, which gets the nonce, and avoid `onclick` and `style` attributes, which the policy refuses.
 
+The client runtime connects only to the origin of the page, WebSocket included, so `default-src` covers it here. A policy with `"default-src": [CSP.NONE]` also needs `"connect-src": [CSP.SELF]`, or every partial request fails.
+
 ## Gotchas
 
 - `component.mjs` cannot import a neighbour such as `./helpers.mjs`, because only the names in the table are published. Bundle the code, or put the shared module under `static/`.

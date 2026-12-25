@@ -73,6 +73,7 @@ The transports differ at the handshake.
 - An ``authenticate`` override that reads the identity from a proxy header trusts that header only when the proxy strips the copy the client sent and the application is reachable only through that proxy.
 - The SSE GET carries no Origin check, so SSE access rests on the page guard, ``authorize=``, and SameSite cookies.
 - The framework sets no CORS header, so a page on another origin cannot read either stream.
+- A Content Security Policy admits both transports with ``connect-src 'self'``, see :ref:`security-csp-connections`.
 
 .. _security-realtime-gateway:
 

@@ -24,6 +24,11 @@ def change_path(book: Book) -> str:
     return f"/admin/library/book/{book.pk}/change/"
 
 
+def unprefetched(link: Locator) -> Locator:
+    link.evaluate("(link) => link.setAttribute('data-next-prefetch', 'off')")
+    return link
+
+
 def open_changelist(page: Page, base_url: str) -> None:
     page.goto(f"{base_url}{CHANGELIST}")
     wait_for_runtime(page)
@@ -250,7 +255,7 @@ def test_a_peek_the_intercept_refuses_falls_back_to_the_full_manuscript(
         ) as denial,
         page.expect_navigation(url=manuscript),
     ):
-        page.get_by_role("link", name="Peek at the manuscript").click()
+        unprefetched(page.get_by_role("link", name="Peek at the manuscript")).click()
 
     expect(page.locator(DIALOG)).to_have_count(0)
     expect(page.get_by_role("button", name="Append chapter")).to_be_visible()
@@ -277,7 +282,7 @@ def test_a_peek_after_the_session_ended_lands_on_the_login(
         ) as followed,
         page.expect_navigation(url=login),
     ):
-        page.get_by_role("link", name="Peek at the manuscript").click()
+        unprefetched(page.get_by_role("link", name="Peek at the manuscript")).click()
 
     expect(page.locator(DIALOG)).to_have_count(0)
     expect(page.get_by_role("button", name="Sign in")).to_be_visible()

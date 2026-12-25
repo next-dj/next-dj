@@ -21,7 +21,7 @@ The nonce is read once per request, and without either middleware installed no t
 .. code-block:: python
    :caption: config/settings.py, with django-csp
 
-   from csp.constants import NONCE, NONE, STRICT_DYNAMIC
+   from csp.constants import NONCE, NONE, SELF, STRICT_DYNAMIC
 
    MIDDLEWARE = [
        "django.middleware.security.SecurityMiddleware",
@@ -32,6 +32,7 @@ The nonce is read once per request, and without either middleware installed no t
    CONTENT_SECURITY_POLICY = {
        "DIRECTIVES": {
            "script-src": [STRICT_DYNAMIC, NONCE],
+           "connect-src": [SELF],
            "object-src": [NONE],
            "base-uri": [NONE],
        },
@@ -102,6 +103,20 @@ A policy without ``'unsafe-inline'`` in ``style-src`` refuses every ``style`` at
 The morph writes a ``style`` attribute a patch changes as an attribute, so the policy checks it the way it checks the first paint.
 The client router restores a snapshot from copies of its nodes rather than its markup, and each copy carries the style the page applied through the CSSOM.
 The styles a script set come back without a report, and a style the policy refused stays refused, see :doc:`/content/topics/router/browser`.
+
+.. _security-csp-connections:
+
+Connections
+-----------
+
+The ``connect-src`` directive limits where a page may open connections.
+The runtime connects to the origin of the page alone, for partial requests, client router navigations and prefetches, the CSRF token, SSE streams, and the WebSocket.
+``connect-src 'self'`` covers all of them.
+It also covers the ``ws:`` or ``wss:`` address of the same host, so the WebSocket needs no source of its own.
+
+A policy without ``connect-src`` falls back to ``default-src``, and a policy without either leaves connections open.
+A policy with ``default-src 'none'`` names ``connect-src 'self'``, or every partial request fails with a ``partial:error`` of kind ``network``.
+A third-party script that connects elsewhere, and a project's own socket on another host, each need a source in the list.
 
 Cached pages
 ------------

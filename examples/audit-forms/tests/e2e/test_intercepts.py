@@ -7,6 +7,7 @@ from e2e_support.browser import (
     assert_same_document,
     mark_document,
     wait_for_apply,
+    wait_for_chunk,
     wait_for_runtime,
 )
 from playwright.sync_api import Locator, Page, expect
@@ -18,7 +19,7 @@ DIALOG = "dialog[data-next-dialog]"
 REQUEST_LIST = "[data-next-zone='request-list']"
 ENTRIES = "[data-next-zone='audit-peek-entries']"
 LANDING_TITLE = "next.dj — Audit-trail forms"
-POLL_TIMEOUT_MS = 12_000
+POLL_MS = 5_000
 
 
 def filed_request() -> AccessRequest:
@@ -126,7 +127,9 @@ def test_the_poll_inside_the_peek_brings_in_new_rows(
 ) -> None:
     access_request = filed_request()
     pk = access_request.pk
+    page.clock.install()
     dialog = open_audit_peek(page, base_url)
+    wait_for_chunk(page, "zones")
     rows = dialog.locator("[data-audit-peek-row]")
     expect(rows).to_have_count(1)
 
@@ -137,7 +140,8 @@ def test_the_poll_inside_the_peek_brings_in_new_rows(
         request=access_request,
     )
 
-    expect(rows).to_have_count(2, timeout=POLL_TIMEOUT_MS)
+    page.clock.run_for(POLL_MS)
+    expect(rows).to_have_count(2)
     expect(rows.first).to_contain_text("reviewer_note")
     expect(dialog.locator("[data-audit-peek]")).to_be_visible()
     expect(page).to_have_title(f"Audit peek · Request #{pk} · next.dj audit")
@@ -153,7 +157,9 @@ def test_the_poll_closes_the_peek_once_the_filing_lands_and_refreshes_the_list(
     page: Page, base_url: str, next_probe: PageProbe
 ) -> None:
     access_request = filed_request()
+    page.clock.install()
     open_audit_peek(page, base_url)
+    wait_for_chunk(page, "zones")
     request_list = page.locator(REQUEST_LIST)
     expect(request_list.get_by_text("Grace Hopper")).to_have_count(0)
 
@@ -168,7 +174,8 @@ def test_the_poll_closes_the_peek_once_the_filing_lands_and_refreshes_the_list(
     )
     link_final_dispatch(access_request)
 
-    expect(page.locator(DIALOG)).to_have_count(0, timeout=POLL_TIMEOUT_MS)
+    page.clock.run_for(POLL_MS)
+    expect(page.locator(DIALOG)).to_have_count(0)
     expect(request_list.get_by_text("Grace Hopper")).to_be_visible()
     expect(request_list.get_by_role("link", name="pending · audit")).to_have_count(2)
     expect(page).to_have_title(LANDING_TITLE)
@@ -178,7 +185,6 @@ def test_the_poll_closes_the_peek_once_the_filing_lands_and_refreshes_the_list(
     refetched = next_probe.partial_requests("request-list")
     assert [response.url for response in refetched] == [f"{base_url}/"]
     assert [response.status for response in refetched] == [200]
-    assert all("x-next-origin" in response.request.headers for response in refetched)
 
 
 def test_a_peek_opened_after_the_filing_stays_open(
