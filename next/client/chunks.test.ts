@@ -11,6 +11,7 @@ import type {
   ScriptsHost,
   ScriptsChunk,
 } from "./chunks";
+import { fireOf } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -68,8 +69,7 @@ function makeLoader(withNonce = true) {
   const mount = vi.fn();
   let seeded: Record<string, unknown> = {};
   const deps = {
-    dispatch: (event: string, detail: Record<string, unknown>) =>
-      void dispatched.push({ event, detail }),
+    fire: fireOf((event, detail) => dispatched.push({ event, detail })),
     nonce: withNonce ? "boot" : undefined,
     context: () => seeded,
   };
@@ -78,7 +78,7 @@ function makeLoader(withNonce = true) {
     {
       ...deps,
       host: {
-        dispatch: deps.dispatch,
+        fire: deps.fire,
         nonce: deps.nonce,
         mount,
         settled: () => undefined,
@@ -199,7 +199,7 @@ describe("waiting for the scripts chunk", () => {
     ]);
     expect(hosts[0]!.nonce).toBe("boot");
     // The chunk's events go through the runtime's own bus.
-    hosts[0]!.dispatch("next:consent", { changed: [] });
+    hosts[0]!.fire("next:consent", { changed: [] });
     expect(dispatched).toEqual([{ event: "next:consent", detail: { changed: [] } }]);
   });
 
@@ -351,7 +351,7 @@ describe("a scripts chunk past its moment", () => {
     loader.init({ $scripts: [] });
     await loader.ready();
     expect(Object.keys(hosts[0]!).sort()).toEqual([
-      "dispatch",
+      "fire",
       "mount",
       "nonce",
       "reload",
@@ -365,7 +365,7 @@ describe("a single-module chunk", () => {
     const doc = document.implementation.createHTMLDocument("");
     const chunk = lazyChunk<string>(
       {
-        dispatch: () => undefined,
+        fire: fireOf(undefined, doc),
         document: doc,
         nonce: undefined,
         context: () => ({ $chunks: { ws: "/ws.js" } }),
@@ -383,7 +383,7 @@ describe("a single-module chunk", () => {
     let seeded: Record<string, unknown> = { $dev: true, $chunks: CHUNKS };
     const chunk = lazyChunk<string>(
       {
-        dispatch: (_event, detail) => errors.push(detail),
+        fire: fireOf((_event, detail) => errors.push(detail), doc),
         document: doc,
         nonce: "boot",
         context: () => seeded,

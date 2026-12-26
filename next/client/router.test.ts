@@ -1042,6 +1042,41 @@ describe("plain GET forms", () => {
     expect(calls[0]!.url).toBe(`${location.origin}/list/?q=x&sort=new`);
   });
 
+  it.each([
+    ["an empty formaction", 'action="/search/"', 'formaction=""', "/?q=x"],
+    [
+      "an empty formmethod",
+      'action="/search/" method="post"',
+      'formmethod=""',
+      "/search/?q=x",
+    ],
+    [
+      "an unknown formmethod",
+      'action="/search/" method="post"',
+      'formmethod="put"',
+      "/search/?q=x",
+    ],
+    [
+      "an empty formtarget",
+      'action="/search/" target="_blank"',
+      'formtarget=""',
+      "/search/?q=x",
+    ],
+  ])(
+    "follows %s of the button as the browser does",
+    async (_name, form, button, url) => {
+      formPage(
+        `<form id="f" ${form}><input name="q" value="x"><button id="s" ${button}></button></form>`,
+      );
+      serve();
+      const done = settled();
+      const pressed = document.getElementById("s");
+      expect(submit(document.getElementById("f")!, pressed)).toBe(true);
+      await done;
+      expect(calls[0]!.url).toBe(location.origin + url);
+    },
+  );
+
   it("leaves a GET form to an excluded prefix to the browser", () => {
     formPage('<form id="f" action="/static/find/"></form>');
     const fetch = serve();

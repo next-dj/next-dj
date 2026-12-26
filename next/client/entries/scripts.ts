@@ -8,13 +8,13 @@ import { createScripts } from "../scripts";
 /** Build the consent and scripts surfaces over the runtime functions in host. */
 export function createScriptsChunk(host: ScriptsHost): ScriptsModule {
   const consent = createConsent({
-    dispatch: host.dispatch,
+    fire: host.fire,
     onChange: () => scripts._refresh(),
     onReveal: host.mount,
     reload: host.reload,
   });
   const scripts = createScripts({
-    dispatch: host.dispatch,
+    fire: host.fire,
     allows: (category) => consent._allows(category),
     nonce: host.nonce,
     settled: host.settled,

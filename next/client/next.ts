@@ -10,8 +10,15 @@ import type { ConsentChange } from "./consent";
 import { readCsrf } from "./csrf";
 import type { Kernel, Modules } from "./kernel";
 import type { NavigatedDetail, NavigationState } from "./navigation";
-import { ATTR_STREAMED, LOADING, PROTOCOL, markBusy, scriptNonce } from "./protocol";
-import type { PartialError, RequestKind } from "./protocol";
+import {
+  ATTR_STREAMED,
+  LOADING,
+  PROTOCOL,
+  fire,
+  markBusy,
+  scriptNonce,
+} from "./protocol";
+import type { Dispatch, PartialError, RequestKind } from "./protocol";
 import type { Router } from "./router";
 import type { Settled } from "./wire";
 
@@ -132,9 +139,11 @@ class Next {
   static #bus = new NextBus();
   static #ready = false;
 
+  static #dispatch: Dispatch = (event, payload) => Next.#bus.emit(event, payload);
+
   // The dependencies shared by every chunk loader.
   static #chunk: ChunkDeps = {
-    dispatch: (event, payload) => Next.#bus.emit(event, payload),
+    fire: (...args) => fire(document, Next.#dispatch, ...args),
     nonce: NONCE,
     context: () => Next.#context,
   };
@@ -169,7 +178,7 @@ class Next {
   }
 
   static #runtime = createPartial({
-    dispatch: Next.#chunk.dispatch,
+    dispatch: Next.#dispatch,
     mergeContext: (data) => Next.#mergeContext(data),
     context: Next.#chunk.context,
     stream: Next.#modules.stream,
@@ -196,7 +205,7 @@ class Next {
     {
       ...Next.#chunk,
       host: {
-        dispatch: Next.#chunk.dispatch,
+        fire: Next.#chunk.fire,
         nonce: NONCE,
         mount: (nodes) => Next.partial.mount(nodes),
         settled: (el) => SETTLED.get(el),

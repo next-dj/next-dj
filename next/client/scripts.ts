@@ -2,7 +2,8 @@
 // on idle, on the first interaction, or on demand. A tag the server already rendered
 // is not inserted again.
 
-import { ATTR_SCRIPT, asString, fire, isRecord } from "./protocol";
+import { ATTR_SCRIPT, asString, holding, isRecord } from "./protocol";
+import type { Fire } from "./protocol";
 
 export type ScriptStatus =
   | "rendered"
@@ -26,7 +27,7 @@ export interface Scripts {
 }
 
 export interface ScriptsDeps {
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   allows: (category: string) => boolean;
   document?: Document;
   window?: Window;
@@ -116,13 +117,13 @@ export function createScripts(deps: ScriptsDeps): Scripts {
   let armed = false;
 
   function rendered(name: string): boolean {
-    return doc.querySelector(`script[${ATTR_SCRIPT}="${CSS.escape(name)}"]`) !== null;
+    return doc.querySelector(`script${holding(ATTR_SCRIPT, name)}`) !== null;
   }
 
   // A rendered tag without src ran inline. One that settled before anyone listened
   // has settled by the window load, so that event answers for it.
   function renderedLoad(name: string): Promise<void> {
-    const el = doc.querySelector(`script[${ATTR_SCRIPT}="${CSS.escape(name)}"][src]`);
+    const el = doc.querySelector(`script${holding(ATTR_SCRIPT, name)}[src]`);
     if (el === null) return Promise.resolve();
     const known = deps.settled?.(el);
     const failed = new Error(`script ${name} failed to load`);
@@ -139,8 +140,8 @@ export function createScripts(deps: ScriptsDeps): Scripts {
   function settle(entrant: Entrant, failed?: string): void {
     const { name } = entrant.entry;
     entrant.status = failed === undefined ? "loaded" : "error";
-    if (failed === undefined) fire(doc, deps.dispatch, "next:script-loaded", { name });
-    else fire(doc, deps.dispatch, "next:script-error", { name, url: failed });
+    if (failed === undefined) deps.fire("next:script-loaded", { name });
+    else deps.fire("next:script-error", { name, url: failed });
     for (const waiter of entrant.waiters.splice(0)) {
       if (failed === undefined) waiter.resolve();
       else waiter.reject(new Error(`script ${name} failed to load`));

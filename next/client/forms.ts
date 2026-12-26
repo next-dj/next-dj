@@ -2,17 +2,16 @@
 // a validated form nor a trigger never fetches it, and the forms post as they would
 // without it until it loads.
 
-import { defaultClock, defaultHistory } from "./adapters";
 import type { HistoryAdapter } from "./apply";
 import {
-  ATTR_ACTION,
   ATTR_DEBOUNCE,
+  ATTR_KEY,
   ATTR_TRIGGER,
   ATTR_VALIDATE,
   HEADER_VALIDATE,
+  LAYER,
   absolute,
   actionUrl,
-  currentUrl,
   sameOrigin,
 } from "./protocol";
 import { targetZone, transportOf } from "./triggers";
@@ -25,13 +24,12 @@ export const FORMS = `form[${ATTR_VALIDATE}],[${ATTR_TRIGGER}]`;
 /** The seams the forms draw on, the ones the triggers hand over. */
 export interface FormsDeps {
   fetch: (request: TriggerRequest) => unknown;
-  abort: (key: string) => void;
-  document?: Document;
-  clock?: Clock;
-  history?: HistoryAdapter;
-  rewrite?: (el: Element, href: string) => boolean;
-  // The owning page of an element. Absent, it is the page in the address bar.
-  pageUrl?: (el: Element) => string;
+  abort: (queue: string | Element) => void;
+  document: Document;
+  clock: Clock;
+  history: HistoryAdapter;
+  rewrite: (el: Element, href: string) => boolean;
+  pageUrl: (el: Element) => string;
 }
 
 /** The forms handle, installed with the triggers. */
@@ -45,19 +43,10 @@ export interface Forms {
 export type FormsFactory = (deps: FormsDeps) => Forms;
 
 export function createForms(deps: FormsDeps): Forms {
-  const doc = deps.document ?? document;
-  const clock = deps.clock ?? defaultClock();
-  const history = deps.history ?? defaultHistory();
-  const rewrite = deps.rewrite ?? ((): boolean => true);
-  const pageUrl = deps.pageUrl ?? ((): string => currentUrl(doc));
+  const { document: doc, clock, history, rewrite, pageUrl } = deps;
   // The deferred send of a form. The debounce timer and the request it sends share one
   // controller, so a newer event or a submit cancels whichever of the two is pending.
   const pending = new WeakMap<HTMLFormElement, AbortController>();
-
-  // The abortable queue key of inline validation, shared by sender and canceller.
-  function validateQueue(uid: string | null): string {
-    return `validate:${uid ?? ""}`;
-  }
 
   // Drop the form's pending send, timer and in-flight request alike.
   function cancel(form: HTMLFormElement): void {
@@ -67,22 +56,18 @@ export function createForms(deps: FormsDeps): Forms {
 
   // Arm the next send of a form past the debounce its trigger names, superseding the
   // one before it. A form that left the page while it waited sends nothing.
-  function defer(
-    form: HTMLFormElement,
-    trigger: Element,
-    send: () => void,
-    queue?: string,
-  ): void {
+  function defer(form: HTMLFormElement, trigger: Element, send: () => void): void {
     cancel(form);
     const controller = new AbortController();
     const { signal } = controller;
     pending.set(form, controller);
-    if (queue)
-      signal.addEventListener("abort", () => deps.abort(queue), { once: true });
+    signal.addEventListener("abort", () => deps.abort(form), { once: true });
     const raw = trigger.closest(`[${ATTR_DEBOUNCE}]`)?.getAttribute(ATTR_DEBOUNCE);
     const ms = Number.parseInt(raw ?? "", 10);
+    // A layer that closes takes the focus from its form while the form is still in the
+    // document, its dialog no longer open.
     const run = (): void => {
-      if (form.isConnected) send();
+      if (form.isConnected && !form.closest(`${LAYER}:not([open])`)) send();
     };
     if (!(ms > 0)) return run();
     const handle = clock.setTimeout(run, ms);
@@ -110,7 +95,7 @@ export function createForms(deps: FormsDeps): Forms {
     if (shown === target.origin + target.pathname && rewrite(form, url))
       history.replace(url);
     // The wire stamps X-Next-Zone from request.zone, triggers pass intent, not headers.
-    void deps.fetch({ url, zone, turn: "zone" });
+    void deps.fetch({ url, zone, from: form, turn: "zone" });
   }
 
   // Inline validation on blur. The FormData drops file fields so a multipart form
@@ -118,8 +103,6 @@ export function createForms(deps: FormsDeps): Forms {
   function validateField(form: HTMLFormElement, field: string): void {
     const url = actionUrl(form.getAttribute("action") ?? "", doc);
     if (url === undefined) return;
-    const uid = form.getAttribute(ATTR_ACTION);
-    const zone = targetZone(form);
     const data = new FormData();
     for (const [name, value] of new FormData(form)) {
       if (value instanceof File) continue;
@@ -127,12 +110,14 @@ export function createForms(deps: FormsDeps): Forms {
     }
     void deps.fetch({
       url,
+      from: form,
       method: "POST",
       // The validate POST carries a body but mutates nothing. It uses an abortable
       // queue of its own, never the uid lock, so a new blur or submit aborts it.
-      queue: validateQueue(uid),
+      queue: form,
+      key: form.getAttribute(ATTR_KEY),
       // The declared zone, so the server can answer a validation with a zone morph.
-      ...(zone !== null ? { zone } : {}),
+      zone: targetZone(form),
       abortable: true,
       headers: { [HEADER_VALIDATE]: field },
       body: data,
@@ -148,7 +133,7 @@ export function createForms(deps: FormsDeps): Forms {
     const want = trigger.getAttribute(ATTR_TRIGGER);
     if (want !== event.type) return;
     const zone = targetZone(trigger);
-    if (zone === null) return;
+    if (zone === undefined) return;
     const form = trigger.closest("form");
     if (!(form instanceof HTMLFormElement)) return;
     defer(form, trigger, () => submitFilter(form, zone));
@@ -164,12 +149,7 @@ export function createForms(deps: FormsDeps): Forms {
     // The focus among the boxes of one field, moved by a morph or a key, never leaves it.
     const to = event.relatedTarget;
     if (to instanceof HTMLInputElement && to.form === form && to.name === name) return;
-    defer(
-      form,
-      form,
-      () => validateField(form, name),
-      validateQueue(form.getAttribute(ATTR_ACTION)),
-    );
+    defer(form, form, () => validateField(form, name));
   }
 
   return {

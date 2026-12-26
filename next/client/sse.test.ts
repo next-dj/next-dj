@@ -10,16 +10,34 @@ import type {
   StreamMeta,
   VisibilityAdapter,
 } from "./sse";
-import { PlainWire, manualVisibility, chunkModules } from "./test-doubles";
+import {
+  PlainWire,
+  chunkModules,
+  fireOf,
+  flush,
+  manualVisibility,
+  patchesAt,
+} from "./test-doubles";
 import { createCsrf } from "./csrf";
-import type { Envelope } from "./apply";
-import { CONTENT_TYPE, HEADER_REQUEST_ID } from "./protocol";
+import type { ApplyOptions, Envelope } from "./apply";
+import { createPartial } from "./partial";
+import type { Runtime } from "./partial";
+import { CONTENT_TYPE, HEADER_REQUEST_ID, currentUrl } from "./protocol";
+import type { Dispatch } from "./protocol";
 
 const made: Sse[] = [];
 
 // A stream observes the shared document until its reset, so each case drops its own.
-function createSse(deps: SseDeps): Sse {
-  const sse = buildSse(deps);
+function createSse({
+  dispatch,
+  ...deps
+}: Omit<SseDeps, "fire" | "pageUrl"> &
+  Partial<Pick<SseDeps, "pageUrl">> & { dispatch: Dispatch }): Sse {
+  const sse = buildSse({
+    pageUrl: () => currentUrl(document),
+    ...deps,
+    fire: fireOf(dispatch, deps.document),
+  });
   made.push(sse);
   return sse;
 }
@@ -239,12 +257,14 @@ describe("createSse", () => {
   });
 
   it("applies each event on behalf of the page the stream subscribed from", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+    document.body.innerHTML =
+      '<div data-next-stream="/stream/"></div><i data-next-zone="own"></i>' +
+      '<dialog data-next-dialog="layer:1"><i data-next-zone="over"></i></dialog>';
     const { adapter, opened } = mockSource();
-    const pages: string[] = [];
+    const applications: ApplyOptions[] = [];
     let page = "/inbox/";
     const sse = createSse({
-      apply: (_raw, owner) => pages.push(owner),
+      apply: (_raw, options) => applications.push(options),
       refresh: () => Promise.resolve(),
       dispatch: () => undefined,
       document,
@@ -257,7 +277,12 @@ describe("createSse", () => {
     // A filter rewrote the query of the page after the stream opened.
     page = "/inbox/?q=x";
     opened[0]!.message(topicEnvelope([], "room", 1));
-    expect(pages).toEqual(["/inbox/", "/inbox/?q=x"]);
+    expect(applications.map(({ owner }) => owner)).toEqual(["/inbox/", "/inbox/?q=x"]);
+    for (const { page: on, pages } of applications) {
+      expect(on).toBe(document.body);
+      expect(pages!.get("own")).toBe(document.body);
+      expect(pages!.get("over")).toBeUndefined();
+    }
     sse._reset();
   });
 
@@ -341,13 +366,10 @@ describe("createSse", () => {
 
   it("limits initial revalidation to zones owned by the stream page", () => {
     document.body.innerHTML =
-      '<div data-next-stream="/stream/" data-page="/"></div>' +
-      '<div data-next-zone="main" data-page="/"></div>' +
-      '<div data-next-zone="layer" data-page="/layer/"></div>';
+      '<div data-next-stream="/stream/"></div><div data-next-zone="main"></div>' +
+      '<dialog data-next-dialog="layer:1"><div data-next-zone="layer"></div></dialog>';
     const { adapter, opened } = mockSource();
-    const sse = makeSse(adapter, manualVisibility(), {
-      pageUrl: (el) => el.getAttribute("data-page") ?? "/",
-    });
+    const sse = makeSse(adapter, manualVisibility(), { pageUrl: () => "/" });
     sse.scan(document);
     opened[0]!.control(
       "next-hello",
@@ -918,7 +940,7 @@ describe("createSse", () => {
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: createCsrf({ mint: chunkModules.csrf }),
-      rememberRequestId: (id) => sse.remember(id),
+      echo: sse,
     });
     await wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
     const echoed = sent[0]!.get(HEADER_REQUEST_ID) ?? "";
@@ -939,8 +961,7 @@ describe("createSse", () => {
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: createCsrf({ mint: chunkModules.csrf }),
-      rememberRequestId: (id) => sse.remember(id),
-      forgetRequestId: (id) => sse.forget(id),
+      echo: sse,
       tunnel: (_target, init) => {
         const id = new Headers(init.headers).get(HEADER_REQUEST_ID) ?? "";
         return answer(() =>
@@ -1533,6 +1554,225 @@ describe("createSse", () => {
   });
 });
 
+describe("a stream while a layer is over the page", () => {
+  const STREAM = '<p data-next-stream="/s/"></p>';
+  const zone = (name: string, body = "old"): string =>
+    `<div data-next-zone="${name}">${body}</div>`;
+  const form = (body = "old"): string => `<form data-next-action="u">${body}</form>`;
+
+  let runtime: Runtime;
+  let source: Pick<MockSource, "message" | "control">;
+  let sheet: string;
+  let asked: string[];
+  let navigated: Record<string, unknown>[];
+  let back: () => void;
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/feed/");
+    document.title = "Feed";
+    asked = [];
+    navigated = [];
+    runtime = createPartial({
+      ...chunkModules,
+      dispatch: (event, detail) => {
+        if (event === "next:navigated") navigated.push(detail);
+      },
+      mergeContext: () => undefined,
+    });
+    runtime.partial._configure({
+      document,
+      navigate: () => undefined,
+      reload: () => undefined,
+      dialog: { open: () => () => undefined },
+      popstate: { listen: (handler) => ((back = handler), () => undefined) },
+      source: {
+        open: (_url, message, _error, control) => {
+          source = { message, control: control! };
+          return { close: () => undefined };
+        },
+      },
+      fetch: (url, init) => {
+        const names = new Headers(init.headers).get("X-Next-Zone")!;
+        asked.push(names);
+        const ops = names.split(",").map((name) => ({
+          op: "morph",
+          target: { zone: name },
+          html: zone(name, name === "sheet" ? sheet : "fresh"),
+        }));
+        return Promise.resolve(patchesAt(url, ops));
+      },
+    });
+  });
+
+  afterEach(() => {
+    runtime.partial._reset();
+    window.history.replaceState(null, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  async function show(page: string, layer: string, href?: string): Promise<void> {
+    document.body.innerHTML = `<main>${page}</main>`;
+    runtime.partial.ready();
+    sheet = layer;
+    await runtime.partial.layers.open(null, href, "sheet");
+    if (href === undefined)
+      runtime.partial.apply(
+        JSON.parse(envelope([{ op: "inner", target: { zone: "sheet" }, html: layer }])),
+      );
+    asked.length = 0;
+  }
+
+  const push = (...ops: unknown[]): void => source.message(envelope(ops));
+  const text = (selector: string): string | undefined =>
+    document.querySelector(selector)?.textContent;
+
+  it.each([
+    ["the page alone subscribed to it", STREAM, "", ["new", "old"]],
+    ["the layer alone subscribed to it", "", STREAM, ["old", "new"]],
+    ["the layer subscribed to it last", STREAM, STREAM, ["old", "new"]],
+  ])("changes a zone both hold where %s", async (_name, page, layer, expected) => {
+    await show(page + zone("a"), layer + zone("a"), "/item/1/");
+    push({ op: "inner", target: { zone: "a" }, html: "new" });
+    const at = '[data-next-zone="a"]';
+    expect([text(`main ${at}`), text(`dialog ${at}`)]).toEqual(expected);
+  });
+
+  it("fills the bare layer a frame opens and keeps that zone of the page", () => {
+    document.body.innerHTML = `<main>${STREAM + zone("a")}</main>`;
+    runtime.partial.ready();
+    push(
+      { op: "layer.open", zone: "a" },
+      { op: "inner", target: { zone: "a" }, html: "new" },
+    );
+    expect([text("main div"), text("dialog")]).toEqual(["old", "new"]);
+  });
+
+  it("changes a zone both hold where the page subscribed to it last", async () => {
+    await show(zone("a"), STREAM + zone("a"), "/item/1/");
+    const main = document.querySelector("main")!;
+    main.insertAdjacentHTML("beforeend", STREAM);
+    runtime.partial.mount([main]);
+    push({ op: "inner", target: { zone: "a" }, html: "new" });
+    const at = '[data-next-zone="a"]';
+    expect([text(`main ${at}`), text(`dialog ${at}`)]).toEqual(["new", "old"]);
+  });
+
+  it("changes a zone only the page without a subscription holds", async () => {
+    await show(STREAM, zone("a"), "/item/1/");
+    push({ op: "inner", target: { zone: "a" }, html: "new" });
+    expect(text('dialog [data-next-zone="a"]')).toBe("new");
+  });
+
+  it.each([
+    ["the form of its page and not its twin in the layer", form(), ["new", "old"]],
+    ["no form that only the layer holds", "", [undefined, "old"]],
+  ])("changes %s", async (_name, page, expected) => {
+    await show(STREAM + page, form(), "/item/1/");
+    push({ op: "inner", target: { form: "u" }, html: "new" });
+    expect([text("main form"), text("dialog form")]).toEqual(expected);
+  });
+
+  it("asks after its first hello for the zones of a layer without an address alone", async () => {
+    await show(zone("list"), STREAM + zone("cart"));
+    source.control(
+      "next-hello",
+      JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 3 } } }),
+    );
+    await flush();
+    expect(asked).toEqual(["sheet,cart"]);
+  });
+
+  it("applies a frame whose listener takes the last container away", () => {
+    document.body.innerHTML = `<main>${STREAM}</main>${zone("a")}`;
+    runtime.partial.ready();
+    const main = document.querySelector("main")!;
+    runtime.partial.stream.on("room", "gone", () => {
+      main.innerHTML = '<p data-next-stream="/t/"></p>';
+      runtime.partial.mount([main]);
+    });
+    const ops = [
+      { op: "event", name: "gone" },
+      { op: "inner", target: { zone: "a" }, html: "new" },
+    ];
+    source.message(
+      JSON.stringify({ version: "", topic: "room", seq: 1, epoch: "e", ops }),
+    );
+    expect(text('[data-next-zone="a"]')).toBe("new");
+  });
+
+  it.each([
+    ["moved it to", false],
+    ["moved it to as it took the container away", true],
+  ])("titles the page at the address a listener of the frame %s", (_name, taken) => {
+    document.body.innerHTML = STREAM;
+    runtime.partial.ready();
+    runtime.partial.stream.on("room", "go", () => {
+      if (taken) document.body.innerHTML = "";
+      runtime.partial.apply(
+        JSON.parse(envelope([{ op: "url", action: "replace", href: "/feed/?room=2" }])),
+      );
+    });
+    const ops = [
+      { op: "event", name: "go" },
+      { op: "meta", title: "Room 2" },
+    ];
+    source.message(
+      JSON.stringify({ version: "", topic: "room", seq: 1, epoch: "e", ops }),
+    );
+    expect(document.title).toBe("Room 2");
+  });
+
+  it("titles no page with a frame whose listener closed the layer it was for", async () => {
+    await show("", STREAM, "/item/1/");
+    runtime.partial.stream.on("room", "gone", () =>
+      runtime.partial.layers.close({ dismiss: true }),
+    );
+    const ops = [
+      { op: "event", name: "gone" },
+      { op: "meta", title: "Item 1, sold" },
+    ];
+    source.message(
+      JSON.stringify({ version: "", topic: "room", seq: 1, epoch: "e", ops }),
+    );
+    expect(runtime.partial.layers.size()).toBe(0);
+    expect(document.title).toBe("Feed");
+  });
+
+  it("closes no layer on the very address of its own page", async () => {
+    await show(STREAM, "", "/feed/");
+    push({ op: "layer.close", dismiss: true });
+    expect(runtime.partial.layers.size()).toBe(1);
+  });
+
+  it("closes no layer when the page subscribed before the layer did", async () => {
+    await show(STREAM, STREAM, "/item/1/");
+    push({ op: "layer.close", dismiss: true });
+    expect(runtime.partial.layers.size()).toBe(1);
+  });
+
+  it("closes the layer it is in, not the one above", async () => {
+    await show("", STREAM, "/item/1/");
+    sheet = "";
+    await runtime.partial.layers.open(null, "/item/2/", "sheet");
+    push({ op: "layer.close", dismiss: true });
+    expect(runtime.partial.layers.size()).toBe(0);
+  });
+
+  it("titles no page a Back is leaving, whose address the bar no longer shows", () => {
+    document.body.innerHTML = STREAM;
+    runtime.partial.ready();
+    push({ op: "meta", title: "Feed (1)" });
+    expect(document.title).toBe("Feed (1)");
+    expect(navigated).toHaveLength(1);
+    runtime.kernel.serve("pop", () => ["/older/", () => undefined]);
+    window.history.replaceState(null, "", "/older/");
+    back();
+    push({ op: "meta", title: "Feed (2)" });
+    expect(document.title).toBe("Feed (1)");
+    expect(navigated).toHaveLength(1);
+  });
+});
+
 describe("stream frame boundary", () => {
   it("reports a frame apply rejects and keeps applying later frames", () => {
     const events: { event: string; detail: Record<string, unknown> }[] = [];
@@ -1553,9 +1793,10 @@ describe("stream frame boundary", () => {
         applied.push(raw);
       },
       refresh: async () => undefined,
-      dispatch: (event, detail) => events.push({ event, detail }),
+      fire: fireOf((event, detail) => events.push({ event, detail })),
       transport,
       visibility: manualVisibility(),
+      pageUrl: () => currentUrl(document),
     });
     stream.scan(document);
     const bad = { topic: "a", seq: 1, epoch: "e", ops: [] };

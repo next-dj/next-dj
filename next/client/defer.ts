@@ -32,6 +32,7 @@ import {
   TOKEN_FIELD,
   absolute,
   matching,
+  none,
   resolveUrl,
   streaming,
 } from "./protocol";
@@ -59,8 +60,6 @@ type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
   [CHUNK_KIND]?: string;
   token?: string;
 };
-
-const dropped = (): Outcome => ({ status: "dropped", applied: false });
 
 const statusOf = ({ error }: Outcome): number =>
   error?.kind === "http" ? error.status : 0;
@@ -118,6 +117,7 @@ export function createDefer(
     const turn = auto ? undefined : "zone";
     const sent: WireRequest = {
       url: page,
+      from: el,
       headers,
       queue: el.id,
       boundaries: [el],
@@ -151,10 +151,10 @@ export function createDefer(
     const token = el.getAttribute(ATTR_TOKEN);
     const zone = el.getAttribute(ATTR_ZONE);
     const url = resolveUrl(partial.layers.urlFor(el), doc);
-    if (url === undefined) return Promise.resolve(dropped());
+    if (url === undefined) return Promise.resolve(none("dropped"));
     if (token !== null) return boundary(el, url, token, auto);
-    if (zone === null) return Promise.resolve(dropped());
-    return settled(el, { url, zone, turn: auto ? undefined : "zone" });
+    if (zone === null) return Promise.resolve(none("dropped"));
+    return settled(el, { url, zone, from: el, turn: auto ? undefined : "zone" });
   }
 
   function retry(control: Element): void {

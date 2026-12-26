@@ -22,10 +22,11 @@ export interface ZonesDeps {
   clock: Clock;
   visibility: VisibilityAdapter;
   document: Document;
-  // The owning page of a zone, the URL its GET goes to.
-  pageUrl: (el: Element) => string;
-  // One zone GET, several zones joined by commas. A poll tick is background work.
-  fetch: (url: string, zone: string, background: boolean) => unknown;
+  // The page a zone is on, the dialog of its layer or the body.
+  pageOf: (el: Element) => Element;
+  // One GET of the page an element is on, several of its zones joined by commas. A poll
+  // tick is background work.
+  fetch: (from: Element, zone: string, background: boolean) => unknown;
   diagnostics: () => Diagnostics | undefined;
 }
 
@@ -54,7 +55,7 @@ const nameOf = (el: Element): string => String(el.getAttribute(ATTR_ZONE));
 
 /** Build the zone re-GETs over the given seams. */
 export function createZones(deps: ZonesDeps): Zones {
-  const { clock, visibility, pageUrl } = deps;
+  const { clock, visibility } = deps;
   // Poll groups by interval, so a re-scan starts no second timer.
   const groups = new Map<number, PollGroup>();
   // The group each polling element sits in, held weakly.
@@ -64,13 +65,16 @@ export function createZones(deps: ZonesDeps): Zones {
   let flushing: Promise<void> | undefined;
 
   function send(els: Element[], background: boolean): Promise<unknown> {
-    const pages = new Map<string, Set<string>>();
+    // By page and not by address, as a layer may show the very address of another page.
+    const pages = new Map<Element, Set<string>>();
     for (const el of els) {
-      const url = pageUrl(el);
-      pages.set(url, (pages.get(url) ?? new Set()).add(nameOf(el)));
+      const page = deps.pageOf(el);
+      pages.set(page, (pages.get(page) ?? new Set()).add(nameOf(el)));
     }
     return Promise.all(
-      [...pages].map(([url, names]) => deps.fetch(url, [...names].join(), background)),
+      [...pages].map(([page, names]) =>
+        deps.fetch(page, [...names].join(), background),
+      ),
     );
   }
 

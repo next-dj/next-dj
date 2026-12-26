@@ -2,15 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Applier, HistoryAdapter } from "./apply";
 import { createLayers } from "./layers";
 import type { PopStateAdapter } from "./layers";
-import { markBusy } from "./protocol";
+import { pageKey, pageOf } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
 import type { Navigation } from "./navigation";
-import { pageKey } from "./protocol";
 import {
   applierOf,
   chunkModules,
+  fireOf,
   landed,
+  layerSeams,
   navigationOf,
   resolved,
   triggersOf,
@@ -85,12 +86,13 @@ describe("the commit phase", () => {
     });
     const manual = manualPopstate();
     back = manual.back;
+    const fire = fireOf(dispatch);
     layers = createStack({
-      dispatch,
+      fire,
       chunk: landed(createLayers),
       build: (factory) =>
         factory({
-          dispatch,
+          fire,
           fetch: async (request) =>
             void applier.apply(
               envelope([
@@ -101,15 +103,17 @@ describe("the commit phase", () => {
                 },
                 { op: "meta", title: "Photo" },
               ]),
-              { page: new URL(request.url, location.href).pathname },
+              {
+                owner: new URL(request.url, location.href).pathname,
+                page: pageOf(request.from),
+              },
             ),
-          refresh: () => undefined,
+          ...layerSeams,
           document,
           dialog: { open: () => () => undefined },
           navigation,
-          mark: markBusy,
         }),
-      popped: () => navigation.popped(() => undefined),
+      navigation,
       navigate: () => undefined,
     });
     layers.install(document, manual.popstate);
@@ -416,6 +420,15 @@ describe("the commit phase", () => {
     expect(reloads).toBe(1);
   });
 
+  it("a fragment pop under such a layer keeps the page a script moved before it", async () => {
+    navigation.asHistory().push(resolved("/feed/?page=2"));
+    window.history.pushState(null, "", "/feed/?tab=2");
+    await layers.open(null);
+    window.history.replaceState(null, "", "/feed/?tab=2#top");
+    back();
+    expect(reloads).toBe(0);
+  });
+
   it("a fragment-only pop neither reloads nor announces", () => {
     window.history.replaceState(null, "", "/feed/#top");
     back();
@@ -487,7 +500,7 @@ describe("the commit phase", () => {
     );
     drop!();
     expect(location.pathname).toBe("/photos/2/");
-    applier.apply(envelope([]), { page: "/photos/2/" });
+    applier.apply(envelope([]), { owner: "/photos/2/" });
     expect(committed).toEqual(["new"]);
     again!();
   });
@@ -499,6 +512,36 @@ describe("the commit phase", () => {
     expect(location.pathname).toBe("/feed/");
     expect(writes.map((w) => w.action)).toEqual(["push", "replace"]);
     expect(navigated()).toEqual([]);
+  });
+
+  it("a drop inside an open commit leaves that commit nothing to announce", () => {
+    const drop = navigation.hold("/photos/2/", resolved("/photos/2/"), () => undefined);
+    const commit = navigation.begin();
+    drop!();
+    commit.end();
+    expect(location.pathname).toBe("/feed/");
+    expect(navigated()).toEqual([]);
+  });
+
+  it("a hold whose push the browser refuses holds nothing for its owner", () => {
+    const refusing = navigationOf({
+      dispatch: (event, detail) => void dispatched.push({ event, detail }),
+      history: {
+        push() {
+          throw new Error("rate limit");
+        },
+        replace: () => undefined,
+      },
+    });
+    const committed = vi.fn();
+    expect(
+      refusing.hold("/photos/2/", resolved("/photos/2/"), committed),
+    ).toBeUndefined();
+    const commit = refusing.begin();
+    commit.claim("/photos/2/");
+    commit.end();
+    expect(committed).not.toHaveBeenCalled();
+    expect(dispatched.map(({ event }) => event)).toEqual(["partial:error"]);
   });
 
   it("a drop rolls back to the fragment the page stood on", () => {
@@ -591,6 +634,16 @@ describe("the origin of the forms on a page whose address moves", () => {
     navigationOf({ dispatch: () => undefined }).amend(resolved("/other/?q=b"), "push");
     expect(origins()[0]).toBe("/list/?q=a");
   });
+
+  it("stays for a form whose own page is not the one the address moved to", () => {
+    const pageUrl = vi.fn(() => "/list/?q=a");
+    navigationOf({ dispatch: () => undefined, pageUrl }).amend(
+      resolved("/list/?q=b"),
+      "push",
+    );
+    expect(origins()[0]).toBe("/list/?q=a");
+    expect(pageUrl).toHaveBeenCalledWith(document.querySelector("input"));
+  });
 });
 
 describe("the history view of the navigation", () => {
@@ -663,8 +716,10 @@ describe("the history entries the navigation writes", () => {
     navigation.popped(() => undefined);
     expect(reloads).toBe(0);
     expect(dispatched).toEqual([]);
+    expect(navigation.left()).toBe("/a/");
     const commit = navigation.begin();
     commit.claim("/x/");
+    expect(navigation.left()).toBeUndefined();
     commit.write({ href: resolved("/x/"), action: "replace" });
     commit.end();
     expect(dispatched).toEqual([

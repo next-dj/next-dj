@@ -4,10 +4,18 @@ import type { Handlers } from "./kernel";
 import type { LayerStack } from "./layers";
 import { createMore } from "./more";
 import type { MoreHost } from "./more";
-import { CONTENT_TYPE } from "./protocol";
+import { createPartial } from "./partial";
+import type { Runtime } from "./partial";
+import { CONTENT_TYPE, matching, none, pageOf } from "./protocol";
 import type { PageRequest } from "./triggers";
-import { PlainWire, resolved } from "./test-doubles";
-import { none } from "./wire";
+import {
+  PlainWire,
+  basePageOnly,
+  chunkModules,
+  patchesAt,
+  resolved,
+  zoneIn,
+} from "./test-doubles";
 import type { Outcome } from "./wire";
 
 const PAGE_TWO = "/list/?q=1&page=2";
@@ -46,8 +54,10 @@ function harness() {
   const fetched: PageRequest[] = [];
   let served: Handlers["page"] | undefined;
   const layers = {
-    resolveZone: (name: string, root: ParentNode) =>
-      root.querySelector(`[data-next-zone="${name}"]`),
+    resolveZone: (name: string, page?: Element) =>
+      matching(document, `[data-next-zone="${name}"]`).find(
+        (el) => page === undefined || pageOf(el) === page,
+      ) ?? null,
   } as unknown as LayerStack;
   const partial = {
     fetch: async (request: PageRequest) => {
@@ -84,6 +94,7 @@ function harness() {
       return served!(link, {
         url: resolved(link.getAttribute("href") ?? ""),
         zone: link.getAttribute("data-next-target") ?? "",
+        from: link,
       });
     },
   };
@@ -195,7 +206,9 @@ describe("{% more %} extras", () => {
     const h = harness();
     const outcome = await landed(h);
     expect(outcome.status).toBe("ok");
-    expect(h.fetched).toEqual([{ url: resolved(PAGE_TWO), zone: "list,list-more" }]);
+    expect(h.fetched).toEqual([
+      { url: resolved(PAGE_TWO), zone: "list,list-more", from: more() },
+    ]);
   });
 
   it("stamps a landed batch and writes its token into the address", async () => {
@@ -529,6 +542,24 @@ describe("{% more %} extras", () => {
     expect(rows().map(([name]) => name)).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("retries a sentinel of the page while a layer loads a list of that name", async () => {
+    feed('data-next-defer="visible" data-next-url="replace"');
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<dialog data-next-dialog="layer:1">${document.body.innerHTML}</dialog>`,
+    );
+    const h = harness();
+    h.scan();
+    const [page, layer] = document.querySelectorAll('[data-next-zone="list-more"] a');
+    const failed = h.page(page!, answering("error"));
+    await vi.advanceTimersByTimeAsync(0);
+    await h.page(layer!, () => none("ok"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await failed).status).toBe("ok");
+    const senders = h.fetched.map(({ from }) => (from === page ? "page" : "layer"));
+    expect(senders).toEqual(["page", "layer", "page"]);
+  });
+
   it("stamps the rows a top link prepends without touching the address", async () => {
     document.body.innerHTML =
       '<ul data-next-zone="list"><li data-next-batch="7">c</li></ul>' +
@@ -602,8 +633,6 @@ describe("{% more %} extras", () => {
     feed('data-next-url="replace"');
     const amended: [string, string][] = [];
     const answers: ((response: Response) => void)[] = [];
-    const resolveZone = (name: string, root: ParentNode): Element | null =>
-      root.querySelector(`[data-next-zone="${name}"]`);
     const wire = new PlainWire({
       fetch: (_url, init) =>
         new Promise((resolve, reject) => {
@@ -622,14 +651,14 @@ describe("{% more %} extras", () => {
         });
       },
       csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
-      resolveZone,
+      layers: () => basePageOnly({ resolveZone: zoneIn }),
     });
     let served: Handlers["page"] | undefined;
     createMore(
       {
         partial: {
           fetch: (request: PageRequest) => wire.fetch(request),
-          layers: { resolveZone },
+          layers: { resolveZone: zoneIn },
           onMount: () => () => undefined,
         } as unknown as MoreHost["partial"],
         serve: ((_name: string, handler: Handlers["page"]) => {
@@ -640,7 +669,11 @@ describe("{% more %} extras", () => {
       },
       { signal: controller.signal },
     );
-    const request = { url: resolved("/list/?page=2"), zone: "list,list-more" };
+    const request = {
+      url: resolved("/list/?page=2"),
+      zone: "list,list-more",
+      from: more(),
+    };
     const first = served!(more(), request);
     const second = served!(more(), request);
     await vi.advanceTimersByTimeAsync(0);
@@ -654,5 +687,111 @@ describe("{% more %} extras", () => {
     expect(outcomes.map((outcome) => outcome.status)).toEqual(["dropped", "ok"]);
     expect(amended).toEqual([[resolved("/list/?page=2&_restore=page"), "replace"]]);
     expect(rows().map(([, batch]) => batch)).toEqual(["1", "1", "1", "1"]);
+  });
+});
+
+describe("a list on the page and one of the same name in a layer", () => {
+  let runtime: Runtime;
+  let sheet: string;
+  // Holds the next page of the base page back while it is pending.
+  let gate: Promise<void> | undefined;
+
+  const LESS =
+    '<div data-next-zone="list-less"><a href="/list/?page=9" ' +
+    'data-next-target="list,list-less">Less</a></div>';
+
+  function pager(limit: number): string {
+    return (
+      '<ul data-next-zone="list"><li data-next-key="1">1</li></ul>' +
+      '<div data-next-zone="list-more"><a href="/list/?page=2" data-next-back="1" ' +
+      'data-next-target="list,list-more" data-next-merge="append" ' +
+      `data-next-prune="${limit}">More</a></div>`
+    );
+  }
+
+  beforeEach(() => {
+    sheet = "";
+    gate = undefined;
+    runtime = createPartial({
+      ...chunkModules,
+      dispatch: () => undefined,
+      mergeContext: () => undefined,
+    });
+    runtime.partial._configure({
+      document,
+      navigate: () => undefined,
+      dialog: { open: () => () => undefined },
+      fetch: async (url) => {
+        const next = new URL(url).searchParams.has("page");
+        const op = next
+          ? {
+              op: "append",
+              target: { zone: "list" },
+              html: '<li data-next-key="2">2</li>',
+            }
+          : {
+              op: "morph",
+              target: { zone: "sheet" },
+              html: `<div data-next-zone="sheet">${sheet}</div>`,
+            };
+        if (next) await gate;
+        return patchesAt(url, [op]);
+      },
+    });
+    createMore(runtime.kernel, { signal: controller.signal });
+  });
+
+  afterEach(() => {
+    runtime.partial._reset();
+    history.replaceState(null, "", "/");
+  });
+
+  function show(page: string, layer: string): void {
+    document.body.innerHTML = `<main>${page}</main>`;
+    runtime.partial.ready();
+    sheet = layer;
+  }
+
+  const open = () => runtime.partial.layers.open(null, "/item/1/", "sheet");
+  const press = (root: string): void =>
+    document
+      .querySelector<HTMLElement>(`${root} [data-next-zone="list-more"] a`)!
+      .click();
+  const less = (root: string) =>
+    document
+      .querySelector(`${root} [data-next-zone="list-less"] a`)
+      ?.getAttribute("href");
+
+  it.each([
+    ["without a top link", "", undefined],
+    ["with a top link", LESS, `${location.origin}/list/?page=1`],
+  ])(
+    "leaves the top link of the page alone as a layer %s prunes",
+    async (_name, own, href) => {
+      show(LESS + pager(1), own + pager(1));
+      await open();
+      press("dialog");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector("dialog ul")!.textContent).toBe("2");
+      expect(less("dialog")).toBe(href);
+      expect(less("main")).toBe("/list/?page=9");
+    },
+  );
+
+  it("stamps the batch of the page that lands once the layer is open", async () => {
+    show(pager(9), pager(9));
+    let land!: () => void;
+    gate = new Promise((resolve) => (land = resolve));
+    press("main");
+    await open();
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    const rows = [...document.querySelectorAll("main li")];
+    expect(rows.map((row) => row.textContent)).toEqual(["1", "2"]);
+    expect(rows.map((row) => row.hasAttribute("data-next-batch"))).toEqual([
+      true,
+      true,
+    ]);
+    expect(document.querySelectorAll("dialog li")).toHaveLength(1);
   });
 });

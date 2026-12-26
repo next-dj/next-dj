@@ -3,7 +3,7 @@ import { createAssets, nativeLinkLoader } from "./assets";
 import type { AssetsDeps, LinkLoader } from "./assets";
 import type { Asset } from "./apply";
 import type { LeavesDeps } from "./leave";
-import { leavesOf, memorySession } from "./test-doubles";
+import { fireOf, leavesOf, memorySession } from "./test-doubles";
 import type { Clock } from "./wire";
 
 interface Dispatched {
@@ -47,7 +47,7 @@ function makeAssets({
     done(true);
   };
   const assets = createAssets({
-    dispatch: (event, detail) => dispatched.push({ event, detail }),
+    fire: fireOf((event, detail) => dispatched.push({ event, detail })),
     document,
     clock: fakeClock(),
     loadLink,

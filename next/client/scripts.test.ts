@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createScripts } from "./scripts";
 import type { Scripts } from "./scripts";
+import { fireOf } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -36,7 +37,7 @@ describe("the scripts manifest", () => {
     granted = new Set(["necessary"]);
     idle = [];
     scripts = createScripts({
-      dispatch: (event, detail) => dispatched.push({ event, detail }),
+      fire: fireOf((event, detail) => dispatched.push({ event, detail })),
       allows: (category) => granted.has(category),
       idle: (run) => void idle.push(run),
       nonce: "boot",
@@ -269,7 +270,7 @@ describe("the scripts manifest", () => {
 describe("the scripts defaults", () => {
   it("reads the live document and idles through the platform", () => {
     vi.useFakeTimers();
-    const scripts = createScripts({ dispatch: () => undefined, allows: () => true });
+    const scripts = createScripts({ fire: fireOf(), allows: () => true });
     document.head.innerHTML = "";
     scripts._configure([
       { name: "late", init: "window.nextLate = true", strategy: "idle" },
@@ -286,7 +287,7 @@ describe("the scripts defaults", () => {
   it("hands the idle slot to requestIdleCallback, bounded by the runtime's own", () => {
     const requestIdle = vi.fn();
     vi.stubGlobal("requestIdleCallback", requestIdle);
-    const scripts = createScripts({ dispatch: () => undefined, allows: () => true });
+    const scripts = createScripts({ fire: fireOf(), allows: () => true });
     scripts._configure([
       { name: "rich", init: "/* rich */", strategy: "idle", timeout: 500 },
     ]);
@@ -298,7 +299,7 @@ describe("the scripts defaults", () => {
   it("waits for the load event on a page still loading", () => {
     vi.useFakeTimers();
     vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
-    const scripts = createScripts({ dispatch: () => undefined, allows: () => true });
+    const scripts = createScripts({ fire: fireOf(), allows: () => true });
     scripts._configure([{ name: "early", init: "/* early */", strategy: "idle" }]);
     vi.runAllTimers();
     expect(scripts.status("early")).toBe("pending");
@@ -315,7 +316,7 @@ describe("loading a script the server rendered", () => {
   function rendered(): { scripts: Scripts; tag: HTMLScriptElement } {
     document.head.innerHTML = '<script data-next-script="gtm" src="/gtm.js"></script>';
     const scripts = createScripts({
-      dispatch: () => undefined,
+      fire: fireOf(),
       allows: () => true,
       settled: (el) => settled.get(el),
     });
@@ -376,7 +377,7 @@ describe("the idle default", () => {
     const timers: (() => void)[] = [];
     win.setTimeout = ((run: () => void) => timers.push(run)) as typeof setTimeout;
     const scripts = createScripts({
-      dispatch: () => undefined,
+      fire: fireOf(undefined, doc),
       allows: () => true,
       document: doc,
       window: win as unknown as Window,

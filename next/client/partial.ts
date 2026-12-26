@@ -12,7 +12,7 @@ import type {
   MountCallback,
   OpHandler,
 } from "./apply";
-import { Wire, none } from "./wire";
+import { Wire } from "./wire";
 import type {
   Clock,
   CsrfPayload,
@@ -70,6 +70,7 @@ import {
   linkUrl,
   markBusy,
   matching,
+  none,
   now,
   pageKey,
   requestTimeout,
@@ -80,13 +81,13 @@ import {
   uid,
   webUrl,
 } from "./protocol";
-import type { Diagnostics, PageUrl, WireTransport } from "./protocol";
+import type { Diagnostics, Dispatch, Fire, PageUrl, WireTransport } from "./protocol";
 import type { StreamMeta } from "./stream";
 import type { ZonesFactory } from "./zones";
 
 /** The core seams the applier and the fetch layer read from. */
 export interface PartialDeps {
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  dispatch: Dispatch;
   mergeContext: (data: Record<string, unknown>) => void;
   context: () => Record<string, unknown>;
   // The stream bridge, the CSRF token fetch, the zone re-GETs, the forms and the modal
@@ -369,29 +370,36 @@ export function createPartial(deps: PartialDeps): Runtime {
     return {
       ...adapters,
       reload: () => leaves.leave(),
-      dispatch: deps.dispatch,
+      fire: announce(adapters),
       history,
       answer: () => handlers.pop?.(),
+      pageUrl,
     };
   }
 
-  // Every runtime event fires on the document and the bus alike. The wire, assets and
-  // stream report through here, the other modules fire both themselves.
-  function announce(adapters?: PartialAdapters) {
+  // The address of the page an element is on, so a base-page zone keeps GETting its own
+  // while a modal layer holds the address bar.
+  function pageUrl(el: Element): string {
+    return layers.urlFor(el);
+  }
+
+  // The one place a document is bound to the events of the modules composed here.
+  function announce(adapters?: PartialAdapters): Fire {
     const doc = adapters?.document ?? document;
-    return (event: string, detail: Record<string, unknown>, cancelable?: boolean) =>
+    return (event, detail, cancelable) =>
       fire(doc, deps.dispatch, event, detail, cancelable);
   }
 
   function assetsDeps(adapters?: PartialAdapters) {
-    return { ...adapters, leaves, dispatch: announce(adapters) };
+    return { ...adapters, leaves, fire: announce(adapters) };
   }
 
   function applyDeps(adapters?: PartialAdapters): ApplyDeps {
     return {
+      ...adapters,
+      fire: announce(adapters),
       dispatch: deps.dispatch,
       mergeContext: deps.mergeContext,
-      ...adapters,
       dev: readDev,
       diagnostics: readDiagnostics,
       dirty,
@@ -413,22 +421,22 @@ export function createPartial(deps: PartialDeps): Runtime {
   function stackDeps(adapters?: PartialAdapters) {
     return {
       ...adapters,
-      dispatch: deps.dispatch,
+      fire: announce(adapters),
       chunk: deps.layers,
       build: (factory: LayersFactory) =>
         factory({
           ...adapters,
-          dispatch: deps.dispatch,
+          fire: announce(adapters),
           // The applier's navigation, whose commit announces the push a layer holds.
           navigation,
           fetch: (request: WireRequest) => wire.fetch(request),
           refresh,
           abort: (key: string) => wire.abort(key),
-          abortWithin: (root: Element) => wire.abortWithin(root),
+          sweep: (root: Element) => wire.sweep(root),
           take: (href: PageUrl, zone: string) => handlers.take?.(href, zone),
           mark: markBusy,
         }),
-      popped: () => navigation.popped(() => undefined),
+      navigation,
       navigate: (href: string) => leaves.leave(href),
     };
   }
@@ -441,19 +449,14 @@ export function createPartial(deps: PartialDeps): Runtime {
       page: (link: Element, request: PageRequest) =>
         handlers.page ? handlers.page(link, request) : wire.fetch(request),
       locked: (request: WireRequest) => wire.locked(request),
-      abort: (key: string) => wire.abort(key),
-      // The owning page of an element, so a base-page zone keeps GETting the
-      // host URL while a modal layer holds the address bar.
-      pageUrl: (el: Element) => layers.urlFor(el),
-      // The host page of the layer a form sits in, so a mutation fired from inside a
-      // modal stamps the origin the server resolves its zones against.
-      layerHost: (el: Element) => layers.hostFor(el),
+      abort: (queue: string | Element) => wire.abort(queue),
+      pageUrl,
       rewrite: (el: Element, href: string) => layers.rewrite(el, href),
       // A filter submit updates the URL through the navigation, so it is announced
       // like any other write.
       history: navigation.asHistory(),
       diagnostics: readDiagnostics,
-      dispatch: deps.dispatch,
+      fire: announce(adapters),
       zones: deps.zones,
       forms: deps.forms,
     };
@@ -476,13 +479,13 @@ export function createPartial(deps: PartialDeps): Runtime {
           }))),
       useWebSocket: socketFirst(),
       // A stream event carries no dirty snapshot, so the server value wins.
-      apply: (raw: unknown, page: string) => void applier.apply(raw, { owner: page }),
+      apply: (raw: unknown, options: ApplyOptions) => void applier.apply(raw, options),
       parse: (body: string) => wire.parseStream(contentType, body),
       refresh,
-      dispatch: announce(adapters),
+      fire: announce(adapters),
       // A pop moves the address bar before its page lands, and a frame that names that
       // address would pass for the answer of the pop.
-      pageUrl: (el: Element) => navigation.left() ?? layers.urlFor(el),
+      pageUrl: (el: Element) => navigation.left() ?? pageUrl(el),
       release: (current: boolean) => assets.release(current),
     };
   }
@@ -493,26 +496,19 @@ export function createPartial(deps: PartialDeps): Runtime {
       ...adapters,
       leaves,
       mutation: (act) => handlers.mutation?.(act),
-      dispatch: announce(adapters),
+      fire: announce(adapters),
       onEnvelope: (raw: unknown, options: EnvelopeOptions) =>
         new Promise<Applied>((done) => {
-          // A mutation scopes no zones, but its meta op belongs to the submitting page.
           applier.apply(raw, { ...options, done });
         }),
       version: () => assets.version(),
       timeout,
-      csrf: {
-        current: () => csrf.current(),
-        ensure: (signal?: AbortSignal) => csrf.ensure(signal),
-      },
+      csrf,
       dirtySnapshot: () => dirty.snapshot(),
-      // Feeds the ring id to the SSE bridge so the echo stream event drops.
-      rememberRequestId: (id: string) => stream.remember(id),
-      forgetRequestId: (id: string) => stream.forget(id),
+      echo: stream,
       tunnel: (target: string, init: RequestInit, header?: string) =>
         wsTransport?.http(target, init, header),
-      resolveZone: (name: string, root: ParentNode, page?: string) =>
-        layers.resolveZone(name, root, page),
+      layers: () => layers,
       reader: () => (deps.context().$stream === true ? handlers.read : undefined),
     };
     TEST: {
@@ -557,15 +553,14 @@ export function createPartial(deps: PartialDeps): Runtime {
           send({ ...triggers.submission(target), wait: true }, linkUrl),
         );
       try {
-        const { from, data, ...action } = target;
-        const sender = triggers.sender(from);
+        const { data, ...action } = target;
+        const { from } = target;
         return await send({
           ...action,
-          ...sender,
           url: action.action,
           method: "POST",
           uid: pageKey(action.action, shown),
-          body: fields(data, sender.owner ?? currentUrl(document)),
+          body: fields(data, from ? pageUrl(from) : currentUrl(shown)),
           wait: action.key === undefined || "latest",
         });
       } catch (error) {

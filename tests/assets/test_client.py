@@ -14,6 +14,9 @@ _DISTINCT = re.compile(
     r"\$[a-z]+|_[a-z_]+|next-[a-z]+|nx:s|application/vnd\.next\..*|text/event-stream"
 )
 
+_MEMBER = re.compile(r"\.(\$[a-z]+)")
+_OWN_MEMBERS = frozenset({"$timeout", "$nx"})
+
 _SOURCE = pytest.mark.skipif(not _CLIENT.exists(), reason="needs the source checkout")
 
 
@@ -116,6 +119,18 @@ class TestClientLiterals:
                 *found,
             ]
         )
+
+    @_SOURCE
+    def test_each_payload_key_is_read_under_the_name_the_server_writes(self) -> None:
+        read = {
+            member
+            for source in _sources()
+            for member in _MEMBER.findall(source.read_text(encoding="utf-8"))
+        }
+        written = {
+            value for name, value in values().items() if name.startswith("PAYLOAD_")
+        }
+        assert read - _OWN_MEMBERS == written
 
     @_SOURCE
     def test_the_loading_selector_is_the_state_attribute_spelled_out(self) -> None:

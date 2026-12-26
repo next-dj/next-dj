@@ -4,7 +4,16 @@ import { createAssets } from "./assets";
 import { drain } from "./drain";
 import type { DrainHost, Fill } from "./drain";
 import { isBusy, markBusy, stamp, stamped } from "./protocol";
-import { PlainWire, applierOf, fill, leavesOf, manualFrames } from "./test-doubles";
+import {
+  PlainWire,
+  applierOf,
+  basePageOnly,
+  fill,
+  fireOf,
+  leavesOf,
+  manualFrames,
+  zoneIn,
+} from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -336,7 +345,7 @@ describe("applying a chunk", () => {
     vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
     const loaded: string[] = [];
     const assets = createAssets({
-      dispatch: () => undefined,
+      fire: fireOf(),
       document,
       loadLink: (url, _nonce, done) => {
         loaded.push(url);
@@ -377,7 +386,7 @@ describe("the generation guard", () => {
         Promise.resolve({ envelope: raw as Envelope, ok: true, nodes: touched }),
       csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
       timeout: () => 0,
-      resolveZone: (name, root) => root.querySelector(`[data-next-zone="${name}"]`),
+      layers: () => basePageOnly({ resolveZone: zoneIn }),
     });
   }
 

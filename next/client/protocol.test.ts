@@ -14,11 +14,13 @@ import {
   markBusy,
   mime,
   now,
+  pageOf,
   pollInterval,
   requestTimeout,
   resolveUrl,
   sameOrigin,
   says,
+  screenKey,
   stamp,
   stamped,
   streaming,
@@ -417,6 +419,34 @@ describe("linkUrl and actionUrl", () => {
     document.head.innerHTML = '<base href="https://cdn.example/docs/">';
     expect(actionUrl("", document)).toBe(`${location.origin}/a/1/?q=1#c`);
     expect(linkUrl("", document)).toBe("https://cdn.example/docs/");
+  });
+});
+
+describe("the page an element sits on", () => {
+  it.each([
+    ["of a layer", '<dialog data-next-dialog="layer:2"><p></p></dialog>', "layer:2 z"],
+    ["of the base page", "<p></p>", " z"],
+    ["of a dialog the page opens", "<dialog><p></p></dialog>", " z"],
+    ["of a dialog the page marks", "<dialog data-next-dialog><p></p></dialog>", " z"],
+    [
+      "of a dialog of the page inside a layer",
+      '<dialog data-next-dialog="layer:1"><dialog data-next-dialog><p></p></dialog></dialog>',
+      "layer:1 z",
+    ],
+  ])("names an element %s", (_name, html, key) => {
+    document.body.innerHTML = html;
+    const el = document.querySelector("p")!;
+    const layer = document.querySelector('[data-next-dialog^="layer"]');
+    expect(pageOf(el)).toBe(layer ?? document.body);
+    expect(pageOf(pageOf(el))).toBe(pageOf(el));
+    expect(screenKey(el, "z")).toBe(key);
+    document.body.innerHTML = "";
+  });
+
+  it("names the base page for an element out of the document and for none", () => {
+    expect(pageOf(document.createElement("p"))).toBe(document.body);
+    expect(screenKey(document.createElement("p"), "z")).toBe(" z");
+    expect(screenKey(undefined, "z")).toBe(" z");
   });
 });
 

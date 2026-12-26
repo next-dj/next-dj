@@ -16,15 +16,17 @@ export function submitUrl(event: Event, inPlace: Kernel["inPlace"]): URL | undef
   const form = event.target;
   if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return undefined;
   const { submitter } = event as SubmitEvent;
-  const pick = (name: string): string | null | undefined =>
-    [submitter?.getAttribute(`form${name}`), form.getAttribute(name)].find(Boolean);
+  // An attribute of the button counts even when it is empty, as in the browser, where any
+  // method but the two others is a GET and an empty action names the page itself.
+  const pick = (name: string): string =>
+    submitter?.getAttribute(`form${name}`) ?? form.getAttribute(name) ?? "";
   if (
-    (pick("method") ?? "get").toLowerCase() !== "get" ||
-    !inPlace(pick("target") ?? null) ||
+    /^(post|dialog)$/i.test(pick("method")) ||
+    !inPlace(pick("target")) ||
     form.matches(OWNED)
   )
     return undefined;
-  const url = asUrl(pick("action") ?? location.href, document.baseURI);
+  const url = asUrl(pick("action") || location.href, document.baseURI);
   if (url === undefined) return undefined;
   const query = new URLSearchParams();
   for (const [name, value] of new FormData(form, submitter))

@@ -165,7 +165,6 @@ Each method settles its arguments at the call, a lazy string in the language act
      - Tell the client that the zone is stale, so it re-fetches the zone with its own cookies.
        The safe default of an SSE fan-out.
        The client sends the GETs after the last operation of the envelope, one per page, for every zone of that name, a layer and the page under it included.
-       When the URLs of the layer and of the page differ only in the query, the later GET cancels the earlier one, and one of the two zones stays stale.
        A name with no zone on the page sends nothing and waits, and the GET goes out once the zone appears.
      - none
    * - ``context``
@@ -190,7 +189,7 @@ Each method settles its arguments at the call, a lazy string in the language act
    * - ``layer.close``
      - ``layer_close()``
      - Close the layer the request came from with an accept result or a dismissal, after dismissing the layers above it with the reason ``parent``.
-       The answer to a request sent from outside every layer closes no layer, and a stream closes only the layer whose pushed URL is the page that subscribed it.
+       The answer to a request sent from outside every layer closes no layer, and a stream closes only the layer that holds its container.
        A programmatic ``Next.partial.apply()`` names no request, so it closes the top layer, see :ref:`partial-layer-submissions`.
      - accept, no result
    * - ``url``
@@ -251,6 +250,25 @@ The drained variants are ``info``, ``success``, ``warning``, and ``error``, with
 An action that already sets ``Meta.success_message`` therefore shows a toast without a builder call.
 Draining marks the messages read, so a later full navigation does not replay them.
 The opposite direction runs on a request without the runtime, where ``response`` adds every queued ``toast`` to the messages framework before its 303, see :ref:`partial-toasts-without-runtime`.
+
+.. _ref-partial-protocol-target-page:
+
+The page of a target
+~~~~~~~~~~~~~~~~~~~~
+
+A page on screen is the base page or one open layer, whatever address it shows.
+The page of the sender is the one that holds the submitted form, the element a script names in ``from``, or the container of a stream, see :doc:`client`.
+A ``form`` or a ``field`` is looked up on the page of the sender alone, and a zone the request named only on the page where it was found before the request left.
+Any other zone is looked up on the page of the sender first, then in the layers from the top down, then on the base page.
+An answer that carries a ``layer.close`` looks up every zone, form, and field in that second order, so an operation after the ``layer.close`` reaches the page beneath the closed layer.
+A stream with containers on several pages changes a zone on the page of the last subscribed container that holds it, and everything else on the page of the first one.
+
+A ``layer.open`` with a zone and no ``href`` puts its layer before all of these for the later operations of the same envelope on that zone and on the zones inside the layer, so they fill the modal and not a zone of the same name on the page.
+A layer opened by a script or by an earlier answer has no such precedence, so the answer to an element of the page fills the zone of the page.
+Once the promise of ``Next.partial.layers.open`` has resolved, a script fills its layer with a submission without ``from``, or with a request whose ``from`` is an element of the layer.
+When the request carries the ``data-next-key`` of its form, the target is the form with that key, else a form without a key, and never a form with another key.
+``boundary`` and ``css`` search the whole document.
+An operation whose target is found nowhere changes nothing, and the rest of the envelope applies.
 
 Morphing zones under a URL
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -391,7 +409,7 @@ A target off that origin is refused before any request leaves, with a ``partial:
      - The GET of a stream URL while WebSockets are enabled
      - Asks for a socket ticket in place of the stream, sent with ``Accept: application/json``, see :ref:`topics-realtime-tunnel` and :doc:`/content/ref/realtime`.
    * - ``X-Next-Origin``
-     - The open GET of a layer, and a mutation submitted from a form inside it.
+     - The open GET of a layer, and a mutation sent from inside it, by a form or by a script whose ``from`` sits there.
      - The path and query string of the page that hosts a layer.
        On a mutation it names the return page, where ``redirect_back`` and the login redirect of the action send the user, and it never takes part in access, see :doc:`/content/ref/forms`.
        The server validates the value as sent as a same-site path, and a mutation whose header fails that test returns to the posted form origin.
@@ -1064,13 +1082,14 @@ The form-behaviour attributes are written by the ``{% form %}`` tag from its par
    * - ``data-next-busy``
      - Layer opener, layer zone container
      - Written during a layer open on the opener link and the layer's zone container, alongside ``aria-busy="true"``.
-       The submit double-click guard is the mutation lock held per action and ``data-next-key``, not this attribute.
+       The submit double-click guard is the mutation lock held per page on screen, action, and ``data-next-key``, not this attribute.
    * - ``data-next-pending``
      - Action ``<form>``, its submit button
      - Written by the runtime while a submission is in flight, beside ``aria-busy="true"`` on the form, see :ref:`topics-forms-templates-submission-state`.
    * - ``data-next-dialog``
      - Runtime ``<dialog>``
-     - Set by the runtime on every layer dialog, the styling hook for the modal shell.
+     - Set by the runtime on every layer dialog, with the name of the layer as the value, such as ``layer:1``, and the styling hook for the modal shell.
+       A value that starts with ``layer`` is reserved for the runtime, so a dialog the page writes itself carries the attribute empty.
    * - ``data-next-toasts``
      - A container in the page, or the runtime's own
      - The toast tray and the styling hook for the stack, found top layer down so a tray in the layout or in a modal receives every toast.

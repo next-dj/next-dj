@@ -171,8 +171,10 @@ describe("client-trip triggers", () => {
       headers: { "X-Next-Zone": "b-1", "X-Next-Boundary": "tok-b-1" },
       queue: "b-1",
       boundaries: [byId("b-1")],
+      from: byId("b-1"),
     });
     expect(h.requests[1]!.boundaries).toEqual([byId("b-2")]);
+    expect(h.requests[1]!.from).toBe(byId("b-2"));
     h.scan();
     await drain();
     expect(h.requests).toHaveLength(2);
@@ -656,9 +658,11 @@ describe("retry", () => {
     const h = harness();
     document.querySelector("button")!.click();
     await drain();
+    const zone = document.querySelector("[data-next-zone]")!;
     expect(h.requests).toEqual([
-      { url: resolved("/list/?q=1"), zone: "z", turn: "zone" },
+      { url: resolved("/list/?q=1"), zone: "z", turn: "zone", from: zone },
     ]);
+    expect(h.requests[0]!.from).toBe(zone);
   });
 
   it("reloads the page when nothing smaller can be addressed", async () => {

@@ -51,6 +51,7 @@ import {
   blank,
   isRecord,
   mime,
+  none,
   says,
 } from "./protocol";
 import type { Entry, PartialError } from "./protocol";
@@ -298,7 +299,7 @@ const nothing = (): void => undefined;
 const IDLE = 2000;
 // How long a scroll restore waits for the page to grow tall enough.
 const SETTLE = 5000;
-const DROPPED: Outcome = { status: "dropped", applied: false };
+const DROPPED = none("dropped");
 const BUSY = "aria-busy";
 const LEFT = "left";
 // The links the router leaves alone, the ones Speculation Rules leaves to it among them.

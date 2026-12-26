@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { currentUrl } from "./protocol";
 import { createSse } from "./sse";
 import type { EventSourceAdapter, SseDeps } from "./sse";
-import { manualVisibility } from "./test-doubles";
+import { fireOf, manualVisibility } from "./test-doubles";
 import { createWebSocketTransport } from "./ws";
 import type { WebSocketAdapter } from "./ws";
 
 interface Harness {
-  deps: Partial<SseDeps>;
+  deps: Pick<SseDeps, "source" | "websocket" | "useWebSocket">;
   connect(): Promise<void>;
   drop(): Promise<void>;
   send(frame: Record<string, unknown>): void;
@@ -126,11 +127,12 @@ function start(harness: Harness, visibility = manualVisibility()) {
       refreshed.push(names);
       return Promise.resolve();
     },
-    dispatch: (event, detail) => {
+    fire: fireOf((event, detail) => {
       if (event === "next:stream-gap") gaps.push(detail);
-    },
+    }),
     document,
     visibility,
+    pageUrl: () => currentUrl(document),
     ...harness.deps,
   });
 }

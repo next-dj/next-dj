@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LayerStack } from "./layers";
 import type { BeforeApply } from "./apply";
+import { createPartial } from "./partial";
+import type { Runtime } from "./partial";
+import { isBusy, markBusy } from "./protocol";
 import { createReload } from "./reload";
-import type { ReloadHost } from "./reload";
-import { applierOf } from "./test-doubles";
+import { applierOf, chunkModules, patchesAt } from "./test-doubles";
 
 let controller: AbortController;
 let fallbacks: WeakMap<Element, string>;
@@ -25,16 +26,23 @@ function emit(type: string, detail: unknown): void {
   document.dispatchEvent(new CustomEvent(type, { detail }));
 }
 
-function requested(url: string, zone?: string): void {
+type Settle = (status?: string) => void;
+
+// Send a request that holds the zones it names busy until the returned call settles it.
+function requested(url: string, zone?: string): Settle {
+  const zones = (zone ?? "").split(",").map((name) => name.trim());
+  const release = markBusy(
+    zones.map((name) => document.querySelector(`[data-next-zone="${name}"]`)),
+  );
   emit("partial:before-request", {
     url,
     method: "GET",
     intent: zone === undefined ? {} : { zone },
   });
-}
-
-function settle(zones: string[], status = "ok"): void {
-  emit("partial:settled", { zones, boundaries: [], status });
+  return (status = "ok") => {
+    release();
+    emit("partial:settled", { zones, boundaries: [], status });
+  };
 }
 
 function stashed(name: string, html: string): string {
@@ -71,21 +79,12 @@ function row(id: string): string {
 }
 
 function harness() {
-  const resolveZone = vi.fn((name: string, root: ParentNode) =>
-    root.querySelector(`[data-next-zone="${name}"]`),
-  );
-  const layers = { resolveZone } as unknown as LayerStack;
-  const onMount = (selector: string, callback: (el: Element) => void) => {
-    for (const el of document.querySelectorAll(selector)) callback(el);
-    return () => undefined;
-  };
   const before: ((detail: BeforeApply) => void)[] = [];
   const ops: ((targets: readonly Element[]) => void)[] = [];
   createReload(
     {
-      partial: { layers, onMount } as unknown as ReloadHost["partial"],
       fallbacks,
-      busy: (el) => el.hasAttribute("data-next-busy"),
+      busy: isBusy,
       hook: (phase, _order, run) => {
         if (phase === "ops") ops.push(run as (targets: readonly Element[]) => void);
         else before.push(run as (detail: BeforeApply) => void);
@@ -101,7 +100,7 @@ function harness() {
     for (const run of ops) run(targets);
     write();
   };
-  return { resolveZone, capture, answer };
+  return { ops, capture, answer };
 }
 
 describe("a zone reload showing loading content", () => {
@@ -162,9 +161,10 @@ describe("a zone reload showing loading content", () => {
     live("b-1");
     const content = byId("b-1").firstChild;
     harness();
-    requested("/list/", "z");
+    const settle = requested("/list/", "z");
     vi.advanceTimersByTime(150);
-    settle(["z"], "error");
+    expect(byId("b-1").innerHTML).toBe("<i>wait</i>");
+    settle("error");
     expect(byId("b-1").firstChild).toBe(content);
     expect(byId("b-1").innerHTML).toBe("<p>content</p> tail");
     expect(byId("b-1").style.minHeight).toBe("");
@@ -176,10 +176,10 @@ describe("a zone reload showing loading content", () => {
     const removed = vi.fn();
     byId("b-1").firstElementChild!.addEventListener("next:removed", removed);
     harness();
-    requested("/list/", "z");
+    const settle = requested("/list/", "z");
     vi.advanceTimersByTime(150);
     byId("b-1").innerHTML = "<p>fresh</p>";
-    settle(["z"]);
+    settle();
     expect(byId("b-1").innerHTML).toBe("<p>fresh</p>");
     expect(removed).toHaveBeenCalledTimes(1);
   });
@@ -196,7 +196,19 @@ describe("a zone reload showing loading content", () => {
     expect(content.parentElement!.hidden).toBe(true);
   });
 
-  it("parks a second loading UI beside the first without moving it, then leaves", () => {
+  it("puts back what an answer made of the waiting nodes, not what it replaced", () => {
+    reloading(ready("b-1"));
+    live("b-1");
+    const content = byId("b-1").firstElementChild!;
+    harness();
+    const settle = requested("/list/", "z");
+    vi.advanceTimersByTime(150);
+    content.outerHTML = "<p>answered</p>";
+    settle("error");
+    expect(byId("b-1").querySelector("p")!.textContent).toBe("answered");
+  });
+
+  it("parks a second loading UI without moving the first, each box leaving with its own", () => {
     customElements.define(
       "x-parked",
       class extends HTMLElement {
@@ -213,18 +225,21 @@ describe("a zone reload showing loading content", () => {
     live("b-1");
     live("b-2");
     const parked = document.querySelector<HTMLElement>("x-parked")!;
+    const later = byId("b-2").firstElementChild!;
     harness();
-    requested("/list/", "z1,z2");
+    const first = requested("/list/", "z1");
+    const second = requested("/list/", "z2");
     vi.advanceTimersByTime(100);
     const box = parked.parentElement!;
     const connects = parked.dataset.connects;
     vi.advanceTimersByTime(100);
     expect(byId("b-2").innerHTML).toBe("<i>wait</i>");
     expect(parked.dataset.connects).toBe(connects);
-    settle(["z1"], "error");
-    expect(box.isConnected).toBe(true);
-    settle(["z2"], "error");
-    expect(box.isConnected).toBe(false);
+    const boxes = [box, later.parentElement!];
+    first("error");
+    expect(boxes.map((el) => el.isConnected)).toEqual([false, true]);
+    second("error");
+    expect(boxes.map((el) => el.isConnected)).toEqual([false, false]);
   });
 
   it("puts the live nodes back ahead of the ops of an answer that reaches them", () => {
@@ -233,7 +248,7 @@ describe("a zone reload showing loading content", () => {
     const zone = document.querySelector("section")!;
     const content = byId("b-1").firstElementChild!;
     const h = harness();
-    requested("/list/", "z");
+    const settle = requested("/list/", "z");
     vi.advanceTimersByTime(150);
     let seen: (Element | null)[] = [];
     h.answer([zone], () => {
@@ -241,7 +256,7 @@ describe("a zone reload showing loading content", () => {
       content.textContent = "fresh";
     });
     expect(seen).toEqual([content, null]);
-    settle(["z"]);
+    settle();
     expect(byId("b-1").innerHTML).toBe("<p>fresh</p> tail");
     expect(byId("b-1").style.minHeight).toBe("");
   });
@@ -251,11 +266,11 @@ describe("a zone reload showing loading content", () => {
     document.body.insertAdjacentHTML("beforeend", '<aside id="other">x</aside>');
     live("b-1");
     const h = harness();
-    requested("/list/", "z");
+    const settle = requested("/list/", "z");
     vi.advanceTimersByTime(150);
     h.answer([byId("other")], () => undefined);
     expect(byId("b-1").innerHTML).toBe("<i>wait</i>");
-    settle(["z"], "error");
+    settle("error");
     expect(byId("b-1").innerHTML).toBe("<p>content</p> tail");
   });
 
@@ -266,24 +281,7 @@ describe("a zone reload showing loading content", () => {
       '<section id="island">live</section><p id="gone">old</p></div>';
     const zone = document.querySelector<HTMLElement>("[data-next-zone]")!;
     vi.spyOn(zone, "getBoundingClientRect").mockReturnValue(rect(10));
-    const ops: ((targets: readonly Element[]) => void)[] = [];
-    createReload(
-      {
-        partial: {
-          layers: { resolveZone: () => zone },
-          onMount: (selector: string, callback: (el: Element) => void) => {
-            document.querySelectorAll(selector).forEach(callback);
-            return () => undefined;
-          },
-        } as unknown as ReloadHost["partial"],
-        fallbacks,
-        busy: () => false,
-        hook: (phase, _order, run) => {
-          if (phase === "ops") ops.push(run as (typeof ops)[number]);
-        },
-      },
-      { signal: controller.signal },
-    );
+    const { ops } = harness();
     const island = byId("island");
     const heard: string[] = [];
     document.addEventListener(
@@ -291,7 +289,7 @@ describe("a zone reload showing loading content", () => {
       (event) => heard.push((event.target as Element).id),
       { signal: controller.signal },
     );
-    requested("/", "grid");
+    const settle = requested("/", "grid");
     vi.advanceTimersByTime(150);
     expect(zone.innerHTML).toBe("<p>skeleton</p>");
     applierOf({
@@ -310,7 +308,7 @@ describe("a zone reload showing loading content", () => {
         },
       ],
     });
-    settle(["grid"]);
+    settle();
     expect(zone.innerHTML).toBe('<section id="island">fresh</section>');
     expect(byId("island")).toBe(island);
     expect(heard).toEqual(["gone"]);
@@ -327,11 +325,11 @@ describe("a zone reload showing loading content", () => {
       (event) => heard.push((event.target as Element).id),
       { signal: controller.signal },
     );
-    requested("/list/", "z");
+    const settle = requested("/list/", "z");
     vi.advanceTimersByTime(150);
     expect(zone.innerHTML).toBe("<p>skeleton</p>");
     zone.remove();
-    settle(["z"]);
+    settle();
     expect(heard).toEqual(["island"]);
     expect(document.getElementById("island")).toBeNull();
   });
@@ -340,8 +338,9 @@ describe("a zone reload showing loading content", () => {
     reloading(ready("b-1"));
     live("b-1");
     harness();
-    requested("/list/", "z");
-    settle(["z"]);
+    const settle = requested("/list/", "z");
+    expect(vi.getTimerCount()).toBe(1);
+    settle();
     vi.advanceTimersByTime(1000);
     expect(byId("b-1").innerHTML).toBe("<p>content</p> tail");
   });
@@ -358,17 +357,15 @@ describe("a zone reload showing loading content", () => {
   });
 
   it("keeps the loading content while a successor request holds the zone", () => {
-    const zone = reloading(ready("b-1"));
+    reloading(ready("b-1"));
     live("b-1");
     harness();
-    requested("/list/", "z");
-    requested("/list/", "z");
-    zone.setAttribute("data-next-busy", "");
+    const first = requested("/list/", "z");
+    const successor = requested("/list/", "z");
     vi.advanceTimersByTime(150);
-    settle(["z"], "dropped");
+    first("dropped");
     expect(byId("b-1").innerHTML).toBe("<i>wait</i>");
-    zone.removeAttribute("data-next-busy");
-    settle(["z"], "error");
+    successor("error");
     expect(byId("b-1").innerHTML).toBe("<p>content</p> tail");
   });
 
@@ -377,11 +374,11 @@ describe("a zone reload showing loading content", () => {
     document.head.innerHTML = stashed("z", "<b>zone skeleton</b>");
     vi.spyOn(zone, "getBoundingClientRect").mockReturnValue(rect(90));
     harness();
-    requested("/list/", "z");
+    const settle = requested("/list/", "z");
     vi.advanceTimersByTime(150);
     expect(zone.innerHTML).toBe("<b>zone skeleton</b>");
     expect(zone.style.minHeight).toBe("90px");
-    settle(["z"], "error");
+    settle("error");
     expect(zone.firstElementChild).toBe(byId("b-1"));
   });
 
@@ -439,13 +436,13 @@ describe("a zone reload showing loading content", () => {
     live("b-outer", "<i>outer</i>");
     live("b-inner");
     harness();
-    requested("/list/", "z");
+    const settle = requested("/list/", "z");
     vi.advanceTimersByTime(150);
     expect(byId("b-bare").innerHTML).toBe("<p>content</p> tail");
     expect(byId("b-outer").innerHTML).toBe("<i>outer</i>");
     expect(byId("b-inner").innerHTML).toBe("<p>content</p> tail");
     expect(byId("b-outer").contains(byId("b-inner"))).toBe(false);
-    settle(["z"], "error");
+    settle("error");
     expect(byId("b-outer").contains(byId("b-inner"))).toBe(true);
   });
 
@@ -540,18 +537,23 @@ describe("a zone reload showing loading content", () => {
 
   it("starts no delay for a mounted zone that has since left the page", () => {
     reloading(ready("b-1"));
-    const { resolveZone } = harness();
+    harness();
     document.body.innerHTML = "";
     requested("/list/", "z");
-    expect(resolveZone).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("resolves only the zones mounted with loading reloads", () => {
-    document.body.innerHTML = '<section data-next-zone="plain"></section>';
-    const { resolveZone } = harness();
+  it("starts a delay only for the zones that mark their reloads as loading", () => {
+    reloading(ready("b-1"));
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<section data-next-zone="plain"></section>',
+    );
+    harness();
     requested("/list/", "plain,list-more");
-    expect(resolveZone).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    requested("/list/", "plain,z,list-more");
+    expect(vi.getTimerCount()).toBe(1);
   });
 
   it("stops the pending delays when the runtime resets", () => {
@@ -582,9 +584,10 @@ describe("a zone reload showing loading content", () => {
     harness();
     requested("/list/");
     requested("/list/", "missing");
-    requested("/list/", "keep");
+    const settle = requested("/list/", "keep");
     vi.advanceTimersByTime(1000);
-    settle(["keep"]);
+    expect(byId("b-1").innerHTML).toBe("<p>content</p> tail");
+    settle();
     expect(byId("b-1").innerHTML).toBe("<p>content</p> tail");
   });
 });
@@ -599,14 +602,24 @@ describe("a layer waiting for its answer", () => {
   } {
     document.body.innerHTML =
       `${markup}<a id="o" href="/m/" data-next-layer="sheet">M</a>` +
-      '<dialog data-next-dialog><div id="r" data-next-zone="sheet" ' +
-      'data-next-busy aria-busy="true"></div></dialog>';
+      '<dialog data-next-dialog="layer:1"><div id="r" data-next-zone="sheet"></div>' +
+      "</dialog>";
     const h = harness();
     return { opener: byId("o"), root: byId("r"), h };
   }
 
-  function opened(opener: Element | null, root: Element): void {
+  // Open a layer, its root busy until the returned call frees it.
+  function opened(opener: Element | null, root: Element): () => void {
+    const release = markBusy([root]);
     emit("partial:layer-opened", { opener, root });
+    return release;
+  }
+
+  // Settle the request of a layer, which frees its root only after that.
+  function answered(release: () => void, status = "ok"): void {
+    emit("partial:settled", { zones: ["sheet"], boundaries: [], status });
+    release();
+    vi.advanceTimersByTime(0);
   }
 
   it("shows the loading UI of its zone once the delay passes", () => {
@@ -638,29 +651,29 @@ describe("a layer waiting for its answer", () => {
 
   it("never flashes it once a fast answer filled or released the root", () => {
     const { opener, root } = page();
-    opened(opener, root);
+    const release = opened(opener, root);
     root.innerHTML = "<form>body</form>";
     vi.advanceTimersByTime(150);
     expect(root.innerHTML).toBe("<form>body</form>");
     root.innerHTML = "";
-    root.removeAttribute("data-next-busy");
-    opened(opener, root);
+    release();
+    opened(opener, root)();
     vi.advanceTimersByTime(150);
     expect(root.innerHTML).toBe("");
   });
 
   it("leaves the answer that replaced it in place", () => {
     const { opener, root } = page();
-    opened(opener, root);
+    const release = opened(opener, root);
     vi.advanceTimersByTime(150);
     root.innerHTML = "<form>body</form>";
-    settle(["sheet"]);
+    answered(release);
     expect(root.innerHTML).toBe("<form>body</form>");
   });
 
   it("takes the loading UI out ahead of the ops of the answer that fills the root", () => {
     const { opener, root, h } = page();
-    opened(opener, root);
+    const release = opened(opener, root);
     vi.advanceTimersByTime(150);
     expect(root.innerHTML).toBe(SKELETON);
     let seen = "?";
@@ -668,33 +681,34 @@ describe("a layer waiting for its answer", () => {
       seen = root.innerHTML;
       root.innerHTML = "<p>body</p>";
     });
-    settle(["sheet"]);
+    answered(release);
     expect(seen).toBe("");
     expect(root.innerHTML).toBe("<p>body</p>");
   });
 
   it("empties the root again when the answer fails", () => {
     const { opener, root } = page();
-    opened(opener, root);
+    const release = opened(opener, root);
     vi.advanceTimersByTime(150);
-    settle(["sheet"], "error");
+    expect(root.innerHTML).toBe(SKELETON);
+    answered(release, "error");
     expect(root.innerHTML).toBe("");
   });
 
   it("shows nothing once the answer settles before the delay", () => {
     const { opener, root } = page();
-    opened(opener, root);
-    settle(["sheet"], "error");
+    answered(opened(opener, root), "error");
+    expect(vi.getTimerCount()).toBe(0);
     vi.advanceTimersByTime(150);
     expect(root.innerHTML).toBe("");
   });
 
   it("keeps the empty busy root of a zone without a loading UI", () => {
     const { opener, root } = page("");
-    opened(opener, root);
+    const release = opened(opener, root);
     vi.advanceTimersByTime(150);
     expect(root.innerHTML).toBe("");
-    settle(["sheet"]);
+    answered(release);
     expect(root.innerHTML).toBe("");
   });
 
@@ -717,10 +731,129 @@ describe("a layer waiting for its answer", () => {
 describe("an empty layer", () => {
   it("shows no loading UI for a root that names no zone", () => {
     document.body.innerHTML =
-      '<template data-next-layer="">x</template><div id="r" data-next-busy></div>';
+      '<template data-next-layer="">x</template><div id="r"></div>';
     harness();
+    markBusy([byId("r")]);
     emit("partial:layer-opened", { opener: null, root: byId("r") });
     vi.advanceTimersByTime(150);
     expect(byId("r").innerHTML).toBe("");
+  });
+});
+
+describe("a zone of the page under a layer of the same name", () => {
+  let runtime: Runtime;
+  // The answers held back until the test lets each one land, by the path they are for.
+  let land: Map<string, () => void>;
+
+  const RELOADING = 'data-next-reload="loading"';
+
+  beforeEach(() => {
+    land = new Map();
+    runtime = createPartial({
+      ...chunkModules,
+      dispatch: () => undefined,
+      mergeContext: () => undefined,
+    });
+    runtime.partial._configure({
+      document,
+      navigate: () => undefined,
+      dialog: { open: () => () => undefined },
+      fetch: (url) => {
+        const { pathname } = new URL(url);
+        const html = `<div data-next-zone="a" ${RELOADING}>${pathname}</div>`;
+        const response = patchesAt(url, [{ op: "morph", target: { zone: "a" }, html }]);
+        return new Promise((resolve) => land.set(pathname, () => resolve(response)));
+      },
+    });
+    createReload(runtime.kernel, { signal: controller.signal });
+    document.body.innerHTML =
+      stashed("a", "reloading") +
+      '<template data-next-layer="a">opening</template>' +
+      `<div data-next-zone="a" ${RELOADING}>old</div>`;
+    runtime.partial.ready();
+  });
+
+  afterEach(() => {
+    runtime.partial._reset();
+    history.replaceState(null, "", "/");
+  });
+
+  const texts = () =>
+    [...document.querySelectorAll('[data-next-zone="a"]')].map((el) => el.textContent);
+
+  const answer = async (path: string): Promise<void> => {
+    land.get(path)!();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+
+  function reload(): void {
+    const from = document.querySelector("body > [data-next-zone]")!;
+    void runtime.partial.fetch({ url: "/", zone: "a", from });
+  }
+
+  it("shows its skeleton alone as it reloads", async () => {
+    const opening = runtime.partial.layers.open(null, "/item/", "a");
+    await answer("/item/");
+    await opening;
+    reload();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(texts()).toEqual(["reloading", "/item/"]);
+    await answer("/");
+    expect(texts()).toEqual(["/", "/item/"]);
+  });
+
+  it("leaves the loading template of the layer up as its own reload lands", async () => {
+    const opening = runtime.partial.layers.open(null, "/item/", "a");
+    reload();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(texts()).toEqual(["reloading", "opening"]);
+    await answer("/");
+    expect(texts()).toEqual(["/", "opening"]);
+    await answer("/item/");
+    await opening;
+    expect(texts()).toEqual(["/", "/item/"]);
+  });
+
+  describe("and the skeleton of that layer over a form", () => {
+    async function waiting(): Promise<Element> {
+      const opening = runtime.partial.layers.open(null, "/item/", "a");
+      await answer("/item/");
+      await opening;
+      const dialog = document.querySelector("dialog")!;
+      const from = dialog.querySelector("[data-next-zone]")!;
+      from.innerHTML = '<form data-next-action="u">typed</form>';
+      void runtime.partial.fetch({ url: "/item/", zone: "a", from });
+      await vi.advanceTimersByTimeAsync(150);
+      return dialog;
+    }
+
+    it("lets an answer find the form that waits", async () => {
+      const page = await waiting();
+      expect(texts()).toEqual(["old", "reloading"]);
+      const html = '<form data-next-action="u">required</form>';
+      runtime.partial.apply(
+        {
+          version: "",
+          ops: [{ op: "morph", target: { form: "u" }, html }],
+          assets: [],
+          form: null,
+        },
+        { page },
+      );
+      expect(document.querySelector("form")!.textContent).toBe("required");
+    });
+
+    it("announces the form once as the layer closes", async () => {
+      const page = await waiting();
+      const removed: Event["target"][] = [];
+      const { signal } = controller;
+      const record = ({ target }: Event) => removed.push(target);
+      for (const el of [document, document.querySelector("form")!])
+        el.addEventListener("next:removed", record, { signal });
+      runtime.partial.layers.close({ dismiss: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(removed).toEqual([page]);
+      expect(document.querySelector("form")).toBeNull();
+    });
   });
 });

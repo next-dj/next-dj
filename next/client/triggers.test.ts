@@ -86,16 +86,16 @@ function viewObserver(): IntersectionAdapter & {
   };
 }
 
-function makeTriggers(over: Partial<TriggerDeps> = {}): {
+function makeTriggers(over: Partial<Parameters<typeof triggersOf>[0]> = {}): {
   triggers: Triggers;
   requests: Request[];
-  aborted: string[];
+  aborted: (string | Element)[];
 } {
   const requests: Request[] = [];
-  const aborted: string[] = [];
+  const aborted: (string | Element)[] = [];
   const triggers = triggersOf({
     fetch: (request) => void requests.push(request),
-    abort: (zone) => aborted.push(zone),
+    abort: (queue) => aborted.push(queue),
     document,
     clock: manualClock(),
     observer: manualObserver(),
@@ -209,6 +209,7 @@ describe("trigger delegation", () => {
     expect(page).toHaveBeenCalledWith(link, {
       url: resolved("/p2/"),
       zone: "list",
+      from: link,
       headers: { "X-Next-Merge": "prepend" },
       turn: "zone",
     });
@@ -226,7 +227,8 @@ describe("trigger delegation", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]!.method).toBe("POST");
     expect(requests[0]!.headers?.["X-Next-Validate"]).toBe("email");
-    expect(requests[0]!.queue).toBe("validate:u");
+    expect(requests[0]!.queue).toBe(document.querySelector("form"));
+    expect(requests[0]!.from).toBe(document.querySelector("form"));
     expect(requests[0]!.zone).toBeUndefined();
     expect(requests[0]!.abortable).toBe(true);
   });
@@ -254,7 +256,7 @@ describe("trigger delegation", () => {
     detach = triggers.install(document);
     document.querySelector("input")!.dispatchEvent(new FocusEvent("blur"));
     expect(requests[0]!.zone).toBe("wizard");
-    expect(requests[0]!.queue).toBe("validate:u");
+    expect(requests[0]!.queue).toBe(document.querySelector("form"));
   });
 
   it("aborts the in-flight validation when the form submits", () => {
@@ -267,7 +269,8 @@ describe("trigger delegation", () => {
     const form = document.querySelector("form")!;
     document.querySelector("input")!.dispatchEvent(new FocusEvent("blur"));
     form.dispatchEvent(new Event("submit", { bubbles: true }));
-    expect(aborted).toEqual(["validate:u"]);
+    expect(aborted).toHaveLength(1);
+    expect(aborted[0]).toBe(form);
   });
 
   it("cancels a debounced validation that has not fired when the form submits", () => {
@@ -285,7 +288,8 @@ describe("trigger delegation", () => {
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     // The blur timer would land here, after the mutation it must not outlive.
     clock.run();
-    expect(aborted).toEqual(["validate:u"]);
+    expect(aborted).toHaveLength(1);
+    expect(aborted[0]).toBe(document.querySelector("form"));
     expect(requests).toHaveLength(1);
     expect(requests[0]!.uid).toBe("u");
   });
@@ -343,59 +347,38 @@ describe("trigger delegation", () => {
     expect(requests[0]!.key).toBe("row-7");
   });
 
-  it("stamps the layer host as the origin of a submit fired inside a layer", () => {
-    document.body.innerHTML =
-      '<div id="modal">' +
-      '<form action="/_next/form/u/" data-next-action="u" data-next-target="wizard">' +
-      "</form>" +
-      "</div>";
-    const modal = document.querySelector("#modal")!;
-    const { triggers, requests } = makeTriggers({
-      layerHost: (el) => (modal.contains(el) ? "/requests/" : undefined),
-    });
-    detach = triggers.install(document);
-    document
-      .querySelector("form")!
-      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(requests[0]!.headers?.["X-Next-Origin"]).toBe("/requests/");
-  });
-
-  it("names the page a submit was fired from as the owner of its answer", () => {
-    document.body.innerHTML =
-      '<div id="modal"><form action="/_next/form/u/" data-next-action="u"></form></div>';
-    const modal = document.querySelector("#modal")!;
-    const { triggers, requests } = makeTriggers({
-      pageUrl: (el) => (modal.contains(el) ? "/photos/1/" : "/feed/"),
-    });
-    detach = triggers.install(document);
-    document
-      .querySelector("form")!
-      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(requests[0]!.owner).toBe("/photos/1/");
-  });
-
-  it("sends no origin header on a submit outside every layer", () => {
-    document.body.innerHTML =
-      '<form action="/_next/form/u/" data-next-action="u"></form>';
-    const { triggers, requests } = makeTriggers({ layerHost: () => undefined });
-    detach = triggers.install(document);
-    document
-      .querySelector("form")!
-      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(requests[0]!.headers).not.toHaveProperty("X-Next-Origin");
-  });
-
-  it("keys each submission once, the same key on every resend of it", () => {
-    document.body.innerHTML =
-      '<form action="/_next/form/u/" data-next-action="u"></form>';
+  it("sends each submit from its own form and leaves the headers to the wire", () => {
+    const form = '<form action="/_next/form/u/" data-next-action="u"></form>';
+    document.body.innerHTML = `${form}<dialog data-next-dialog="layer:1">${form}</dialog>`;
     const { triggers, requests } = makeTriggers();
     detach = triggers.install(document);
-    const form = document.querySelector("form")!;
-    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    const keys = requests.map(({ headers }) => headers?.["X-Next-Idempotency-Key"]);
-    expect(keys).toEqual([expect.any(String), expect.any(String)]);
-    expect(keys[0]).not.toBe(keys[1]);
+    const forms = document.querySelectorAll("form");
+    for (const el of forms)
+      el.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(requests).toHaveLength(2);
+    expect(requests[0]!.from).toBe(forms[0]);
+    expect(requests[1]!.from).toBe(forms[1]);
+    expect(requests.map(({ headers }) => headers)).toEqual([undefined, undefined]);
+  });
+
+  it("sends the page of a revealed sentinel from the sentinel itself", () => {
+    const observer = manualObserver();
+    document.body.innerHTML = `${LATE}></div>`;
+    const { triggers, requests } = makeTriggers({ observer });
+    detach = triggers.install(document);
+    triggers.scan(document.body);
+    observer.reveal();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.from).toBe(document.body.firstElementChild);
+  });
+
+  it.each([
+    ["its action uid", 'data-next-action="u"', "u"],
+    ["the page it posts to without a uid", "", "/save/?tab=1"],
+  ])("locks a submission by %s", (_name, attrs, uid) => {
+    document.body.innerHTML = `<form action="/save/?tab=1" ${attrs}></form>`;
+    const { triggers } = makeTriggers();
+    expect(triggers.submission(document.querySelector("form")!).uid).toBe(uid);
   });
 
   it("omits the key for a form without one", () => {
@@ -406,7 +389,8 @@ describe("trigger delegation", () => {
     document
       .querySelector("form")!
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(requests[0]!.key).toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.key).toBeNull();
   });
 
   it("leaves a form without a next action to submit natively", () => {
@@ -702,7 +686,7 @@ describe("trigger delegation", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("keys the validate queue empty when the form carries no action uid", () => {
+  it("queues the validation of a form without an action uid by the form as well", () => {
     document.body.innerHTML =
       '<form action="/f/" data-next-validate="blur">' +
       '<input name="email" value="a@b.c">' +
@@ -710,7 +694,7 @@ describe("trigger delegation", () => {
     const { triggers, requests } = makeTriggers();
     detach = triggers.install(document);
     document.querySelector("input")!.dispatchEvent(new FocusEvent("blur"));
-    expect(requests[0]!.queue).toBe("validate:");
+    expect(requests[0]!.queue).toBe(document.querySelector("form"));
   });
 
   it("falls back to the current path when a validate form has no action", () => {
@@ -1287,8 +1271,8 @@ describe("browser defaults the triggers leave alone", () => {
     });
   });
 
-  it.each([["get"], ["dialog"]])(
-    "leaves a submit whose button asks for formmethod=%s to the browser",
+  it.each([["get"], ["dialog"], [""]])(
+    "leaves a submit whose button asks for formmethod=%j to the browser",
     (method) => {
       document.body.innerHTML = FORM;
       const button = document.querySelector("button")!;
@@ -1507,18 +1491,21 @@ describe("zone polling", () => {
   it("a same-interval batch still GETs one request per owning page", () => {
     const clock = manualPollClock();
     document.body.innerHTML =
-      '<div id="a" data-next-zone="a" data-next-poll="5000"></div>' +
-      '<div id="b" data-next-zone="b" data-next-poll="5000"></div>';
+      '<div data-next-zone="a" data-next-poll="5000"></div>' +
+      '<dialog data-next-dialog="layer:1">' +
+      '<div data-next-zone="b" data-next-poll="5000"></div></dialog>';
     const { triggers, requests } = makeTriggers({
       clock,
-      pageUrl: (el) => (el.id === "b" ? "/layer/" : "/host/"),
+      pageUrl: (el) => (el.closest("dialog") ? "/layer/" : "/host/"),
     });
     detach = triggers.install(document);
     triggers.scan(document.body);
     clock.tick();
     expect(requests).toHaveLength(2);
     expect(requests[0]).toMatchObject({ url: resolved("/host/"), zone: "a" });
+    expect(requests[0]!.from).toBe(document.body);
     expect(requests[1]).toMatchObject({ url: resolved("/layer/"), zone: "b" });
+    expect(requests[1]!.from).toBe(document.querySelector("dialog"));
   });
 
   it("a poller armed on a hidden tab sleeps and resumes as a single chain", () => {
@@ -2141,10 +2128,17 @@ describe("the observer sweep", () => {
 });
 
 describe("the forms chunk", () => {
+  let detach: (() => void) | undefined;
+
+  afterEach(() => {
+    detach?.();
+    window.history.replaceState(null, "", "/");
+  });
+
   it("is fetched once a scan finds a trigger and listens once it lands", () => {
     const forms = unloaded<FormsFactory>("forms");
     const { triggers, requests } = makeTriggers({ forms, clock: manualPollClock() });
-    triggers.install(document);
+    detach = triggers.install(document);
     document.body.innerHTML = "<p></p>";
     triggers.scan(document.body);
     expect(forms.tags()).toBe(0);
@@ -2158,8 +2152,14 @@ describe("the forms chunk", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(requests).toEqual([{ url: resolved("/?q="), zone: "z", turn: "zone" }]);
-    triggers._reset();
+    expect(requests).toEqual([
+      {
+        url: resolved("/?q="),
+        zone: "z",
+        from: document.querySelector("form"),
+        turn: "zone",
+      },
+    ]);
   });
 
   it("builds no forms for a triggers instance reset before the chunk lands", () => {
@@ -2169,10 +2169,9 @@ describe("the forms chunk", () => {
     triggers.scan(document.body);
     triggers._reset();
     forms.land(createForms);
-    triggers.install(document);
+    detach = triggers.install(document);
     document.querySelector("input")!.dispatchEvent(new Event("blur"));
     expect(requests).toEqual([]);
-    triggers._reset();
   });
 });
 

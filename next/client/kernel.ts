@@ -13,6 +13,7 @@ import type { Bounds, Move } from "./morph";
 import type { PartialSurface } from "./partial";
 import type {
   Diagnostics,
+  Fire,
   PageUrl,
   bounded,
   isBusy,
@@ -121,7 +122,7 @@ export interface Kernel {
   /** Hook an apply phase at the given order. */
   hook<K extends keyof Hooks>(phase: K, order: number, hook: Hooks[K]): void;
   /** Fire a runtime event on the document and the bus, false when a listener vetoed. */
-  fire(event: string, detail: Record<string, unknown>, cancelable?: boolean): boolean;
+  fire: Fire;
   /** The busy marks, kept by the runtime since a chunk's copy would hold other state. */
   mark: typeof markBusy;
   busy: typeof isBusy;
