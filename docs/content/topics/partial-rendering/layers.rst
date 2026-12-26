@@ -313,7 +313,8 @@ That is the host page for a form outside every layer or inside a layer that push
 A programmatic ``Next.partial.apply()`` carries no page, so its title counts as the top layer's.
 A stream counts as the page that holds its container.
 
-A title applies while a page on screen is at the address it belongs to, the URL of a GET or the address its page had as the mutation left.
+An envelope that also changes the URL titles the top layer, or the base page with no layer open.
+Any other title applies while a page on screen is at the address it belongs to, the URL of a GET or the address its page had as the mutation left.
 Otherwise it is dropped, such as the title of an older GET after a filter in the layer has moved its address.
 
 .. _partial-server-layers:

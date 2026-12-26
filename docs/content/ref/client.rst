@@ -460,7 +460,8 @@ WireRequest fields
    * - ``key``
      - The ``data-next-key`` of the initiating form, of a submission and of an inline validation alike, which picks the form the answer lands on.
    * - ``from``
-     - The element the request is sent from, in the document at the call, since a detached one counts as part of the base page.
+     - The element the request is sent from, in the document at the call.
+       One detached on its own counts as part of the base page, and one that left with its closed layer still names that layer.
        Its layer, or the base page outside every layer, is the page of the sender, where the answer looks for its targets first, see :ref:`ref-partial-protocol-target-page`.
        A ``layer.close`` op of the reply closes that layer, and none for an element of the base page.
        Absent, a zone GET whose ``url`` is the address of a page on screen looks for its zones on that page alone, and any other request looks for its targets in the layers from the top down, then on the base page.
@@ -511,7 +512,7 @@ The promise never rejects, and the usual ``partial:before-request``, ``partial:a
      - The request fired ``partial:error``, kept in ``error``, or an envelope came back with a status of 400 or above, or the CSRF chunk failed to load.
        An action the server refused with a redirect, such as one sent after the session ended, resolves ``error`` too, with the login page in ``location`` and ``error`` unset.
    * - ``"dropped"``
-     - The request was never answered for this caller, since the lock dropped it, a newer submit of the same ``key`` replaced it, newer requests took over its queue or all of its zones, the layer it filled closed, or the form of an inline validation left the document.
+     - The request was never answered for this caller, since the lock dropped it, a newer submit of the same ``key`` replaced it, newer requests took over its queue or all of its zones, a ``background`` request found them taken, every element it filled left the document or sat in a closed layer, or the form of an inline validation left the document.
        A safe request that was redirected resolves ``dropped`` as well, with the address in ``location``, when the page the runtime opens for it has to wait.
        For a request with a ``turn`` that page always waits, since it opens only after the request has ended.
 

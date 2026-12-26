@@ -9,6 +9,7 @@ import { isPlainActivation } from "./events";
 import { writeHead } from "./head";
 import type { HeadPatch } from "./head";
 import type { Layers, LayersFactory, LayerStack, PopStateAdapter } from "./layers";
+import type { Navigation } from "./navigation";
 import {
   ATTR_BUSY,
   ATTR_LAYER,
@@ -16,22 +17,22 @@ import {
   ATTR_TOASTS,
   ATTR_ZONE,
   currentUrl,
-  fire,
+  holding,
   linkUrl,
   matching,
   pageKey,
   sameOrigin,
 } from "./protocol";
-import type { PartialError } from "./protocol";
+import type { Fire, PartialError } from "./protocol";
 
 /** The seams of the stack, the chunk factory and what the chunk is built with. */
 export interface StackDeps {
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   document?: Document;
   chunk: LazyModule<LayersFactory>;
   build: (factory: LayersFactory) => Layers;
   // A popstate with no layer open is still announced, the router may own it.
-  popped: () => void;
+  navigation: Pick<Navigation, "popped">;
   // The full visit a layer link falls back to when the chunk cannot load.
   navigate: (href: string) => void;
 }
@@ -53,6 +54,7 @@ export interface Stack extends LayerStack {
 /** Build the runtime's stack, the chunk's layers taking over every call once built. */
 export function createStack(deps: StackDeps): Stack {
   const doc = deps.document ?? document;
+  const { navigation } = deps;
   const factory = deps.chunk.get();
   let layers = factory && deps.build(factory);
   let built: Element | undefined;
@@ -63,14 +65,19 @@ export function createStack(deps: StackDeps): Stack {
     return (layers ??= loaded && deps.build(loaded));
   };
 
-  const resolveSelector: Stack["resolveSelector"] = (selector, root, ...page) =>
+  const resolveSelector: Stack["resolveSelector"] = (...lookup) =>
+    layers ? layers.resolveSelector(...lookup) : doc.querySelector(lookup[0]);
+
+  const showing: Stack["showing"] = (url) =>
     layers
-      ? layers.resolveSelector(selector, root, ...page)
-      : root.querySelector(selector);
+      ? layers.showing(url)
+      : pageKey(url, doc) === currentUrl(doc)
+        ? doc.body
+        : undefined;
 
   // A tray of the page wins top layer down, so the runtime builds one only as a fallback.
   function tray(): Element {
-    const found = resolveSelector(`[${ATTR_TOASTS}]`, doc);
+    const found = resolveSelector(`[${ATTR_TOASTS}]`);
     if (found !== null) return found;
     built = doc.createElement("div");
     built.setAttribute(ATTR_TOASTS, "");
@@ -105,7 +112,7 @@ export function createStack(deps: StackDeps): Stack {
     // Resolved before the chunk loads, an href naming no page of this origin refused.
     const url = href === undefined ? undefined : sameOrigin(href, doc);
     if (href !== undefined && url === undefined) {
-      fire(doc, deps.dispatch, "partial:error", {
+      deps.fire("partial:error", {
         kind: "op",
         op: "layer.open",
         error: new TypeError(`refused URL ${href}`),
@@ -118,9 +125,9 @@ export function createStack(deps: StackDeps): Stack {
   }
 
   const stack: Omit<Stack, "_reset"> = {
-    resolveZone: (name, ...rest) =>
-      resolveSelector(`[${ATTR_ZONE}="${CSS.escape(name)}"]`, ...rest),
+    resolveZone: (name, ...page) => resolveSelector(holding(ATTR_ZONE, name), ...page),
     resolveSelector,
+    showing,
     urlFor: (el) => layers?.urlFor(el) ?? currentUrl(doc),
     hostFor: (el) => layers?.hostFor(el),
     rewrite: (el, href) => layers?.rewrite(el, href) ?? true,
@@ -129,21 +136,15 @@ export function createStack(deps: StackDeps): Stack {
     // With no layer open the tags of the page on screen are written as they come.
     head(patch: HeadPatch, owner?: string, page?: Element) {
       if (layers) layers.head(patch, owner, page);
-      else if (owner === undefined || owner === currentUrl(doc)) writeHead(doc, patch);
+      else if (owner === undefined || showing(owner)) writeHead(doc, patch);
     },
-    showing: (url) =>
-      layers
-        ? layers.showing(url)
-        : pageKey(url, doc) === currentUrl(doc)
-          ? doc.body
-          : undefined,
     // textContent, never innerHTML, so a server toast string cannot smuggle markup.
     toast(text, variant) {
       const item = doc.createElement("div");
       item.setAttribute(ATTR_TOAST, variant);
       item.textContent = text;
       tray().append(item);
-      fire(doc, deps.dispatch, "next:toast", { text, variant, element: item });
+      deps.fire("next:toast", { text, variant, element: item });
       return item;
     },
     size: () => layers?.size() ?? 0,
@@ -162,7 +163,9 @@ export function createStack(deps: StackDeps): Stack {
       const controller = new AbortController();
       const { signal } = controller;
       target.addEventListener("click", onClick, { signal });
-      const stop = popstate.listen(() => (layers ? layers.popstate() : deps.popped()));
+      const stop = popstate.listen(() =>
+        layers ? layers.popstate() : navigation.popped(() => undefined),
+      );
       signal.addEventListener("abort", stop, { once: true });
       detach = () => controller.abort();
       return detach;

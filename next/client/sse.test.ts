@@ -10,18 +10,34 @@ import type {
   StreamMeta,
   VisibilityAdapter,
 } from "./sse";
-import { PlainWire, chunkModules, flush, manualVisibility } from "./test-doubles";
+import {
+  PlainWire,
+  chunkModules,
+  fireOf,
+  flush,
+  manualVisibility,
+  patchesAt,
+} from "./test-doubles";
 import { createCsrf } from "./csrf";
 import type { ApplyOptions, Envelope } from "./apply";
 import { createPartial } from "./partial";
 import type { Runtime } from "./partial";
-import { CONTENT_TYPE, HEADER_REQUEST_ID } from "./protocol";
+import { CONTENT_TYPE, HEADER_REQUEST_ID, currentUrl } from "./protocol";
+import type { Dispatch } from "./protocol";
 
 const made: Sse[] = [];
 
 // A stream observes the shared document until its reset, so each case drops its own.
-function createSse(deps: SseDeps): Sse {
-  const sse = buildSse(deps);
+function createSse({
+  dispatch,
+  ...deps
+}: Omit<SseDeps, "fire" | "pageUrl"> &
+  Partial<Pick<SseDeps, "pageUrl">> & { dispatch: Dispatch }): Sse {
+  const sse = buildSse({
+    pageUrl: () => currentUrl(document),
+    ...deps,
+    fire: fireOf(dispatch, deps.document),
+  });
   made.push(sse);
   return sse;
 }
@@ -924,7 +940,7 @@ describe("createSse", () => {
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: createCsrf({ mint: chunkModules.csrf }),
-      rememberRequestId: (id) => sse.remember(id),
+      echo: sse,
     });
     await wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
     const echoed = sent[0]!.get(HEADER_REQUEST_ID) ?? "";
@@ -945,8 +961,7 @@ describe("createSse", () => {
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: createCsrf({ mint: chunkModules.csrf }),
-      rememberRequestId: (id) => sse.remember(id),
-      forgetRequestId: (id) => sse.forget(id),
+      echo: sse,
       tunnel: (_target, init) => {
         const id = new Headers(init.headers).get(HEADER_REQUEST_ID) ?? "";
         return answer(() =>
@@ -1584,11 +1599,7 @@ describe("a stream while a layer is over the page", () => {
           target: { zone: name },
           html: zone(name, name === "sheet" ? sheet : "fresh"),
         }));
-        const response = new Response(envelope(ops), {
-          headers: { "content-type": CONTENT_TYPE },
-        });
-        Object.defineProperty(response, "url", { value: url });
-        return Promise.resolve(response);
+        return Promise.resolve(patchesAt(url, ops));
       },
     });
   });
@@ -1671,8 +1682,70 @@ describe("a stream while a layer is over the page", () => {
     expect(asked).toEqual(["sheet,cart"]);
   });
 
+  it("applies a frame whose listener takes the last container away", () => {
+    document.body.innerHTML = `<main>${STREAM}</main>${zone("a")}`;
+    runtime.partial.ready();
+    const main = document.querySelector("main")!;
+    runtime.partial.stream.on("room", "gone", () => {
+      main.innerHTML = '<p data-next-stream="/t/"></p>';
+      runtime.partial.mount([main]);
+    });
+    const ops = [
+      { op: "event", name: "gone" },
+      { op: "inner", target: { zone: "a" }, html: "new" },
+    ];
+    source.message(
+      JSON.stringify({ version: "", topic: "room", seq: 1, epoch: "e", ops }),
+    );
+    expect(text('[data-next-zone="a"]')).toBe("new");
+  });
+
+  it.each([
+    ["moved it to", false],
+    ["moved it to as it took the container away", true],
+  ])("titles the page at the address a listener of the frame %s", (_name, taken) => {
+    document.body.innerHTML = STREAM;
+    runtime.partial.ready();
+    runtime.partial.stream.on("room", "go", () => {
+      if (taken) document.body.innerHTML = "";
+      runtime.partial.apply(
+        JSON.parse(envelope([{ op: "url", action: "replace", href: "/feed/?room=2" }])),
+      );
+    });
+    const ops = [
+      { op: "event", name: "go" },
+      { op: "meta", title: "Room 2" },
+    ];
+    source.message(
+      JSON.stringify({ version: "", topic: "room", seq: 1, epoch: "e", ops }),
+    );
+    expect(document.title).toBe("Room 2");
+  });
+
+  it("titles no page with a frame whose listener closed the layer it was for", async () => {
+    await show("", STREAM, "/item/1/");
+    runtime.partial.stream.on("room", "gone", () =>
+      runtime.partial.layers.close({ dismiss: true }),
+    );
+    const ops = [
+      { op: "event", name: "gone" },
+      { op: "meta", title: "Item 1, sold" },
+    ];
+    source.message(
+      JSON.stringify({ version: "", topic: "room", seq: 1, epoch: "e", ops }),
+    );
+    expect(runtime.partial.layers.size()).toBe(0);
+    expect(document.title).toBe("Feed");
+  });
+
   it("closes no layer on the very address of its own page", async () => {
     await show(STREAM, "", "/feed/");
+    push({ op: "layer.close", dismiss: true });
+    expect(runtime.partial.layers.size()).toBe(1);
+  });
+
+  it("closes no layer when the page subscribed before the layer did", async () => {
+    await show(STREAM, STREAM, "/item/1/");
     push({ op: "layer.close", dismiss: true });
     expect(runtime.partial.layers.size()).toBe(1);
   });
@@ -1720,9 +1793,10 @@ describe("stream frame boundary", () => {
         applied.push(raw);
       },
       refresh: async () => undefined,
-      dispatch: (event, detail) => events.push({ event, detail }),
+      fire: fireOf((event, detail) => events.push({ event, detail })),
       transport,
       visibility: manualVisibility(),
+      pageUrl: () => currentUrl(document),
     });
     stream.scan(document);
     const bad = { topic: "a", seq: 1, epoch: "e", ops: [] };

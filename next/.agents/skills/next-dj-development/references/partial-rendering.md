@@ -285,7 +285,7 @@ The last column of the ordering is unique and no column is nullable. The pager o
 - `data-next-target` on a plain link does nothing. A link navigates, and a filter is a GET form.
 - A `{% form %}` in a loop needs `key=note.pk`, or a failed submission updates the first form of the list.
 - A script inside a modal passes the element it acts for, `Next.partial.submit({ action, data, from: button })`, and `Next.partial.fetch` takes `from` too. Without it the answer may fill a zone of the same name in another open page.
-- A form in a modal with `zone="note-list"` updates `note-list` of that modal only, even after the visitor closed it. To update a zone of the same name on the page under the modal, call `layer_close()` before `morph`.
+- A form in a modal with `zone="note-list"` updates `note-list` of that modal only. Once the visitor has closed the modal, the answer changes no `note-list` at all. To update a zone of the same name on the page under the modal, call `layer_close()` before `morph`.
 - `validate="off"` turns validation on, since only the presence of the argument counts. Leave it out.
 - A `<script>` in patched HTML never runs. Co-located component scripts load, and code binds with `Next.partial.onMount`, see [assets-and-javascript.md](assets-and-javascript.md).
 - A page whose body comes from `render()` has no zones and answers 400. Give it a `template.djx`.

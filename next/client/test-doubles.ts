@@ -2,7 +2,7 @@
 // from *.test.ts files, so the bundle built from next.ts never ships them.
 
 import { vi } from "vitest";
-import { defaultMove } from "./adapters";
+import { defaultClock, defaultHistory, defaultMove } from "./adapters";
 import { Applier } from "./apply";
 import type { ApplyDeps, LayerBridge } from "./apply";
 import { lazyChunk } from "./chunks";
@@ -11,15 +11,25 @@ import { mintCsrf } from "./csrf";
 import { createDirtyTracker } from "./dirty";
 import type { Fill } from "./drain";
 import { createForms } from "./forms";
+import type { Forms, FormsDeps } from "./forms";
 import { writeHead } from "./head";
 import { createLayers } from "./layers";
+import type { DialogAdapter, LayerDeps } from "./layers";
 import { createLeaves } from "./leave";
 import type { Leaves, LeavesDeps, SessionStore } from "./leave";
 import { createNavigation } from "./navigation";
 import type { Navigation, NavigationDeps } from "./navigation";
 import type { PartialRequest } from "./partial";
-import { REQUEST_TIMEOUT_MS, absolute, currentUrl } from "./protocol";
-import type { PageUrl } from "./protocol";
+import {
+  CONTENT_TYPE,
+  REQUEST_TIMEOUT_MS,
+  absolute,
+  currentUrl,
+  fire,
+  holding,
+  markBusy,
+} from "./protocol";
+import type { Dispatch, Fire, PageUrl } from "./protocol";
 import type { HistoryHost } from "./router";
 import { createSse } from "./sse";
 import { createTriggers } from "./triggers";
@@ -53,6 +63,12 @@ export function memorySession(): SessionStore {
 const nothing = (): undefined => undefined;
 const no = (): boolean => false;
 
+// The fire a module takes, over the recorder a suite reads as the bus.
+export const fireOf =
+  (dispatch: Dispatch = nothing, doc: Document = document): Fire =>
+  (...args) =>
+    fire(doc, dispatch, ...args);
+
 // The owner of the leaves over quiet loads. No leave counts as under way by default, so
 // a suite reads every load the runtime asks for.
 export function leavesOf(over: Partial<LeavesDeps> = {}): Leaves {
@@ -76,20 +92,28 @@ export const basePageOnly = (
   ...over,
 });
 
-type WireSeams = "fetch" | "dispatch" | "onEnvelope" | "csrf";
+type WireSeams = "fetch" | "onEnvelope" | "csrf";
 
 // The wire of a page with no version, stream, tunnel or layer. It takes a request as a
-// caller spells it, so a suite writes its paths plainly.
+// caller spells it, so a suite writes its paths plainly, and its events reach the
+// recorder alone.
 export class PlainWire extends Wire {
-  constructor(over: Partial<WireDeps> & Pick<WireDeps, WireSeams>) {
+  constructor({
+    dispatch,
+    ...over
+  }: Partial<Omit<WireDeps, "fire">> &
+    Pick<WireDeps, WireSeams> & { dispatch: Dispatch }) {
     super({
+      fire(event, detail) {
+        dispatch(event, detail);
+        return true;
+      },
       timeout: () => REQUEST_TIMEOUT_MS,
       leaves: leavesOf(),
       mutation: nothing,
       version: () => "",
       dirtySnapshot: () => 0,
-      rememberRequestId: nothing,
-      forgetRequestId: nothing,
+      echo: { remember: nothing, forget: nothing },
       tunnel: nothing,
       layers: () => basePageOnly(),
       reader: nothing,
@@ -159,14 +183,17 @@ export function manualVisibility(): VisibilityAdapter & {
   };
 }
 
-const select = (selector: string, root: ParentNode): Element | null =>
-  root.querySelector(selector);
+// The lookup of a page with no layer, the first match of the document.
+export const selectorIn: LayerBridge["resolveSelector"] = (selector) =>
+  document.querySelector(selector);
+export const zoneIn: LayerBridge["resolveZone"] = (name) =>
+  selectorIn(holding("data-next-zone", name));
 
 export function stubBridge(overrides: Partial<LayerBridge> = {}): LayerBridge {
   return {
-    resolveZone: (name, root) => select(`[data-next-zone="${name}"]`, root),
-    resolveSelector: select,
-    open: vi.fn<LayerBridge["open"]>(),
+    resolveZone: zoneIn,
+    resolveSelector: selectorIn,
+    open: vi.fn<LayerBridge["open"]>(() => Promise.resolve()),
     close: vi.fn<LayerBridge["close"]>(),
     head: vi.fn<LayerBridge["head"]>(),
     toast: vi.fn<LayerBridge["toast"]>(() => document.createElement("div")),
@@ -178,13 +205,15 @@ export function stubBridge(overrides: Partial<LayerBridge> = {}): LayerBridge {
 export function applierOf({
   dev = false,
   ...over
-}: Partial<Omit<ApplyDeps, "dev">> & { dev?: boolean } = {}): Applier {
+}: Partial<Omit<ApplyDeps, "dev" | "fire">> & { dev?: boolean } = {}): Applier {
   const doc = over.document ?? document;
   const bridge = stubBridge({
-    resolveZone: (name, root) => select(`[data-next-zone="${CSS.escape(name)}"]`, root),
+    resolveZone: (name) => doc.querySelector(holding("data-next-zone", name)),
+    resolveSelector: (selector) => doc.querySelector(selector),
     head: (patch) => writeHead(doc, patch),
   });
   return new Applier({
+    fire: fireOf(over.dispatch, doc),
     dispatch: nothing,
     mergeContext: nothing,
     dev: () => dev,
@@ -210,21 +239,75 @@ export function applierOf({
   });
 }
 
-// A navigation whose reload is a no-op, as jsdom loads no document.
-export const navigationOf = (over: Partial<NavigationDeps> = {}): Navigation =>
-  createNavigation({ dispatch: nothing, reload: nothing, ...over });
+// A navigation of a page with no layer whose reload is a no-op, as jsdom loads no
+// document.
+export const navigationOf = ({
+  dispatch,
+  ...over
+}: Partial<Omit<NavigationDeps, "fire">> & { dispatch?: Dispatch } = {}): Navigation =>
+  createNavigation({
+    fire: fireOf(dispatch, over.document),
+    reload: nothing,
+    history: defaultHistory(),
+    pageUrl: () => currentUrl(over.document ?? document),
+    ...over,
+  });
+
+// The forms of a page with no layer, whose address bar always follows a filter.
+export const formsOf = (
+  over: Partial<FormsDeps> & Pick<FormsDeps, "fetch" | "abort">,
+): Forms =>
+  createForms({
+    document,
+    clock: defaultClock(),
+    history: defaultHistory(),
+    rewrite: () => true,
+    pageUrl: () => currentUrl(document),
+    ...over,
+  });
+
+// What the runtime gives the layers beside their fetch, dialog and navigation.
+export const layerSeams = {
+  refresh: nothing,
+  take: nothing,
+  abort: nothing,
+  sweep: nothing,
+  mark: markBusy,
+} satisfies Partial<LayerDeps>;
+
+// A modality that only sets and drops the open mark, as the native one does.
+export const markingDialog: DialogAdapter = {
+  open(dialog) {
+    dialog.setAttribute("open", "");
+    return () => dialog.removeAttribute("open");
+  },
+};
+
+// An envelope as the server answers it at url, which a constructed Response lacks.
+export function patchesAt(url: string, ops: unknown[]): Response {
+  const response = new Response(
+    JSON.stringify({ version: "", ops, assets: [], form: null }),
+    { headers: { "content-type": CONTENT_TYPE } },
+  );
+  Object.defineProperty(response, "url", { value: url });
+  return response;
+}
 
 // The triggers of a page with no layer, pager or dev channel.
-export function triggersOf(
-  over: Partial<TriggerDeps> & Pick<TriggerDeps, "fetch" | "abort" | "zones">,
-): Triggers {
+export function triggersOf({
+  dispatch,
+  ...over
+}: Partial<Omit<TriggerDeps, "fire">> &
+  Pick<TriggerDeps, "fetch" | "abort" | "zones"> & { dispatch?: Dispatch }): Triggers {
   const doc = over.document ?? document;
   return createTriggers({
     page: (_link, request) => over.fetch(request),
     locked: no,
+    history: defaultHistory(),
+    rewrite: () => true,
     pageUrl: () => currentUrl(doc),
     diagnostics: nothing,
-    dispatch: nothing,
+    fire: fireOf(dispatch, doc),
     ...over,
   });
 }
@@ -242,7 +325,7 @@ export function landed<T>(value: T): LazyModule<T> {
 export function unloaded<T>(key: string): Lazy<T> & { tags(): number } {
   const chunk = lazyChunk<T>(
     {
-      dispatch: () => undefined,
+      fire: fireOf(),
       nonce: undefined,
       context: () => ({ $chunks: { [key]: `/static/next/next.${key}.min.js` } }),
     },

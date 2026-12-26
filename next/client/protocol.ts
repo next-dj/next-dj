@@ -16,6 +16,7 @@ import {
   MAX_POLL_MS,
   MIN_POLL_MS,
 } from "./protocol.gen";
+import type { Outcome } from "./wire";
 
 export * from "./protocol.gen";
 
@@ -192,6 +193,12 @@ export type RequestKind =
   | "routes"
   | "document";
 
+/** The outcome of a request no envelope was applied for. */
+export const none = (status: Outcome["status"]): Outcome => ({
+  status,
+  applied: false,
+});
+
 /** The transport a request may ride, `any` letting a POST go over the open socket. */
 export type WireTransport = "http" | "any";
 
@@ -306,10 +313,20 @@ export function pageKey(url: string, doc: Document): string {
   return target?.origin === doc.location.origin ? target.pathname + target.search : url;
 }
 
+/** Send an event on the Next.on bus alone, unseen by the listeners of the document. */
+export type Dispatch = (event: string, detail: Record<string, unknown>) => void;
+
+/** Fire an event on the document, then on the bus, false when a listener vetoed. */
+export type Fire = (
+  event: string,
+  detail: Record<string, unknown>,
+  cancelable?: boolean,
+) => boolean;
+
 /** Fire a runtime event on the document and on the Next.on bus alike. */
 export function fire(
   doc: Document,
-  dispatch: (event: string, detail: Record<string, unknown>) => void,
+  dispatch: Dispatch,
   event: string,
   detail: Record<string, unknown>,
   cancelable = false,
@@ -341,6 +358,10 @@ export function newId(): string {
   return impl?.randomUUID ? impl.randomUUID() : `${Date.now()}-${uid()}`;
 }
 
+/** The selector of an attribute that holds exactly this value, however it is spelled. */
+export const holding = (attribute: string, value: string): string =>
+  `[${attribute}="${CSS.escape(value)}"]`;
+
 /** Match a selector across a subtree in document order, the root first. */
 export function matching(root: ParentNode, selector: string): Element[] {
   const found = Array.from(root.querySelectorAll(selector));
@@ -363,7 +384,7 @@ export const screenKey = (el: Element | undefined, name: string): string =>
   `${el?.closest(LAYER)?.getAttribute(ATTR_DIALOG) ?? ""} ${name}`;
 
 /** A URL without its fragment, the page identity a navigation and a prefetch share. */
-export const bare = (href: string): string => href.replace(/#.*/s, "");
+export const bare = <T extends string>(href: T): T => href.replace(/#.*/s, "") as T;
 
 /** The media type of a response, its content-type without parameters. */
 export const mime = (response: Response): string =>

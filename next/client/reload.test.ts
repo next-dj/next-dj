@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BeforeApply } from "./apply";
 import { createPartial } from "./partial";
 import type { Runtime } from "./partial";
-import { CONTENT_TYPE, isBusy, markBusy } from "./protocol";
+import { isBusy, markBusy } from "./protocol";
 import { createReload } from "./reload";
-import { applierOf, chunkModules } from "./test-doubles";
+import { applierOf, chunkModules, patchesAt } from "./test-doubles";
 
 let controller: AbortController;
 let fallbacks: WeakMap<Element, string>;
@@ -761,12 +761,7 @@ describe("a zone of the page under a layer of the same name", () => {
       fetch: (url) => {
         const { pathname } = new URL(url);
         const html = `<div data-next-zone="a" ${RELOADING}>${pathname}</div>`;
-        const ops = [{ op: "morph", target: { zone: "a" }, html }];
-        const response = new Response(
-          JSON.stringify({ version: "", ops, assets: [], form: null }),
-          { headers: { "content-type": CONTENT_TYPE } },
-        );
-        Object.defineProperty(response, "url", { value: url });
+        const response = patchesAt(url, [{ op: "morph", target: { zone: "a" }, html }]);
         return new Promise((resolve) => land.set(pathname, () => resolve(response)));
       },
     });

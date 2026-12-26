@@ -11,13 +11,13 @@ import {
   SERVER_TIME,
   TOPIC,
   asString,
-  currentUrl,
+  holding,
   isRecord,
   matching,
   pageOf,
 } from "./protocol";
 import type { ApplyOptions } from "./apply";
-import type { PartialError } from "./protocol";
+import type { Fire, PartialError } from "./protocol";
 
 // A shorter flip re-GETs nothing for a stream that cannot tell what it missed, so
 // flicking between tabs does not storm the server.
@@ -74,12 +74,12 @@ export interface StreamDeps {
   parse?: (body: string) => unknown;
   // Mark comma-joined zone names stale, settled once the GETs they caused are.
   refresh: (names: string) => Promise<void>;
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   document?: Document;
   transport: Transport;
   visibility?: VisibilityAdapter;
-  // The owning page of a container from the layer stack, else the address bar.
-  pageUrl?: (el: Element) => string;
+  // The address of the page a container is on.
+  pageUrl: (el: Element) => string;
   // The monotonic clock the resume gate reads to measure the hidden span.
   now?: () => number;
   // Told when a hello names another wire protocol, the runtime then reloads once.
@@ -160,7 +160,6 @@ export function createStream(deps: StreamDeps): Stream {
   const transport = deps.transport;
   const visibility = deps.visibility ?? defaultVisibility();
   const now = deps.now ?? (() => Date.now());
-  const pageUrl = deps.pageUrl ?? (() => currentUrl(doc));
   // Keyed by url so a re-scan of a re-inserted container opens no second stream.
   const connections = new Map<string, Connection>();
   // A ring of the last ECHO_LIMIT own ids, true once an echo was dropped for the id.
@@ -200,7 +199,7 @@ export function createStream(deps: StreamDeps): Stream {
   ): void {
     if (connection.state === state) return;
     connection.state = state;
-    deps.dispatch("next:stream-state", {
+    deps.fire("next:stream-state", {
       url: connection.url,
       transport: connection.control.transport ?? transport.name,
       state,
@@ -221,10 +220,10 @@ export function createStream(deps: StreamDeps): Stream {
     const pages = [...owners].map(pageOf).reverse();
     return {
       page: pageOf(first),
-      owner: pageUrl(first),
+      owner: deps.pageUrl(first),
       pages: {
         get(zone) {
-          const zones = matching(doc, `[${ATTR_ZONE}="${CSS.escape(zone)}"]`);
+          const zones = matching(doc, holding(ATTR_ZONE, zone));
           const held = zones.map(pageOf);
           return pages.find((page) => held.includes(page));
         },
@@ -260,7 +259,7 @@ export function createStream(deps: StreamDeps): Stream {
       resyncing += 1;
       deps.refresh(names.join()).then(settled, settled);
     }
-    for (const gap of gaps) deps.dispatch("next:stream-gap", gap);
+    for (const gap of gaps) deps.fire("next:stream-gap", gap);
   }
 
   // False for a duplicate. An empty epoch is a never-published topic, not a restart.
@@ -301,7 +300,7 @@ export function createStream(deps: StreamDeps): Stream {
     try {
       raw = JSON.parse(data);
     } catch (error) {
-      deps.dispatch("partial:error", {
+      deps.fire("partial:error", {
         kind: "parse",
         body: data,
         error,
@@ -391,7 +390,7 @@ export function createStream(deps: StreamDeps): Stream {
     try {
       onMessage(connection, data);
     } catch (error) {
-      deps.dispatch("partial:error", {
+      deps.fire("partial:error", {
         kind: "parse",
         body: typeof data === "string" ? data : JSON.stringify(data),
         error,
@@ -400,6 +399,9 @@ export function createStream(deps: StreamDeps): Stream {
   }
 
   function onMessage(connection: Connection, data: PatchesData): void {
+    // Read ahead of the listeners of the frame, as one may take the container away. One
+    // that moves the address of its page moves the frame along.
+    const context = contextOf(connection);
     const raw: unknown =
       typeof data === "string" ? (deps.parse ?? JSON.parse)(data) : data;
     if (isRecord(raw)) {
@@ -436,7 +438,8 @@ export function createStream(deps: StreamDeps): Stream {
               }
             }
           }
-          deps.apply(raw, contextOf(connection));
+          if (context.page.isConnected) context.owner = deps.pageUrl(context.page);
+          deps.apply(raw, context);
         } finally {
           currentMeta = undefined;
         }
@@ -444,14 +447,14 @@ export function createStream(deps: StreamDeps): Stream {
       }
       if (isEcho(asString(raw.request_id))) return;
     }
-    deps.apply(raw, contextOf(connection));
+    deps.apply(raw, context);
   }
 
   // A fatal error evicts the connection and fires partial:error once, a transient one
   // is left to the native reconnect so no toast spins on every retry.
   function onError(connection: Connection, code?: string): void {
     detachConnection(connection, code);
-    deps.dispatch("partial:error", {
+    deps.fire("partial:error", {
       kind: "network",
       error: code ?? null,
     } satisfies PartialError);

@@ -22,8 +22,6 @@ import {
 } from "./protocol";
 import type { Outcome } from "./wire";
 
-const BATCH = ATTR_BATCH;
-
 export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend" | "backoff">;
 
 // The page token a batch of rows came with, null for the first page.
@@ -33,7 +31,6 @@ export function createMore(
   { partial, serve, amend, backoff }: MoreHost,
   listening: AddEventListenerOptions = {},
 ): void {
-  const doc = document;
   // The latest load of each link target still in flight or waiting to retry, so the
   // link its answer mounts stamps no row ahead of the batch.
   const loading = new Map<string, object>();
@@ -44,11 +41,13 @@ export function createMore(
 
   // The list and its links sit on one page, so one of another page is never theirs.
   const zoneOf = (name: string, page: Element): Element | null =>
-    partial.layers.resolveZone(name, doc, page, true);
+    partial.layers.resolveZone(name, page, true);
 
   // Mark the rows each token brought, spread evenly when one answer carries several.
   function stamp(zone: Element, tokens: Token[]): void {
-    const rows = Array.from(zone.children).filter((row) => !row.hasAttribute(BATCH));
+    const rows = Array.from(zone.children).filter(
+      (row) => !row.hasAttribute(ATTR_BATCH),
+    );
     let at = -1;
     rows.forEach((row, i) => {
       const index = Math.floor((i * tokens.length) / rows.length);
@@ -56,14 +55,14 @@ export function createMore(
         at = index;
         backs.set(`${++batch}`, tokens[index]);
       }
-      row.setAttribute(BATCH, `${batch}`);
+      row.setAttribute(ATTR_BATCH, `${batch}`);
     });
   }
 
   // Drop whole batches off the top past the limit, keeping the scroll where it was.
   function prune(zone: Element, list: string, param: string, limit: number): void {
     const rows = Array.from(zone.children);
-    const stamps = rows.map((row) => row.getAttribute(BATCH));
+    const stamps = rows.map((row) => row.getAttribute(ATTR_BATCH));
     let cut = 0;
     for (let i = 1; i < rows.length && rows.length - cut > limit; i++)
       if (stamps[i] !== stamps[i - 1]) cut = i;
@@ -143,8 +142,8 @@ export function createMore(
     const zone = zoneOf(list, page);
     if (outcome.status !== "ok" || zone === null) return outcome;
     if (less) {
-      const top = zone.querySelector(`:scope>[${BATCH}]`);
-      if (top) backs.set(top.getAttribute(BATCH), token);
+      const top = zone.querySelector(`:scope>[${ATTR_BATCH}]`);
+      if (top) backs.set(top.getAttribute(ATTR_BATCH), token);
       stamp(zone, [null]);
       return outcome;
     }

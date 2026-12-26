@@ -6,7 +6,7 @@ import { defaultClock } from "./adapters";
 import type { Asset, AssetLoad } from "./apply";
 import type { Act, Leaves } from "./leave";
 import { ATTR_STREAMED, assetKey, scriptNonce } from "./protocol";
-import type { PartialError } from "./protocol";
+import type { Fire, PartialError } from "./protocol";
 import type { Clock } from "./wire";
 
 const CSS_TIMEOUT_MS = 3000;
@@ -28,7 +28,7 @@ export type LinkLoader = (
 
 /** The injectable seams of createAssets, a platform one defaulting to its adapter. */
 export interface AssetsDeps {
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   document?: Document;
   clock?: Clock;
   // Absent, the default inserts a real <link>.
@@ -198,7 +198,7 @@ export function createAssets(deps: AssetsDeps): Assets {
   }
 
   function fail(message: string, zones?: string[]): void {
-    deps.dispatch("partial:error", {
+    deps.fire("partial:error", {
       kind: "asset",
       error: new Error(message),
       ...(zones === undefined ? {} : { zones }),

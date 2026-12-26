@@ -86,7 +86,7 @@ function viewObserver(): IntersectionAdapter & {
   };
 }
 
-function makeTriggers(over: Partial<TriggerDeps> = {}): {
+function makeTriggers(over: Partial<Parameters<typeof triggersOf>[0]> = {}): {
   triggers: Triggers;
   requests: Request[];
   aborted: (string | Element)[];
@@ -1271,8 +1271,8 @@ describe("browser defaults the triggers leave alone", () => {
     });
   });
 
-  it.each([["get"], ["dialog"]])(
-    "leaves a submit whose button asks for formmethod=%s to the browser",
+  it.each([["get"], ["dialog"], [""]])(
+    "leaves a submit whose button asks for formmethod=%j to the browser",
     (method) => {
       document.body.innerHTML = FORM;
       const button = document.querySelector("button")!;

@@ -3,7 +3,8 @@
 // shared cache carries the undecided state. Only the visitor's choice grants more
 // than the necessary category.
 
-import { ATTR_CONSENTED, asString, fire, isRecord, matching } from "./protocol";
+import { ATTR_CONSENTED, asString, isRecord, matching } from "./protocol";
+import type { Fire } from "./protocol";
 
 const NECESSARY = "necessary";
 const DEFAULT_COOKIE = "next_consent";
@@ -41,7 +42,7 @@ export interface Consent {
 }
 
 export interface ConsentDeps {
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   document?: Document;
   reload: () => void;
   now?: () => number;
@@ -177,7 +178,7 @@ export function createConsent(deps: ConsentDeps): Consent {
     decided = true;
     persist();
     reveal([doc]);
-    fire(doc, deps.dispatch, "next:consent", { ...state(changed, false) });
+    deps.fire("next:consent", { ...state(changed, false) });
     deps.onChange?.();
     // A revoked script keeps running until the page unloads, so only a reload stops it.
     if (opts.reload === true && changed.length > 0) deps.reload();
@@ -219,7 +220,7 @@ export function createConsent(deps: ConsentDeps): Consent {
       reveal([doc]);
     },
     _announce() {
-      fire(doc, deps.dispatch, "next:consent", { ...state([], true) });
+      deps.fire("next:consent", { ...state([], true) });
     },
     _reveal: reveal,
     _allows: allows,

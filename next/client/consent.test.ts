@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createConsent } from "./consent";
+import { fireOf } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -32,7 +33,7 @@ function makeConsent(config: unknown = CONFIG) {
   const reload = vi.fn();
   const onChange = vi.fn();
   const consent = createConsent({
-    dispatch: (event, detail) => dispatched.push({ event, detail }),
+    fire: fireOf((event, detail) => dispatched.push({ event, detail })),
     reload,
     onChange,
     now: () => 1_700_000_000_500,
@@ -204,7 +205,7 @@ describe("consent without a payload", () => {
 
   it("defaults the clock and document", () => {
     const consent = createConsent({
-      dispatch: () => undefined,
+      fire: fireOf(),
       reload: () => undefined,
     });
     consent.acceptAll();
@@ -227,7 +228,7 @@ describe("consent without a payload", () => {
       querySelectorAll: () => [],
     } as unknown as Document;
     const consent = createConsent({
-      dispatch: () => undefined,
+      fire: fireOf(undefined, stub),
       document: stub,
       reload,
     });
@@ -377,7 +378,7 @@ describe("consented markup", () => {
       '<!--/next-consented--></div><p id="second"></p></template><!--/next-consented-->';
     const revealed: Element[][] = [];
     const consent = createConsent({
-      dispatch: () => undefined,
+      fire: fireOf(),
       reload: () => undefined,
       onReveal: (nodes) => revealed.push([...nodes]),
     });

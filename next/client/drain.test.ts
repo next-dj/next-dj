@@ -9,8 +9,10 @@ import {
   applierOf,
   basePageOnly,
   fill,
+  fireOf,
   leavesOf,
   manualFrames,
+  zoneIn,
 } from "./test-doubles";
 
 interface Dispatched {
@@ -343,7 +345,7 @@ describe("applying a chunk", () => {
     vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
     const loaded: string[] = [];
     const assets = createAssets({
-      dispatch: () => undefined,
+      fire: fireOf(),
       document,
       loadLink: (url, _nonce, done) => {
         loaded.push(url);
@@ -384,10 +386,7 @@ describe("the generation guard", () => {
         Promise.resolve({ envelope: raw as Envelope, ok: true, nodes: touched }),
       csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
       timeout: () => 0,
-      layers: () =>
-        basePageOnly({
-          resolveZone: (name, root) => root.querySelector(`[data-next-zone="${name}"]`),
-        }),
+      layers: () => basePageOnly({ resolveZone: zoneIn }),
     });
   }
 

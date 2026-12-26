@@ -775,8 +775,20 @@ describe("layer flow through the partial surface", () => {
           await flush();
           expect(location.pathname + location.search).toBe("/feed/?q=x");
           expect(origins()).toEqual(["/feed/", "/feed/?q=x"]);
+          partial.layers.close({ dismiss: true });
+          expect(origins()).toEqual(["/feed/"]);
         },
       );
+
+      it("while the filter of the page moves it under a layer without one", async () => {
+        document.body.insertAdjacentHTML("beforeend", FILTER);
+        await partial.layers.open(null, undefined, "record");
+        document
+          .querySelector("[name=q]")!
+          .dispatchEvent(new Event("input", { bubbles: true }));
+        expect(location.pathname + location.search).toBe("/feed/?q=x");
+        expect(origins()).toEqual(["/feed/?q=x"]);
+      });
 
       it("so a form in the layer keeps the one a refresh of the layer GETs", async () => {
         await open(
@@ -854,6 +866,7 @@ describe("layer flow through the partial surface", () => {
         await flush();
         expect(calls).toHaveLength(1);
         partial.layers.close({ dismiss: true });
+        dispatched.length = 0;
         return answer;
       }
 
@@ -871,7 +884,7 @@ describe("layer flow through the partial surface", () => {
         await answer([op], meta);
         expect(typed()).toBe("typed");
         const applied = dispatched.filter((d) => d.event === "partial:applied");
-        expect(applied.at(-1)!.detail.ok).toBe(true);
+        expect(applied.map(({ detail }) => detail.ok)).toEqual([true]);
       });
 
       it.each([

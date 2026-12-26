@@ -24,6 +24,7 @@ import {
   leavesOf,
   manualFrames,
   manualPollClock,
+  zoneIn,
 } from "./test-doubles";
 import type { Outcome, StreamReader } from "./wire";
 
@@ -191,10 +192,7 @@ function harness(
     csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
     timeout: () => options.timeout ?? 0,
     ...(options.active === undefined ? {} : { active: options.active }),
-    layers: () =>
-      basePageOnly({
-        resolveZone: (name, root) => root.querySelector(`[data-next-zone="${name}"]`),
-      }),
+    layers: () => basePageOnly({ resolveZone: zoneIn }),
     reader: () => (options.stream === false ? undefined : read),
   });
   const events = (name: string): Record<string, unknown>[] =>

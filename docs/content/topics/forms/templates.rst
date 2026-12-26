@@ -109,7 +109,8 @@ The tag compiles each one to a ``data-next-*`` attribute the client runtime read
    * - ``key``
      - ``data-next-key``
      - The match key that names the form instance among repeated forms, so the answer to a submission or an inline validation lands on the copy that sent it.
-       The value stays the same from one render of a form to the next, across the steps of a wizard too, because an answer whose form carries another key changes nothing and fires ``partial:error``.
+       The value stays the same from one render of a form to the next, across the steps of a wizard too, because the client matches an answer to a form by it.
+       Without ``zone=`` an answer that renders the form under another key changes nothing and fires ``partial:error``.
 
 See :doc:`/content/ref/partial-protocol` for the attribute semantics and :doc:`/content/topics/partial-rendering/index` for the topic.
 

@@ -2,16 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Applier, HistoryAdapter } from "./apply";
 import { createLayers } from "./layers";
 import type { PopStateAdapter } from "./layers";
-import { createPartial } from "./partial";
-import type { Runtime } from "./partial";
-import { CONTENT_TYPE, markBusy, pageKey, pageOf } from "./protocol";
+import { pageKey, pageOf } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
 import type { Navigation } from "./navigation";
 import {
   applierOf,
   chunkModules,
+  fireOf,
   landed,
+  layerSeams,
   navigationOf,
   resolved,
   triggersOf,
@@ -86,12 +86,13 @@ describe("the commit phase", () => {
     });
     const manual = manualPopstate();
     back = manual.back;
+    const fire = fireOf(dispatch);
     layers = createStack({
-      dispatch,
+      fire,
       chunk: landed(createLayers),
       build: (factory) =>
         factory({
-          dispatch,
+          fire,
           fetch: async (request) =>
             void applier.apply(
               envelope([
@@ -107,13 +108,12 @@ describe("the commit phase", () => {
                 page: pageOf(request.from),
               },
             ),
-          refresh: () => undefined,
+          ...layerSeams,
           document,
           dialog: { open: () => () => undefined },
           navigation,
-          mark: markBusy,
         }),
-      popped: () => navigation.popped(() => undefined),
+      navigation,
       navigate: () => undefined,
     });
     layers.install(document, manual.popstate);
@@ -420,6 +420,15 @@ describe("the commit phase", () => {
     expect(reloads).toBe(1);
   });
 
+  it("a fragment pop under such a layer keeps the page a script moved before it", async () => {
+    navigation.asHistory().push(resolved("/feed/?page=2"));
+    window.history.pushState(null, "", "/feed/?tab=2");
+    await layers.open(null);
+    window.history.replaceState(null, "", "/feed/?tab=2#top");
+    back();
+    expect(reloads).toBe(0);
+  });
+
   it("a fragment-only pop neither reloads nor announces", () => {
     window.history.replaceState(null, "", "/feed/#top");
     back();
@@ -637,101 +646,6 @@ describe("the origin of the forms on a page whose address moves", () => {
   });
 });
 
-describe("the origin of the forms on a page and in a layer over it", () => {
-  let runtime: Runtime;
-  let back: () => void;
-  let sheet: string;
-
-  const form = (id: string, origin: string): string =>
-    `<form id="${id}"><input type="hidden" name="_next_form_origin" ` +
-    `value="${origin}"></form>`;
-  const FILTER =
-    '<form action="/feed/" data-next-target="rows" data-next-trigger="change">' +
-    '<input name="q" value="x"></form><div data-next-zone="rows"></div>';
-
-  beforeEach(() => {
-    window.history.replaceState(null, "", "/feed/");
-    document.body.innerHTML = form("page", "/feed/");
-    const manual = manualPopstate();
-    back = manual.back;
-    runtime = createPartial({
-      ...chunkModules,
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-    });
-    runtime.partial._configure({
-      document,
-      navigate: () => undefined,
-      reload: () => undefined,
-      popstate: manual.popstate,
-      dialog: {
-        open: (dialog) => {
-          dialog.setAttribute("open", "");
-          return () => dialog.removeAttribute("open");
-        },
-      },
-      fetch: (url, init) => {
-        const zone = new Headers(init.headers).get("X-Next-Zone");
-        const html = `<div data-next-zone="${zone}">${zone === "sheet" ? sheet : ""}</div>`;
-        const response = new Response(
-          JSON.stringify(envelope([{ op: "morph", target: { zone }, html }])),
-          { headers: { "content-type": CONTENT_TYPE } },
-        );
-        Object.defineProperty(response, "url", { value: url });
-        return Promise.resolve(response);
-      },
-    });
-  });
-
-  afterEach(() => {
-    runtime.partial._reset();
-    window.history.replaceState(null, "", "/");
-  });
-
-  // Open a layer on an address of the page's path, its form rendered at that address.
-  function open(href: string): Promise<void> {
-    sheet = FILTER + form("layer", href);
-    return runtime.partial.layers.open(null, href, "sheet");
-  }
-
-  const originOf = (id: string): string =>
-    document.querySelector<HTMLInputElement>(`#${id} input`)!.value;
-
-  it("stays on the page as a layer opens and as Back closes it", async () => {
-    await open("/feed/?item=1");
-    expect(location.search).toBe("?item=1");
-    expect(originOf("page")).toBe("/feed/");
-    window.history.replaceState(null, "", "/feed/");
-    back();
-    expect(runtime.partial.layers.size()).toBe(0);
-    expect(originOf("page")).toBe("/feed/");
-  });
-
-  it.each(["/feed/?item=1", "/feed/"])(
-    "follows the filter of a layer on %s in that layer alone",
-    async (href) => {
-      await open(href);
-      document
-        .querySelector('dialog [name="q"]')!
-        .dispatchEvent(new Event("change", { bubbles: true }));
-      expect(location.pathname + location.search).toBe("/feed/?q=x");
-      expect(originOf("layer")).toBe("/feed/?q=x");
-      expect(originOf("page")).toBe("/feed/");
-      runtime.partial.layers.close({ dismiss: true });
-      expect(originOf("page")).toBe("/feed/");
-    },
-  );
-
-  it("keeps the address a refresh of the layer asks for under a url op", async () => {
-    await open("/feed/?item=1");
-    runtime.partial.apply(envelope([{ op: "url", href: "/feed/?item=1&step=2" }]));
-    expect(location.search).toBe("?item=1&step=2");
-    const field = document.querySelector("#layer input")!;
-    expect(originOf("layer")).toBe("/feed/?item=1");
-    expect(originOf("layer")).toBe(runtime.partial.layers.urlFor(field));
-  });
-});
-
 describe("the history view of the navigation", () => {
   afterEach(() => {
     window.history.replaceState(null, "", "/");
@@ -802,8 +716,10 @@ describe("the history entries the navigation writes", () => {
     navigation.popped(() => undefined);
     expect(reloads).toBe(0);
     expect(dispatched).toEqual([]);
+    expect(navigation.left()).toBe("/a/");
     const commit = navigation.begin();
     commit.claim("/x/");
+    expect(navigation.left()).toBeUndefined();
     commit.write({ href: resolved("/x/"), action: "replace" });
     commit.end();
     expect(dispatched).toEqual([

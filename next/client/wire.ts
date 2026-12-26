@@ -4,6 +4,7 @@
 import {
   ACCEPT,
   ATTR_BOUNDARY,
+  ATTR_ZONE,
   CONTENT_TYPE,
   EVENT_STREAM,
   HEADER_ACCEPT,
@@ -21,9 +22,11 @@ import {
   asUrl,
   bare,
   bounded,
+  holding,
   markBusy,
   mime,
   newId,
+  none,
   now,
   pageKey,
   pageOf,
@@ -33,11 +36,18 @@ import {
   stamp,
   stamped,
 } from "./protocol";
-import type { PageUrl, PartialError, RequestKind, WireTransport } from "./protocol";
+import type {
+  Fire,
+  PageUrl,
+  PartialError,
+  RequestKind,
+  WireTransport,
+} from "./protocol";
 import { defaultClock, defaultFetch } from "./adapters";
 import type { Applied, ApplyOptions, BeforeApply, Envelope } from "./apply";
 import type { LayerStack } from "./layers";
 import type { Act, Leaves } from "./leave";
+import type { Sse } from "./sse";
 
 const SAFE_METHODS = new Set(["GET", "HEAD"]);
 // The first backoff a breaker opens for without a Retry-After, doubled on each overload
@@ -56,11 +66,6 @@ export interface Outcome {
   location?: string | undefined;
   boundaries?: string[];
 }
-
-export const none = (status: Outcome["status"]): Outcome => ({
-  status,
-  applied: false,
-});
 
 export interface Settled {
   zones: string[];
@@ -176,23 +181,16 @@ export interface WireRequest {
 type Unsent = Pick<WireRequest, "zone" | "boundaries"> & { url: string };
 
 /** What a recognised envelope arrives with, read by name like ApplyOptions. */
-export interface EnvelopeOptions {
+export interface EnvelopeOptions extends Required<
+  Omit<ApplyOptions, "styled" | "before" | "done">
+> {
   response: Response;
   // The dirty counter at fetch time, so a field touched later survives its response.
   snapshot: number;
-  key: string | null | undefined;
-  // The URL a safe zone GET fetched, or the page a mutation was submitted from.
-  owner: string | undefined;
-  // The page the request was sent from, absent for a caller that named none.
-  page: Element | undefined;
-  // The page each zone the request named was found on.
   pages: ReadonlyMap<string, Element>;
   visit: NonNullable<ApplyOptions["visit"]>;
-  load: ApplyOptions["load"];
-  leads: ApplyOptions["leads"];
   zones: string[];
   isCurrent: (zone?: string) => boolean;
-  inspect?: ((detail: BeforeApply) => void) | undefined;
 }
 
 export type EnvelopeHandler = (
@@ -239,7 +237,7 @@ export interface WireDeps {
   leaves: Leaves;
   // Told of each mutation as it starts, its outcome through the returned function.
   mutation: (act: Act | undefined) => ((outcome: Outcome) => void) | undefined;
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   onEnvelope: EnvelopeHandler;
   version: () => string;
   csrf: CsrfSource;
@@ -248,11 +246,9 @@ export interface WireDeps {
   // Harness seam: invalidates in-flight work when the owning runtime is rebuilt. Every
   // read of it is a TEST statement, so no shipped bundle carries the check.
   active?: () => boolean;
-  // Every mutating request stamps X-Next-Request-Id and reports it here so the
-  // SSE echo ring drops the matching stream event.
-  rememberRequestId: (id: string) => void;
-  // A mutation with no reply may still have committed, so its echo must refresh.
-  forgetRequestId: (id: string) => void;
+  // The ring that drops the stream event of an own mutation, told the X-Next-Request-Id of
+  // each one. A mutation with no reply may still have committed, so its echo must refresh.
+  echo: Pick<Sse, "remember" | "forget">;
   // A string is why a request the server received got no reply, undefined means fetch.
   tunnel: (
     target: string,
@@ -284,23 +280,11 @@ type Sender = Pick<EnvelopeOptions, "page" | "owner" | "pages">;
 
 /** Shapes requests, classifies responses, and queues them per target. */
 export class Wire {
+  readonly #deps: WireDeps;
   readonly #fetch: FetchAdapter;
   readonly #document: Document;
   readonly #clock: Clock;
-  readonly #timeout: () => number;
-  readonly #leaves: Leaves;
-  readonly #mutation: WireDeps["mutation"];
-  readonly #dispatch: (event: string, detail: Record<string, unknown>) => void;
-  readonly #onEnvelope: EnvelopeHandler;
-  readonly #version: () => string;
-  readonly #csrf: CsrfSource;
-  readonly #dirtySnapshot: () => number;
   readonly #active: () => boolean;
-  readonly #rememberRequestId: (id: string) => void;
-  readonly #forgetRequestId: (id: string) => void;
-  readonly #tunnel: WireDeps["tunnel"];
-  readonly #layers: WireDeps["layers"];
-  readonly #reader: WireDeps["reader"];
   readonly #random: () => number;
 
   // The newest request of each named queue and of each zone of each page on screen. Only
@@ -308,9 +292,9 @@ export class Wire {
   readonly #claims = new Map<string | Element, Claim>();
   readonly #busy = new Map<string, ((go: boolean) => void)[]>();
   readonly #parseHooks = new Map<string, ParseHook>();
-  // Every abortable request in flight with the elements it fills, so a sweep can stop the
-  // ones left orphaned.
-  readonly #fills = new Map<AbortController, Element[]>();
+  // Every abortable request in flight with the elements it fills, and with its boundaries
+  // and the pages of its zones, so a sweep can stop the ones left orphaned.
+  readonly #fills = new Map<AbortController, [fills: Element[], places: Element[]]>();
   // The overload breaker per origin, open until its time, struck once per overload in a
   // row. Every request reports its answer here and every background or speculative one
   // holds back while it is open.
@@ -319,23 +303,11 @@ export class Wire {
   declare _reset: () => void;
 
   constructor(deps: WireDeps) {
+    this.#deps = deps;
     this.#fetch = deps.fetch ?? defaultFetch();
     this.#document = deps.document ?? document;
     this.#clock = deps.clock ?? defaultClock();
-    this.#timeout = deps.timeout;
-    this.#leaves = deps.leaves;
-    this.#mutation = deps.mutation;
-    this.#dispatch = deps.dispatch;
-    this.#onEnvelope = deps.onEnvelope;
-    this.#version = deps.version;
-    this.#csrf = deps.csrf;
-    this.#dirtySnapshot = deps.dirtySnapshot;
     TEST: this.#active = deps.active ?? (() => true);
-    this.#rememberRequestId = deps.rememberRequestId;
-    this.#forgetRequestId = deps.forgetRequestId;
-    this.#tunnel = deps.tunnel;
-    this.#layers = deps.layers;
-    this.#reader = deps.reader;
     this.#random = deps.random ?? (() => Math.random());
     TEST: this._reset = () => {
       for (const controller of this.#fills.keys()) controller.abort();
@@ -377,15 +349,18 @@ export class Wire {
   }
 
   /**
-   * Abort every queued request whose targets have all left the document or sit in root.
+   * Abort every queued request whose targets have all left the document, or root with it.
    *
-   * A closed layer or a navigation that replaced a zone frees the server slot the answer
-   * holds. A mutation queues nowhere and goes on.
+   * A navigation that replaced a zone or a closed layer frees the server slot the answer
+   * holds. For a layer the page of a zone counts, as a patch may have replaced the zone
+   * of another one. A mutation queues nowhere and goes on.
    */
   sweep(root?: Element): void {
-    for (const [controller, fills] of this.#fills)
-      if (fills.length && fills.every((el) => !el.isConnected || root?.contains(el)))
+    for (const [controller, targets] of this.#fills) {
+      const held = targets[root ? 1 : 0];
+      if (held.length && held.every((el) => !el.isConnected || root?.contains(el)))
         controller.abort();
+    }
   }
 
   /**
@@ -459,7 +434,7 @@ export class Wire {
     zone?: string,
     uid?: string,
   ): void {
-    this.#dispatch("partial:before-request", {
+    this.#deps.fire("partial:before-request", {
       url,
       method,
       kind,
@@ -474,9 +449,9 @@ export class Wire {
       SAFE_METHODS.has((request.method ?? "GET").toUpperCase());
     // What no visitor started takes no turn, so it never leads the page.
     const act = (safe ? request.turn : !request.background)
-      ? this.#leaves.act()
+      ? this.#deps.leaves.act()
       : undefined;
-    const done = safe ? undefined : this.#mutation(act);
+    const done = safe ? undefined : this.#deps.mutation(act);
     let outcome = none("error");
     try {
       outcome = await this.#settle(request, (zones) => this.#send(request, zones, act));
@@ -516,7 +491,7 @@ export class Wire {
 
   #settled(detail: Settled): void {
     TEST: if (!this.#active()) return;
-    this.#dispatch("partial:settled", { ...detail });
+    this.#deps.fire("partial:settled", { ...detail });
   }
 
   #refuse(zones: string[], url: string, reason: string): Outcome {
@@ -532,7 +507,7 @@ export class Wire {
     const safe = SAFE_METHODS.has(method);
     const lock = lockOf(request);
     const { from } = request;
-    const layers = this.#layers();
+    const layers = this.#deps.layers();
     const reads = safe && request.zone !== undefined;
     // Read now, so the reply of a submit closes the layer it came from.
     const page = from ? pageOf(from) : reads ? layers.showing(request.url) : undefined;
@@ -540,6 +515,25 @@ export class Wire {
       ? pageKey(request.url, this.#document)
       : from && layers.urlFor(from);
     const host = from && layers.hostFor(from);
+    // The page of each zone, found once. A layer opened or closed later, a filter that
+    // moved the URL, or a replaced zone element changes none of it. An address names its
+    // page and no other one, as an element of a closed layer does for a zone that layer
+    // held. Any other element says where the search starts, and a zone found nowhere stays
+    // open, as the answer may bring it.
+    const pages = new Map<string, Element>();
+    const locate = (): void => {
+      for (const zone of zones) {
+        const at =
+          page &&
+          !(from && (page.isConnected || !page.querySelector(holding(ATTR_ZONE, zone))))
+            ? page
+            : layers.resolveZone(zone, page);
+        if (at) pages.set(zone, pageOf(at));
+      }
+    };
+    // Ahead of the lock for a request with a page, and past it for one that names none,
+    // which is for whatever is on screen as it leaves.
+    if (page) locate();
     // An abortable POST (inline validation) queues like a safe GET, taking no lock.
     let unlock: (() => void) | undefined;
     if (!safe && !request.abortable && request.uid !== undefined) {
@@ -561,6 +555,7 @@ export class Wire {
         else this.#busy.delete(lock);
       };
     }
+    if (!page) locate();
     const { queue } = request;
     const background = request.background === true;
     const queued = safe || request.abortable === true;
@@ -569,11 +564,6 @@ export class Wire {
         ? new AbortController()
         : undefined;
     const claiming = queued && queue === undefined;
-    // An address names its page and no other one, an element where the search starts.
-    const exact = !from;
-    // The page of each zone, found once as the request leaves. A layer opened or closed
-    // later, a filter that moved the URL, or a replaced zone element changes none of it.
-    const pages = new Map<string, Element>();
     const held = new Map<string, (fault?: string | null) => void>();
     // Give up one zone, or the whole request when none is named.
     const lose = (zone = ""): void => {
@@ -597,7 +587,7 @@ export class Wire {
         if (claim.lose === lose) this.#claims.delete(key);
       if (entry) this.#fills.delete(entry);
     };
-    if (entry) this.#fills.set(entry, targets);
+    if (entry) this.#fills.set(entry, [targets, [...targets, ...pages.values()]]);
     entry?.signal.addEventListener("abort", () => free(), { once: true });
     let started = 0;
     const isCurrent = (zone?: string): boolean => {
@@ -614,17 +604,15 @@ export class Wire {
     let fault: string | null | undefined;
     try {
       for (const zone of zones) {
-        const el = layers.resolveZone(zone, this.#document, page, exact);
-        const at = el ?? page;
-        // A zone found nowhere stays open, as the answer may bring it.
-        if (at && (el || exact)) pages.set(zone, pageOf(at));
+        const at = pages.get(zone) ?? page;
         const key = screenKey(at, zone);
         const path = at && layers.urlFor(at).split("?")[0];
         const claim = claiming ? this.#claims.get(key) : undefined;
         // A tick yields to what fills the zone, unless the page has moved on since.
         if (background && claim && claim.path === path) continue;
         claim?.lose(zone);
-        if (el !== null) targets.push(el);
+        const el = layers.resolveZone(zone, at, true);
+        if (el) targets.push(el);
         held.set(zone, markBusy([el], background));
         if (claiming) this.#claims.set(key, { lose, path });
       }
@@ -643,7 +631,7 @@ export class Wire {
         }
       if (!background) targets.forEach(stamp);
       started = now();
-      let csrf = this.#csrf.current();
+      let csrf = this.#deps.csrf.current();
       let outcome: Outcome | undefined;
       // A deferred token is fetched inside the lock, so a double submit fetches once.
       if (!safe && csrf?.token === undefined && csrf?.url !== undefined) {
@@ -686,7 +674,7 @@ export class Wire {
     const disarm = this.arm(controller);
     try {
       const ensured = await bounded(
-        this.#csrf.ensure(controller.signal),
+        this.#deps.csrf.ensure(controller.signal),
         controller.signal,
       );
       return ensured === null || ensured?.token !== undefined
@@ -702,7 +690,7 @@ export class Wire {
 
   /** Abort the controller with a TimeoutError once the deadline passes, zero never. */
   arm(controller: AbortController): () => void {
-    const ms = this.#timeout();
+    const ms = this.#deps.timeout();
     const timer =
       ms > 0
         ? this.#clock.setTimeout(
@@ -728,7 +716,7 @@ export class Wire {
     if (!isCurrent()) return none("dropped");
     // Snapshot the dirty counter before the request is sent. A field touched after
     // this point is dirty relative to the response it will receive.
-    const snapshot = this.#dirtySnapshot();
+    const snapshot = this.#deps.dirtySnapshot();
     const safe = SAFE_METHODS.has(method);
     const quiet = safe || request.abortable === true;
     this.#before(
@@ -758,7 +746,7 @@ export class Wire {
       if (!quiet) {
         // A true mutation carries a ring id so the SSE bridge suppresses its own echo.
         own = give(HEADER_REQUEST_ID, newId());
-        if (own !== undefined) this.#rememberRequestId(own);
+        if (own !== undefined) this.#deps.echo.remember(own);
         // The server runs an action once however often the transport resends its key.
         if (request.uid !== undefined) give(HEADER_IDEMPOTENCY, newId());
         // Fired inside a layer, it names the page the server returns the visitor to.
@@ -776,12 +764,12 @@ export class Wire {
       const tunneled =
         request.transport === "any" && method === "POST"
           ? await bounded(
-              Promise.resolve(this.#tunnel(target, init, csrf?.header)),
+              Promise.resolve(this.#deps.tunnel(target, init, csrf?.header)),
               deadline.signal,
             )
           : undefined;
       if (typeof tunneled === "string" && request.abortable !== true) {
-        if (own !== undefined) this.#forgetRequestId(own);
+        if (own !== undefined) this.#deps.echo.forget(own);
         const failed = this.#fail(zones, {
           kind: "undelivered",
           url: request.url,
@@ -816,7 +804,7 @@ export class Wire {
       const crashed = response.status >= 500;
       const baseType = mime(response);
       const hook = this.#parseHooks.get(baseType);
-      const read = baseType === EVENT_STREAM ? this.#reader() : undefined;
+      const read = baseType === EVENT_STREAM ? this.#deps.reader() : undefined;
       // A mutation never navigates to its own endpoint, that would answer 405
       const foreign =
         !crashed &&
@@ -841,8 +829,8 @@ export class Wire {
         try {
           const raw = parse();
           // An address that answers an envelope again may be left for once more.
-          this.#leaves.heal(where);
-          const { envelope, ok, stale, nodes } = await this.#onEnvelope(raw, {
+          this.#deps.leaves.heal(where);
+          const { envelope, ok, stale, nodes } = await this.#deps.onEnvelope(raw, {
             response,
             snapshot,
             key: request.key,
@@ -911,7 +899,7 @@ export class Wire {
       // A request past its deadline may have committed, so its echo must refresh too.
       const reason = deadline.signal.reason as Error | undefined;
       if (reason?.name === "TimeoutError") {
-        if (own !== undefined) this.#forgetRequestId(own);
+        if (own !== undefined) this.#deps.echo.forget(own);
         return this.#fail(zones, { kind: "timeout", url: request.url, error: reason });
       }
       // An AbortError means the request was superseded, so nothing is reported.
@@ -920,7 +908,7 @@ export class Wire {
         entry?.signal.aborted === true
       )
         return none("dropped");
-      if (own !== undefined) this.#forgetRequestId(own);
+      if (own !== undefined) this.#deps.echo.forget(own);
       return this.#fail(zones, { kind: "network", error });
     } finally {
       disarm();
@@ -929,7 +917,7 @@ export class Wire {
 
   #fail(zones: string[], failure: PartialError): Outcome {
     const error = { ...failure, zones };
-    this.#dispatch("partial:error", error);
+    this.#deps.fire("partial:error", error);
     return { ...none("error"), error };
   }
 
@@ -944,7 +932,7 @@ export class Wire {
       return none("ok");
     }
     let failed: Outcome | undefined;
-    const settled = (act?.refuse ?? this.#leaves.once)(
+    const settled = (act?.refuse ?? this.#deps.leaves.once)(
       href ?? bare(this.#document.URL),
       href,
       () => {
@@ -967,12 +955,12 @@ export class Wire {
   ): Headers {
     const headers = new Headers({
       [REQUEST_FLAG]: "1",
-      [HEADER_ACCEPT]: method === "GET" && this.#reader() ? STREAM_ACCEPT : ACCEPT,
+      [HEADER_ACCEPT]: method === "GET" && this.#deps.reader() ? STREAM_ACCEPT : ACCEPT,
       ...request.headers,
     });
     // The version comes from the init payload, so even the first request after a
     // deploy asserts the release the page was rendered by.
-    const version = this.#version();
+    const version = this.#deps.version();
     if (version) headers.set(HEADER_VERSION, version);
     headers.set(HEADER_PROTOCOL, `${PROTOCOL}`);
     if (request.zone !== undefined) headers.set(HEADER_ZONE, request.zone);

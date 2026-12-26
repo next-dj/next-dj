@@ -22,7 +22,7 @@ import {
 } from "./protocol";
 import { frames } from "./reader";
 import { createStack } from "./stack";
-import { applierOf, landed, navigationOf } from "./test-doubles";
+import { applierOf, fireOf, landed, layerSeams, navigationOf } from "./test-doubles";
 import type { DialogAdapter } from "./layers";
 
 const GOLDEN_DIR = join(
@@ -292,22 +292,21 @@ describe("layer golden fixtures apply through the layer stack", () => {
 
   function makeLayerApplier() {
     const dispatched: { event: string; detail: Record<string, unknown> }[] = [];
-    const dispatch = (event: string, detail: Record<string, unknown>): number =>
-      dispatched.push({ event, detail });
+    const fire = fireOf((event, detail) => dispatched.push({ event, detail }));
+    const navigation = navigationOf({ dispatch: () => undefined });
     const layers = createStack({
-      dispatch,
+      fire,
       chunk: landed(createLayers),
       build: (factory) =>
         factory({
-          dispatch,
+          fire,
+          ...layerSeams,
           fetch: async () => undefined,
-          refresh: () => undefined,
           document,
           dialog: noopDialog(),
-          navigation: navigationOf({ dispatch: () => undefined }),
-          mark: markBusy,
+          navigation,
         }),
-      popped: () => undefined,
+      navigation,
       navigate: () => undefined,
     });
     const applier = applierOf({

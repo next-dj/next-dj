@@ -2,7 +2,6 @@
 // a validated form nor a trigger never fetches it, and the forms post as they would
 // without it until it loads.
 
-import { defaultClock, defaultHistory } from "./adapters";
 import type { HistoryAdapter } from "./apply";
 import {
   ATTR_DEBOUNCE,
@@ -13,7 +12,6 @@ import {
   LAYER,
   absolute,
   actionUrl,
-  currentUrl,
   sameOrigin,
 } from "./protocol";
 import { targetZone, transportOf } from "./triggers";
@@ -27,12 +25,11 @@ export const FORMS = `form[${ATTR_VALIDATE}],[${ATTR_TRIGGER}]`;
 export interface FormsDeps {
   fetch: (request: TriggerRequest) => unknown;
   abort: (queue: string | Element) => void;
-  document?: Document;
-  clock?: Clock;
-  history?: HistoryAdapter;
-  rewrite?: (el: Element, href: string) => boolean;
-  // The owning page of an element. Absent, it is the page in the address bar.
-  pageUrl?: (el: Element) => string;
+  document: Document;
+  clock: Clock;
+  history: HistoryAdapter;
+  rewrite: (el: Element, href: string) => boolean;
+  pageUrl: (el: Element) => string;
 }
 
 /** The forms handle, installed with the triggers. */
@@ -46,11 +43,7 @@ export interface Forms {
 export type FormsFactory = (deps: FormsDeps) => Forms;
 
 export function createForms(deps: FormsDeps): Forms {
-  const doc = deps.document ?? document;
-  const clock = deps.clock ?? defaultClock();
-  const history = deps.history ?? defaultHistory();
-  const rewrite = deps.rewrite ?? ((): boolean => true);
-  const pageUrl = deps.pageUrl ?? ((): string => currentUrl(doc));
+  const { document: doc, clock, history, rewrite, pageUrl } = deps;
   // The deferred send of a form. The debounce timer and the request it sends share one
   // controller, so a newer event or a submit cancels whichever of the two is pending.
   const pending = new WeakMap<HTMLFormElement, AbortController>();

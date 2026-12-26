@@ -14,10 +14,18 @@ import { createDirtyTracker } from "./dirty";
 import { createLayers } from "./layers";
 import type { Bounds } from "./morph";
 import { createDiagnostics } from "./diagnostics";
-import { markBusy } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
-import { applierOf, landed, navigationOf, resolved, stubBridge } from "./test-doubles";
+import {
+  applierOf,
+  fireOf,
+  landed,
+  layerSeams,
+  navigationOf,
+  resolved,
+  stubBridge,
+  zoneIn,
+} from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -2248,8 +2256,8 @@ describe("Applier layer, toast, and url verbs", () => {
   function makeLayerApplier() {
     const calls: { verb: string; args: unknown[] }[] = [];
     const layers = stubBridge({
-      open: (opener, href, zone) =>
-        calls.push({ verb: "open", args: [opener, href, zone] }),
+      open: async (opener, href, zone) =>
+        void calls.push({ verb: "open", args: [opener, href, zone] }),
       close: (detail) => calls.push({ verb: "close", args: [detail] }),
       head: (patch, owner, page) =>
         calls.push({ verb: "head", args: [patch, owner, page] }),
@@ -2500,26 +2508,26 @@ describe("Applier layer.close shuts the layer its request came from", () => {
   beforeEach(async () => {
     document.body.innerHTML = "";
     closed = [];
-    const dispatch = (event: string, detail: Record<string, unknown>): void => {
+    const fire = fireOf((event, detail) => {
       if (event === "partial:layer-accepted")
         closed.push(`accepted ${String(detail.result)}`);
       if (event === "partial:layer-dismissed")
         closed.push(`dismissed ${String(detail.reason)}`);
-    };
+    });
+    const navigation = navigationOf({ dispatch: () => undefined });
     layers = createStack({
-      dispatch,
+      fire,
       chunk: landed(createLayers),
       build: (factory) =>
         factory({
-          dispatch,
+          fire,
+          ...layerSeams,
           fetch: async () => undefined,
-          refresh: () => undefined,
           document,
           dialog: { open: () => () => undefined },
-          navigation: navigationOf({ dispatch: () => undefined }),
-          mark: markBusy,
+          navigation,
         }),
-      popped: () => undefined,
+      navigation,
       navigate: () => undefined,
     });
   });
@@ -2590,13 +2598,13 @@ describe("Applier page-scoped zone resolve", () => {
   function makeRecordingApplier() {
     const asked: [page: Element | undefined, alone: boolean][] = [];
     const layers = stubBridge({
-      resolveZone: (name, root, page, alone = false) => {
+      resolveZone: (name, page, alone = false) => {
         asked.push([page, alone]);
-        return root.querySelector(`[data-next-zone="${name}"]`);
+        return zoneIn(name);
       },
-      resolveSelector: (selector, root, page, alone = false) => {
+      resolveSelector: (selector, page, alone = false) => {
         asked.push([page, alone]);
-        return root.querySelector(selector);
+        return document.querySelector(selector);
       },
     });
     const applier = applierOf({

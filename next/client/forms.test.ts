@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createForms } from "./forms";
 import type { FormsDeps } from "./forms";
-import { resolved } from "./test-doubles";
+import { formsOf, resolved } from "./test-doubles";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -16,7 +15,7 @@ it("debounces on the platform clock and writes the bar through the history", () 
     '<form action="/list/" data-next-target="list">' +
     '<input name="q" data-next-trigger="input" data-next-debounce="50"></form>';
   const fetch = vi.fn();
-  const detach = createForms({ fetch, abort: vi.fn() }).install(document);
+  const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
   const input = document.querySelector("input")!;
   input.value = "a";
   input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -38,7 +37,7 @@ it("leaves the bar and the wire alone for a filter whose action is malformed", (
     '<form action="https://[::1" data-next-target="list">' +
     '<input name="q" data-next-trigger="input" data-next-debounce="50"></form>';
   const fetch = vi.fn();
-  const detach = createForms({ fetch, abort: vi.fn() }).install(document);
+  const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
   const input = document.querySelector("input")!;
   input.value = "a";
   input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -56,7 +55,7 @@ it("sends no debounced filter of a form that left the page while it waited", () 
     '<input name="q" data-next-trigger="input"></form>';
   const replace = vi.fn();
   const fetch = vi.fn();
-  const forms = createForms({
+  const forms = formsOf({
     fetch,
     abort: vi.fn(),
     history: { push: vi.fn(), replace },
@@ -80,7 +79,7 @@ it("sends no debounced validation of a form that left the page while it waited",
     '<form action="/_next/form/u/" data-next-action="u" data-next-validate ' +
     'data-next-debounce="300"><input name="title"></form>';
   const fetch = vi.fn();
-  const detach = createForms({ fetch, abort: vi.fn() }).install(document);
+  const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
   document
     .querySelector("input")!
     .dispatchEvent(new FocusEvent("blur", { bubbles: false }));
@@ -95,7 +94,7 @@ it("validates a group of boxes once the focus leaves all of them", () => {
     '<form action="/x/" data-next-validate><input type="checkbox" name="city" id="a">' +
     '<input type="checkbox" name="city" id="b"><input name="other" id="c"></form>';
   const fetch = vi.fn();
-  const detach = createForms({ fetch, abort: vi.fn() }).install(document);
+  const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
   const focus = (id: string): void => document.getElementById(id)!.focus();
   focus("a");
   focus("b");
@@ -112,7 +111,7 @@ it("drops the debounced filter of a form its cancel reaches first", () => {
     '<input name="q" data-next-trigger="input" data-next-debounce="50"></form>';
   const fetch = vi.fn();
   const abort = vi.fn();
-  const forms = createForms({ fetch, abort });
+  const forms = formsOf({ fetch, abort });
   const detach = forms.install(document);
   const input = document.querySelector("input")!;
   input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -132,7 +131,7 @@ it("leaves the address of another page alone for a form that outlived its own", 
     '<div data-next-persist="search"><form action="/products/" data-next-target="grid">' +
     '<input name="q" data-next-trigger="input"></form></div>';
   const fetch = vi.fn();
-  const detach = createForms({ fetch, abort: vi.fn() }).install(document);
+  const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
   const input = document.querySelector("input")!;
   input.value = "abc";
   input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -152,7 +151,7 @@ it("writes the address of the page that owns the form, a layer over another page
     '<form action="/sheet/" data-next-target="rows">' +
     '<input name="q" data-next-trigger="input"></form>';
   const replace = vi.fn();
-  const forms = createForms({
+  const forms = formsOf({
     fetch: vi.fn(),
     abort: vi.fn(),
     history: { push: vi.fn(), replace },
@@ -176,7 +175,7 @@ it.each([
       '<input name="q" value="a" data-next-trigger="input"></form>';
     const fetch = vi.fn();
     const replace = vi.fn();
-    const forms = createForms({
+    const forms = formsOf({
       fetch,
       abort: vi.fn(),
       history: { push: vi.fn(), replace },
@@ -204,7 +203,7 @@ it.each(["https://[::1", "http://exa mple.com/"])(
       `<form action="${action}" data-next-action="u" data-next-validate>` +
       '<input name="title"></form>';
     const fetch = vi.fn();
-    const detach = createForms({ fetch, abort: vi.fn() }).install(document);
+    const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
     document
       .querySelector("input")!
       .dispatchEvent(new FocusEvent("blur", { bubbles: false }));
@@ -224,7 +223,7 @@ describe("the rows of one repeated form", () => {
       .join("");
     const fetch = vi.fn<FormsDeps["fetch"]>();
     const abort = vi.fn<FormsDeps["abort"]>();
-    const detach = createForms({ fetch, abort }).install(document);
+    const detach = formsOf({ fetch, abort }).install(document);
     const blur = (id: string): void =>
       void document
         .querySelector(`#${id} input`)!
@@ -270,7 +269,7 @@ describe("a form in a dialog", () => {
     vi.useFakeTimers();
     document.body.innerHTML = `<dialog ${dialog}>${form}><input name="q"></form></dialog>`;
     const fetch = vi.fn<FormsDeps["fetch"]>();
-    const detach = createForms({ fetch, abort: vi.fn() }).install(document);
+    const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
     const filters = form.startsWith(FILTER);
     for (const step of steps)
       if (step === "close") document.querySelector("dialog")!.removeAttribute("open");

@@ -1,6 +1,7 @@
 // Modal layers over the native <dialog> with accept/dismiss semantics, the layers chunk.
-// Targets resolve top layer down, so a zone inside the modal wins over the same-named
-// page zone underneath. The native modality lives behind an injectable adapter.
+// Targets resolve on the page that asks, then top layer down, so a zone inside the modal
+// wins over the same-named one of the page underneath. The native modality lives behind
+// an injectable adapter.
 
 import { FOCUSABLE, focusQuietly, focusable } from "./events";
 import { readHead, writeHead } from "./head";
@@ -16,16 +17,15 @@ import {
   ATTR_ZONE,
   HEADER_ORIGIN,
   absolute,
-  currentUrl as pageUrl,
-  fire,
+  bare,
+  currentUrl,
   matching,
   pageKey,
   pageOf,
 } from "./protocol";
-import type { PageUrl, markBusy } from "./protocol";
-import type { SendAdapter } from "./wire";
+import type { Fire, PageUrl, markBusy } from "./protocol";
+import type { SendAdapter, WireRequest } from "./wire";
 
-const ACCEPTED_ATTR = ATTR_ACCEPTED;
 const HEADING = "h1,h2,h3,h4,h5,h6,[role=heading]";
 
 /** Focus the autofocus control of a layer, else its heading, else its first control. */
@@ -94,25 +94,22 @@ interface Layer {
 
 /** The seams createLayers needs, each defaulting to a platform adapter. */
 export interface LayerDeps {
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   // The partial fetch, which GETs the layer body.
-  fetch: (request: {
-    url: PageUrl;
-    zone: string;
-    from: Element;
-    queue?: string;
-    headers?: Record<string, string>;
-    turn?: "page" | undefined;
-    send?: SendAdapter | undefined;
-  }) => Promise<unknown>;
+  fetch: (
+    request: Pick<WireRequest, "url" | "queue" | "headers" | "turn" | "send"> & {
+      zone: string;
+      from: Element;
+    },
+  ) => Promise<unknown>;
   // Mark comma-joined zone names stale, the zones an accepted layer changed.
   refresh: (names: string) => unknown;
   // The hand-over of a prefetched layer body, undefined until the prefetch serves it.
-  take?: (href: PageUrl, zone: string) => SendAdapter | undefined;
+  take: (href: PageUrl, zone: string) => SendAdapter | undefined;
   // Abort a queued fetch, so a closed layer drops its body in flight.
-  abort?: (key: string) => void;
+  abort: (key: string) => void;
   // Abort the requests filling a closed dialog, so a late tick morphs no other zone.
-  sweep?: (root: Element) => void;
+  sweep: (root: Element) => void;
   document?: Document;
   dialog?: DialogAdapter;
   // The navigation shared with the applier, which announces the push a layer holds.
@@ -129,20 +126,14 @@ export interface LayerStack {
    * The page is the dialog of a layer or the body, and with alone no other page is
    * searched. Without a page only the walk runs.
    */
-  resolveSelector(
-    selector: string,
-    root: ParentNode,
-    page?: Element,
-    alone?: boolean,
-  ): Element | null;
+  resolveSelector(selector: string, page?: Element, alone?: boolean): Element | null;
   /** Resolve a zone in the order of resolveSelector. */
-  resolveZone(
-    name: string,
-    root: ParentNode,
-    page?: Element,
-    alone?: boolean,
-  ): Element | null;
-  /** The URL of the page that owns an element, a poll tick GETs this not the bar. */
+  resolveZone(name: string, page?: Element, alone?: boolean): Element | null;
+  /**
+   * The address of the page an element is on, which a poll tick GETs in place of the bar.
+   *
+   * A layer that pushed none shows the one of the page under it.
+   */
   urlFor(el: Element): string;
   /** The host page of the layer owning an element, absent outside every layer. */
   hostFor(el: Element): string | undefined;
@@ -165,7 +156,7 @@ export interface LayerStack {
    * An address no page shows drops them, and without an owner the top layer takes them.
    */
   head(patch: HeadPatch, owner?: string, page?: Element): void;
-  /** The page at exactly this address, the dialog of a layer or the body. */
+  /** The page the bar or a layer shows at exactly this address, a dialog or the body. */
   showing(url: string): Element | undefined;
   /** Append a toast as textContent to the page's tray or its own, return the item. */
   toast(text: string, variant: string): Element;
@@ -189,12 +180,8 @@ export interface Layers extends Omit<LayerStack, "toast" | "open" | "resolveZone
 
 export type LayersFactory = (deps: LayerDeps) => Layers;
 
-// The page an address names, its fragment dropped as no request carries one.
-function page(href: PageUrl): PageUrl {
-  const url = new URL(href);
-  url.hash = "";
-  return absolute(url);
-}
+// Whether a layer has an address of its own, even one the browser refused to push.
+const addressed = (layer: Layer): boolean => layer.pushedUrl !== undefined;
 
 /** The layer stack over the seams in deps, defaulting each to a platform adapter. */
 export function createLayers(deps: LayerDeps): Layers {
@@ -221,26 +208,19 @@ export function createLayers(deps: LayerDeps): Layers {
     return stack.find((layer) => layer.dialog === page);
   }
 
-  function currentUrl(): string {
-    return pageUrl(doc);
-  }
+  const bar = (): string => currentUrl(doc);
 
-  function basePage(): string {
-    return stack[0]?.host ?? currentUrl();
-  }
+  // The address of the base page, which the bar follows until a layer has one of its own.
+  const basePage = (): string => stack.find(addressed)?.host ?? bar();
 
-  // The container of a bare layer still to be filled wins, as the ops after its open are
-  // for it. The given page comes next, then the topmost layer holding a match, the base
-  // page last. A layer closed since holds no match, so the walk goes past it.
+  // The given page comes first, then the topmost layer holding a match, the base page
+  // last. A layer closed since holds no match, so the walk goes past it.
   function resolveSelector(
     selector: string,
-    root: ParentNode,
     page?: Element,
     alone = false,
   ): Element | null {
-    const found = Array.from(root.querySelectorAll(selector));
-    const bare = topDown().find((layer) => !layer.landed && !layer.pushedUrl);
-    if (bare && found.includes(bare.root)) return bare.root;
+    const found = Array.from(doc.querySelectorAll(selector));
     const walk = [page, ...topDown().map(({ dialog }) => dialog), doc.body];
     for (const next of page && alone ? [page] : walk) {
       const match = found.find((el) => pageOf(el) === next);
@@ -249,18 +229,19 @@ export function createLayers(deps: LayerDeps): Layers {
     return null;
   }
 
-  // An element inside a layer belongs to its pushed URL, one in no layer to the
-  // base page (the bottom layer's host while any is open, else the current URL).
+  // Read down the stack from the layer of the element, as a filter may have moved the
+  // address of the page under a layer with none since the layer opened.
   function urlFor(el: Element): string {
-    // A seeded layer pushed no URL, its zones belong to the opening page.
-    const layer = layerOf(el);
-    return layer === undefined ? basePage() : (layer.pushedUrl ?? layer.host);
+    const at = stack.findIndex(({ dialog }) => dialog === pageOf(el));
+    const under = stack.slice(0, at + 1).reverse();
+    return under.find(addressed)?.pushedUrl ?? basePage();
   }
 
   // The opening page of the layer an element is in. A mutation fired there sends it as
   // X-Next-Origin, so the server returns the user to the host.
   function hostFor(el: Element): string | undefined {
-    return layerOf(el)?.host;
+    const layer = layerOf(el);
+    return layer && (layer.pushedUrl ? layer.host : urlFor(el));
   }
 
   // A filter inside a layer updates the layer's own URL with the address bar, so a
@@ -268,8 +249,7 @@ export function createLayers(deps: LayerDeps): Layers {
   // page under one that did, leave the address bar unchanged.
   function rewrite(el: Element, href: string): boolean {
     const layer = layerOf(el);
-    const page = layer?.pushedUrl ?? basePage();
-    if (layer?.committed === false || page !== currentUrl()) return false;
+    if (layer?.committed === false || urlFor(el) !== bar()) return false;
     if (layer !== undefined) layer.pushedUrl = pageKey(href, doc);
     return true;
   }
@@ -284,7 +264,7 @@ export function createLayers(deps: LayerDeps): Layers {
     // The push keeps the fragment, the page key, the fetch and the prefetch drop it.
     const seed =
       href !== undefined && zone !== undefined
-        ? { href, zone, owner: pageKey(href, doc), url: page(href) }
+        ? { href, zone, owner: pageKey(href, doc), url: bare(href) }
         : undefined;
     // A layer for the page the top layer shows shares its history entry, since popstate
     // cannot tell two identical pushes apart. While that page is pending it is dropped.
@@ -303,10 +283,10 @@ export function createLayers(deps: LayerDeps): Layers {
     const returnFocus = doc.activeElement;
     // The opening page, captured before the request so a later navigation cannot
     // move it. The query is kept, so a filtered host comes back with its filters.
-    const host = currentUrl();
+    const host = bar();
     const back = absolute(new URL(doc.URL));
     // Taken while the address bar still shows the host the prefetch was asked over.
-    const send = seed && deps.take?.(seed.url, seed.zone);
+    const send = seed && deps.take(seed.url, seed.zone);
     // A browser dismiss gesture (Esc, backdrop, dialog form) reaches the same
     // close path as a server dismiss, so the reason flows through one channel.
     const close = dialogAdapter.open(dialog, (reason) => dismissFrom(dialog, reason));
@@ -366,7 +346,7 @@ export function createLayers(deps: LayerDeps): Layers {
             () => (layer.committed = true),
           );
       }
-      emit("partial:layer-opened", { opener, root });
+      deps.fire("partial:layer-opened", { opener, root });
       if (seed === undefined) settling.push(land);
       else {
         await deps.fetch({
@@ -404,9 +384,9 @@ export function createLayers(deps: LayerDeps): Layers {
       return;
     }
     remove(layer);
-    emit("partial:layer-accepted", { result: detail.result });
+    deps.fire("partial:layer-accepted", { result: detail.result });
     // The zones the opener names are stale now, so the list under the modal morphs.
-    const accepted = layer.opener?.getAttribute(ACCEPTED_ATTR);
+    const accepted = layer.opener?.getAttribute(ATTR_ACCEPTED);
     if (accepted) deps.refresh(accepted);
   }
 
@@ -436,7 +416,7 @@ export function createLayers(deps: LayerDeps): Layers {
     const layer = layerOf(dialog);
     if (layer === undefined) return;
     remove(layer);
-    emit("partial:layer-dismissed", { reason });
+    deps.fire("partial:layer-dismissed", { reason });
   }
 
   // Splice the layer out, end its dialog, and return focus to the opener.
@@ -449,8 +429,8 @@ export function createLayers(deps: LayerDeps): Layers {
     try {
       stack.splice(index, 1);
       layer.drop?.();
-      deps.abort?.(layer.key);
-      deps.sweep?.(layer.dialog);
+      deps.abort(layer.key);
+      deps.sweep(layer.dialog);
       layer.close();
       // Fire next:removed on the detaching root so an island inside the modal
       // unmounts before the subtree leaves the document, the apply verbs' contract.
@@ -459,11 +439,7 @@ export function createLayers(deps: LayerDeps): Layers {
       if (layer.returnFocus instanceof HTMLElement) layer.returnFocus.focus();
       // After a programmatic close the URL is still the pushed one, so the owner of the
       // entry replaces it with the host. After Back the browser has already changed it.
-      if (
-        layer.drop !== undefined &&
-        layer.committed &&
-        currentUrl() === layer.pushedUrl
-      )
+      if (layer.drop !== undefined && layer.committed && bar() === layer.pushedUrl)
         commit.write({ href: layer.back, action: "replace" });
       // The saved head passes to the layer above, or is written when none is above.
       const above = stack[index];
@@ -498,7 +474,7 @@ export function createLayers(deps: LayerDeps): Layers {
         const layers = topDown();
         const anchor = layers.find((layer) => layer.drop !== undefined);
         if (anchor === undefined) return base;
-        if (anchor.pushedUrl === currentUrl()) return anchor.pushedUrl;
+        if (anchor.pushedUrl === bar()) return anchor.pushedUrl;
         for (const layer of layers) {
           dismissFrom(layer.dialog, "popstate");
           if (layer === anchor) break;
@@ -507,14 +483,11 @@ export function createLayers(deps: LayerDeps): Layers {
     });
   }
 
-  function emit(event: string, detail: Record<string, unknown>): void {
-    fire(doc, deps.dispatch, event, detail);
-  }
-
   // A layer may show the very address of the page under it, so the page asking wins. A
   // layer with no address of its own shows none, and its zones answer for its host.
-  function showing(url: string, asking?: Element): Element | undefined {
+  function showing(url: string, from?: Element): Element | undefined {
     const address = pageKey(url, doc);
+    const asking = from && pageOf(from);
     const shown: Element[] = topDown()
       .filter(({ pushedUrl }) => pushedUrl === address)
       .map(({ dialog }) => dialog);

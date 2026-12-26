@@ -24,7 +24,6 @@ import {
   ATTR_TARGET,
   ATTR_TRANSPORT,
   HEADER_MERGE,
-  fire,
   isBusy,
   matching,
   actionUrl,
@@ -33,9 +32,9 @@ import {
   pageOf,
   resolveUrl,
 } from "./protocol";
-import type { Diagnostics, PageUrl, WireTransport } from "./protocol";
+import type { Diagnostics, Fire, WireTransport } from "./protocol";
 import type { VisibilityAdapter } from "./sse";
-import type { Clock } from "./wire";
+import type { Clock, WireRequest } from "./wire";
 import type { Zones, ZonesFactory } from "./zones";
 
 const ARMED = 0;
@@ -54,22 +53,10 @@ export interface IntersectionAdapter {
 export type ConfirmAdapter = (text: string) => boolean;
 
 /** A request the triggers hand to the partial fetch. */
-export interface TriggerRequest {
-  url: PageUrl;
-  method?: string;
-  uid?: string;
-  zone?: string | undefined;
-  queue?: string | Element;
-  headers?: Record<string, string>;
-  body?: BodyInit;
-  abortable?: boolean;
-  key?: string | null;
-  // The element the request is sent from, whose page the answer belongs to.
-  from: Element;
-  transport?: WireTransport;
-  background?: boolean;
-  turn?: "zone" | undefined;
-}
+export type TriggerRequest = Omit<
+  WireRequest,
+  "from" | "wait" | "navigate" | "boundaries" | "send"
+> & { from: Element };
 
 /** A form submit, its url resolved as the browser would, as spelled if unparsable. */
 export type Submission = Omit<TriggerRequest, "url"> & { url: string };
@@ -101,15 +88,15 @@ export interface TriggerDeps {
   // The confirm gate. Absent, the default calls window.confirm.
   confirm?: ConfirmAdapter;
   // The address-bar seam a filter submit syncs through, shared with the url verb.
-  history?: HistoryAdapter;
+  history: HistoryAdapter;
   // Records a new URL for the page a filter form is on, and answers false when the
-  // address bar shows another page and must stay. Absent, the bar is always updated.
-  rewrite?: (el: Element, href: string) => boolean;
+  // address bar shows another page and must stay.
+  rewrite: (el: Element, href: string) => boolean;
   // The dev channel that warns on a hand-written value outside its closed set, read
   // through a call so it arrives without rebuilding the listeners and timers.
   diagnostics: () => Diagnostics | undefined;
   // The runtime event channel the submit start and end go out on.
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
 }
 
 /** The triggers handle, installed once and scanned per apply. */
@@ -160,7 +147,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const observer = deps.observer ?? defaultObserver();
   const confirm = deps.confirm ?? defaultConfirm();
   const visibility = deps.visibility ?? defaultVisibility();
-  const { diagnostics, dispatch, pageUrl } = deps;
+  const { diagnostics, pageUrl } = deps;
   // The sends in flight per form, whose pending marks stay until the last one settles.
   const submitting = new WeakMap<HTMLFormElement, { count: number }>();
   // Sentinels already armed, so a re-inserted element fires no second GET.
@@ -201,8 +188,8 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     if (!form.hasAttribute(ATTR_ACTION) || event.defaultPrevented) return;
     const submitter = (event as SubmitEvent).submitter;
     // A submitter asking for another method or browsing context posts natively.
-    const method = submitter?.getAttribute("formmethod")?.toLowerCase() ?? "";
-    if (method !== "" && method !== "post") return;
+    const method = submitter?.getAttribute("formmethod") ?? "post";
+    if (method.toLowerCase() !== "post") return;
     if (!inPlace(submitter?.getAttribute("formtarget") ?? form.getAttribute("target")))
       return;
     // Intercept as a partial mutation under the lock of the form instance. Without the
@@ -233,7 +220,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     sends.count += 1;
     for (const el of [form, submitter]) el?.setAttribute(ATTR_PENDING, "");
     form.setAttribute("aria-busy", "true");
-    fire(doc, dispatch, "partial:submit-start", detail);
+    deps.fire("partial:submit-start", detail);
     let status = "error";
     try {
       const outcome = await send();
@@ -246,7 +233,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
         form.removeAttribute(ATTR_PENDING);
         if (!isBusy(form)) form.removeAttribute("aria-busy");
       }
-      fire(doc, dispatch, "partial:submit-end", { ...detail, status });
+      deps.fire("partial:submit-end", { ...detail, status });
     }
   }
 

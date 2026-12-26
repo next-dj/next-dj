@@ -25,9 +25,11 @@ import {
   PlainWire,
   basePageOnly,
   chunkModules,
+  fireOf,
   leavesOf,
   memorySession,
   resolved,
+  zoneIn,
 } from "./test-doubles";
 
 const LEFT = "next:left";
@@ -53,9 +55,6 @@ const replied = (response: Response): Reply => {
 };
 
 type Pages = ReturnType<WireDeps["layers"]>;
-
-const zoneIn: Pages["resolveZone"] = (name, root) =>
-  root.querySelector(`[data-next-zone="${name}"]`);
 
 // The dialog of an open layer, as the stack marks it.
 function layerDialog(serial: number, html = ""): HTMLDialogElement {
@@ -1210,6 +1209,18 @@ describe("Wire sweep", () => {
     document.body.innerHTML = "";
   });
 
+  it("aborts a request for a zone a navigation replaced on the page it stays on", async () => {
+    document.body.innerHTML = '<i data-next-zone="a"></i>';
+    const signals: AbortSignal[] = [];
+    const h = makeWire(hanging(signals), { layers: { resolveZone: zoneIn } });
+    const pending = h.wire.fetch({ url: "/p/", zone: "a", from: document.body });
+    document.body.innerHTML = '<i data-next-zone="a"></i>';
+    h.wire.sweep();
+    expect(signals[0]!.aborted).toBe(true);
+    await expect(pending).resolves.toMatchObject({ status: "dropped" });
+    document.body.innerHTML = "";
+  });
+
   it("aborts the queued requests filling a root and spares the rest", async () => {
     document.body.innerHTML =
       '<dialog id="d"><div id="b" data-next-boundary="b"></div></dialog>' +
@@ -1259,11 +1270,13 @@ describe("Wire sweep", () => {
   });
 
   it.each([
-    ["ends a batch whose other zone was replaced", true],
-    ["spares a batch whose other zone is still outside it", false],
-  ])("a swept root %s", async (_name, replaced) => {
-    document.body.innerHTML = '<i data-next-zone="b"></i>';
-    const dialog = layerDialog(1, '<i data-next-zone="a"></i>');
+    ["ends a batch of its zones, one of them replaced", true, true],
+    ["spares a batch with a zone of another page", false, false],
+    ["spares a batch with a replaced zone of another page", false, true],
+  ])("a swept root %s", async (_name, inside, replaced) => {
+    const other = '<i data-next-zone="b"></i>';
+    document.body.innerHTML = inside ? "" : other;
+    const dialog = layerDialog(1, `<i data-next-zone="a"></i>${inside ? other : ""}`);
     const signals: AbortSignal[] = [];
     const h = makeWire(hanging(signals), { layers: { resolveZone: zoneIn } });
     const batch = h.wire.fetch({ url: "/p/", zone: "a,b", from: dialog });
@@ -1273,7 +1286,7 @@ describe("Wire sweep", () => {
       document.querySelector('[data-next-zone="b"]')!.replaceWith(next);
     }
     h.wire.sweep(dialog);
-    expect(signals[0]!.aborted).toBe(replaced);
+    expect(signals[0]!.aborted).toBe(inside);
     h.wire._reset();
     await expect(batch).resolves.toMatchObject({ status: "dropped" });
     document.body.innerHTML = "";
@@ -1492,7 +1505,7 @@ describe("Wire abortable validation", () => {
     const reported: Record<string, unknown>[] = [];
     const mint = lazyChunk<CsrfMint>(
       {
-        dispatch: (_event, detail) => reported.push(detail),
+        fire: fireOf((_event, detail) => reported.push(detail)),
         nonce: undefined,
         context: () => ({ $chunks: { csrf: "/static/next/next.csrf.min.js" } }),
       },
@@ -1660,8 +1673,10 @@ describe("Wire echo request id", () => {
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: createCsrf({ mint: chunkModules.csrf }),
-      rememberRequestId: (id) => remembered.push(id),
-      forgetRequestId: (id) => forgotten.push(id),
+      echo: {
+        remember: (id) => void remembered.push(id),
+        forget: (id) => void forgotten.push(id),
+      },
       ...(tunnel !== undefined ? { tunnel } : {}),
     });
     return { wire, remembered, forgotten, calls };
@@ -2843,7 +2858,7 @@ describe("Wire request deadline", () => {
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: { current: () => undefined, ensure: async () => undefined },
-      forgetRequestId: (id) => forgotten.push(id),
+      echo: { remember: () => undefined, forget: (id) => void forgotten.push(id) },
     });
     const sent = wire.fetch(mutation);
     await vi.advanceTimersByTimeAsync(30_000);
@@ -3104,10 +3119,7 @@ describe("Wire busy zones", () => {
     const asked: [page: Element | undefined, alone: boolean | undefined][] = [];
     const h = makeWire(async () => envelopeResponse(ENVELOPE), {
       layers: {
-        resolveZone: (name, root, page, alone) => (
-          asked.push([page, alone]),
-          zoneIn(name, root)
-        ),
+        resolveZone: (name, page, alone) => (asked.push([page, alone]), zoneIn(name)),
         showing: (url) => (url === resolved("/p/?q=1") ? document.body : undefined),
       },
     });
@@ -3171,12 +3183,12 @@ describe("Wire busy zones", () => {
     let broken = true;
     const h = makeWire(async () => envelopeResponse(ENVELOPE), {
       layers: {
-        resolveZone: (name, root) => {
+        resolveZone: (name) => {
           if (broken && name === "b") {
             broken = false;
             throw new Error("resolve failed");
           }
-          return zoneIn(name, root);
+          return zoneIn(name);
         },
       },
     });

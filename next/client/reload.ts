@@ -19,8 +19,10 @@ import {
   ATTR_RESERVE,
   ATTR_STATE,
   ATTR_ZONE,
+  DEFAULT_DELAY_MS,
   LAYER,
   duration,
+  holding,
   matching,
 } from "./protocol";
 
@@ -53,6 +55,10 @@ interface LayerOpened {
   root: Element;
 }
 
+// How long a request runs before its loading UI shows.
+const delayOf = (el: Element | null): number =>
+  duration(el?.getAttribute(ATTR_DELAY)) ?? DEFAULT_DELAY_MS;
+
 function changed(field: Element): boolean {
   if (field instanceof HTMLSelectElement) {
     const initial = Array.from(field.options).findIndex((o) => o.defaultSelected);
@@ -78,7 +84,7 @@ export function createReload(
 
   const stash = (name: string, adopted = false): string | undefined => {
     const template = doc.querySelector<HTMLTemplateElement>(
-      `template[${ATTR_LOADING}="${CSS.escape(name)}"]`,
+      `template${holding(ATTR_LOADING, name)}`,
     );
     return adopted
       ? template?.content.firstElementChild?.innerHTML
@@ -179,18 +185,14 @@ export function createReload(
     const name = root.getAttribute(ATTR_ZONE);
     const html =
       name &&
-      doc.querySelector<HTMLTemplateElement>(
-        `template[${ATTR_LAYER}="${CSS.escape(name)}"]`,
-      )?.innerHTML;
+      doc.querySelector<HTMLTemplateElement>(`template${holding(ATTR_LAYER, name)}`)
+        ?.innerHTML;
     if (!name || !html) return;
     const entry: Reload = {
       zone: root,
-      timer: setTimeout(
-        () => {
-          if (busy(root) && !root.firstChild) swap(entry.swaps, [[root, html]]);
-        },
-        duration(opener?.getAttribute(ATTR_DELAY)) ?? 150,
-      ),
+      timer: setTimeout(() => {
+        if (busy(root) && !root.firstChild) swap(entry.swaps, [[root, html]]);
+      }, delayOf(opener)),
       swaps: [],
     };
     opened.set(root, entry);
@@ -200,14 +202,13 @@ export function createReload(
     const { intent } = (event as CustomEvent<{ intent: { zone?: string } }>).detail;
     for (const part of (intent.zone ?? "").split(",")) {
       const name = part.trim();
-      const selector = `[${ATTR_ZONE}="${CSS.escape(name)}"][${ATTR_RELOAD}=loading]`;
+      const selector = `${holding(ATTR_ZONE, name)}[${ATTR_RELOAD}=loading]`;
       // The request marks the zones it fills busy before the event names them.
       for (const zone of matching(doc, selector)) {
         if (!busy(zone) || reloads.has(zone)) continue;
-        const delay = duration(zone.getAttribute(ATTR_DELAY)) ?? 150;
         const entry: Reload = {
           zone,
-          timer: setTimeout(() => show(name, entry), delay),
+          timer: setTimeout(() => show(name, entry), delayOf(zone)),
           swaps: [],
         };
         reloads.set(zone, entry);

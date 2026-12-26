@@ -6,10 +6,16 @@ import { createMore } from "./more";
 import type { MoreHost } from "./more";
 import { createPartial } from "./partial";
 import type { Runtime } from "./partial";
-import { CONTENT_TYPE, matching, pageOf } from "./protocol";
+import { CONTENT_TYPE, matching, none, pageOf } from "./protocol";
 import type { PageRequest } from "./triggers";
-import { PlainWire, basePageOnly, chunkModules, resolved } from "./test-doubles";
-import { none } from "./wire";
+import {
+  PlainWire,
+  basePageOnly,
+  chunkModules,
+  patchesAt,
+  resolved,
+  zoneIn,
+} from "./test-doubles";
 import type { Outcome } from "./wire";
 
 const PAGE_TWO = "/list/?q=1&page=2";
@@ -48,8 +54,8 @@ function harness() {
   const fetched: PageRequest[] = [];
   let served: Handlers["page"] | undefined;
   const layers = {
-    resolveZone: (name: string, root: ParentNode, page?: Element) =>
-      matching(root, `[data-next-zone="${name}"]`).find(
+    resolveZone: (name: string, page?: Element) =>
+      matching(document, `[data-next-zone="${name}"]`).find(
         (el) => page === undefined || pageOf(el) === page,
       ) ?? null,
   } as unknown as LayerStack;
@@ -627,8 +633,6 @@ describe("{% more %} extras", () => {
     feed('data-next-url="replace"');
     const amended: [string, string][] = [];
     const answers: ((response: Response) => void)[] = [];
-    const resolveZone = (name: string, root: ParentNode): Element | null =>
-      root.querySelector(`[data-next-zone="${name}"]`);
     const wire = new PlainWire({
       fetch: (_url, init) =>
         new Promise((resolve, reject) => {
@@ -647,14 +651,14 @@ describe("{% more %} extras", () => {
         });
       },
       csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
-      layers: () => basePageOnly({ resolveZone }),
+      layers: () => basePageOnly({ resolveZone: zoneIn }),
     });
     let served: Handlers["page"] | undefined;
     createMore(
       {
         partial: {
           fetch: (request: PageRequest) => wire.fetch(request),
-          layers: { resolveZone },
+          layers: { resolveZone: zoneIn },
           onMount: () => () => undefined,
         } as unknown as MoreHost["partial"],
         serve: ((_name: string, handler: Handlers["page"]) => {
@@ -731,12 +735,7 @@ describe("a list on the page and one of the same name in a layer", () => {
               html: `<div data-next-zone="sheet">${sheet}</div>`,
             };
         if (next) await gate;
-        const response = new Response(
-          JSON.stringify({ version: "", ops: [op], assets: [], form: null }),
-          { headers: { "content-type": CONTENT_TYPE } },
-        );
-        Object.defineProperty(response, "url", { value: url });
-        return response;
+        return patchesAt(url, [op]);
       },
     });
     createMore(runtime.kernel, { signal: controller.signal });

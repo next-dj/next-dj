@@ -2,10 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BeforeApply } from "./apply";
 import { createLayers } from "./layers";
 import type { DialogAdapter, Layers, LayersFactory, PopStateAdapter } from "./layers";
-import { markBusy } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
-import { navigationOf, unloaded } from "./test-doubles";
+import { fireOf, layerSeams, navigationOf, unloaded } from "./test-doubles";
 
 type Chunk = ReturnType<typeof unloaded<LayersFactory>>;
 
@@ -24,25 +23,25 @@ afterEach(() => {
   for (const stack of made) stack._reset();
 });
 
-function build(chunk: Chunk = unloaded<LayersFactory>("layers")) {
+function build() {
+  const chunk: Chunk = unloaded<LayersFactory>("layers");
   const navigation = navigationOf();
   const fired: string[] = [];
   const popped = vi.fn();
   const navigate = vi.fn<(href: string) => void>();
   const fetch = vi.fn(() => Promise.resolve());
   const stack = createStack({
-    dispatch: (event) => void fired.push(event),
+    fire: fireOf((event) => fired.push(event)),
     chunk,
     build: (factory) =>
       factory({
-        dispatch: () => undefined,
+        fire: fireOf(),
+        ...layerSeams,
         fetch,
-        refresh: () => undefined,
         navigation,
         dialog,
-        mark: markBusy,
       }),
-    popped,
+    navigation: { popped },
     navigate,
   });
   made.push(stack);
@@ -99,9 +98,9 @@ describe("the stack before its chunk loads", () => {
       '<div data-next-zone="z" id="z"></div><div data-next-toasts id="t"></div>';
     const { stack } = build();
     const el = document.getElementById("z")!;
-    expect(stack.resolveZone("z", document)).toBe(el);
-    expect(stack.resolveZone("z", document, document.body, true)).toBe(el);
-    expect(stack.resolveSelector("[data-next-toasts]", document)?.id).toBe("t");
+    expect(stack.resolveZone("z")).toBe(el);
+    expect(stack.resolveZone("z", document.body, true)).toBe(el);
+    expect(stack.resolveSelector("[data-next-toasts]")?.id).toBe("t");
     expect(stack.urlFor(el)).toBe("/");
     expect(stack.hostFor(el)).toBeUndefined();
     expect(stack.showing(location.href)).toBe(document.body);
@@ -117,7 +116,7 @@ describe("the stack before its chunk loads", () => {
     const { stack } = build();
     stack.head({ title: "Other" }, "/elsewhere/");
     expect(document.title).toBe("Before");
-    stack.head({ title: "Here" }, "/");
+    stack.head({ title: "Here" }, `${location.origin}/#top`);
     expect(document.title).toBe("Here");
     stack.head({ title: "Now" });
     expect(document.title).toBe("Now");
@@ -242,11 +241,11 @@ describe("the stack before its chunk loads", () => {
     chunk.land(() => layers);
     await opened;
     const el = document.body;
-    expect(stack.resolveZone('a"b', document, el, true)).toBeNull();
-    expect(stack.resolveSelector("p", document)).toBeNull();
+    expect(stack.resolveZone('a"b', el, true)).toBeNull();
+    expect(stack.resolveSelector("p")).toBeNull();
     expect(layers.resolveSelector.mock.calls).toEqual([
-      ['[data-next-zone="a\\"b"]', document, el, true],
-      ["p", document],
+      ['[data-next-zone="a\\"b"]', el, true],
+      ["p"],
     ]);
     expect(stack.showing("/x/")).toBe(el);
     expect(layers.showing).toHaveBeenCalledWith("/x/");

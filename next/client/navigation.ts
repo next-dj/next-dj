@@ -2,11 +2,10 @@
 // so Back closes it while the body loads, and the push is announced once the body
 // envelope is applied. All writes inside one commit produce a single event.
 
-import { defaultHistory } from "./adapters";
 import type { HistoryAdapter } from "./apply";
 import { normTitle } from "./head";
-import { ORIGIN_FIELD, absolute, currentUrl, entry, fire, uid } from "./protocol";
-import type { PageUrl, PartialError } from "./protocol";
+import { ORIGIN_FIELD, absolute, currentUrl, entry, uid } from "./protocol";
+import type { Fire, PageUrl, PartialError } from "./protocol";
 
 export type NavigationAction = "push" | "replace" | "pop" | "none";
 
@@ -68,14 +67,14 @@ export interface Navigation {
 export type Answer = [path: string, then: () => void];
 
 export interface NavigationDeps {
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   document?: Document;
-  history?: HistoryAdapter;
+  history: HistoryAdapter;
   // The full reload a Back or Forward onto unrendered content falls back to.
   reload: () => void;
   answer?: () => Answer | undefined;
-  // The address of the page an element is on. Absent, it is the one in the address bar.
-  pageUrl?: (el: Element) => string;
+  // The address of the page an element is on.
+  pageUrl: (el: Element) => string;
 }
 
 interface Move {
@@ -85,8 +84,7 @@ interface Move {
 
 export function createNavigation(deps: NavigationDeps): Navigation {
   const doc = deps.document ?? document;
-  const history = deps.history ?? defaultHistory();
-  const { reload, pageUrl = () => currentUrl(doc) } = deps;
+  const { history, reload, pageUrl } = deps;
   const held = new Map<
     string,
     { from: NavigationState; back: PageUrl; onCommit: () => void }
@@ -126,7 +124,7 @@ export function createNavigation(deps: NavigationDeps): Navigation {
       wrote = true;
       return true;
     } catch (error) {
-      fire(doc, deps.dispatch, "partial:error", {
+      deps.fire("partial:error", {
         kind: "op",
         op: "url",
         error,
@@ -170,12 +168,11 @@ export function createNavigation(deps: NavigationDeps): Navigation {
         open = undefined;
         const from = move.from;
         const to = current();
-        known = to.path;
-        here = known;
+        known = here = to.path;
         const urlChanged = to.path !== from.path;
         if (urlChanged) taken = undefined;
         if (!urlChanged && to.title === from.title) return;
-        fire(doc, deps.dispatch, "next:navigated", {
+        deps.fire("next:navigated", {
           ...to,
           action: urlChanged ? (move.action ?? "push") : "none",
         } satisfies NavigatedDetail);

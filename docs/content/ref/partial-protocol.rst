@@ -258,10 +258,14 @@ The page of a target
 
 A page on screen is the base page or one open layer, whatever address it shows.
 The page of the sender is the one that holds the submitted form, the element a script names in ``from``, or the container of a stream, see :doc:`client`.
-A ``form`` or a ``field`` is looked up on the page of the sender alone, and a zone the request named only on the page where it was found when the request left.
+A ``form`` or a ``field`` is looked up on the page of the sender alone, and a zone the request named only on the page where it was found before the request left.
 Any other zone is looked up on the page of the sender first, then in the layers from the top down, then on the base page.
-An answer that carries a ``layer.close`` looks up every zone, form, and field in that second order, so it reaches the page beneath the closed layer.
-A layer opened without an ``href`` comes before all of these until the envelope that opened it is applied, so an operation on its zone fills the modal and not a zone of the same name on the page.
+An answer that carries a ``layer.close`` looks up every zone, form, and field in that second order, so an operation after the ``layer.close`` reaches the page beneath the closed layer.
+A stream with containers on several pages changes a zone on the page of the last subscribed container that holds it, and everything else on the page of the first one.
+
+A ``layer.open`` with a zone and no ``href`` puts its layer before all of these for the later operations of the same envelope on that zone and on the zones inside the layer, so they fill the modal and not a zone of the same name on the page.
+A layer opened by a script or by an earlier answer has no such precedence, so the answer to an element of the page fills the zone of the page.
+Once the promise of ``Next.partial.layers.open`` has resolved, a script fills its layer with a submission without ``from``, or with a request whose ``from`` is an element of the layer.
 When the request carries the ``data-next-key`` of its form, the target is the form with that key, else a form without a key, and never a form with another key.
 ``boundary`` and ``css`` search the whole document.
 An operation whose target is found nowhere changes nothing, and the rest of the envelope applies.

@@ -4,8 +4,8 @@
 // router names, and Next.ready resolves the scripts chunk once it has loaded.
 
 import type { Consent } from "./consent";
-import { PAYLOAD_CONSENT, PAYLOAD_SCRIPTS, asString, fire, isRecord } from "./protocol";
-import type { PartialError } from "./protocol";
+import { PAYLOAD_CONSENT, PAYLOAD_SCRIPTS, asString, isRecord } from "./protocol";
+import type { Fire, PartialError } from "./protocol";
 import type { Scripts } from "./scripts";
 
 // The payload keys that need the chunk on this page.
@@ -22,7 +22,7 @@ const NO_PAYLOAD = "[next] no init payload";
 
 /** The runtime functions the scripts chunk factory receives, and nothing more. */
 export interface ScriptsHost {
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   nonce: string | undefined;
   // The post-morph mount pass, run over revealed consent markup like inserted markup.
   mount: (nodes: readonly Element[]) => void;
@@ -58,7 +58,7 @@ export interface ScriptsLoader {
 
 /** The runtime dependencies of a chunk loader. */
 export interface ChunkDeps {
-  dispatch: (event: string, detail: Record<string, unknown>) => void;
+  fire: Fire;
   document?: Document;
   nonce: string | undefined;
   // The seeded init payload, read at fetch time for its $chunks map.
@@ -154,7 +154,7 @@ export function lazyChunk<T>(deps: ChunkDeps, key: string): Lazy<T> {
       el.remove();
       pending = undefined;
       settle?.(undefined);
-      fire(doc, deps.dispatch, "partial:error", {
+      deps.fire("partial:error", {
         kind: "asset",
         url,
         error: new Error(`${key} chunk failed`),
