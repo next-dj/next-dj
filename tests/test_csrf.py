@@ -592,7 +592,7 @@ class TestLazyRoundTrip:
             page = client.get("/")
         html = page.content.decode()
         assert not page.cookies
-        assert "Cache-Control" not in page
+        assert page["Cache-Control"] == "private"
         assert "csrfmiddlewaretoken" not in html
         assert f'name="{ORIGIN_FIELD_NAME}"' in html
 

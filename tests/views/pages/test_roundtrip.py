@@ -22,7 +22,9 @@ from next.diagnostics import reset_failure_logs
 from next.signals import boundary_token_rejected
 from next.testing import (
     NextClient,
+    boundary_errors,
     capture_signals,
+    envelope_of,
     freeze_token_clock,
     issue_boundary_token,
 )
@@ -141,6 +143,7 @@ def target(id: DUrl[int]) -> User:
 """
 
 _PUBLIC = "from next import page\n\npage.public()\n"
+_CACHED = _PUBLIC + "cache = {'public': True, 'max_age': 60}\n"
 _PRIVATE = "from next import page\n\npage.login_required()\n"
 _WRAPPER = re.compile(
     r'<div id="(?P<id>b-[0-9a-f]{8}-[0-9]+)" data-next-boundary="(?P=id)" '
@@ -356,6 +359,7 @@ def pages(tmp_path: Path, fresh_deferred_components: DeferredComponents) -> Path
         body='<main>{% component "card" sku="a" n=3 %}{% component "boom" %}</main>',
     )
     write_page(root, "elsewhere", _PUBLIC, body='{% component "card" sku="a" n=3 %}')
+    write_page(root, "cached", _CACHED, body='{% component "card" sku="a" n=3 %}')
     write_page(
         root,
         "guarded",
@@ -517,14 +521,22 @@ class TestShell:
     def test_an_unbound_token_leaves_the_page_shareable(
         self, pages: Path, client
     ) -> None:
-        with _routed(pages):
-            response = client.get("/home/")
-        assert "private" not in response.get("Cache-Control", "")
+        with _routed(pages, BINDING="none"):
+            response = client.get("/cached/")
+        assert "data-next-token" in response.content.decode()
+        assert response["Cache-Control"] == "public, max-age=60"
 
-    def test_a_user_bound_token_makes_the_shell_private(self, pages: Path) -> None:
+    @pytest.mark.parametrize(
+        ("url", "header"),
+        [("/home/", "private"), ("/cached/", "private, max-age=60")],
+        ids=["undeclared", "shared"],
+    )
+    def test_a_user_bound_token_keeps_the_shell_private(
+        self, pages: Path, url: str, header: str
+    ) -> None:
         with _routed(pages, BINDING="user"):
-            response = _logged(_user("viewer")).get("/home/")
-        assert "private" in response["Cache-Control"]
+            response = _logged(_user("viewer")).get(url)
+        assert response["Cache-Control"] == header
 
     def test_a_query_carrier_is_named_on_the_wrapper(self, pages: Path, client) -> None:
         with _routed(pages, CARRIER="query"):
@@ -591,6 +603,18 @@ class TestShell:
         assert 'data-next-state="error"' in html
         assert "data-next-token=" in html
         assert "data-next-boundary-exp" not in html
+
+    @pytest.mark.parametrize("carrier", ["header", "query", "body"])
+    def test_the_chunk_of_a_failed_component_holds_what_its_retry_needs(
+        self, pages: Path, carrier: str
+    ) -> None:
+        with _routed(pages, CARRIER=carrier), boundary_errors("render"):
+            client = NextClient()
+            (chunk,) = client.get_stream("/flaky/").chunks
+            [token] = re.findall(r'data-next-token="([^"]+)"', chunk.html)
+            (op,) = envelope_of(client.reload_boundary("/flaky/", token)).ops
+        assert ("data-next-carrier=" in chunk.html) is (carrier != "header")
+        assert (op["s"], op["k"]) == ("error", "error")
 
 
 def _noise(size: int, first: int, letters: int) -> str:

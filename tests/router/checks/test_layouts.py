@@ -107,6 +107,17 @@ template = "peek"
 """
 
 
+_SERVED = '\n\ntemplate = "served"\n'
+_NAV = """from next.pages import context
+
+
+@context("nav", inherit_context=True)
+def nav() -> str:
+    return "nav"
+"""
+_NAV_LAYOUT = "<body><nav>{{ nav }}</nav><main>{% template %}</main></body>"
+
+
 @pytest.mark.usefixtures("router_on")
 class TestLayoutSlots:
     """`next.router.E002` names a placeholder the slot comments cannot wrap."""
@@ -184,6 +195,32 @@ class TestLayoutPageReads:
 
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_layout_page_reads() == []
+
+    @pytest.mark.parametrize(
+        ("layout", "body", "named"),
+        [
+            pytest.param("", "", (), id="taken-below-the-layout"),
+            pytest.param("shop", "", (), id="taken-beside-the-layout"),
+            pytest.param("", _SERVED, ("",), id="own-below-the-layout"),
+            pytest.param("shop", _SERVED, ("shop",), id="own-beside-the-layout"),
+        ],
+    )
+    def test_a_key_an_outer_file_gives_varies_on_its_own_page_alone(
+        self, tmp_path: Path, layout: str, body: str, named: tuple[str, ...]
+    ) -> None:
+        write_page(tmp_path, "", _NAV + _SERVED)
+        write_page(tmp_path, "shop", _NAV + body)
+        write_page(tmp_path, "shop/a", _SERVED)
+        found = tmp_path / layout / "layout.djx"
+        found.write_text(_NAV_LAYOUT)
+        forget_layout_texts()
+
+        with patch_checks_route_manager(pages_directory=tmp_path):
+            messages = check_layout_page_reads()
+
+        assert [message.obj for message in messages] == [
+            str(tmp_path / folder / "layout.djx") for folder in named
+        ]
 
     @pytest.mark.parametrize(
         ("source", "served"),

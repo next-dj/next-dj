@@ -1,19 +1,24 @@
+import contextlib
 import functools
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 
 import next.pages.registry as registry_module
 from next.assets import AssetCollector
 from next.deps import ContextReads, DependencyResolver, Depends, current_resolver
 from next.errors import AsyncCallableError
-from next.intercept import intercepts
-from next.pages import Context, Page, PageContextCycleError, PageContextShapeError
+from next.intercept import Intercept, intercepts
+from next.introspect import loading
+from next.pages import Context, Page, PageContextCycleError, PageContextShapeError, page
 from next.pages.context import ContextByDefaultProvider
 from next.pages.graph import blaming
+from next.pages.loaders import load_page_module
 from next.pages.registry import ContextBinding, PageContextEntry, PageContextRegistry
 from next.serializers import DjangoJsonSerializer
 from next.urls import DUrl
@@ -21,6 +26,7 @@ from tests.support import bound_dependency, inspect_parameter, record_path_calls
 from tests.support.graphs import (
     CARRIER,
     HOST,
+    LINE,
     MODAL,
     SECTION,
     TARGET,
@@ -28,6 +34,7 @@ from tests.support.graphs import (
     Declared,
     declare,
     failing,
+    returning,
     serve_modal,
 )
 
@@ -426,92 +433,113 @@ class TestContextBindings:
         assert context_manager.context_bindings() == {}
 
 
-class TestKeylessConflicts:
-    """`_keyless_conflicts` records overwritten keyless callables (next.pages.E008)."""
+def _first() -> dict:
+    return {}
 
-    def test_single_keyless_records_no_conflict(
+
+def _second() -> dict:
+    return {}
+
+
+class TestRepeatedKey:
+    """One execution of a file gives a key once, and a later one replaces it."""
+
+    @pytest.mark.parametrize(
+        ("key", "slot"),
+        [
+            pytest.param("gate", "under the key 'gate'", id="keyed"),
+            pytest.param(None, "with no key", id="keyless"),
+        ],
+    )
+    @pytest.mark.parametrize("wrap", [lambda func: func, functools.partial])
+    def test_a_second_callable_of_one_load_is_refused(
+        self, context_manager, test_file_path, key: str | None, slot: str, wrap
+    ) -> None:
+        with loading(test_file_path, __name__):
+            context_manager.register_context(test_file_path, key, _first, guard=True)
+            with pytest.raises(
+                ImproperlyConfigured, match=rf"{slot}, '_first' and '_second'"
+            ):
+                context_manager.register_context(test_file_path, key, wrap(_second))
+
+        held = context_manager._context_registry[test_file_path]
+        assert (held[key].func, held[key].guard) == (_first, True)
+
+    def test_two_callables_of_one_name_are_refused(
         self, context_manager, test_file_path
     ) -> None:
-        def only() -> dict:
-            return {}
+        first, second = returning("asks"), returning("opens")
 
-        context_manager.register_context(test_file_path, None, only)
-        assert context_manager._keyless_conflicts == {}
+        with loading(test_file_path, returning.__module__):
+            context_manager.register_context(test_file_path, "gate", first, guard=True)
+            with pytest.raises(ImproperlyConfigured, match="'produce' and 'produce'"):
+                context_manager.register_context(test_file_path, "gate", second)
 
-    def test_keyed_alongside_keyless_records_no_conflict(
+        assert context_manager._context_registry[test_file_path]["gate"].func is first
+
+    def test_a_keyed_callable_beside_the_keyless_one_registers(
         self, context_manager, test_file_path
     ) -> None:
-        def keyed() -> str:
-            return "x"
+        with loading(test_file_path, __name__):
+            context_manager.register_context(test_file_path, "k", _first)
+            context_manager.register_context(test_file_path, None, _second)
 
-        def keyless() -> dict:
-            return {}
+        assert set(context_manager._context_registry[test_file_path]) == {"k", None}
 
-        context_manager.register_context(test_file_path, "k", keyed)
-        context_manager.register_context(test_file_path, None, keyless)
-        assert context_manager._keyless_conflicts == {}
-
-    def test_multiple_keyless_records_every_name_in_order(
+    def test_a_later_load_replaces_the_callable(
         self, context_manager, test_file_path
     ) -> None:
-        def first() -> dict:
-            return {}
+        for func in (_first, _second):
+            with loading(test_file_path, __name__):
+                context_manager.register_context(test_file_path, "k", func)
 
-        def second() -> dict:
-            return {}
+        held = context_manager._context_registry[test_file_path]
+        assert held["k"].func is _second
 
-        def third() -> dict:
-            return {}
-
-        for func in (first, second, third):
-            context_manager.register_context(test_file_path, None, func)
-
-        assert context_manager._keyless_conflicts[test_file_path] == [
-            "first",
-            "second",
-            "third",
-        ]
-
-    def test_reregistering_same_keyless_name_is_no_conflict(
-        self, context_manager, test_file_path
+    @pytest.mark.parametrize("module", ["page_module", None], ids=["beside", "outside"])
+    def test_a_callable_the_load_does_not_declare_is_replaced(
+        self, context_manager, test_file_path, module: str | None
     ) -> None:
-        def get_context_data() -> dict:
-            return {}
+        with loading(test_file_path, module) if module else contextlib.nullcontext():
+            context_manager.register_context(test_file_path, "k", _first)
+            context_manager.register_context(test_file_path, "k", _second)
 
-        context_manager.register_context(test_file_path, None, get_context_data)
-        context_manager.register_context(test_file_path, None, get_context_data)
+        held = context_manager._context_registry[test_file_path]
+        assert held["k"].func is _second
 
-        assert context_manager._keyless_conflicts == {}
-
-    def test_partial_and_function_conflict_records_unwrapped_names(
-        self, context_manager, test_file_path
+    def test_a_file_its_own_helper_imports_back_loads(
+        self, tmp_path, monkeypatch
     ) -> None:
-        def bound() -> dict:
-            return {}
+        package = tmp_path / "loaded_twice"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        (package / "helper.py").write_text("from loaded_twice import page as other\n")
+        page_file = package / "page.py"
+        page_file.write_text(
+            "from loaded_twice import helper\n"
+            "from next.pages import context\n\n\n"
+            '@context("title")\n'
+            "def title() -> str:\n"
+            "    return helper.other.__name__\n"
+        )
+        monkeypatch.syspath_prepend(tmp_path)
 
-        def plain() -> dict:
-            return {}
+        try:
+            module, error = load_page_module(page_file)
+            [binding] = page.context_bindings()[page_file]
+        finally:
+            for name in ("", ".helper", ".page"):
+                sys.modules.pop(f"loaded_twice{name}", None)
 
-        context_manager.register_context(test_file_path, None, functools.partial(bound))
-        context_manager.register_context(test_file_path, None, plain)
+        assert error is None
+        assert binding.func is module.title
+        assert module.title() == "loaded_twice.page"
 
-        assert context_manager._keyless_conflicts[test_file_path] == ["bound", "plain"]
-
-    def test_reset_clears_keyless_conflicts(
-        self, context_manager, test_file_path
-    ) -> None:
-        def first() -> dict:
-            return {}
-
-        def second() -> dict:
-            return {}
-
-        context_manager.register_context(test_file_path, None, first)
-        context_manager.register_context(test_file_path, None, second)
-        assert context_manager._keyless_conflicts
+    def test_reset_drops_every_callable(self, context_manager, test_file_path) -> None:
+        context_manager.register_context(test_file_path, None, _first)
 
         context_manager.reset()
-        assert context_manager._keyless_conflicts == {}
+
         assert context_manager._context_registry == {}
 
 
@@ -950,13 +978,13 @@ class TestOvertakenBuild:
 
         assert context_manager.graph(test_file_path) is not first
 
-    def test_a_guard_flip_swaps_the_bucket_a_reader_holds(
+    def test_a_later_registration_swaps_the_bucket_a_reader_holds(
         self, context_manager, test_file_path
     ) -> None:
         context_manager.register_context(test_file_path, "k", lambda: "v")
         held = context_manager._context_registry[test_file_path]
 
-        context_manager.declare_guard(test_file_path, "k", guard=True)
+        context_manager.register_context(test_file_path, "k", lambda: "v", guard=True)
 
         assert held["k"].guard is False
         assert context_manager._context_registry[test_file_path]["k"].guard is True
@@ -1651,6 +1679,24 @@ class TestInheritedResolution:
         assert result.context_data == {"brand": "keyed", "tagline": "t"}
         assert result.js_context == {"brand": "keyed", "tagline": "t"}
 
+    def test_a_shared_dependency_keeps_what_its_first_reader_saw(
+        self, context_manager
+    ) -> None:
+        def reads(stamp: object = Depends("stamp")) -> object:
+            return stamp
+
+        declare(
+            context_manager,
+            ((_ROOT, "org", "outer", True), (_MIDDLE, "org", "near", True)),
+        )
+        context_manager.register_context(_MIDDLE, "mid", reads, inherit_context=True)
+        context_manager.register_context(_LEAF, "leaf", reads)
+
+        with bound_dependency("stamp", lambda org: org):
+            found = context_manager.collect_context(_LEAF).context_data
+
+        assert (found["mid"], found["leaf"]) == ("near", "near")
+
 
 class TestAsyncContext:
     """An `async def` `@context` registers with its colour, an async generator not."""
@@ -1775,6 +1821,79 @@ class TestInterceptLine:
 
         assert registry.inherited_levels(MODAL) == levels
 
+    def test_a_modal_reading_one_key_gets_it_from_the_target(self) -> None:
+        registry = PageContextRegistry()
+        declare(
+            registry,
+            (
+                (TOP, "site", "top", True),
+                (TARGET, "site", "target", False),
+                (MODAL, "own", "own", False),
+            ),
+        )
+        serve_modal()
+        reads = ContextReads(keys=frozenset({"site"}))
+
+        whole = registry.collect_context(MODAL).context_data["site"]
+        narrowed = registry.collect_context(MODAL, reads=reads).context_data["site"]
+
+        assert (whole, narrowed) == ("target", "target")
+
+    def test_the_section_runs_past_the_steps_the_line_holds_too(self) -> None:
+        registry = PageContextRegistry()
+        declare(registry, _LINE_DECLARED)
+        serve_modal()
+
+        section = registry.run_steps(MODAL).section
+
+        assert section is not None
+        assert [step.key for step in section.order.steps] == ["site", "menu"]
+        assert section.shared == 1
+
+    @pytest.mark.parametrize(
+        ("modal", "host"),
+        [
+            pytest.param(MODAL, False, id="nothing-past-the-shared-files"),
+            pytest.param(LINE / "wide" / "page.py", True, id="no-marked-directory"),
+            pytest.param(TARGET, True, id="routed-page"),
+        ],
+    )
+    def test_no_section_is_carried(self, modal: Path, *, host: bool) -> None:
+        registry = PageContextRegistry()
+        registry.register_context(TOP, "site", returning("top"), inherit_context=True)
+        registry.register_context(HOST, "menu", returning("m"), inherit_context=host)
+        intercepts.publish(LINE, [Intercept(TARGET, MODAL, "(...)")])
+        intercepts.publish(LINE / "wide", [Intercept(SECTION, modal, "(.)")])
+
+        assert registry.run_steps(modal).section is None
+
+    def test_a_write_to_the_section_builds_the_graph_again(self) -> None:
+        registry = PageContextRegistry()
+        declare(registry, _LINE_DECLARED)
+        serve_modal()
+        before = registry.graph(MODAL)
+
+        registry.register_context(
+            HOST, "menu", returning("host"), inherit_context=True, guard=True
+        )
+
+        after = registry.admission_graph(MODAL)
+        assert registry.graph(MODAL) is after is not before
+        assert after.section is not None
+        assert after.section.graph.guarded is True
+
+    def test_a_check_the_section_gains_reaches_a_modal_with_no_context(self) -> None:
+        registry = PageContextRegistry()
+        serve_modal()
+        assert registry.admission_graph(MODAL) is None
+
+        registry.register_context(
+            HOST, "gate", returning("in"), inherit_context=True, guard=True
+        )
+
+        assert registry.graph(MODAL).section is not None
+        assert registry.admission_graph(MODAL) is registry.graph(MODAL)
+
     @pytest.mark.parametrize(
         ("before", "after", "expected"),
         [
@@ -1820,12 +1939,12 @@ class TestInterceptLine:
     ) -> None:
         registry = PageContextRegistry()
         declare(registry, _LINE_DECLARED)
-        registry.declare_guard(TARGET, "title", guard=guarded)
+        registry.register_context(TARGET, "title", returning("t"), guard=guarded)
         if served:
             serve_modal()
         before = registry.admission_graph(MODAL)
 
-        registry.declare_guard(TARGET, "title", guard=True)
+        registry.register_context(TARGET, "title", returning("t"), guard=True)
         serve_modal()
 
         assert before is None
@@ -1856,40 +1975,19 @@ class TestInterceptLine:
 class TestDeclaredGuard:
     """`@context(guard=...)` records whether a gated callable runs before the shell."""
 
-    def test_a_declaration_reaches_the_entry_and_the_graph(self) -> None:
+    @pytest.mark.parametrize("guard", [True, False])
+    def test_a_declaration_reaches_the_entry_and_the_graph(
+        self, *, guard: bool
+    ) -> None:
         registry = PageContextRegistry()
         path = Path("/guard/page.py")
-        registry.register_context(path, "product", lambda: 1)
-        assert registry.run_steps(path).guarded is False
-        assert registry.graph(path).guarded is False
-        before = registry.version
 
-        registry.declare_guard(path, "product", guard=True)
+        registry.register_context(path, "product", lambda: 1, guard=guard)
 
-        assert registry._context_registry[path]["product"].guard is True
-        assert registry.graph(path).steps[0].guard is True
-        assert registry.run_steps(path).guarded is True
-        assert registry.graph(path).guarded is True
-        assert registry.version > before
-
-    def test_the_same_declaration_again_moves_nothing(self) -> None:
-        registry = PageContextRegistry()
-        path = Path("/guard/page.py")
-        registry.register_context(path, "product", lambda: 1)
-        registry.declare_guard(path, "product", guard=False)
-        before = registry.version
-
-        registry.declare_guard(path, "product", guard=False)
-
-        assert registry.version == before
-
-    def test_an_unknown_callable_is_ignored(self) -> None:
-        registry = PageContextRegistry()
-        before = registry.version
-
-        registry.declare_guard(Path("/guard/page.py"), "missing", guard=True)
-
-        assert registry.version == before
+        assert registry._context_registry[path]["product"].guard is guard
+        assert registry.graph(path).steps[0].guard is guard
+        assert registry.run_steps(path).guarded is guard
+        assert registry.graph(path).guarded is guard
 
     def test_the_decorator_declares_the_guard(self) -> None:
         manager = Page()

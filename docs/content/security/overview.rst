@@ -61,7 +61,7 @@ Each row names what the default leaves open and what reports it.
      - No check, see :doc:`/content/howto/rate-limit-form-actions`.
    * - ``NEXT_FRAMEWORK["CSP_NONCE"]``
      - ``True``
-     - Nothing, a response whose render reads a nonce is sent private.
+     - Nothing, a page whose render reads a nonce is sent private unless its ``render()`` names another ``Cache-Control``.
      - :checkcode:`next.assets.W013` beside a page a shared cache may keep.
    * - ``NEXT_FRAMEWORK["CSRF_DELIVERY"]``
      - ``"auto"``
@@ -162,8 +162,10 @@ Caching and content negotiation.
    A full page response and a partial response can answer the same URL with different bodies, so the framework declares what it negotiated on.
    Every page in the protocol the routed view renders carries ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, stamped by ``set_partial_vary``, and the partial responses and navigation envelopes carry the same set.
    A shared cache keyed on the URL alone must honour ``Vary`` or it can store a patch envelope under the URL and hand it to a plain browser visit.
-   A ``render`` function that returns its own response short-circuits before the stamp, so a page that answers that way and is cached publicly sets the header itself.
-   A page gated by a login, a permission, a guard step, or a ``DObject`` row its admission loads is always sent private, whatever ``cache`` it declares, and :checkcode:`next.pages.E059` reports a shared one.
+   An :class:`~django.http.HttpResponse` with a 2xx or a 304 status that a ``render`` function returns carries the set too, while any other response calls ``set_partial_vary`` itself when the same URL also answers partial requests.
+   A page gated by a login, a permission, a guard step, or a ``DObject`` row its admission loads is sent private with or without a ``cache``, and :checkcode:`next.pages.E059` reports a shared one.
+   A ``Cache-Control`` that a ``render()`` response names itself stays there, so such a response names ``private`` itself.
+   A contained render failure still makes it ``private, no-store``, and the shared cache guard makes a shared one ``private`` when the response sets a cookie.
 
 Server-side request forgery.
    The framework issues no outbound HTTP request of its own.
@@ -238,7 +240,8 @@ Enforce access at one of these layers.
 - Check ``request.user.is_authenticated`` and ownership inside ``on_valid`` before ``self.save()``.
 - Declare a guard step, a ``@context(..., guard=True)`` callable, in the ``page.py`` that carries the form, which a visit, the dispatcher, a zone morph, and a boundary reload run before any handler or component, so one check covers the visit, every action posted from that page, and every reload of its boundaries, see :doc:`/content/topics/pages`.
   A check written inside ``render()`` guards a visit of the page alone, since no other entry runs it, and a check in the body of a callable without ``guard=True`` runs only when a render reads its key.
-  The admission also loads the row of every ``DObject`` parameter, so a row the scope cannot see is refused on every entry without a guard step.
+  With ``inherit_context=True`` it also covers every page below its file and every modal an intercepting route opens from that section, whichever file publishes its key.
+  The admission also loads the row of every ``DObject`` parameter the page declares or inherits, so a row the scope cannot see is refused on every entry without a guard step.
   A visit answers 404, and an action POST that names the page as its origin answers 400.
 - Apply a project-wide login requirement through ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` or Django's ``LoginRequiredMiddleware``, see :doc:`/content/howto/require-login-on-pages`.
 - Enforce a policy in a custom form action backend that wraps every dispatch.

@@ -233,7 +233,8 @@ Context resolution
 
    a. Inherited context.
       Every ``@context(..., inherit_context=True)`` callable registered in an ancestor ``page.py``, bounded at 64 levels, the outermost file first and each file in the order of ``file_order`` of ``next.deps.order``.
-      Each resolves against the inherited context collected so far, a key an outer file owns skips the nearer callable unless it is a guard step, and the page's own file is left out of this pass.
+      Each resolves against the values its own file gives and the ones the outer files published, and the page's own file is left out of this pass.
+      A key an outer file owns skips the nearer callable unless it is a guard step, or a guard step, a ``DObject`` row, or a running callable of its file reads it, and its value then stays in its file.
    b. Page-level context.
       The ``@context`` callables declared in the current ``page.py``, its inheritable ones first as one block and once, then the others, each block ordered by what its callables read, evaluated after inherited values are in place so the page can shadow any inherited key.
       :ref:`topics-context-file-order` states the rule, and :checkcode:`next.pages.E063` and :checkcode:`next.pages.W034` report the reads no order can serve.

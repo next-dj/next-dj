@@ -75,6 +75,7 @@ Admission.
 
 Guard step.
    A ``@context(..., guard=True)`` callable, which may refuse the entry and runs on every entry whether the render reads its key or not.
+   It answers for its own page, and with ``inherit_context=True`` for every page below its file.
    It refuses by raising a 404 or a 403 or by returning a response, see :ref:`topics-pages-guard-redirect`.
    A ``DObject`` parameter makes no callable a guard step, so a check written in the body of such a callable runs only when the render reads its key.
 
@@ -149,7 +150,7 @@ Either body composes through the ancestor layouts, and context processors, the a
 :class:`~django.http.HttpResponseBase` subclass.
    Returned verbatim to the client.
    Layout composition and asset placeholder injection are skipped, which makes this the right shape for redirects, JSON APIs, streaming responses, and downloads.
-   The partial ``Vary`` headers reach it only when it is a successful :class:`~django.http.HttpResponse` that carries ``Cache-Control``.
+   The partial ``Vary`` headers reach it only when it is an :class:`~django.http.HttpResponse` with a 2xx or a 304 status.
    Any other such response from a URL that also answers partial requests calls ``set_partial_vary(response)`` from ``next.partial.headers``, or a shared cache may serve one answer for the other, see :ref:`ref-partial`.
 
 Anything else.
@@ -189,7 +190,7 @@ A ``render`` that returns ``JsonResponse`` serves a JSON endpoint that keeps its
        return StreamingHttpResponse(
            event_stream(note),
            content_type="text/event-stream",
-           headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+           headers={"Cache-Control": "private, no-cache", "X-Accel-Buffering": "no"},
        )
 
 A synchronous generator works under WSGI and the development server.

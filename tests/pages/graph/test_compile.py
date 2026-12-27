@@ -8,7 +8,7 @@ from django.contrib.auth.models import Permission
 from next.deps import ContextReads, Depends, DObject
 from next.deps.resolver import DependencyResolver, current_resolver
 from next.pages import Context
-from next.pages.graph import compile_graph
+from next.pages.graph import RunOrder, compile_graph
 from next.testing import override_provider
 from tests.support import bound_dependency
 from tests.support.graphs import (
@@ -278,14 +278,14 @@ class TestCompile:
         assert registry.graph(LEAF).parallel is False
 
     def test_an_empty_run_order_has_no_layer(self) -> None:
-        graph = compile_graph((), current_resolver())
+        graph = compile_graph(RunOrder((), guarded=False), current_resolver())
 
         assert graph.layers == ()
         assert graph.parallel is False
 
     def test_a_graph_is_current_for_the_resolver_it_read_alone(self) -> None:
         held = DependencyResolver()
-        graph = compile_graph((), held)
+        graph = compile_graph(RunOrder((), guarded=False), held)
 
         assert graph.current(held) is True
         assert graph.current(DependencyResolver()) is False
@@ -373,6 +373,17 @@ class TestSelection:
             (-1, "rows"),
         ]
 
+    def test_a_serialized_value_an_outer_file_took_is_not_selected(
+        self, registry
+    ) -> None:
+        registry.register_context(ROOT, "brand", returning("r"), inherit_context=True)
+        registry.register_context(
+            MID, "brand", returning("m"), inherit_context=True, serialize=True
+        )
+        registry.register_context(LEAF, "unread", returning("u"))
+
+        assert _selected_steps(registry, frozenset(), LEAF) == []
+
 
 class TestInterceptSelection:
     """A zone of an intercept runs what it reads of the target line, never more."""
@@ -396,8 +407,7 @@ class TestInterceptSelection:
     ) -> None:
         registry.register_context(TARGET, "title", returning("t"))
         registry.register_context(TARGET, "payload", returning("p"), serialize=True)
-        registry.register_context(TARGET, "gate", returning("g"))
-        registry.declare_guard(TARGET, "gate", guard=True)
+        registry.register_context(TARGET, "gate", returning("g"), guard=True)
         registry.register_context(CARRIER, "lane", returning("c"), inherit_context=True)
         registry.register_context(MODAL, "flag", returning("f"), serialize=True)
         registry.register_context(MODAL, "lanes", returning("l"))

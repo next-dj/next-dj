@@ -1,5 +1,5 @@
 // The entry point of next.forms.min.js, inline validation and filter forms, fetched once
-// a mount finds a validated form or a trigger.
+// a mount finds a validated form or a filter.
 
 import { createForms } from "../forms";
 

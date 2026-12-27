@@ -466,7 +466,7 @@ An intercept renders its own template, and everything else it reads comes from t
 
 #### What the two `(.)` peeks share
 
-`(.)request/[int:access_request]/page.py` has no body, so it serves no zone and the router publishes no intercept for it. It sits between the marker and both peeks below it, so its inheritable context reaches both, while the `page.py` files above the marker give a peek nothing. Both peeks show how long ago the request came in, which neither target offers, so the carrier declares it once:
+`(.)request/[int:access_request]/page.py` has no body, so it serves no zone and the router publishes no intercept for it. It sits between the marker and both peeks below it, so its inheritable context reaches both, while the `page.py` files above the marker give a peek no context. Both peeks show how long ago the request came in, which neither target offers, so the carrier declares it once:
 
 ```python
 # access/pages/(.)request/[int:access_request]/page.py

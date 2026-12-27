@@ -303,8 +303,8 @@ A response with a streamed body has sent its ``200`` before a boundary fails, so
      - ``boundary_token_rejected``
    * - A stream cut before its end marker, by ``SIGTERM``, ``WRITE_TIMEOUT`` or a dropped connection
      - Each boundary still ``loading`` turns ``error`` of kind ``incomplete`` once the document or the partial response ends.
-       The client fetches each one that carries a token or sits in a zone once more after a short random delay.
-       A ``stream`` boundary with no token outside every zone is not fetched again and needs a page reload, see :ref:`topics-boundaries-streaming-limits`.
+       After a short random delay the client makes one more fetch for each one that carries a token, and one for each zone or boundary with a token around the others.
+       A ``stream`` boundary with none of the three keeps its loading content and needs a page reload, see :ref:`topics-boundaries-streaming-limits`.
      - As the cause logs
      - ``page_stream_closed`` with ``aborted``
    * - A client that left

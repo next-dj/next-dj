@@ -104,19 +104,19 @@ class TestANonceOnlyForAWrittenTag:
         root = tmp_path / "pages"
         root.mkdir(parents=True)
         (root / "layout.djx").write_text(LAYOUT)
-        write_page(root, "", 'template = "<p>x</p>"\ncache = 3600\n')
+        write_page(root, "", 'template = "<p>x</p>"\ncache = {"public": True}\n')
         with routed(root, NEXT_JS_OPTIONS={"policy": "disabled"}):
             response = Client().get("/")
         assert response.status_code == 200
         assert "nonce" not in response.content.decode()
         assert "nonce-" not in response["Content-Security-Policy"]
-        assert response["Cache-Control"] == "public, max-age=3600"
+        assert response["Cache-Control"] == "public"
 
     def test_a_page_that_writes_a_tag_turns_private(self, tmp_path: Path) -> None:
         root = tmp_path / "pages"
         root.mkdir(parents=True)
         (root / "layout.djx").write_text(LAYOUT)
-        write_page(root, "", PAGE + "cache = 3600\n")
+        write_page(root, "", PAGE + "cache = {'public': True}\n")
         with routed(root, NEXT_JS_OPTIONS={"policy": "disabled"}):
             response = Client().get("/")
         assert set(_tag_nonces_of(response)) == {_header_nonce(response)}

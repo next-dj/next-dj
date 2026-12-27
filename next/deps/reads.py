@@ -12,7 +12,7 @@ from .providers import READS_EVERY
 
 if TYPE_CHECKING:
     import inspect
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from .providers import ContextReads, ParameterProvider
     from .resolver import DependencyResolver
@@ -21,13 +21,15 @@ if TYPE_CHECKING:
 class CallableReads(NamedTuple):
     """The context keys a callable may read, `direct` the ones its parameters name.
 
-    `names` holds the dependency and factory keys the callable reaches, each one once.
+    `names` holds the dependency and factory keys the callable reaches, each one once,
+    and `segments` the URL kwargs it reads, one a context key beats included.
     """
 
     keys: frozenset[str]
     every: bool
     direct: frozenset[str] = frozenset()
     names: frozenset[str] = frozenset()
+    segments: frozenset[str] = frozenset()
 
 
 _NOTHING: Final = CallableReads(frozenset(), every=False)
@@ -41,12 +43,13 @@ def _joined(first: CallableReads, second: CallableReads) -> CallableReads:
         first.every or second.every,
         first.direct | second.direct,
         first.names | second.names,
+        first.segments | second.segments,
     )
 
 
 def _nested(reads: CallableReads, names: frozenset[str] = frozenset()) -> CallableReads:
     """Return `reads` as a dependency makes them, none of them direct."""
-    return CallableReads(reads.keys, reads.every, frozenset(), reads.names | names)
+    return reads._replace(direct=frozenset(), names=reads.names | names)
 
 
 class Analysis:
@@ -69,23 +72,26 @@ class Analysis:
         """Return what the parameters of `func` read, a callable seen before nothing."""
         if id(func) in seen:
             return _NOTHING
+        inner = seen | {id(func)}
+        found = _NOTHING
+        for param in self.parameters(func):
+            found = _joined(found, self.parameter_reads(param, inner))
+        return found
+
+    def parameters(self, func: Callable[..., object]) -> Iterator[inspect.Parameter]:
+        """Yield each parameter of `func` the resolver fills, its hint resolved."""
         try:
             signature = cached_signature(func)
         except (ValueError, TypeError):
-            return _NOTHING
+            return
         try:
             hints = cached_type_hints(func)
         except HINT_ERRORS:
             hints = {}
-        inner = seen | {id(func)}
-        found = _NOTHING
         skips = self.resolver.skips
         for name, raw in signature.parameters.items():
-            if skips(raw):
-                continue
-            param, _fallback = prepared_parameter(name, raw, hints)
-            found = _joined(found, self.parameter_reads(param, inner))
-        return found
+            if not skips(raw):
+                yield prepared_parameter(name, raw, hints)[0]
 
     def dependency_reads(self, name: str, seen: frozenset[str | int]) -> CallableReads:
         """Return what the dependency bound to `name` reads, a cycle reading nothing."""
@@ -126,7 +132,9 @@ class Analysis:
         if declared.every:
             return _EVERY
         keys = declared.keys
-        found = CallableReads(keys | declared.nested, every=False, direct=keys)
+        found = CallableReads(
+            keys | declared.nested, every=False, direct=keys, segments=declared.segments
+        )
         for name in declared.dependencies:
             found = _joined(found, self.dependency_reads(name, seen))
         for key, func in declared.calls:

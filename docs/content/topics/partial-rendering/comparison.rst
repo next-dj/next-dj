@@ -148,7 +148,7 @@ They differ in which links they take, what the server sends back, and what stays
        A link to a plain Django view loads as a document.
      - The slot of the deepest layout the old and the new page share, rendered by the same page view a document request runs, or the body when no layout matches.
      - Every shared layout, with its scroll positions, open menus, typed values, and running media.
-     - A ``GET`` form navigates.
+     - A ``GET`` form navigates, unless it fills a zone of its own page.
        A ``POST`` form goes through its action, never through the router.
    * - Turbo Drive
      - On by default, every same-origin link and form until ``data-turbo="false"`` opts one out.
@@ -175,7 +175,8 @@ htmx
 Reach for htmx when the interactions are few and local, when the project keeps its existing views and URLconf, or when the server is not Django at all.
 Its model is smaller than a framework, its published body of patterns is far larger than this section, and it adds nothing to the request path on the server.
 It is also the right tool when the people writing the interactions are the people writing the templates, since the whole behaviour is visible in the element.
-next.dj does not compete with it on the same page, and :doc:`/content/howto/drive-form-actions-with-htmx` shows htmx driving a next.dj form action on a page whose bundled runtime is switched off.
+next.dj does not compete with it on the same page, since the bundled runtime leaves alone a submit and a click that htmx cancels.
+:doc:`/content/howto/drive-form-actions-with-htmx` shows htmx driving a next.dj form action beside the runtime.
 
 Turbo
 ~~~~~

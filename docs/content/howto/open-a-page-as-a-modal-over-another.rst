@@ -120,7 +120,7 @@ The page module declares only ``more_by_owner``, the one value the modal shows a
 
 ``more_by_owner`` reads ``photo`` by its parameter name from the context the target publishes.
 The context of the modal runs the line of the target first, then each ``page.py`` from ``(..)photo/`` down, then this module, and a key this module declares wins over the same key of the target, see :ref:`topics-context-intercepts`.
-The ``page.py`` files above the marked directory, ``feed/page.py`` among them, give the modal no context, since they expect the URL of the feed.
+The ``page.py`` files above the marked directory, ``feed/page.py`` among them, give the modal no context, since they expect the URL of the feed, and their inherited checks still hold for it, see `Access`_.
 A zone request carries the URL kwargs of the target URL, so ``photo`` is the captured segment of ``/photo/7/``.
 A page module the modal needs nothing in may be left out, and a ``template.djx`` alone serves the zone.
 
@@ -133,6 +133,7 @@ Access
 The intercept page declares no access and still requires ``gallery.view_photo`` on the photo.
 It answers to one rule, the rule of the target joined with the chain of its own file, see :ref:`topics-access-intercepts`.
 That chain climbs the directories on disk, so a ``page.login_required(inherit=True)`` in ``feed/page.py`` binds the modal as it binds the feed.
+A ``@context`` check of ``feed/page.py`` declared with ``guard=True`` and ``inherit_context=True`` binds it too.
 The target decides the default login, so an intercept over a public photo page that declares nothing stays public under ``LOGIN_REQUIRED``.
 A refusal is the response of the zone request, and the request never falls back to the target.
 

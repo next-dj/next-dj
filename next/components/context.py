@@ -18,9 +18,9 @@ from next.introspect import (
     MisattributionLog,
     callable_name,
     declared_file,
-    defining_file,
     is_async_callable,
     is_coroutine_callable,
+    refuse_repeated,
     registering_file,
     registering_site,
 )
@@ -162,20 +162,8 @@ class ComponentContextRegistry:
             )
             raise ValueError(msg)
 
+        refuse_repeated("@component.context", path, key, func)
         component_registry = self._registry.setdefault(path, {})
-
-        if key in component_registry:
-            existing = component_registry[key]
-            if not self._is_same_function(existing.func, func):
-                if key is None:
-                    dup_desc = "unkeyed @component.context"
-                else:
-                    dup_desc = f"key {key!r}"
-                msg = (
-                    f"Duplicate component context registration ({dup_desc}) for {path}"
-                )
-                raise ValueError(msg)
-
         entry = ContextFunction(
             func=func,
             key=key,
@@ -214,18 +202,6 @@ class ComponentContextRegistry:
         found = _looked_up(tuple(declared.values()), Analysis(active))
         self._lookup_cache[component_path] = (version, resolver, found)
         return found
-
-    def _is_same_function(
-        self, func1: Callable[..., Any], func2: Callable[..., Any]
-    ) -> bool:
-        if func1 is func2:
-            return True
-        if callable_name(func1) != callable_name(func2):
-            return False
-        try:
-            return defining_file(func1).resolve() == defining_file(func2).resolve()
-        except (OSError, TypeError):
-            return False
 
     def __len__(self) -> int:
         """Return the total number of registered context functions."""

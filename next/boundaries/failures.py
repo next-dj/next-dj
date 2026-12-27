@@ -141,10 +141,18 @@ class ErrorUI(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class Trace:
-    """The exception line and the formatted traceback of one contained failure."""
+    """The exception line and the formatted traceback of one contained failure.
+
+    A failure no exception stands for, such as a timeout, has the line alone.
+    """
 
     line: str
     text: str
+
+    @property
+    def detail(self) -> str:
+        """Return the traceback, which ends in the line, or the line for want of one."""
+        return self.text or self.line
 
     @classmethod
     def of(cls, exc: BaseException) -> Trace:

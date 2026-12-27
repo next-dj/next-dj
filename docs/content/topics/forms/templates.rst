@@ -64,7 +64,7 @@ Every other ``key="value"`` argument after the action name lands on the ``<form>
 
 Attribute values are escaped, and an unquoted value resolves as a context variable.
 A quoted value with ``{{ ... }}`` inside resolves each expression against the context, filters included.
-The framework parameters ``validate``, ``trigger``, ``debounce``, ``zone``, and ``key`` read the same way.
+The framework parameters ``validate``, ``debounce``, ``zone``, and ``key`` read the same way.
 
 .. code-block:: jinja
    :caption: interpolated attributes
@@ -97,12 +97,9 @@ The tag compiles each one to a ``data-next-*`` attribute the client runtime read
      - The switch that turns on client-side validation on blur.
        The value is not read, so omitting the argument is the only way to keep validation off.
        A repeated form needs ``key=`` beside it, see :doc:`/content/topics/partial-rendering/scenarios`.
-   * - ``trigger``
-     - ``data-next-trigger``
-     - The event that triggers a partial submission.
    * - ``debounce``
      - ``data-next-debounce``
-     - The debounce interval before a triggered submission fires.
+     - The wait in milliseconds before an inline validation is sent.
    * - ``zone``
      - ``data-next-target``
      - The zone the partial response replaces.
@@ -116,12 +113,25 @@ See :doc:`/content/ref/partial-protocol` for the attribute semantics and :doc:`/
 
 Pass each as a ``key="value"`` argument like any other, and the value resolves as a string literal or a context variable the same way an HTML attribute value does.
 
-.. code-block:: jinja
-   :caption: a form that posts a partial update
+``trigger=`` is not a parameter of the tag, and passing it raises ``TemplateSyntaxError`` at parse time.
+The tag posts an action, while a trigger sends a ``GET`` filter.
+A filter is a plain ``GET`` form that names the zone it updates.
 
-   {% form "filter_form" trigger="change" debounce="200" zone="results" %}
-     {{ form.query }}
-   {% endform %}
+.. code-block:: jinja
+   :caption: a filter form
+
+   <form method="get" data-next-target="results" data-next-trigger="input" data-next-debounce="200">
+     <input type="search" name="q" value="{{ request.GET.q }}">
+     <button type="submit">Search</button>
+   </form>
+
+   {% zone "results" %}
+     <ul>
+       {% for row in rows %}<li>{{ row }}</li>{% endfor %}
+     </ul>
+   {% endzone %}
+
+:ref:`topics-partial-rendering-filter` states what Enter and the button of such a form do.
 
 .. _topics-forms-templates-submission-state:
 

@@ -24,6 +24,7 @@ class ContextReads:
     """What filling one parameter reads of the page context, which orders the steps.
 
     `keys` the parameter names itself, `nested` it reads under no name of its own.
+    `segments` names the URL kwargs it reads, which order nothing and serve the checks.
     """
 
     keys: frozenset[str] = frozenset()
@@ -31,10 +32,11 @@ class ContextReads:
     dependencies: tuple[str, ...] = ()
     calls: tuple[Reach, ...] = ()
     every: bool = False
+    segments: frozenset[str] = frozenset()
 
 
 READS_NOTHING: Final = ContextReads()
-"""The reads of a parameter filled without the context, as from the request."""
+"""The reads of a parameter filled from neither the context nor the URL kwargs."""
 
 READS_EVERY: Final = ContextReads(every=True)
 """The reads of a parameter whose provider may read any key given before it runs."""

@@ -18,7 +18,6 @@ from next.pages.checks import (
     check_page_module_imports,
     check_pages_structure,
     check_request_in_context,
-    check_single_keyless_context,
     check_template_loaders,
     check_unrouted_working_directory_pages,
 )
@@ -1047,37 +1046,33 @@ class TestPageModuleImports:
         ] == []
 
 
-class TestSingleKeylessContext:
-    """next.pages.E008 flags a page.py with more than one keyless @context."""
+class TestRepeatedContext:
+    """A second @context under one key stops the import of its page.py."""
 
-    def test_two_keyless_contexts_report_an_error(self, tmp_path) -> None:
+    @pytest.mark.parametrize(
+        ("decorator", "slot"),
+        [
+            pytest.param("@page.context", "with no key", id="keyless"),
+            pytest.param('@page.context("k")', "under the key 'k'", id="keyed"),
+        ],
+    )
+    def test_the_import_check_names_both_callables(
+        self, tmp_path, decorator: str, slot: str
+    ) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text(
             "from next.pages import page\n\n"
-            "@page.context\n"
+            f"{decorator}\n"
             "def first() -> dict:\n"
             "    return {}\n\n"
-            "@page.context\n"
+            f"{decorator}\n"
             "def second() -> dict:\n"
             "    return {}\n"
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
-            messages = check_single_keyless_context(None)
-        assert [m.id for m in messages] == ["next.pages.E008"]
-        assert "first" in messages[0].msg
-        assert "second" in messages[0].msg
-
-    def test_single_keyless_context_reports_nothing(self, tmp_path) -> None:
-        page_file = tmp_path / "page.py"
-        page_file.write_text(
-            "from next.pages import page\n\n"
-            "@page.context\n"
-            "def only() -> dict:\n"
-            "    return {}\n"
-        )
-        with patch_checks_route_manager(pages_directory=tmp_path):
-            messages = check_single_keyless_context(None)
-        assert messages == []
+            messages = check_page_module_imports(None)
+        assert [m.id for m in messages] == ["next.pages.E007"]
+        assert f"{slot}, 'first' and 'second'" in messages[0].msg
 
 
 class TestContextChecksDeduplicate:
@@ -1481,16 +1476,13 @@ class TestThirdPartyBackendReachesEverySeam:
 
         assert [w.id for w in warnings] == ["next.pages.W001"]
 
-    def test_the_keyless_context_checks_see_its_pages(self, tmp_path) -> None:
+    def test_the_keyless_context_check_sees_its_pages(self, tmp_path) -> None:
         page_file = tmp_path / "hello" / "page.py"
         page_file.parent.mkdir()
         page_file.write_text(
             "from next.pages import page\n\n"
             "@page.context\n"
             "def first() -> str:\n"
-            "    return {}\n\n"
-            "@page.context\n"
-            "def second() -> str:\n"
             "    return {}\n"
         )
 
@@ -1498,10 +1490,8 @@ class TestThirdPartyBackendReachesEverySeam:
             routers=[RootPagesRouter([tmp_path])]
         ):
             annotations = check_context_functions(None)
-            keyless = check_single_keyless_context(None)
 
         assert [m.id for m in annotations] == ["next.pages.E010"]
-        assert [m.id for m in keyless] == ["next.pages.E008"]
 
     def test_the_registration_file_check_sees_its_pages(self, tmp_path) -> None:
         page_file = tmp_path / "hello" / "page.py"

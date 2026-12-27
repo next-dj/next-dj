@@ -205,6 +205,29 @@ The address is written only while the form sits on the page its action names, so
 A new keystroke aborts the in-flight GET, an aborted request does not reach ``partial:error``, and an answer of the older GET that still arrives is discarded.
 Each ``data-next-key`` on a row keeps the morph stable as the list changes.
 
+.. _topics-partial-rendering-filter:
+
+Enter and the submit button
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``data-next-target`` on a ``GET`` form names the zones its answer fills, however the form is submitted, and ``data-next-trigger`` only adds an event that sends the form earlier.
+A form that names no zone, on itself or on an element around it, fills every zone its fields name, since a submit sends every field.
+Enter in a field and the submit button of the form send the zone GET at once and drop a waiting debounce.
+The name and value of the button join the query, and the address is replaced without a new history entry.
+The browser validates the fields before a submit, while a request the trigger sends on typing is not validated.
+
+This holds only when the action of the form is the page the form is on.
+A form whose action is another page, such as a search box in a header, opens that page on submit through the client router, which drops a waiting debounce too, while typing still refreshes its zone.
+The ``formaction``, ``formmethod``, and ``formtarget`` of the button win over the attributes of the form, as in the browser.
+
+The browser submits the form as usual in these cases.
+
+- The method is ``dialog``, or the ``target`` names another browsing context.
+- The ``forms`` bundle has not loaded yet.
+
+A submit that a handler of the form cancelled stays cancelled, and the runtime sends no request for it.
+A ``method="post"`` form is never a filter, wherever its ``data-next-trigger`` stands.
+
 Without the runtime the panel stays a plain GET form whose submit reloads the page.
 
 Pagination and infinite scroll

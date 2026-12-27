@@ -182,7 +182,7 @@ To refuse a form that validated, raise `ValidationError({"title": "Taken."})` fr
 
 ## The form tag and field components
 
-`{% form "name" %}` writes `action`, `method`, the CSRF field, the origin field and `enctype` for uploads, and publishes `form` in its body. HTML attributes go in as `class="stack"`. The arguments `validate`, `trigger`, `debounce`, `zone` and `key` are not HTML attributes and turn on in-place behaviour, see [partial-rendering.md](partial-rendering.md).
+`{% form "name" %}` writes `action`, `method`, the CSRF field, the origin field and `enctype` for uploads, and publishes `form` in its body. HTML attributes go in as `class="stack"`. The arguments `validate`, `debounce`, `zone` and `key` are not HTML attributes and turn on in-place behaviour, see [partial-rendering.md](partial-rendering.md).
 
 A component widget renders a field through a component, so the markup of an input lives in one place. Pick the class by the field, because it decides how the posted value is read:
 

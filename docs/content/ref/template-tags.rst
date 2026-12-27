@@ -46,8 +46,9 @@ Forms
    The tag owns the ``action`` and ``method`` attributes plus every attribute starting with ``data-next-``, and passing any of them raises ``TemplateSyntaxError`` at parse time.
    ``data-next-*`` is the single framework namespace in rendered markup.
 
-   The ``validate``, ``trigger``, ``debounce``, ``zone``, and ``key`` params compile to ``data-next-*`` attributes, the authored seam for partial behaviour.
+   The ``validate``, ``debounce``, ``zone``, and ``key`` params compile to ``data-next-*`` attributes, the authored seam for partial behaviour.
    Each param maps to the attribute of the same name except ``zone``, which compiles to ``data-next-target``.
+   ``trigger=`` raises ``TemplateSyntaxError`` at parse time, since the tag posts an action and a trigger sends a ``GET`` filter, see :ref:`topics-partial-rendering-filter`.
    ``key`` distinguishes one instance of a repeated form, rendered in a loop, so a partial morph lands on the submitted instance rather than the first.
    See :doc:`/content/topics/partial-rendering/scenarios`.
 

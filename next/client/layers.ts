@@ -134,7 +134,7 @@ export interface LayerStack {
    *
    * A layer that pushed none shows the one of the page under it.
    */
-  urlFor(el: Element): string;
+  urlFor: (el: Element) => string;
   /** The host page of the layer owning an element, absent outside every layer. */
   hostFor(el: Element): string | undefined;
   /** Record a new URL for an element's page, true when the address bar shows it. */

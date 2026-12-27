@@ -196,7 +196,7 @@ class TestPageErrorBoundaries:
     def test_a_degraded_page_never_goes_to_a_shared_cache(self, bounded) -> None:
         write_page(
             bounded / "sec" / "leaf",
-            source=f"cache = 60\n{_EXPLODING}",
+            source=f"cache = {{'public': True, 'max_age': 60}}\n{_EXPLODING}",
             body="{{ boom }}",
         )
 

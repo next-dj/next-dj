@@ -13,6 +13,7 @@ from django.utils.translation import gettext
 from next.conf.boundaries import boundary_settings
 from next.html import open_elements, root_ends, root_miss
 from next.wire import (
+    ADOPTED_ATTR,
     BOUNDARY_ATTR,
     DETAIL_ATTR,
     DIGEST_ATTR,
@@ -122,9 +123,10 @@ def builtin_error_ui(error: BoundaryFailure) -> str:
 
 def debug_detail(trace: Trace) -> str:
     """Return the unstyled element that shows the exception line and its traceback."""
+    text = f"<pre>{escape(trace.text)}</pre>" if trace.text else ""
     return (
         f"<details open {DETAIL_ATTR}><summary>{escape(trace.line)}</summary>"
-        f"<pre>{escape(trace.text)}</pre></details>"
+        f"{text}</details>"
     )
 
 
@@ -147,19 +149,21 @@ _PLAIN: Final = Shown(None, "a boundary", debug=False)
 def _adopted(attributes: str, body: str, shown: Shown) -> str:
     """Return `body` with `attributes` on its one root, else an empty placeholder.
 
-    The detail is an attribute, since no element is valid beside a table row.
+    An empty body has no root to miss, so only another one is reported. The detail is an
+    attribute, since no element is valid beside a table row.
     """
-    detail = "" if shown.trace is None else shown.trace.text
+    detail = "" if shown.trace is None else shown.trace.detail
     ends, loose = root_ends(body)
     found = root_miss(ends, loose=loose)
     if found is None:
         end = ends[0]
         extra = _detail_attribute(detail) if detail else ""
         return f"{body[:end]}{attributes}{extra}{body[end:]}"
-    failure_log.warn(("roots", shown.site), _NOT_ONE_ROOT, shown.site, found)
-    if shown.debug:
-        message = _NOT_ONE_ROOT % (shown.site, found)
-        detail = f"{message}\n\n{detail}" if detail else message
+    if body:
+        failure_log.warn(("roots", shown.site), _NOT_ONE_ROOT, shown.site, found)
+        if shown.debug:
+            message = _NOT_ONE_ROOT % (shown.site, found)
+            detail = f"{message}\n\n{detail}" if detail else message
     extra = _detail_attribute(detail) if detail else ""
     return f"<template{attributes}{extra}></template>"
 
@@ -167,13 +171,13 @@ def _adopted(attributes: str, body: str, shown: Shown) -> str:
 def wrap(tag: str | None, attributes: str, body: str, shown: Shown) -> str:
     """Return `body` inside a `tag` wrapper, else adopted by its one root element."""
     if tag is None:
-        return _adopted(attributes, body, shown)
+        return _adopted(f"{attributes} {ADOPTED_ATTR}", body, shown)
     trace = shown.trace
     if trace is not None:
         if tag in _DETAIL_HOSTS:
             body += debug_detail(trace)
         else:
-            attributes += _detail_attribute(trace.text)
+            attributes += _detail_attribute(trace.detail)
     return f"<{tag}{attributes}>{body}</{tag}>"
 
 
@@ -199,7 +203,7 @@ def error_attributes(
 def adopt(attributes: str, body: str, *, site: str) -> str:
     """Return `body` with `attributes` on its one root, else an empty placeholder.
 
-    `site` names the boundary in the warning a body without one root logs.
+    `site` names the boundary in the warning a written body without one root logs.
     """
     return _adopted(attributes, body, Shown(None, site, debug=bool(settings.DEBUG)))
 
@@ -209,14 +213,15 @@ def failed(
 ) -> str:
     """Return the error UI `body` in a failed wrapper, marked as an inline one is.
 
-    The digest and the traceback detail show for a `DebugBoundaryFailure` alone.
+    Only a `DebugBoundaryFailure` shows its digest and its traceback, else its message.
     """
     trace = None
     digest = None
     if isinstance(error, DebugBoundaryFailure):
         digest = error.digest
-        if error.traceback and boundary_settings().detail:
-            trace = Trace(error.message, error.traceback)
+        found = Trace(error.message, error.traceback)
+        if found.detail and boundary_settings().detail:
+            trace = found
     marked = attributes + _failure(error.kind, digest)
     return wrap(tag, marked, body, Shown(trace, site, debug=digest is not None))
 
@@ -237,7 +242,7 @@ def wrapped(
 
 
 def note_retry(collector: AssetCollector | None, body: str, token: str) -> None:
-    """Record the `defer` bundle an error UI offering a retry needs.
+    """Record the `boundaries` bundle an error UI offering a retry needs.
 
     A retry token on its wrapper or a start tag carrying the retry attribute offers one.
     """

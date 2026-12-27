@@ -259,6 +259,10 @@ That chain climbs the directories on disk from the root of the tree down to the 
 A chain that declares nothing adds nothing, so an intercepting page over a target repeats none of the rules of the target.
 The rule of the target always holds in the modal, whatever the chain of the intercepting page declares.
 
+The context checks of that section bind the modal the same way.
+A :term:`guard step` or a ``DObject`` row that a ``page.py`` above the marked directory declares with ``inherit_context=True`` is asked for the modal as for every page of the section, with the values of its own file.
+The section gives the modal no context, so a template of the modal reads none of those values, see :ref:`topics-context-intercepts`.
+
 The target decides the default login, see :ref:`topics-access-default-login`.
 An intercepting page whose chain declares nothing over a target that calls ``page.public()`` admits an anonymous visitor under ``LOGIN_REQUIRED`` or ``LoginRequiredMiddleware``.
 ``page.public()`` in the chain of the intercepting page lifts what that chain requires above it and nothing the target requires.
@@ -267,7 +271,7 @@ An intercepting page whose chain declares nothing over a target that calls ``pag
 A zone GET over a target with intercepting pages runs in the order below.
 
 #. The intercepting page that serves the requested zones is picked from the zone names, with nothing rendered.
-#. That page is admitted once, its joined rule, the guard steps of the target and of the intercepting page, and their ``DObject`` rows.
+#. That page is admitted once, its joined rule, the guard steps of the target and of the intercepting page with their ``DObject`` rows, then the checks the section of the marked directory passes down.
    A refusal is the response, a 403, a 404, or a login redirect, sent ``private, no-store`` with the partial ``Vary`` headers, and the request never falls back to the target.
    A target whose own access raises ``Http404`` answers as a missing address instead, whatever the intercepting page refused with, see :doc:`/content/howto/hide-a-page`.
 #. The ``render()`` of the target runs, and an ``HttpResponse`` it returns is the response.
@@ -282,12 +286,20 @@ The URL kwargs of a zone request are the ones of the target URL.
 An object permission on the intercept, ``page.permission_required(perm, obj=DObject[Photo])``, loads the row by the matching kwarg of the target.
 ``manage.py check`` reports a kwarg the target lacks as :checkcode:`next.deps.E007`.
 
+A check of the section reads the kwargs of the segments the URL of the section and the URL of the target both start with, such as ``org`` for ``[slug:org]/feed/`` and ``[slug:org]/photo/[int:photo]/``.
+A kwarg of a segment the target alone captures is absent for that check, so a ``DUrl`` parameter reads ``None`` and a plain one takes its default or answers 500 without one.
+A kwarg of a segment the section alone captures raises :exc:`~django.core.exceptions.ImproperlyConfigured`, and the request answers 500 with no handler run, also when the target captures another segment under the same name.
+``manage.py check`` reports both as :checkcode:`next.pages.E048`, a kwarg the target lacks and a check that reads a name the two URLs capture in different places.
+Drop ``inherit_context=True`` from such a check, rename the segment, or move the marked directory out from under it.
+The checks of the section resolve their dependencies and rows on their own rather than share those of the modal, since a dependency may read a context key that the section and the target publish with different values.
+
 A form or an action posted from the modal names the target as its origin and the zone of the intercepting page, so the intercepting page serves the POST.
 The dispatcher asks its joined rule in place of the admission of the target before the handler runs, so a refused POST writes nothing.
 A refusal answers its 403, the response a guard step returned, or a redirect to the login page whose ``next`` is the page under the modal, and it sends the same two signals a refused zone GET sends.
 An ``Http404`` the joined rule raises answers the POST with the 400 of a missing origin, see :doc:`/content/security/actions`.
 An action keeps the rule of its owner joined with that admission, so the guard of an action protects a mutation and the modal does not lift it.
 An action declared in the intercept ``page.py`` answers to the joined rule, and it reaches the directory of the target, so the modal posts it with the origin of the target.
+Its form names the zone with ``zone=`` when its joined context or the section holds a guard step or a ``DObject`` row, and :checkcode:`next.partial.E023` reports one that does not.
 
 Zone names are public markup and not secrets.
 A user the target admits gets a 403 or a login redirect for a real intercept zone whose own chain refuses them, and a 400 for an unknown one.

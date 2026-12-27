@@ -34,6 +34,8 @@ from tests.support.urlconfs import two_hosts, write_language_urlconf
 
 
 _NEXT_URLS = 'path("", include("next.urls"))'
+_SHARED = "cache = {'public': True, 'max_age': 60}\n"
+_CACHED = "template = 'x'\n" + _SHARED
 
 LOCALE = {
     "MIDDLEWARE": [
@@ -146,24 +148,19 @@ class TestSharedPages:
     def test_locale_middleware_outside_i18n_patterns_is_a_warning(
         self, tmp_path
     ) -> None:
-        with (
-            routed(_tree(tmp_path, "template = 'x'\ncache = 60\n")),
-            override_settings(**LOCALE),
-        ):
+        with routed(_tree(tmp_path, _CACHED)), override_settings(**LOCALE):
             assert check_ids(check_shared_page_responses()) == ["next.pages.W018"]
 
     def test_prefixed_pages_mix_no_languages(self, tmp_path) -> None:
         with (
-            routed(
-                _tree(tmp_path, "template = 'x'\ncache = 60\n"), urlconf=I18N_URLCONF
-            ),
+            routed(_tree(tmp_path, _CACHED), urlconf=I18N_URLCONF),
             override_settings(**LOCALE),
         ):
             assert check_shared_page_responses() == []
 
     def test_one_language_mixes_nothing(self, tmp_path) -> None:
         with (
-            routed(_tree(tmp_path, "template = 'x'\ncache = 60\n")),
+            routed(_tree(tmp_path, _CACHED)),
             override_settings(**{**LOCALE, "LANGUAGES": [("en", "English")]}),
         ):
             assert check_shared_page_responses() == []
@@ -172,9 +169,7 @@ class TestSharedPages:
         self, tmp_path
     ) -> None:
         with (
-            routed(
-                _tree(tmp_path, "template = 'x'\ncache = 60\n"), urlconf=FEED_URLCONF
-            ),
+            routed(_tree(tmp_path, _CACHED), urlconf=FEED_URLCONF),
             override_settings(**LOCALE),
         ):
             assert check_shared_page_responses() == []
@@ -199,7 +194,7 @@ class TestCsrfInSession:
     """`next.pages.W019` names `CSRF_USE_SESSIONS` taking every shared page private."""
 
     def test_csrf_in_its_cookie_is_silent(self, tmp_path) -> None:
-        with routed(_pages(tmp_path, "cache = 60\n")):
+        with routed(_pages(tmp_path, _SHARED)):
             assert check_csrf_in_session() == []
 
     def test_csrf_in_the_session_is_a_warning(self, tmp_path) -> None:
@@ -213,7 +208,7 @@ class TestCsrfInSession:
         assert "CSRF_USE_SESSIONS" in warning.msg
 
     def test_no_shared_page_is_silent(self, tmp_path) -> None:
-        sources = ("", "cache = False\n", "cache = {'max_age': 60}\n")
+        sources = ("", "cache = False\n", "cache = 60\n", "cache = {'max_age': 60}\n")
         with (
             routed(_pages(tmp_path, *sources)),
             override_settings(CSRF_USE_SESSIONS=True),
@@ -230,7 +225,7 @@ class TestCsrfInSession:
 
     def test_a_long_list_of_pages_is_counted(self, tmp_path) -> None:
         with (
-            routed(_pages(tmp_path, *["cache = 60\n"] * 5)),
+            routed(_pages(tmp_path, *[_SHARED] * 5)),
             override_settings(CSRF_USE_SESSIONS=True),
         ):
             [warning] = check_csrf_in_session()
@@ -248,35 +243,29 @@ class TestCsrfEndpoint:
         assert "include('next.urls')" in error.hint
 
     def test_auto_delivery_without_a_shared_page_is_silent(self, tmp_path) -> None:
-        with routed(_pages(tmp_path, "cache = False\n"), urlconf=FEED_URLCONF):
+        root = _pages(tmp_path, "cache = False\n", "cache = 60\n")
+        with routed(root, urlconf=FEED_URLCONF):
             assert check_csrf_endpoint_reversible() == []
 
     def test_auto_delivery_with_a_shared_page_is_an_error(self, tmp_path) -> None:
-        with routed(_pages(tmp_path, "cache = 60\n"), urlconf=FEED_URLCONF):
+        with routed(_pages(tmp_path, _SHARED), urlconf=FEED_URLCONF):
             assert check_ids(check_csrf_endpoint_reversible()) == ["next.pages.E039"]
 
     def test_eager_delivery_needs_no_endpoint(self, tmp_path) -> None:
         with routed(
-            _pages(tmp_path, "cache = 60\n"),
-            urlconf=FEED_URLCONF,
-            CSRF_DELIVERY="eager",
+            _pages(tmp_path, _SHARED), urlconf=FEED_URLCONF, CSRF_DELIVERY="eager"
         ):
             assert check_csrf_endpoint_reversible() == []
 
     def test_a_routed_endpoint_is_silent(self, tmp_path) -> None:
-        with routed(_pages(tmp_path, "cache = 60\n"), CSRF_DELIVERY="lazy"):
+        with routed(_pages(tmp_path, _SHARED), CSRF_DELIVERY="lazy"):
             assert check_csrf_endpoint_reversible() == []
 
     def test_an_unknown_mode_is_left_to_its_own_code(self, tmp_path) -> None:
         with routed(
-            _pages(tmp_path, "cache = 60\n"),
-            urlconf=FEED_URLCONF,
-            CSRF_DELIVERY="never",
+            _pages(tmp_path, _SHARED), urlconf=FEED_URLCONF, CSRF_DELIVERY="never"
         ):
             assert check_csrf_endpoint_reversible() == []
-
-
-_CACHED = "template = 'x'\ncache = 60\n"
 
 
 class TestCsrfEndpointPerUrlconf:
@@ -357,7 +346,7 @@ class TestSharedPagePaths:
 
     def test_a_run_reads_the_page_modules_once(self, tmp_path) -> None:
         with (
-            routed(_pages(tmp_path, "cache = 60\n")),
+            routed(_pages(tmp_path, _SHARED)),
             patch.object(
                 responses, "_page_modules", wraps=responses._page_modules
             ) as read,
@@ -414,7 +403,7 @@ class TestSharedCacheGuard:
     )
     def test_the_guard_on_the_last_seam_is_silent(self, tmp_path, middleware) -> None:
         with (
-            routed(_pages(tmp_path, "cache = 60\n")),
+            routed(_pages(tmp_path, _SHARED)),
             override_settings(MIDDLEWARE=middleware),
         ):
             assert check_shared_cache_guard(app_configs=None) == []
@@ -424,14 +413,14 @@ class TestSharedCacheGuard:
     )
     def test_a_site_that_shares_no_page_needs_none(self, tmp_path, middleware) -> None:
         with (
-            routed(_pages(tmp_path, "cache = {'max_age': 60}\n", "")),
+            routed(_pages(tmp_path, "cache = {'max_age': 60}\n", "cache = 60\n", "")),
             override_settings(MIDDLEWARE=middleware),
         ):
             assert check_shared_cache_guard(app_configs=None) == []
 
     @pytest.mark.parametrize(
         "source",
-        ["cache = 60\n", "def cache():\n    return None\n"],
+        [_SHARED, "def cache():\n    return None\n"],
         ids=["static", "callable"],
     )
     def test_a_missing_guard_is_an_error(self, tmp_path, source) -> None:
@@ -447,7 +436,7 @@ class TestSharedCacheGuard:
 
     def test_a_middleware_above_the_guard_is_an_error(self, tmp_path) -> None:
         with (
-            routed(_pages(tmp_path, "cache = 60\n")),
+            routed(_pages(tmp_path, _SHARED)),
             override_settings(MIDDLEWARE=[UPDATE_CACHE, SECURITY, SESSIONS, GUARD]),
         ):
             [error] = check_shared_cache_guard(app_configs=None)
@@ -458,7 +447,7 @@ class TestSharedCacheGuard:
 
     def test_the_django_cache_below_the_guard_is_an_error(self, tmp_path) -> None:
         with (
-            routed(_pages(tmp_path, "cache = 60\n")),
+            routed(_pages(tmp_path, _SHARED)),
             override_settings(MIDDLEWARE=[GUARD, SESSIONS, UPDATE_CACHE]),
         ):
             [error] = check_shared_cache_guard(app_configs=None)
@@ -468,7 +457,7 @@ class TestSharedCacheGuard:
 
     def test_both_misplacements_are_named_in_one_error(self, tmp_path) -> None:
         with (
-            routed(_pages(tmp_path, "cache = 60\n")),
+            routed(_pages(tmp_path, _SHARED)),
             override_settings(MIDDLEWARE=[SESSIONS, GUARD, UPDATE_CACHE]),
         ):
             [error] = check_shared_cache_guard(app_configs=None)
@@ -483,7 +472,7 @@ _GATED_SHARED = (
 )
 _GUARDED_SHARED = (
     "from next.pages import context\n\n"
-    "cache = 60\n\n\n"
+    f"{_SHARED}\n\n"
     "@context('gate', guard=True)\n"
     "def gate():\n"
     "    return 'open'\n"
@@ -502,17 +491,23 @@ class TestPersonalSharedCache:
             shared = responses.shared_page_paths()
         assert check_ids(errors) == ["next.pages.E059"]
         assert errors[0].level == ERROR
+        assert "Drop public and s_maxage, as an age alone is sent private" in (
+            errors[0].msg
+        )
         assert shared == ()
 
     def test_an_open_shared_page_is_silent(self, tmp_path) -> None:
-        with routed(_pages(tmp_path, "cache = 60\n")):
+        with routed(_pages(tmp_path, _SHARED)):
             assert check_personal_shared_cache() == []
 
-    def test_a_gated_private_page_is_silent(self, tmp_path) -> None:
-        source = "from next.pages import page\n\npage.login_required()\ncache = False\n"
+    @pytest.mark.parametrize("cache", ["False", "60", '{"max_age": 60}'])
+    def test_a_gated_private_page_is_silent(self, tmp_path, cache) -> None:
+        source = (
+            f"from next.pages import page\n\npage.login_required()\ncache = {cache}\n"
+        )
         with routed(_pages(tmp_path, source)):
             assert check_personal_shared_cache() == []
 
     def test_the_default_login_gates_an_undeclared_page(self, tmp_path) -> None:
-        with routed(_pages(tmp_path, "cache = 60\n"), LOGIN_REQUIRED=True):
+        with routed(_pages(tmp_path, _SHARED), LOGIN_REQUIRED=True):
             assert check_ids(check_personal_shared_cache()) == ["next.pages.E059"]

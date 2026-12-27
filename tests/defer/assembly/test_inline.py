@@ -3,7 +3,7 @@ from django.http import Http404
 
 from next.assets import AssetCollector
 from next.assets.assets import CollectedAsset
-from next.boundaries.failures import ErrorKind
+from next.boundaries.failures import BoundaryFailure, ErrorKind
 from next.defer.assembly.inline import assemble, finish, prune
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Added, Captured, Delta, Job, Piece, Rendered
@@ -209,6 +209,35 @@ class TestPrune:
         assert pruned.jobs == (kept,)
         assert pruned.response_id == session.response_id
         assert pruned.threads is session.threads
+
+
+class TestIdentity:
+    """A settled wrapper carries the identity the shell wrote and none of its marks."""
+
+    def test_a_wrapper_the_page_rewrote_settles_under_its_own_id(self) -> None:
+        html = assemble(
+            "<!--b-1-0:div--><div>rewritten</div><!--/b-1-0-->",
+            [piece_at("b-1-0", _ready("<c>C</c>"))],
+            None,
+            response_id="1",
+        )
+        assert html == (
+            '<div id="b-1-0" data-next-boundary="b-1-0" data-next-state="ready">'
+            "<c>C</c></div>"
+        )
+
+    def test_a_ready_body_drops_the_mark_of_a_refused_loading_ui(self) -> None:
+        failure = BoundaryFailure(ErrorKind.ERROR, "d1", None, retry=False)
+        html = assemble(
+            shell("b-1-0", make_call(None), "", failure),
+            [piece_at("b-1-0", _ready("<li>R</li>"))],
+            None,
+            response_id="1",
+        )
+        assert html == (
+            '<li id="b-1-0" data-next-boundary="b-1-0" data-next-boundary-key="k" '
+            'data-next-state="ready">R</li>'
+        )
 
 
 class TestFinish:

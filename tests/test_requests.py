@@ -49,13 +49,7 @@ def test_a_prefetch_asks_for_the_shell_or_the_full_page() -> None:
 
 
 _MEMOS = ("nonce", "origin_match", "site_declared", "site_indexable")
-_FLAGS = (
-    "csrf_deferred",
-    "shared_render",
-    "personal_render",
-    "bound_render",
-    "cookie_vary",
-)
+_FLAGS = ("csrf_deferred", "shared_render", "personal_render", "cookie_vary")
 
 _RESET = {
     "dep_cache": None,
@@ -140,26 +134,18 @@ class TestAdopt:
 
     def test_a_set_flag_and_a_minted_nonce_come_back(self) -> None:
         space, visit = RequestNext(), RequestNext()
-        visit.personal_render = visit.bound_render = visit.cookie_vary = True
+        visit.personal_render = visit.cookie_vary = True
         visit.nonce = "visit-nonce"
         space.adopt(visit)
-        assert (space.personal_render, space.bound_render, space.cookie_vary) == (
-            True,
-            True,
-            True,
-        )
+        assert (space.personal_render, space.cookie_vary) == (True, True)
         assert space.nonce == "visit-nonce"
 
     def test_an_unset_flag_or_nonce_keeps_the_parent(self) -> None:
         space, visit = RequestNext(), RequestNext()
-        space.personal_render = space.bound_render = space.cookie_vary = True
+        space.personal_render = space.cookie_vary = True
         space.nonce = "kept"
         space.adopt(visit)
-        assert (space.personal_render, space.bound_render, space.cookie_vary) == (
-            True,
-            True,
-            True,
-        )
+        assert (space.personal_render, space.cookie_vary) == (True, True)
         assert space.nonce == "kept"
 
     def test_a_none_nonce_is_a_memo_and_comes_back(self) -> None:

@@ -6,7 +6,7 @@ from catalog.models import Product
 from next import component
 
 
-component.defer(timeout="1s")
+component.defer(props=("product", "by", "title"), timeout="1s")
 
 
 @component.context("picks")

@@ -32,8 +32,8 @@ The core bundle loads on every page, and the lazy chunks below load only for a p
        A ``refresh`` op and an accepted layer whose link carries ``data-next-accepted`` fetch it too.
        A refresh asked for before it lands is sent once it does.
    * - ``forms``
-     - Inline validation and filter forms, fetched once a scan finds a ``form[data-next-validate]`` or a ``data-next-trigger`` element.
-       A blur or an input before it lands is not sent, and the form still posts as it would without it.
+     - Inline validation and filter forms, fetched once a scan finds a ``form[data-next-validate]``, or a ``data-next-target`` on anything but a link or the form of an action.
+       A blur or an input before it lands is not sent, and a submit before it lands is the browser's own.
    * - ``layers``
      - The modal layers, fetched once a scan finds a ``data-next-layer`` link or an envelope holds a ``layer.open`` op, which waits for it.
        Until it lands ``Next.partial.layers`` answers every lookup for the base page, and a layer link whose bundle cannot load is a full visit.
@@ -621,7 +621,7 @@ Every router event fires on the document as a ``CustomEvent`` and on the ``Next.
      - ``{url, trigger, cached}``
      - Once for each navigation, cancelable for good, and never for a Back or Forward step, ``cached`` telling whether a prefetched answer is kept or a press request is in flight.
    * - ``router:start``
-     - ``{url}``
+     - ``{url, trigger}``
      - As the navigation request is about to leave.
    * - ``router:before-swap``
      - ``{url, layouts, hold, nodes}``
@@ -856,7 +856,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
      - ``{% form %}``, from the transport of the action
      - The triggers, which let the submit and the inline validation of the form ride the open WebSocket when the action is declared ``transport="any"``, see :ref:`topics-forms-actions-transport`.
    * - ``data-next-target``
-     - ``{% form zone= %}``, hand-written on a filter form or a pagination link
+     - ``{% form zone= %}``, hand-written on a filter form, a field of it, or a pagination link
      - The triggers, which read the nearest ancestor carrying it to learn the zone a request addresses.
    * - ``data-next-key``
      - ``{% form key= %}``, hand-written on a list row
@@ -866,11 +866,13 @@ The remaining names carry both authors, written by a template tag parameter, on 
      - The triggers, which probe the blurred field with a validate-only POST.
        Presence alone switches the behaviour on and the value is never read.
    * - ``data-next-trigger``
-     - ``{% form trigger= %}``, hand-written on a sort control
-     - The triggers, which auto-submit a GET filter when the named event type fires.
+     - Hand-written on a GET filter form or on a control of it, such as a sort select
+     - The triggers, which send a GET filter when the named event type fires.
+       The submit of the form needs no trigger, see :ref:`topics-partial-rendering-filter`.
    * - ``data-next-debounce``
      - ``{% form debounce= %}``, hand-written beside a trigger
      - The triggers, which collapse a burst of events into the last one.
+       The submit of a filter drops the one that waits.
    * - ``data-next-merge``
      - ``{% more merge= %}``, hand-written on a pagination link or sentinel
      - The triggers, which GET the link with an ``append`` or ``prepend`` intent so the server authors the merge patch.
@@ -989,7 +991,8 @@ A page reads ``data-next-state`` and ``data-next-error`` from a stylesheet, and 
      - ``load``, ``visible``, or ``manual``, read by the ``boundaries`` bundle.
    * - ``data-next-adopted``
      - The server
-     - Marks a wrapper whose attributes sit on the root element of its body, so a fetched body keeps them.
+     - Marks an ``idle`` or ``error`` wrapper whose attributes sit on the root element of its body, so a body a later fetch brings keeps them.
+       A ``<template>`` standing for a failed body that has no root element carries it too.
    * - ``data-next-snapshot``
      - The server, on a client-trip wrapper
      - ``off`` for a component declared with ``snapshot=False``, so the router fetches the boundary again when Back restores it ``ready`` from a fresh snapshot.
@@ -998,7 +1001,8 @@ A page reads ``data-next-state`` and ``data-next-error`` from a stylesheet, and 
      - A click fetches the client-trip boundary around the control.
    * - ``data-next-retry``
      - Hand-written in an error UI
-     - A click fetches the boundary again when it carries a token, reloads the nearest zone otherwise, and reloads the page outside every zone.
+     - A click fetches the boundary again when it carries a token.
+       Otherwise it fetches the nearest zone or outer boundary with a token around it, whichever is closer, and loads the page without one.
    * - ``data-next-streamed``
      - The server, on the root element
      - Marks a streamed page, so ``load`` boundaries fetch without waiting for the whole document.
@@ -1152,7 +1156,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``stack.ts``
      - The layer stack the runtime shares, its lookups for the base page until the layers chunk loads, the layer link clicks, and the toasts.
    * - ``forms.ts``
-     - Inline validation and the auto-submit of filter forms, shipped in the forms chunk.
+     - Inline validation and the zone requests of filter forms, by a trigger or a submit, shipped in the forms chunk.
    * - ``consent.ts``, ``scripts.ts``
      - Consent and the script manifest loader, shipped in the scripts chunk.
    * - ``zones.ts``
@@ -1184,7 +1188,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``links.ts``
      - The client pass of active links, shipped in the intent bundle.
    * - ``submit.ts``
-     - The URL a ``GET`` form navigates to, built from its fields and its submit button, shipped in the router bundle.
+     - What a submit asks for, its method, target, action, and fields with those of the button, and whether the router or a zone takes it, shared by the runtime, the router bundle, and the forms chunk.
    * - ``entries/scripts.ts``, ``entries/stream.ts``, ``entries/ws.ts``, ``entries/csrf.ts``, ``entries/zones.ts``, ``entries/dev.ts``, ``entries/forms.ts``, ``entries/layers.ts``
      - The entry of each lazy chunk, one module per chunk named after it.
    * - ``entries/boundaries.ts``, ``entries/reload.ts``, ``entries/more.ts``, ``entries/router.ts``, ``entries/intent.ts``

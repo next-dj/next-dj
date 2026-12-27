@@ -30,6 +30,8 @@ class HeaderCase:
 
 HEADER_CASES: tuple[HeaderCase, ...] = (
     HeaderCase("page", "page", "plain", "public, max-age=60", _PARTIAL),
+    HeaderCase("page-undeclared", "page", "undeclared", "private", _PARTIAL),
+    HeaderCase("page-aged", "page", "aged", "private, max-age=60", _PARTIAL),
     HeaderCase("page-degraded", "page", "degraded", _NO_STORE, _PARTIAL),
     HeaderCase("page-caught", "page", "caught", _NO_STORE, _PARTIAL, status=500),
     HeaderCase("page-stream", "page", "streamed", "private, no-cache", _STREAMED),

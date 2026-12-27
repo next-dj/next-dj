@@ -472,7 +472,8 @@ A missing URL kwarg is a wiring mistake rather than a missing row, and on a page
 The lookup takes the first matching row, so a ``visible_to`` that joins a many-valued relation and repeats a row needs no ``distinct()``.
 A row loads once per render, so two callables that ask for the same row share one query.
 
-The admission of a page loads the row of every ``DObject`` parameter its ``@context`` callables take before any of their bodies runs, so a hidden row answers 404 on a visit, a zone request, and an action posted from the page alike.
+The admission of a page loads the row of every ``DObject`` parameter its ``@context`` callables take before any of their bodies runs, so a hidden row answers 404 on a visit and a zone request and refuses an action posted from the page with a 400.
+A row an ancestor declares with ``inherit_context=True`` is loaded for every page below it, whichever file publishes the key of its callable.
 The body of such a callable runs only when the render reads its key, and a parameter makes no callable a guard step, see :ref:`topics-context-guard`.
 
 The segment takes the name of the model, ``[int:note]`` for ``DObject[Note]`` and ``[int:wallet]`` for ``DObject[Wallet]``.
@@ -530,6 +531,7 @@ Nested rows
 
 ``DObject[Model, "parent"]`` also requires the row to belong to a parent the render loaded earlier.
 ``parent`` names a context value set before the parameter resolves, by an ancestor ``@context("parent", inherit_context=True)`` or by a ``@context("parent")`` of the same ``page.py``, which runs first because the parameter reads its key, see :ref:`topics-context-file-order`.
+When both files give the key, the parent is the one of the file that declares the parameter, on its own page and on every page below.
 The lookup filters the rows by the model field of that same name, so a comment URL under another post answers 404 even when both rows are visible.
 
 .. code-block:: python

@@ -1,11 +1,15 @@
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
 import pytest
-from django.contrib.auth.models import AnonymousUser
+from django.contrib.auth.models import AnonymousUser, Group, Permission
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import BadRequest, PermissionDenied, SuspiciousOperation
-from django.http import Http404, HttpRequest, HttpResponseRedirect
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 
+from next.deps.objects import SCOPE_DEPENDENCY
 from next.forms import OriginMatch
 from next.pages import Page, page
 from next.pages.access import ADMITTED, PageRefusal
@@ -18,18 +22,24 @@ from next.partial import ForeignPageNotAuthorizedError, Patches
 from next.partial.errors import DynamicForeignPageError
 from next.partial.shaping.outcomes import _step_denies
 from next.testing import NextClient, capture_signals
-from tests.support import partial_request, routed, write_page
-from tests.support.access import client_as
+from tests.support import bound_dependency, partial_request, routed, write_page
+from tests.support.access import COMPONENTS, client_as
 from tests.support.cases.admission import (
     ADMISSION_CASES,
     BODY,
+    GIVES_HEAD,
+    GIVES_MEMBER,
+    GIVES_PARENT,
     INNER_GATE,
     OUTER_GATE,
     RAN,
     RENDERED,
+    TAKEN_ROW_CASES,
     ZONE,
     AdmissionCase,
+    TakenRowCase,
 )
+from tests.support.components import write_component
 
 
 pytestmark = pytest.mark.django_db
@@ -263,6 +273,155 @@ class TestGuardUnderATakenKey:
         with routed(vault):
             assert NextClient().get("/vault/").status_code == 200
         assert RAN == []
+
+
+def _visit(client: NextClient, url: str, _leaf: Path) -> HttpResponse:
+    return client.get(url)
+
+
+def _zone(client: NextClient, url: str, _leaf: Path) -> HttpResponse:
+    return client.get_zones(url, ZONE)
+
+
+def _navigation(client: NextClient, url: str, _leaf: Path) -> HttpResponse:
+    return client.navigate(url, layouts="").response
+
+
+def _action(client: NextClient, url: str, leaf: Path) -> HttpResponse:
+    return client.post_action("row_leaf", {}, origin=url, page=leaf)
+
+
+def _partial(client: NextClient, url: str, leaf: Path) -> HttpResponse:
+    return client.post_action("row_leaf", {}, origin=url, page=leaf, partial=ZONE)
+
+
+def _boundary(client: NextClient, url: str, _leaf: Path) -> HttpResponse:
+    return client.reload_boundary(url, client.boundary_token(url, "card"))
+
+
+_ENTRIES = pytest.mark.parametrize(
+    ("enter", "hidden"),
+    [
+        pytest.param(_visit, 404, id="visit"),
+        pytest.param(_zone, 404, id="zone"),
+        pytest.param(_navigation, 404, id="navigation"),
+        pytest.param(_action, 400, id="action"),
+        pytest.param(_partial, 400, id="partial"),
+        pytest.param(_boundary, 404, id="boundary"),
+    ],
+)
+_DEFERRED_CARD = """
+from next.components import component
+
+component.defer("load", props=())
+"""
+
+
+@pytest.mark.usefixtures("scoped_models", "fresh_deferred_components")
+class TestRowUnderATakenKey:
+    """The row of an ancestor is asked for below it, whatever holds its key."""
+
+    @pytest.fixture(autouse=True)
+    def _scope(self) -> Generator[None, None, None]:
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: "auth"):
+            yield
+
+    @staticmethod
+    def _url(codename: str) -> str:
+        group = Group.objects.create(name="auth:ada")
+        permission = Permission.objects.get(codename=codename)
+        return f"/rows/{group.pk}/{permission.pk}/leaf/"
+
+    @contextmanager
+    def _routed(self, root: Path, case: TakenRowCase) -> Generator[Path]:
+        leaf = case.write(root)
+        write_component(root, "card", module=_DEFERRED_CARD, loading="<i>wait</i>")
+        RAN.clear()
+        with routed(root, COMPONENT_BACKENDS=COMPONENTS):
+            yield leaf
+
+    @_ENTRIES
+    @pytest.mark.parametrize("case", TAKEN_ROW_CASES, ids=lambda case: case.id)
+    def test_a_hidden_row_refuses_every_entry(
+        self, tmp_path: Path, case: TakenRowCase, enter, hidden: int
+    ) -> None:
+        client = NextClient(raise_request_exception=False)
+        with self._routed(tmp_path, case) as leaf:
+            response = enter(client, self._url("change_contenttype"), leaf)
+        assert response.status_code == hidden
+        assert RAN == []
+
+    @_ENTRIES
+    @pytest.mark.parametrize("case", TAKEN_ROW_CASES, ids=lambda case: case.id)
+    def test_a_visible_row_admits_and_runs_no_body(
+        self, tmp_path: Path, case: TakenRowCase, enter, hidden: int
+    ) -> None:
+        with self._routed(tmp_path, case) as leaf:
+            response = enter(NextClient(), self._url("change_group"), leaf)
+        assert response.status_code == 200
+        assert "nearer" not in RAN
+
+
+_PARENT = (
+    GIVES_HEAD
+    + """
+from django.contrib.contenttypes.models import ContentType
+
+
+@context("content_type", inherit_context=True)
+def content_type(content_type: DObject[ContentType]) -> ContentType:
+    RAN.append("parent")
+    return content_type
+"""
+    + GIVES_MEMBER
+)
+_OUTER_PARENT = GIVES_HEAD + GIVES_PARENT.format(model="user")
+_OUTER_MEMBER = """
+
+@context("member", inherit_context=True)
+def member() -> str:
+    return "outer"
+"""
+
+
+@pytest.mark.usefixtures("scoped_models")
+class TestParentUnderATakenKey:
+    """A row is asked under the parent its own file gives, on each page alike."""
+
+    @pytest.mark.parametrize(
+        "outer",
+        [
+            GIVES_HEAD,
+            _OUTER_PARENT,
+            _OUTER_PARENT + _OUTER_MEMBER,
+            _OUTER_PARENT + _OUTER_MEMBER.replace("inherit", "guard=True, inherit"),
+        ],
+        ids=["nothing", "the-parent", "both", "both-a-guard"],
+    )
+    @pytest.mark.parametrize("trail", ["", "leaf/"], ids=["own", "below"])
+    @pytest.mark.parametrize(
+        ("codename", "status"),
+        [("change_group", 200), ("change_user", 404)],
+        ids=["right", "foreign"],
+    )
+    def test_the_parent_of_the_url_decides(
+        self, tmp_path: Path, outer: str, trail: str, codename: str, status: int
+    ) -> None:
+        root = tmp_path / "pages"
+        near = "tree/[int:content_type]/[int:permission]"
+        load_page(write_page(root, "tree", outer))
+        load_page(write_page(root, near, _PARENT, body="own"))
+        load_page(write_page(root, f"{near}/leaf", GIVES_HEAD, body="leaf"))
+        RAN.clear()
+        parent = ContentType.objects.get(app_label="auth", model="group")
+        permission = Permission.objects.get(codename=codename)
+
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: "auth"), routed(root):
+            url = f"/tree/{parent.pk}/{permission.pk}/{trail}"
+            response = NextClient(raise_request_exception=False).get(url)
+
+        assert response.status_code == status
+        assert RAN == ["parent"]
 
 
 _REDIRECTING = """

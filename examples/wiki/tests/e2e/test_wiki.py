@@ -8,6 +8,8 @@ from e2e_support.browser import (
     expect_no_partial_request,
     hold_requests,
     mark_document,
+    request_baseline,
+    stop_clock,
     type_at_once,
     wait_for_apply,
     wait_for_runtime,
@@ -112,6 +114,70 @@ def test_a_burst_of_keystrokes_collapses_into_one_zone_request(
     assert requests[0].request.method == "GET"
     assert "q=routing" in requests[0].url
     assert next_probe.partial_requests() == requests
+
+
+@pytest.mark.parametrize("by", ["enter", "button"])
+def test_submitting_the_search_narrows_it_in_place(
+    page: Page, base_url: str, next_probe: PageProbe, by: str
+) -> None:
+    seed_articles()
+    page.clock.install()
+    page.goto(f"{base_url}/")
+    page.goto(f"{base_url}/search/")
+    wait_for_runtime(page)
+    mark_document(page)
+
+    stop_clock(page)
+    seen = applied_count(page)
+    type_at_once(page.locator(QUERY_FIELD), "routing")
+    if by == "enter":
+        page.locator(QUERY_FIELD).press("Enter")
+    else:
+        page.get_by_role("button", name="Search").click()
+    wait_for_apply(page, seen)
+
+    article_hits = results_group(page, "Article results").locator("li")
+    expect(article_hits).to_have_text(["Routing internals"])
+    expect(page).to_have_url(f"{base_url}/search/?q=routing")
+    assert_same_document(page)
+    assert len(next_probe.partial_requests()) == 1
+
+    sent = request_baseline(page, next_probe)
+    page.clock.run_for(300)
+    expect_no_partial_request(page, next_probe, sent)
+
+    page.clock.resume()
+    page.go_back()
+    expect(page).to_have_url(f"{base_url}/")
+
+
+@pytest.mark.parametrize(
+    ("action", "address"),
+    [("/search/", "/search/?q=routing"), ("/", "/?q=routing")],
+    ids=["own-page", "another-page"],
+)
+def test_a_form_without_a_trigger_submits_without_a_document_load(
+    page: Page, base_url: str, action: str, address: str
+) -> None:
+    seed_articles()
+    page.goto(f"{base_url}/search/")
+    wait_for_runtime(page)
+    mark_document(page)
+    field = page.locator(QUERY_FIELD)
+    field.evaluate(
+        """(field, action) => {
+            field.form.removeAttribute("data-next-trigger");
+            field.form.setAttribute("target", "_self");
+            field.form.setAttribute("action", action);
+        }""",
+        action,
+    )
+
+    field.fill("routing")
+    field.press("Enter")
+
+    expect(page).to_have_url(f"{base_url}{address}")
+    assert_same_document(page)
 
 
 def test_a_slow_search_shows_the_skeleton_until_the_results_land(

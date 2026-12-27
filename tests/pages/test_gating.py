@@ -8,7 +8,7 @@ from typing import Literal
 import pytest
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.http import Http404
 from django.test import override_settings
 
@@ -19,6 +19,7 @@ from next.pages.gating import (
     GATE_KEY,
     SLOW_SHELL,
     Guards,
+    SectionKwargs,
     ShellGate,
     Split,
     SplitPlan,
@@ -29,6 +30,7 @@ from next.pages.gating import (
     run_guards,
 )
 from next.pages.graph import Blame, ContextGraph, Phase, Step, merged, run_phase
+from next.pages.lineage import HostSection, LinePage, LineRole
 from next.pages.loaders import BoundaryChain, PageBoundary
 from next.pages.registry import PageContextRegistry
 from next.serializers import DjangoJsonSerializer
@@ -85,8 +87,7 @@ def _spread_row(group: DObject[Group]) -> dict[str, str]:
 def _guard(
     registry: PageContextRegistry, key: str, func: Callable[..., object]
 ) -> None:
-    registry.register_context(LEAF, key, func)
-    registry.declare_guard(LEAF, key, guard=True)
+    registry.register_context(LEAF, key, func, guard=True)
 
 
 @pytest.fixture()
@@ -164,7 +165,7 @@ class TestGuards:
     """A declared guard runs in the shell, with its reads."""
 
     def test_a_declared_guard_moves_with_what_it_reads(self, layered_registry) -> None:
-        layered_registry.declare_guard(LEAF, "extra", guard=True)
+        _guard(layered_registry, "extra", lambda body: body + "!")
 
         plan = _plan(layered_registry, _loading(0, LEAF_LOADING))
 
@@ -416,7 +417,9 @@ class TestAdmissionPlan:
                 id="with-its-reads",
             ),
             pytest.param(
-                lambda held: held.declare_guard(ROOT, "site", guard=True),
+                lambda held: held.register_context(
+                    ROOT, "site", lambda: "S", inherit_context=True, guard=True
+                ),
                 {"site"},
                 id="inherited",
             ),
@@ -435,7 +438,7 @@ class TestAdmissionPlan:
         plan = plan_admission(graph)
 
         assert {graph.steps[index].key for index in plan.steps} == keys
-        assert plan.rows == ()
+        assert {index for index, _fills in plan.rows} <= plan.steps
 
     def test_a_row_step_gives_its_row_and_runs_nothing(self, layered_registry) -> None:
         layered_registry.register_context(LEAF, "row", _row)
@@ -458,6 +461,20 @@ class TestAdmissionPlan:
 
         assert {graph.steps[index].key for index in plan.steps} == {"content_type"}
         assert [graph.steps[index].key for index, _fills in plan.rows] == ["member"]
+
+    def test_a_row_runs_no_parent_another_file_kept_to_itself(
+        self, layered_registry
+    ) -> None:
+        for file_path in (ROOT, MID):
+            layered_registry.register_context(
+                file_path, "content_type", lambda: "C", inherit_context=True
+            )
+        layered_registry.register_context(LEAF, "member", _member)
+        graph = layered_registry.graph(LEAF)
+
+        plan = plan_admission(graph)
+
+        assert [graph.steps[index].group for index in plan.steps] == [0]
 
 
 async def _refused() -> str:
@@ -512,8 +529,7 @@ class TestRunGuards:
             ran.append("allowed")
 
         layered_registry.register_context(LEAF, "limit", limit)
-        layered_registry.register_context(LEAF, "allowed", allowed)
-        layered_registry.declare_guard(LEAF, "allowed", guard=guard)
+        layered_registry.register_context(LEAF, "allowed", allowed, guard=guard)
         graph = layered_registry.graph(LEAF)
 
         with pytest.raises(PageContextCycleError, match="limit -> allowed -> limit"):
@@ -531,8 +547,7 @@ class TestRunGuards:
         def known(pk: int) -> None:
             ran.append("guard")
 
-        layered_registry.register_context(LEAF, "known", known)
-        layered_registry.declare_guard(LEAF, "known", guard=True)
+        layered_registry.register_context(LEAF, "known", known, guard=True)
         layered_registry.register_context(LEAF, "rows", lambda: ran.append("rows"))
 
         with override_provider(_Silent()):
@@ -652,19 +667,96 @@ class TestRowLoading:
 
         assert ran == []
 
-    def test_a_shadowed_inherited_step_loads_nothing(
+    @pytest.mark.parametrize(
+        ("outer", "guard"),
+        [
+            pytest.param(lambda: "S", False, id="plain"),
+            pytest.param(lambda: "S", True, id="guard-step"),
+            pytest.param(_row, False, id="row"),
+        ],
+    )
+    def test_the_row_of_a_step_under_a_taken_key_is_asked_for(
+        self, layered_registry, rf, ran, outer: Callable[..., object], *, guard: bool
+    ) -> None:
+        def other(permission: DObject[Permission]) -> str:
+            ran.append("other")
+            return permission.codename
+
+        layered_registry.register_context(
+            ROOT, "site", outer, inherit_context=True, guard=guard
+        )
+        layered_registry.register_context(MID, "site", other, inherit_context=True)
+        group = Group.objects.create(name="t:ada")
+        hidden = Permission.objects.get(codename="change_group")
+
+        with pytest.raises(Http404):
+            run_guards(
+                layered_registry.graph(LEAF),
+                LEAF,
+                rf.get("/"),
+                {"group": group.pk, "permission": hidden.pk},
+                {},
+            )
+
+        assert ran == []
+
+    def test_a_row_reads_the_parent_its_own_file_gives(
         self, layered_registry, rf, ran
     ) -> None:
-        layered_registry.register_context(ROOT, "site", _row, inherit_context=True)
-        layered_registry.register_context(MID, "site", _member, inherit_context=True)
-        group = Group.objects.create(name="t:ada")
+        chosen = Permission.objects.select_related("content_type").get(
+            codename="change_group"
+        )
+        other = ContentType.objects.exclude(pk=chosen.content_type_id).first()
+        layered_registry.register_context(
+            ROOT, "content_type", lambda: other, inherit_context=True
+        )
+        layered_registry.register_context(
+            ROOT, "member", lambda: "outer", inherit_context=True
+        )
+        layered_registry.register_context(
+            MID, "content_type", lambda: chosen.content_type, inherit_context=True
+        )
+        layered_registry.register_context(
+            MID, "member", _counted(ran, _member), inherit_context=True
+        )
         cache: dict[str, object] = {}
 
-        run_guards(
-            layered_registry.graph(LEAF), LEAF, rf.get("/"), {"group": group.pk}, cache
-        )
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: chosen.content_type.app_label):
+            run_guards(
+                layered_registry.graph(LEAF),
+                LEAF,
+                rf.get("/"),
+                {"permission": chosen.pk},
+                cache,
+            )
 
-        assert list(cache.values()) == ["t", group]
+        assert ran == []
+        assert chosen in cache.values()
+
+    def test_a_row_never_reads_what_another_file_kept_to_itself(self, rf, ran) -> None:
+        chosen = Permission.objects.select_related("content_type").get(
+            codename="change_group"
+        )
+        other = ContentType.objects.exclude(pk=chosen.content_type_id).first()
+        registry = PageContextRegistry()
+        for file_path, key, func, guard in (
+            (ROOT, "content_type", lambda: chosen.content_type, False),
+            (ROOT, "member", lambda: "outer", True),
+            (MID, "content_type", lambda: other, True),
+            (LEAF, "member", _counted(ran, _member), False),
+        ):
+            registry.register_context(
+                file_path, key, func, inherit_context=True, guard=guard
+            )
+        deep = LEAF.parent / "deep" / "page.py"
+        kwargs = {"permission": chosen.pk}
+        cache: dict[str, object] = {}
+
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: chosen.content_type.app_label):
+            run_guards(registry.graph(deep), deep, rf.get("/"), kwargs, cache)
+
+        assert ran == []
+        assert chosen in cache.values()
 
     def test_the_step_giving_a_parent_runs_before_the_row(
         self, layered_registry, rf, ran
@@ -696,6 +788,35 @@ class TestRowLoading:
         assert chosen in cache.values()
 
 
+class TestSectionKwargs:
+    """A check of a section reads the kwargs its URL shares with the target."""
+
+    @pytest.fixture()
+    def kwargs(self) -> SectionKwargs:
+        pages = (LinePage(MID, -1, LineRole.INHERITED),)
+        place = HostSection(pages, frozenset({"album"}), frozenset({"photo"}))
+        return SectionKwargs({"org": "acme", "photo": 3}, place)
+
+    def test_only_the_shared_ones_are_held(self, kwargs: SectionKwargs) -> None:
+        assert (dict(kwargs), len(kwargs)) == ({"org": "acme"}, 1)
+        assert "photo" not in kwargs
+        assert kwargs.get("photo") is None
+
+    @pytest.mark.parametrize(
+        "read",
+        [
+            pytest.param(lambda held: held["album"], id="item"),
+            pytest.param(lambda held: held.get("album"), id="get"),
+            pytest.param(lambda held: "album" in held, id="contains"),
+        ],
+    )
+    def test_one_of_the_section_alone_is_refused(
+        self, kwargs: SectionKwargs, read: Callable[[SectionKwargs], object]
+    ) -> None:
+        with pytest.raises(ImproperlyConfigured, match='URL kwarg "album"'):
+            read(kwargs)
+
+
 class TestMetadata:
     """A key the page metadata reads pulls its gated provider into the shell."""
 
@@ -719,6 +840,18 @@ class TestMetadata:
     def test_a_key_pulls_nothing(self, layered_registry, key: str) -> None:
         plan = _plan(
             layered_registry, _loading(0, LEAF_LOADING), metadata=frozenset({key})
+        )
+
+        assert plan.split.pulled == ()
+
+    def test_a_key_an_outer_file_took_pulls_nothing(self, layered_registry) -> None:
+        for file_path in (ROOT, MID):
+            layered_registry.register_context(
+                file_path, "title", lambda: "T", inherit_context=True
+            )
+
+        plan = _plan(
+            layered_registry, _loading(2, ROOT_LOADING), metadata=frozenset({"title"})
         )
 
         assert plan.split.pulled == ()

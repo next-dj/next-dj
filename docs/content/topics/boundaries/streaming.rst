@@ -217,8 +217,10 @@ Every wrapper carries ``data-next-state``, which a stylesheet reads.
      - The error UI is in place, and ``data-next-error`` names the kind.
 
 While the runtime fetches a boundary it adds ``data-next-busy`` and ``aria-busy`` to the wrapper and shows a non-ready wrapper as ``loading`` again.
-A streamed page whose stream ended with a boundary still ``loading``, a dropped connection for instance, marks it ``error`` with the kind ``incomplete``.
-The ``defer`` bundle then fetches each such boundary that carries a token or sits inside a zone once more, after a random delay of up to two seconds, and stops after a 429 or a 5xx answer.
+A failed streamed wrapper is replaced whole, so its element is a new one, and a script reads it from the document again rather than holding the old one.
+A streamed page whose stream ended with a boundary still ``loading``, a dropped connection for instance, marks it ``error`` with the kind ``incomplete`` and leaves its loading content in place.
+The ``boundaries`` bundle then makes one fetch for it, of the boundary itself when it carries a token, or else of the nearest zone or outer boundary with a token around it.
+The fetch follows a random delay of half a second to one second, and waits longer while the overload window of the origin is open, which a 429 or a 503 answer opens.
 A streamed partial response that ends that way fires ``partial:error`` of kind ``incomplete`` with the ids of those boundaries.
 
 A chunk applies through the same pipeline as any envelope, so ``partial:before-apply`` and ``partial:applied`` fire for it.
@@ -260,8 +262,8 @@ Broken markup in a fragment
    A boundary renders to markup the framework does not parse again, so an unclosed comment or an unclosed ``<template>`` in a fragment damages what follows it in the stream the way it damages the rest of a page that does not stream.
    Keep the markup of a component well formed, see :ref:`topics-boundaries-streaming-response`.
 A stream that breaks before a boundary fills
-   A boundary that streams carries no token, so when the connection drops before its fragment arrives, the client shows its error UI and does not fetch it again.
-   Only a boundary inside a zone, or a client-trip boundary, is fetched once more, and the visitor reloads the page otherwise, see :doc:`/content/deployment/boundaries`.
+   A boundary that streams carries no token, so when the connection drops before its fragment arrives, the wrapper keeps its loading content, marked ``error`` with the kind ``incomplete``, and no error UI appears.
+   Only a boundary inside a zone or inside a boundary that carries a token is fetched once more, and the visitor reloads the page otherwise, see :doc:`/content/deployment/boundaries`.
 An ``async def`` inside a boundary
    The callable awaits on the event loop while the thread of its job waits, so the job holds a pool thread, or the request thread on the request lane, for the whole wait, see :doc:`async`.
 SQLite

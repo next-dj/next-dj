@@ -333,6 +333,18 @@ class TestFormTagSyntax:
                 f'{{% form "simple_form" {attr}="/x/" %}}x{{% endform %}}'
             )
 
+    def test_a_trigger_is_refused_with_the_markup_of_a_filter(
+        self, form_engine
+    ) -> None:
+        """{% form trigger= %} names the plain GET form that filters a zone."""
+        with pytest.raises(TemplateSyntaxError) as refused:
+            form_engine.from_string(
+                '{% form "simple_form" trigger="input" zone="z" %}x{% endform %}'
+            )
+        assert (
+            '<form method="get" data-next-target="<zone>" data-next-trigger="input">'
+        ) in str(refused.value)
+
     @pytest.mark.parametrize(
         ("source", "found"),
         [
@@ -1206,7 +1218,7 @@ class TestFormNodePartialAttrs:
 
 
 class TestFormTagPartialParams:
-    """The validate, trigger, debounce, and zone params compile to data-next-*.
+    """The validate, debounce, zone, and key params compile to data-next-*.
 
     The server authors the names so the markup carries no raw selector or swap mode.
     """
@@ -1237,15 +1249,14 @@ class TestFormTagPartialParams:
     def test_every_partial_param_renders_its_attribute(
         self, form_engine, csrf_request
     ) -> None:
-        """The five partial params render their data-next-* attributes together."""
+        """The four partial params render their data-next-* attributes together."""
         html = self._render(
             form_engine,
             csrf_request,
-            '{% form "simple_form" validate="blur" trigger="change"'
+            '{% form "simple_form" validate="blur"'
             ' debounce="300" zone="rename-board" key="42" %}x{% endform %}',
         )
         assert 'data-next-validate="blur"' in html
-        assert 'data-next-trigger="change"' in html
         assert 'data-next-debounce="300"' in html
         assert 'data-next-target="rename-board"' in html
         assert 'data-next-key="42"' in html

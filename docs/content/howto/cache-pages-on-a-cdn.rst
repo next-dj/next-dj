@@ -27,7 +27,7 @@ Mark the page as shared
    cache: CacheDict = {"public": True, "max_age": 60, "s_maxage": 3600, "stale_while_revalidate": 86400}
 
 Browsers keep the page for a minute, the CDN for an hour, and the CDN serves a stale copy for a day while it revalidates.
-A page behind a login, a permission, or a guard step is never shared, and ``manage.py check`` reports a shared ``cache`` on it with :checkcode:`next.pages.E059`.
+The ``cache`` of a page behind a login, a permission, a guard step, or a ``DObject`` row is never shared, and ``manage.py check`` reports a shared one with :checkcode:`next.pages.E059`.
 The page only offers that cache, and ``next.middleware.SharedCacheGuardMiddleware`` grants it on the response that leaves the server, so list the guard first in ``MIDDLEWARE``.
 
 .. code-block:: python
@@ -119,7 +119,7 @@ Every zone response and every envelope carries ``Cache-Control: private, no-stor
    * - Forward ``Accept-Language`` only when the pages vary on it.
      - A page outside :func:`~django.conf.urls.i18n.i18n_patterns` under ``LocaleMiddleware`` answers several languages at one URL, which ``manage.py check`` reports.
 
-A CSP nonce belongs to one response, so a response whose render writes a tag that carries one is sent with ``Cache-Control: private``, and ``manage.py check`` warns while a nonce is active beside shared pages.
+A CSP nonce belongs to one response, so a page whose render writes a tag that carries one is sent with ``Cache-Control: private`` unless its ``render()`` names another, and ``manage.py check`` warns while a nonce is active beside shared pages.
 Set ``CSP_NONCE`` to ``False`` and allow the scripts by hash or by source on a site a CDN serves, see :doc:`/content/security/csp-and-nonce`.
 
 Keep client-trip tokens shared

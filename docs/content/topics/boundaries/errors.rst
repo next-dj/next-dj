@@ -73,14 +73,17 @@ The built-in error UI names nothing of the failure, so it reads the same with ``
 An ``error.djx`` that renders its own component is :checkcode:`next.components.E014`, and a failure inside an error UI propagates to the boundary above it.
 
 Under ``DEBUG`` the wrapper of a failed boundary carries ``data-next-error-digest`` and ``data-next-boundary-source``, the ``error.djx`` it came from, and an unstyled ``<details data-next-error-detail>`` element with the traceback follows the error UI, or an attribute of the same name where no element may stand.
-``BOUNDARIES["DEBUG_DETAIL"]`` set to ``False`` drops the traceback.
+A failure no exception stands for, such as a timeout, shows its message there instead.
+``BOUNDARIES["DEBUG_DETAIL"]`` set to ``False`` drops the traceback and the message.
 
 Retry
 -----
 
-An element with ``data-next-retry`` inside an error UI is a retry control, and the page then loads the ``defer`` bundle that answers it.
-A boundary that carries a token, a client-trip component or a component that declares its props, fetches itself again.
-Any other boundary reloads the nearest zone around it, and one outside every zone reloads the page.
+An element with ``data-next-retry`` inside an error UI is a retry control, and the page then loads the ``boundaries`` bundle that answers it.
+A boundary that carries a token, a client-trip component or a component that declares its props, fetches itself again, in a streamed page as in one assembled inline.
+A ``stream`` or ``inline`` component whose failure is ``not_found`` or ``forbidden``, or whose access rule did not pass before the failure, gets no token.
+A client-trip component that gets no new token keeps the one its wrapper was rendered with.
+Any other boundary fetches the nearest thing around it that can be fetched, a zone or an outer boundary with a token, whichever is closer, and without one the page loads.
 
 Reporting
 ---------

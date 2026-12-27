@@ -106,6 +106,8 @@ The frames are compact JSON in this fixed schema whatever protocol backend is in
        Each later frame settles one boundary and holds its id under ``z``, its state under ``s``, ``ready`` or ``error``, and its envelope under ``e``.
        ``k`` names the ``ErrorKind`` of a failure and ``p`` the id of the parent boundary, each present only when there is one.
        Under ``DEBUG`` a later frame adds its timing under ``d`` and the digest of a failure under ``g``.
+       The envelope of a failed boundary holds a ``replace`` of the whole wrapper, so the element carries its own state and, when it can be retried, ``data-next-token``, beside ``data-next-carrier`` when the token travels outside the header.
+       The envelope of a settled one holds an ``inner``, or a ``replace`` when the boundary adopts its root.
    * - ``end``
      - ``code``, which is ``complete``, ``deadline`` when unfinished boundaries settled as timeouts, or ``error`` when the stream itself failed.
 
@@ -225,6 +227,9 @@ Each method settles its arguments at the call, a lazy string in the language act
    The ``html`` of ``morph``, ``replace``, ``inner``, ``append``, and ``prepend`` is inserted as given and never escaped.
    A handler escapes untrusted text before it passes it as ``html``, or renders the markup through a template that escapes.
    Only ``toast`` sets its text as ``textContent``.
+
+The ``morph`` that answers a boundary reload also carries ``s``, ``ready`` or ``error``.
+A failed one adds ``k`` with the kind, and ``token`` with a fresh retry token when the boundary can be retried.
 
 A target carries exactly one address key, and the client resolves ``zone``, then ``boundary``, then ``form``, then ``field``, then ``css``.
 ``zone`` names a ``data-next-zone`` wrapper and ``form`` names an action uid.
@@ -475,7 +480,7 @@ The partial set is ``X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, 
      - Request headers in ``Vary``
    * - Full document
      - The partial set, because a cache that stored the unvaried HTML would answer a later partial request with it.
-       A response ``render()`` returns gets the set only when it is a successful :class:`~django.http.HttpResponse` that carries ``Cache-Control``, so a view that answers otherwise calls ``set_partial_vary(response)`` from ``next.partial.headers`` when the same URL also answers partial requests.
+       A response ``render()`` returns gets the set only when it is an :class:`~django.http.HttpResponse` with a 2xx or a 304 status, so a view that answers otherwise calls ``set_partial_vary(response)`` from ``next.partial.headers`` when the same URL also answers partial requests.
    * - Streamed document
      - The partial set, ``Accept``, and ``Accept-Encoding``.
    * - Zone response
@@ -952,7 +957,8 @@ Attributes
 ----------
 
 The single namespace the runtime reads is ``data-next-*``.
-The form-behaviour attributes are written by the ``{% form %}`` tag from its parameters, not hand-authored as a string DSL.
+On the form of an action the ``{% form %}`` tag writes the form-behaviour attributes from its parameters.
+A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-next-trigger``, and ``data-next-debounce`` written by hand.
 
 .. list-table::
    :header-rows: 1
@@ -1006,7 +1012,7 @@ The form-behaviour attributes are written by the ``{% form %}`` tag from its par
        The runtime keys off the presence of the attribute alone and never reads its value, so every value behaves the same and there is no closed set to choose from.
        The examples write ``blur`` because blur is the trigger.
    * - ``data-next-target``
-     - ``<a>``, ``<form>``
+     - ``<a>``, ``<form>``, a field of a filter
      - Route the response into a zone.
        On a GET filter it names the zone to morph, and on a POST form it is written by the ``zone=`` tag parameter and travels as the morph target of the submission.
        On a ``{% more %}`` link it names the list zone and the zone of the link.
@@ -1014,11 +1020,13 @@ The form-behaviour attributes are written by the ``{% form %}`` tag from its par
    * - ``data-next-trigger``
      - Filter ``<form>``, sort ``<select>``
      - The event that auto-submits a GET filter, ``input`` or ``change``.
-       Submit and click interception are wired by ``data-next-action`` and ``data-next-merge``, not this attribute.
+       The submit of the form sends the zone GET without it, see :ref:`topics-partial-rendering-filter`.
+       A ``method="post"`` form is never a filter.
    * - ``data-next-debounce``
      - With ``data-next-trigger``, or on a validating ``<form>``
      - Debounce in milliseconds.
        On a filter it collapses a burst of keystrokes into one GET, on a validating form it collapses a burst of blur probes into one validate POST.
+       The submit of a filter drops the one that waits.
    * - ``data-next-merge``
      - Pagination link
      - ``append`` or ``prepend``, travels as ``X-Next-Merge``.

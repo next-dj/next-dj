@@ -45,7 +45,9 @@ class TestBenchResponsePolicy:
         benchmark(response_policy, page_singleton, page_file, request, url_kwargs={})
 
     @pytest.mark.parametrize(
-        "body", ["x = 1\n", _POLICY_PAGE], ids=["no-policy", "static-policy"]
+        "body",
+        ["x = 1\n", _POLICY_PAGE, "cache = {'max_age': 60}\n"],
+        ids=["no-policy", "static-policy", "age-policy"],
     )
     @pytest.mark.benchmark(group="pages.responses")
     def test_finish_response(self, tmp_path: Path, body: str, benchmark) -> None:

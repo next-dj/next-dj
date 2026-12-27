@@ -27,7 +27,8 @@ NEW_SCRIPTS = "from next.scripts import Script\nscripts = (Script('new', init='1
 
 MARKETING = "2:marketing:1700000000"
 CATEGORIES = {"CATEGORIES": ["necessary", "marketing"]}
-SHARED = 'template = "<p>x</p>"\ncache = 60\n'
+SHARED_CACHE = 'cache = {"public": True, "max_age": 60}\n'
+SHARED = f'template = "<p>x</p>"\n{SHARED_CACHE}'
 LAZY_CHUNKS = {
     "scripts": "/static/next/next.scripts.min.js",
     "stream": "/static/next/next.stream.min.js",
@@ -506,7 +507,7 @@ class TestConsentedRuntime:
 
     @pytest.mark.parametrize(
         ("cache", "framework"),
-        [("cache = 60\n", {}), ("", {"CONSENT": {"SERVER_RENDER": False}})],
+        [(SHARED_CACHE, {}), ("", {"CONSENT": {"SERVER_RENDER": False}})],
         ids=["shared", "client-mode"],
     )
     def test_a_client_rendered_block_carries_consent_and_the_chunk(
@@ -523,7 +524,7 @@ class TestConsentedRuntime:
     def test_a_zone_of_a_shared_page_reads_the_visitor_consent(
         self, tmp_path: Path
     ) -> None:
-        page = CONSENTED_ZONE + "cache = 60\n"
+        page = CONSENTED_ZONE + SHARED_CACHE
         root = write_tree(tmp_path / "pages", scripts=None, page=page)
         client = NextClient()
         client.cookies["next_consent"] = MARKETING
@@ -614,7 +615,7 @@ class TestHeldScripts:
     ) -> None:
         root = write_tree(
             tmp_path / "pages",
-            page=HELD_PAGE + "cache = 60\n",
+            page=HELD_PAGE + SHARED_CACHE,
             layout=HEAD.replace("<title>", "{% collect_styles %}<title>"),
         )
         with caplog.at_level(logging.WARNING, "next.scripts.manager"):
@@ -643,41 +644,30 @@ class TestHeldScripts:
         assert "https://cdn.example/both.js" not in entries
         assert "'nope'" in caplog.text
 
-    def test_a_held_script_waits_for_its_own_category_and_the_block(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("category", "blocks"),
+        [
+            pytest.param(
+                "category='marketing', ", ["analytics"], id="own-category-and-block"
+            ),
+            pytest.param("", ["analytics", "marketing"], id="two-blocks"),
+        ],
+    )
+    def test_a_held_script_waits_for_every_category_over_it(
+        self, tmp_path: Path, category: str, blocks: list[str]
     ) -> None:
-        # A marketing pixel inside an analytics block waits for both grants.
+        held = "".join(
+            f'{{% #consented "{name}" %}}{{% script "tracker" %}}{{% /consented %}}'
+            for name in blocks
+        )
         root = write_tree(
             tmp_path / "pages",
             scripts=(
                 "from next.scripts import Script\n"
                 "scripts = (Script('tracker', src='https://px.example/t.js', "
-                "category='marketing', auto=False),)\n"
+                f"{category}auto=False),)\n"
             ),
-            page=(
-                'template = \'{% #consented "analytics" %}'
-                '{% script "tracker" %}{% /consented %}\'\ncache = 60\n'
-            ),
-        )
-        response = get(
-            root, CONSENT={"CATEGORIES": ["necessary", "analytics", "marketing"]}
-        )
-        entries = {entry["name"]: entry for entry in payload(response)["$scripts"]}
-        assert entries["tracker"]["category"] == "analytics marketing"
-
-    def test_a_script_two_blocks_hold_waits_for_both(self, tmp_path: Path) -> None:
-        root = write_tree(
-            tmp_path / "pages",
-            scripts=(
-                "from next.scripts import Script\n"
-                "scripts = (Script('tracker', src='https://px.example/t.js', "
-                "auto=False),)\n"
-            ),
-            page=(
-                'template = \'{% #consented "analytics" %}{% script "tracker" %}'
-                '{% /consented %}{% #consented "marketing" %}{% script "tracker" %}'
-                "{% /consented %}'\ncache = 60\n"
-            ),
+            page=f"template = '{held}'\n{SHARED_CACHE}",
         )
         response = get(
             root, CONSENT={"CATEGORIES": ["necessary", "analytics", "marketing"]}

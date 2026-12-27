@@ -103,6 +103,9 @@ A response is left as it is, without ``Vary``, in these cases.
 - It is a ``FileResponse`` over a file.
 - It carries ``Cache-Control: no-transform`` while ``RESPECT_NO_TRANSFORM`` holds.
 
+A 304 that names a ``Vary`` gains ``Accept-Encoding`` in it, since a cache replaces the ``Vary`` of its stored copy with that one.
+Django's ``GZipMiddleware`` adds nothing to a 304.
+
 A file response keeps the server's ``wsgi.file_wrapper`` path and is sent as it is, since its blocks are too small to compress and flush one by one, so a static file is precompressed by the storage or the proxy instead.
 A media type outside ``CONTENT_TYPES``, an event stream while ``SSE`` is off, a response the ``EXCLUDE`` callable keeps plain, a buffered body under ``MIN_SIZE``, and a response that is neither an ``HttpResponse`` nor a stream are left as they are without ``Vary``.
 Every other response gets ``Vary: Accept-Encoding``.

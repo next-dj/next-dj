@@ -204,9 +204,10 @@ class UrlByAnnotationProvider(RegisteredParameterProvider):
         return marker_origin(param.annotation) is DUrl
 
     @override
-    def static_reads(self, _param: inspect.Parameter) -> ContextReads:
-        """Report that filling the parameter reads nothing of the page context."""
-        return READS_NOTHING
+    def static_reads(self, param: inspect.Parameter) -> ContextReads:
+        """Read the segment the annotation names, else the one of the parameter."""
+        key, _hint = _url_parts(param.name, param.annotation)
+        return ContextReads(segments=frozenset({key}))
 
     @override
     def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> object:
@@ -457,9 +458,9 @@ class UrlKwargsProvider(RegisteredParameterProvider):
         return False if names_object(param.annotation) else None
 
     @override
-    def static_reads(self, _param: inspect.Parameter) -> ContextReads:
-        """Report that filling the parameter reads nothing of the page context."""
-        return READS_NOTHING
+    def static_reads(self, param: inspect.Parameter) -> ContextReads:
+        """Read the segment the parameter is named after."""
+        return ContextReads(segments=frozenset({param.name}))
 
     @override
     def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> object:

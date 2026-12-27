@@ -61,8 +61,10 @@ The router listens for clicks and ``GET`` form submits on the document and takes
 - The path starts with none of the excluded prefixes, which are the paths of ``STATIC_URL`` and ``MEDIA_URL``, under a scope other than ``"pages"`` the admin site when ``django.contrib.admin`` is installed and mounted, and every prefix ``ROUTER["EXCLUDE"]`` adds.
 - The tab has not already learned that the URL answers no navigation envelope, see :ref:`topics-router-foreign`.
 
-A ``GET`` form follows the same rules when its ``target`` stays in the page and the form itself carries none of ``data-next-action``, ``data-next-target``, ``data-next-trigger``, and ``data-next-validate``, the marks of a form that an action or a filter submits.
-Its fields become the query of the action URL.
+A ``GET`` form follows the same rules when its ``target`` stays in the page, it carries no ``data-next-action``, and its submit fills no zone of the page it is on.
+A submit to the page the form is on that names a zone belongs to the ``forms`` bundle, see :ref:`topics-partial-rendering-filter`.
+Until that bundle has loaded the browser sends such a submit.
+The fields of a form the router takes become the query of the action URL.
 Any other ``data-next-*`` attribute leaves the form to the router, so a form may carry ``data-next-persist``, ``data-next-scroll="preserve"``, or ``data-next-router`` itself.
 The ``formmethod``, ``formtarget``, and ``formaction`` of the submit button win over the attributes of the form, and the name and value of the button join the query.
 A ``POST`` form is never a navigation, and an action goes through :doc:`/content/topics/forms/index`.

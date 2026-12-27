@@ -38,6 +38,7 @@ import { createAssets } from "./assets";
 import type { LinkLoader } from "./assets";
 import { createLeaves } from "./leave";
 import type { LeavesDeps, SessionStore } from "./leave";
+import { submitZones } from "./submit";
 import { createTriggers } from "./triggers";
 import type { ConfirmAdapter, IntersectionAdapter, PageRequest } from "./triggers";
 import type { EventSourceAdapter, Sse, SseFactory, VisibilityAdapter } from "./sse";
@@ -635,6 +636,7 @@ export function createPartial(deps: PartialDeps): Runtime {
     now,
     activation: isPlainActivation,
     inPlace,
+    submitZones,
     bounded,
     move: defaultMove,
     uid,

@@ -233,7 +233,8 @@ class TestAdmission:
     def test_a_403_of_either_rule_carries_no_store_and_the_partial_vary(
         self, root: Path, target: str, intercept: str, user: str
     ) -> None:
-        _site(root, target=target, intercept=intercept, target_source="cache = 60\n")
+        shared = 'cache = {"public": True, "max_age": 60}\n'
+        _site(root, target=target, intercept=intercept, target_source=shared)
 
         with routed(root):
             response = _peek(_client(user))

@@ -174,7 +174,8 @@ class TestShape:
             html = site.finished("<ul>{% component 'rows' %}</ul>")
         assert html.startswith("<ul><template id=")
         assert html.endswith(
-            'data-next-state="error" data-next-error="error"></template></ul>'
+            'data-next-state="error" data-next-error="error" data-next-adopted>'
+            "</template></ul>"
         )
         assert "renders 2 root elements" in caplog.text
         assert "digest" in caplog.text

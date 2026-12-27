@@ -486,7 +486,7 @@ from django.middleware.csrf import get_token
 
 from next.csrf import memoise_nonce
 from next.pages import context
-from next.pages.responses import mark_bound_render, vary_on_cookie
+from next.pages.responses import mark_personal_render, vary_on_cookie
 
 template = "marked"
 
@@ -495,7 +495,7 @@ template = "marked"
 def mark(request: HttpRequest) -> str:
     get_token(request)
     vary_on_cookie(request)
-    mark_bound_render(request)
+    mark_personal_render(request)
     memoise_nonce(request, "visit-nonce")
     raise PermissionDenied
 """
@@ -533,11 +533,7 @@ class TestVisitHandsBackWhatItsGuardMarked:
     ) -> None:
         _refused(write_page(tmp_path, "", _MARKING_GUARD), dispatch_post)
         live = next_of(dispatch_post)
-        assert (live.personal_render, live.bound_render, live.cookie_vary) == (
-            True,
-            True,
-            True,
-        )
+        assert (live.personal_render, live.cookie_vary) == (True, True)
         assert personal_render(dispatch_post)
         assert cookie_varies(dispatch_post)
 
@@ -576,11 +572,7 @@ class TestVisitHandsBackWhatItsGuardMarked:
         outcome = page.admits(file_path, dispatch_post, {}, {}, visit=visit)
         assert outcome is ADMITTED
         live = next_of(dispatch_post)
-        assert (live.personal_render, live.bound_render, live.cookie_vary) == (
-            False,
-            False,
-            False,
-        )
+        assert (live.personal_render, live.cookie_vary) == (False, False)
         assert memoised_nonce(dispatch_post) is UNSET
         assert "CSRF_COOKIE_NEEDS_UPDATE" not in dispatch_post.META
 

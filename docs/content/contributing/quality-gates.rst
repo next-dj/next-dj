@@ -200,7 +200,7 @@ The ``test-js`` job type-checks the TypeScript sources with ``tsc --noEmit``, ch
      - Only under ``DEBUG``, when the payload carries ``$dev``, for the development diagnostics.
    * - ``next.forms.min.js``
      - ``next/client/entries/forms.ts``
-     - Only once a scan finds a validated form or a ``data-next-trigger`` element, for inline validation and filter forms.
+     - Only once a scan finds a validated form or a ``data-next-target`` outside a link and the form of an action, for inline validation and filter forms.
    * - ``next.layers.min.js``
      - ``next/client/entries/layers.ts``
      - Only once a scan finds a layer link or an envelope opens a layer, for the modal layers.

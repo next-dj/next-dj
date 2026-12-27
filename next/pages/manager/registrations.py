@@ -80,9 +80,8 @@ class PageRegistrations:
                 inherit_context=inherit_context,
                 serialize=serialize,
                 serializer=serializer,
+                guard=guard,
             )
-            if guard:
-                self._context_manager.declare_guard(declared_in, key, guard=guard)
             return func
 
         return decorator(func_or_key) if callable(func_or_key) else decorator

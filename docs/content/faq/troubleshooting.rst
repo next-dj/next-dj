@@ -91,12 +91,13 @@ A ``page.py`` raised while importing, so its ``render``, ``template``, and ``@co
 At request time the view raises ``PageModuleImportError`` with the original exception as ``__cause__`` and answers 500, whatever ``DEBUG`` and ``STRICT_LOADING`` hold.
 Under ``DEBUG`` the technical 500 page points at the failing line, and without it the server log holds the ``Could not import page module`` record and the ``django.request`` traceback, see :doc:`/content/ref/pages`.
 
-next.pages.E008 on multiple keyless context functions
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ImproperlyConfigured on two context functions under one key
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A ``page.py`` registers more than one keyless ``@context`` callable.
-Keyless callables share one slot, so only the last one runs and the earlier ones are ignored.
-Give each callable a key such as ``@context("name")``, or merge them into a single callable.
+A ``page.py`` gives one key to two ``@context`` callables, or declares two callables without a key.
+A key holds one callable, so the import stops, ``manage.py check`` reports :checkcode:`next.pages.E007`, and the page with every page below it answers 500.
+The message names the key and both callables.
+Give each callable a key of its own such as ``@context("name")``, or merge them into a single callable.
 
 next.pages.E010 on a keyless context function
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

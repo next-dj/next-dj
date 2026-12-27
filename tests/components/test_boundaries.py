@@ -471,7 +471,9 @@ def widget_pages(tmp_path: Path) -> Iterator[Path]:
         '<p class="widget-error">{{ error.kind }} {{ label }}</p>'
     )
     templated_page(
-        pages / "home", "cache = 60\n", '[{% component "widget" label="L" %}]'
+        pages / "home",
+        'cache = {"public": True, "max_age": 60}\n',
+        '[{% component "widget" label="L" %}]',
     )
     with routed(pages, COMPONENT_BACKENDS=COMPONENTS):
         yield pages

@@ -8,6 +8,7 @@ import {
   manualPollClock,
   manualVisibility,
   resolved,
+  submit,
   triggersOf,
   unloaded,
 } from "./test-doubles";
@@ -322,10 +323,7 @@ describe("trigger delegation", () => {
     const { triggers, requests } = makeTriggers();
     detach = triggers.install(document);
     const form = document.querySelector("form")!;
-    const event = new Event("submit", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "submitter", { value: form.querySelector("button") });
-    form.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
+    expect(submit(form, form.querySelector("button"))).toBe(true);
     expect(requests).toHaveLength(1);
     expect(requests[0]!.method).toBe("POST");
     expect(requests[0]!.uid).toBe("u");
@@ -730,11 +728,7 @@ describe("trigger delegation", () => {
     const { triggers, requests } = makeTriggers();
     detach = triggers.install(document);
     const form = document.querySelector("form")!;
-    const event = new Event("submit", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "submitter", {
-      value: form.querySelector("button"),
-    });
-    form.dispatchEvent(event);
+    submit(form, form.querySelector("button"));
     const body = requests[0]!.body as FormData;
     expect(body.get("advance")).toBe("");
   });
@@ -1196,14 +1190,6 @@ describe("browser defaults the triggers leave alone", () => {
     return event;
   }
 
-  // A submit as the browser fires it, carrying the button the user pressed.
-  function submit(form: HTMLFormElement, submitter: Element | null = null): Event {
-    const event = new Event("submit", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "submitter", { value: submitter });
-    form.dispatchEvent(event);
-    return event;
-  }
-
   it.each([
     { metaKey: true },
     { ctrlKey: true },
@@ -1279,9 +1265,7 @@ describe("browser defaults the triggers leave alone", () => {
       button.setAttribute("formmethod", method);
       const { triggers, requests } = makeTriggers();
       detach = triggers.install(document);
-      expect(submit(document.querySelector("form")!, button).defaultPrevented).toBe(
-        false,
-      );
+      expect(submit(document.querySelector("form")!, button)).toBe(false);
       expect(requests).toHaveLength(0);
     },
   );
@@ -1292,7 +1276,7 @@ describe("browser defaults the triggers leave alone", () => {
     button.setAttribute("formmethod", "POST");
     const { triggers, requests } = makeTriggers();
     detach = triggers.install(document);
-    expect(submit(document.querySelector("form")!, button).defaultPrevented).toBe(true);
+    expect(submit(document.querySelector("form")!, button)).toBe(true);
     expect(requests).toHaveLength(1);
   });
 
@@ -1303,10 +1287,10 @@ describe("browser defaults the triggers leave alone", () => {
     const { triggers, requests } = makeTriggers();
     detach = triggers.install(document);
     button.setAttribute("formtarget", "_blank");
-    expect(submit(form, button).defaultPrevented).toBe(false);
+    expect(submit(form, button)).toBe(false);
     button.removeAttribute("formtarget");
     form.setAttribute("target", "_blank");
-    expect(submit(form, button).defaultPrevented).toBe(false);
+    expect(submit(form, button)).toBe(false);
     expect(requests).toHaveLength(0);
   });
 
@@ -1341,7 +1325,7 @@ describe("browser defaults the triggers leave alone", () => {
       (attribute === "action" ? form : button).setAttribute(attribute, "https://[::1");
       const { triggers, requests } = makeTriggers();
       detach = triggers.install(document);
-      expect(submit(form, button).defaultPrevented).toBe(false);
+      expect(submit(form, button)).toBe(false);
       expect(requests).toHaveLength(0);
       expect(form.hasAttribute("data-next-pending")).toBe(false);
     },
@@ -2132,10 +2116,26 @@ describe("the forms chunk", () => {
 
   afterEach(() => {
     detach?.();
+    document.head.innerHTML = "";
     window.history.replaceState(null, "", "/");
   });
 
-  it("is fetched once a scan finds a trigger and listens once it lands", () => {
+  it.each([
+    ["a filter without a trigger", '<form data-next-target="z"></form>', 1],
+    ["a field that names a zone", '<form><input data-next-target="z"></form>', 1],
+    ["an ancestor that names a zone", '<p data-next-target="z"></p>', 1],
+    ["a validated form", "<form data-next-validate></form>", 1],
+    ["a trigger without a zone", '<form data-next-trigger="input"></form>', 0],
+    ["an action", '<form data-next-action="u" data-next-target="z"></form>', 0],
+    ["a pagination link", '<a data-next-target="z" data-next-merge="append"></a>', 0],
+  ])("is asked for by %s as the forms need it", (_name, markup, tags) => {
+    const forms = unloaded<FormsFactory>("forms");
+    document.body.innerHTML = markup;
+    makeTriggers({ forms }).triggers.scan(document.body);
+    expect(forms.tags()).toBe(tags);
+  });
+
+  it("is fetched once a scan finds a filter and listens once it lands", () => {
     const forms = unloaded<FormsFactory>("forms");
     const { triggers, requests } = makeTriggers({ forms, clock: manualPollClock() });
     detach = triggers.install(document);
@@ -2190,11 +2190,8 @@ describe("the pending marks of an action form submit", () => {
     detach?.();
   });
 
-  function submit(submitter: Element | null): void {
-    const event = new Event("submit", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "submitter", { value: submitter });
-    document.querySelector("form")!.dispatchEvent(event);
-  }
+  const press = (button: HTMLElement | null): boolean =>
+    submit(document.querySelector("form")!, button);
 
   // A fetch held open until the case settles it with the outcome it chooses.
   function held(over: Partial<Pick<TriggerDeps, "locked">> = {}) {
@@ -2221,7 +2218,7 @@ describe("the pending marks of an action form submit", () => {
     document.addEventListener("partial:submit-start", (e) => started.push(e), {
       once: true,
     });
-    submit(draft!);
+    press(draft!);
     expect(form.hasAttribute("data-next-pending")).toBe(true);
     expect(form.getAttribute("aria-busy")).toBe("true");
     expect(draft!.hasAttribute("data-next-pending")).toBe(true);
@@ -2244,7 +2241,7 @@ describe("the pending marks of an action form submit", () => {
     [undefined, "error"],
   ])("clears the marks of a submit that settles as %o", async (outcome, status) => {
     const { settles, bus } = held();
-    submit(null);
+    press(null);
     const form = document.querySelector("form")!;
     expect(form.hasAttribute("data-next-pending")).toBe(true);
     settles[0]!(outcome);
@@ -2264,16 +2261,16 @@ describe("the pending marks of an action form submit", () => {
       },
     });
     const button = document.querySelector("button")!;
-    submit(button);
+    press(button);
     busy = true;
-    submit(button);
+    press(button);
     expect(requests).toHaveLength(1);
     expect(bus).toHaveLength(1);
     expect(taken).toMatchObject([{ uid: "u" }, { uid: "u" }]);
     busy = false;
     settles[0]!({ status: "ok" });
     await vi.waitFor(() => expect(bus).toHaveLength(2));
-    submit(button);
+    press(button);
     expect(requests).toHaveLength(2);
     expect(button.hasAttribute("data-next-pending")).toBe(true);
   });
@@ -2281,8 +2278,8 @@ describe("the pending marks of an action form submit", () => {
   it("sends every press when it is handed no lock to ask", () => {
     const { requests, bus } = held();
     const button = document.querySelector("button")!;
-    submit(button);
-    submit(button);
+    press(button);
+    press(button);
     expect(requests).toHaveLength(2);
     expect(bus).toHaveLength(2);
   });
@@ -2336,7 +2333,7 @@ describe("the pending marks of an action form submit", () => {
     document.addEventListener("partial:submit-end", (e) => ended.push(e), {
       once: true,
     });
-    submit(null);
+    press(null);
     await vi.waitFor(() => expect(ended).toHaveLength(1));
     expect(document.querySelector("form")!.hasAttribute("data-next-pending")).toBe(
       false,

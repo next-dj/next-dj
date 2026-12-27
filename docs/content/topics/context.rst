@@ -141,6 +141,10 @@ The guard flag
 ``guard=True`` makes the callable a guard step of the page, a check that every entry of the page runs before it serves anything.
 A visit, an action posted from the page, a zone request, a wizard step, and the reload of a client-trip boundary all run the guard steps first, so the check holds where a check inside ``render()`` holds for a visit alone.
 
+A guard step answers for its own page alone, as ``page.login_required()`` without ``inherit=True`` does.
+With ``inherit_context=True`` it answers for every page below its file too, and an outer file that publishes the same key does not switch it off.
+Below its file it reads the values it reads on its own page, see :ref:`topics-context-inheritance`.
+
 A ``DObject`` parameter makes no callable a guard step.
 The admission loads the row of every ``DObject`` parameter of the callables it does not run, without calling their bodies, so a row the scope cannot see is refused on every entry, with a 404, or with a 400 for an action POST that names the page as its origin, see :ref:`topics-di-dobject`.
 The body runs only when the render reads its key.
@@ -236,9 +240,8 @@ The framework computes the template scope in this order.
 
 1. URL kwargs from the matched route are seeded into the context dict.
 2. Inherited context functions from every ancestor ``page.py``, bounded at 64 levels, the outermost directory first, and each file's callables in the order :ref:`topics-context-file-order` describes.
-   Each one resolves its parameters against the context the pass has collected so far, so a callable reads a value an outer file or an earlier sibling published, and that value beats a captured URL segment of the same name.
-   A key an outer file already published is not computed again by a nearer callable, which is skipped.
-   A ``guard=True`` step is the exception, which runs on every page below its file while the outer value stays the published one.
+   Each one resolves its parameters against the values its own file gives and the ones the outer files published, and either beats a captured URL segment of the same name.
+   A key an outer file already published keeps the outer value, and the nearer callable of that key is skipped unless it is a guard step or a check or a callable of its file reads it, see :ref:`topics-context-inheritance`.
 3. Page level context functions declared in the current ``page.py``.
    The page's own ``inherit_context=True`` callables run first, once, as one block, so the page sees what its descendants see.
    The other callables of the page follow, and each block is ordered by :ref:`what its callables read <topics-context-file-order>`.
@@ -400,9 +403,47 @@ The walk follows the directories on disk, not the URL, so a tree that ``pages()`
 - A ``page.py`` at ``notes/pages/admin/`` publishes inherited values only for pages under ``/admin/``.
 - A page at ``/admin/links/`` sees both layers because it sits below both directories.
 
-When two ancestor directories publish the same inherited key, the value from the outermost ancestor wins, and the nearer callable is not called unless it is a guard step.
+When two ancestor directories publish the same inherited key, the value from the outermost ancestor wins.
 The outer file owns the section, so a value it publishes, such as the tenant or the signed-in account, holds for every page below it and no nested ``page.py`` replaces it by accident.
 A page that does need another value shadows the key on its own render, as described below.
+
+An inherited callable reads the keys of its own ``page.py`` first, whichever file publishes them.
+It therefore reads on every page below its file the keys it reads on the page of that file, so a check asks about the same values on both.
+
+.. code-block:: python
+   :caption: shop/pages/page.py
+
+   from next import context
+
+   @context("currency", inherit_context=True)
+   def currency() -> str:
+       return "EUR"
+
+.. code-block:: python
+   :caption: shop/pages/export/page.py
+
+   from next import context
+
+   @context("currency", inherit_context=True)
+   def currency() -> str:
+       return "USD"
+
+   @context("price_list", inherit_context=True)
+   def price_list(currency: str) -> str:
+       return f"prices in {currency}"
+
+A page at ``/export/orders/`` renders ``currency`` as ``EUR`` and ``price_list`` as ``prices in USD``.
+A callable that needs the outer value gives its own key another name.
+A ``Depends`` value is computed once per render and shared, so a dependency that reads a key keeps the value its first reader saw, see :ref:`topics-di-resolution-cache`.
+
+The nearer callable of a taken key runs when it is a guard step, or when one of the readers below needs it, and is skipped otherwise.
+
+- A guard step of its file that takes the key as a parameter.
+- A ``DObject`` row of its file, which reads the key as its parent.
+- A callable of its file that runs itself and takes the key as a parameter.
+
+The row of a ``DObject`` parameter is loaded at the admission even when its callable is skipped, so a taken key never opens a page over a hidden row.
+
 Within one file a keyed callable always keeps its key, because an unkeyed dict that returns the same key never overwrites it, whichever of the two the file declares first.
 Page metadata folds the other way round, the segment nearest to the page wins, so the two rules are not interchangeable, see :doc:`seo/metadata`.
 
@@ -427,6 +468,7 @@ The line runs in this order.
 4. Every callable of the intercepting ``page.py``.
 
 The ``page.py`` files above the marked directory, the chain of the host, give the intercepting page no context, since their callables expect the URL of the host and a zone request carries the kwargs of the target.
+They do give it their checks, the guard steps and the ``DObject`` rows they declare with ``inherit_context=True``, see :ref:`topics-access-intercepts`.
 A key of the target beats the same key of a ``page.py`` below the marker, and a key of the intercepting page beats both, so the modal shows the values the target page shows unless the intercepting page declares its own.
 The intercepting page therefore declares only what the modal adds to the target, and a ``DObject`` row or a key the target already publishes is read in its template by name.
 
@@ -434,7 +476,7 @@ Inherited function that names a URL parameter
 ---------------------------------------------
 
 An inherited context function keyed under the same name as a captured URL segment runs once per request, on the declaring page and on every descendant alike, and receives the raw segment.
-Every callable that runs after it and asks for that name receives the object it returned, since a collected context value beats the URL segment.
+Every callable that runs after it and asks for that name receives the object it returned, since a collected context value beats the URL segment, unless its own file gives the name another value.
 
 .. code-block:: python
    :caption: shop/pages/[category]/page.py
@@ -606,9 +648,9 @@ The checks below cover the ``@context`` surface this page describes, and they ru
 A keyless callable with no return annotation is accepted by the check, and a non-mapping return then raises ``next.pages.PageContextShapeError`` at render time, a :class:`TypeError` subclass carrying the name of the callable and the path of the page it was building.
 Functions decorated with a key may return any value.
 
-``check_single_keyless_context`` reports :checkcode:`next.pages.E008` for a second bare ``@context`` on the same ``page.py``.
-A ``page.py`` holds one keyless slot, so registering a second one replaces the first.
-Give each function a key or merge them.
+``check_page_module_imports`` reports :checkcode:`next.pages.E007` for a ``page.py`` that gives one key to two ``@context`` callables, or declares two callables without a key.
+The second registration raises :exc:`~django.core.exceptions.ImproperlyConfigured` with the names of both, so the import stops and the page with every page below it answers 500.
+Give each callable its own key, or merge them into one.
 
 ``check_context_cycles`` reports :checkcode:`next.pages.E063` for callables of a ``page.py`` that read each other in a circle, and ``check_inheritable_reads`` reports :checkcode:`next.pages.W034`, both covered by `Order within one file`_.
 

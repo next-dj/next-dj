@@ -320,7 +320,8 @@ def check_personal_shared_cache(*args: object, **kwargs: object) -> list[CheckMe
         E_PAGE_PERSONAL_SHARED_CACHE.emit(
             f"{_named(page_path)} declares a cache a CDN may hold, but its access "
             "rule or a guard step answers each visitor by who they are, so it is sent "
-            "with Cache-Control: private. Drop public and s_maxage from its cache.",
+            "with Cache-Control: private. Drop public and s_maxage, as an age alone "
+            "is sent private.",
             obj=str(page_path),
         )
         for page_path in _declaring_shared()

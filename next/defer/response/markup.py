@@ -7,14 +7,11 @@ from typing import TYPE_CHECKING, Final
 
 from django.utils.html import escape
 
-from next.boundaries.failures import DebugBoundaryFailure, ErrorKind
 from next.boundaries.ids import ID_HEAD
 from next.boundaries.markup import adopt, failed, identity
 from next.partial.keys import (
     ADOPTED_ATTR,
     BOUNDARY_KEY_ATTR,
-    DETAIL_ATTR,
-    DIGEST_ATTR,
     ERROR_ATTR,
     SNAPSHOT_ATTR,
     SOURCE_ATTR,
@@ -27,7 +24,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from next.boundaries.calls import DeferredCall
-    from next.boundaries.failures import BoundaryFailure
+    from next.boundaries.failures import BoundaryFailure, ErrorKind
     from next.boundaries.options import DeferMode
 
 
@@ -35,7 +32,7 @@ _LOADING: Final = f' {STATE_ATTR}="loading" aria-busy="true"'
 _IDLE: Final = f' {STATE_ATTR}="idle"'
 _ADOPTED: Final = f" {ADOPTED_ATTR}"
 _UNSNAPPED: Final = f' {SNAPSHOT_ATTR}="off"'
-STATE: Final = f' {STATE_ATTR}="'
+_STATE: Final = f' {STATE_ATTR}="'
 _OPENED: Final = re.compile(r"([0-9]+):([A-Za-z][A-Za-z0-9-]*)?-->")
 _CLOSED: Final = re.compile(r"[0-9]+-->")
 _COMMENT: Final = len("<!--")
@@ -74,24 +71,17 @@ def _identity(ident: str, call: DeferredCall) -> str:
     return f'{identity(ident)} {BOUNDARY_KEY_ATTR}="{escape(call.key)}"{named}'
 
 
-def _state(kind: ErrorKind | None, failure: BoundaryFailure | None = None) -> str:
-    """Return the state attributes, the digest and the detail shown under `DEBUG`."""
+def _state(kind: ErrorKind | None) -> str:
+    """Return the state attributes of a wrapper no failure describes."""
     if kind is None:
         return f' {STATE_ATTR}="ready"'
-    state = f' {STATE_ATTR}="error" {ERROR_ATTR}="{kind.value}"'
-    if isinstance(failure, DebugBoundaryFailure):
-        state += f' {DIGEST_ATTR}="{escape(failure.digest)}"'
-        if failure.message:
-            state += f' {DETAIL_ATTR}="{escape(failure.message)}"'
-    return state
+    return f' {STATE_ATTR}="error" {ERROR_ATTR}="{kind.value}"'
 
 
 def _element(tag: str | None, attributes: str, body: str) -> str:
     """Return `body` inside a `tag` wrapper, or with the attributes on its one root."""
     if tag is not None:
         return f"<{tag}{attributes}>{body}</{tag}>"
-    if not body:
-        return f"<template{attributes}></template>"
     return adopt(attributes, body, site=_SITE)
 
 
@@ -109,10 +99,7 @@ def closed(
     """
     if failure is None:
         return _element(tag, attributes + _state(kind), body)
-    attributes += retry
-    if tag is None and not body:
-        return f"<template{attributes}{_state(failure.kind, failure)}></template>"
-    return failed(tag, attributes, failure, body, site=_SITE)
+    return failed(tag, attributes + retry, failure, body, site=_SITE)
 
 
 def shell(
@@ -167,6 +154,16 @@ def idle(
     return _element(tag, attributes + _IDLE, loading)
 
 
+def shell_identity(html: str, ident: str, opened: int) -> str | None:
+    """Return the identity attributes the shell wrote on the wrapper past `opened`.
+
+    The state follows it at once, so the mark of a refused loading UI stays out of it.
+    """
+    start = html.find(f' id="{ident}"', opened)
+    end = -1 if start < 0 else html.find(_STATE, start)
+    return None if end < 0 else html[start:end]
+
+
 def wrappers(html: str, response_id: str) -> dict[str, tuple[str | None, str]]:
     """Return the tag and the identity attributes of each loading wrapper in `html`.
 
@@ -174,10 +171,9 @@ def wrappers(html: str, response_id: str) -> dict[str, tuple[str | None, str]]:
     """
     found: dict[str, tuple[str | None, str]] = {}
     for _, opened, ident, tag in openings(html, response_id):
-        start = html.find(f' id="{ident}"', opened)
-        end = -1 if start < 0 else html.find(STATE, start)
-        if end >= 0:
-            found[ident] = (tag or None, html[start:end])
+        attributes = shell_identity(html, ident, opened)
+        if attributes is not None:
+            found[ident] = (tag or None, attributes)
     return found
 
 
@@ -202,12 +198,12 @@ def strip(shell_html: str, response_id: str) -> str:
 
 
 __all__ = [
-    "STATE",
     "closed",
     "idle",
     "in_place",
     "openings",
     "shell",
+    "shell_identity",
     "strip",
     "wrappers",
 ]

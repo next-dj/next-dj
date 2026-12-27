@@ -41,6 +41,7 @@ PRODUCT_CARD_PATTERN = re.compile(r"data-product-card[\s\S]*?</article>")
 PRODUCT_SLUG_PATTERN = re.compile(r'data-product-slug="([^"]+)"')
 JSONLD_PATTERN = re.compile(r'<script type="application/ld\+json">(.*?)</script>')
 KEY_PATTERN = re.compile(r'data-next-key="([^"]+)"')
+TOKEN_PATTERN = re.compile(r'data-next-token="([^"]+)"')
 FILTER_FORM_PATTERN = re.compile(r"<form method=\"get\"[\s\S]*?>")
 MORE_ZONE_PATTERN = re.compile(
     r'<div data-next-zone="catalog-results-more"[^>]*>([\s\S]*?)</div>'
@@ -347,6 +348,19 @@ class TestProductRails:
         final = streamed.final_html()
         assert ">More in this category</h2>" in final
         assert ">At a similar price</h2>" in final
+
+    def test_a_retry_fetches_its_own_rail_alone(self, next_client, demo_data) -> None:
+        with boundary_errors("render"), boundary_gate(component="rail"):
+            streamed = next_client.get_stream(PRODUCT_URL)
+        tokens = TOKEN_PATTERN.findall(streamed.final_html())
+        assert len(tokens) == 2
+        with ManualClock():
+            answer = next_client.reload_boundary(PRODUCT_URL, tokens[0])
+        (rail,) = envelope_of(answer).ops
+        assert rail["s"] == "ready"
+        assert 'data-rail="category"' in rail["html"]
+        assert ">More in this category</h2>" in rail["html"]
+        assert rail["html"].count("data-product-card") == len(_picks("category"))
 
     def test_a_rail_with_nothing_in_stock_says_so(
         self, next_client, demo_data, still_clock

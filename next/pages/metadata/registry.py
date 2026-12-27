@@ -11,6 +11,7 @@ from next.introspect import (
     callable_name,
     is_coroutine_callable,
     refuse_async,
+    slot_holder,
 )
 from next.pages.errors import PageMetadataConflictError
 from next.pages.lineage import LineRole, lineage
@@ -37,19 +38,6 @@ class MetadataRegistrations(NamedTuple):
 
     names: dict[Path, tuple[str, ...]]
     misattributed: tuple[MisattributedContext, ...]
-
-
-def _one_run(first: Callable[..., Any], second: Callable[..., Any]) -> bool:
-    """Whether two distinct callables were defined by one run of the same module.
-
-    A re-executed `page.py` runs in a fresh namespace, so its callable replaces the old.
-    """
-    held = getattr(first, "__globals__", None)
-    return (
-        first is not second
-        and held is not None
-        and held is getattr(second, "__globals__", None)
-    )
 
 
 class PageMetadataRegistry(Registry):
@@ -147,13 +135,14 @@ class PageMetadataRegistry(Registry):
         is_async = is_coroutine_callable(func)
         if not is_async:
             refuse_async(func, "@page.metadata callable")
-        existing = self._entries.get(file_path)
-        if existing is not None and _one_run(existing.func, func):
+        held = slot_holder(("@page.metadata", file_path), func)
+        if held is not None:
             detail = (
                 "two @page.metadata callables, "
-                f"{callable_name(existing.func)!r} and {callable_name(func)!r}"
+                f"{callable_name(held)!r} and {callable_name(func)!r}"
             )
             raise PageMetadataConflictError(file_path, detail)
+        existing = self._entries.get(file_path)
         self._entries[file_path] = PageMetadataEntry(
             func=func, inherit=inherit, is_async=is_async
         )

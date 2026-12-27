@@ -186,7 +186,7 @@ def staff_gate(request: HttpRequest) -> None:
         raise Http404
 ```
 
-A guard step refuses by raising `Http404` or `PermissionDenied`, or by returning a response. Any other return value admits the visitor, `False` included, and no check reports it. `inherit_context=True` extends the guard to the pages below. A guard step also runs on a prefetch, so it changes no state.
+A guard step refuses by raising `Http404` or `PermissionDenied`, or by returning a response. Any other return value admits the visitor, `False` included, and no check reports it. `inherit_context=True` extends the guard to the pages below and to a modal whose intercept directory lies in that section, whichever file gives the key. For a modal such a guard reads the URL segments that the URL of the section and the URL of the target both start with. A segment that only the section captures answers 500, and so does one name for different segments, `next.pages.E048`. After a form handler the guard is asked again before the modal renders. A segment that only the target captures is missing, `DUrl` gives `None` and the guard still runs, so refuse on `None`. A guard step also runs on a prefetch, so it changes no state.
 
 ## Login and logout as pages
 

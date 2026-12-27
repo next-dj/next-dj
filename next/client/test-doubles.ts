@@ -393,6 +393,171 @@ export function manualFrames(): { queued: FrameRequestCallback[]; paint(): void 
   };
 }
 
+// Submits a form as a press of the button does, or the Enter key without one, and tells
+// whether a listener took the submit from the browser.
+export function submit(form: Element, submitter: HTMLElement | null = null): boolean {
+  const event = new SubmitEvent("submit", {
+    bubbles: true,
+    cancelable: true,
+    submitter,
+  });
+  form.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+const FIELD = '<input name="q" value="a">';
+const ZONE = 'data-next-target="list"';
+const press = (attrs: string): string => `${FIELD}<button ${attrs}>Go</button>`;
+const form = (attrs: string, body = FIELD): string => `<form ${attrs}>${body}</form>`;
+
+/** The page every submit of the table below is made on. */
+export const SUBMIT_PAGE = "/list/?old=1";
+
+/**
+ * Who takes a submit, with the URL it goes to unless the browser sends it.
+ *
+ * The router and the forms suites both walk the table, so each submit has one owner. A
+ * button in the form is the one pressed.
+ */
+export const SUBMITS: [
+  name: string,
+  owner: "browser" | "forms" | "router",
+  markup: string,
+  url?: string,
+][] = [
+  ["a filter without an action", "forms", form(ZONE), "/list/?q=a"],
+  ["a filter to its own page", "forms", form(`${ZONE} action="/list/"`), "/list/?q=a"],
+  [
+    "a filter whose action has a query and a fragment",
+    "forms",
+    form(`${ZONE} action="/list/?tab=1#top"`),
+    "/list/?q=a#top",
+  ],
+  [
+    "a filter with a trigger",
+    "forms",
+    form(`${ZONE} data-next-trigger="input"`),
+    "/list/?q=a",
+  ],
+  [
+    "a filter that names its own frame",
+    "forms",
+    form(`${ZONE} target="_self"`),
+    "/list/?q=a",
+  ],
+  ["a filter that spells out GET", "forms", form(`${ZONE} method="GET"`), "/list/?q=a"],
+  [
+    "a filter that validates inline",
+    "forms",
+    form(`${ZONE} data-next-validate`),
+    "/list/?q=a",
+  ],
+  [
+    "a filter by a named button",
+    "forms",
+    form(ZONE, press('name="sort" value="new"')),
+    "/list/?q=a&sort=new",
+  ],
+  [
+    "a filter by a button that spells out the defaults",
+    "forms",
+    form(ZONE, press('formmethod="get" formtarget="_self" formaction="/list/"')),
+    "/list/?q=a",
+  ],
+  [
+    "a filter of another page by a button to its own",
+    "forms",
+    form(`${ZONE} action="/find/"`, press('formaction=""')),
+    "/list/?q=a",
+  ],
+  [
+    "a zone form that posts by a button that asks for a GET",
+    "forms",
+    form(`${ZONE} method="post"`, press('formmethod="get"')),
+    "/list/?q=a",
+  ],
+  [
+    "a form whose field names the zone",
+    "forms",
+    form("", `<input name="q" value="a" ${ZONE} data-next-trigger="input">`),
+    "/list/?q=a",
+  ],
+  [
+    "a form under an ancestor that names the zone",
+    "forms",
+    `<div ${ZONE}>${form("")}</div>`,
+    "/list/?q=a",
+  ],
+  ["a plain form", "router", form(""), "/list/?q=a"],
+  ["a plain form to another page", "router", form('action="/find/"'), "/find/?q=a"],
+  ["a filter to another page", "router", form(`${ZONE} action="/find/"`), "/find/?q=a"],
+  [
+    "a filter by a button to another page",
+    "router",
+    form(ZONE, press('formaction="/find/"')),
+    "/find/?q=a",
+  ],
+  [
+    "a form whose trigger names no zone",
+    "router",
+    form('data-next-trigger="input"'),
+    "/list/?q=a",
+  ],
+  [
+    "a form that names an empty zone",
+    "router",
+    form('data-next-target=""'),
+    "/list/?q=a",
+  ],
+  [
+    "a form around a pagination link",
+    "router",
+    form("", `${FIELD}<a href="?page=2" ${ZONE} data-next-merge="append">more</a>`),
+    "/list/?q=a",
+  ],
+  [
+    "a form that validates inline",
+    "router",
+    form('action="/find/" data-next-validate'),
+    "/find/?q=a",
+  ],
+  ["a filter that posts", "browser", form(`${ZONE} method="post"`)],
+  ["a filter of a dialog", "browser", form(`${ZONE} method="dialog"`)],
+  ["a filter aimed elsewhere", "browser", form(`${ZONE} target="_blank"`)],
+  [
+    "a filter to another site",
+    "browser",
+    form(`${ZONE} action="https://host.example/"`),
+  ],
+  ["a filter to no URL", "browser", form(`${ZONE} action="https://[::1"`)],
+  [
+    "a filter by a button that posts",
+    "browser",
+    form(ZONE, press('formmethod="post"')),
+  ],
+  [
+    "a filter by a button aimed elsewhere",
+    "browser",
+    form(ZONE, press('formtarget="_blank"')),
+  ],
+  [
+    "an action form by a button that asks for a GET",
+    "browser",
+    form(`${ZONE} data-next-action="u"`, press('formmethod="get"')),
+  ],
+];
+
+// An error fill, which the server sends as the whole wrapper in place of the loading one.
+export function failure(id: string, html: string, extra: Partial<Fill> = {}): Fill {
+  const digest = extra.g === undefined ? "" : `data-next-error-digest="${extra.g}"`;
+  const wrapper =
+    `<div id="${id}" data-next-boundary="${id}" data-next-boundary-key="k-${id}" ` +
+    `data-next-state="error" data-next-error="${extra.k ?? "error"}" ${digest}>` +
+    `${html}</div>`;
+  const op = { op: "replace", target: { boundary: id }, html: wrapper };
+  return { z: id, s: "error", e: { ops: [op], assets: [] }, ...extra };
+}
+
 // A ready fill of one boundary, the shape a stream pushes onto $nx or sends as a patch.
 export function fill(id: string, html: string, extra: Partial<Fill> = {}): Fill {
   return {

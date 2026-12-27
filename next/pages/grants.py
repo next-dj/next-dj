@@ -40,7 +40,8 @@ def _declared(steps: tuple[Step, ...] | None, among: Iterable[int]) -> frozenset
 class Grant:
     """One admission of a page to a user under the URL kwargs it was asked with.
 
-    `taken` and `rows` hold what it ran and loaded, `asked` what a render asks again.
+    `taken` and `rows` hold what it ran and loaded, `asked` what a render asks again,
+    and `sectioned` whether the answer of the section over an intercept still stands.
     """
 
     page_path: Path
@@ -51,10 +52,21 @@ class Grant:
     taken: Mapping[int, object] = _NONE
     rows: Mapping[str, object] = _NO_ROWS
     asked: frozenset[int] = _NO_STEPS
+    sectioned: bool = False
 
     def holds(self, steps: tuple[Step, ...], visit: Visit | None) -> bool:
         """Whether the guard `steps` already answered `visit`."""
         return self.steps is steps and self.visit == visit
+
+    def keep_answers(
+        self, steps: tuple[Step, ...], taken: Mapping[int, object]
+    ) -> None:
+        """Keep what asking `steps` again took, in place of the last answers."""
+        self.steps = steps
+        self.taken = taken
+        self.rows = _NO_ROWS
+        self.asked = _NO_STEPS
+        self.sectioned = True
 
     def rides(self, visit: Visit) -> bool:
         """Whether a render of `visit` takes it, a rule alone only one without a URL."""
@@ -167,6 +179,7 @@ def _spend(grants: Iterable[Grant]) -> None:
         grant.asked = _declared(grant.steps, range(len(grant.steps or ())))
         grant.taken = _NONE
         grant.rows = _NO_ROWS
+        grant.sectioned = False
 
 
 def spend_grants(request: object) -> None:

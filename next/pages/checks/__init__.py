@@ -15,7 +15,6 @@ from .contexts import (
     check_async_dependency_cycles,
     check_context_functions,
     check_context_registration_files,
-    check_single_keyless_context,
 )
 from .gating import check_gated_reads, check_hidden_guards
 from .groups import check_parenthesised_directory_names, check_pointless_route_groups
@@ -113,7 +112,6 @@ __all__ = [
     "check_route_group_breadcrumbs",
     "check_shared_cache_guard",
     "check_shared_page_responses",
-    "check_single_keyless_context",
     "check_template_loaders",
     "check_unrouted_working_directory_pages",
 ]

@@ -151,17 +151,20 @@ export function createDrain(
     return hits;
   };
 
-  // Settle each boundary of an applied batch, the orphans it did not bring in kept.
+  // Settle each boundary of an applied batch, the orphans it did not bring in kept. A
+  // failed one is replaced whole, so its loading content goes over to the new element.
   const land = (hits: Hit[], nodes: readonly Element[] | undefined): string[] =>
     hits.flatMap(({ fill, el, release }) => {
       const fault =
         fill[CHUNK_STATE] === "error" ? (fill[CHUNK_KIND] ?? "error") : null;
-      const target = el ?? nodes?.find((node) => node.id === fill[CHUNK_BOUNDARY]);
+      const target = nodes?.find((node) => node.id === fill[CHUNK_BOUNDARY]) ?? el;
       release(nodes ? fault : undefined);
       if (!target) {
         orphans.push(fill);
         return [];
       }
+      const loading = el ? fallbacks.get(el) : undefined;
+      if (loading !== undefined) fallbacks.set(target, loading);
       if (!el) kernel.mark([target])(fault);
       if (!nodes) return fill[CHUNK_BOUNDARY];
       if (fault && fill[CHUNK_DIGEST])

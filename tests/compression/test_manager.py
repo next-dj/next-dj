@@ -11,7 +11,12 @@ from unittest import mock
 import django
 import pytest
 from django.core.exceptions import ImproperlyConfigured
-from django.http import FileResponse, HttpResponse, StreamingHttpResponse
+from django.http import (
+    FileResponse,
+    HttpResponse,
+    HttpResponseNotModified,
+    StreamingHttpResponse,
+)
 from django.http.response import HttpResponseBase
 from django.test import RequestFactory, override_settings
 
@@ -368,6 +373,27 @@ class TestEligibility:
         assert response.content == before
         assert "Vary" not in response
         assert response.get("Content-Encoding") in {None, "br"}
+
+    @pytest.mark.parametrize(
+        ("settings", "sent", "opted_out", "vary"),
+        [
+            ({}, "Cookie", False, "Cookie, Accept-Encoding"),
+            ({}, None, False, None),
+            ({}, "Cookie", True, "Cookie"),
+            ({"ENABLED": False}, "Cookie", False, "Cookie"),
+        ],
+        ids=["varies", "names-no-vary", "opted-out", "disabled"],
+    )
+    def test_a_304_keeps_a_stored_copy_apart_by_its_coding(
+        self, settings: dict, sent: str | None, vary: str | None, *, opted_out: bool
+    ) -> None:
+        response = HttpResponseNotModified(headers={"Vary": sent} if sent else {})
+        if opted_out:
+            setattr(response, OPT_OUT, False)
+        with _compression(**settings):
+            compress_response(_request(), response)
+        assert response.get("Vary") == vary
+        assert "Content-Encoding" not in response
 
     def test_the_opt_out_attribute(self) -> None:
         response = HttpResponse(BODY)

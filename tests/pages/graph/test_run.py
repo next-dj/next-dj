@@ -16,6 +16,7 @@ from next.deps.markers import factory_key
 from next.deps.scope import RequestScope, render_scope
 from next.pages import PageContextShapeError
 from next.pages.context import ContextResult
+from next.pages.gating import run_guards
 from next.pages.graph import (
     ContextGraph,
     GuardAnswer,
@@ -36,6 +37,7 @@ from tests.support.graphs import (
     failing,
     register_two,
     run_graph,
+    stamping,
 )
 from tests.support.waits import WAIT
 
@@ -266,8 +268,8 @@ class TestParallel:
                     func,
                     inherit_context=inherited,
                     serialize=picks.chance(50),
+                    guard=picks.chance(30),
                 )
-                registry.declare_guard(file_path, key, guard=picks.chance(30))
         graph = registry.graph(LEAF)
         chosen = frozenset(
             index for index in range(len(graph.steps)) if picks.chance(50)
@@ -646,14 +648,104 @@ class TestCollect:
         }
 
 
+class TestOwnPage:
+    """Below its file a callable reads the arguments its own page gives it."""
+
+    @pytest.mark.parametrize("seed", range(25))
+    def test_random_trees_ask_with_the_arguments_of_the_own_page(
+        self, registry, inline, rf, seed: int
+    ) -> None:
+        ran: dict[str, tuple[object, ...]] = {}
+        picks = _Picks(seed)
+        pages = [ROOT, MID, LEAF, LEAF.parent / "deep" / "page.py"]
+        for depth, file_path in enumerate(pages):
+            for key in ("k1", "k2", "k3", None):
+                if picks.chance(35):
+                    continue
+                reads = [name for name in ("k1", "k2", "k3") if picks.chance(50)]
+                func = stamping(
+                    ran,
+                    f"{depth}{key}",
+                    *([name for name in reads if name <= key] if key else ()),
+                    spreads=() if key else ("k1", "k3"),
+                )
+                registry.register_context(
+                    file_path,
+                    key,
+                    func,
+                    inherit_context=picks.chance(80),
+                    guard=picks.chance(40),
+                )
+
+        def taken(work: Callable[[], object]) -> dict[str, tuple[object, ...]]:
+            ran.clear()
+            work()
+            return dict(ran)
+
+        own: dict[str, tuple[object, ...]] = {}
+        for depth, file_path in enumerate(pages):
+            seen = taken(lambda at=file_path: registry.collect_context(at))
+            own |= {name: args for name, args in seen.items() if name[0] == str(depth)}
+        deep = pages[-1]
+        graph = registry.graph(deep)
+        serial = taken(lambda: run_graph(replace(graph, parallel=False), deep))
+        parallel = taken(lambda: run_graph(replace(graph, parallel=True), deep))
+        asked = taken(lambda: run_guards(graph, deep, rf.get("/"), {}, {}))
+
+        assert serial == parallel == {name: own[name] for name in serial}
+        assert asked.items() <= serial.items()
+        assert {step.func.__name__ for step in graph.steps if step.guard} <= set(asked)
+        for key in ("k1", "k2", "k3"):
+            reads = ContextReads(keys=frozenset({key}))
+            narrowed = taken(lambda at=reads: registry.collect_context(deep, reads=at))
+            assert narrowed.items() <= serial.items()
+
+    @pytest.mark.parametrize(
+        "shadows",
+        [
+            pytest.param(True, id="its-reader-is-skipped"),
+            pytest.param(False, id="its-reader-runs"),
+        ],
+    )
+    def test_a_partial_run_skips_a_callable_nothing_in_it_reads(
+        self, registry, rf, *, shadows: bool
+    ) -> None:
+        ran: dict[str, tuple[object, ...]] = {}
+        for file_path, name, key, reads in (
+            (ROOT, "outer", "team", ()),
+            (ROOT, "above", "title" if shadows else "other", ()),
+            (MID, "near", "team", ()),
+            (MID, "below", "title", ("team",)),
+        ):
+            registry.register_context(
+                file_path, key, stamping(ran, name, *reads), inherit_context=True
+            )
+        gate = stamping(ran, "gate", "team")
+        registry.register_context(LEAF, "gate", gate, guard=True)
+        graph = registry.graph(LEAF)
+
+        run_guards(graph, LEAF, rf.get("/"), {}, {})
+        asked = dict(ran)
+        ran.clear()
+        reads = ContextReads(keys=frozenset({"team"}))
+        found = registry.collect_context(LEAF, reads=reads).context_data
+
+        assert asked == ran == {"outer": (), "gate": ("outer()",)}
+        assert found == {"team": "outer()", "gate": "gate(outer())"}
+        ran.clear()
+        registry.collect_context(LEAF)
+        assert ("near" in ran) is not shadows
+
+
 class TestGuardAnswer:
     """A response a guard step returns answers the run on every path, never merged."""
 
     @pytest.fixture()
     def answering(self, registry) -> list[str]:
         ran: list[str] = []
-        registry.register_context(LEAF, "member", lambda: HttpResponseRedirect("/in/"))
-        registry.declare_guard(LEAF, "member", guard=True)
+        registry.register_context(
+            LEAF, "member", lambda: HttpResponseRedirect("/in/"), guard=True
+        )
         registry.register_context(LEAF, "secret", lambda: ran.append("secret"))
         return ran
 

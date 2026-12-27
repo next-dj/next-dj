@@ -27,6 +27,7 @@ import type {
 } from "./protocol";
 import type { IntentFactory, Router } from "./router";
 import type { SseFactory } from "./sse";
+import type { submitZones } from "./submit";
 import type { Answer, Intent } from "./navigation";
 import type { PageRequest, Watch } from "./triggers";
 import type { Exchange, Outcome, SendAdapter, StreamReader } from "./wire";
@@ -133,6 +134,8 @@ export interface Kernel {
   /** The activation checks of the runtime, so no chunk ships a copy of its own. */
   activation: typeof isPlainActivation;
   inPlace: typeof inPlace;
+  /** The zones a submit fills, read here as the runtime reads the target of an action. */
+  submitZones: typeof submitZones;
   /** Runtime helpers a chunk reads here, so it ships no copy of its own. */
   bounded: typeof bounded;
   move: Move;

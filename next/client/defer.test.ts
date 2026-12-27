@@ -652,6 +652,24 @@ describe("retry", () => {
     expect(h.requests.map((request) => request.boundaries)).toEqual([[byId("b-1")]]);
   });
 
+  it("reloads the outer wrapper when only that one carries a token", async () => {
+    document.body.innerHTML = wrapper("b-1", "", ready("b-2", "", RETRY));
+    const h = harness();
+    document.querySelector("button")!.click();
+    await drain();
+    expect(h.requests.map((request) => request.boundaries)).toEqual([[byId("b-1")]]);
+    expect(h.reload).not.toHaveBeenCalled();
+  });
+
+  it("reloads a zone inside the outer wrapper before the wrapper itself", async () => {
+    const zone = `<div data-next-zone="z">${ready("b-2", "", RETRY)}</div>`;
+    document.body.innerHTML = wrapper("b-1", "", zone);
+    const h = harness();
+    document.querySelector("button")!.click();
+    await drain();
+    expect(h.requests.map((request) => request.zone)).toEqual(["z"]);
+  });
+
   it("reloads the nearest zone when the wrapper has no token", async () => {
     const retrying = ready("b-1", "", RETRY);
     document.body.innerHTML = `<div data-next-zone="z">${retrying}</div>`;
@@ -760,6 +778,14 @@ describe("incomplete boundaries", () => {
     window.dispatchEvent(new Event("load"));
     vi.advanceTimersByTime(2000);
     expect(h.requests).toHaveLength(2);
+  });
+
+  it("fetches the outer boundary once for the ones in it that carry no token", async () => {
+    document.body.innerHTML = wrapper("b-1", "", incomplete("b-2") + incomplete("b-3"));
+    const h = harness();
+    vi.advanceTimersByTime(RETRY_MS);
+    await drain();
+    expect(h.requests.map((request) => request.queue)).toEqual(["b-1"]);
   });
 
   it("retries a boundary the drain reports incomplete once, and scans no page for more", async () => {

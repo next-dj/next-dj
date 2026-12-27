@@ -10,7 +10,7 @@ from .merge import spread
 
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Sequence
 
 
 class Blame:
@@ -38,12 +38,12 @@ class Blame:
     def cut(self, groups: frozenset[int]) -> dict[str, object]:
         """Return the context the ancestor `groups` merged, in run order.
 
-        A guard step under a key an outer group gave ran for its answer alone. The
+        A callable under a key an outer group gave ran for its answer or a sibling. The
         target of an intercept merges by another rule, and `groups_at` never names it.
         """
         merged: dict[str, object] = {}
         current = -1
-        added: tuple[str, ...] = ()
+        added: Sequence[str] = ()
         for group, key, value in self.settled:
             if group not in groups:
                 continue

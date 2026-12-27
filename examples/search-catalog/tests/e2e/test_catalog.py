@@ -102,6 +102,23 @@ def test_a_burst_of_keystrokes_collapses_into_one_request(
     assert "q=Item+1" in requests[0].url
 
 
+def test_the_apply_button_filters_without_loading_the_page(
+    page: Page, base_url: str, demo_data: None, decided_visitor: None
+) -> None:
+    open_listing(page, base_url)
+    mark_document(page)
+
+    seen = applied_count(page)
+    page.locator("input[name='price_max']").fill("50")
+    page.get_by_role("button", name="Apply filters").click()
+    wait_for_apply(page, seen)
+
+    expect(page).to_have_url(re.compile(r"price_max=50"))
+    expect(page.locator("[data-active-filter='price_max']")).to_have_count(1)
+    expect(page.locator("input[name='price_max']")).to_have_value("50")
+    assert_same_document(page)
+
+
 def test_the_live_filter_syncs_the_address_without_a_history_entry(
     page: Page, base_url: str, demo_data: None
 ) -> None:

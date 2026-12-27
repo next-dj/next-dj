@@ -8,6 +8,7 @@ import {
   PlainWire,
   applierOf,
   basePageOnly,
+  failure,
   fill,
   fireOf,
   leavesOf,
@@ -197,10 +198,22 @@ describe("applying a chunk", () => {
     shell("b-1");
     const { boundaries } = harness();
     boundaries.drain();
-    push(fill("b-1", "<p>failed</p>", { s: "error", k: "timeout" }));
+    push(failure("b-1", "<p>failed</p>", { k: "timeout" }));
     frame();
     expect(text("b-1")).toBe("failed");
     expect(marks("b-1")).toEqual(["error", "timeout", null, false]);
+  });
+
+  it("hands the loading content to the element an error chunk puts in place", () => {
+    shell("b-1");
+    const { boundaries, host } = harness();
+    boundaries.drain();
+    const first = document.getElementById("b-1")!;
+    push(failure("b-1", "<p>failed</p>", { k: "timeout" }));
+    frame();
+    const second = document.getElementById("b-1")!;
+    expect(second).not.toBe(first);
+    expect(host.fallbacks.get(second)).toBe("<p>loading b-1</p>");
   });
 
   it("writes the error digest of an error chunk and clears one it lacks", () => {
@@ -209,8 +222,8 @@ describe("applying a chunk", () => {
     const { boundaries } = harness();
     boundaries.drain();
     push(
-      fill("b-1", "<p>failed</p>", { s: "error", g: "c0ffee" }),
-      fill("b-2", "<p>failed</p>", { s: "error" }),
+      failure("b-1", "<p>failed</p>", { g: "c0ffee" }),
+      failure("b-2", "<p>failed</p>"),
     );
     frame();
     const digest = (id: string): string | null =>
@@ -257,7 +270,7 @@ describe("applying a chunk", () => {
     shell("b-1");
     const { boundaries } = harness();
     boundaries.drain();
-    push(fill("b-1", "<p>failed</p>", { s: "error" }));
+    push(failure("b-1", "<p>failed</p>"));
     frame();
     expect(marks("b-1")).toEqual(["error", "error", null, false]);
   });
@@ -743,8 +756,7 @@ describe("partial:settled for a batch", () => {
 
 describe("nested boundaries", () => {
   const parent = (): Fill => fill("b-1", wrapperHtml("b-2"));
-  const child = (extra: Partial<Fill> = {}): Fill =>
-    fill("b-2", "inner", { p: "k-b-1", ...extra });
+  const child = (): Fill => fill("b-2", "inner", { p: "k-b-1" });
 
   it("applies a child pushed in the same task as its parent after the parent", () => {
     shell("b-1");
@@ -771,7 +783,7 @@ describe("nested boundaries", () => {
     const { boundaries, events } = harness();
     boundaries.drain();
     push(parent());
-    push(child({ s: "error", k: "timeout" }));
+    push(failure("b-2", "inner", { p: "k-b-1", k: "timeout" }));
     expect(painter.queued).toHaveLength(1);
     frame();
     expect(text("b-2")).toBe("inner");

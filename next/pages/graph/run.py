@@ -234,7 +234,7 @@ class _Run:
         prior = self.prior
         filtered = self.filtered
         resolver = self.resolver
-        direct = self.timings is None and not self.order.guarded
+        direct = not (self.timings is not None or self.order.guarded or self.seeded)
         keeps = self.taken is not None or self.watch is not None
         for index in indices:
             if index in prior:

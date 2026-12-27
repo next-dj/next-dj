@@ -165,8 +165,7 @@ Configure the policy through the first asset backend ``OPTIONS``.
    }
 
 The configured policy fires anywhere the same key reaches the collector twice, including page-to-component, component-to-component, page-to-layout, and any contributor that calls ``AssetCollector.add_js_context`` directly.
-Two ``@context`` decorators on the same page that register the same key resolve last-wins, because the second registration replaces the first in the page registry before ``JS_CONTEXT_POLICY`` ever sees the key.
-Pick distinct keys when both registrations live in the same module.
+Two ``@context`` callables of one ``page.py`` never reach it with the same key, since the second registration of a key raises :exc:`~django.core.exceptions.ImproperlyConfigured` at import.
 
 Writing a policy
 ----------------

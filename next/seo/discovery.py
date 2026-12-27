@@ -6,7 +6,8 @@ It uses its own loader, so an import failure never flags a page as broken.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
 from django.utils.text import slugify
@@ -26,7 +27,7 @@ from .registry import sitemap_items_registry
 
 if TYPE_CHECKING:
     import types
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable
     from pathlib import Path
 
     from next.pages.responses import CacheControl
@@ -136,10 +137,18 @@ def declared_section(module: types.ModuleType | None) -> str | None:
 def declared_cache(module: types.ModuleType) -> CacheControl | None:
     """Return the `cache` a source module declares, in any static form a page accepts.
 
-    A callable is ignored, since the cache wrapper is built before any request.
+    It follows no visitor, so an age alone is `public`, and `private` where the source
+    says `False` under that key. A callable is ignored.
     """
     value = getattr(module, "cache", None)
-    return None if callable(value) else cache_control(value)
+    control = None if callable(value) else cache_control(value)
+    if control is None or control.shared or not control.stores:
+        return control
+    if isinstance(value, Mapping) and value.get("public") is False:
+        return control.private()
+    if control.seconds is None:
+        return control
+    return replace(control, directives=(("public", True), *control.directives))
 
 
 def tree_label(path: Path) -> str:

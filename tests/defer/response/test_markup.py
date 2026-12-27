@@ -6,7 +6,7 @@ from next.boundaries.options import BoundaryOptions, DeferMode
 from next.defer.assembly.inline import assemble
 from next.defer.markers import Delta, Rendered
 from next.defer.response import idle, in_place, shell, strip, wrappers
-from tests.support.boundaries import make_call, open_session, piece_at
+from tests.support.boundaries import defer_errors, make_call, open_session, piece_at
 
 
 def _ready(html: str, **kwargs: object) -> Rendered:
@@ -48,7 +48,8 @@ class TestMarkup:
         html = in_place("b-1-0", make_call(None, "k"), "<tr><td>E</td></tr>", failure)
         assert html == (
             '<tr id="b-1-0" data-next-boundary="b-1-0" data-next-boundary-key="k" '
-            'data-next-state="error" data-next-error="error"><td>E</td></tr>'
+            'data-next-state="error" data-next-error="error" data-next-adopted>'
+            "<td>E</td></tr>"
         )
 
     def test_the_source_is_escaped(self) -> None:
@@ -56,39 +57,51 @@ class TestMarkup:
         assert 'data-next-boundary-key="k:&lt;x&gt;"' in html
         assert 'data-next-boundary-source="a&quot;b"' in html
 
-    def test_an_adopted_error_with_no_content_is_a_template(self) -> None:
+    def test_an_adopted_error_with_no_content_is_a_template(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         failure = BoundaryFailure(ErrorKind.ERROR, "d1", None, retry=False)
         assert in_place("b-1-0", make_call(None, "k"), "", failure) == (
             '<template id="b-1-0" data-next-boundary="b-1-0" '
             'data-next-boundary-key="k" data-next-state="error" '
-            'data-next-error="error"></template>'
+            'data-next-error="error" data-next-adopted></template>'
         )
+        assert caplog.records == []
 
-    def test_an_adopted_root_with_no_content_is_a_template(self) -> None:
-        assert in_place("b-1-0", make_call(None, "k"), "", None).startswith(
-            '<template id="b-1-0"'
+    def test_an_adopted_root_with_no_content_is_a_template(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        assert in_place("b-1-0", make_call(None, "k"), "", None) == (
+            '<template id="b-1-0" data-next-boundary="b-1-0" '
+            'data-next-boundary-key="k" data-next-state="ready"></template>'
         )
+        assert caplog.records == []
 
     @override_settings(DEBUG=True)
     @pytest.mark.parametrize(
-        ("detail", "tail"),
+        ("message", "traceback", "detail", "tail"),
         [
+            pytest.param("why", "", True, ' data-next-error-detail="why"', id="line"),
             pytest.param(
-                "why",
-                'data-next-error-digest="d1" data-next-error-detail="why"></template>',
-                id="with-a-message",
+                "why", "Trace", True, ' data-next-error-detail="Trace"', id="traceback"
             ),
-            pytest.param(
-                "", 'data-next-error-digest="d1"></template>', id="without-a-message"
-            ),
+            pytest.param("", "", True, "", id="nothing"),
+            pytest.param("why", "Trace", False, "", id="setting-off"),
+            pytest.param("why", "", False, "", id="line-setting-off"),
         ],
     )
-    def test_a_debug_adopted_error_with_no_content_shows_its_digest(
-        self, detail: str, tail: str
+    def test_a_debug_adopted_error_with_no_content_shows_its_digest_and_detail(
+        self, message: str, traceback: str, *, detail: bool, tail: str
     ) -> None:
-        failure = DebugBoundaryFailure(ErrorKind.ERROR, "d1", None, False, detail, "")
-        markup = in_place("b-1-0", make_call(None, "k"), "", failure)
-        assert markup.endswith('data-next-error="error" ' + tail)
+        failure = DebugBoundaryFailure(
+            ErrorKind.ERROR, "d1", None, False, message, traceback
+        )
+        with defer_errors(DEBUG_DETAIL=detail):
+            markup = in_place("b-1-0", make_call(None, "k"), "", failure)
+        assert markup.endswith(
+            ' data-next-error="error" data-next-error-digest="d1" data-next-adopted'
+            f"{tail}></template>"
+        )
 
     def test_a_refused_loading_ui_settles_the_shell_as_an_error(self) -> None:
         failure = BoundaryFailure(ErrorKind.ERROR, "d1", None, retry=False)
@@ -96,7 +109,7 @@ class TestMarkup:
         assert html == (
             '<!--b-1-0:--><template id="b-1-0" data-next-boundary="b-1-0" '
             'data-next-boundary-key="k" data-next-state="error" '
-            'data-next-error="error"></template><!--/b-1-0-->'
+            'data-next-error="error" data-next-adopted></template><!--/b-1-0-->'
         )
         settled_html = assemble(
             html, [piece_at("b-1-0", _ready("<li>R</li>"))], None, response_id="1"

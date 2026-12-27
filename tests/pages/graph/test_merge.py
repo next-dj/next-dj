@@ -25,6 +25,7 @@ from tests.support.graphs import (
     returning,
     run_graph,
     serve_modal,
+    stamping,
 )
 
 
@@ -120,9 +121,8 @@ class TestMerge:
 
         guard = guard_async if colour == "async" else guard_sync
         registry.register_context(ROOT, *outer, inherit_context=True)
-        registry.register_context(MID, "k", guard, inherit_context=True)
+        registry.register_context(MID, "k", guard, inherit_context=True, guard=True)
         registry.register_context(MID, "beside", beside, inherit_context=True)
-        registry.declare_guard(MID, "k", guard=True)
 
         with blaming() as blamed:
             found = collect(registry)
@@ -136,11 +136,11 @@ class TestMerge:
         self, registry, first: str
     ) -> None:
         declared = (
-            (MID, "k", "keyed", True),
-            (MID, None, {"k": "spread", "more": 1}, True),
+            ("k", returning("keyed"), True),
+            (None, returning({"k": "spread", "more": 1}), False),
         )
-        declare(registry, declared if first == "keyed" else declared[::-1])
-        registry.declare_guard(MID, "k", guard=True)
+        for key, func, guard in declared if first == "keyed" else declared[::-1]:
+            registry.register_context(MID, key, func, inherit_context=True, guard=guard)
 
         with blaming() as blamed:
             found = registry.collect_context(LEAF)
@@ -189,6 +189,212 @@ def _async(registry: PageContextRegistry, file_path: Path) -> ContextResult:
 _RUNS = pytest.mark.parametrize(
     "run", [pytest.param(_sync, id="sync"), pytest.param(_async, id="async")]
 )
+
+
+def _parallel(registry: PageContextRegistry, file_path: Path) -> ContextResult:
+    graph = replace(registry.graph(file_path), parallel=True)
+    return run_graph(graph, file_path)
+
+
+DEEP = LEAF.parent / "deep" / "page.py"
+
+type Stamped = tuple[Path, str, str | None, str, tuple[str, ...]]
+"""One callable as its file, its name, its key, what it reads and what it spreads."""
+
+
+@pytest.mark.usefixtures("inline")
+class TestOwnValues:
+    """A callable reads what its own file gives, while the outer file publishes."""
+
+    @pytest.mark.parametrize(
+        "run",
+        [
+            pytest.param(_sync, id="sync"),
+            pytest.param(_async, id="serial"),
+            pytest.param(_parallel, id="parallel"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("declared", "expected", "skipped"),
+        [
+            pytest.param(
+                (
+                    (ROOT, "outer", "org", "", ()),
+                    (MID, "near", "org", "", ()),
+                    (MID, "count", "count", "org", ()),
+                ),
+                {"org": "outer()", "count": "count(near())"},
+                set(),
+                id="a-plain-reader",
+            ),
+            pytest.param(
+                ((ROOT, "outer", "org", "", ()), (MID, "near", "org", "", ())),
+                {"org": "outer()"},
+                {"near"},
+                id="no-reader",
+            ),
+            pytest.param(
+                (
+                    (ROOT, "outer", "org", "", ()),
+                    (ROOT, "above", "count", "", ()),
+                    (MID, "near", "org", "", ()),
+                    (MID, "below", "count", "org", ()),
+                ),
+                {"org": "outer()", "count": "above()"},
+                {"near", "below"},
+                id="a-reader-that-is-skipped-too",
+            ),
+            pytest.param(
+                (
+                    (ROOT, "outer", "org", "", ()),
+                    (ROOT, "seed", "seed", "", ()),
+                    (ROOT, "above", "count", "seed", ()),
+                    (MID, "near", "org", "", ()),
+                    (MID, "below", "count", "org", ()),
+                ),
+                {"org": "outer()", "seed": "seed()", "count": "above(seed())"},
+                {"near", "below"},
+                id="a-reader-skipped-by-a-late-callable",
+            ),
+            pytest.param(
+                (
+                    (ROOT, "outer", "org", "", ()),
+                    (ROOT, "above", "count", "", ()),
+                    (MID, "near", "org", "", ()),
+                    (MID, "below", "count", "org", ()),
+                    (MID, "total", "total", "count", ()),
+                ),
+                {"org": "outer()", "count": "above()", "total": "total(below(near()))"},
+                set(),
+                id="a-reader-through-another",
+            ),
+            pytest.param(
+                (
+                    (ROOT, "outer", "org", "", ()),
+                    (MID, "near", "org", "", ()),
+                    (MID, "spread", None, "org", ("org", "more")),
+                    (MID, "count", "count", "org", ()),
+                ),
+                {"org": "outer()", "more": "spread(near())", "count": "count(near())"},
+                set(),
+                id="a-keyless-reader-never-over-its-sibling",
+            ),
+            pytest.param(
+                (
+                    (ROOT, "outer", None, "", ("org", "site")),
+                    (MID, "near", None, "", ("org", "more")),
+                    (MID, "count", "count", "org", ()),
+                    (MID, "late", "site", "", ()),
+                    (MID, "last", "last", "site", ()),
+                ),
+                {
+                    "org": "outer()",
+                    "site": "outer()",
+                    "more": "near()",
+                    "count": "count(near())",
+                    "last": "last(late())",
+                },
+                set(),
+                id="a-name-a-keyless-one-gives",
+            ),
+            pytest.param(
+                (
+                    (ROOT, "outer", "org", "", ()),
+                    (MID, "spread", None, "", ("count",)),
+                    (MID, "near", "org", "", ()),
+                    (MID, "count", "count", "org", ()),
+                ),
+                {"org": "outer()", "count": "count(near())"},
+                set(),
+                id="a-reader-over-its-keyless-sibling",
+            ),
+            pytest.param(
+                (
+                    (ROOT, "outer", "org", "", ()),
+                    (MID, "near", "org", "", ()),
+                    (MID, "free", "free", "org", ()),
+                    (MID, "last", "last", "free org", ()),
+                ),
+                {
+                    "org": "outer()",
+                    "free": "free(near())",
+                    "last": "last(free(near()), near())",
+                },
+                set(),
+                id="a-free-key-past-a-taken-one",
+            ),
+            pytest.param(
+                (
+                    (ROOT, "outer", "org", "", ()),
+                    (MID, "near", "org", "", ()),
+                    (MID, "count", "count", "org", ()),
+                    (LEAF, "first", "first", "org", ()),
+                    (LEAF, "second", "second", "org", ()),
+                ),
+                {
+                    "org": "outer()",
+                    "count": "count(near())",
+                    "first": "first(outer())",
+                    "second": "second(outer())",
+                },
+                set(),
+                id="every-callable-of-the-next-file",
+            ),
+            pytest.param(
+                (
+                    (ROOT, "outer", "org", "", ()),
+                    (MID, "near", "org", "", ()),
+                    (MID, "count", "count", "org", ()),
+                    (LEAF, "after", "after", "org", ()),
+                    (DEEP, "own", "own", "org", ()),
+                ),
+                {
+                    "org": "outer()",
+                    "count": "count(near())",
+                    "after": "after(outer())",
+                    "own": "own(outer())",
+                },
+                set(),
+                id="the-next-files",
+            ),
+        ],
+    )
+    def test_what_each_callable_reads(
+        self,
+        registry,
+        run: Callable[[PageContextRegistry, Path], ContextResult],
+        declared: tuple[Stamped, ...],
+        expected: dict[str, object],
+        skipped: set[str],
+    ) -> None:
+        ran: dict[str, tuple[object, ...]] = {}
+        for file_path, name, key, reads, spreads in declared:
+            func = stamping(ran, name, *reads.split(), spreads=spreads)
+            registry.register_context(
+                file_path, key, func, inherit_context=file_path != DEEP
+            )
+
+        with blaming() as blamed:
+            found = run(registry, DEEP).context_data
+
+        assert found == expected
+        assert {name for _file, name, *_rest in declared} - ran.keys() == skipped
+        inherited = {key: value for key, value in expected.items() if key != "own"}
+        assert blamed.cut(frozenset({0, 1, 2})) == inherited
+
+    def test_a_reader_a_keyless_one_took_keeps_nothing_running(self, registry) -> None:
+        ran: dict[str, tuple[object, ...]] = {}
+        for file_path, key, func in (
+            (ROOT, None, stamping(ran, "outer", spreads=("org", "count"))),
+            (MID, "org", stamping(ran, "near")),
+            (MID, "count", stamping(ran, "below", "org")),
+        ):
+            registry.register_context(file_path, key, func, inherit_context=True)
+
+        found = collect(registry)
+
+        assert found.context_data == {"org": "outer()", "count": "outer()"}
+        assert set(ran) == {"outer"}
 
 
 @pytest.mark.usefixtures("inline")

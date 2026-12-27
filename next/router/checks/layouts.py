@@ -97,15 +97,24 @@ def _distance(layout: Path, page_path: Path) -> int | None:
 def _varying_keys(page_path: Path, distance: int | None) -> frozenset[str]:
     """Return the keys a page takes from callables below a layout `distance` up.
 
-    A callable of the layout's own directory or above feeds every page below it alike.
+    A callable of the layout's own directory or above feeds every page below it alike,
+    but one of the page itself under a key an outer file gives feeds that page alone.
     """
     contexts = page.contexts
     graph = contexts.graph(page_path)
+    steps = graph.steps
     levels = step_levels(graph, contexts.inherited_levels(page_path))
+    outer = {step.key for step in steps if step.group >= 0}
     return frozenset(
         step.key
-        for step, level in zip(graph.steps, levels, strict=True)
-        if step.key is not None and (distance is None or level < distance)
+        for step, level in zip(steps, levels, strict=True)
+        if step.key is not None
+        and not step.taken
+        and (
+            distance is None
+            or level < distance
+            or (distance == 0 and step.group < 0 and step.key in outer)
+        )
     )
 
 

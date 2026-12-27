@@ -57,7 +57,7 @@ import {
 import type { Entry, PartialError } from "./protocol";
 import { isPage, readTable } from "./routes";
 import type { Table } from "./routes";
-import { submitUrl } from "./submit";
+import { getUrl } from "./submit";
 import type { Answer } from "./navigation";
 import type { Outcome } from "./wire";
 
@@ -217,6 +217,7 @@ export type RouterKernel = Pick<
   | "rest"
   | "activation"
   | "inPlace"
+  | "submitZones"
   | "bounded"
   | "act"
   | "leave"
@@ -793,6 +794,7 @@ export function createRouter(
       hit?.flight?.stop();
       hit?.pending?.stop();
     };
+    const first = !trip.passed;
     const passed = passes(trip, !!hit);
     // The document on its way would replace this page, and only another one stops it.
     const late = passed && !pop && !again && kernel.leaving();
@@ -826,7 +828,8 @@ export function createRouter(
       trip.replace = true;
       kernel.partial.layers.close({ dismiss: true, reason: "navigate" });
     }
-    emitRouter("start", { url: target.href });
+    // What the form of a visit that runs again waits with now is newer than its submit.
+    emitRouter("start", { url: target.href, trigger: first ? trigger : undefined });
     if (!again) markProgress(trigger);
     try {
       const { raw, response, flight, pending } = hit ?? {};
@@ -1057,7 +1060,8 @@ export function createRouter(
     const el = event.target instanceof Element ? event.target : null;
     let trigger = el;
     let url: URL | undefined;
-    if (event.type === "submit") url = submitUrl(event, kernel.inPlace);
+    if (event.type === "submit")
+      url = getUrl(event, kernel, kernel.partial.layers.urlFor, false);
     else {
       trigger = el?.closest("a[href]") ?? null;
       if (

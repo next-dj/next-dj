@@ -331,7 +331,9 @@ class TestStreamedPage:
         with boundary_errors("render"):
             (chunk,) = _stream(pages, "/broken/").chunks
         assert (chunk.state, chunk.kind) == ("error", "error")
-        assert chunk.html == "<p>broken error</p>"
+        assert chunk.op == "replace"
+        assert chunk.html.startswith(f'<div id="{chunk.id}"')
+        assert "<p>broken error</p>" in chunk.html
 
     def test_a_job_past_its_timeout_settles_as_timeout(self, pages: Path) -> None:
         write_page(
