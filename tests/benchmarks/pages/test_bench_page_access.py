@@ -172,6 +172,51 @@ class TestBenchPageAccess:
             assert refused is True
 
 
+_CHECKS = {
+    "guard": """
+from next.pages import context
+
+
+@context("member", guard=True, inherit_context=True)
+def member() -> str:
+    return "member"
+""",
+    "row": """
+from django.contrib.auth.models import Group
+
+from next.deps import DObject
+from next.pages import context
+
+
+@context("group", inherit_context=True)
+def group(group: DObject[Group]) -> Group:
+    return group
+""",
+}
+
+
+def _admitted(file_path: Path, request: object, url_kwargs: dict[str, object]) -> bool:
+    """Return whether a page admits `request` over a cache that holds no row yet."""
+    return first_admission(file_path, request, url_kwargs, {}) is ADMITTED
+
+
+@pytest.mark.usefixtures("stand_in_scope")
+class TestBenchContextAdmission:
+    """The first admission of a page whose `@context` checks an ancestor passes down."""
+
+    @pytest.mark.parametrize("check", list(_CHECKS))
+    @pytest.mark.benchmark(group="pages.page_access")
+    def test_a_check_above_admits(self, tmp_path: Path, check: str, benchmark) -> None:
+        write_page(tmp_path, "[int:group]", _CHECKS[check])
+        leaf = write_page(tmp_path, "[int:group]/leaf")
+        request = plain_get(f"/{STAND_IN_PK}/leaf/")
+        kwargs = {"group": STAND_IN_PK}
+        with routed(tmp_path):
+            assert _admitted(leaf, request, kwargs) is True
+            assert page.guarded(leaf) is True
+            assert benchmark(_admitted, leaf, request, kwargs) is True
+
+
 _PHOTO_URL = "/photo/3/"
 _INTERCEPT_RULE = 'page.permission_required("auth.view_user")\n'
 _TARGET_RULE = 'page.permission_required("auth.add_user")\n'

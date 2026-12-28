@@ -72,7 +72,7 @@ Every refusal is announced once a request, see :doc:`signals`.
 An admission keeps a ``Grant`` of ``next.pages.grants`` on ``request.next`` for the page, its URL kwargs, and the user, so the same request asks a page once.
 The grant holds the verdict for the whole request, and what the guard steps returned and the rows a visit loaded only until an action handler runs, so a context render before a handler takes those values and one after it calls every step again.
 ``Page.guarded(file_path)`` tells whether the admission of a page runs a guard step or loads a ``DObject`` row.
-``Page.personal(file_path)`` tells whether a page answers each visitor by who they are, through a requirement, the default login, a guard step, or a row, so the framework never offers it to a shared cache, see :checkcode:`next.pages.E059`.
+``Page.personal(file_path)`` tells whether a page answers each visitor by who they are, through a requirement, the default login, a guard step, or a row, so the framework sends it ``private`` and never offers it to a shared cache, see :checkcode:`next.pages.E059`.
 
 An ``AccessGate`` carries the ``lookup`` builder and the ``next_url`` a login returns to.
 ``url_lookup(request, url_kwargs, dep_cache)`` builds the ``lookup`` of a page, which loads the row an ``obj=DObject[Model]`` names from the same cache a ``DObject`` parameter reads.
@@ -422,14 +422,22 @@ Response policy
 
 ``next.pages.responses`` reads the ``cache`` and ``headers`` a ``page.py`` declares and stamps them, with the ``X-Robots-Tag`` the metadata calls for, on the page response.
 ``CacheDict`` is the dict form of ``cache``, ``HeadersDict`` the mapping ``headers`` takes, and ``CacheControl`` the normalised directives a ``SitemapBackend.cache_control()`` returns, all exported from ``next.pages``.
-A shared ``cache`` applies to a ``GET`` or a ``HEAD`` alone and is sent with ``private`` when the response depends on the visitor, through a cookie, a session read, a CSRF token, a consent read, a CSP nonce, or an ``Authorization`` header on the request.
+A ``cache`` applies to a successful ``GET`` or ``HEAD`` alone and is sent with ``private`` unless it names ``public`` or ``s_maxage``.
+A page response without a ``cache`` is sent ``private``.
+A 304 carries what the page it confirms carries.
+Any other response that is no success or answers another method is sent ``private`` with no age, while a ``GET`` or ``HEAD`` of that kind is sent ``private, no-store`` where the page declares ``cache = False`` or ``no_store``.
+A shared ``cache`` is sent with ``private`` too when the response sets a cookie, when its render read the session, a CSRF token, the consent cookie, or a CSP nonce, or when the request carries an ``Authorization`` header.
+A gated page, with or without a ``cache``, is sent ``private``.
+Wherever the framework writes ``private``, it removes the ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control``, and ``Surrogate-Control`` headers.
+A response of ``render()`` that names its own ``Cache-Control`` keeps it.
+A contained render failure still makes it ``private, no-store``, and the shared cache guard makes a shared one ``private`` when the response sets a cookie.
 ``headers`` may not name a caching header, ``Cache-Control``, ``CDN-Cache-Control``, ``Surrogate-Control``, ``Cloudflare-CDN-Cache-Control``, ``Expires``, ``Age``, or ``Vary``, which ``cache`` owns, nor ``X-Frame-Options``, which ``frame_ancestors`` lifts.
 It may not name a CSP header, which the CSP middleware sets, or a header the framework sets itself, such as ``Set-Cookie`` or ``X-Robots-Tag``.
 ``frame_ancestors`` lists the sites that may frame the page, and ``next.pages.frames`` exempts its responses from ``XFrameOptionsMiddleware`` and hands the ``frame-ancestors`` directive to the CSP middleware the project runs, see :ref:`topics-pages-framing`.
 The view stamps a shared ``cache`` in its private form and leaves a ``SharedOffer`` on the request, which ``settle_shared_cache(request, response)`` grants on the final response or leaves private, so a cookie a middleware sets after the view, the session and CSRF cookies among them, keeps the response private.
 ``unshare(request)`` takes the offer back for a response nothing may share, as a streamed page does.
 A zone response carries the ``headers`` of its page and ``private, no-store``.
-A callable ``cache`` runs once ``render()`` has resolved the body, skipped when the response ``render()`` returns is no success or names its own ``Cache-Control``, and one that raises or answers a wrong shape sends the page with ``private, no-store``.
+A callable ``cache`` runs once ``render()`` has resolved the body, skipped when the response ``render()`` returns is neither a success nor a 304 or names its own ``Cache-Control``, and one that raises or answers a wrong shape sends the page with ``private, no-store``.
 Under ``DEBUG`` or ``STRICT_LOADING`` the error of the callable is raised instead, and a wrong shape raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
 See :doc:`/content/topics/caching` for the rules.
 

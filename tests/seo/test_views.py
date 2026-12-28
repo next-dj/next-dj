@@ -577,10 +577,13 @@ class TestCache:
             60, key_prefix=f"next-seo-{fingerprint}-{urlconf}-1"
         )
 
+    @pytest.mark.parametrize(
+        "cached", ["3600", "{'max_age': 3600}"], ids=["int", "dict"]
+    )
     def test_a_declared_robots_cache_caches_robots(
-        self, tmp_path, monkeypatch, client
+        self, tmp_path, monkeypatch, client, cached: str
     ) -> None:
-        robots = write_robots(tmp_path, monkeypatch, "cache = 3600\n")
+        robots = write_robots(tmp_path, monkeypatch, f"cache = {cached}\n")
         with routed(write_tree(tmp_path / "pages"), **WITH_BASE, **robots.seo):
             response = client.get("/robots.txt")
         assert response["Cache-Control"] == "public, max-age=3600"
@@ -616,6 +619,20 @@ class TestCache:
             second = Client().get("/sitemap.xml")
         assert first["Cache-Control"].startswith("public, s-maxage=300")
         assert "Accept" in first["Vary"]
+        assert second.content == first.content
+        assert CALLS == ["/sitemap.xml"]
+
+    @pytest.mark.parametrize("cached", ["60", "{'max_age': 60}"], ids=["int", "dict"])
+    def test_an_age_alone_is_public_and_cached(self, tmp_path, cached: str) -> None:
+        root = write_tree(
+            tmp_path / "pages",
+            pages=("posts/[slug]",),
+            sitemap=f"cache = {cached}\n" + ITEMS,
+        )
+        with routed(root, **WITH_BASE):
+            first = Client().get("/sitemap.xml")
+            second = Client().get("/sitemap.xml")
+        assert first["Cache-Control"] == second["Cache-Control"] == "public, max-age=60"
         assert second.content == first.content
         assert CALLS == ["/sitemap.xml"]
 

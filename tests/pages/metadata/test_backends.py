@@ -414,7 +414,7 @@ class TestRendererFallback:
         (root / "layout.djx").write_text(
             "<html><head>{% metadata %}</head><body>{% template %}</body></html>"
         )
-        write_page(root, "", "template = 'x'\ncache = 3600\n")
+        write_page(root, "", "template = 'x'\ncache = {'public': True}\n")
         with routed(root, METADATA={"RENDERER": f"{__name__}.BrokenRenderer"}):
             responses = [Client().get("/") for _ in range(2)]
         assert [r.status_code for r in responses] == [200, 200]
@@ -428,7 +428,7 @@ class TestRendererFallback:
         (root / "layout.djx").write_text(
             "<html><head>{% metadata %}</head><body>{% template %}</body></html>"
         )
-        write_page(root, "", "template = 'x'\ncache = 3600\n")
+        write_page(root, "", "template = 'x'\ncache = {'public': True}\n")
         broken = {"RENDERER": f"{__name__}.BrokenRenderer"}
         with (
             ManualClock() as clock,

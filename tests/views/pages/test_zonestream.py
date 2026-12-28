@@ -297,7 +297,8 @@ class TestZoneStream:
             page = _stream(pages, "f", url="/failing/")
         (chunk,) = page.chunks
         assert (chunk.state, chunk.kind) == ("error", "error")
-        assert chunk.html == "<p>failed error</p>"
+        assert chunk.op == "replace"
+        assert "<p>failed error</p>" in chunk.html
         assert page.end == "complete"
 
     def test_the_deadline_settles_what_is_left_as_timeout(self, pages: Path) -> None:

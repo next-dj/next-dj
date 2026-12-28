@@ -628,6 +628,7 @@ def _keep(
         grant.taken = seed.taken
         grant.rows = seed.rows
         grant.asked = frozenset()
+        grant.sectioned = True
 
 
 def forget_page_access(**kwargs: object) -> None:

@@ -562,11 +562,14 @@ class ObjectProvider(RegisteredParameterProvider):
 
     @override
     def static_reads(self, param: inspect.Parameter) -> ContextReads:
-        """Read the parent key a parented `DObject` names and what its `scope` reads."""
+        """Read the segment of the pk, the parent it names and what `scope` reads."""
         target = object_target(param.annotation)
         parent = None if target is None else target[1]
-        nested = frozenset() if parent is None else frozenset({parent})
-        return ContextReads(nested=nested, dependencies=(SCOPE_DEPENDENCY,))
+        return ContextReads(
+            nested=frozenset() if parent is None else frozenset({parent}),
+            dependencies=(SCOPE_DEPENDENCY,),
+            segments=frozenset({param.name}),
+        )
 
     @override
     def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> object:

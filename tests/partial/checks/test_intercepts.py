@@ -318,3 +318,25 @@ def test_an_intercept_form_of_its_own_guarded_action_names_a_zone(
 
     expected = [("next.partial.E023", "(.)home/page.py")] if case.flagged else []
     assert located(messages, root) == expected
+
+
+@pytest.mark.parametrize(
+    ("section", "flagged"),
+    [
+        pytest.param(_GATE.replace("guard=", "inherit_context=True, guard="), True),
+        pytest.param(_GATE, False),
+    ],
+    ids=["passed-down", "kept"],
+)
+def test_a_guard_of_the_section_asks_the_form_of_its_intercept_for_a_zone(
+    root: Path, section: str, *, flagged: bool
+) -> None:
+    write_page(root, "home", PAGE_HEAD, body="<p>home</p>")
+    write_page(root, "shop", section, body="<p>shop</p>")
+    body = '{% zone "peek" %}{% form "peek_save" %}{% endform %}{% endzone %}'
+    write_page(root, "shop/(...)home", _PEEK, body=body)
+
+    messages = run_check(check_intercept_forms_name_a_zone, root)
+
+    expected = [("next.partial.E023", "shop/(...)home/page.py")] if flagged else []
+    assert located(messages, root) == expected

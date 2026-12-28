@@ -8,7 +8,7 @@ from django.test import override_settings
 from django.utils import translation
 
 from next.pages.metadata.hreflang import hreflang_urls, x_default_url
-from next.pages.responses import NO_STORE, cache_control
+from next.pages.responses import NO_STORE, CacheControl, cache_control
 from next.seo import SitemapEntry, SitemapTrailError
 from next.seo.backends import PageTreeSitemapBackend
 from next.seo.origin import OriginSite
@@ -81,8 +81,13 @@ class TestSitemapOptions:
             ("priority", True, None),
             ("priority", 1, 1.0),
             ("cache", True, None),
-            ("cache", 0, cache_control(0)),
-            ("cache", 60, cache_control(60)),
+            ("cache", 0, cache_control({"public": True, "max_age": 0})),
+            ("cache", 60, cache_control({"public": True, "max_age": 60})),
+            (
+                "cache",
+                {"public": False, "max_age": 60},
+                CacheControl((("private", True), ("max_age", 60))),
+            ),
             ("cache", False, NO_STORE),
             ("cache", lambda: 60, None),
             ("changefreq", "", None),

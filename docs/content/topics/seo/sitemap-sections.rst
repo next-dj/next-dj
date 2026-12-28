@@ -132,6 +132,7 @@ Caching
 -------
 
 ``cache`` in ``sitemap.py`` takes the forms ``cache`` takes in a ``page.py``, an int, ``False``, or a ``CacheDict``, and the sitemap responses carry that ``Cache-Control``.
+An age that names no visibility is sent ``public``, since a sitemap answers no visitor, and ``"public": False`` keeps it ``private``.
 When the cache lets a copy be kept for a number of seconds, the views are also wrapped in :func:`~django.views.decorators.cache.cache_page` on the default cache for that long.
 The cache key holds a fingerprint of the source files, so an edited ``sitemap.py`` never serves a stale copy, and whether the request is open to search, so a host a callable ``INDEXABLE`` closes never reads the copy of an open one.
 The fingerprint covers the files of the page trees and the backend list, not the data a backend reads, so a backend whose rows change keeps serving the cached copy for the declared age.

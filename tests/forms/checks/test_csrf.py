@@ -17,13 +17,14 @@ from tests.support import check_ids, routed, write_page
 
 
 PAGE = Path(__file__)
+SHARED_CACHE = 'cache = {"public": True, "max_age": 60}\n'
 
 RUNTIME = "<html><body>{% template %}{% collect_scripts %}</body></html>"
 FORM_PAGE = """
 from next.forms import action
 
 template = '{% form "ping" %}{% endform %}'
-cache = 60
+cache = {"public": True, "max_age": 60}
 
 
 @action("ping")
@@ -39,7 +40,7 @@ from django import forms as django_forms
 from next.forms import Form
 
 template = '{% form "signup_form" %}{% endform %}'
-cache = 60
+cache = {"public": True, "max_age": 60}
 
 
 class SignupForm(Form):
@@ -172,8 +173,9 @@ def _fresh_run():
 class TestSharedPageForms:
     """`next.forms.W010` and `next.forms.W011` warn about forms on a CDN-held page."""
 
-    def test_a_private_page_is_silent(self, tmp_path) -> None:
-        source = FORM_PAGE.replace("cache = 60\n", "")
+    @pytest.mark.parametrize("cache", ["", "cache = 60\n"], ids=["undeclared", "age"])
+    def test_a_private_page_is_silent(self, tmp_path, cache: str) -> None:
+        source = FORM_PAGE.replace(SHARED_CACHE, cache)
         with routed(_tree(tmp_path, source, RUNTIME), CSRF_DELIVERY="eager"):
             assert check_shared_page_forms() == []
 
@@ -206,7 +208,7 @@ class TestSharedPageForms:
 
     @pytest.mark.parametrize(
         ("source", "layout"),
-        [(FORM_PAGE, "{% template %}"), ("template = 'x'\ncache = 60\n", RUNTIME)],
+        [(FORM_PAGE, "{% template %}"), ("template = 'x'\n" + SHARED_CACHE, RUNTIME)],
         ids=["form", "runtime"],
     )
     def test_eager_delivery_on_a_shared_page_is_a_warning(
@@ -216,7 +218,7 @@ class TestSharedPageForms:
             assert check_ids(check_shared_page_forms()) == ["next.forms.W010"]
 
     def test_lazy_delivery_warns_on_a_private_form_page(self, tmp_path) -> None:
-        source = FORM_PAGE.replace("cache = 60\n", "")
+        source = FORM_PAGE.replace(SHARED_CACHE, "")
         with routed(_tree(tmp_path, source), CSRF_DELIVERY="lazy"):
             [warning] = check_shared_page_forms()
         assert warning.id == "next.forms.W011"
@@ -230,6 +232,6 @@ class TestSharedPageForms:
     def test_eager_delivery_on_a_shared_page_without_forms_is_silent(
         self, tmp_path
     ) -> None:
-        source = "template = 'x'\ncache = 60\n"
+        source = "template = 'x'\n" + SHARED_CACHE
         with routed(_tree(tmp_path, source), CSRF_DELIVERY="eager"):
             assert check_shared_page_forms() == []

@@ -1478,7 +1478,7 @@ Boolean that controls whether every tag the framework writes carries the CSP non
 Default value ``True``.
 
 The nonce is the one django-csp or Django's own CSP middleware minted, read without a setting of its own, see :doc:`/content/security/csp-and-nonce`.
-A response whose render reads a nonce is sent with ``Cache-Control: private``, so ``manage.py check`` warns with :checkcode:`next.assets.W013` while a nonce is active beside a page a shared cache may keep.
+A page whose render reads a nonce is sent with ``Cache-Control: private`` unless its ``render()`` names another, so ``manage.py check`` warns with :checkcode:`next.assets.W013` while a nonce is active beside a page a shared cache may keep.
 ``False`` suits a site that allows its scripts by hash or by source.
 A value that is no bool is reported as :checkcode:`next.conf.E005`, and every page view and form action view raises ``SettingShapeError`` until it is fixed.
 

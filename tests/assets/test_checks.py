@@ -659,18 +659,18 @@ class TestNonceOnSharedPagesCheck:
     def _root(self, tmp_path):
         root = tmp_path / "pages"
         root.mkdir(parents=True)
-        write_page(root, "shared", "template = 'x'\ncache = 60\n")
+        write_page(root, "shared", "template = 'x'\ncache = {'public': True}\n")
         write_page(root, "own", "template = 'x'\n")
+        write_page(root, "aged", "template = 'x'\ncache = 60\n")
         return root
 
     def test_an_active_nonce_is_a_warning(self, tmp_path) -> None:
-        with (
-            routed(self._root(tmp_path)),
-            override_settings(MIDDLEWARE=_CSP_MIDDLEWARE),
-        ):
+        root = self._root(tmp_path)
+        with routed(root), override_settings(MIDDLEWARE=_CSP_MIDDLEWARE):
             [warning] = check_nonce_on_shared_pages()
         assert warning.id == "next.assets.W013"
-        assert "shared" in warning.msg
+        assert str(root / "shared" / "page.py") in warning.msg
+        assert str(root / "aged" / "page.py") not in warning.msg
         assert "CSP_NONCE" in warning.msg
 
     def test_no_nonce_is_silent(self, tmp_path) -> None:

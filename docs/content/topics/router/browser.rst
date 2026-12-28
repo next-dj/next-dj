@@ -465,8 +465,9 @@ Only the document event of ``router:before`` can cancel a navigation.
      - Once for each navigation, before it starts, cancelable.
        ``trigger`` is the link or form, ``undefined`` for ``Next.router.visit()``, and ``cached`` tells whether a prefetched answer is kept or a press request is in flight.
    * - ``router:start``
-     - ``{url}``
+     - ``{url, trigger}``
      - Once the navigation request is about to leave.
+       ``trigger`` is the one of ``router:before``, and ``undefined`` when the navigation runs again.
    * - ``router:before-swap``
      - ``{url, layouts, hold, nodes}``
      - Before the envelope applies.

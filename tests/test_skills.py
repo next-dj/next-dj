@@ -32,6 +32,7 @@ _FILE = re.compile(
     r"^`((?:config|notes|tests)/[^`\n]+|pytest\.ini)`([^\n]*):\n\n```\w+\n(.*?)^```$",
     re.DOTALL | re.MULTILINE,
 )
+_REPLACING = re.compile(r", replacing the `(\w+)` callable")
 
 _RUN = """
 import os
@@ -142,12 +143,18 @@ def _fields(skill: Path) -> dict[str, str]:
 def _add(files: dict[str, str], page: Path) -> None:
     """Add the files a page shows, a fragment beside what the file already holds.
 
-    A fragment for the inside of another block has no place of its own and stays out.
+    A fragment for the inside of another block has no place of its own and stays out,
+    and one replacing a callable takes the earlier declaration out.
     """
     for name, fragment, body in _FILE.findall(page.read_text(encoding="utf-8")):
         if fragment.startswith(", inside"):
             continue
         held = files.get(name, "") if fragment else ""
+        replacing = _REPLACING.fullmatch(fragment)
+        if replacing is not None:
+            old = rf"^@[^\n]*\ndef {replacing[1]}\(.*?(?=^[^\s)]|\Z)"
+            held, taken = re.subn(old, "", held, flags=re.DOTALL | re.MULTILINE)
+            assert taken == 1
         parts = (held, body) if name.endswith((".py", ".mjs")) else (body, held)
         files[name] = "\n".join(part for part in parts if part)
 

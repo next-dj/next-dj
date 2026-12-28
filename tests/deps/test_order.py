@@ -105,6 +105,34 @@ class TestFileOrder:
             assert _ordered(declared).cycle == ()
 
     @pytest.mark.parametrize(
+        ("declared", "readers"),
+        [
+            pytest.param((), [], id="empty"),
+            pytest.param((("a", "a"), ("b", "")), [set(), set()], id="no-reader"),
+            pytest.param(
+                (("c", "b"), ("b", "a"), ("a", "")),
+                [set(), {0}, {0, 1}],
+                id="through-another",
+            ),
+            pytest.param(
+                (("a", ""), (None, "a"), ("b", "")),
+                [{1}, set(), set()],
+                id="the-keyless-one",
+            ),
+            pytest.param(
+                (("a", ""), ("loose", "custom"), ("b", "")),
+                [{1}, set(), set()],
+                id="unknown-reads-take-all-before",
+            ),
+        ],
+    )
+    def test_the_readers_of_each_callable(
+        self, declared: Declared, readers: list[set[int]]
+    ) -> None:
+        with override_provider(_Unknown()):
+            assert list(_ordered(declared).readers()) == readers
+
+    @pytest.mark.parametrize(
         ("declared", "cycle"),
         [
             pytest.param((("a", "b"), ("b", "a")), ("a", "b", "a"), id="pair"),

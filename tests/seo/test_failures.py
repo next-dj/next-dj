@@ -65,7 +65,7 @@ class NewsBackend(SitemapBackend):
 
     def cache_control(self):
         """Ask for two minutes."""
-        return cache_control(120)
+        return cache_control({"public": True, "max_age": 120})
 
 
 class RaisingBackend(SitemapBackend):

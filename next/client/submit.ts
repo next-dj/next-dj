@@ -1,36 +1,83 @@
-// The URL a plain GET form navigates to, what the router follows instead of the submit.
+// What a submit asks for, read as the browser reads it. The router and the forms learn
+// from getUrl alone which GET is whose, so neither ever takes what the other does.
 
 import type { Kernel } from "./kernel";
-import {
-  ATTR_ACTION,
-  ATTR_TARGET,
-  ATTR_TRIGGER,
-  ATTR_VALIDATE,
-  asUrl,
-} from "./protocol";
+import { ATTR_ACTION, ATTR_TARGET, asUrl } from "./protocol";
 
-// The marks of a form another part of the runtime submits, an action or a filter.
-const OWNED = `[${ATTR_ACTION}],[${ATTR_TARGET}],[${ATTR_TRIGGER}],[${ATTR_VALIDATE}]`;
+/** The zone an interactive element targets, named on itself or an ancestor. */
+export function targetZone(el: Element): string | undefined {
+  return el.closest(`[${ATTR_TARGET}]`)?.getAttribute(ATTR_TARGET) ?? undefined;
+}
 
-export function submitUrl(event: Event, inPlace: Kernel["inPlace"]): URL | undefined {
+/**
+ * The zones a submit fills, those its form names or else all that are named inside it.
+ *
+ * A submit sends every field, so each zone one of them names shows its answer. A link
+ * inside the form names the zones of its own request.
+ */
+export function submitZones(form: Element): string {
+  const zone = targetZone(form);
+  if (zone) return zone;
+  return Array.from(form.querySelectorAll(`[${ATTR_TARGET}]:not(a)`), targetZone)
+    .filter(Boolean)
+    .join();
+}
+
+/** What a submit asks for under a name, an attribute of its button first, even empty. */
+export const asked = (
+  form: Element,
+  submitter: Element | null | undefined,
+  name: "action" | "method" | "target",
+): string => submitter?.getAttribute(`form${name}`) ?? form.getAttribute(name) ?? "";
+
+/** The action of a submit, an empty one naming the page itself. */
+export const actionOf = (form: Element, submitter?: Element | null): URL | undefined =>
+  asUrl(asked(form, submitter, "action") || location.href, document.baseURI);
+
+/** Whether a URL leads to the page at a path of this origin, whatever their queries. */
+export const samePage = (url: URL, path: string): boolean =>
+  url.origin === location.origin && url.pathname === path.split("?")[0];
+
+/** Put the fields a GET sends in place of the query of its URL, the files left out. */
+export function withFields(
+  url: URL,
+  form: HTMLFormElement,
+  submitter?: HTMLElement | null,
+): URL {
+  url.search = "";
+  for (const [name, value] of new FormData(form, submitter))
+    if (typeof value === "string") url.searchParams.append(name, value);
+  return url;
+}
+
+/**
+ * The URL of a GET submit that stays in the page, undefined for one of another owner.
+ *
+ * With `zoned` it is one that fills zones of its own page, without it any other.
+ */
+export function getUrl(
+  event: Event,
+  kernel: Pick<Kernel, "inPlace" | "submitZones">,
+  pageUrl: (el: Element) => string,
+  zoned: boolean,
+): URL | undefined {
   const form = event.target;
-  if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return undefined;
-  const { submitter } = event as SubmitEvent;
-  // An attribute of the button counts even when it is empty, as in the browser, where any
-  // method but the two others is a GET and an empty action names the page itself.
-  const pick = (name: string): string =>
-    submitter?.getAttribute(`form${name}`) ?? form.getAttribute(name) ?? "";
+  // The form of an action posts, so a button of it that asks for a GET asks the browser.
   if (
-    /^(post|dialog)$/i.test(pick("method")) ||
-    !inPlace(pick("target")) ||
-    form.matches(OWNED)
+    !(form instanceof HTMLFormElement) ||
+    form.hasAttribute(ATTR_ACTION) ||
+    event.defaultPrevented
   )
     return undefined;
-  const url = asUrl(pick("action") || location.href, document.baseURI);
-  if (url === undefined) return undefined;
-  const query = new URLSearchParams();
-  for (const [name, value] of new FormData(form, submitter))
-    if (typeof value === "string") query.append(name, value);
-  url.search = query.toString();
-  return url;
+  const { submitter } = event as SubmitEvent;
+  const url = actionOf(form, submitter);
+  // Any method but the two others is a GET, as in the browser.
+  if (
+    !url ||
+    /^(post|dialog)$/i.test(asked(form, submitter, "method")) ||
+    !kernel.inPlace(asked(form, submitter, "target")) ||
+    zoned !== !!(samePage(url, pageUrl(form)) && kernel.submitZones(form))
+  )
+    return undefined;
+  return withFields(url, form, submitter);
 }

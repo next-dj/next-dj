@@ -39,6 +39,9 @@ DIGEST_ATTR: Final = "data-next-error-digest"
 DETAIL_ATTR: Final = "data-next-error-detail"
 """The message a `DEBUG` server writes on a failed boundary wrapper."""
 
+ADOPTED_ATTR: Final = "data-next-adopted"
+"""The mark of a wrapper the root of its content replaces as it settles."""
+
 KEY_ATTR: Final = "data-next-key"
 """The key of an item a list partial or a form names for the client."""
 

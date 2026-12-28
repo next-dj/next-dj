@@ -6,6 +6,7 @@ The router drops an intercept it cannot serve without a word, so these name each
 from __future__ import annotations
 
 from collections.abc import Mapping
+from itertools import takewhile
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from next.checks import NEXT, register
@@ -14,10 +15,11 @@ from next.checks.urlconfs import in_urlconf
 from next.discovery import get_route_manager, iter_scanned_pages
 from next.grammar import (
     ROUTE_BRACKET_PATTERN,
-    normalise_route_name,
+    captured_names,
     parse_intercept,
     strip_route_groups,
 )
+from next.introspect import describe_callable
 from next.pages.access import routed
 from next.pages.codes import (
     E_INTERCEPT_CLIMBS_ABOVE_ROOT,
@@ -30,6 +32,7 @@ from next.pages.codes import (
     W_INTERCEPT_LAYOUT_INERT,
 )
 from next.pages.errors import PageMetadataShapeError
+from next.pages.gating import lost_kwargs
 from next.pages.loaders import load_page_module, serves
 from next.pages.manager import page
 from next.pages.metadata.normalize import normalize_metadata
@@ -156,19 +159,15 @@ def joined(names: Iterable[str]) -> str:
 
 def _parameter(segment: str) -> str | None:
     """Return the URL kwarg a bracket segment captures, `None` for a literal one."""
-    match = ROUTE_BRACKET_PATTERN.fullmatch(segment)
-    if match is None:
+    if ROUTE_BRACKET_PATTERN.fullmatch(segment) is None:
         return None
-    raw = match["wild"] if match["wild"] is not None else match["param"]
-    return normalise_route_name(raw.rpartition(":")[2].strip())
+    return captured_names(segment)[0]
 
 
-def _own_trail(raw_trail: str) -> str:
-    """Return an intercept directory trail with its groups and markers left out."""
-    return "/".join(
-        parsed[1] if (parsed := parse_intercept(segment)) else segment
-        for segment in strip_route_groups(raw_trail).split("/")
-    )
+def _section_trail(raw_trail: str) -> str:
+    """Return the trail of the section over the marked directory of an intercept."""
+    segments = strip_route_groups(raw_trail).split("/")
+    return "/".join(takewhile(lambda name: parse_intercept(name) is None, segments))
 
 
 def _spelled_apart(trail: str, other: str) -> bool:
@@ -308,9 +307,9 @@ def _kwarg_errors(served: ServedIntercept) -> list[CheckMessage]:
     hit = served.hit
     access = route_access_slot.get()
     targets = access.page_routes(hit.root, hit.target_trail)
-    own = access.page_routes(hit.root, _own_trail(hit.raw_trail))
+    section = access.page_routes(hit.root, _section_trail(hit.raw_trail))
     lacking: dict[frozenset[str], PageRoute] = {}
-    for target, under in zip(targets, own, strict=False):
+    for target, under in zip(targets, section, strict=False):
         lacking.setdefault(under.kwargs - target.kwargs, target)
     return [
         E_INTERCEPT_KWARG_MISSING.emit(
@@ -329,6 +328,32 @@ def _kwarg_errors(served: ServedIntercept) -> list[CheckMessage]:
     ]
 
 
+def _section_errors(served: ServedIntercept) -> list[CheckMessage]:
+    """Return an error per check of the section reading a kwarg the target names too.
+
+    The two URLs capture the name in different places, so the value is another one.
+    """
+    hit = served.hit
+    named = captured_names(hit.target_trail)
+    lost = lost_kwargs(page.contexts.graph(hit.file), hit.file)
+    return [
+        E_INTERCEPT_KWARG_MISSING.emit(
+            f"{describe_callable(func)} is a check the section of the intercept page "
+            f"{hit.file} passes down, and it reads the URL kwarg {name!r}. The target "
+            f"trail {hit.target_trail!r} captures another segment under that name, so "
+            "a zone request gives the check no value and answers 500.",
+            hint=(
+                "Rename the bracket directory of the section, drop "
+                "inherit_context=True from the check, or move the intercept out from "
+                "under the segment."
+            ),
+            obj=str(hit.file),
+        )
+        for name, func in lost.items()
+        if name in named
+    ]
+
+
 @register(NEXT)
 def check_intercept_url_kwargs(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Flag an intercept URL kwarg its target lacks (`next.pages.E048`).
@@ -338,6 +363,7 @@ def check_intercept_url_kwargs(*args: object, **kwargs: object) -> list[CheckMes
     errors: list[CheckMessage] = []
     for served in served_intercepts():
         errors.extend(_kwarg_errors(served))
+        errors.extend(_section_errors(served))
     return errors
 
 

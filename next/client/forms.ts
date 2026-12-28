@@ -1,25 +1,39 @@
-// Inline validation and filter forms, the forms chunk. A page whose mount finds neither
-// a validated form nor a trigger never fetches it, and the forms post as they would
-// without it until it loads.
+// Inline validation and filter forms, the forms chunk. A page whose mount finds none of
+// their marks never fetches it, and until it loads the browser submits the forms itself.
 
 import type { HistoryAdapter } from "./apply";
+import { inPlace } from "./events";
 import {
+  ATTR_ACTION,
   ATTR_DEBOUNCE,
   ATTR_KEY,
+  ATTR_TARGET,
   ATTR_TRIGGER,
   ATTR_VALIDATE,
   HEADER_VALIDATE,
   LAYER,
   absolute,
   actionUrl,
-  sameOrigin,
 } from "./protocol";
-import { targetZone, transportOf } from "./triggers";
+import {
+  actionOf,
+  getUrl,
+  samePage,
+  submitZones,
+  targetZone,
+  withFields,
+} from "./submit";
+import { transportOf } from "./triggers";
 import type { TriggerRequest } from "./triggers";
 import type { Clock } from "./wire";
 
-/** The marks that make a page fetch the forms chunk. */
-export const FORMS = `form[${ATTR_VALIDATE}],[${ATTR_TRIGGER}]`;
+/**
+ * The marks that make a page fetch the forms chunk.
+ *
+ * A target counts on whatever a filter reads it from, its form, a field or an ancestor.
+ * A pagination link and the form of an action name theirs for the core.
+ */
+export const FORMS = `form[${ATTR_VALIDATE}],[${ATTR_TARGET}]:not(a,[${ATTR_ACTION}])`;
 
 /** The seams the forms draw on, the ones the triggers hand over. */
 export interface FormsDeps {
@@ -34,7 +48,7 @@ export interface FormsDeps {
 
 /** The forms handle, installed with the triggers. */
 export interface Forms {
-  /** Bind the input, change and blur listeners, returning their teardown. */
+  /** Bind the listeners of the triggers, submits and blurs, returning their teardown. */
   install(doc: Document): () => void;
   /** Drop the pending validation of a form, as its submit supersedes it. */
   cancel(form: HTMLFormElement): void;
@@ -74,26 +88,12 @@ export function createForms(deps: FormsDeps): Forms {
     signal.addEventListener("abort", () => clock.clearTimeout(handle), { once: true });
   }
 
-  // A filter form auto-submits as a zone GET, replaceState syncs the bar, not a visit.
-  // URL owns the join, so an action carrying its own query never grows a second one.
-  function submitFilter(form: HTMLFormElement, zone: string): void {
-    // URLSearchParams takes string pairs, so file fields are walked out.
-    const pairs: [string, string][] = [];
-    for (const [name, value] of new FormData(form)) {
-      if (typeof value === "string") pairs.push([name, value]);
-    }
-    // An absent or empty action resolves to the page itself, query included, and
-    // assigning the search then drops whatever the old query held.
-    const action = actionUrl(form.getAttribute("action") ?? "", doc);
-    if (action === undefined) return;
-    const target = new URL(action);
-    target.search = new URLSearchParams(pairs).toString();
-    const url = absolute(target);
+  // A filter goes out as a zone GET, replaceState syncs the bar, not a visit.
+  function filter(form: HTMLFormElement, zone: string, to: URL): void {
+    const url = absolute(to);
     // A form that outlived its page, as a persisted one does, filters a page that is
     // no longer on screen, so the address of the one that is stays as it is.
-    const shown = sameOrigin(pageUrl(form), doc)?.replace(/[?#].*/s, "");
-    if (shown === target.origin + target.pathname && rewrite(form, url))
-      history.replace(url);
+    if (samePage(to, pageUrl(form)) && rewrite(form, url)) history.replace(url);
     // The wire stamps X-Next-Zone from request.zone, triggers pass intent, not headers.
     void deps.fetch({ url, zone, from: form, turn: "zone" });
   }
@@ -125,18 +125,38 @@ export function createForms(deps: FormsDeps): Forms {
     });
   }
 
-  function onInput(event: Event): void {
+  // A form that posts is an action, never a filter, wherever its trigger stands.
+  function onTrigger(event: Event): void {
     const el = event.target;
     if (!(el instanceof Element)) return;
     const trigger = el.closest(`[${ATTR_TRIGGER}]`);
-    if (!(trigger instanceof HTMLElement)) return;
-    const want = trigger.getAttribute(ATTR_TRIGGER);
-    if (want !== event.type) return;
+    if (trigger?.getAttribute(ATTR_TRIGGER) !== event.type) return;
     const zone = targetZone(trigger);
-    if (zone === undefined) return;
-    const form = trigger.closest("form");
-    if (!(form instanceof HTMLFormElement)) return;
-    defer(form, trigger, () => submitFilter(form, zone));
+    const form = trigger.closest<HTMLFormElement>(
+      `form:not([method=post i],[${ATTR_ACTION}])`,
+    );
+    if (!zone || !form) return;
+    defer(form, trigger, () => {
+      const url = actionOf(form);
+      if (url) filter(form, zone, withFields(url, form));
+    });
+  }
+
+  // A submit supersedes the send a trigger of its form still waits with, the wire the one
+  // already sent for the same zone.
+  function onSubmit(event: Event): void {
+    const url = getUrl(event, { inPlace, submitZones }, pageUrl, true);
+    if (!url) return;
+    const form = event.target as HTMLFormElement;
+    event.preventDefault();
+    cancel(form);
+    filter(form, submitZones(form), url);
+  }
+
+  // A form that outlives its page would send the waiting trigger over the page its own
+  // submit opened. Any other trigger of a visit has no send waiting.
+  function onVisit(event: Event): void {
+    cancel((event as CustomEvent<{ trigger: HTMLFormElement }>).detail.trigger);
   }
 
   function onBlur(event: FocusEvent): void {
@@ -158,8 +178,10 @@ export function createForms(deps: FormsDeps): Forms {
       // from the capture flag its addEventListener used.
       const controller = new AbortController();
       const signal = controller.signal;
-      target.addEventListener("input", onInput, { signal });
-      target.addEventListener("change", onInput, { signal });
+      for (const type of ["input", "change"])
+        target.addEventListener(type, onTrigger, { signal });
+      target.addEventListener("submit", onSubmit, { signal });
+      target.addEventListener("router:start", onVisit, { signal });
       // Capture for blur, which does not bubble.
       target.addEventListener("blur", onBlur, { capture: true, signal });
       return () => controller.abort();

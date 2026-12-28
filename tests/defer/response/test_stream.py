@@ -21,6 +21,7 @@ from next.boundaries.options import DeferMode
 from next.compression.manager import OPT_OUT
 from next.compression.streams import StreamEncoding
 from next.defer import page_stream_closed, page_stream_opened
+from next.defer.assembly.inline import assemble
 from next.defer.coordinator import Finish, Totals
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import (
@@ -127,12 +128,14 @@ def _split(chunk: str, ident: str) -> tuple[str, str]:
     return template, script
 
 
-def _failed(job: Job, html: str) -> Piece:
+def _failed(job: Job, html: str, retry: str = "") -> Piece:
     """Return the piece of `job` settled as an error whose digest is `d1g`."""
     failure = BoundaryFailure.of(
         ErrorKind.ERROR, "d1g", retry=False, message="", traceback=""
     )
-    rendered = Rendered(html, Delta(), kind=ErrorKind.ERROR, failure=failure)
+    rendered = Rendered(
+        html, Delta(), kind=ErrorKind.ERROR, failure=failure, retry=retry
+    )
     return Piece(job, rendered)
 
 
@@ -234,30 +237,47 @@ class TestChunks:
         assert data[keys.CHUNK_KIND] == "timeout"
         assert data[keys.CHUNK_PARENT] == parent.key
 
-    @override_settings(DEBUG=True)
-    def test_a_debug_failure_sends_its_digest_beside_an_inner_op(
+    @pytest.mark.parametrize("debug", [False, True], ids=["production", "debug"])
+    @pytest.mark.parametrize(
+        ("tag", "body"),
+        [
+            pytest.param("div", "<p>failed</p>", id="tagged"),
+            pytest.param("span", "failed", id="phrasing"),
+            pytest.param(None, "<tr><td>failed</td></tr>", id="adopted"),
+            pytest.param(None, "", id="adopted-empty"),
+        ],
+    )
+    def test_a_failure_is_sent_as_the_element_an_inline_page_holds(
+        self, make_chunks, tag: str | None, body: str, *, debug: bool
+    ) -> None:
+        retry = ' data-next-token="t" data-next-carrier="query:t"'
+        with override_settings(DEBUG=debug):
+            session = open_session()
+            job = _job(session)
+            html = shell(job.id, make_call(tag, job.key), "<tr><td>wait</td></tr>")
+            piece = _failed(job, body, retry)
+            data = make_chunks(session, html).payload(piece)
+            inline = assemble(html, [piece], None, response_id=session.response_id)
+        (op,) = data[keys.CHUNK_ENVELOPE]["ops"]
+        assert (op["op"], op["html"]) == ("replace", inline)
+        assert retry in inline
+
+    def test_a_failure_whose_shell_lost_its_marker_keeps_its_id(
         self, make_chunks
     ) -> None:
+        session = open_session()
+        job = _job(session)
+        data = make_chunks(session, "").payload(_failed(job, "<p>failed</p>"))
+        (op,) = data[keys.CHUNK_ENVELOPE]["ops"]
+        assert op["html"].startswith(f'<div id="{job.id}" data-next-boundary=')
+
+    @override_settings(DEBUG=True)
+    def test_a_debug_failure_sends_its_digest(self, make_chunks) -> None:
         session = open_session()
         job = _job(session)
         html = shell(job.id, make_call("div", job.key), "")
         data = make_chunks(session, html).payload(_failed(job, "<p>failed</p>"))
         assert (data[keys.CHUNK_STATE], data[keys.CHUNK_DIGEST]) == ("error", "d1g")
-        (op,) = data[keys.CHUNK_ENVELOPE]["ops"]
-        assert (op["op"], op["html"]) == ("inner", "<p>failed</p>")
-
-    @override_settings(DEBUG=True)
-    def test_an_adopted_failure_also_carries_its_digest_on_the_root(
-        self, make_chunks
-    ) -> None:
-        session = open_session()
-        job = _job(session)
-        html = shell(job.id, make_call(None, job.key), "<tr><td>wait</td></tr>")
-        data = make_chunks(session, html).payload(_failed(job, "<tr><td>x</td></tr>"))
-        assert data[keys.CHUNK_DIGEST] == "d1g"
-        (op,) = data[keys.CHUNK_ENVELOPE]["ops"]
-        assert op["op"] == "replace"
-        assert 'data-next-error-digest="d1g"' in op["html"]
 
     def test_a_failure_outside_debug_sends_no_digest(self, make_chunks) -> None:
         session = open_session()
@@ -826,7 +846,9 @@ class TestStreamingPageResponse:
         assert decoder.eof is True
 
     @pytest.mark.parametrize(
-        "cache", [60, {"public": True, "no_cache": True}], ids=["fresh", "no_cache"]
+        "cache",
+        [{"public": True, "max_age": 60}, {"public": True, "no_cache": True}],
+        ids=["fresh", "no_cache"],
     )
     def test_a_stream_of_a_shared_page_is_never_granted_its_cache(
         self, make_stream, rf, tmp_path, cache

@@ -62,7 +62,9 @@ class TestPageTreeSitemapBackend:
         second = write_tree(tmp_path / "b", sitemap="cache = 60\n")
         third = write_tree(tmp_path / "c", sitemap="")
         with routed(first, second, third):
-            assert PageTreeSitemapBackend({}).cache_control() == cache_control(60)
+            assert PageTreeSitemapBackend({}).cache_control() == cache_control(
+                {"public": True, "max_age": 60}
+            )
         with routed(third):
             assert PageTreeSitemapBackend({}).cache_control() is None
 

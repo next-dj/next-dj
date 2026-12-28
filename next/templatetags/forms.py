@@ -27,7 +27,6 @@ _RESERVED_FORM_ATTR_PREFIX = "data-next-"
 
 _PARTIAL_FORM_PARAMS: dict[str, str] = {
     "validate": VALIDATE_ATTR,
-    "trigger": TRIGGER_ATTR,
     "debounce": DEBOUNCE_ATTR,
     "zone": TARGET_ATTR,
     "key": KEY_ATTR,
@@ -41,7 +40,7 @@ register = template.Library()
 def do_form(parser: template.base.Parser, token: template.base.Token) -> FormNode:
     """Block tag accepting an action name plus optional HTML attributes.
 
-    The `validate`, `trigger`, `debounce`, `zone` and `key` params become `data-next-*`.
+    The `validate`, `debounce`, `zone` and `key` params become `data-next-*`.
     """
     bits = token.split_contents()
     if len(bits) < _MIN_FORM_TAG_BITS:
@@ -98,6 +97,13 @@ def _parse_form_attr(
         msg = (
             f"{tag_name!r} tag arguments after the action name must use "
             f'the key="value" form, got {bit!r}'
+        )
+        raise template.TemplateSyntaxError(msg)
+    if name == "trigger":
+        msg = (
+            f"{tag_name!r} tag posts an action, and trigger= sends a GET filter. Write "
+            f'the filter as <form method="get" {TARGET_ATTR}="<zone>" '
+            f"{TRIGGER_ATTR}={value}> without the tag"
         )
         raise template.TemplateSyntaxError(msg)
     if name in _RESERVED_FORM_ATTRS or name.startswith(_RESERVED_FORM_ATTR_PREFIX):

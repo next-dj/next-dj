@@ -135,10 +135,13 @@ cache: CacheDict = {"public": True, "max_age": 300}
 headers: HeadersDict = {"Permissions-Policy": "camera=()"}
 ```
 
-- `cache` sets `Cache-Control` for this page alone. An int means `public, max-age=<n>`, `False` means `private, no-store`, and a callable with injected parameters decides per request.
+- `cache` sets `Cache-Control` for this page alone. A page is sent as `private` unless a successful GET or HEAD of an open page names `public` or `s_maxage`. An int is an age alone, so `cache = 60` means `private, max-age=60`. `False` means `private, no-store`, and a callable with injected parameters decides per request.
 - `headers` flows down to the pages below, the nearest value wins and `None` removes an inherited one. Caching, CSP and `X-Frame-Options` headers are refused in `headers` with `next.pages.E053`. A page other sites may frame lists them in `frame_ancestors`.
 - A public `cache` needs `next.middleware.SharedCacheGuardMiddleware` first in `MIDDLEWARE`. Without it the page goes out as `private` and `next.pages.E057` reports it.
-- A page behind login, with a guard step or with a `DObject` row never goes out as `public`, and a public `cache` there reports `next.pages.E059`. An age alone, `{"max_age": 60}`, is sent there as written, without `private`, so write `cache = False` on a page that shows the data of one visitor. A layout that reads `request.user` makes every page under it private, and no check reports that.
+- A `cache` never sends a page behind login, with a guard step or with a `DObject` row as `public`, and a public `cache` there reports `next.pages.E059`. Such a page goes out as `private` with or without a `cache`.
+- An age alone, `{"max_age": 60}` like `cache = 60`, lets no CDN keep the page. Name `public` or `s_maxage` for a page that a CDN may keep.
+- A response that `render()` returns with a `Cache-Control` of its own keeps it, so name `private` in it on a page that shows the data of one visitor. A contained render failure makes it `private, no-store`, and the guard makes a shared one `private` when it sets a cookie.
+- A layout that reads `request.user` makes every page under it private, and no check reports that.
 
 ## Mount an app under a prefix
 

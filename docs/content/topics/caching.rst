@@ -4,7 +4,8 @@ Caching and response headers
 ============================
 
 A page response carries headers beside its body, the ``Cache-Control`` a CDN obeys and whatever security header one section of the site needs.
-``page.py`` declares the first through ``cache`` and the second through ``headers``, and the framework keeps a response that shows one visitor out of every shared cache.
+``page.py`` declares the first through ``cache`` and the second through ``headers``.
+A page response is sent ``private`` unless a successful ``GET`` or ``HEAD`` of an open page names ``public`` or ``s_maxage`` in its ``cache``, while a ``Cache-Control`` that ``render()`` names itself stays, see `A response render() returns`_.
 
 .. contents::
    :local:
@@ -22,11 +23,12 @@ cache
    * - Value
      - Response header
    * - An int
-     - ``public, max-age=<n>``, the same reading as ``cache`` in a ``sitemap.py``.
+     - ``private, max-age=<n>``, the reading of ``{"max_age": <n>}``.
    * - ``False``
      - ``private, no-store``.
    * - A ``CacheDict``
      - The directives it names, ``public``, ``max_age``, ``s_maxage``, ``stale_while_revalidate``, ``stale_if_error``, ``immutable``, ``no_store``, ``no_cache``, and ``must_revalidate``, plus the ``vary`` header names.
+       ``private`` comes first where it names neither ``public`` nor ``s_maxage``, so ``{"max_age": 60}`` answers ``private, max-age=60``.
    * - A callable
      - Any of the forms above or ``None``, resolved through dependency injection per request like a ``@context`` callable.
 
@@ -43,14 +45,19 @@ cache
    }
 
 The page answers ``Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=600``.
-The directives are applied through :func:`~django.utils.cache.patch_cache_control` and :func:`~django.utils.cache.patch_vary_headers`, and only on a successful response to a ``GET`` or a ``HEAD``, so a ``POST`` the page answers itself never carries the page's cache.
-A callable ``cache`` runs once ``render()`` has resolved the body, and is skipped for a zone request and for a response ``render()`` returns that is no success or names its own ``Cache-Control``, so a redirect or a 403 from ``render()`` never runs it and the page's own guards answer before an ``Http404`` the callable raises.
+The ``vary`` names join the ``Vary`` header the response already carries.
+A declared ``cache`` applies only to a successful response to a ``GET`` or a ``HEAD``, so a ``POST`` the page answers itself never carries it.
+A callable ``cache`` runs once ``render()`` has resolved the body, and is skipped for a zone request and for a response ``render()`` returns that is neither a success nor a 304 or names its own ``Cache-Control``, so a redirect or a 403 from ``render()`` never runs it and the page's own guards answer before an ``Http404`` the callable raises.
 ``manage.py check`` reports an unknown key, a negative age, a flag that is no bool, and ``public`` together with ``no_store``.
 
 A callable ``cache`` that raises, or returns anything but the forms above, sends the page with ``private, no-store``, since no cache may keep a response whose policy is unknown.
 A render that contained a failure anywhere is sent with ``private, no-store`` as well, whatever its ``cache`` declares, see :ref:`topics-failure-containment`.
 
-A page is shared when its cache lets a CDN keep a copy, through ``public`` or ``s_maxage``.
+HTTP lets a shared cache store every response that does not forbid it, an age alone included, so ``private`` is what keeps a page out of a CDN.
+A page without a ``cache``, or with a ``vary`` alone, is sent ``private``.
+A ``sitemap.py`` and the robots module answer no visitor, so an age that names no visibility is sent ``public`` there, as an int or a ``CacheDict``, and ``"public": False`` keeps it ``private``.
+
+A page is shared when its cache asks a CDN to keep a copy, through ``public`` or ``s_maxage``.
 The checks cannot call a callable ``cache``, so they count its page as one that may be shared and mark it ``(callable cache)`` in the messages.
 A shared page renders so that its HTML is the same for every visitor.
 The CSRF token stays out of the HTML under ``CSRF_DELIVERY="auto"``, see :doc:`/content/security/csrf-and-forms`.
@@ -114,15 +121,25 @@ A response render() returns
 
 A ``render()`` that returns an :class:`~django.http.HttpResponse` keeps every header it set.
 ``headers`` fill only the names it left out, and ``cache`` applies only when the response carries no ``Cache-Control`` of its own and succeeded.
-A redirect, a 404, or any other non-2xx response never receives the declared cache.
+A redirect, a 404, or any other non-2xx response never receives the declared cache, except a 304, which carries the ``Cache-Control`` and the ``Vary`` of the page it confirms, since a cache updates its copy from them.
+Without a ``Cache-Control`` of its own it is sent ``private`` with no age.
+To a ``GET`` or a ``HEAD`` it is sent ``private, no-store`` where the page declares ``cache = False`` or ``no_store``.
+
+The view leaves a ``Cache-Control`` the response names, and the CDN headers beside it, as the author wrote them, on a gated page and beside a CSP nonce too.
+A ``render()`` that names its own on a page for one visitor therefore names ``private`` or ``no-store`` itself.
+A render that contained a failure is still sent ``private, no-store``.
 
 Going private
 -------------
 
 A response a CDN keeps must not carry anything of one visitor, and the framework enforces it at runtime.
 A page never shares its own response.
-A gated page, one that requires a login or a permission, falls under the default login, runs a guard step, or loads a ``DObject`` row at its admission, answers each visitor by who they are, so it is always sent private and the shared form is never offered, which :checkcode:`next.pages.E059` reports for a shared ``cache`` on it.
-Its view stamps the declared cache in the private form, ``private`` in place of ``public`` and ``s-maxage`` with every other directive kept, and leaves the shared form as an offer on the request.
+A gated page, one that requires a login or a permission, falls under the default login, runs a guard step, or loads a ``DObject`` row at its admission, answers each visitor by who they are.
+A successful response of it is sent ``private`` with every other directive of its ``cache`` kept, or ``private`` alone without a ``cache``.
+The shared form is never offered there, and :checkcode:`next.pages.E059` reports a shared ``cache`` on it.
+A response to a method other than ``GET`` or ``HEAD`` that names no ``Cache-Control`` of its own is sent ``private`` with no age.
+
+The view of an open page stamps a shared cache in the private form, ``private`` in place of ``public`` and ``s-maxage`` with every other directive kept, and leaves the shared form as an offer on the request.
 ``next.middleware.SharedCacheGuardMiddleware`` decides once, on the response that leaves the middleware stack, and grants the shared form only when nothing on that response follows the visitor, see `The shared cache guard`_.
 The response stays private, with a warning naming the file logged at most once every ten minutes per page, when any of the following holds.
 
@@ -131,12 +148,14 @@ The response stays private, with a warning naming the file logged at most once e
 - It answers a request that carries an ``Authorization`` header, since a shared copy would reach everyone.
 - Its render minted a CSP nonce, through the framework tags or a template reading ``request.csp_nonce``, since a nonce belongs to one response.
 - Its HTML follows the consent cookie, which ``CONSENT["SERVER_RENDER"] = True`` forces on every page, the shared ones included.
+- Its HTML holds data of one visitor, such as a boundary token bound to that visitor.
 
 The decision is taken on the response object that leaves, so it holds whatever a middleware did on the way out.
 The 304 that ``ConditionalGetMiddleware`` builds copies the ``Cache-Control`` of the page and its cookies, and it is granted or kept private by the same rule as the 200, so ``public`` and ``Set-Cookie`` never leave the server together.
 A ``TemplateResponse`` rendered after the view is judged by what its render left behind.
 A layout that reads ``request.user`` accesses the session and makes every shared page under it private, which the warning makes visible.
-A ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control``, or ``Surrogate-Control`` header a ``render()`` response set is held with the offer and returns only with the grant, since a CDN reads those ahead of ``Cache-Control``, and a response made ``no-store`` loses them.
+A ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control``, or ``Surrogate-Control`` header a ``render()`` response set is held with the offer and returns only with the grant, since a CDN reads those ahead of ``Cache-Control``.
+A page the framework sends ``private`` for any other reason loses them, and so does a response made ``no-store``.
 
 .. _topics-caching-shared-cache-guard:
 
@@ -156,6 +175,7 @@ Every other directive stays, and the rewrite is logged at the FailureLog rate pe
 
 List it first in ``MIDDLEWARE``, so it sees every cookie the stack sets and the response the stack sends.
 A project that uses ``UpdateCacheMiddleware`` lists the guard directly below it, never above it, so Django's cache stores the settled response.
+Django's cache stores no ``private`` response, so of the responses the framework stamps it keeps only those of the pages that name a shared cache.
 :checkcode:`next.pages.E058` reports any other middleware above the guard, and ``UpdateCacheMiddleware`` below it.
 
 .. code-block:: python

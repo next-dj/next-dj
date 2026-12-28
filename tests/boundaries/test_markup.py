@@ -26,7 +26,10 @@ from next.boundaries.markup import (
 from tests.support.boundaries import RecordingErrorUI, defer_errors, raising
 
 
-STAMP = 'id="b" data-next-boundary="b" data-next-state="error" data-next-error="error"'
+STAMP = (
+    'id="b" data-next-boundary="b" data-next-state="error" data-next-error="error" '
+    "data-next-adopted"
+)
 
 
 class TestWrapperTag:
@@ -152,7 +155,7 @@ class TestAdoptedRoot:
     @pytest.mark.parametrize(
         ("body", "found"),
         [
-            ("", "0 root elements"),
+            ("\n", "0 root elements"),
             ("<!-- only a note -->", "0 root elements"),
             ("<tr></tr><tr></tr>", "2 root elements"),
             ("text", "loose text"),
@@ -170,6 +173,27 @@ class TestAdoptedRoot:
         (record,) = [r for r in caplog.records if r.name == "next.boundaries"]
         assert found in record.getMessage()
         assert "a boundary" in record.getMessage()
+
+    def test_an_empty_body_leaves_the_placeholder_and_no_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        assert wrapped(None, "b", ErrorKind.ERROR, "") == (
+            f"<template {STAMP}></template>"
+        )
+        assert caplog.records == []
+
+    @pytest.mark.parametrize("detail", [True, False], ids=["detail", "no-detail"])
+    def test_debug_shows_the_traceback_alone_for_an_empty_error_ui(
+        self, *, detail: bool
+    ) -> None:
+        with override_settings(DEBUG=True), defer_errors(DEBUG_DETAIL=detail):
+            html = contain(
+                Boundary("row", Addressing.COMPONENT),
+                raising(ValueError("x")),
+                RecordingErrorUI("", tag=None),
+            )
+        assert ('data-next-error-detail="Traceback' in html) is detail
+        assert "root elements" not in html
 
     def test_debug_names_the_site_in_the_placeholder(self) -> None:
         with override_settings(DEBUG=True):
@@ -192,7 +216,7 @@ class TestAdoptedRoot:
             html = contain(
                 Boundary("row", Addressing.COMPONENT),
                 raising(ValueError("x")),
-                RecordingErrorUI("", tag=None),
+                RecordingErrorUI("loose", tag=None),
             )
         detail = html.split('data-next-error-detail="')[1]
         assert detail.startswith("The error UI of the component &#x27;row&#x27;")
@@ -214,7 +238,7 @@ class TestAdoptedRoot:
         html = contain(
             Boundary("row", Addressing.COMPONENT),
             raising(ValueError()),
-            RecordingErrorUI("", tag=None),
+            RecordingErrorUI("loose", tag=None),
         )
         assert html.startswith('<template id="b-')
         assert "data-next-error-detail" not in html
@@ -263,11 +287,33 @@ class TestSharedMarkup:
         )
 
     @override_settings(DEBUG=True)
-    def test_failed_under_debug_shows_the_digest_and_the_detail(self) -> None:
-        error = DebugBoundaryFailure(ErrorKind.ERROR, "d1", None, False, "line", "text")
+    @pytest.mark.parametrize(
+        ("traceback", "detail"), [("text", "text"), ("", "line")], ids=["raised", "not"]
+    )
+    def test_failed_under_debug_shows_the_digest_and_the_detail(
+        self, traceback: str, detail: str
+    ) -> None:
+        error = DebugBoundaryFailure(
+            ErrorKind.ERROR, "d1", None, False, "line", traceback
+        )
         assert failed("span", ' id="b"', error, "E", site="s") == (
             '<span id="b" data-next-state="error" data-next-error="error" '
-            'data-next-error-digest="d1" data-next-error-detail="text">E</span>'
+            f'data-next-error-digest="d1" data-next-error-detail="{detail}">E</span>'
+        )
+
+    @override_settings(DEBUG=True)
+    @pytest.mark.parametrize(
+        ("traceback", "shown"), [("text", "<pre>text</pre>"), ("", "")]
+    )
+    def test_a_block_wrapper_shows_the_line_once(
+        self, traceback: str, shown: str
+    ) -> None:
+        error = DebugBoundaryFailure(
+            ErrorKind.TIMEOUT, "d1", None, False, "slow", traceback
+        )
+        assert failed("div", ' id="b"', error, "E", site="s").endswith(
+            f"E<details open data-next-error-detail><summary>slow</summary>{shown}"
+            "</details></div>"
         )
 
     @override_settings(DEBUG=True)

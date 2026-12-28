@@ -33,6 +33,7 @@ import {
   resolveUrl,
 } from "./protocol";
 import type { Diagnostics, Fire, WireTransport } from "./protocol";
+import { asked, targetZone } from "./submit";
 import type { VisibilityAdapter } from "./sse";
 import type { Clock, WireRequest } from "./wire";
 import type { Zones, ZonesFactory } from "./zones";
@@ -112,7 +113,7 @@ export interface Triggers {
    * A failed load of the zones chunk settles it too, and a later landing sends the GETs.
    */
   refresh(names: string): Promise<void>;
-  submission(form: HTMLFormElement, submitter?: Element | null): Submission;
+  submission(form: HTMLFormElement, submitter?: HTMLElement | null): Submission;
   /** Carry the pending marks of a form through one send, the submit events around it. */
   pending<T extends { status: string } | void>(
     form: HTMLFormElement,
@@ -133,11 +134,6 @@ export type Watch = (el: Element, send: () => Sent) => void;
 /** The transport a form's requests ride, `any` letting them over the open socket. */
 export function transportOf(form: Element): WireTransport {
   return form.getAttribute(ATTR_TRANSPORT) === "any" ? "any" : "http";
-}
-
-/** The zone an interactive element targets, named on itself or an ancestor. */
-export function targetZone(el: Element): string | undefined {
-  return el.closest(`[${ATTR_TARGET}]`)?.getAttribute(ATTR_TARGET) ?? undefined;
 }
 
 /** Build the trigger handlers over the given seams. */
@@ -190,8 +186,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     // A submitter asking for another method or browsing context posts natively.
     const method = submitter?.getAttribute("formmethod") ?? "post";
     if (method.toLowerCase() !== "post") return;
-    if (!inPlace(submitter?.getAttribute("formtarget") ?? form.getAttribute("target")))
-      return;
+    if (!inPlace(asked(form, submitter, "target"))) return;
     // Intercept as a partial mutation under the lock of the form instance. Without the
     // runtime the form posts natively, so this is the enhancement, never the only path.
     const submitted = submission(form, submitter);
@@ -237,19 +232,16 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     }
   }
 
-  function submission(form: HTMLFormElement, submitter?: Element | null): Submission {
+  function submission(
+    form: HTMLFormElement,
+    submitter?: HTMLElement | null,
+  ): Submission {
     // A submit cancels its own validation, the debounce armed on blur as much as the
     // request already sent, so no late answer morphs the form over this response.
     forms?.cancel(form);
-    // The pressed button's formaction overrides the form's, as on a native submit.
-    const raw =
-      submitter?.getAttribute("formaction") ?? form.getAttribute("action") ?? "";
+    const raw = asked(form, submitter, "action");
     // An unparsable action stays as it is spelled, which its sender refuses.
     const url = actionUrl(raw, doc) ?? raw;
-    const body = new FormData(form);
-    // A native submit carries the pressed button, so replay its name onto the body.
-    const name = submitter?.getAttribute("name") ?? "";
-    if (name !== "") body.append(name, submitter?.getAttribute("value") ?? "");
     return {
       url,
       method: "POST",
@@ -260,7 +252,8 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       zone: targetZone(form),
       // The form's own key, so the response morphs this instance.
       key: form.getAttribute(ATTR_KEY),
-      body,
+      // The pressed button goes with the fields, as on a native submit.
+      body: new FormData(form, submitter),
       transport: transportOf(form),
     };
   }
@@ -363,7 +356,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       activated.add(el);
       watch(el, () => paginate(el, zone));
     }
-    // A page with no validated form or trigger never fetches the forms.
+    // A page with no validated form or filter never fetches the forms.
     if (!forms && deps.forms && matching(root, FORMS).length > 0) {
       const started = epoch;
       deps.forms.whenLoaded((factory) => {

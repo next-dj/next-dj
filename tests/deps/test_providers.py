@@ -13,6 +13,7 @@ from next.consent.providers import ConsentProvider
 from next.deps import (
     READS_EVERY,
     READS_NOTHING,
+    ContextReads,
     DependencyResolver,
     ParameterProvider,
     RegisteredParameterProvider,
@@ -493,8 +494,6 @@ class TestStaticReads:
             FormProvider,
             HttpRequestProvider,
             QueryParamProvider,
-            UrlByAnnotationProvider,
-            UrlKwargsProvider,
         ],
     )
     def test_a_provider_filled_from_the_request_reads_nothing(
@@ -502,6 +501,21 @@ class TestStaticReads:
     ) -> None:
         provider = provider_class.__new__(provider_class)
         assert provider.static_reads(_PARAM) is READS_NOTHING
+
+    @pytest.mark.parametrize(
+        ("provider_class", "annotation", "segment"),
+        [
+            pytest.param(UrlKwargsProvider, int, "value", id="by-name"),
+            pytest.param(UrlByAnnotationProvider, DUrl[int], "value", id="marker"),
+            pytest.param(UrlByAnnotationProvider, DUrl["pk", int], "pk", id="named"),
+        ],
+    )
+    def test_a_url_provider_names_the_segment_it_reads(
+        self, provider_class: type, annotation: object, segment: str
+    ) -> None:
+        param = _PARAM.replace(annotation=annotation)
+        found = provider_class().static_reads(param)
+        assert found == ContextReads(segments=frozenset({segment}))
 
     def test_a_registered_provider_may_read_every_key(
         self, silent_provider: type[RegisteredParameterProvider]

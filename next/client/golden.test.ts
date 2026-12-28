@@ -456,7 +456,8 @@ describe("golden document chunks apply as the stream reader lands them", () => {
     expect(boundary().getAttribute(ATTR_STATE)).toBe("error");
     expect(boundary().getAttribute(ATTR_ERROR)).toBe("timeout");
     expect(boundary().getAttribute(ATTR_DIGEST)).toBe("c0ffee");
-    expect(boundary().textContent).toBe("timed out");
+    expect(boundary().querySelector("p")!.textContent).toBe("timed out");
+    expect(boundary().querySelector("summary")!.textContent).toBe("slow");
   });
 
   it("nested fills a row boundary its parent's template brought in", async () => {

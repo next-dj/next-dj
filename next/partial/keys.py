@@ -6,6 +6,7 @@ Frozen wire contract mirrored in next/client/protocol.ts and apply.ts.
 from typing import Final
 
 from next.wire import (
+    ADOPTED_ATTR,
     ASSET_ATTR,
     BOUNDARY_ATTR,
     BOUNDARY_KEY_ATTR,
@@ -153,19 +154,16 @@ VALIDATE_ATTR: Final = "data-next-validate"
 """The form attribute naming the fields validated as they change."""
 
 TRIGGER_ATTR: Final = "data-next-trigger"
-"""The form attribute naming the event that submits it for validation."""
+"""The attribute naming the input event a GET filter form is sent on."""
 
 DEBOUNCE_ATTR: Final = "data-next-debounce"
-"""The form attribute holding the wait before a validation request."""
+"""The attribute holding the wait before a validation or a filter request."""
 
 TRIP_ATTR: Final = "data-next-token"
 """The attribute holding the token a client-trip or retry wrapper fetches with."""
 
 CARRIER_ATTR: Final = "data-next-carrier"
 """The `place:name` a client-trip wrapper sends its token in, other than the header."""
-
-ADOPTED_ATTR: Final = "data-next-adopted"
-"""The mark of a wrapper the root of its content replaces as it settles."""
 
 SNAPSHOT_ATTR: Final = "data-next-snapshot"
 """The mark of a client-trip wrapper the router fetches again as it restores a page."""

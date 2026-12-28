@@ -32,6 +32,7 @@ from next.pages.protocol import page_protocol
 from next.pages.responses import (
     finish_response,
     finish_zone_response,
+    is_page,
     never_store,
     prepare_page_render,
     response_policy,
@@ -68,7 +69,6 @@ if TYPE_CHECKING:
     from .kinds import Classify
 
 
-_SUCCESS: Final = range(200, 300)
 _PAIR: Final = 2
 _ANSWERED: Final = (
     Http404,
@@ -240,7 +240,7 @@ def _finish(
 ) -> HttpResponseBase:
     """Set the page headers on `response`, then pass it through every finish point.
 
-    What `render()` built varies on the partial headers once stored, a zone never is.
+    A whole page `render()` built varies on the partial headers as a composed one does.
     """
     request, kind, policy = call.request, call.kind, call.policy
     built = call.source is ResponseSource.BUILT
@@ -256,7 +256,8 @@ def _finish(
         finish_zone_response(response, policy, request)
     else:
         finish_response(response, policy, request, call.file_path)
-        if kind is RequestKind.PAGE and (not built or _stored(response)):
+        whole = not response.streaming and is_page(response)
+        if kind is RequestKind.PAGE and (not built or whole):
             set_partial_vary(response)
     for finish in points.finish:
         response = finish(call, response)
@@ -271,15 +272,6 @@ def _failed(response: HttpResponseBase) -> None:
     status = None if response.streaming else degraded_status()
     if status is not None:
         response.status_code = status
-
-
-def _stored(response: HttpResponseBase) -> bool:
-    """Whether a browser may store a successful `response` a full page returned."""
-    return (
-        isinstance(response, HttpResponse)
-        and response.status_code in _SUCCESS
-        and response.has_header("Cache-Control")
-    )
 
 
 def _finished(

@@ -18,7 +18,7 @@ from next.components.trip import (
     token_overrides,
 )
 from next.diagnostics import FailureLog
-from next.pages.responses import mark_bound_render
+from next.pages.responses import mark_personal_render
 from next.partial.keys import CARRIER_ATTR, TRIP_ATTR
 from next.requests import next_of, root_of
 
@@ -97,13 +97,13 @@ def claims_for(request: HttpRequest, trip: TripInput, limit: int) -> BoundaryCla
 
 
 def mint(request: HttpRequest, trip: TripInput) -> str:
-    """Mint the token of one call, a bound one making the response private."""
+    """Mint the token of one call, a bound one keeping its response private."""
     backend = defer_manager.tokens()
     overrides = token_overrides(trip.info)
     claims = claims_for(request, trip, backend.prop_limit(overrides))
     token = backend.issue(request, claims, tokens=overrides)
     if backend.bound(request, overrides):
-        mark_bound_render(request)
+        mark_personal_render(request)
     return token
 
 

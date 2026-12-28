@@ -54,7 +54,8 @@ FLUSHING_GZIP: Final = (6, 1)
 
 logger = logging.getLogger(__name__)
 
-_SKIPPED_STATUSES: Final = frozenset({204, 206, 304})
+_NOT_MODIFIED: Final = 304
+_SKIPPED_STATUSES: Final = frozenset({204, 206, _NOT_MODIFIED})
 _FIRST_FINAL_STATUS: Final = 200
 _NO_TRANSFORM: Final = "no-transform"
 _FILE: Final = "file_to_stream"
@@ -322,6 +323,19 @@ def eligible(
     return (media != EVENT_STREAM or events) and compressible(media, settings)
 
 
+def _confirms(response: HttpResponseBase, settings: CompressionSettings) -> bool:
+    """Whether `response` is a 304 whose `Vary` replaces the one of a stored copy.
+
+    The copy may be encoded, so a cache that updates it has to keep asking the coding.
+    """
+    return (
+        response.status_code == _NOT_MODIFIED
+        and settings.enabled
+        and response.has_header("Vary")
+        and getattr(response, OPT_OUT, True) is not False
+    )
+
+
 def encodes_documents(settings: CompressionSettings) -> bool:
     """Whether next.dj encodes a document stream, itself or through its middleware."""
     return (
@@ -528,6 +542,8 @@ def _plan(
     The response comes back as is when nothing is left to compress.
     """
     settings = compression_settings()
+    if _confirms(response, settings):
+        patch_vary_headers(response, ("Accept-Encoding",))
     if isinstance(response, StreamingHttpResponse):
         streamed = compression_manager.negotiated(
             request, response, events=settings.sse

@@ -129,11 +129,23 @@ def normalise_route_name(raw_name: str) -> str:
     return raw_name.replace("-", "_")
 
 
+def captured_names(trail: str) -> tuple[str, ...]:
+    """Return the URL kwarg names the brackets of `trail` capture, repeats included."""
+    found = (
+        match["wild"] or match["param"]
+        for match in ROUTE_BRACKET_PATTERN.finditer(trail)
+    )
+    return tuple(
+        normalise_route_name(name.rpartition(":")[2].strip()) for name in found
+    )
+
+
 __all__ = [
     "INTERCEPT_PATTERN",
     "ROUTE_BRACKET_PATTERN",
     "ROUTE_GROUP_PATTERN",
     "InterceptPage",
+    "captured_names",
     "is_dynamic_trail",
     "is_intercept_name",
     "is_route_group",

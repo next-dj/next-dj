@@ -32,6 +32,6 @@
 </article>
 
 <div class="mt-8 grid gap-8 lg:grid-cols-2">
-  {% component "rail" by="category" title="More in this category" %}
-  {% component "rail" by="price" title="At a similar price" %}
+  {% component "rail" product=product by="category" title="More in this category" %}
+  {% component "rail" product=product by="price" title="At a similar price" %}
 </div>

@@ -65,7 +65,7 @@ def notes(q: DQuery[str] = "", scope=Depends("scope")) -> list[Note]:
 {% endzone %}
 ```
 
-Typing sends a GET of the page URL that names the zone. The page access rule runs, then only the context callables the zone reads, and the answer replaces the zone. The address bar follows the query. Without JavaScript the form is an ordinary GET form, so the filter belongs in the context callable and nowhere else. Enter in the field submits that ordinary form and loads the page with the same result.
+Typing sends a GET of the page URL that names the zone. The page access rule runs, then only the context callables the zone reads, and the answer replaces the zone. The address bar follows the query. Without JavaScript the form is an ordinary GET form, so the filter belongs in the context callable and nowhere else. Enter in the field and a submit button of the form send the same zone GET at once, as long as the `action` is the page the form stands on. They need `data-next-target` alone, so a form without `data-next-trigger` does the same on submit. With another `action` they open that page, so a search field in the site header needs no script.
 
 ## Declare a zone
 
@@ -271,7 +271,7 @@ The last column of the ordering is unique and no column is nullable. The pager o
 
 ## Attributes you write by hand
 
-- On a GET form: `data-next-target`, `data-next-trigger` with `input` or `change`, and `data-next-debounce` in milliseconds.
+- On a GET form: `data-next-target`, and to send it before the submit `data-next-trigger` with `input` or `change` and `data-next-debounce` in milliseconds. `{% form trigger=... %}` raises `TemplateSyntaxError`, because the tag posts an action, so write a filter as a plain `<form method="get">`.
 - On a list row: `data-next-key`.
 - On a link: `data-next-layer` and `data-next-accepted`. In a modal: `data-next-dismiss` on a close control.
 - `data-next-confirm="Delete this note?"` on a link or a submit button asks before the request leaves.
@@ -290,7 +290,7 @@ The last column of the ordering is unique and no column is nullable. The pager o
 - A `<script>` in patched HTML never runs. Co-located component scripts load, and code binds with `Next.partial.onMount`, see [assets-and-javascript.md](assets-and-javascript.md).
 - A page whose body comes from `render()` has no zones and answers 400. Give it a `template.djx`.
 - A zone update restores the markup of the server, so a class that a script added to an element is gone.
-- htmx on a `{% form %}` works beside the runtime, which leaves alone a submit that htmx has taken. Elements that the router or a patch brings need `Next.partial.onMount("[hx-post]", (el) => htmx.process(el))`. Prefer zones.
+- htmx on a `{% form %}` works beside the runtime, which leaves alone a submit that htmx has taken. Add `hx-push-url="false"` to a form with `hx-boost`, or a refused submit leaves the dispatch URL in the address bar. Add `hx-sync="this:drop"`, or a double click posts twice. Elements that the router or a patch brings need `Next.partial.onMount("[hx-boost],[hx-post]", (el) => htmx.process(el))`. Prefer zones.
 
 ## Verify
 

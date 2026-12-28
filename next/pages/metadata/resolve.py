@@ -27,7 +27,7 @@ from next.diagnostics import FailureLog, exception_text
 from next.pages.errors import PageMetadataRequestError, PageMetadataShapeError
 from next.paths import PAGE_MARK, Homes, normal_path, path_mark
 from next.ports import route_access_slot
-from next.requests import held_next, next_of
+from next.requests import RequestNext, next_of
 from next.site import SiteOriginError, site_indexable, site_origin
 from next.site.headers import CLOSED_ROBOTS
 
@@ -704,9 +704,8 @@ def publish_metadata(request: HttpRequest, resolved: ResolvedMetadata) -> None:
     next_of(request).metadata = resolved
 
 
-def published_metadata(request: HttpRequest | None) -> ResolvedMetadata | None:
-    """Return the resolve a render published on `request`, if one ran."""
-    held = held_next(request)
+def published_metadata(held: RequestNext | None) -> ResolvedMetadata | None:
+    """Return the resolve a render published on `held`, the `request.next`, if any."""
     return None if held is None else held.metadata
 
 

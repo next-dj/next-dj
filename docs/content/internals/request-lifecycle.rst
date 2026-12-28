@@ -79,7 +79,7 @@ When the module exposes a ``render`` function the view calls it before context r
 ``render`` may return a string body or an ``HttpResponseBase`` that short-circuits the layout and asset pipelines.
 When the body comes from the ``template`` attribute or a ``template.djx`` file the view reads that source as a plain string.
 The view then reads the response policy of the page, the ``cache`` of its ``page.py`` and the ``headers`` of every ``page.py`` along its chain, memoised per module reload.
-A callable ``cache`` runs through the render's dependency cache, and is skipped when the response ``render()`` returned is no success or names its own ``Cache-Control``.
+A callable ``cache`` runs through the render's dependency cache, and is skipped when the response ``render()`` returned is neither a success nor a 304 or names its own ``Cache-Control``.
 A policy that lets a shared cache keep the response defers the CSRF token under ``CSRF_DELIVERY="auto"`` and marks the render shared, so the forms carry no token and a ``Consent`` parameter reads an undecided visitor.
 After the body is in hand the view builds the render context and runs every ``@context`` function in order.
 Captured URL kwargs from the matched route are seeded into the context dict before any ``@context`` function runs.
@@ -239,13 +239,14 @@ The partial set is the list of ``X-Next-*`` request headers that the end of this
      - ``Vary``
      - ``X-Robots-Tag``
    * - Full page
-     - The declared ``cache`` on a successful ``GET`` or ``HEAD``.
+     - The declared ``cache`` on a successful ``GET`` or ``HEAD``, with ``private`` ahead of it.
+       ``private`` alone on a page that declares none and on an answer to another method.
        ``private, no-store`` when the render contained a failure.
      - The partial set, plus ``Cookie`` when the HTML followed the consent cookie.
      - ``noindex, nofollow`` on a site closed to search, otherwise the robots directives of the page when they block.
        None on a status of 400 or above.
    * - Full page with a shared ``cache``
-     - The private form, which ``SharedCacheGuardMiddleware`` turns into the shared form when the response follows no visitor.
+     - The private form, which ``SharedCacheGuardMiddleware`` turns into the shared form when the page is open and the response follows no visitor.
      - As a full page.
      - As a full page.
    * - Zone response
@@ -253,8 +254,9 @@ The partial set is the list of ``X-Next-*`` request headers that the end of this
      - The partial set.
      - ``noindex, nofollow`` on a site closed to search, never the robots of the page.
    * - Response a ``render()`` returns
-     - Its own value, or the declared ``cache`` when it names none.
-     - ``Cookie`` as a full page, and the partial set only on a success that carries ``Cache-Control``.
+     - Its own value.
+       When it names none, a success and a 304 take the one of a full page, and any other status takes ``private`` or ``private, no-store`` with no age.
+     - ``Cookie`` as a full page, and the partial set only on an ``HttpResponse`` that is a success or a 304.
      - ``noindex, nofollow`` on a site closed to search, otherwise its own value or the static robots directives of the page when they block.
        The framework adds none on a status of 400 or above.
    * - Response a ``render()`` returns to a zone request
@@ -264,9 +266,13 @@ The partial set is the list of ``X-Next-*`` request headers that the end of this
 
 The view stamps the policy in a fixed order.
 The ``headers`` go on first, and a header the response already set wins.
-The ``cache`` of a successful ``GET`` or ``HEAD`` follows, then a final step sets ``X-Robots-Tag`` and ``Vary: Cookie``.
+A response without a ``Cache-Control`` of its own then takes the private form of the ``cache`` of a successful ``GET`` or ``HEAD``, or ``private`` alone.
+A ``GET`` or ``HEAD`` that is neither a success nor a 304 takes no age, and ``private, no-store`` where the page declares ``cache = False`` or ``no_store``.
+A final step sets ``X-Robots-Tag`` and ``Vary: Cookie``.
 The failure mark ``private, no-store`` comes last, so a callable ``SITE["INDEXABLE"]`` that fails while the robots header is computed still keeps the response out of every cache.
-A lazily rendered ``TemplateResponse`` runs the final step in a post-render callback, so the robots its head published reach the header.
+A lazily rendered ``TemplateResponse`` runs the final step in a post-render callback, where a status that left the success range drops the age.
+The guard reads the nonce and the token later, so what the template read still keeps a shared page private.
+Wherever the framework stamps ``private`` it removes the ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control``, and ``Surrogate-Control`` headers, which a CDN reads first.
 
 The view never stamps a shared ``cache`` in its shared form.
 It stamps the private form and leaves the shared form on the request as an offer.
@@ -286,7 +292,7 @@ The view of a page in the protocol then stamps the partial ``Vary`` set on the f
 A page outside the protocol sends none of it.
 The header names ``X-Next-Request``, ``X-Next-Zone``, ``X-Next-Merge``, ``X-Next-Version``, ``X-Next-Boundary``, ``X-Next-Navigate``, ``X-Next-Layouts``, and ``X-Next-Prefetch``, because a full page and a zone envelope answer the same URL and a shared cache that ignores those headers would serve one where the other belongs.
 A project using no partial rendering therefore still ships those names on every file-routed HTML response of a page in the protocol, which narrows what a shared cache may reuse across clients that send different values.
-A response a ``render`` function returns itself receives the stamp only when it succeeds and carries ``Cache-Control``, because a browser could otherwise serve a stored copy in place of a zone fetch, while a redirect or an uncached answer is left alone.
+An ``HttpResponse`` with a 2xx or a 304 status that a ``render`` function returns itself receives the stamp too, because a browser could otherwise serve a stored copy in place of a zone fetch, while a redirect or a streaming response is left alone.
 See :doc:`/content/ref/partial-protocol` for the request headers behind that set and what a shared cache does with them.
 
 Form submission path
@@ -365,6 +371,7 @@ A page that admitted a request keeps a grant on ``request.next``, held by ``next
 The grant holds what each guard step returned and the rows a visit loaded, and a context render that follows takes those values in place of a second call, the view after its guard steps and the re-render of an invalid submission alike.
 A form dispatch drops the values right before its handler runs and keeps the verdict, so a zone morph or a re-render after the handler calls every callable again and shows what the handler wrote, while the page is not asked for its admission again.
 A guard step that refuses on that later render, such as one whose row the handler deleted, answers as it does on a visit.
+No render runs a callable of the section over an intercepting page, so where that section passes a check down the render context of the page first asks what its admission asks, the section included, and takes the answers in place of a second call.
 
 The GET rows run the routed view, so a ``render`` function runs with its arguments resolved and a response it returns short-circuits everything after it.
 The view asks the rule and runs the guard steps before it reads the page and before the blocks of the request open, so the order is the rule, the guard steps, then the body on every row, and a refusal opens no transaction.

@@ -122,7 +122,8 @@ Cached pages
 ------------
 
 A nonce is meant to be unique per response, and a page a CDN caches would repeat the one nonce its copy was rendered with for every visitor who receives that copy.
-The framework therefore treats a minted nonce as one visitor's, and a response whose render carries one is sent with ``Cache-Control: private`` even when its ``cache`` lets a shared cache keep it.
+The framework therefore treats a minted nonce as one visitor's, and a page whose render read one is sent with ``Cache-Control: private``, without a ``cache`` and even when its ``cache`` lets a shared cache keep it.
+A response of ``render()`` that names its own ``Cache-Control`` keeps it, so one that carries a nonce names ``private`` itself.
 While a nonce is active, ``manage.py check`` warns about every page whose ``cache`` a CDN may hold, since none of them reaches the edge.
 A site that caches pages on a CDN sets ``CSP_NONCE`` to ``False`` and admits its scripts by hash or by source instead, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 

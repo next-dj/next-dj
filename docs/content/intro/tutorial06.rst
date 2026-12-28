@@ -66,6 +66,7 @@ It is a plain ``GET`` form that names the zone it updates.
 ``data-next-target`` names the zone to update.
 ``data-next-trigger="input"`` auto-submits the form as the visitor types.
 ``data-next-debounce="300"`` waits 300 ms after the last keystroke before sending one request.
+The action of the form is the page the form is on, so Enter in the field sends that request at once, see :ref:`topics-partial-rendering-filter`.
 
 The page reads the query and filters the list.
 Update ``notes/pages/page.py`` so the ``notes`` context honours ``q``, and publish the current query for the input value.

@@ -13,6 +13,7 @@ from next.assets.runtime import BUNDLE_NOTES
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import DebugBoundaryFailure, ErrorKind
 from next.boundaries.ids import response_id_of
+from next.boundaries.markup import identity
 from next.defer.markers import Added, Merged
 from next.diagnostics import FailureLog
 from next.partial import keys
@@ -119,13 +120,13 @@ class Payloads:
         response_id = response_id_of(ident)
         self._wrappers.update(wrappers(rendered.html, response_id))
         body = strip(rendered.html, response_id)
-        tag, attributes = self._wrappers.get(ident, ("div", ""))
+        tag, attributes = self._wrappers.get(ident) or ("div", identity(ident))
         element = closed(
             tag, attributes, body, rendered.kind, rendered.failure, rendered.retry
         )
         patches = Patches(self._request)
         target = {keys.BOUNDARY: ident}
-        if tag is None:
+        if tag is None or rendered.kind is not None:
             patches.replace(target, element)
         else:
             patches.inner(target, _inner(tag, element))

@@ -150,10 +150,10 @@ Such a class cannot be built, so the first partial response raises at its build.
 E_INTERCEPT_FORM_WITHOUT_ZONE: Final = CheckCode("next.partial.E023")
 """An intercept page renders a `{% form %}` of its own action without a `zone=`.
 
-The name is a literal, the action belongs to the `page.py` of the intercept, and the
-joined context of the intercept runs a guard step or loads a `DObject` row. Only a form
-with `zone=` sends `X-Next-Zone`, so dispatch finds no intercept serving the POST from
-the modal and refuses it with a 403 before the handler runs.
+The name is a literal, the action belongs to the `page.py` of the intercept, and its
+joined context, or what the pages above its marker pass down, runs a guard step or loads
+a `DObject` row. Only a form with `zone=` sends `X-Next-Zone`, so dispatch finds no
+intercept serving the POST of the modal and refuses it with a 403, the handler unrun.
 """
 
 E_ZONE_OUTSIDE_PROTOCOL: Final = CheckCode("next.partial.E024")

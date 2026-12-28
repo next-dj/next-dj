@@ -140,6 +140,7 @@ class ContextRender(PageContainment):
         """
         cache = render_dep_cache(request) if dep_cache is None else dep_cache
         kwargs = url_kwargs or {}
+        self._context_manager.ask_again(file_path, request, kwargs, cache)
         if self.awaits(file_path):
             return bridged_scope(
                 cache,
@@ -279,6 +280,7 @@ class ContextRender(PageContainment):
             return self.build_render_context(
                 file_path, request, kwargs, dep_cache=dep_cache, reads=reads
             )
+        self._context_manager.ask_again(file_path, request, kwargs, dep_cache)
         if self.awaits(file_path):
             return bridged_scope(
                 dep_cache,

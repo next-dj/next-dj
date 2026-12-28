@@ -1,10 +1,19 @@
 """The dependency graph the context callables of an async page render run along."""
 
 from .blame import Blame, blame, blaming, groups_at
-from .compile import ContextGraph, Selection, closure, compile_graph, select
+from .compile import (
+    ContextGraph,
+    Selection,
+    closure,
+    compile_graph,
+    publishers,
+    readable,
+    select,
+)
 from .merge import (
     ContextCycle,
     RunOrder,
+    SectionOrder,
     Step,
     keyless_result,
     keyless_shape_error,
@@ -22,6 +31,7 @@ __all__ = [
     "LocalAccessor",
     "Phase",
     "RunOrder",
+    "SectionOrder",
     "Selection",
     "Step",
     "acollect",
@@ -35,6 +45,8 @@ __all__ = [
     "keyless_result",
     "keyless_shape_error",
     "merged",
+    "publishers",
+    "readable",
     "refuse_cycle",
     "register_local_accessor",
     "run_phase",

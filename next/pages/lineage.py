@@ -8,10 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import takewhile
-from typing import TYPE_CHECKING
+from operator import eq
+from typing import TYPE_CHECKING, Self
 
 from next.caches import ROUTES, PageCache
-from next.grammar import is_intercept_name
+from next.grammar import captured_names, is_intercept_name, is_route_group
 from next.intercept import intercepts
 
 from .paths import page_path_info
@@ -47,14 +48,41 @@ class LinePage:
 
 
 @dataclass(frozen=True, slots=True)
+class HostSection:
+    """The section a marked directory sits in, whose checks answer for its intercepts.
+
+    `file` is the page it serves. Of the URL kwargs, only the URL of the section
+    captures the `lost` ones and only the URL of the target the `foreign` ones.
+    """
+
+    file: Path
+    lost: frozenset[str]
+    foreign: frozenset[str]
+
+    @classmethod
+    def over(cls, file: Path, target: Path) -> Self:
+        """Return the section `file` serves, over an intercept of `target`.
+
+        A segment both URLs start with holds one value for both, so its kwarg is shared.
+        """
+        held, aimed = _segments(file), _segments(target)
+        same = sum(takewhile(bool, map(eq, held, aimed)))
+        lost = frozenset(captured_names("/".join(held[same:])))
+        foreign = frozenset(captured_names("/".join(aimed[same:])))
+        return cls(file, lost, foreign)
+
+
+@dataclass(frozen=True, slots=True)
 class Lineage:
     """The line of one page, outermost first and the page itself last.
 
-    `target` names the page an intercept serves over, `None` for a routed page.
+    `target` names the page an intercept serves over, `None` for a routed page, and
+    `above` the files over its marker, which give it their checks and no context.
     """
 
     pages: tuple[LinePage, ...]
     target: Path | None
+    above: tuple[Path, ...] = ()
 
 
 # Bounded since a router may name page paths without end, stamped by the table version.
@@ -86,11 +114,17 @@ def _build(file_path: Path) -> Lineage:
     if rule is None:
         return Lineage((*_ancestors(chain, len(chain)), own), None)
     target = rule.target_file
-    above = page_path_info(target).ancestors[:0:-1]
-    base = tuple(LinePage(path, -1, LineRole.INHERITED) for path in above)
+    outer = page_path_info(target).ancestors[:0:-1]
+    base = tuple(LinePage(path, -1, LineRole.INHERITED) for path in outer)
     marked = sum(1 for _ in takewhile(_unmarked, chain))
     carried = _ancestors(chain, marked) if marked < len(chain) else ()
-    return Lineage((*base, LinePage(target, -1, LineRole.BASE), *carried, own), target)
+    line = (*base, LinePage(target, -1, LineRole.BASE), *carried, own)
+    return Lineage(line, target, chain[:marked:-1])
+
+
+def _segments(file: Path) -> tuple[str, ...]:
+    """Return the directories of `file` its URL shows, the route groups left out."""
+    return tuple(name for name in file.parent.parts if not is_route_group(name))
 
 
 def _ancestors(chain: tuple[Path, ...], depth: int) -> tuple[LinePage, ...]:
@@ -106,4 +140,4 @@ def _unmarked(path: Path) -> bool:
     return not is_intercept_name(path.parent.name)
 
 
-__all__ = ["LinePage", "LineRole", "Lineage", "lineage"]
+__all__ = ["HostSection", "LinePage", "LineRole", "Lineage", "lineage"]

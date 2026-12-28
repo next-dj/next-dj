@@ -107,7 +107,7 @@ Framework machinery.
    ``REQUEST_ID`` is the ``X-Next-Request-Id`` header name and lives in ``next.partial.headers``.
    ``PartialIntent`` and ``MergeMode`` live in ``next.partial.headers``.
    ``VARY_HEADERS`` is the tuple of request headers a partial-capable URL negotiates on, and ``set_partial_vary(response)`` stamps it, both in ``next.partial.headers``.
-   A response ``render()`` returns gets the set only when it is a successful ``HttpResponse`` that carries ``Cache-Control``, so any other one calls ``set_partial_vary`` when the same URL also answers partial requests.
+   A response ``render()`` returns gets the set only when it is an ``HttpResponse`` with a 2xx or a 304 status, so any other one calls ``set_partial_vary`` when the same URL also answers partial requests.
 
    ``ActionRef``, ``shape_validate``, and ``drain_messages`` live in ``next.partial.shaping``.
    ``served_target(request, page_path)`` of ``next.partial.shaping.targets`` returns the page serving the zones of a form POST over its origin page, the intercepting page the request names a zone of or the origin page itself, and asks no rule, since the dispatch admitted that page before the handler ran.

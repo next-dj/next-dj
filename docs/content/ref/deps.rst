@@ -64,7 +64,8 @@ The parameter makes no callable a guard step, and the callable stays deferred un
 
 ``static_reads`` is declared by ``ReadingParameterProvider`` and returns a ``ContextReads`` that tells the context graph of a page what filling a parameter reads, the context ``keys`` the parameter names itself, the ``nested`` keys it reads under another name, the named ``dependencies`` it resolves, and the ``calls`` it runs as ``static_reach`` pairs, whose own parameters the graph reads in turn.
 The graph orders the ``@context`` callables of a page by these reads, so two callables that read nothing of each other run side by side in an async render.
-``READS_NOTHING`` stands for a parameter filled from the request alone, as the URL kwargs, the query, the form, and the consent providers answer.
+``segments`` names the URL kwargs filling the parameter reads, which order nothing, and :checkcode:`next.pages.E048` reads them to find a check that an intercepting page cannot answer.
+``READS_NOTHING`` stands for a parameter filled from neither the context nor the URL kwargs, as the query, the form, and the consent providers answer.
 ``RegisteredParameterProvider`` answers ``READS_EVERY``, and so does a provider without the hook, which orders its callable after every one before it.
 
 .. automodule:: next.deps.providers

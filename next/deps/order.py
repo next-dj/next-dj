@@ -15,10 +15,20 @@ class FileOrder(NamedTuple):
     """The positions of the callables of one file in run order.
 
     `cycle` holds the keys of the first circle of reads, the first one repeated last.
+    `reads` holds for each position the ones it reads, every earlier one if unknown.
     """
 
     indices: tuple[int, ...]
-    cycle: tuple[str, ...] = ()
+    cycle: tuple[str, ...]
+    reads: tuple[tuple[int, ...], ...]
+
+    def readers(self) -> tuple[frozenset[int], ...]:
+        """Return the readers of each position, directly or through others."""
+        found: list[set[int]] = [set() for _ in self.indices]
+        for reader in reversed(self.indices):
+            for read in self.reads[reader]:
+                found[read] |= {reader, *found[reader]}
+        return tuple(map(frozenset, found))
 
 
 class _Walk:
@@ -74,7 +84,15 @@ def file_order(
     for root in roots:
         walk.place(root)
     keys = (callables[index][0] for index in walk.cycle)
-    return FileOrder(tuple(walk.placed), tuple(key for key in keys if key is not None))
+    placed = tuple(walk.placed)
+    return FileOrder(
+        placed,
+        tuple(key for key in keys if key is not None),
+        tuple(
+            placed[: placed.index(index)] if reads.every else walk.reads[index]
+            for index, reads in enumerate(found)
+        ),
+    )
 
 
 def keyed_first(keys: Sequence[str | None]) -> frozenset[str]:

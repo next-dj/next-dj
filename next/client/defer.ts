@@ -40,7 +40,8 @@ import type { PageUrl } from "./protocol";
 import type { Outcome, WireRequest } from "./wire";
 
 const WRAPPER = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}]`;
-const ZONE = `[${ATTR_ZONE}]`;
+// What a request can fetch on its own, a wrapper by its token or a zone by its name.
+const ADDRESSED = `${WRAPPER},[${ATTR_ZONE}]`;
 
 export type DeferHost = Pick<
   Kernel,
@@ -158,8 +159,7 @@ export function createDefer(
   }
 
   function retry(control: Element): void {
-    const wrapper = control.closest(`[${ATTR_BOUNDARY}]`);
-    const owner = wrapper?.hasAttribute(ATTR_TOKEN) ? wrapper : control.closest(ZONE);
+    const owner = control.closest(ADDRESSED);
     if (owner === null) kernel.leave();
     else void request(owner);
   }
@@ -176,7 +176,7 @@ export function createDefer(
   // Each boundary a stream left incomplete is retried once after a jittered backoff and
   // no sooner than the overload breaker of its origin allows, so no stampede follows.
   function incomplete(el: Element): void {
-    const target = el.hasAttribute(ATTR_TOKEN) ? el : el.closest(ZONE);
+    const target = el.closest(ADDRESSED);
     if (halted || target === null || retried.has(target)) return;
     retried.add(target);
     const url = partial.layers.urlFor(target);

@@ -24,7 +24,6 @@ from next.pages.codes import (
     E_CONTEXT_CYCLE,
     E_PAGE_CONTEXT_UNCOLLECTED,
     E_PAGE_KEYLESS_CONTEXT_NOT_DICT,
-    E_PAGE_KEYLESS_CONTEXT_REPEATED,
     W_CONTEXT_ASYNC_CYCLE,
     W_CONTEXT_INHERITED_READ_KEPT,
     W_CONTEXT_SYNC_READS_ASYNC,
@@ -207,32 +206,6 @@ def check_context_registration_files(
     )
 
 
-@register(Tags.templates, NEXT)
-def check_single_keyless_context(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a `page.py` with more than one keyless `@context` (`next.pages.E008`).
-
-    Keyless callables share one slot, so only the last survives and runs.
-    """
-    errors: list[CheckMessage] = []
-    pages = loaded_page_contexts()
-    conflicts = page.contexts.keyless_conflicts()
-    for entry in pages:
-        names = conflicts.get(entry.page_path)
-        if not names:
-            continue
-        joined = ", ".join(names)
-        errors.append(
-            E_PAGE_KEYLESS_CONTEXT_REPEATED.emit(
-                f"page.py at {entry.page_path} registers multiple keyless @context "
-                f"callables ({joined}). Only the last one runs, so the "
-                "earlier ones are ignored. Give each a key like "
-                "@context('name'), or merge them into a single callable.",
-                obj=str(entry.page_path),
-            )
-        )
-    return errors
-
-
 def _declaring_files() -> list[tuple[Path, tuple[ContextBinding, ...]]]:
     """Return each `page.py` of the routed trees with its `@context`, body or not.
 
@@ -383,7 +356,6 @@ __all__ = [
     "check_context_functions",
     "check_context_registration_files",
     "check_inheritable_reads",
-    "check_single_keyless_context",
     "load_routed_pages",
     "load_wrapped_pages",
     "loaded_page_contexts",

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -30,7 +31,7 @@ from next.caches import pure_cache
 from next.deps import RESERVED_KEYS
 from next.deps.context import RECEIVER_NAMES
 from next.deps.introspect import union_arms
-from next.grammar import ROUTE_BRACKET_PATTERN, normalise_route_name
+from next.grammar import ROUTE_BRACKET_PATTERN, captured_names, normalise_route_name
 
 from .errors import (
     DuplicateURLParameterError,
@@ -255,19 +256,8 @@ class URLPatternParser:
 
         Lets diagnostics name every duplicate where `parse_url_pattern` raises on one.
         """
-        seen: set[str] = set()
-        duplicates: list[str] = []
-        for match in self._bracket_pattern.finditer(url_path):
-            wild = match.group("wild")
-            if wild is not None:
-                name = normalise_route_name(wild)
-            else:
-                raw_name, _ = self._parse_param_name_and_type(match.group("param"))
-                name = normalise_route_name(raw_name)
-            if name in seen and name not in duplicates:
-                duplicates.append(name)
-            seen.add(name)
-        return duplicates
+        counts = Counter(captured_names(url_path))
+        return [name for name, count in counts.items() if count > 1]
 
     def _route_name(self, raw_name: str, url_path: str) -> str:
         """Return the Django route name for a bracket name, refusing a bad one."""

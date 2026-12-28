@@ -195,7 +195,7 @@ Access rules and `DObject` parameters are checked before the first byte and need
 - `error.retry` is true when the page loads the runtime, which a `data-next-retry` control needs.
 - `error.message` and `error.traceback` are filled under `DEBUG` only.
 
-A retry of a `stream` block reloads the zone around it, or the whole page when there is none. Put a zone around a block whose retry should keep the rest of the page.
+A retry fetches the failed block alone when the block carries a token. A `load`, `visible` or `manual` component carries one by itself. A `stream` or `inline` component carries one when it declares the props it renders from, `component.defer(props=("note_id",))`. Any other block reloads the nearest zone or outer block with a token around it, or the whole page when there is neither. Declare the props, or put a zone around the block.
 
 `BOUNDARIES["LOADING_TEMPLATE"]` and `BOUNDARIES["ERROR_TEMPLATE"]` in `NEXT_FRAMEWORK` name project defaults for deferred components without files of their own. `BOUNDARIES["REPORTER"]` sends each failure to an error tracker.
 

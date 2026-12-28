@@ -4,37 +4,51 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast, override
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 
 from next.caches import PageCache
 from next.deps.context import ResolutionContext
-from next.deps.introspect import cached_signature, cached_type_hints, prepared_parameter
 from next.deps.providers import ParameterProvider
 from next.deps.reads import Analysis, CallableReads
 from next.deps.resolver import current_resolver
 from next.deps.scope import bridged_scope
-from next.introspect import HINT_ERRORS, callable_name
+from next.introspect import callable_name
 
-from .graph import Blame, Phase, arun_phase, closure, merged, refuse_cycle, run_phase
+from .grants import granted
+from .graph import (
+    Blame,
+    Phase,
+    arun_phase,
+    closure,
+    merged,
+    publishers,
+    readable,
+    refuse_cycle,
+    run_phase,
+)
 from .graph.merge import Merge
+from .visits import visiting
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator
     from pathlib import Path
 
     from django.http import HttpRequest
 
-    from next.deps.resolver import DependencyResolver
     from next.serializers import JsonSerializer
 
     from .context import ContextResult
     from .graph import ContextGraph, Step
+    from .lineage import HostSection
     from .loaders import BoundaryChain, PageBoundary
 
 
@@ -155,10 +169,7 @@ type _Rows = tuple[tuple[int, tuple[_Fill, ...]], ...]
 
 
 def _fills(
-    func: Callable[..., object],
-    resolver: DependencyResolver,
-    analysis: Analysis,
-    seen: set[int],
+    func: Callable[..., object], analysis: Analysis, seen: set[int]
 ) -> Iterator[_Found]:
     """Yield each parameter of `func` a provider fills by contract, with what it reads.
 
@@ -167,26 +178,20 @@ def _fills(
     if id(func) in seen:
         return
     seen.add(id(func))
-    try:
-        signature = cached_signature(func)
-    except (ValueError, TypeError):
-        return
-    try:
-        hints = cached_type_hints(func)
-    except HINT_ERRORS:
-        hints = {}
-    for name, raw in signature.parameters.items():
-        if resolver.skips(raw):
-            continue
-        param, _fallback = prepared_parameter(name, raw, hints)
-        for provider in _claimants(param, resolver.providers):
+    for param in analysis.parameters(func):
+        for provider in _claimants(param, analysis.providers):
             answers = getattr(provider, "static_answers", None)
             if answers is not None and answers(param) is True:
                 yield provider, param, analysis.parameter_reads(param, frozenset())
                 break
             reach = getattr(provider, "static_reach", None)
             for _key, target in () if reach is None else reach(param):
-                yield from _fills(target, resolver, analysis, seen)
+                yield from _fills(target, analysis, seen)
+
+
+def loads_row(func: Callable[..., object], analysis: Analysis) -> bool:
+    """Return whether an admission fills a parameter of `func` with its body unrun."""
+    return next(_fills(func, analysis, set()), None) is not None
 
 
 def _parents(steps: tuple[Step, ...], index: int, reads: CallableReads) -> set[int]:
@@ -195,7 +200,7 @@ def _parents(steps: tuple[Step, ...], index: int, reads: CallableReads) -> set[i
         return set()
     return {
         earlier
-        for earlier, step in enumerate(steps[:index])
+        for earlier, step in readable(steps, index)
         if reads.every or step.key is None or step.key in reads.keys
     }
 
@@ -207,38 +212,49 @@ def _prefix(last: int) -> frozenset[int]:
 
 @dataclass(frozen=True, slots=True)
 class Guards:
-    """What an admission asks of a page context, the steps it runs and rows it loads.
+    """What the line of a page asks of a visitor, the steps it runs and rows it loads.
 
-    `rows` holds each step left to the render with the parameters filled by contract.
+    `rows` holds each step with a parameter filled by contract, which loads unless the
+    step ran, and `section` what the section of an intercept asks beside that line.
     """
 
     steps: frozenset[int]
     rows: _Rows
+    section: Guards | None = None
 
     @property
     def asks(self) -> bool:
         """Return whether an admission runs a step or loads a row."""
-        return bool(self.steps or self.rows)
+        return bool(self.steps or self.rows or self.section)
 
 
 def plan_admission(graph: ContextGraph) -> Guards:
-    """Return the guard steps of `graph` with what they read, and the rows of the rest.
+    """Return what an admission asks of `graph`, and of its section for an intercept."""
+    analysis = Analysis(current_resolver())
+    own = _checks(graph, 0, analysis)
+    section = graph.section
+    if section is None:
+        return own
+    above = _checks(section.graph, section.shared, analysis)
+    return replace(own, section=above) if above.asks else own
+
+
+def _checks(graph: ContextGraph, first: int, analysis: Analysis) -> Guards:
+    """Return the guard steps past `first` with what they read, and the rows past it.
 
     A step whose key a row reads, as a parent, runs with the guard steps.
     """
-    resolver = current_resolver()
-    analysis = Analysis(resolver)
     steps = graph.steps
-    start = {index for index, step in enumerate(steps) if step.guard}
+    start = {index for index, step in enumerate(steps) if step.guard and index >= first}
     rows: list[tuple[int, tuple[_Fill, ...]]] = []
-    for index, step in enumerate(steps):
-        found = tuple(_fills(step.func, resolver, analysis, set()))
+    for index in range(first, len(steps)):
+        found = tuple(_fills(steps[index].func, analysis, set()))
         if found:
             rows.append((index, tuple((held, param) for held, param, _ in found)))
             for _provider, _param, reads in found:
                 start |= _parents(steps, index, reads)
     ran = closure(graph, frozenset(start)) if start else _NONE
-    return Guards(ran, tuple(row for row in rows if row[0] not in ran))
+    return Guards(ran, tuple(rows))
 
 
 _GUARDS: PageCache[Path, tuple[ContextGraph, Guards]] = PageCache(depends=())
@@ -252,10 +268,36 @@ def page_guards(graph: ContextGraph, file_path: Path) -> Guards:
     return held[1]
 
 
-class _Loaded(Enum):
-    """The value a keyed step stands in with once its rows load, its body unrun."""
+def lost_kwargs(
+    graph: ContextGraph, file_path: Path
+) -> dict[str, Callable[..., object]]:
+    """Return each URL kwarg a check of the section reads and no request gives it.
 
-    TOKEN = auto()
+    The callable reading it comes along. A context key of that name given before the
+    callable fills a plain parameter first, and one a keyless callable spreads may.
+    """
+    section, above = graph.section, page_guards(graph, file_path).section
+    if section is None or above is None:
+        return {}
+    lost = section.place.lost
+    steps = section.graph.steps
+    analysis = Analysis(current_resolver())
+    rows = dict(above.rows)
+    found: dict[str, Callable[..., object]] = {}
+    for index in sorted(above.steps | rows.keys()):
+        if index < section.shared:
+            continue
+        func = steps[index].func
+        params: Iterable[inspect.Parameter] = analysis.parameters(func)
+        if index not in above.steps:
+            params = [param for _provider, param in rows[index]]
+        given = {before.key for _earlier, before in readable(steps, index)}
+        for param in params:
+            reads = analysis.parameter_reads(param, frozenset())
+            beaten = reads.keys if None in given else reads.keys & given
+            for name in (reads.segments & lost) - beaten:
+                found.setdefault(name, func)
+    return found
 
 
 def _load_rows(
@@ -265,30 +307,25 @@ def _load_rows(
     taken: Mapping[int, object],
     base: ResolutionContext,
 ) -> None:
-    """Fill the row parameters of each step over the context it reads in a render.
+    """Fill the row parameters of each step that did not run, over the context it reads.
 
-    A loaded keyed step stands in its key, so a later step it shadows loads nothing.
+    A row is asked for whichever file publishes the key of its step.
     """
     rows = dict(guards.rows)
     merge = Merge(graph, file_path)
-    for index, step in enumerate(graph.steps):
+    for index in range(len(graph.steps)):
         if index in taken:
             merge.add(index, taken[index])
             continue
         fills = rows.get(index)
         if fills is None:
             continue
-        view = merge.reads(index)
-        if view is None:
-            continue
         context = ResolutionContext(
-            base.request, None, base.url_kwargs, view, base.cache
+            base.request, None, base.url_kwargs, merge.view(index), base.cache
         )
         for provider, param in fills:
             if provider.can_handle(param, context):
                 provider.resolve(param, context)
-        if step.key is not None:
-            merge.add(index, _Loaded.TOKEN)
 
 
 def run_guards(
@@ -301,15 +338,105 @@ def run_guards(
     """Run the guard steps of a page, then load the rows of the steps they left.
 
     A guard raises as in a page render, a response as `GuardAnswer`, a hidden row 404.
+    A step the page and its section share runs once here and answers both.
     """
-    refuse_cycle(graph)
     guards = page_guards(graph, file_path)
-    taken = (
-        _run_guard_steps(graph, file_path, guards.steps, request, url_kwargs, dep_cache)
-        if guards.steps
-        else {}
-    )
-    if guards.rows:
+    section, above = graph.section, guards.section
+    if section is None or above is None:
+        return _ask(graph, file_path, guards, {}, request, url_kwargs, dep_cache)
+    both = frozenset(index for index in above.steps if index < section.shared)
+    own = replace(guards, steps=guards.steps | both)
+    taken = _ask(graph, file_path, own, {}, request, url_kwargs, dep_cache)
+    prior = {index: value for index, value in taken.items() if index < section.shared}
+    place = section.place
+    kwargs = SectionKwargs(url_kwargs, place)
+    # A dependency may read the context, which the two do not share, nor then its cache.
+    _ask(section.graph, place.file, above, prior, request, kwargs, {})
+    return taken
+
+
+def reask_guards(
+    graph: ContextGraph,
+    file_path: Path,
+    request: HttpRequest,
+    url_kwargs: Mapping[str, object],
+    dep_cache: dict[str, Any],
+) -> None:
+    """Ask an intercept with a checking section again, unless its last admission stands.
+
+    A handler may change what a check reads, and no render runs a step of the section.
+    The run is the one of an admission, and the grant keeps it for the render. Without
+    such a section the render runs every guard of the page itself.
+    """
+    if page_guards(graph, file_path).section is None:
+        return
+    grant = granted(request, file_path, url_kwargs)
+    if grant is not None and grant.sectioned and grant.steps is graph.steps:
+        return
+    visit = None if grant is None else grant.visit
+    with nullcontext(request) if visit is None else visiting(request, visit) as asked:
+        taken = run_guards(graph, file_path, asked, url_kwargs, dep_cache)
+    if grant is not None:
+        grant.keep_answers(graph.steps, taken)
+
+
+class SectionKwargs(Mapping[str, object]):
+    """The URL kwargs a check of a section reads for an intercept, the shared ones.
+
+    A segment the section alone captures has no value there, so reading it raises.
+    """
+
+    __slots__ = ("_held", "_place")
+
+    def __init__(self, url_kwargs: Mapping[str, object], place: HostSection) -> None:
+        """Keep the kwargs of the target that the URL of the section captures too."""
+        apart = place.lost | place.foreign
+        self._held = {name: url_kwargs[name] for name in url_kwargs.keys() - apart}
+        self._place = place
+
+    @override
+    def __getitem__(self, name: str) -> object:
+        """Return the kwarg `name`, refusing one the section alone captures."""
+        if name in self._place.lost:
+            msg = (
+                f"A check that {self._place.file} or a page.py above it passes down "
+                f'reads its URL kwarg "{name}", and an intercept below it answers at '
+                "the URL of its target, which gives that kwarg no value. Target a page "
+                "whose URL starts with the same segments, or move the intercept out "
+                "from under the segment."
+            )
+            raise ImproperlyConfigured(msg)
+        return self._held[name]
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        """Yield the names both URLs share."""
+        return iter(self._held)
+
+    @override
+    def __len__(self) -> int:
+        """Return how many names both URLs share."""
+        return len(self._held)
+
+
+def _ask(
+    graph: ContextGraph,
+    file_path: Path,
+    guards: Guards,
+    prior: Mapping[int, object],
+    request: HttpRequest,
+    url_kwargs: Mapping[str, object],
+    dep_cache: dict[str, Any],
+) -> Mapping[int, object]:
+    """Run the steps of `guards` that `prior` holds no result of, then load its rows."""
+    refuse_cycle(graph)
+    steps = guards.steps - prior.keys()
+    taken = prior
+    if steps:
+        phase = Phase(steps, prior, admits=True)
+        ran = _run_guard_steps(graph, file_path, phase, request, url_kwargs, dep_cache)
+        taken = {**prior, **ran}
+    if any(index not in taken for index, _fills in guards.rows):
         base = ResolutionContext.for_page(request, url_kwargs, dep_cache)
         _load_rows(graph, file_path, guards, taken, base)
     return taken
@@ -318,14 +445,13 @@ def run_guards(
 def _run_guard_steps(
     graph: ContextGraph,
     file_path: Path,
-    steps: frozenset[int],
+    phase: Phase,
     request: HttpRequest,
     url_kwargs: Mapping[str, object],
     dep_cache: dict[str, Any],
 ) -> Mapping[int, object]:
-    """Run `steps` alone and return what each returned, through the bridge if async."""
-    phase = Phase(steps, {}, admits=True)
-    if any(graph.steps[index].is_async for index in steps):
+    """Run `phase` and return what each step returned, through the bridge if async."""
+    if any(graph.steps[index].is_async for index in phase.selected):
         return bridged_scope(
             dep_cache,
             partial(
@@ -358,7 +484,7 @@ def _pulled(
     steps = graph.steps
     pulled: list[tuple[int, str]] = []
     for key in sorted(metadata):
-        keyed = [index for index, step in enumerate(steps) if step.key == key]
+        keyed = publishers(steps, key)
         if keyed:
             gated = [index for index in keyed if index not in shell]
             pulled.extend((index, key) for index in gated)
@@ -574,13 +700,17 @@ __all__ = [
     "SLOW_SHELL",
     "Advanced",
     "Guards",
+    "SectionKwargs",
     "ShellGate",
     "Split",
     "SplitPlan",
+    "loads_row",
+    "lost_kwargs",
     "note_slow",
     "page_guards",
     "plan_admission",
     "plan_gating",
+    "reask_guards",
     "run_guards",
     "step_levels",
 ]

@@ -81,7 +81,7 @@ The permission classes of the API view become the access rule of the page, which
        return list(rows)
 
 The client component, its loading state, and its store become one template.
-The filter form targets the zone, so typing re-renders the list alone, and with JavaScript off the same form loads the filtered page.
+The filter form targets the zone, so typing and Enter re-render the list alone, and with JavaScript off the same form loads the filtered page.
 
 .. code-block:: jinja
    :caption: tasks/pages/tasks/template.djx

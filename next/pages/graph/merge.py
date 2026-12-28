@@ -10,9 +10,10 @@ from next.pages.errors import PageContextCycleError, PageContextShapeError
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable, Sequence
     from pathlib import Path
 
+    from next.pages.lineage import HostSection
     from next.pages.registry import PageContextEntry
     from next.serializers import JsonSerializer
 
@@ -63,6 +64,12 @@ class Step(NamedTuple):
     """The keyed values run before a keyless step, which its merge never overwrites."""
     owned: frozenset[str] = frozenset()
     """Every key the keyed callables of its page give, none of which a keyless sends."""
+    taken: bool = False
+    """Whether an outer file gives its key too, so its value never leaves its file."""
+    pinned: bool = False
+    """Whether it runs under a taken key too, a guard step or what always runs reads."""
+    readers: frozenset[str] = frozenset()
+    """The keys of its file it runs for under a taken key, those taken left out."""
 
 
 class ContextCycle(NamedTuple):
@@ -78,6 +85,29 @@ class RunOrder(NamedTuple):
     steps: tuple[Step, ...]
     guarded: bool
     cycle: ContextCycle | None = None
+    section: SectionOrder | None = None
+
+    @classmethod
+    def of(
+        cls,
+        steps: tuple[Step, ...],
+        cycles: Iterable[ContextCycle | None],
+        section: SectionOrder | None = None,
+    ) -> RunOrder:
+        """Return the order of `steps`, which the first of `cycles` found refuses."""
+        guarded = any(step.guard for step in steps)
+        return cls(steps, guarded, next(filter(None, cycles), None), section)
+
+
+class SectionOrder(NamedTuple):
+    """The steps the section of an intercept passes down, run for its checks alone.
+
+    The first `shared` ones are steps of the intercept too, so they run once for both.
+    """
+
+    place: HostSection
+    order: RunOrder
+    shared: int
 
 
 class Ordered(Protocol):
@@ -103,12 +133,12 @@ def refuse_cycle(order: Ordered) -> None:
         raise PageContextCycleError(cycle.keys, cycle.file_path)
 
 
-def spread(merged: dict[str, object], value: dict[str, object]) -> tuple[str, ...]:
+def spread(merged: dict[str, object], value: dict[str, object]) -> list[str]:
     """Merge a keyless inherited result into `merged`, adding only the names still free.
 
     The names it added come back, as a keyed step of the same group may replace them.
     """
-    added = tuple(name for name in value if name not in merged)
+    added = [name for name in value if name not in merged]
     for name in added:
         merged[name] = value[name]
     return added
@@ -117,13 +147,14 @@ def spread(merged: dict[str, object], value: dict[str, object]) -> tuple[str, ..
 class Merge:
     """Merge the results of one context run in run order, the one carrier of its rules.
 
-    It also answers whether an inherited keyed step runs, from the keys merged so far.
+    The outermost file publishes a key, while a callable reads what its own file gives.
     """
 
     __slots__ = (
         "_file_path",
         "_group",
         "_merged",
+        "_own",
         "_page",
         "_steps",
         "inherited",
@@ -145,7 +176,8 @@ class Merge:
         self.js_context: dict[str, object] = {}
         self.serializers: dict[str, JsonSerializer] = {}
         self._group = -1
-        self._merged: tuple[str, ...] = ()
+        self._merged: Sequence[str] = ()
+        self._own: dict[str, object] | None = None
 
     def _open(self) -> dict[str, object]:
         """Start the page context as a copy of the inherited one and return it."""
@@ -155,8 +187,8 @@ class Merge:
     def reads(self, index: int) -> dict[str, object] | None:
         """Return the mapping the step at `index` reads, `None` when it does not run.
 
-        An inherited keyed step is skipped once an earlier group took its key, while a
-        guard step runs all the same, since it answers for every page below its file.
+        An inherited keyed step is skipped once an earlier group took its key, unless it
+        is a guard step or a callable of its file that runs reads it.
         """
         step = self._steps[index]
         group = step.group
@@ -164,25 +196,56 @@ class Merge:
             page = self._page
             return self._open() if page is None else page
         inherited = self.inherited
-        key = step.key
-        if key is not None and key in inherited and not (step.base or step.guard):
-            if group != self._group:
-                self._group = group
-                self._merged = ()
-            if key not in self._merged:
-                return None
-        return inherited
+        if step.key in inherited and self._skips(step):
+            return None
+        if self._own is None or group != self._group:
+            return inherited
+        return self._own
+
+    def view(self, index: int) -> dict[str, object]:
+        """Return the mapping the step at `index` reads, whether it runs or not.
+
+        An inherited step reads the values of its own file over those of the outer ones,
+        as on the page of that file, so a check asks about the same objects below it.
+        """
+        read = self.reads(index)
+        if read is not None:
+            return read
+        own = self._own
+        started = self._steps[index].group == self._group
+        return own if own is not None and started else self.inherited
+
+    def _skips(self, step: Step) -> bool:
+        """Return whether an earlier group took the key of `step` and of its readers."""
+        if step.base or step.pinned:
+            return False
+        merged = self._merged if step.group == self._group else ()
+        if step.key in merged:
+            return False
+        readers = step.readers
+        return not readers or self.inherited.keys() - merged >= readers
 
     def add(self, index: int, value: object) -> None:
-        """Merge the result of the step at `index`, publishing what it serializes."""
+        """Merge the result of the step at `index`, publishing what it serializes.
+
+        A free key of a file nothing was left out of, the usual one, merges at once.
+        """
         step = self._steps[index]
-        if step.group >= 0:
-            if step.base:
+        key = step.key
+        group = step.group
+        if group >= 0:
+            if (
+                group == self._group
+                and self._own is None
+                and key is not None
+                and key not in self.inherited
+            ):
+                self.inherited[key] = value
+            elif step.base:
                 self._override(step, value)
             else:
                 self._inherit(step, value)
             return
-        key = step.key
         context_data = self._page
         if context_data is None:
             context_data = self._open()
@@ -202,19 +265,34 @@ class Merge:
                 self.serializers[key] = step.serializer
 
     def _inherit(self, step: Step, value: object) -> None:
-        """Merge an ancestor result, one under a name an outer file gave left out."""
+        """Merge an ancestor result, one under a name an outer file gave left out.
+
+        What is left out stays in the values of its own file, which split off here.
+        """
         group = step.group
         if group != self._group:
             self._group = group
             self._merged = ()
+            self._own = None
         key = step.key
+        inherited = self.inherited
+        own = self._own
         if key is not None:
-            if key not in self.inherited or key in self._merged:
-                self.inherited[key] = value
-        elif isinstance(value, dict):
-            self._merged = spread(self.inherited, value)
-        else:
-            raise keyless_shape_error(step.func, self._file_path)
+            if key not in inherited or key in self._merged:
+                inherited[key] = value
+                if own is None:
+                    return
+            elif own is None:
+                own = self._own = dict(inherited)
+            own[key] = value
+            return
+        given = keyless_result(value, step, self._file_path, step.shields)
+        added = self._merged = spread(inherited, given)
+        if own is None:
+            if len(added) == len(given):
+                return
+            own = self._own = dict(inherited)
+        own.update(given)
 
     def _override(self, step: Step, value: object) -> None:
         """Merge a result of the target over what it inherits, as its own render does.
@@ -242,6 +320,7 @@ __all__ = [
     "Merge",
     "Ordered",
     "RunOrder",
+    "SectionOrder",
     "Step",
     "keyless_result",
     "keyless_shape_error",

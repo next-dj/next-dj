@@ -48,7 +48,6 @@ OWNERS: dict[str, str] = {
     "shared_render": "next/pages/responses.py",
     "shared_offer": "next/pages/responses.py",
     "personal_render": "next/pages/responses.py",
-    "bound_render": "next/pages/responses.py",
     "cookie_vary": "next/pages/responses.py",
     "response_id": "next/pages/layouts.py",
     "metadata": "next/pages/metadata/resolve.py",

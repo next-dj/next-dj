@@ -124,7 +124,7 @@ Know what still differs
 The cases below stay visible after the steps above.
 
 - A ``render()`` that returns ``HttpResponse(status=404)`` matches the 404 of the project only when the project repeats the body and the headers of its own 404.
-  It also carries the ``headers`` its ``page.py`` chain declares.
+  It also carries the ``headers`` its ``page.py`` chain declares, and ``Cache-Control: private`` unless it names its own.
   A raised ``Http404`` goes through the ``handler404`` of the project, as a missing address does.
 - A ``handler404`` or a ``404.html`` that reads ``request.next`` finds it on a routed page alone, since the page view creates it.
 - A guard step that reads ``request.user`` adds ``Vary: Cookie``, and so does the login or the permission rule of an intercept over the page when its zone is asked.

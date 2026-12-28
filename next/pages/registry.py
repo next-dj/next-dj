@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from itertools import takewhile
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, override
 
 from next.caches import SETTINGS, PageCache, Registry, rlock
@@ -18,6 +19,7 @@ from next.introspect import (
     is_async_callable,
     is_coroutine_callable,
     refuse_async,
+    refuse_repeated,
 )
 from next.seeding import (
     DEP_CACHE_KEY,
@@ -27,11 +29,12 @@ from next.seeding import (
     REQUEST_KEY,
 )
 
-from .gating import page_guards
+from .gating import loads_row, page_guards, reask_guards
 from .graph import (
     ContextCycle,
     ContextGraph,
     RunOrder,
+    SectionOrder,
     Selection,
     Step,
     acollect,
@@ -39,17 +42,18 @@ from .graph import (
     compile_graph,
     select,
 )
-from .lineage import LineRole, lineage
+from .lineage import HostSection, LinePage, LineRole, lineage
 from .processors import processor_names
 from .signals import context_registered
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
     from pathlib import Path
 
     from django.http import HttpRequest
 
+    from next.deps.order import FileOrder
     from next.deps.providers import ContextReads
     from next.serializers import JsonSerializer
 
@@ -93,6 +97,24 @@ The template paths and the URL kwargs come first, which a keyless callable overr
 type _OrderedEntries = tuple[tuple[str | None, PageContextEntry], ...]
 
 
+class _Hold(NamedTuple):
+    """What keeps an inherited callable running once an outer file took its key.
+
+    `taken` says one did, and the fields go to the `Step` fields of the same names.
+    """
+
+    pinned: bool
+    readers: frozenset[str]
+    taken: bool = False
+
+    def below(self, key: str | None, given: frozenset[str]) -> _Hold:
+        """Return the hold on the callable of `key` below files that gave `given`."""
+        return _Hold(self.pinned, self.readers - given, key in given)
+
+
+_NO_HOLD: Final = _Hold(pinned=False, readers=frozenset())
+
+
 class _Block(NamedTuple):
     """Callables of one file ordered among themselves, and the circle they close."""
 
@@ -100,23 +122,47 @@ class _Block(NamedTuple):
     cycle: ContextCycle | None
 
 
-def _block(file_path: Path, entries: _OrderedEntries, analysis: Analysis) -> _Block:
+def _block(
+    file_path: Path, entries: _OrderedEntries, analysis: Analysis
+) -> tuple[_Block, FileOrder]:
     """Order `entries` of `file_path`, each after the ones among them it reads."""
     found = file_order([(key, entry.func) for key, entry in entries], analysis)
     cycle = ContextCycle(file_path, found.cycle) if found.cycle else None
-    return _Block(tuple(entries[index] for index in found.indices), cycle)
+    return _Block(tuple(entries[index] for index in found.indices), cycle), found
+
+
+def _holds(
+    entries: _OrderedEntries, order: FileOrder, analysis: Analysis
+) -> tuple[_Hold, ...]:
+    """Return the hold of each of `entries` in run order, from what reads it.
+
+    A keyless reader, a guard step or a row always runs, so what it reads does too.
+    """
+    names = [
+        None if entry.guard or loads_row(entry.func, analysis) else key
+        for key, entry in entries
+    ]
+    readers = order.readers()
+    found: list[_Hold] = []
+    for index in order.indices:
+        keys = {names[reader] for reader in readers[index]}
+        pinned = entries[index][1].guard or None in keys
+        found.append(_Hold(pinned, frozenset(key for key in keys if key is not None)))
+    return tuple(found)
 
 
 class _PageOrder(NamedTuple):
     """The callables of one file in run order, the block its descendants run leading.
 
-    `shielded` names the keyed values the keyless callable's merge must not overwrite.
+    `shielded` names the keyed values the keyless callable's merge must not overwrite,
+    and `holds` keeps the callables of the leading block under a taken key.
     """
 
     entries: _OrderedEntries
     shielded: frozenset[str]
     cycle: ContextCycle | None
     passed: _Block
+    holds: tuple[_Hold, ...]
 
 
 def _page_order(
@@ -129,11 +175,12 @@ def _page_order(
     items = entries.items()
     inheritable = tuple(item for item in items if item[1].inherit_context)
     own = tuple(item for item in items if not item[1].inherit_context)
-    passed = _block(file_path, inheritable, analysis)
-    kept = _block(file_path, own, analysis)
+    passed, order = _block(file_path, inheritable, analysis)
+    kept, _order = _block(file_path, own, analysis)
     ordered = passed.entries + kept.entries
     shielded = keyed_first([key for key, _entry in ordered])
-    return _PageOrder(ordered, shielded, passed.cycle or kept.cycle, passed)
+    holds = _holds(inheritable, order, analysis)
+    return _PageOrder(ordered, shielded, passed.cycle or kept.cycle, passed, holds)
 
 
 def _keyed(entries: _OrderedEntries) -> frozenset[str]:
@@ -165,24 +212,26 @@ class _Group(NamedTuple):
     base: bool
     published: bool
     cycle: ContextCycle | None
+    holds: tuple[_Hold, ...]
 
 
 def _step(
-    key: str | None,
-    entry: PageContextEntry,
+    item: tuple[str | None, PageContextEntry],
     group: int,
     shielded: frozenset[str],
     *,
     owned: frozenset[str] = frozenset(),
     base: bool = False,
     published: bool = True,
+    hold: _Hold = _NO_HOLD,
 ) -> Step:
     """Return the graph step of one registered callable."""
+    key, entry = item
     return Step(
         key=key,
         func=entry.func,
         is_async=entry.is_async,
-        serialize=published and entry.serialize,
+        serialize=published and entry.serialize and not hold.taken,
         serializer=entry.serializer,
         group=group,
         guard=entry.guard,
@@ -190,7 +239,33 @@ def _step(
         base=base,
         shields=shielded if key is None else frozenset(),
         owned=owned if key is None else frozenset(),
+        taken=hold.taken,
+        pinned=hold.pinned,
+        readers=hold.readers,
     )
+
+
+def _inherited_steps(groups: Iterable[_Group]) -> tuple[Step, ...]:
+    """Return the steps `groups` pass down in run order, numbered by their group.
+
+    A target merges over what it inherits, so no key is taken from it.
+    """
+    steps: list[Step] = []
+    given: frozenset[str] = frozenset()
+    for group, found in enumerate(groups):
+        steps.extend(
+            _step(
+                item,
+                group,
+                found.shielded,
+                base=found.base,
+                published=found.published,
+                hold=hold if found.base else hold.below(item[0], given),
+            )
+            for item, hold in zip(found.entries, found.holds, strict=True)
+        )
+        given |= _keyed(found.entries)
+    return tuple(steps)
 
 
 class PageContextRegistry(Registry):
@@ -205,15 +280,14 @@ class PageContextRegistry(Registry):
         self._on_change = on_change
         self._write = rlock()
         self._context_registry: dict[Path, dict[str | None, PageContextEntry]] = {}
-        # Keyless callables share the `None` slot, so overwrites feed `next.pages.E008`.
-        self._keyless_conflicts: dict[Path, list[str]] = {}
         self._misattributions = MisattributionLog()
         # Bounded, each entry stamped before its build, so one overtaken never serves.
         self._merge_order: PageCache[Path, tuple[int, int, _PageOrder]] = PageCache()
         self._inheritable: PageCache[Path, tuple[int, int, int, tuple[_Group, ...]]] = (
             PageCache()
         )
-        self._graphs: PageCache[Path, ContextGraph] = PageCache()
+        # The whole order is compared, as two orders with no callable have equal steps.
+        self._graphs: PageCache[Path, tuple[RunOrder, ContextGraph]] = PageCache()
         self._steps: PageCache[Path, tuple[int, int, int, RunOrder]] = PageCache()
         self._asked: PageCache[Path, _Asked] = PageCache()
         self._selections: PageCache[tuple[Path, frozenset[str]], Selection] = PageCache(
@@ -233,7 +307,6 @@ class PageContextRegistry(Registry):
         """Drop every registered context so the next import repopulates it."""
         with self._write:
             self._context_registry = {}
-            self._keyless_conflicts = {}
             self._misattributions.clear()
 
     @override
@@ -275,13 +348,6 @@ class PageContextRegistry(Registry):
                 for key, entry in entries.items()
             )
             for file_path, entries in self._context_registry.items()
-        }
-
-    def keyless_conflicts(self) -> dict[Path, tuple[str, ...]]:
-        """Return the keyless callables that overwrote one another, per file."""
-        return {
-            file_path: tuple(names)
-            for file_path, names in self._keyless_conflicts.items()
         }
 
     def serialized_keys(self) -> dict[Path, tuple[str, ...]]:
@@ -327,51 +393,33 @@ class PageContextRegistry(Registry):
         inherit_context: bool = False,
         serialize: bool = False,
         serializer: JsonSerializer | None = None,
+        guard: bool = False,
     ) -> None:
         """Bind `func` to `file_path` with keyed or dict-merge semantics.
 
-        An async generator is refused.
+        An async generator is refused, and so is a key the running file already gave.
         """
         is_async = False
         if is_async_callable(func):
             is_async = is_coroutine_callable(func)
             if not is_async:
                 refuse_async(func, "@context callable")
+        refuse_repeated("@context", file_path, key, func)
         entry = PageContextEntry(
             func=func,
             inherit_context=inherit_context,
             serialize=serialize,
             serializer=serializer,
             is_async=is_async,
+            guard=guard,
         )
         with self._write:
             bucket = self._context_registry.get(file_path, {})
-            existing = bucket.get(None)
-            # Compare by name so a re-executed module (same name) is not a conflict.
-            if key is None and existing is not None:
-                existing_name = callable_name(existing.func)
-                new_name = callable_name(func)
-                if existing_name != new_name:
-                    conflicts = self._keyless_conflicts.get(file_path, [existing_name])
-                    self._keyless_conflicts[file_path] = [*conflicts, new_name]
             self._context_registry[file_path] = {**bucket, key: entry}
             self.changed()
         context_registered.send(
             sender=PageContextRegistry, file_path=file_path, key=key
         )
-
-    def declare_guard(self, file_path: Path, key: str | None, *, guard: bool) -> None:
-        """Record whether the `key` callable of `file_path` guards a gated shell."""
-        with self._write:
-            bucket = self._context_registry.get(file_path, {})
-            entry = bucket.get(key)
-            if entry is None or entry.guard is guard:
-                return
-            self._context_registry[file_path] = {
-                **bucket,
-                key: entry._replace(guard=guard),
-            }
-            self.changed()
 
     def collect_context(
         self,
@@ -485,11 +533,11 @@ class PageContextRegistry(Registry):
         """
         active = current_resolver()
         order = self.run_steps(file_path)
-        graph = self._graphs.get(file_path)
-        if graph is not None and graph.steps is order.steps and graph.current(active):
-            return graph
-        graph = compile_graph(order.steps, active, order.cycle)
-        self._graphs[file_path] = graph
+        held = self._graphs.get(file_path)
+        if held is not None and held[0] is order and held[1].current(active):
+            return held[1]
+        graph = compile_graph(order, active)
+        self._graphs[file_path] = (order, graph)
         return graph
 
     def admission_graph(self, file_path: Path) -> ContextGraph | None:
@@ -515,6 +563,18 @@ class PageContextRegistry(Registry):
         self._asked[file_path] = _Asked(version, table, resolver, asked)
         return asked
 
+    def ask_again(
+        self,
+        file_path: Path,
+        request: HttpRequest | None,
+        url_kwargs: Mapping[str, object],
+        dep_cache: dict[str, Any],
+    ) -> None:
+        """Ask an intercept ahead of a render its last admission does not cover."""
+        if request is not None and intercepts.rule_for(file_path) is not None:
+            graph = self.graph(file_path)
+            reask_guards(graph, file_path, request, url_kwargs, dep_cache)
+
     def run_steps(self, file_path: Path) -> RunOrder:
         """Return the steps a render of `file_path` runs, an ancestor a group each.
 
@@ -533,30 +593,14 @@ class PageContextRegistry(Registry):
         ):
             return held[3]
         groups = self._groups(file_path)
-        steps = [
-            _step(
-                key,
-                entry,
-                group,
-                found.shielded,
-                base=found.base,
-                published=found.published,
-            )
-            for group, found in enumerate(groups)
-            for key, entry in found.entries
-        ]
         own = self._page_order(file_path)
         owned = _keyed(own.entries)
-        steps.extend(
-            _step(key, entry, -1, own.shielded, owned=owned)
-            for key, entry in own.entries
+        steps = (
+            *_inherited_steps(groups),
+            *(_step(item, -1, own.shielded, owned=owned) for item in own.entries),
         )
         cycles = (*(found.cycle for found in groups), own.cycle)
-        order = RunOrder(
-            tuple(steps),
-            any(step.guard for step in steps),
-            next((cycle for cycle in cycles if cycle is not None), None),
-        )
+        order = RunOrder.of(steps, cycles, self._section(file_path, steps))
         if held is not None and held[3] == order:
             order = held[3]
         self._steps[file_path] = (version, table, resolver, order)
@@ -628,16 +672,43 @@ class PageContextRegistry(Registry):
                 continue
             base = member.role is LineRole.BASE
             published = published or base
-            if member.file not in self._context_registry:
-                continue
-            order = self._page_order(member.file)
-            entries, cycle = (order.entries, order.cycle) if base else order.passed
-            if entries:
-                yield _Group(
-                    member.level,
-                    entries,
-                    order.shielded if base else frozenset(),
-                    base=base,
-                    published=published and not base,
-                    cycle=cycle,
-                )
+            yield from self._group(member, base=base, published=published and not base)
+
+    def _group(
+        self, member: LinePage, *, base: bool = False, published: bool = False
+    ) -> Iterator[_Group]:
+        """Yield what the file of `member` gives the pages below it, if anything."""
+        if member.file not in self._context_registry:
+            return
+        order = self._page_order(member.file)
+        (entries, cycle), holds = order.passed, order.holds
+        if base:
+            entries, cycle = order.entries, order.cycle
+            holds = (_NO_HOLD,) * len(entries)
+        if entries:
+            yield _Group(
+                member.level, entries, order.shielded, base, published, cycle, holds
+            )
+
+    def _section(self, file_path: Path, steps: tuple[Step, ...]) -> SectionOrder | None:
+        """Return what the files above the marker of an intercept pass down.
+
+        `None` when the `steps` of the intercept hold all of it. The files over the
+        section and the target alike lead both orders, so the shared steps match.
+        """
+        rule = intercepts.rule_for(file_path)
+        if rule is None:
+            return None
+        files = lineage(file_path).above
+        if not files:
+            return None
+        pages = (LinePage(path, -1, LineRole.INHERITED) for path in files)
+        groups = [found for member in pages for found in self._group(member)]
+        above = _inherited_steps(groups)
+        pairs = zip(steps, above, strict=False)
+        shared = sum(takewhile(bool, (own.func is held.func for own, held in pairs)))
+        if shared == len(above):
+            return None
+        order = RunOrder.of(above, [found.cycle for found in groups])
+        place = HostSection.over(files[-1], rule.target_file)
+        return SectionOrder(place, order, shared)

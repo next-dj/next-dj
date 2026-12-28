@@ -144,7 +144,9 @@ class TestContain:
             RecordingErrorUI("<tr><td>x</td></tr>", tag=None),
         )
         assert html.startswith('<tr id="b-')
-        assert html.endswith('data-next-error="error"><td>x</td></tr>')
+        assert html.endswith(
+            'data-next-error="error" data-next-adopted><td>x</td></tr>'
+        )
 
 
 class TestNesting:

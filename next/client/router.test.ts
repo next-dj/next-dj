@@ -24,7 +24,17 @@ import type {
 import type { History } from "./history";
 import type { Kernel } from "./kernel";
 import type { StreamReader } from "./wire";
-import { chunkModules, resolved } from "./test-doubles";
+import type { FormsFactory } from "./forms";
+import type { LazyModule } from "./chunks";
+import {
+  SUBMITS,
+  SUBMIT_PAGE,
+  chunkModules,
+  flush,
+  resolved,
+  submit,
+  unloaded,
+} from "./test-doubles";
 
 interface Host extends RouterHost {
   // Report a change of the page height to whoever waits for the page to grow.
@@ -52,6 +62,7 @@ interface Options {
   dialog?: DialogAdapter;
   keeper?: Partial<Keeper & History>;
   kernel?: Omit<Partial<RouterKernel>, "load"> & { load?: Load };
+  forms?: LazyModule<FormsFactory>;
 }
 
 // The chunk loader of the kernel, untyped so a test answers any chunk name.
@@ -237,6 +248,7 @@ function setup(options: Options = {}) {
   };
   const runtime = createPartial({
     ...chunkModules,
+    forms: options.forms ?? chunkModules.forms,
     dispatch: () => undefined,
     mergeContext: (data) => Object.assign(context, data),
     context: () => context,
@@ -310,16 +322,6 @@ function click(target: Element, init: MouseEventInit = {}): boolean {
   );
   window.removeEventListener("click", after);
   return taken;
-}
-
-function submit(form: Element, submitter: HTMLElement | null = null): boolean {
-  const event = new SubmitEvent("submit", {
-    bubbles: true,
-    cancelable: true,
-    submitter,
-  });
-  form.dispatchEvent(event);
-  return event.defaultPrevented;
 }
 
 // One layer open until it is closed.
@@ -1093,21 +1095,6 @@ describe("plain GET forms", () => {
       "s",
     ],
     [
-      "a form that filters a zone",
-      '<form id="f" action="/b/" data-next-target="z"></form>',
-      null,
-    ],
-    [
-      "a form that submits on a trigger",
-      '<form id="f" action="/b/" data-next-trigger="change"></form>',
-      null,
-    ],
-    [
-      "a form that validates inline",
-      '<form id="f" action="/b/" data-next-validate></form>',
-      null,
-    ],
-    [
       "a form that opts out of the router",
       '<form id="f" action="/b/" data-next-router="off"></form>',
       null,
@@ -1173,6 +1160,54 @@ describe("plain GET forms", () => {
     submit(document.getElementById("f")!);
     await done;
     expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  const byButton = (): HTMLElement | null => document.querySelector("button");
+
+  it.each(SUBMITS)("sends %s once, by the %s", async (_name, owner, markup, url) => {
+    history.replaceState(null, "", SUBMIT_PAGE);
+    setup({ page: markup });
+    serve(owner === "forms" ? answer({ version: "", ops: [] }) : answer(envelope()));
+    const done = owner === "router" ? settled() : flush();
+    expect(submit(document.querySelector("form")!, byButton())).toBe(
+      owner !== "browser",
+    );
+    await done;
+    const sent = calls.map(({ url: href, headers }) => ({
+      href: href.split("#")[0],
+      visit: headers.has("X-Next-Navigate"),
+      zone: headers.get("X-Next-Zone"),
+    }));
+    const expected = {
+      href: resolved(url ?? "").split("#")[0],
+      visit: owner === "router",
+      zone: owner === "forms" ? "list" : null,
+    };
+    expect(sent).toEqual(owner === "browser" ? [] : [expected]);
+  });
+
+  it.each(SUBMITS.filter(([, owner]) => owner === "forms"))(
+    "leaves %s to the browser until the forms chunk has loaded",
+    (_name, _owner, markup) => {
+      history.replaceState(null, "", SUBMIT_PAGE);
+      setup({ page: markup, forms: unloaded("forms") });
+      const fetch = serve();
+      expect(submit(document.querySelector("form")!, byButton())).toBe(false);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("visits the page of a filter whose own page is off the screen", async () => {
+    history.replaceState(null, "", "/about/");
+    formPage(
+      '<form id="f" action="/list/" data-next-target="list" ' +
+        'data-next-persist="search"><input name="q" value="a"></form>',
+    );
+    serve();
+    const done = settled();
+    expect(submit(document.getElementById("f")!)).toBe(true);
+    await done;
+    expect(calls.map(({ url }) => url)).toEqual([resolved("/list/?q=a")]);
   });
 
   it("leaves a submit another handler already took", () => {
@@ -2536,6 +2571,25 @@ describe("a visit and a mutation", () => {
     expect(h.events.filter((name) => name === "start")).toHaveLength(2);
     expect(h.ends.at(-1)).toMatchObject({ status: "complete" });
     expect(h.host.assigned).toEqual([]);
+  });
+
+  it("names the form of a visit on its first start alone", async () => {
+    const h = holding(3);
+    const triggers: unknown[] = [];
+    document.addEventListener(
+      "router:start",
+      (event) => triggers.push((event as CustomEvent<Detail>).detail.trigger),
+      { signal: listening.signal },
+    );
+    document.body.insertAdjacentHTML("beforeend", '<form action="/b/"></form>');
+    const form = document.querySelector<HTMLFormElement>('form[action="/b/"]')!;
+    submit(form, null);
+    const sent = surface.fetch(MUTATION);
+    await wait(0);
+    await h.release(1, patches());
+    await sent;
+    await h.release(2, answer(crumbs));
+    expect(triggers).toEqual([form, undefined]);
   });
 
   it.each<[string, () => Response]>([

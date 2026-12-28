@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from next.errors import AsyncCallableError
+from next.introspect import loading
 from next.pages.errors import PageMetadataConflictError
 from next.pages.loaders import AncestorStamps
 from next.pages.metadata.chain import ChainEntry
@@ -89,12 +90,14 @@ class TestRegistration:
         assert registry.entry(page_file) == PageMetadataEntry(rerun, True)
         assert registry.version > version
 
+    @pytest.mark.parametrize("wrap", [lambda func: func, functools.partial])
     def test_a_second_callable_of_one_run_is_refused(
-        self, registry: PageMetadataRegistry, page_file: Path
+        self, registry: PageMetadataRegistry, page_file: Path, wrap
     ) -> None:
-        registry.register(page_file, _wallet_meta)
-        with pytest.raises(PageMetadataConflictError) as caught:
-            registry.register(page_file, _other_meta)
+        with loading(page_file, __name__):
+            registry.register(page_file, _wallet_meta)
+            with pytest.raises(PageMetadataConflictError) as caught:
+                registry.register(page_file, wrap(_other_meta))
         assert "'_wallet_meta' and '_other_meta'" in str(caught.value)
         assert caught.value.file_path == page_file
         assert registry.entry(page_file) == PageMetadataEntry(_wallet_meta, False)
@@ -102,8 +105,9 @@ class TestRegistration:
     def test_one_callable_registered_twice_is_no_conflict(
         self, registry: PageMetadataRegistry, page_file: Path
     ) -> None:
-        registry.register(page_file, _wallet_meta)
-        registry.register(page_file, _wallet_meta, inherit=True)
+        with loading(page_file, __name__):
+            registry.register(page_file, _wallet_meta)
+            registry.register(page_file, _wallet_meta, inherit=True)
         assert registry.entry(page_file) == PageMetadataEntry(_wallet_meta, True)
 
     def test_registered_names_carry_one_name_per_file(

@@ -300,13 +300,29 @@ class TestInterceptUrlKwargs:
         assert "bracket directories 'id'" in messages[0].msg
         assert "'feed/photo' does not capture" in messages[0].msg
 
-    def test_every_missing_kwarg_is_named_once_in_name_order(self, root: Path) -> None:
-        write_page(root, "photo")
-        _intercept(root, "[slug]/[int:id]/(..)(..)photo")
+    @pytest.mark.parametrize(
+        ("target", "intercept", "named"),
+        [
+            pytest.param(
+                "photo", "[slug]/[int:id]/(..)(..)photo", "'id', 'slug'", id="in-order"
+            ),
+            pytest.param(
+                "photo/[int:pk]",
+                "[slug:org]/album/[int:pk]/(...)photo/[int:pk]",
+                "'org'",
+                id="beside-a-name-the-target-repeats",
+            ),
+        ],
+    )
+    def test_every_missing_kwarg_is_named_once(
+        self, root: Path, target: str, intercept: str, named: str
+    ) -> None:
+        write_page(root, target)
+        _intercept(root, intercept)
 
         [message] = run_check(check_intercept_url_kwargs, root)
 
-        assert "bracket directories 'id', 'slug'" in message.msg
+        assert f"bracket directories {named}, which" in message.msg
 
     @pytest.mark.parametrize(
         ("target", "intercept"),

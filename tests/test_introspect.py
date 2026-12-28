@@ -8,6 +8,7 @@ from asgiref.sync import async_to_sync
 
 from next.errors import AsyncCallableError
 from next.introspect import (
+    ModuleLoad,
     callable_name,
     current_load,
     declared_file,
@@ -368,6 +369,21 @@ class TestLoading:
 
         assert (outer.file, outer.module_name) == (page, "page_module")
         assert current_load() is None
+
+    @pytest.mark.parametrize(
+        ("obj", "declares"),
+        [
+            pytest.param(_SyncCallable, True, id="class"),
+            pytest.param(_SyncCallable(), True, id="instance"),
+            pytest.param(functools.partial(_SyncCallable()), True, id="partial"),
+            pytest.param(wraps_decorator, False, id="imported"),
+            pytest.param(functools.partial(len), False, id="partial-of-a-builtin"),
+        ],
+    )
+    def test_a_load_declares_what_its_module_holds(
+        self, tmp_path, obj: object, *, declares: bool
+    ) -> None:
+        assert ModuleLoad(tmp_path / "page.py", __name__).declares(obj) is declares
 
     def test_a_load_on_another_thread_is_not_seen(self, tmp_path) -> None:
         entered, read = threading.Event(), threading.Event()

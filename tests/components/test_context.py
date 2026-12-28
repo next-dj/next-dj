@@ -5,6 +5,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 
 from next.assets import AssetCollector
 from next.caches import BoundedCache
@@ -17,8 +18,14 @@ from next.components import (
     component,
     render_component,
 )
+from next.components.modules import (
+    forget_component_modules,
+    last_load_error,
+    load_component_module,
+)
 from next.deps import Depends
 from next.errors import AsyncCallableError
+from next.introspect import loading
 from next.pages.loaders import load_page_module
 from next.testing import NextClient, envelope_of
 from tests.support import (
@@ -104,20 +111,6 @@ class TestComponentContextManager:
         with pytest.raises(ValueError, match="reserved for dependency injection"):
             component._registry.register(path, "request", lambda: None)
 
-    def test_register_duplicate_key_raises(self) -> None:
-        """Same context key cannot be registered twice for one component.py."""
-        path = Path("/fake/app/pages/_components/y/component.py")
-
-        def f1() -> int:
-            return 1
-
-        def f2() -> int:
-            return 2
-
-        component._registry.register(path, "slot", f1)
-        with pytest.raises(ValueError, match="Duplicate component context"):
-            component._registry.register(path, "slot", f2)
-
     def test_register_same_callable_twice_ok(self) -> None:
         """Re-registering the same function does not raise."""
         path = Path("/fake/app/pages/_components/z/component.py")
@@ -129,24 +122,79 @@ class TestComponentContextManager:
         component._registry.register(path, "x", stable)
 
 
+_ONE_ROWS = """from next.components import component
+
+
+@component.context("rows")
+def rows() -> int:
+    return 1
+"""
+_TWO_ROWS = (
+    _ONE_ROWS
+    + """
+
+@component.context("rows")
+def rows() -> int:
+    return 2
+"""
+)
+
+
+def _first() -> dict[str, int]:
+    return {"value": 1}
+
+
+def _second() -> dict[str, int]:
+    return {"value": 2}
+
+
+class TestRepeatedKey:
+    """One execution of a `component.py` gives a key once, a later one replaces it."""
+
+    @pytest.mark.parametrize(
+        ("key", "slot"),
+        [
+            pytest.param("rows", "under the key 'rows'", id="keyed"),
+            pytest.param(None, "with no key", id="keyless"),
+        ],
+    )
+    @pytest.mark.parametrize("wrap", [lambda func: func, functools.partial])
+    def test_a_second_callable_of_one_load_is_refused(
+        self, tmp_path: Path, key: str | None, slot: str, wrap
+    ) -> None:
+        registry = ComponentContextRegistry()
+        path = tmp_path / "component.py"
+
+        with loading(path, __name__):
+            registry.register(path, key, _first)
+            with pytest.raises(
+                ImproperlyConfigured,
+                match=rf"two @component.context callables {slot}, '_first' and",
+            ):
+                registry.register(path, key, wrap(_second))
+
+        assert [held.func for held in registry.get_functions(path)] == [_first]
+
+    def test_two_callables_of_one_name_are_refused(self, tmp_path: Path) -> None:
+        path = write_component(tmp_path, "twice", module=_TWO_ROWS) / "component.py"
+
+        assert load_component_module(path) is None
+        assert "'rows' and 'rows'" in str(last_load_error(path))
+
+    def test_a_renamed_callable_replaces_the_old_one(self, tmp_path: Path) -> None:
+        path = write_component(tmp_path, "renamed", module=_ONE_ROWS) / "component.py"
+        load_component_module(path)
+        path.write_text(_ONE_ROWS.replace("def rows", "def lines"))
+        forget_component_modules()
+
+        load_component_module(path)
+
+        [held] = component.get_functions(path)
+        assert (last_load_error(path), held.func.__name__) == (None, "lines")
+
+
 class TestComponentContextRegistryInternals:
-    """Duplicate unkeyed, _is_same_function edge cases, __len__."""
-
-    def test_duplicate_unkeyed_raises(self, tmp_path: Path) -> None:
-        """Second different unkeyed registration raises with unkeyed message."""
-        reg = ComponentContextRegistry()
-        p = (tmp_path / "comp" / "component.py").resolve()
-        p.parent.mkdir(parents=True)
-
-        def first() -> dict[str, int]:
-            return {"a": 1}
-
-        def second() -> dict[str, int]:
-            return {"b": 2}
-
-        reg.register(p, None, first)
-        with pytest.raises(ValueError, match="unkeyed"):
-            reg.register(p, None, second)
+    """What the registry counts and what it keeps across a repeated registration."""
 
     def test_len_counts_all_keys(self, tmp_path: Path) -> None:
         """__len__ sums registrations per component path."""
@@ -164,64 +212,6 @@ class TestComponentContextRegistryInternals:
         reg.register(p, "x", fx)
         reg.register(p, "y", fy)
         assert len(reg) == 2
-
-    def test_same_name_from_another_file_is_a_duplicate(self, tmp_path: Path) -> None:
-        """Two callables sharing a name but not a file are different functions."""
-        reg = ComponentContextRegistry()
-        p = (tmp_path / "d" / "component.py").resolve()
-        p.parent.mkdir(parents=True)
-
-        def local() -> int:
-            return 1
-
-        local.__name__ = handler_declared_here.__name__
-
-        reg.register(p, "slot", local)
-        with pytest.raises(ValueError, match="Duplicate"):
-            reg.register(p, "slot", handler_declared_here)
-
-    def test_unattributable_callable_is_a_duplicate(self, tmp_path: Path) -> None:
-        """A callable with no declaring file can never match the registered one."""
-        reg = ComponentContextRegistry()
-        p = (tmp_path / "e" / "component.py").resolve()
-        p.parent.mkdir(parents=True)
-
-        def local() -> int:
-            return 1
-
-        local.__name__ = "len"
-
-        reg.register(p, "slot", local)
-        with pytest.raises(ValueError, match="Duplicate"):
-            reg.register(p, "slot", len)
-
-    def test_is_same_function_true_same_file_same_name(self, tmp_path: Path) -> None:
-        """An identical name and source file counts as the same function."""
-
-        def h() -> int:
-            return 7
-
-        reg = ComponentContextRegistry()
-        p = (tmp_path / "f" / "component.py").resolve()
-        p.parent.mkdir(parents=True)
-        reg.register(p, "x", h)
-        reg.register(p, "x", h)
-
-    def test_equivalent_partial_reregisters_without_raising(
-        self, tmp_path: Path
-    ) -> None:
-        """A re-executed module rebuilds its partial, which is not a duplicate."""
-        reg = ComponentContextRegistry()
-        p = (tmp_path / "g" / "component.py").resolve()
-        p.parent.mkdir(parents=True)
-
-        def bound(value: int) -> dict[str, int]:
-            return {"value": value}
-
-        reg.register(p, "slot", functools.partial(bound, 1))
-        reg.register(p, "slot", functools.partial(bound, 1))
-
-        assert len(reg) == 1
 
 
 class TestComponentContextManagerAttribution:

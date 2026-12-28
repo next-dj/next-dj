@@ -7,10 +7,11 @@ from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Final
 
 from next.boundaries.ids import ID_HEAD, IDENT
+from next.boundaries.markup import identity
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Piece
 from next.defer.response.chunks import failure_log
-from next.defer.response.markup import STATE, closed, openings
+from next.defer.response.markup import closed, openings, shell_identity
 from next.diagnostics import mark_degraded
 from next.partial.keys import BOUNDARY_ATTR
 
@@ -80,8 +81,7 @@ class _Assembly:
         """Return the settled wrapper of one piece, its assets merged first."""
         rendered = piece.rendered
         self._take(rendered)
-        start = segment.index(f' id="{ident}"')
-        attributes = segment[start : segment.index(STATE, start)]
+        attributes = shell_identity(segment, ident, 0) or identity(ident)
         body = self.splice(rendered.html)
         return closed(
             tag, attributes, body, rendered.kind, rendered.failure, rendered.retry

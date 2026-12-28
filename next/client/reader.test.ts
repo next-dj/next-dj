@@ -20,6 +20,7 @@ import {
   applierOf,
   basePageOnly,
   chunkModules,
+  failure,
   fill,
   leavesOf,
   manualFrames,
@@ -390,7 +391,7 @@ describe("a streamed partial answer", () => {
     source.send(
       HELLO +
         opening("b-1") +
-        patch("b-1", "late", { s: "error", k: "timeout" }) +
+        sse("patch", failure("b-1", "late", { k: "timeout" })) +
         end("deadline"),
     );
     await flush();
@@ -620,7 +621,7 @@ describe("a streamed partial answer", () => {
     source.send(
       HELLO +
         opening("b-1") +
-        patch("b-1", "failed", { s: "error", g: "f00d" }) +
+        sse("patch", failure("b-1", "failed", { g: "f00d" })) +
         end("complete"),
     );
     await flush();

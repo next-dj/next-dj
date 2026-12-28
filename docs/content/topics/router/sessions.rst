@@ -121,7 +121,7 @@ The router keeps its snapshots in the memory of the tab, never in the HTTP cache
 A document and a navigation share their URL, so every page in the protocol the view renders and every partial response carries ``Vary`` over ``X-Next-Request``, ``X-Next-Zone``, ``X-Next-Merge``, ``X-Next-Version``, ``X-Next-Boundary``, ``X-Next-Navigate``, ``X-Next-Layouts``, and ``X-Next-Prefetch``.
 A shared cache that honours ``Vary`` therefore never hands an envelope to a document request or a document to the router.
 A page outside the protocol carries none of these names, see :ref:`ref-pages-protocol`.
-A ``render()`` of a page in the protocol that returns its own cacheable response gains the same ``Vary`` when it answers ``2xx`` with a ``Cache-Control`` header of its own.
+A ``render()`` of a page in the protocol that returns its own response gains the same ``Vary`` when that response is an :class:`~django.http.HttpResponse` with a 2xx or a 304 status.
 A navigation to such a page is answered with a ``visit`` envelope and loads hard, unless the response is a redirect.
 A zone response also varies on ``X-Next-Origin`` while active links are on, because its links are marked for the page beneath it.
 

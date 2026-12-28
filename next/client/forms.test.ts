@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FormsDeps } from "./forms";
-import { formsOf, resolved } from "./test-doubles";
+import { SUBMITS, SUBMIT_PAGE, formsOf, resolved, submit } from "./test-doubles";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -211,6 +211,153 @@ it.each(["https://[::1", "http://exa mple.com/"])(
     expect(fetch).not.toHaveBeenCalled();
   },
 );
+
+describe("the submit of a filter form", () => {
+  const LIST = '<form action="/list/" data-next-target="list,count" ';
+  const TRIGGERED = `${LIST} data-next-trigger="input" data-next-debounce="300">`;
+  const FIELD = '<input name="q" value="a"></form>';
+
+  // Puts a form on /list/ and logs what the runtime does for it, in order.
+  function page(markup: string, over: Partial<FormsDeps> = {}) {
+    history.replaceState(null, "", SUBMIT_PAGE);
+    document.body.innerHTML = markup;
+    const log: string[] = [];
+    const fetch = vi.fn<FormsDeps["fetch"]>(() => log.push("fetch"));
+    const replace = vi.fn();
+    const forms = formsOf({
+      fetch,
+      abort: () => log.push("abort"),
+      history: { push: vi.fn(), replace },
+      ...over,
+    });
+    return { fetch, log, replace, detach: forms.install(document) };
+  }
+
+  // Submits the form on the page by its button, or by Enter where it has none.
+  const press = (): boolean =>
+    submit(document.querySelector("form")!, document.querySelector("button"));
+
+  const type = (): void =>
+    void document
+      .querySelector("input")!
+      .dispatchEvent(new Event("input", { bubbles: true }));
+
+  it.each(SUBMITS)(
+    "takes only its own of the submits, %s is of the %s",
+    (_name, owner, markup, url) => {
+      const { fetch, replace, detach } = page(markup);
+      const taken = press();
+      detach();
+      const sent = owner === "forms" ? [resolved(url!)] : [];
+      expect(taken).toBe(owner === "forms");
+      expect(fetch.mock.calls.map(([request]) => request.url)).toEqual(sent);
+      expect(replace.mock.calls.map(([href]) => href as string)).toEqual(sent);
+    },
+  );
+
+  it("fetches the zones the form names, for the form", () => {
+    const { fetch, detach } = page(LIST + ">" + FIELD);
+    press();
+    detach();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith({
+      url: resolved("/list/?q=a"),
+      zone: "list,count",
+      from: document.querySelector("form"),
+      turn: "zone",
+    });
+  });
+
+  it.each([
+    ["every zone its fields name, the form naming none", "", "list,count"],
+    ["the zone of the form over those of its fields", 'data-next-target="all"', "all"],
+  ])("fetches %s", (_name, attrs, zone) => {
+    const { fetch, detach } = page(
+      `<form ${attrs}><input name="q" data-next-target="list" data-next-trigger="input">` +
+        '<input name="page"><select name="sort" data-next-target="count"></select></form>',
+    );
+    press();
+    detach();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ zone }));
+  });
+
+  it.each([
+    ["drops the send its trigger still waits with", 0, ["abort", "fetch"]],
+    ["follows the request its trigger already sent", 300, ["fetch", "abort", "fetch"]],
+  ])("%s and sends its own", (_name, waited, expected) => {
+    vi.useFakeTimers();
+    const { log, detach } = page(TRIGGERED + FIELD);
+    type();
+    vi.advanceTimersByTime(waited);
+    press();
+    vi.advanceTimersByTime(300);
+    detach();
+    expect(log).toEqual(expected);
+  });
+
+  it.each([
+    ["the form itself", "form", 0],
+    ["a link", "a", 1],
+    ["no element", "template", 1],
+  ])("drops the waiting send once a visit starts by %s", (_name, by, sent) => {
+    vi.useFakeTimers();
+    const { fetch, detach } = page(TRIGGERED + FIELD);
+    document.body.insertAdjacentHTML("beforeend", "<a href='/about/'></a>");
+    type();
+    const trigger = document.querySelector(by);
+    document.dispatchEvent(new CustomEvent("router:start", { detail: { trigger } }));
+    vi.advanceTimersByTime(300);
+    detach();
+    expect(fetch).toHaveBeenCalledTimes(sent);
+  });
+
+  it("is not taken once the page of the form is off the screen", () => {
+    const { fetch, detach } = page(TRIGGERED + FIELD, { pageUrl: () => "/about/" });
+    expect(press()).toBe(false);
+    detach();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("is left alone once a handler of the form took it", () => {
+    const { fetch, detach } = page(TRIGGERED + FIELD);
+    document
+      .querySelector("form")!
+      .addEventListener("submit", (event) => event.preventDefault());
+    press();
+    detach();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+it("sends a select its change trigger names", () => {
+  history.replaceState(null, "", "/list/");
+  document.body.innerHTML =
+    '<form data-next-target="list"><select name="sort" data-next-trigger="change">' +
+    '<option value="new" selected>New</option></select></form>';
+  const fetch = vi.fn();
+  const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
+  document
+    .querySelector("select")!
+    .dispatchEvent(new Event("change", { bubbles: true }));
+  detach();
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ url: resolved("/list/?sort=new"), zone: "list" }),
+  );
+});
+
+it.each([
+  ["a form that posts", 'method="post"'],
+  ["the form of an action", 'data-next-action="u"'],
+])("sends no trigger of %s", (_name, attrs) => {
+  document.body.innerHTML =
+    `<form action="/_next/form/u/" ${attrs} ` +
+    'data-next-target="list"><input name="csrfmiddlewaretoken" value="s">' +
+    '<input name="q" id="q" data-next-trigger="input"></form>';
+  const fetch = vi.fn();
+  const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
+  document.querySelector("#q")!.dispatchEvent(new Event("input", { bubbles: true }));
+  detach();
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 describe("the rows of one repeated form", () => {
   function rows() {

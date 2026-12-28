@@ -127,17 +127,27 @@ class ModuleLoad:
     Work deferred to it runs when the execution ends, whether or not its body raised.
     """
 
-    __slots__ = ("_deferred", "file", "module_name")
+    __slots__ = ("_deferred", "_slots", "file", "module_name")
 
     def __init__(self, file: Path, module_name: str) -> None:
         """Start the execution of `file` with no deferred work."""
         self.file = file
         self.module_name = module_name
         self._deferred: dict[object, Callable[[], None]] = {}
+        self._slots: dict[object, Callable[..., Any]] = {}
 
-    def declares(self, cls: type) -> bool:
-        """Return whether the body of `cls` belongs to the executing file."""
-        return cls.__module__ == self.module_name
+    def declares(self, obj: object) -> bool:
+        """Return whether the class or callable `obj` belongs to the executing file."""
+        while isinstance(obj, functools.partial):
+            obj = obj.func
+        return getattr(obj, "__module__", None) == self.module_name
+
+    def holder(self, slot: object, func: Callable[..., Any]) -> Callable[..., Any]:
+        """Return the first callable of this execution under `slot`, `func` if none is.
+
+        A callable of another module takes none, as a helper may import the file back.
+        """
+        return self._slots.setdefault(slot, func) if self.declares(func) else func
 
     def defer(self, key: object, settle: Callable[[], None]) -> None:
         """Hold `settle` under `key` until the execution ends or the key is settled."""
@@ -179,6 +189,35 @@ def current_load() -> ModuleLoad | None:
     """Return the innermost file execution under way, `None` outside any."""
     stack = _loads.get()
     return stack[-1] if stack else None
+
+
+def slot_holder(slot: object, func: Callable[..., Any]) -> Callable[..., Any] | None:
+    """Return the callable the running file gave `slot` before `func`, `None` for none.
+
+    A later execution of the file starts over, so its callable replaces the old one.
+    """
+    load = current_load()
+    held = func if load is None else load.holder(slot, func)
+    return None if held is func else held
+
+
+def refuse_repeated(
+    role: str, file_path: Path, key: str | None, func: Callable[..., Any]
+) -> None:
+    """Raise when one execution of `file_path` gives `key` to a second `role` callable.
+
+    The second callable would drop the first, the check of a guard step or row included.
+    """
+    held = slot_holder((role, file_path, key), func)
+    if held is None:
+        return
+    slot = "with no key" if key is None else f"under the key {key!r}"
+    msg = (
+        f"{file_path} registers two {role} callables {slot}, "
+        f"{callable_name(held)!r} and {callable_name(func)!r}, and a key holds one. "
+        "Give each its own key, or merge them into one callable."
+    )
+    raise ImproperlyConfigured(msg)
 
 
 def class_file(cls: type) -> str | None:
@@ -388,8 +427,10 @@ __all__ = [
     "is_coroutine_callable",
     "loading",
     "refuse_async",
+    "refuse_repeated",
     "refused_declaration",
     "registering_file",
     "registering_site",
     "signature_of",
+    "slot_holder",
 ]

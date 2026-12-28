@@ -258,7 +258,9 @@ Under ``DEBUG`` the ``X-Next-Boundaries`` header lists such a boundary as ``stre
 Retrying a boundary
 ~~~~~~~~~~~~~~~~~~~
 
-A ``stream`` or ``inline`` component retries its own boundary when its ``error.djx`` offers a retry and it declares its props, otherwise the retry reloads the zone or the page around it.
+A ``stream`` or ``inline`` component retries its own boundary when its ``error.djx`` offers a retry and it declares its props.
+Otherwise the retry fetches the nearest zone or outer boundary with a token around it, and without one the page loads.
+A streamed page and a page assembled inline retry the same way.
 ``component.props()`` with no names declares an empty list, so a component that renders from its context functions alone retries on its own as well.
 A component that reads ambient context from the call site, such as a loop variable, declares nothing, since a reload of it would render without that context.
 A prop that cannot mint drops the retry and logs a warning on the ``next.defer`` logger.
@@ -272,7 +274,7 @@ The access rule of the page, its guard steps, the access rule of the component, 
 Within ``MAX_AGE`` the token still opens the boundary for any client that holds it, so the props and the URL it carries reach whoever replays it, see `What reaches the client`_.
 
 ``"auto"`` and ``"user"`` bind the token to the primary key and the session auth hash of a signed-in user, so a logout or a password change revokes it, and ``"session"`` binds it to the session key.
-A token bound to one visitor makes the response ``Cache-Control: private``, and every binding but ``"none"`` reads the user or the session on every mint and every reload, which marks the session read, so the response varies on ``Cookie``.
+A token bound to one visitor makes the response ``Cache-Control: private`` unless ``render()`` names its own, and every binding but ``"none"`` reads the user or the session on every mint and every reload, which marks the session read, so the response varies on ``Cookie``.
 ``"none"`` binds nobody, so a token minted for one signed-in user opens the boundary for whoever holds it, and ``manage.py check`` reports it in a project running ``AuthenticationMiddleware`` as :checkcode:`next.defer.W014`.
 
 Without JavaScript

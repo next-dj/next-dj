@@ -45,14 +45,14 @@ component.defer("load")
 _CAUGHT = """
 from next.pages import context
 
-cache = 60
+cache = {"public": True, "max_age": 60}
 
 
 @context("value")
 def value():
     raise ValueError("context")
 """
-_SHARED = "cache = 60\n"
+_SHARED = 'cache = {"public": True, "max_age": 60}\n'
 _PRIVATE = "x = 1\n"
 _SLOW_CALL = "{% component 'slow' %}"
 _BROKEN_CALL = "{% component 'broken' %}"
@@ -74,6 +74,8 @@ def pages(tmp_path: Path, fresh_deferred_components: DeferredComponents) -> Path
     write_component(root, "broken", module=_BROKEN, loading=None, error="<p>x</p>")
     write_component(root, "card", module=_CARD, body=f"<section>{_SLOW_CALL}</section>")
     write_page(root, "plain", _SHARED, body=_zoned())
+    write_page(root, "undeclared", _PRIVATE, body=_zoned())
+    write_page(root, "aged", "cache = 60\n", body=_zoned())
     write_page(root, "degraded", _SHARED, body=_zoned(_BROKEN_CALL))
     write_page(root, "caught", _CAUGHT, body=_zoned("{{ value }}"))
     write_page(root, "streamed", _PRIVATE, body=_zoned(_SLOW_CALL))

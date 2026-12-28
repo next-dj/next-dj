@@ -164,6 +164,7 @@ Terms used throughout the next.dj documentation.
 
    guard step
       A ``@context`` callable declared ``guard=True``, which every entry of a page runs after the access rule and before the page serves anything.
+      It answers for its own page, and with ``inherit_context=True`` for every page below its file.
       A ``DObject`` parameter makes no callable a guard step, since the admission loads its row without the body.
       It refuses by raising ``Http404``, ``PermissionDenied``, or ``BadRequest``, or by returning an ``HttpResponse``, and the guard steps after it do not run.
       Part of the :term:`admission` of the page, see *The guard flag* in :doc:`/content/topics/context`.
@@ -171,6 +172,7 @@ Terms used throughout the next.dj documentation.
    inherit_context
       The ``inherit_context=True`` flag on ``@context`` in ``page.py``.
       Publishes the context value to every descendant page under that directory, not only to the page that declares it.
+      The value of the outermost file wins a key two files publish, while a callable reads what its own file gives, see :ref:`topics-context-inheritance`.
 
    intercepting route
       A directory named with a ``(.)``, ``(..)`` or ``(...)`` marker and a segment, whose page answers a zone request of the page it targets.
@@ -383,6 +385,7 @@ Terms used throughout the next.dj documentation.
    shared page
       A page whose ``cache`` lets a shared cache such as a CDN keep its response, through ``public`` or ``s_maxage``, so its HTML carries no CSRF token and shows no visitor's consent.
       A render that depends on one visitor anyway, through a cookie, the session, a CSP nonce, or an ``Authorization`` header, is sent with ``Cache-Control: private``.
+      A response of ``render()`` that names its own ``Cache-Control`` keeps it, and the shared cache guard makes a shared one ``private`` when the response sets a cookie.
       See :doc:`/content/topics/caching`.
 
    shell

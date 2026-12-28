@@ -11,24 +11,19 @@ You want a form to submit over htmx and swap only its own region, instead of a f
 Prerequisites
 -------------
 
-The bundled client runtime is injected into every rendered page by default, and it claims the submit of any form carrying ``data-next-action``, which the ``{% form %}`` tag always writes.
-htmx drives the form only when that runtime is off the page, so a project that hands its forms to htmx turns the injection off.
+The project serves htmx 2.x, and the root layout loads it with a ``<script>`` tag in ``<head>``.
 
-.. code-block:: python
-   :caption: config/settings.py, the added keys
-
-   NEXT_FRAMEWORK = {
-       "NEXT_JS_OPTIONS": {"policy": "disabled"},
-   }
-
-The two runtimes never claim the same ``data-next-action`` form.
-See :ref:`Runtime script options <topics-assets-js-runtime-script-options>` for the other injection policies.
+The bundled client runtime stays on.
+A handler that cancels the submit of a form owns that form, because the runtime listens on the document and leaves a cancelled submit alone.
+htmx cancels the submit on the element it processed, so htmx owns that form whichever of the two scripts loads first.
+The client router treats a click that htmx cancelled the same way.
+A form that htmx has not processed posts through the runtime.
 
 Solution
 --------
 
 Pass ``hx-*`` attributes through the ``{% form %}`` tag.
-The tag reserves ``action``, ``method``, the ``data-next-*`` prefix, and the partial parameters ``validate``, ``trigger``, ``debounce``, ``zone``, and ``key``.
+The tag reserves ``action``, ``method``, the ``data-next-*`` prefix, the partial parameters ``validate``, ``debounce``, ``zone``, and ``key``, and it refuses ``trigger``.
 Every ``hx-*`` attribute lands on the ``<form>`` element unchanged.
 Boost the form with ``hx-boost`` and carve its region out of the response with ``hx-select``.
 Verified with django-htmx 1.19 and later.
@@ -46,19 +41,26 @@ A boosted form submits to its own ``action`` attribute over AJAX, and the tag ha
 .. code-block:: jinja
    :caption: contact/pages/contact/template.djx
 
-   {% form "contact_form" hx-boost="true" hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}
+   {% form "contact_form" hx-boost="true" hx-push-url="false" hx-sync="this:drop" hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}
      <div id="contact">
        {{ form.as_div }}
        <button type="submit">Send</button>
      </div>
    {% endform %}
 
+``hx-push-url="false"`` keeps the address of the page.
+htmx pushes the request URL of a boosted element into the history, so without the attribute the address bar holds the dispatch URL after an invalid submission, and a reload of that URL answers 405.
+
+``hx-sync="this:drop"`` drops a second press while the first request is in flight.
+htmx sends no ``X-Next-Idempotency-Key``, and without the attribute it sends the second press after the first one.
+A form that still holds its values at that moment runs the action twice.
+
 A submission from this markup takes one of the flows below.
 
 Invalid submission.
    The dispatcher re-renders the full origin page with HTTP 200 and the bound failing form.
    ``hx-select`` extracts ``#contact`` from that page and swaps it into the target, so the entered values and the field errors land in place.
-   The ``hx-*`` attributes are part of the re-rendered markup, so the next submission behaves the same way.
+   The ``<form>`` stays in the document with its ``hx-*`` attributes, so the next submission behaves the same way.
 
 Valid submission.
    The handler answers with a redirect, the request machinery follows it before htmx sees the response, and the selected fragment of the destination page lands in the target.
@@ -73,7 +75,7 @@ Assign it to a variable and pass it as ``hx-post`` when explicit htmx wiring is 
    :caption: contact/pages/contact/template.djx
 
    {% action_url "contact_form" as contact_endpoint %}
-   {% form "contact_form" hx-post=contact_endpoint hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}
+   {% form "contact_form" hx-post=contact_endpoint hx-sync="this:drop" hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}
      <div id="contact">
        {{ form.as_div }}
        <button type="submit">Send</button>
@@ -83,17 +85,47 @@ Assign it to a variable and pass it as ``hx-post`` when explicit htmx wiring is 
 htmx serialises the form on submit, so the hidden ``csrfmiddlewaretoken`` and ``_next_form_origin`` inputs that the tag emits travel with the request.
 Keep ``hx-post`` on the ``<form>`` element for that reason.
 An ``hx-post`` on an element outside the form would post without those fields and the dispatcher could not validate or re-render.
+A page that defers its CSRF token renders no ``csrfmiddlewaretoken`` input, so Django refuses the htmx request with 403, see :doc:`/content/security/csrf-and-forms`.
+
+Process the elements the runtime brings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+htmx processes the elements present when the document loads and the elements it swaps in itself.
+It does not process a page the client router swaps in or an element a patch brings, so the runtime would post that form.
+Register a mount callback that hands each such element to htmx.
+
+.. code-block:: javascript
+   :caption: contact/pages/layout.js, beside the root layout
+
+   Next.partial.onMount("[hx-boost],[hx-post]", (el) => htmx.process(el));
+
+A project that writes ``hx-get`` or another request attribute on such an element adds it to the selector.
+
+Keep the router off a boosted region
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+htmx cancels the click on a boosted link, so the router does not navigate it.
+The router still prefetches the link on hover, a request htmx never uses.
+``data-next-router="off"`` on the boosted region stops the prefetch.
+
+.. code-block:: jinja
+   :caption: contact/pages/layout.djx, a boosted region
+
+   <nav hx-boost="true" data-next-router="off">
+     <a href="/about/">About</a>
+   </nav>
 
 Address the form from scripts
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The opening tag carries ``data-next-action`` with the action UID, the registry identity that also names the dispatch URL.
 Client-side code selects the form through that attribute instead of parsing the ``action`` URL.
+Every form of one action carries the same UID, so ``querySelectorAll`` returns all of them.
 
 .. code-block:: javascript
-   :caption: selecting the form element
+   :caption: selecting the forms of one action, ``uid`` read from ``X-Next-Action``
 
-   const form = document.querySelector('form[data-next-action]');
+   const forms = document.querySelectorAll(`form[data-next-action="${uid}"]`);
 
 Distinguish re-render from redirect
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -101,16 +133,16 @@ Distinguish re-render from redirect
 An invalid submission answers with the headers ``X-Next-Form: invalid`` and ``X-Next-Action: <uid>``.
 A successful submission redirects, the redirect is followed transparently, and the final response carries neither header.
 An htmx event listener reads the headers to tell the outcomes apart.
+``event.detail.elt`` is the form that sent the request, so the listener marks that form among several of one action.
 
 .. code-block:: html
    :caption: reacting to a validation failure
 
    <script>
      document.body.addEventListener("htmx:afterRequest", (event) => {
-       const xhr = event.detail.xhr;
+       const { xhr, elt } = event.detail;
        if (xhr.getResponseHeader("X-Next-Form") === "invalid") {
-         const uid = xhr.getResponseHeader("X-Next-Action");
-         document.querySelector(`form[data-next-action="${uid}"]`).classList.add("has-errors");
+         elt.classList.add("has-errors");
        }
      });
    </script>

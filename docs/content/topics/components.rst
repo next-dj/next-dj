@@ -383,8 +383,8 @@ A context function may be ``async def``, while an async generator is refused at 
 .. note::
 
    Registration raises ``ValueError`` for one of the keys reserved for dependency injection, ``request``, ``form``, ``cleaned_data``, ``_cache``, ``_stack``, and ``_context_data``.
-   It also raises ``ValueError`` for a duplicate registration of two different functions under the same key, or of two different unkeyed callables, in one ``component.py``.
-   Re-registering the same function under the same key replaces the stored entry rather than raising.
+   A ``component.py`` gives each key to one callable and declares at most one without a key, as a ``page.py`` does.
+   A second registration raises :exc:`~django.core.exceptions.ImproperlyConfigured` at import with the names of both.
 
 Pass ``serialize=True`` and optionally ``serializer=`` to include the return value in ``window.Next.context``.
 The behaviour is identical to ``@context`` on a page module, so the value must be JSON-encodable by the active serializer.

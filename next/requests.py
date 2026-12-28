@@ -108,7 +108,6 @@ class RequestNext:
     """
 
     __slots__ = (
-        "bound_render",
         "boundary_token",
         "component_lookups",
         "consent",
@@ -159,7 +158,6 @@ class RequestNext:
         self.shared_render = False
         self.shared_offer: SharedOffer | None = None
         self.personal_render = False
-        self.bound_render = False
         self.cookie_vary = False
         self.response_id: str | None = None
         self.metadata: ResolvedMetadata | None = None
@@ -201,8 +199,6 @@ class RequestNext:
         """Take from `visit` what its render set to keep the live response private."""
         if visit.personal_render:
             self.personal_render = True
-        if visit.bound_render:
-            self.bound_render = True
         if visit.cookie_vary:
             self.cookie_vary = True
         if visit.nonce is not UNSET:

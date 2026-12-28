@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 from collections.abc import Callable
 from pathlib import Path
 
@@ -35,6 +36,30 @@ def returning(value: object) -> Callable[[], object]:
         return value
 
     return produce
+
+
+def stamping(
+    ran: dict[str, tuple[object, ...]],
+    name: str,
+    *reads: str,
+    spreads: tuple[str, ...] = (),
+) -> Callable[..., object]:
+    """Return a callable that notes in `ran` what it took and answers with its stamp.
+
+    It takes `reads` by name, and `spreads` makes it a keyless one giving those names.
+    """
+
+    def stamp(**taken: object) -> object:
+        assert name not in ran
+        ran[name] = tuple(taken.values())
+        shown = f"{name}({', '.join(map(str, taken.values()))})"
+        return dict.fromkeys(spreads, shown) if spreads else shown
+
+    keyword = inspect.Parameter.KEYWORD_ONLY
+    parameters = [inspect.Parameter(read, keyword, default=None) for read in reads]
+    stamp.__signature__ = inspect.Signature(parameters)
+    stamp.__name__ = name
+    return stamp
 
 
 def declare(registry: PageContextRegistry, declared: tuple[Declared, ...]) -> None:
@@ -102,4 +127,5 @@ __all__ = [
     "returning",
     "run_graph",
     "serve_modal",
+    "stamping",
 ]

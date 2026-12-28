@@ -179,6 +179,12 @@ _CALLABLE_META = (
     "def head():\n"
     '    return {"title": "Peek", "description": "A peek", "canonical": True}\n'
 )
+_SECTION_INTERCEPT = "feed/(..)photo/[int:pk]/page.py"
+_SECTION_CHECK = (
+    '@page.context("member", guard=True, inherit_context=True)\n'
+    "def member() -> str:\n"
+    '    return "member"\n'
+)
 _RULE_COUNT = 5
 _RULE_ZONES = tuple(f"rule_{i}" for i in range(_RULE_COUNT))
 
@@ -225,6 +231,28 @@ class TestBenchInterceptZoneGet:
             assert response.status_code == 200
             assert b"peek 3" in response.content
             assert b'"op":"meta"' in response.content
+            benchmark.pedantic(
+                match.func,
+                setup=each_round(partial(_zone_get, "peek"), **match.kwargs),
+                rounds=REQUEST_ROUNDS,
+                warmup_rounds=REQUEST_WARMUP_ROUNDS,
+            )
+
+    @pytest.mark.benchmark(group="partial.zone_get")
+    def test_zone_get_intercepted_under_a_check(
+        self, tmp_path: Path, benchmark
+    ) -> None:
+        """The section above the marker passes a guard step down to the intercept."""
+        write_page(tmp_path, "photo/[int:pk]", PAGE_HEAD, body=_PHOTO)
+        write_page(tmp_path, "feed", f"{PAGE_HEAD}{_SECTION_CHECK}", body="feed")
+        write_page(tmp_path, "feed/(..)photo/[int:pk]", PAGE_HEAD, body=_PEEK)
+        request = _zone_get("peek")
+        with routed(tmp_path):
+            match = resolve("/photo/3/")
+            response = match.func(request, **match.kwargs)
+            assert response.status_code == 200
+            assert b"peek 3" in response.content
+            assert page_singleton.guarded(tmp_path / _SECTION_INTERCEPT) is True
             benchmark.pedantic(
                 match.func,
                 setup=each_round(partial(_zone_get, "peek"), **match.kwargs),

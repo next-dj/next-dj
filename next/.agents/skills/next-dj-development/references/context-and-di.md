@@ -116,7 +116,8 @@ def site_name() -> str:
 
 ## Which value wins
 
-- **Between ancestors** the outermost one wins, and the nearer inherited callable is not called. A `guard=True` step is called all the same, and only its value gives way. Page metadata folds the other way, the nearest wins.
+- **Between ancestors** the outermost one wins for the pages below. An inherited callable still reads the keys of its own file, so it reads the same keys below as on its own page. To read the outer value, give your own key another name. The nearer callable of a taken key is called only when it is a guard step, or when a check or a callable of its file reads it. Page metadata folds the other way, the nearest wins.
+- **One file gives a key once.** Two `@context` callables under one key, or two without a key, raise `ImproperlyConfigured` at import, and the page with every page below it answers 500. The same holds for `@component.context` in one `component.py`.
 - **Between an ancestor and the page** the page wins, in its layouts too. The pages below it still get the ancestor's value.
 - **Within one file** a callable runs after the callables whose keys it takes, wherever they stand, so `note_count(notes: list[Note])` reads the sibling key `notes`. The same holds in `component.py`. Two callables that take each other's key fail every render, `next.pages.E063` and `next.components.E018`.
 - **An `inherit_context=True` callable** runs before the other callables of its file and cannot take their keys, `next.pages.W034`. Publish both with `inherit_context=True`.

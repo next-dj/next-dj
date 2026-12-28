@@ -1,13 +1,18 @@
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import copy_context
 from pathlib import Path
 from unittest.mock import patch
 
+import django
 import pytest
 from csp.middleware import CheckableLazyObject
 from django.conf import settings
+from django.contrib.auth.models import Group
 from django.contrib.sessions.backends.db import SessionStore
+from django.core.cache import cache as site_cache
 from django.core.exceptions import ImproperlyConfigured
 from django.http import (
     HttpRequest,
@@ -24,6 +29,7 @@ from django.urls import ResolverMatch
 from next.compression.manager import MIDDLEWARE, OPT_OUT
 from next.csrf import memoise_nonce, token_deferred
 from next.defer.response.partial import CACHE_CONTROL
+from next.deps.objects import SCOPE_DEPENDENCY
 from next.diagnostics import QUIET_PERIOD, mark_degraded, watch_degraded
 from next.pages import CacheDict, HeadersDict, page
 from next.pages.errors import PageMetadataShapeError
@@ -43,7 +49,6 @@ from next.pages.responses import (
     finish_zone_response,
     frame_page_response,
     headers_problems,
-    mark_bound_render,
     mark_personal_render,
     never_store,
     personal_render,
@@ -68,6 +73,7 @@ from tests.support import (
     write_page,
     write_page_chain,
 )
+from tests.support.access import CONTEXT_CALLS, client_as
 from tests.support.logs import count_logged
 
 
@@ -77,6 +83,9 @@ UNSENDABLE = "must be ASCII text on one line, with no control character"
 HEAD = "<html><head>{% metadata %}</head><body>{% template %}</body></html>"
 RUNTIME = "<html><head></head><body>{% template %}{% collect_scripts %}</body></html>"
 PARTIAL_VARY = ", ".join(VARY_HEADERS)
+SHARED: CacheDict = {"public": True, "max_age": 60}
+SHARED_CACHE = f"cache = {SHARED}\n"
+SHARED_PAGE = f"template = 'x'\n{SHARED_CACHE}"
 LAZY_PAGE = (
     "from django.contrib import messages\n"
     "from django.http import HttpRequest\n"
@@ -110,7 +119,7 @@ def seen(counter=Depends("counter")):
 
 
 def cache(counter=Depends("counter")):
-    return 60
+    return {"public": True, "max_age": 60}
 """
 CACHING_HEADERS = (
     "CDN-Cache-Control",
@@ -121,6 +130,49 @@ CACHING_HEADERS = (
 )
 NONCE_MIDDLEWARE = [*settings.MIDDLEWARE, f"{__name__}.csp_nonce"]
 UNGUARDED = [name for name in settings.MIDDLEWARE if name != SHARED_CACHE_GUARD]
+PAGE_FILE = Path("pages/page.py")
+ACCOUNT = {"X-Account": "7"}
+GATES = {
+    "login": "from next.pages import page\n\npage.login_required()\n",
+    "permission": (
+        "from next.pages import page\n\npage.permission_required('auth.view_user')\n"
+    ),
+    "guard": """
+from django.core.exceptions import PermissionDenied
+from django.http import HttpRequest
+
+from next.pages import context
+
+
+@context("gate", guard=True)
+def gate(request: HttpRequest):
+    if request.headers.get("X-Account") != "7":
+        raise PermissionDenied
+
+
+""",
+    "row": """
+from django.contrib.auth.models import Group
+
+from next.deps import DObject
+from next.pages import context
+
+
+@context("row")
+def row(group: DObject[Group]):
+    return group
+
+
+""",
+}
+GATED_CACHES = {
+    "": "private",
+    "cache = 60\n": "private, max-age=60",
+    "cache = {'max_age': 60}\n": "private, max-age=60",
+    SHARED_CACHE: "private, max-age=60",
+    f"cache = lambda: {SHARED}\n": "private, max-age=60",
+    "cache = lambda: None\n": "private",
+}
 
 
 def csp_nonce(get_response):
@@ -158,7 +210,7 @@ def _get(root: Path, path: str = "/", **framework: object):
 
 
 def _offered(
-    tmp_path: Path, cache: object = 60, response: HttpResponse | None = None
+    tmp_path: Path, cache: object = SHARED, response: HttpResponse | None = None
 ) -> tuple[HttpRequest, HttpResponse]:
     """Finish a page response under a shared `cache`, as its view would."""
     file_path = write_page(tmp_path, "", "template = 'x'\n")
@@ -166,6 +218,22 @@ def _offered(
     answer = HttpResponse("x") if response is None else response
     finish_response(answer, ResponsePolicy(cache_control(cache)), request, file_path)
     return request, answer
+
+
+@contextmanager
+def _site_cache() -> Iterator[None]:
+    """Run a block behind the cache of the site, empty before and after it."""
+    middleware = [
+        "django.middleware.cache.UpdateCacheMiddleware",
+        *settings.MIDDLEWARE,
+        "django.middleware.cache.FetchFromCacheMiddleware",
+    ]
+    site_cache.clear()
+    try:
+        with override_settings(MIDDLEWARE=middleware):
+            yield
+    finally:
+        site_cache.clear()
 
 
 class TestCacheControl:
@@ -179,8 +247,8 @@ class TestCacheControl:
     @pytest.mark.parametrize(
         ("value", "header"),
         [
-            (60, "public, max-age=60"),
-            (0, "public, max-age=0"),
+            (60, "max-age=60"),
+            (0, "max-age=0"),
             (False, "private, no-store"),
             (
                 {
@@ -209,6 +277,10 @@ class TestCacheControl:
         control.apply(response)
         assert response["Cache-Control"] == header
 
+    @pytest.mark.parametrize("age", [0, 60])
+    def test_an_int_is_the_age_of_the_dict_form(self, age: int) -> None:
+        assert cache_control(age) == cache_control({"max_age": age})
+
     @pytest.mark.parametrize(
         "value", [None, True, -1, "60", 1.5, {}, {"max_age": -1, "vary": "Accept"}]
     )
@@ -233,7 +305,8 @@ class TestCacheControl:
     @pytest.mark.parametrize(
         ("value", "shared", "seconds"),
         [
-            (60, True, 60),
+            (60, False, 60),
+            (SHARED, True, 60),
             ({"s_maxage": 300}, True, 300),
             ({"max_age": 60, "s_maxage": 300}, True, 60),
             ({"max_age": 60}, False, 60),
@@ -355,10 +428,20 @@ class TestRobotsTag:
 class TestPageCache:
     """A page `cache` sets `Cache-Control` on its own response only."""
 
-    def test_seconds_make_a_public_page_with_no_cookie(self, tmp_path) -> None:
-        root = _tree(tmp_path, ("", 'template = "x"\ncache = 60\n'))
-        response = _get(root)
-        assert response["Cache-Control"] == "public, max-age=60"
+    @pytest.mark.parametrize(
+        ("cache", "header"),
+        [
+            ("", "private"),
+            ("cache = 60\n", "private, max-age=60"),
+            (SHARED_CACHE, "public, max-age=60"),
+        ],
+        ids=["undeclared", "seconds", "public"],
+    )
+    def test_only_a_named_shared_cache_makes_a_page_public(
+        self, tmp_path, cache, header
+    ) -> None:
+        response = _get(_tree(tmp_path, ("", "template = 'x'\n" + cache)))
+        assert response["Cache-Control"] == header
         assert response["Vary"] == PARTIAL_VARY
         assert not response.cookies
 
@@ -381,8 +464,7 @@ class TestPageCache:
         # The failing callable may have held a noindex, so the page must not be cached.
         source = (
             "from next.pages import page\n"
-            'template = "x"\n'
-            "cache = 60\n"
+            f"{SHARED_PAGE}"
             "@page.metadata\n"
             "def broken():\n"
             "    raise KeyError(0)\n"
@@ -396,27 +478,29 @@ class TestPageCache:
         assert response["Cache-Control"] == "private, no-store"
 
     def test_the_cache_is_not_inherited(self, tmp_path) -> None:
-        root = _tree(
-            tmp_path,
-            ("", 'template = "x"\ncache = 60\n'),
-            ("child", 'template = "y"\n'),
-        )
-        response = _get(root, "/child/")
-        assert "Cache-Control" not in response
+        root = _tree(tmp_path, ("", SHARED_PAGE), ("child", 'template = "y"\n'))
+        assert _get(root, "/child/")["Cache-Control"] == "private"
 
     def test_a_callable_answers_per_request(self, tmp_path) -> None:
         source = (
             "from django.http import HttpRequest\n\n"
             'template = "x"\n\n'
             "def cache(request: HttpRequest):\n"
-            "    return 60 if request.GET.get('public') else False\n"
+            f"    answers = {{'public': {SHARED}, 'age': 60, 'none': None}}\n"
+            "    return answers.get(request.GET.get('answer'), False)\n"
         )
         root = _tree(tmp_path, ("", source))
         with routed(root):
-            public = Client().get("/?public=1")
-            private = Client().get("/")
-        assert public["Cache-Control"] == "public, max-age=60"
-        assert private["Cache-Control"] == "private, no-store"
+            sent = {
+                answer: Client().get(f"/?answer={answer}")["Cache-Control"]
+                for answer in ("public", "age", "none", "off")
+            }
+        assert sent == {
+            "public": "public, max-age=60",
+            "age": "private, max-age=60",
+            "none": "private",
+            "off": "private, no-store",
+        }
 
     def test_a_callable_reads_the_url_kwargs(self, tmp_path) -> None:
         source = (
@@ -430,7 +514,7 @@ class TestPageCache:
             paid = Client().get("/paid-fb/")
             plain = Client().get("/organic/")
         assert paid["Cache-Control"] == "s-maxage=300"
-        assert "Cache-Control" not in plain
+        assert plain["Cache-Control"] == "private"
 
     @pytest.mark.parametrize(
         ("body", "fragment"),
@@ -524,7 +608,7 @@ class TestCallableCacheAfterTheBody:
         source = (
             "from django.http import HttpResponse\n\n"
             "def render():\n    return HttpResponse('x')\n\n"
-            "def cache():\n    return 60\n"
+            f"def cache():\n    return {SHARED}\n"
         )
         assert (
             _get(_tree(tmp_path, ("", source)))["Cache-Control"] == "public, max-age=60"
@@ -573,7 +657,7 @@ class TestPageHeaders:
 
     def test_a_caching_header_is_left_to_cache(self, tmp_path) -> None:
         declared = ", ".join(f"{name!r}: '600'" for name in CACHING_HEADERS)
-        source = f"template = 'x'\ncache = 60\nheaders = {{{declared}, 'X-Ok': 'y'}}\n"
+        source = f"{SHARED_PAGE}headers = {{{declared}, 'X-Ok': 'y'}}\n"
         response = _get(_tree(tmp_path, ("", source)))
         assert response["Cache-Control"] == "public, max-age=60"
         assert response["X-Ok"] == "y"
@@ -591,8 +675,8 @@ class TestRenderResponse:
 
     def _render(self, tmp_path: Path, body: str, extra: str = "") -> Path:
         source = (
-            "from django.http import HttpResponse\n\n"
-            "cache = 60\n"
+            "from django.http import HttpResponse, HttpResponsePermanentRedirect\n\n"
+            f"{SHARED_CACHE}"
             "headers = {'X-Team': 'web', 'X-Unit': 'pages'}\n"
             f"{extra}\n"
             "def render():\n"
@@ -621,9 +705,50 @@ class TestRenderResponse:
         )
         assert _get(root)["Cache-Control"] == "no-cache"
 
-    def test_an_error_status_is_never_cached(self, tmp_path) -> None:
-        root = self._render(tmp_path, "return HttpResponse('x', status=404)")
-        assert "Cache-Control" not in _get(root)
+    @pytest.mark.parametrize(
+        ("answer", "status"),
+        [
+            ("HttpResponse('x', status=404)", 404),
+            ("HttpResponse('x', status=403)", 403),
+            ("HttpResponsePermanentRedirect('/elsewhere/')", 301),
+        ],
+        ids=["404", "403", "301"],
+    )
+    def test_any_status_but_a_success_is_private_alone(
+        self, tmp_path, answer, status: int
+    ) -> None:
+        response = _get(self._render(tmp_path, f"return {answer}"))
+        assert response.status_code == status
+        assert response["Cache-Control"] == "private"
+
+    @pytest.mark.parametrize(
+        ("cache", "own", "before", "after", "header"),
+        [
+            (SHARED, None, 200, 404, "private"),
+            (SHARED, None, 404, 200, "private"),
+            (60, None, 200, 404, "private"),
+            (60, None, 200, 200, "private, max-age=60"),
+            (False, "private, no-store", 200, 404, "private, no-store"),
+        ],
+        ids=["shared", "recovered", "age", "success", "own"],
+    )
+    def test_a_lazy_response_keeps_no_age_past_a_failed_status(
+        self, tmp_path, cache, own, before: int, after: int, header
+    ) -> None:
+        sent = {} if own is None else {"Cache-Control": own}
+        source = (
+            "from django.template.response import SimpleTemplateResponse\n\n"
+            f"cache = {cache}\n\n"
+            "class Late(SimpleTemplateResponse):\n"
+            "    @property\n"
+            "    def rendered_content(self):\n"
+            f"        self.status_code = {after}\n"
+            "        return 'late'\n\n"
+            "def render():\n"
+            f"    return Late(None, status={before}, headers={sent})\n"
+        )
+        response = _get(_tree(tmp_path, ("", source)))
+        assert (response.status_code, response["Cache-Control"]) == (after, header)
 
     def test_a_cookie_it_set_takes_the_shared_cache_back(
         self, tmp_path, caplog
@@ -640,7 +765,7 @@ class TestRenderResponse:
         assert "is sent with Cache-Control: private" in caplog.text
 
     def test_a_stream_keeps_its_cache_and_gets_the_site_robots(self, tmp_path) -> None:
-        root = _tree(tmp_path, ("", "cache = 60\n" + SSE_PAGE))
+        root = _tree(tmp_path, ("", SHARED_CACHE + SSE_PAGE))
         response = _get(root, **CLOSED_SITE)
         assert response["Cache-Control"] == "no-cache, no-transform"
         assert response["X-Robots-Tag"] == "noindex, nofollow"
@@ -673,8 +798,7 @@ class TestSharedDowngrade:
         source = (
             "from django.http import HttpRequest\n"
             "from next.pages import context\n\n"
-            "template = 'x'\n"
-            "cache = 60\n\n"
+            f"{SHARED_PAGE}\n"
             "@context('visit')\n"
             "def visit(request: HttpRequest):\n"
             "    request.session['seen'] = True\n"
@@ -685,20 +809,20 @@ class TestSharedDowngrade:
         assert response["Cache-Control"] == "private, max-age=60"
 
     def test_a_minted_csrf_token_goes_private(self, tmp_path) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
+        root = _tree(tmp_path, ("", SHARED_PAGE), layout=RUNTIME)
         response = _get(root, CSRF_DELIVERY="eager")
         assert response["Cache-Control"] == "private, max-age=60"
         assert response.cookies["csrftoken"].value
 
     def test_a_page_showing_the_token_goes_private(self, tmp_path) -> None:
-        source = "template = '{% csrf_token %}'\ncache = 60\n"
+        source = "template = '{% csrf_token %}'\n" + SHARED_CACHE
         response = _get(_tree(tmp_path, ("", source)))
         assert 'name="csrfmiddlewaretoken"' in response.content.decode()
         assert response["Cache-Control"] == "private, max-age=60"
         assert response.cookies["csrftoken"].value
 
     def test_the_warning_is_logged_once_per_page(self, tmp_path, caplog) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
+        root = _tree(tmp_path, ("", SHARED_PAGE), layout=RUNTIME)
         with (
             routed(root, CSRF_DELIVERY="eager"),
             caplog.at_level(logging.WARNING, logger="next.pages.responses"),
@@ -713,7 +837,7 @@ class TestSharedDowngrade:
         )
 
     def test_a_request_with_credentials_goes_private(self, tmp_path) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))
+        root = _tree(tmp_path, ("", SHARED_PAGE))
         with routed(root):
             anonymous = Client().get("/")
             signed = Client().get("/", HTTP_AUTHORIZATION="Bearer t0ken")
@@ -721,14 +845,14 @@ class TestSharedDowngrade:
         assert signed["Cache-Control"] == "private, max-age=60"
 
     def test_a_render_carrying_a_csp_nonce_goes_private(self, tmp_path, client) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
+        root = _tree(tmp_path, ("", SHARED_PAGE), layout=RUNTIME)
         with routed(root), override_settings(MIDDLEWARE=NONCE_MIDDLEWARE):
             response = client.get("/")
         assert 'nonce="abc123"' in response.content.decode()
         assert response["Cache-Control"] == "private, max-age=60"
 
     def test_a_render_without_a_nonce_stays_shared(self, tmp_path, client) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
+        root = _tree(tmp_path, ("", SHARED_PAGE), layout=RUNTIME)
         with (
             routed(root, CSP_NONCE=False),
             override_settings(MIDDLEWARE=NONCE_MIDDLEWARE),
@@ -738,7 +862,7 @@ class TestSharedDowngrade:
         assert response["Cache-Control"] == "public, max-age=60"
 
     def test_a_template_reading_the_nonce_goes_private(self, tmp_path, client) -> None:
-        source = "template = '<i>{{ request.csp_nonce }}</i>'\ncache = 60\n"
+        source = "template = '<i>{{ request.csp_nonce }}</i>'\n" + SHARED_CACHE
         root = _tree(tmp_path, ("", source))
         middleware = [*settings.MIDDLEWARE, f"{__name__}.lazy_csp_nonce"]
         with routed(root, CSP_NONCE=False), override_settings(MIDDLEWARE=middleware):
@@ -746,19 +870,19 @@ class TestSharedDowngrade:
         assert "<i>lazy123</i>" in response.content.decode()
         assert response["Cache-Control"] == "private, max-age=60"
 
-    def test_a_private_page_ignores_its_cookies(self) -> None:
+    def test_a_private_page_ignores_its_cookies(self, tmp_path) -> None:
         response = HttpResponse("x")
         response.set_cookie("a", "1")
-        assert "Cache-Control" not in response
+        _request, answer = _offered(tmp_path, {"max_age": 60}, response)
+        assert answer["Cache-Control"] == "private, max-age=60"
+        assert answer.cookies["a"].value == "1"
 
 
 class TestLateCookies:
     """A lazily rendered `render()` response is judged by what its render left behind."""
 
-    def _root(
-        self, tmp_path: Path, source: str, *, before: str = "pass", cache: object = 60
-    ) -> Path:
-        page_source = LAZY_PAGE.format(cache=cache, before=before, source=source)
+    def _root(self, tmp_path: Path, source: str, *, before: str = "pass") -> Path:
+        page_source = LAZY_PAGE.format(cache=SHARED, before=before, source=source)
         return _tree(tmp_path, ("", page_source))
 
     def test_a_token_minted_while_the_template_renders_goes_private(
@@ -810,7 +934,7 @@ class TestLateCookies:
         vary_on_cookie(request)
         response.render()
         assert response["Vary"] == "Cookie"
-        assert "Cache-Control" not in response
+        assert response["Cache-Control"] == "private"
 
     def test_a_lazy_page_of_nobody_in_particular_is_granted_after_its_render(
         self, tmp_path
@@ -981,12 +1105,12 @@ class TestSharedOffer:
     def test_a_page_with_a_private_cache_offers_nothing(self, tmp_path) -> None:
         request, response = _offered(tmp_path, {"max_age": 60, "must_revalidate": True})
         settle_shared_cache(request, response)
-        assert response["Cache-Control"] == "must-revalidate, max-age=60"
+        assert response["Cache-Control"] == "private, must-revalidate, max-age=60"
 
     def test_without_the_guard_the_page_stays_private_and_says_so(
         self, tmp_path, caplog
     ) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))
+        root = _tree(tmp_path, ("", SHARED_PAGE))
         with (
             override_settings(MIDDLEWARE=UNGUARDED),
             caplog.at_level(logging.WARNING, logger="next.pages.responses"),
@@ -994,6 +1118,224 @@ class TestSharedOffer:
             response = _get(root)
         assert response["Cache-Control"] == "private, max-age=60"
         assert f"does not list {SHARED_CACHE_GUARD}" in caplog.text
+
+
+class TestPrivateUnlessShared:
+    """A page is private when a gate closes it or its `cache` names no shared cache."""
+
+    @pytest.mark.parametrize(
+        ("cache", "opened", "gated"),
+        [
+            (None, *["private"] * 2),
+            ({"vary": ["Accept-Language"]}, *["private"] * 2),
+            (SHARED, "public, max-age=60", "private, max-age=60"),
+            ({"public": True}, "public", "private"),
+            ({"public": True, "no_store": True}, *["private, no-store"] * 2),
+            ({"s_maxage": 60}, "s-maxage=60", "private"),
+            (60, *["private, max-age=60"] * 2),
+            (0, *["private, max-age=0"] * 2),
+            ({"max_age": 60}, *["private, max-age=60"] * 2),
+            ({"must_revalidate": True}, *["private, must-revalidate"] * 2),
+            ({"immutable": True}, *["private, immutable"] * 2),
+            ({"no_cache": True}, *["private, no-cache"] * 2),
+            (
+                {"stale_while_revalidate": 60},
+                *["private, stale-while-revalidate=60"] * 2,
+            ),
+            ({"no_store": True}, *["private, no-store"] * 2),
+            (False, *["private, no-store"] * 2),
+        ],
+    )
+    @pytest.mark.parametrize("answer", [HttpResponse, HttpResponseNotModified])
+    def test_the_header_that_leaves(
+        self, cache, opened, gated, answer, rf: RequestFactory
+    ) -> None:
+        control = cache_control(cache)
+        for personal, header in ((False, opened), (True, gated)):
+            request = rf.get("/")
+            policy = ResponsePolicy(control, personal=personal)
+            response = finish_response(answer(), policy, request, PAGE_FILE)
+            settle_shared_cache(request, response)
+            assert response["Cache-Control"] == header
+
+    @pytest.mark.parametrize("status", [301, 403, 404, 500])
+    @pytest.mark.parametrize("personal", [False, True], ids=["open", "gated"])
+    @pytest.mark.parametrize(
+        ("cache", "header"),
+        [
+            pytest.param(None, "private", id="undeclared"),
+            pytest.param(60, "private", id="seconds"),
+            pytest.param(SHARED, "private", id="public"),
+            pytest.param({"s_maxage": 60}, "private", id="s_maxage"),
+            pytest.param({"vary": ["Accept-Language"]}, "private", id="vary"),
+            pytest.param(False, "private, no-store", id="false"),
+            pytest.param(
+                {"no_store": True, "max_age": 60}, "private, no-store", id="no_store"
+            ),
+        ],
+    )
+    def test_any_status_but_a_success_keeps_no_age(
+        self, cache, header, personal, status: int, rf: RequestFactory
+    ) -> None:
+        request = rf.get("/")
+        policy = ResponsePolicy(cache_control(cache), personal=personal)
+        response = HttpResponse(status=status, headers={CACHING_HEADERS[0]: "public"})
+        finish_response(response, policy, request, PAGE_FILE)
+        settle_shared_cache(request, response)
+        assert response["Cache-Control"] == header
+        assert CACHING_HEADERS[0] not in response
+
+    @pytest.mark.parametrize("status", [200, 404])
+    @pytest.mark.parametrize("own", ["no-cache", "public, max-age=9"])
+    @pytest.mark.parametrize("personal", [False, True], ids=["open", "gated"])
+    def test_a_response_naming_its_own_cache_is_left_alone(
+        self, personal, own, status: int, rf: RequestFactory
+    ) -> None:
+        request = rf.get("/")
+        policy = ResponsePolicy(cache_control(SHARED), personal=personal)
+        response = HttpResponse(status=status, headers={"Cache-Control": own})
+        finish_response(response, policy, request, PAGE_FILE)
+        settle_shared_cache(request, response)
+        assert response["Cache-Control"] == own
+
+    @pytest.mark.parametrize("cache", [60, {}], ids=["age", "vary_only"])
+    @pytest.mark.parametrize("personal", [False, True], ids=["open", "gated"])
+    def test_the_declared_vary_is_sent_either_way(
+        self, personal, cache, rf: RequestFactory
+    ) -> None:
+        ages = {"max_age": cache} if cache else {}
+        control = cache_control({**ages, "vary": ["Accept-Language"]})
+        policy = ResponsePolicy(control, personal=personal)
+        response = finish_response(HttpResponse("x"), policy, rf.get("/"), PAGE_FILE)
+        assert response["Vary"] == "Accept-Language"
+
+    @pytest.mark.parametrize("cache", list(GATED_CACHES))
+    @pytest.mark.parametrize("gate", list(GATES))
+    @pytest.mark.django_db()
+    def test_a_gated_page_is_private_whatever_it_declares(
+        self, tmp_path, scoped_models, gate, cache
+    ) -> None:
+        group = Group.objects.create(name="t:ada")
+        root = _tree(tmp_path)
+        write_page(root, "p/[int:group]", GATES[gate] + cache, body="<p>x</p>")
+        with routed(root), bound_dependency(SCOPE_DEPENDENCY, lambda: "t"):
+            response = client_as("holder").get(f"/p/{group.pk}/", headers=ACCOUNT)
+        assert response.status_code == 200
+        assert response["Cache-Control"] == GATED_CACHES[cache]
+
+    @pytest.mark.parametrize("cache", list(GATED_CACHES))
+    def test_the_cache_of_the_site_never_hands_a_gated_page_to_a_stranger(
+        self, tmp_path, cache
+    ) -> None:
+        root = _tree(tmp_path, ("", GATES["guard"] + cache))
+        with routed(root), _site_cache():
+            holder = Client().get("/", headers=ACCOUNT)
+            stranger = Client().get("/")
+        assert (holder.status_code, stranger.status_code) == (200, 403)
+
+    @pytest.mark.parametrize(
+        ("cache", "renders"),
+        [
+            ("", 2),
+            ("cache = 60\n", 2),
+            ("cache = {'max_age': 60}\n", 2),
+            (SHARED_CACHE, 1),
+        ],
+        ids=["undeclared", "seconds", "age", "public"],
+    )
+    def test_the_cache_of_the_site_keeps_only_a_page_that_names_a_shared_one(
+        self, tmp_path, cache, renders
+    ) -> None:
+        source = (
+            "from next.pages import context\n"
+            "from tests.support.access import note_call\n\n\n"
+            "@context('seen')\n"
+            "def seen():\n"
+            "    return note_call('open')\n\n\n"
+        )
+        CONTEXT_CALLS.clear()
+        with routed(_tree(tmp_path, ("", source + cache))), _site_cache():
+            for _ in range(2):
+                assert Client().get("/").status_code == 200
+        assert len(CONTEXT_CALLS) == renders
+
+    @pytest.mark.parametrize(
+        ("source", "header"),
+        [
+            ("", "private"),
+            ("cache = 60\n", "private, max-age=60"),
+            (GATES["guard"], "private"),
+        ],
+        ids=["undeclared", "age", "gated"],
+    )
+    def test_the_304_is_as_private_as_its_200(self, tmp_path, source, header) -> None:
+        middleware = [
+            *settings.MIDDLEWARE,
+            "django.middleware.http.ConditionalGetMiddleware",
+        ]
+        root = _tree(tmp_path, ("", source))
+        with routed(root), override_settings(MIDDLEWARE=middleware):
+            first = Client().get("/", headers=ACCOUNT)
+            again = Client().get(
+                "/", headers={**ACCOUNT, "If-None-Match": first["ETag"]}
+            )
+        assert (first.status_code, again.status_code) == (200, 304)
+        assert first["Cache-Control"] == again["Cache-Control"] == header
+
+
+class TestNonceOnASharedPage:
+    """A page naming a shared cache stays private once its render read a nonce."""
+
+    @pytest.mark.parametrize(
+        "middleware",
+        [
+            pytest.param("csp.middleware.CSPMiddleware", id="django-csp"),
+            pytest.param(
+                "django.middleware.csp.ContentSecurityPolicyMiddleware",
+                id="django",
+                marks=pytest.mark.skipif(
+                    django.VERSION < (6, 0), reason="django.middleware.csp is 6.0+"
+                ),
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("carried", "header"),
+        [(True, "private, max-age=60"), (False, "public, max-age=60")],
+        ids=["on", "off"],
+    )
+    def test_a_nonce_of_either_middleware_counts(
+        self, tmp_path, middleware, carried, header
+    ) -> None:
+        root = _tree(tmp_path, ("", SHARED_PAGE), layout=RUNTIME)
+        with (
+            routed(root, CSP_NONCE=carried),
+            override_settings(MIDDLEWARE=[*settings.MIDDLEWARE, middleware]),
+        ):
+            response = Client().get("/")
+        assert (' nonce="' in response.content.decode()) is carried
+        assert response["Cache-Control"] == header
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            f"template = '<i>{{{{ request.csp_nonce }}}}</i>'\n{SHARED_CACHE}",
+            LAZY_PAGE.format(
+                cache=SHARED, before="pass", source="<i>{{ request.csp_nonce }}</i>"
+            ),
+        ],
+        ids=["page", "lazy_response"],
+    )
+    def test_a_template_reading_it_counts_where_django_ships_no_csp(
+        self, tmp_path, source
+    ) -> None:
+        with (
+            patch("next.csrf.django_nonce_getter", return_value=None),
+            override_settings(MIDDLEWARE=NONCE_MIDDLEWARE),
+        ):
+            response = _get(_tree(tmp_path, ("", source)), CSP_NONCE=False)
+        assert "<i>abc123</i>" in response.content.decode()
+        assert response["Cache-Control"] == "private, max-age=60"
 
 
 def _foreign(
@@ -1139,17 +1481,17 @@ class TestCacheMethods:
         assert response["Cache-Control"] == "public"
 
     @pytest.mark.django_db()
-    def test_a_post_carries_no_cache(self, tmp_path, client) -> None:
+    def test_a_post_is_private(self, tmp_path, client) -> None:
         with routed(self._root(tmp_path)):
             response = client.post("/")
         assert response.status_code == 200
-        assert "Cache-Control" not in response
+        assert response["Cache-Control"] == "private"
 
     @pytest.mark.parametrize("method", ["get", "head"])
     def test_a_safe_method_on_a_static_page_is_public(
         self, tmp_path, method, client
     ) -> None:
-        with routed(_tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))):
+        with routed(_tree(tmp_path, ("", SHARED_PAGE))):
             response = getattr(client, method)("/")
         assert response["Cache-Control"] == "public, max-age=60"
         assert "Cookie" not in response["Vary"]
@@ -1157,22 +1499,22 @@ class TestCacheMethods:
 
     @pytest.mark.django_db()
     @pytest.mark.parametrize("method", ["post", "put", "patch", "delete", "options"])
-    def test_any_other_method_on_a_static_page_carries_no_cache(
+    def test_any_other_method_on_a_static_page_is_private(
         self, tmp_path, method, client
     ) -> None:
-        with routed(_tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))):
+        with routed(_tree(tmp_path, ("", SHARED_PAGE))):
             response = getattr(client, method)("/")
         assert response.status_code == 200
-        assert "Cache-Control" not in response
+        assert response["Cache-Control"] == "private"
         assert "csrftoken" not in response.cookies
 
     def test_a_post_never_defers_the_token_or_marks_a_shared_render(
         self, tmp_path, rf: RequestFactory
     ) -> None:
-        file_path = write_page(tmp_path, "", "template = 'x'\ncache = 60\n")
+        file_path = write_page(tmp_path, "", SHARED_PAGE)
         request = rf.post("/")
         policy = response_policy(page, file_path, request, url_kwargs={})
-        assert policy.cache is None
+        assert policy.cache == CacheControl((("private", True),))
         assert not policy.shared
 
 
@@ -1180,10 +1522,8 @@ class TestZoneAndPatchResponses:
     """A zone envelope is never stored, whatever the page declares."""
 
     def test_a_zone_get_of_a_shared_page_is_private_no_store(self, tmp_path) -> None:
-        root = _tree(
-            tmp_path,
-            ("", "template = '{% zone \"box\" %}<p>x</p>{% endzone %}'\ncache = 60\n"),
-        )
+        source = "template = '{% zone \"box\" %}<p>x</p>{% endzone %}'\n"
+        root = _tree(tmp_path, ("", source + SHARED_CACHE))
         with routed(root, **CLOSED_SITE):
             response = NextClient().get_zones("/", "box")
         assert response.status_code == 200
@@ -1200,7 +1540,7 @@ class TestZoneAndPatchResponses:
     def test_a_zone_answer_carries_the_page_headers(self, tmp_path) -> None:
         source = (
             "template = '{% zone \"box\" %}<p>x</p>{% endzone %}'\n"
-            "cache = 60\n"
+            f"{SHARED_CACHE}"
             "headers = {'X-Team': 'web'}\n"
         )
         with routed(_tree(tmp_path, ("", source))):
@@ -1222,7 +1562,7 @@ class TestZoneAndPatchResponses:
     ) -> None:
         source = (
             "from django.http import HttpResponse\n\n"
-            "cache = 60\n"
+            f"{SHARED_CACHE}"
             "headers = {'X-Team': 'web'}\n\n"
             "def render():\n"
             f"    return HttpResponse('x', headers={sent})\n"
@@ -1237,7 +1577,7 @@ class TestZoneAndPatchResponses:
 
     def test_a_refused_zone_of_a_shared_page_is_never_stored(self, tmp_path) -> None:
         source = (
-            "cache = 60\n"
+            f"{SHARED_CACHE}"
             "headers = {'X-Team': 'web'}\n\n"
             "def render():\n"
             "    return '<p>x</p>'\n"
@@ -1484,7 +1824,7 @@ class RaisingRenderer:
 
 
 UNKNOWN_KEY = "headline"
-REFUSED = f"template = 'x'\ncache = 3600\nmetadata = {{'{UNKNOWN_KEY}': 'Refused'}}\n"
+REFUSED = f"{SHARED_PAGE}metadata = {{'{UNKNOWN_KEY}': 'Refused'}}\n"
 
 
 class TestRefusedMetadata:
@@ -1510,7 +1850,7 @@ class TestRefusedMetadata:
     def test_a_raising_renderer_empties_the_head_and_is_never_shared(
         self, tmp_path, client
     ) -> None:
-        source = "template = 'x'\ncache = 3600\nmetadata = {'title': 'T'}\n"
+        source = SHARED_PAGE + "metadata = {'title': 'T'}\n"
         root = _tree(tmp_path, ("", source))
         with (
             patch("next.pages.metadata.nodes.metadata_renderer", RaisingRenderer),
@@ -1525,7 +1865,7 @@ class TestRefusedMetadata:
     def test_a_refused_defaults_tier_is_private_and_noindex(
         self, tmp_path, caplog, layout
     ) -> None:
-        source = "template = 'x'\ncache = 3600\nmetadata = {'title': 'T'}\n"
+        source = SHARED_PAGE + "metadata = {'title': 'T'}\n"
         root = _tree(tmp_path, ("", source), layout=layout)
         defaults = {UNKNOWN_KEY: "Refused", "robots": "index"}
         with routed(root, METADATA={"DEFAULTS": defaults}):
@@ -1566,10 +1906,10 @@ class TestCsrfDeferral:
     @pytest.mark.parametrize(
         ("delivery", "cache", "deferred"),
         [
-            ("auto", 60, True),
+            ("auto", SHARED, True),
             ("auto", None, False),
-            ("auto", {"max_age": 60}, False),
-            ("eager", 60, False),
+            ("auto", 60, False),
+            ("eager", SHARED, False),
             ("lazy", None, True),
         ],
     )
@@ -1585,7 +1925,7 @@ class TestCsrfDeferral:
     def test_a_shared_page_ships_the_endpoint_and_sets_no_cookie(
         self, tmp_path
     ) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
+        root = _tree(tmp_path, ("", SHARED_PAGE), layout=RUNTIME)
         response = _get(root)
         body = response.content.decode()
         assert (
@@ -1661,7 +2001,7 @@ class TestPolicyMemo:
     def test_the_policy_is_memoised_until_a_module_reload(
         self, tmp_path, rf: RequestFactory
     ) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))
+        root = _tree(tmp_path, ("", SHARED_PAGE))
         file_path = root / "page.py"
         request = rf.get("/")
         with routed(root):
@@ -1674,11 +2014,7 @@ class TestPolicyMemo:
     def test_a_load_elsewhere_keeps_the_policy_and_skips_the_stamps_after(
         self, tmp_path, rf: RequestFactory
     ) -> None:
-        root = _tree(
-            tmp_path,
-            ("", "template = 'x'\ncache = 60\n"),
-            ("other", "template = 'y'\n"),
-        )
+        root = _tree(tmp_path, ("", SHARED_PAGE), ("other", "template = 'y'\n"))
         file_path = root / "page.py"
         request = rf.get("/")
         with routed(root):
@@ -1693,7 +2029,7 @@ class TestPolicyMemo:
     def test_an_edit_loaded_elsewhere_rebuilds_the_policy(
         self, tmp_path, rf: RequestFactory
     ) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))
+        root = _tree(tmp_path, ("", SHARED_PAGE))
         file_path = root / "page.py"
         request = rf.get("/")
         with routed(root):
@@ -1702,12 +2038,12 @@ class TestPolicyMemo:
             touch_later(file_path)
             load_page_module(file_path)
             policy = response_policy(page, file_path, request, url_kwargs={})
-        assert policy.cache is NO_STORE
+        assert policy.cache == NO_STORE
 
     def test_a_load_landing_mid_read_is_not_vouched_for(
         self, tmp_path, rf: RequestFactory
     ) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))
+        root = _tree(tmp_path, ("", SHARED_PAGE))
         file_path = root / "page.py"
         request = rf.get("/")
         edits: list[Path] = []
@@ -1723,12 +2059,12 @@ class TestPolicyMemo:
             with patch("next.pages.responses.cache_control", edited_mid_read):
                 assert response_policy(page, file_path, request, url_kwargs={}).shared
             policy = response_policy(page, file_path, request, url_kwargs={})
-        assert policy.cache is NO_STORE
+        assert policy.cache == NO_STORE
 
     def test_a_watched_tree_reads_an_edit_at_once(
         self, tmp_path, rf: RequestFactory
     ) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))
+        root = _tree(tmp_path, ("", SHARED_PAGE))
         file_path = root / "page.py"
         request = rf.get("/")
         with routed(root), override_settings(DEBUG=True):
@@ -1736,7 +2072,7 @@ class TestPolicyMemo:
             file_path.write_text("template = 'x'\ncache = False\n")
             touch_later(file_path)
             policy = response_policy(page, file_path, request, url_kwargs={})
-        assert policy.cache is NO_STORE
+        assert policy.cache == NO_STORE
 
     def test_a_page_without_a_module_has_an_empty_policy(
         self, tmp_path, rf: RequestFactory
@@ -1787,14 +2123,13 @@ class TestPersonalPolicy:
     def test_a_registration_after_the_read_reads_the_chain_again(
         self, tmp_path, rf: RequestFactory
     ) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))
+        root = _tree(tmp_path, ("", SHARED_PAGE))
         file_path = root / "page.py"
         request = rf.get("/")
         with routed(root):
             first = response_policy(page, file_path, request, url_kwargs={})
             assert first.shared
-            page.contexts.register_context(file_path, "late", lambda: "v")
-            page.contexts.declare_guard(file_path, "late", guard=True)
+            page.contexts.register_context(file_path, "late", lambda: "v", guard=True)
             policy = response_policy(page, file_path, request, url_kwargs={})
         assert policy is not first
         assert not policy.shared
@@ -1839,13 +2174,15 @@ def raising_indexable(request: object) -> bool:
 BROKEN_INDEXABLE = {"SITE": {"INDEXABLE": raising_indexable}}
 RENDER_RESPONSE = (
     "from django.http import HttpResponse\n\n"
-    "cache = 3600\n\n"
+    f"{SHARED_CACHE}\n"
     "def render():\n"
     "    response = HttpResponse('x')\n"
     "    response['CDN-Cache-Control'] = 'max-age=600'\n"
     "    return response\n"
 )
-COUNTED_CACHE = "CALLS = []\n\ndef cache():\n    CALLS.append(1)\n    return 60\n"
+COUNTED_CACHE = (
+    f"CALLS = []\n\ndef cache():\n    CALLS.append(1)\n    return {SHARED}\n"
+)
 
 
 class TestFinishing:
@@ -1854,9 +2191,9 @@ class TestFinishing:
     @pytest.mark.parametrize(
         ("source", "layout"),
         [
-            ("template = 'x'\ncache = 3600\n", "{% template %}"),
+            (SHARED_PAGE, "{% template %}"),
             (RENDER_RESPONSE, HEAD),
-            (LAZY_PAGE.format(cache=3600, before="pass", source="x"), HEAD),
+            (LAZY_PAGE.format(cache=SHARED, before="pass", source="x"), HEAD),
         ],
         ids=["page_without_a_head", "render_response", "lazy_render_response"],
     )
@@ -1906,12 +2243,12 @@ class TestCdnHeaders:
             "    response.set_cookie('seen', '1')\n    return response\n",
         )
         response = _get(_tree(tmp_path, ("", source)))
-        assert response["Cache-Control"] == "private, max-age=3600"
+        assert response["Cache-Control"] == "private, max-age=60"
         assert "CDN-Cache-Control" not in response
 
     def test_a_shared_render_response_keeps_them(self, tmp_path) -> None:
         response = _get(_tree(tmp_path, ("", RENDER_RESPONSE)))
-        assert response["Cache-Control"] == "public, max-age=3600"
+        assert response["Cache-Control"] == "public, max-age=60"
         assert response["CDN-Cache-Control"] == "max-age=600"
 
     @pytest.mark.parametrize("name", CACHING_HEADERS[:3])
@@ -1932,6 +2269,49 @@ class TestCdnHeaders:
         settle_shared_cache(request, response)
         assert response["Cache-Control"] == "private, max-age=60"
         assert name not in response
+
+    @pytest.mark.parametrize("name", CACHING_HEADERS[:3])
+    @pytest.mark.parametrize(
+        "policy",
+        [
+            ResponsePolicy(),
+            ResponsePolicy(cache_control({"vary": ["Accept"]})),
+            ResponsePolicy(cache_control(60)),
+            ResponsePolicy(NO_STORE),
+            ResponsePolicy(personal=True),
+            ResponsePolicy(cache_control(SHARED), personal=True),
+        ],
+        ids=["undeclared", "vary", "age", "no_store", "gated", "gated_shared"],
+    )
+    def test_a_page_sent_private_drops_them(
+        self, name, policy, rf: RequestFactory
+    ) -> None:
+        response = HttpResponse("x", headers={name: "max-age=600"})
+        finish_response(response, policy, rf.get("/"), PAGE_FILE)
+        assert name not in response
+        assert "private" in response["Cache-Control"]
+
+    @pytest.mark.parametrize("name", CACHING_HEADERS[:3])
+    def test_a_nonce_drops_them(self, name, rf: RequestFactory) -> None:
+        request = rf.get("/")
+        memoise_nonce(request, "abc123")
+        response = HttpResponse("x", headers={name: "max-age=600"})
+        policy = ResponsePolicy(cache_control(SHARED))
+        finish_response(response, policy, request, PAGE_FILE)
+        settle_shared_cache(request, response)
+        assert response["Cache-Control"] == "private, max-age=60"
+        assert name not in response
+
+    def test_a_response_naming_its_own_cache_control_keeps_both(
+        self, rf: RequestFactory
+    ) -> None:
+        request = rf.get("/")
+        memoise_nonce(request, "abc123")
+        own = {"Cache-Control": "public, max-age=9", "CDN-Cache-Control": "max-age=600"}
+        response = HttpResponse("x", headers=own)
+        finish_response(response, ResponsePolicy(personal=True), request, PAGE_FILE)
+        settle_shared_cache(request, response)
+        assert {name: response[name] for name in own} == own
 
 
 class TestNeverStore:
@@ -1977,21 +2357,61 @@ class TestNeverStore:
 
 
 class TestRenderResponseVary:
-    """A successful `render()` response that carries a cache varies like a page."""
-
-    def test_a_cached_response_varies_on_the_partial_headers(self, tmp_path) -> None:
-        response = _get(_tree(tmp_path, ("", RENDER_RESPONSE)))
-        assert response["Vary"] == PARTIAL_VARY
+    """A successful `render()` response a browser may store varies like a page."""
 
     @pytest.mark.parametrize(
-        "body",
-        ["return HttpResponse('x')", "return HttpResponse('x', status=404)"],
-        ids=["no_cache", "error_status"],
+        ("cache", "status", "vary"),
+        [
+            (SHARED_CACHE, 200, PARTIAL_VARY),
+            ("", 200, PARTIAL_VARY),
+            (SHARED_CACHE, 404, None),
+        ],
+        ids=["shared", "undeclared", "error_status"],
     )
-    def test_any_other_response_is_left_alone(self, tmp_path, body) -> None:
-        source = f"from django.http import HttpResponse\n\ndef render():\n    {body}\n"
+    def test_a_success_varies_on_the_partial_headers(
+        self, tmp_path, cache, status: int, vary
+    ) -> None:
+        source = (
+            f"from django.http import HttpResponse\n\n{cache}\n"
+            f"def render():\n    return HttpResponse('x', status={status})\n"
+        )
         response = _get(_tree(tmp_path, ("", source)))
-        assert "Vary" not in response
+        assert response.get("Vary") == vary
+
+    @pytest.mark.parametrize(
+        "cache",
+        [
+            "",
+            "cache = 60\n",
+            SHARED_CACHE,
+            'cache = {"max_age": 60, "vary": ["Accept-Language"]}\n',
+            "def cache():\n    return {'public': True, 'max_age': 60}\n",
+            "cache = False\n",
+        ],
+        ids=["undeclared", "age", "shared", "vary", "callable", "false"],
+    )
+    def test_a_304_carries_every_header_of_the_page_it_confirms(
+        self, tmp_path, cache
+    ) -> None:
+        source = (
+            "from django.http import HttpRequest, HttpResponse, "
+            "HttpResponseNotModified\n\n"
+            f"headers = {{'X-Site': 'docs'}}\n{cache}\n"
+            "def render(request: HttpRequest):\n"
+            "    known = 'HTTP_IF_NONE_MATCH' in request.META\n"
+            "    return HttpResponseNotModified() if known else HttpResponse()\n"
+        )
+        root = _tree(tmp_path, ("", source))
+        with routed(root):
+            full = Client().get("/")
+            confirmed = Client().get("/", headers={"If-None-Match": '"a"'})
+
+        assert (full.status_code, confirmed.status_code) == (200, 304)
+        assert "X-Next-Zone" in confirmed["Vary"]
+        for response in (full, confirmed):
+            for name in ("Content-Type", "Content-Length"):
+                response.headers.pop(name, None)
+        assert dict(full.headers) == dict(confirmed.headers)
 
 
 class TestZoneSkipsTheCallableCache:
@@ -2021,7 +2441,7 @@ class TestZoneSkipsTheCallableCache:
     def test_a_method_without_a_cache_reads_one_policy(
         self, tmp_path, rf: RequestFactory
     ) -> None:
-        file_path = write_page(tmp_path, "", "template = 'x'\ncache = 60\n")
+        file_path = write_page(tmp_path, "", SHARED_PAGE)
         request = rf.post("/")
         first = response_policy(page, file_path, request, url_kwargs={})
         assert response_policy(page, file_path, request, url_kwargs={}) is first
@@ -2057,9 +2477,7 @@ class TestMemoisedConsentFailure:
 
     @override_settings(DEBUG=False)
     def test_every_render_after_the_failure_is_private(self, tmp_path) -> None:
-        root = _tree(
-            tmp_path, ("", "template = '<p>x</p>'\ncache = 3600\n"), layout=RUNTIME
-        )
+        root = _tree(tmp_path, ("", SHARED_PAGE), layout=RUNTIME)
         with routed(root, **FAILING_CONSENT):
             responses = [Client().get("/") for _ in range(2)]
         assert [r["Cache-Control"] for r in responses] == ["private, no-store"] * 2
@@ -2072,7 +2490,7 @@ class TestPrivateWarningRate:
     """A page made private on every request is logged again after each quiet period."""
 
     def test_the_warning_returns_with_the_count(self, tmp_path, caplog) -> None:
-        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
+        root = _tree(tmp_path, ("", SHARED_PAGE), layout=RUNTIME)
         with (
             ManualClock() as clock,
             routed(root, CSRF_DELIVERY="eager"),
@@ -2087,38 +2505,15 @@ class TestPrivateWarningRate:
 
 
 class TestBoundRender:
-    """A render that minted a visitor-bound token is sent private."""
+    """A shared page whose lazy render minted a token or a nonce is never granted."""
 
-    def test_an_uncached_page_turns_private(self, tmp_path, rf: RequestFactory) -> None:
-        file_path = write_page(tmp_path, "", "template = 'x'\n")
-        request = rf.get("/")
-        mark_bound_render(request)
-        response = finish_response(
-            HttpResponse("x"), ResponsePolicy(), request, file_path
-        )
-        assert response["Cache-Control"] == "private"
-        assert personal_render(request)
-
-    def test_a_lazy_render_that_mints_turns_private_after_it(
-        self, tmp_path, rf: RequestFactory
+    @pytest.mark.parametrize("mark", [_personal_html, _nonce, _session_read])
+    def test_a_lazy_render_that_mints_stays_private_after_it(
+        self, tmp_path, mark
     ) -> None:
-        file_path = write_page(tmp_path, "", "template = 'x'\n")
-        request = rf.get("/")
-        response = SimpleTemplateResponse(engines["templates"].from_string("x"))
-        finish_response(response, ResponsePolicy(), request, file_path)
-        mark_bound_render(request)
+        lazy = SimpleTemplateResponse(engines["templates"].from_string("x"))
+        request, response = _offered(tmp_path, response=lazy)
+        lazy.add_post_render_callback(lambda rendered: mark(request, rendered))
         response.render()
-        assert response["Cache-Control"] == "private"
-
-    def test_a_failed_response_keeps_its_headers(
-        self, tmp_path, rf: RequestFactory
-    ) -> None:
-        file_path = write_page(tmp_path, "", "template = 'x'\n")
-        request = rf.get("/")
-        mark_bound_render(request)
-        response = HttpResponse("x", status=404)
-        finish_response(response, ResponsePolicy(), request, file_path)
-        assert "Cache-Control" not in response
-
-    def test_no_request_marks_nothing(self) -> None:
-        mark_bound_render(None)
+        settle_shared_cache(request, response)
+        assert response["Cache-Control"] == "private, max-age=60"

@@ -38,7 +38,8 @@ The same text is on the [system checks page](https://next-dj.readthedocs.io/en/s
 | The page renders without the layout, `next.pages.W001` | The layout has no `{% template %}`. |
 | A value is empty in a page below | The ancestor `@context` lacks `inherit_context=True`. |
 | A value is empty although the callable returns it | A context processor owns the same key and wins. Rename the key. |
-| `next.pages.E008` or `next.pages.E010` | A `@context` without a key. Give it one. |
+| `registers two @context callables`, `registers two @component.context callables` | One `page.py` or `component.py` gives a key twice, or has two callables without a key. Give each callable its own key. |
+| `next.pages.E010` | A `@context` without a key. Give it one. |
 | `NoReverseMatch` for `next:page_…` | The converter is part of the name, as in `page_notes_int_note`. Copy the name from `manage.py routes`. |
 | `next.urls.E007` | Two trees serve one path. Rename a directory or mount one tree under a prefix. |
 

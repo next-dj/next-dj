@@ -165,10 +165,30 @@ class TestDeclaredRules:
     @pytest.mark.parametrize(
         ("value", "expected"),
         [
-            (3600, cache_control(3600)),
-            (0, cache_control(0)),
+            (3600, cache_control({"public": True, "max_age": 3600})),
+            (0, cache_control({"public": True, "max_age": 0})),
+            ({"max_age": 60}, cache_control({"public": True, "max_age": 60})),
+            (
+                {"max_age": 60, "immutable": True, "vary": ["Accept"]},
+                cache_control(
+                    {
+                        "public": True,
+                        "max_age": 60,
+                        "immutable": True,
+                        "vary": ["Accept"],
+                    }
+                ),
+            ),
+            ({"public": True}, cache_control({"public": True})),
             (False, NO_STORE),
+            (
+                {"no_store": True, "max_age": 60},
+                cache_control({"no_store": True, "max_age": 60}),
+            ),
+            ({"no_cache": True}, cache_control({"no_cache": True})),
+            ({"vary": ["Accept"]}, cache_control({"vary": ["Accept"]})),
             ({"s_maxage": 60}, cache_control({"s_maxage": 60})),
+            (None, None),
             (-1, None),
             (True, None),
             ("60", None),

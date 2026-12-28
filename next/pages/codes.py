@@ -66,12 +66,6 @@ silent for that file, so the import failure surfaces once. An import stopped by 
 `async def` callable reports as `next.pages.E049` instead.
 """
 
-E_PAGE_KEYLESS_CONTEXT_REPEATED: Final = CheckCode("next.pages.E008")
-"""A `page.py` registers several keyless `@context` callables.
-
-Only the last one runs.
-"""
-
 E_PAGE_REQUEST_PROCESSOR_MISSING: Final = CheckCode("next.pages.E009")
 """A `TEMPLATES` entry lacks the `request` context processor.
 
@@ -330,8 +324,12 @@ the kwargs of a `pages()` mount count. A tree included several times is judged a
 address, and the message names the one that lacks a kwarg where another has it. An
 `obj=DObject[Model]` of the intercept is judged by `next.deps.E007` against the route of
 the target. A zone request carries the kwargs of the target URL alone, so the context or
-the access of the intercept never receives the value. Targeting a page whose URL
-captures the kwarg, or moving the intercept out from under the brackets, clears it.
+the access of the intercept never receives the value, and a check passed down from above
+the marker answers 500 once it reads it. A guard step or a `DObject` row passed down
+from above the marker is reported too when it reads a kwarg the target captures under
+the same name in another place of its URL, since the two values are not the same one.
+Targeting a page whose URL captures the kwarg, moving the intercept out from under the
+brackets, or giving the two segments different names clears it.
 """
 
 E_PAGE_ASYNC_CALLABLE: Final = CheckCode("next.pages.E049")
@@ -411,7 +409,8 @@ E_PAGE_PERSONAL_SHARED_CACHE: Final = CheckCode("next.pages.E059")
 A routed page declares a `cache` with `public` or `s_maxage`, a callable one included,
 while its rule requires a login or a permission, the default login applies to it, or its
 context runs a guard step or loads a `DObject` row. Such a page answers each visitor by
-who they are, so it is always sent with `Cache-Control: private`.
+who they are, so its `cache` is sent with `Cache-Control: private`. Dropping `public`
+and `s_maxage` clears it, as an age alone is sent private.
 """
 
 E_PAGE_RENDER_REFUSES_UNGUARDED: Final = CheckCode("next.pages.E060")
@@ -740,7 +739,6 @@ __all__ = [
     "E_PAGE_CSRF_ENDPOINT_UNROUTED",
     "E_PAGE_FUNCTIONS_WALK_FAILED",
     "E_PAGE_KEYLESS_CONTEXT_NOT_DICT",
-    "E_PAGE_KEYLESS_CONTEXT_REPEATED",
     "E_PAGE_LOADER_ENTRY_NOT_STRING",
     "E_PAGE_LOADER_IMPORT_FAILED",
     "E_PAGE_LOADER_NOT_TEMPLATE_LOADER",

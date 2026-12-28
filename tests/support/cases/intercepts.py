@@ -666,3 +666,72 @@ LINE_CASES: tuple[LineCase, ...] = (
         "photo/[id]",
     ),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class SectionCase:
+    """An intercept with the files above its marker and the kwargs their URLs part in.
+
+    `pages` runs from the outermost file to the one beside the marked directory.
+    """
+
+    id: str
+    target: str
+    file: str
+    pages: tuple[str, ...]
+    lost: frozenset[str] = frozenset()
+    foreign: frozenset[str] = frozenset()
+
+
+SECTION_CASES: tuple[SectionCase, ...] = (
+    SectionCase(
+        "beside_the_target",
+        "feed/[int:id]",
+        "feed/(.)[int:id]",
+        ("", "feed"),
+        foreign=frozenset({"id"}),
+    ),
+    SectionCase(
+        "a_segment_both_start_with",
+        "[slug:org]/photo/[id]",
+        "[slug:org]/feed/(..)photo/[id]",
+        ("", "[slug:org]", "[slug:org]/feed"),
+        foreign=frozenset({"id"}),
+    ),
+    SectionCase(
+        "the_same_segment_through_two_groups",
+        "(main)/[slug:org]/photo",
+        "(app)/[slug:org]/(...)[slug:org]/photo",
+        ("", "(app)", "(app)/[slug:org]"),
+    ),
+    SectionCase(
+        "a_segment_of_the_section_alone",
+        "photo/[int:photo-id]",
+        "album/[int:album-id]/[[rest]]/(...)photo/[int:photo-id]",
+        ("", "album", "album/[int:album-id]", "album/[int:album-id]/[[rest]]"),
+        lost=frozenset({"album_id", "rest"}),
+        foreign=frozenset({"photo_id"}),
+    ),
+    SectionCase(
+        "one_name_in_two_places",
+        "photo/[int:pk]",
+        "album/[int:pk]/(...)photo/[int:pk]",
+        ("", "album", "album/[int:pk]"),
+        lost=frozenset({"pk"}),
+        foreign=frozenset({"pk"}),
+    ),
+    SectionCase(
+        "one_name_and_a_tail_in_two_places",
+        "photo/[int:pk]/side",
+        "album/[int:pk]/side/(...)photo/[int:pk]/side",
+        ("", "album", "album/[int:pk]", "album/[int:pk]/side"),
+        lost=frozenset({"pk"}),
+        foreign=frozenset({"pk"}),
+    ),
+    SectionCase(
+        "a_target_above_its_section",
+        "deck",
+        "deck/side/(..)(..)deck",
+        ("", "deck", "deck/side"),
+    ),
+)
