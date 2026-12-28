@@ -53,7 +53,8 @@ export interface NextEventMap {
     url: string;
     method: string;
     kind: RequestKind;
-    intent: { zone?: string; uid?: string };
+    // merge is set when the answer adds rows to the zone instead of replacing it.
+    intent: { zone?: string; uid?: string; merge?: string };
   };
   "partial:before-apply": BeforeApply;
   // ok is false when any op threw or named an unknown verb, and stale when a newer

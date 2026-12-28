@@ -199,7 +199,11 @@ export function createReload(
   }
 
   function onRequest(event: Event): void {
-    const { intent } = (event as CustomEvent<{ intent: { zone?: string } }>).detail;
+    const { intent } = (
+      event as CustomEvent<{ intent: { zone?: string; merge?: string } }>
+    ).detail;
+    // An answer that adds rows keeps those on the page, so nothing stands in for them.
+    if (intent.merge === "append" || intent.merge === "prepend") return;
     for (const part of (intent.zone ?? "").split(",")) {
       const name = part.trim();
       const selector = `${holding(ATTR_ZONE, name)}[${ATTR_RELOAD}=loading]`;

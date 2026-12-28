@@ -211,6 +211,7 @@ It never renders on the first paint, because a zone always renders inline.
 A ``reload="loading"`` zone shows it while it reloads, and a layer that opens the zone shows it until its answer arrives, see :doc:`layers`.
 A page whose zone uses ``reload="loading"`` ships the skeleton once per response, rendered with the zone's context inside ``<template data-next-loading="<zone>">``, and ships the ``loading.djx`` of every ``defer="inline"`` component inside the zone the same way, named by its boundary key.
 Without the file, a zone with no component boundary inside stays busy only.
+A batch that ``{% more %}`` adds to the zone shows no loading content, so the rows already on the page stay while it loads.
 The loading content never replaces a part of the zone that holds the focused element or a field the user changed.
 The live nodes of a part the loading content stands in for stay in the document, in a hidden container beside it, and return to their place before the answer applies, so the morph runs over them with their state and listeners intact and a node the answer drops fires ``next:removed`` like any other.
 A replaced part keeps its measured height as ``min-height`` while the loading content shows, so the page below it does not jump, and ``data-next-reserve="off"`` on the zone or on an element around it lets the part shrink to the loading content instead.

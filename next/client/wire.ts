@@ -9,6 +9,7 @@ import {
   EVENT_STREAM,
   HEADER_ACCEPT,
   HEADER_IDEMPOTENCY,
+  HEADER_MERGE,
   HEADER_ORIGIN,
   HEADER_PROTOCOL,
   HEADER_REQUEST_ID,
@@ -433,12 +434,13 @@ export class Wire {
     kind: RequestKind,
     zone?: string,
     uid?: string,
+    merge?: string,
   ): void {
     this.#deps.fire("partial:before-request", {
       url,
       method,
       kind,
-      intent: { zone, uid },
+      intent: { zone, uid, merge },
     });
   }
 
@@ -725,6 +727,7 @@ export class Wire {
       safe && request.abortable !== true ? "zone" : "action",
       request.zone,
       request.uid,
+      request.headers?.[HEADER_MERGE],
     );
     // One signal ends the request on its deadline or a supersede, armed after a tunnel.
     const deadline = new AbortController();

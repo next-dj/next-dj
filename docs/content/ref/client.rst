@@ -191,7 +191,8 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        The initial seed counts as one large delta, so it lists every seeded key.
        An island reads ``changed`` to skip a re-render triggered by a foreign key.
    * - ``partial:before-request``
-     - ``{url, method, kind, intent}``, where ``intent`` is ``{zone?, uid?}``.
+     - ``{url, method, kind, intent}``, where ``intent`` is ``{zone?, uid?, merge?}``.
+       ``merge`` is ``"append"`` or ``"prepend"`` when the answer adds rows to the zone, as the link of ``{% more %}`` asks for.
        ``url`` is the absolute URL the request goes to, resolved against the page when the runtime read it.
        ``kind`` names what the request is, one of ``"zone"`` (a zone read), ``"action"`` (a form or action submit), ``"navigation"`` (a router page request), ``"prefetch"`` (a speculative link request), ``"routes"`` (the route table fetched at boot), and ``"document"`` (a plain document request).
        A listener that cares about interactions filters on ``"zone"`` and ``"action"``, since the other kinds are router traffic.
@@ -1039,7 +1040,7 @@ The build emits no type declarations and the installed package holds no TypeScri
        url: string;
        method: string;
        kind: RequestKind;
-       intent: { zone?: string; uid?: string };
+       intent: { zone?: string; uid?: string; merge?: string };
      };
      "partial:before-apply": BeforeApply;
      "partial:applied": {
