@@ -12,7 +12,16 @@ totals: 7 0 0 0 0 0 0 0 0
 part: 2
 desc: Trigger: Client Request: /work/tests/benchmarks/test_bench_a.py::TestA::test_one[x y]
 events: Ir Dr Dw I1mr D1mr D1mw ILmr DLmr DLmw
-totals: 100 30 20 6 3 1 2 1 1
+fn=run
+0 60 20 20 6 3 1 2 1 1
+cfn=malloc
+calls=1 0
+0 900 900 900
+fn=_int_malloc'2
+0 500 500
+fn=tupledealloc
+0 40 10
+totals: 1500 1430 920 6 3 1 2 1 1
 part: 3
 desc: Trigger: Client Request: Metadata: pytest-codspeed
 events: Ir Dr Dw I1mr D1mr D1mw ILmr DLmr DLmw
@@ -20,7 +29,7 @@ totals: 9 0 0 0 0 0 0 0 0
 """
 
 
-def test_only_the_benches_of_a_dump_are_weighed() -> None:
+def test_a_bench_is_weighed_by_its_own_lines_without_the_allocator() -> None:
     found = dict(benches(DUMP.splitlines(keepends=True)))
 
     assert found == {

@@ -27,6 +27,7 @@ from next.partial import keys
 from next.partial.headers import carried, carried_redirect, set_partial_vary
 from next.partial.manager import partial_backend_manager
 from next.partial.patches import Patches, PatchResponse, redirected
+from next.requests import held_next
 from next.router.digest import body_bounds, chrome_zones, zone_html
 from next.router.markers import CutKind
 from next.utils import redirects
@@ -122,7 +123,7 @@ def navigation_envelope(
     else:
         patches.morph({keys.BODY: True}, swapped(shell, cut))
     _history(patches, request)
-    resolved = published_metadata(request)
+    resolved = published_metadata(held_next(request))
     if resolved is not None:
         patches.head(resolved)
     collector = routed.render.collector

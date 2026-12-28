@@ -19,6 +19,7 @@ from next.pages.metadata.nodes import BreadcrumbsNode, MetadataNode, render_brea
 from next.pages.metadata.registry import PageMetadataRegistry
 from next.pages.metadata.resolve import published_metadata
 from next.reads import Reading, Reads
+from next.requests import held_next
 from next.seeding import METADATA_KEY, TEMPLATE_PATH_KEY
 from next.testing import override_next_settings
 from next.testing.metadata import head_tags
@@ -145,7 +146,7 @@ class TestMetadataNode:
     ) -> None:
         thunk = _thunk(rf, tmp_path, 'metadata = {"title": "T"}\n')
         _render("{% metadata %}", **{METADATA_KEY: thunk})
-        resolved = published_metadata(thunk.request)
+        resolved = published_metadata(held_next(thunk.request))
         assert resolved is not None
         assert resolved.title == "T"
 

@@ -55,6 +55,7 @@ from next.pages.metadata.resolve import (
     self_path,
     viewport_content,
 )
+from next.requests import held_next
 from next.seo.origin import request_origin
 from next.site import SiteOriginError
 from next.site.headers import CLOSED_ROBOTS
@@ -592,14 +593,14 @@ class TestPublishing:
 
     def test_a_published_resolve_is_read_back(self, rf: RequestFactory) -> None:
         request = _request(rf)
-        assert published_metadata(request) is None
+        assert published_metadata(held_next(request)) is None
         resolved = resolve_metadata(Metadata(), request=request)
         publish_metadata(request, resolved)
-        assert published_metadata(request) is resolved
+        assert published_metadata(held_next(request)) is resolved
 
     def test_no_request_and_a_foreign_value_read_as_nothing(self) -> None:
         assert published_metadata(None) is None
-        assert published_metadata(build_mock_http_request()) is None
+        assert published_metadata(held_next(build_mock_http_request())) is None
 
 
 class TestOgLocale:

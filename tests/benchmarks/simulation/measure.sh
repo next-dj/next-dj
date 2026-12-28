@@ -7,7 +7,7 @@ export CODSPEED_ENV=runner CODSPEED_RUNNER_MODE=simulation
 
 valgrind -q --tool=callgrind \
   --cache-sim=yes --I1=32768,8,64 --D1=32768,8,64 --LL=8388608,16,64 \
-  --instr-atstart=no --combine-dumps=yes --dump-line=no \
+  --instr-atstart=no --combine-dumps=yes --compress-strings=no --dump-line=no \
   --callgrind-out-file=/tmp/callgrind.out --log-file=/tmp/callgrind.log \
   /venv/bin/python -m pytest "$@" -m "perf and not walltime" --codspeed \
   -p no:randomly -p no:cacheprovider --no-cov --override-ini=addopts= -q >&2

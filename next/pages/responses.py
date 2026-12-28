@@ -640,30 +640,27 @@ def drop_cdn_headers(response: HttpResponseBase) -> None:
         response.headers.pop(name, None)
 
 
-def _offer(
-    response: HttpResponseBase,
-    offered: CacheControl,
-    stamp: CacheControl,
-    request: HttpRequest,
-    file_path: Path,
-) -> None:
-    """Send `stamp`, the private form of `offered`, and leave `offered` as an offer.
+def _take_cdn_headers(response: HttpResponseBase) -> tuple[tuple[str, str], ...]:
+    """Remove the headers in `CDN_HEADERS` from `response` and return them."""
+    headers = response.headers
+    taken = tuple((name, headers[name]) for name in CDN_HEADERS if name in headers)
+    drop_cdn_headers(response)
+    return taken
+
+
+def _offer(request: HttpRequest, offer: SharedOffer) -> None:
+    """Leave `offer` on `request`, warning when no middleware is there to grant it.
 
     Nothing shares the page until `settle_shared_cache` grants it on the last seam.
     """
-    headers = response.headers
-    cdn: tuple[tuple[str, str], ...] = ()
-    if not _CDN_NAMES.isdisjoint(name.lower() for name in headers):
-        cdn = tuple((name, headers[name]) for name in CDN_HEADERS if name in headers)
-    _send_private(response, stamp)
-    next_of(request).shared_offer = SharedOffer(offered, file_path, stamp.text, cdn)
+    next_of(request).shared_offer = offer
     if not middleware_installed(SHARED_CACHE_GUARD):
         _failures.warn(
-            ("guard", file_path),
+            ("guard", offer.file_path),
             "%s declares a shared cache, but settings.MIDDLEWARE does not list %s, "
             "which alone grants it, so the page is sent with Cache-Control: private. "
             "List the middleware first.",
-            file_path,
+            offer.file_path,
             SHARED_CACHE_GUARD,
         )
 
@@ -789,33 +786,26 @@ def _carries_cache(response: HttpResponseBase) -> bool:
     return is_page(response) and not response.has_header("Cache-Control")
 
 
-def _send_private(response: HttpResponseBase, control: CacheControl) -> None:
-    """Write the private `control` on `response`, which names no `Cache-Control` yet.
-
-    The headers a CDN reads before it are dropped.
-    """
-    response.headers["Cache-Control"] = control.text
-    drop_cdn_headers(response)
-    if control.vary:
-        patch_vary_headers(response, control.vary)
-
-
 def _apply_cache(
     response: HttpResponseBase,
     policy: ResponsePolicy,
     request: HttpRequest,
     file_path: Path,
+    names: set[str],
 ) -> None:
-    """Set the cache on a response that names no `Cache-Control` of its own.
+    """Set the private cache on a response whose header `names` hold no `Cache-Control`.
 
-    Only the page takes the ages it declares, any other status is private alone.
+    Only the page takes the ages it declares, any other status is private alone. The
+    headers a CDN reads first go, and come back when the shared offer is granted.
     """
-    if not is_page(response):
-        _send_private(response, policy.refusal)
-    elif policy.offered is None:
-        _send_private(response, policy.stamp)
-    else:
-        _offer(response, policy.offered, policy.stamp, request, file_path)
+    page = is_page(response)
+    control = policy.stamp if page else policy.refusal
+    cdn = () if _CDN_NAMES.isdisjoint(names) else _take_cdn_headers(response)
+    response.headers["Cache-Control"] = control.text
+    if control.vary:
+        patch_vary_headers(response, control.vary)
+    if page and policy.offered is not None:
+        _offer(request, SharedOffer(policy.offered, file_path, control.text, cdn))
 
 
 def never_store(response: HttpResponseBase) -> None:
@@ -889,27 +879,20 @@ def _finish(
     status = degraded_status()
     if status is not None:
         response.status_code = status
-    if reads_robots(response):
-        _stamp_robots(response, policy, request)
-    if cookie_varies(request):
-        patch_vary_headers(response, ("Cookie",))
-    if degraded():
-        never_store(response)
-
-
-def _stamp_robots(
-    response: HttpResponseBase, policy: ResponsePolicy, request: HttpRequest
-) -> None:
-    """Set the robots header of the site, or the one the metadata of the page asks."""
     stamp_site_robots(response, request)
-    resolved = published_metadata(request)
+    held = held_next(request)
+    resolved = published_metadata(held)
     tag = (
         policy.robots
         if resolved is None
         else robots_tag(resolved.robots, resolved.googlebot)
     )
-    if tag is not None:
+    if tag is not None and reads_robots(response):
         response.headers.setdefault(ROBOTS_HEADER, tag)
+    if held is not None and held.cookie_vary:
+        patch_vary_headers(response, ("Cookie",))
+    if degraded():
+        never_store(response)
 
 
 def finish_response[R: HttpResponseBase](
@@ -920,9 +903,10 @@ def finish_response[R: HttpResponseBase](
     A response `render()` built keeps its headers, and one unrendered gets these later.
     """
     _stamp_headers(response, policy, request)
-    stamped = not degraded() and not response.has_header("Cache-Control")
+    names = {name.lower() for name in response.headers}
+    stamped = "cache-control" not in names and not degraded()
     if stamped:
-        _apply_cache(response, policy, request, file_path)
+        _apply_cache(response, policy, request, file_path, names)
     if isinstance(response, SimpleTemplateResponse) and not response.is_rendered:
         response.add_post_render_callback(
             functools.partial(_after_render, policy, request, stamped=stamped)

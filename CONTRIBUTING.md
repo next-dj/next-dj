@@ -224,7 +224,7 @@ Micro-benchmarks in [tests/benchmarks/](tests/benchmarks/) guard the hot paths i
 - `make bench` runs all benchmarks with the `perf` marker under pytest-benchmark (warmup=1000, max-time=0.2s, min-rounds=10, gc disabled, results stored in `.benchmarks/`). For a before/after comparison: `make bench BENCH_EXTRA="--benchmark-save=before"`, apply your change, then `make bench BENCH_EXTRA="--benchmark-save=after --benchmark-compare='*_before'"`. JSON files land under `.benchmarks/`.
 - Benchmarks are **excluded from `make test`** (ignored via `addopts`) and auto-marked `perf` by [tests/benchmarks/conftest.py](tests/benchmarks/conftest.py), so tests need no decorator of their own.
 - Numbers are **only comparable on the same machine**. Do not cite local deltas in the PR. CodSpeed does the machine-stable comparison.
-- `make bench-simulation` counts instructions under Valgrind in Docker, on the merge base with `origin/main` and on your working tree. It fails when a benchmark loses 10% or more, the threshold of the CodSpeed check. Narrow it with `BENCH_PATHS=tests/benchmarks/pages`.
+- `make bench-simulation` counts instructions under Valgrind in Docker, on the merge base with `origin/main` and on your working tree. It fails when a benchmark loses 10% or more, the threshold of the CodSpeed check. CodSpeed weighs the counts on its own runners, so a loss within a few points of the threshold can land on the other side of it there. Narrow it with `BENCH_PATHS=tests/benchmarks/pages`.
 
 **CI integration**
 

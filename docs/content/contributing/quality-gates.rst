@@ -130,6 +130,7 @@ The walltime instrument times only the benchmarks marked ``walltime`` on a CodSp
 
 ``make bench-simulation`` runs that simulation in a Docker container on the merge base with ``origin/main`` and on the working tree, uncommitted edits included.
 It fails when a benchmark loses 10% or more, the threshold of the CodSpeed check, so a regression shows before the push.
+CodSpeed weighs the counts on its own runners, so a loss within a few points of the threshold can land on the other side of it there.
 ``BENCH_PATHS`` narrows the run to a directory or a file, and the costs of the merge base are kept under ``.benchmarks/simulation/``.
 The memory and walltime instruments have no local counterpart.
 
