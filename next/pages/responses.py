@@ -790,9 +790,14 @@ def _carries_cache(response: HttpResponseBase) -> bool:
 
 
 def _send_private(response: HttpResponseBase, control: CacheControl) -> None:
-    """Set the private `control` on `response`, dropping what a CDN reads before it."""
-    control.apply(response)
+    """Write the private `control` on `response`, which names no `Cache-Control` yet.
+
+    The headers a CDN reads before it are dropped.
+    """
+    response.headers["Cache-Control"] = control.text
     drop_cdn_headers(response)
+    if control.vary:
+        patch_vary_headers(response, control.vary)
 
 
 def _apply_cache(

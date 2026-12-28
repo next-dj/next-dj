@@ -30,7 +30,7 @@ from next.pages.gating import (
     run_guards,
 )
 from next.pages.graph import Blame, ContextGraph, Phase, Step, merged, run_phase
-from next.pages.lineage import HostSection, LinePage, LineRole
+from next.pages.lineage import HostSection
 from next.pages.loaders import BoundaryChain, PageBoundary
 from next.pages.registry import PageContextRegistry
 from next.serializers import DjangoJsonSerializer
@@ -793,8 +793,7 @@ class TestSectionKwargs:
 
     @pytest.fixture()
     def kwargs(self) -> SectionKwargs:
-        pages = (LinePage(MID, -1, LineRole.INHERITED),)
-        place = HostSection(pages, frozenset({"album"}), frozenset({"photo"}))
+        place = HostSection(MID, frozenset({"album"}), frozenset({"photo"}))
         return SectionKwargs({"org": "acme", "photo": 3}, place)
 
     def test_only_the_shared_ones_are_held(self, kwargs: SectionKwargs) -> None:

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from itertools import takewhile
 from operator import eq
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 from next.caches import ROUTES, PageCache
 from next.grammar import captured_names, is_intercept_name, is_route_group
@@ -49,20 +49,27 @@ class LinePage:
 
 @dataclass(frozen=True, slots=True)
 class HostSection:
-    """The files above a marked directory, whose checks answer for its intercepts.
+    """The section a marked directory sits in, whose checks answer for its intercepts.
 
-    `pages` leads with the outermost. Of the URL kwargs, only the URL of the section
+    `file` is the page it serves. Of the URL kwargs, only the URL of the section
     captures the `lost` ones and only the URL of the target the `foreign` ones.
     """
 
-    pages: tuple[LinePage, ...]
+    file: Path
     lost: frozenset[str]
     foreign: frozenset[str]
 
-    @property
-    def file(self) -> Path:
-        """Return the nearest of its files, whose page the section serves."""
-        return self.pages[-1].file
+    @classmethod
+    def over(cls, file: Path, target: Path) -> Self:
+        """Return the section `file` serves, over an intercept of `target`.
+
+        A segment both URLs start with holds one value for both, so its kwarg is shared.
+        """
+        held, aimed = _segments(file), _segments(target)
+        same = sum(takewhile(bool, map(eq, held, aimed)))
+        lost = frozenset(captured_names("/".join(held[same:])))
+        foreign = frozenset(captured_names("/".join(aimed[same:])))
+        return cls(file, lost, foreign)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,12 +77,12 @@ class Lineage:
     """The line of one page, outermost first and the page itself last.
 
     `target` names the page an intercept serves over, `None` for a routed page, and
-    `section` the files above its marker, which give it their checks and no context.
+    `above` the files over its marker, which give it their checks and no context.
     """
 
     pages: tuple[LinePage, ...]
     target: Path | None
-    section: HostSection | None = None
+    above: tuple[Path, ...] = ()
 
 
 # Bounded since a router may name page paths without end, stamped by the table version.
@@ -107,27 +114,12 @@ def _build(file_path: Path) -> Lineage:
     if rule is None:
         return Lineage((*_ancestors(chain, len(chain)), own), None)
     target = rule.target_file
-    above = page_path_info(target).ancestors[:0:-1]
-    base = tuple(LinePage(path, -1, LineRole.INHERITED) for path in above)
+    outer = page_path_info(target).ancestors[:0:-1]
+    base = tuple(LinePage(path, -1, LineRole.INHERITED) for path in outer)
     marked = sum(1 for _ in takewhile(_unmarked, chain))
     carried = _ancestors(chain, marked) if marked < len(chain) else ()
     line = (*base, LinePage(target, -1, LineRole.BASE), *carried, own)
-    return Lineage(line, target, _section(chain[marked + 1 :], target))
-
-
-def _section(above: tuple[Path, ...], target: Path) -> HostSection | None:
-    """Return the section of an intercept over the files `above` its marker, if any.
-
-    A segment both URLs start with holds one value for both, so its kwarg is shared.
-    """
-    if not above:
-        return None
-    held, aimed = _segments(above[0]), _segments(target)
-    same = sum(takewhile(bool, map(eq, held, aimed)))
-    pages = tuple(LinePage(path, -1, LineRole.INHERITED) for path in reversed(above))
-    lost = frozenset(captured_names("/".join(held[same:])))
-    foreign = frozenset(captured_names("/".join(aimed[same:])))
-    return HostSection(pages, lost, foreign)
+    return Lineage(line, target, chain[:marked:-1])
 
 
 def _segments(file: Path) -> tuple[str, ...]:

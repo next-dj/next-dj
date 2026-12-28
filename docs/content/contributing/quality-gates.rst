@@ -59,7 +59,7 @@ GitHub Actions runs the same work split across jobs, and adds the documentation 
      - ``make docs-lint``
      - ``docs`` job, "Check documentation code snippets" step
    * - Benchmarks
-     - ``make test-benchmarks``, ``make bench``, ``make bench-codspeed``
+     - ``make test-benchmarks``, ``make bench``, ``make bench-codspeed``, ``make bench-simulation``
      - ``test-benchmarks`` job, and the CodSpeed workflow on every pull request
    * - Supply chain
      - ``make pre-commit-run``
@@ -120,13 +120,18 @@ Benchmarks
 
 Benchmarks live in ``tests/benchmarks/`` and stay out of the default test run through ``--ignore=tests/benchmarks``.
 ``make bench`` runs them locally under pytest-benchmark with the ``perf`` marker, garbage collection disabled, result storage under ``.benchmarks/``, and the warmup and round counts that ``BENCH_FLAGS`` in the ``Makefile`` sets.
-Local numbers compare only against other numbers from the same machine, so a pull request cites the CodSpeed report rather than a local delta.
+Local timings compare only against other timings from the same machine, so a pull request cites the CodSpeed report rather than a local delta.
 
 The CodSpeed workflow runs on every pull request and every push to ``main`` on a single Python version, and CodSpeed posts its report on the pull request.
 The CPU simulation instrument runs the whole suite and counts instructions instead of timing the runner, so the numbers do not depend on the hardware, but it leaves system calls out of the measure.
 The memory instrument runs the whole suite as well and tracks every heap allocation.
 The walltime instrument times only the benchmarks marked ``walltime`` on a CodSpeed bare-metal runner, the ones dominated by filesystem, socket, and Redis calls whose real cost the simulation understates.
 ``make bench-codspeed`` runs the suite locally under ``pytest-codspeed`` in walltime mode, since the simulation needs Valgrind on Linux.
+
+``make bench-simulation`` runs that simulation in a Docker container on the merge base with ``origin/main`` and on the working tree, uncommitted edits included.
+It fails when a benchmark loses 10% or more, the threshold of the CodSpeed check, so a regression shows before the push.
+``BENCH_PATHS`` narrows the run to a directory or a file, and the costs of the merge base are kept under ``.benchmarks/simulation/``.
+The memory and walltime instruments have no local counterpart.
 
 Each benchmark checks its own result outside the measured body, so a call that degrades into an early exit fails the test instead of looking fast.
 Groups are named ``<area>.<step>`` and mirror the area under ``tests/benchmarks/``, such as ``realtime.publish`` in ``tests/benchmarks/realtime/``.

@@ -42,7 +42,7 @@ from .graph import (
     compile_graph,
     select,
 )
-from .lineage import LineRole, lineage
+from .lineage import HostSection, LinePage, LineRole, lineage
 from .processors import processor_names
 from .signals import context_registered
 
@@ -58,7 +58,6 @@ if TYPE_CHECKING:
     from next.serializers import JsonSerializer
 
     from .context import ContextResult
-    from .lineage import LinePage
 
 
 class PageContextEntry(NamedTuple):
@@ -697,16 +696,19 @@ class PageContextRegistry(Registry):
         `None` when the `steps` of the intercept hold all of it. The files over the
         section and the target alike lead both orders, so the shared steps match.
         """
-        if intercepts.rule_for(file_path) is None:
+        rule = intercepts.rule_for(file_path)
+        if rule is None:
             return None
-        place = lineage(file_path).section
-        if place is None:
+        files = lineage(file_path).above
+        if not files:
             return None
-        groups = [found for member in place.pages for found in self._group(member)]
+        pages = (LinePage(path, -1, LineRole.INHERITED) for path in files)
+        groups = [found for member in pages for found in self._group(member)]
         above = _inherited_steps(groups)
         pairs = zip(steps, above, strict=False)
         shared = sum(takewhile(bool, (own.func is held.func for own, held in pairs)))
         if shared == len(above):
             return None
         order = RunOrder.of(above, [found.cycle for found in groups])
+        place = HostSection.over(files[-1], rule.target_file)
         return SectionOrder(place, order, shared)

@@ -1,4 +1,4 @@
-.PHONY: help install test bench bench-codspeed test-compat lint format type-check clean build docs docs-lint docs-serve docs-clean docs-linkcheck install-js build-js test-js test-js-coverage lint-js format-js format-js-check type-check-js test-examples build-examples test-examples-e2e ci pre-commit-install pre-commit-run dev-setup
+.PHONY: help install test bench bench-codspeed bench-simulation test-compat lint format type-check clean build docs docs-lint docs-serve docs-clean docs-linkcheck install-js build-js test-js test-js-coverage lint-js format-js format-js-check type-check-js test-examples build-examples test-examples-e2e ci pre-commit-install pre-commit-run dev-setup
 
 # Allow CI to point at a prebuilt venv's pytest (bypassing `uv run` and its sync step)
 PYTEST ?= uv run pytest
@@ -28,6 +28,7 @@ help: # show this help message
 	@echo "  test-benchmarks - run every benchmark once as a plain test, no timing"
 	@echo "  bench           - run performance benchmarks (opt-in, no coverage)"
 	@echo "  bench-codspeed  - run the benchmarks under pytest-codspeed, as the CodSpeed job does"
+	@echo "  bench-simulation - compare instruction counts with the merge base, as CodSpeed does"
 	@echo "  test-compat     - run ecosystem compatibility tests (no coverage)"
 	@echo "  test-examples   - run Python + JS tests for examples with coverage"
 	@echo "  build-examples  - build the bundle of every example with a build script"
@@ -114,6 +115,13 @@ bench-codspeed: # run the benchmarks under pytest-codspeed (walltime off Linux C
 	uv run --group codspeed pytest tests/benchmarks -m perf --codspeed \
 		-W "ignore:Simulation instrument ignores rounds:UserWarning" \
 		-p no:randomly --no-cov --override-ini=addopts= $(BENCH_EXTRA)
+
+# One area alone takes seconds: make bench-simulation BENCH_PATHS=tests/benchmarks/pages
+BENCH_PATHS ?=
+BENCH_BASE ?= origin/main
+
+bench-simulation: # compare instruction counts with the merge base at the CodSpeed threshold (needs Docker)
+	uv run python -m tests.benchmarks.simulation.gate --base $(BENCH_BASE) $(BENCH_PATHS)
 
 test-compat:
 	uv run --group compat pytest tests/compat -q --no-cov
