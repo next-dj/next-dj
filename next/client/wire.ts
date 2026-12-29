@@ -270,6 +270,13 @@ export interface WireDeps {
 const lockOf = ({ uid, key, from }: Pick<WireRequest, "uid" | "key" | "from">) =>
   screenKey(from, `${uid} ${key ?? ""}`);
 
+// The merge a request asks for, its header named in any case as the server reads it. Not
+// read through Headers, which throws on a name the send is yet to report.
+const mergeOf = (headers: Record<string, string> = {}): string | undefined =>
+  Object.entries(headers).find(
+    ([name]) => name.toLowerCase() === HEADER_MERGE.toLowerCase(),
+  )?.[1];
+
 // The hold a request has on its queue or on a zone. lose gives up one zone, or the whole
 // request when none is named, and path is where the page of the zone was as it left.
 interface Claim {
@@ -426,7 +433,7 @@ export class Wire {
     const target = sameOrigin(url, this.#document);
     if (!target) throw new TypeError("cross-origin request refused");
     if (speculative && this.backoff(target)) throw new Error("origin overloaded");
-    this.#before(url, "GET", kind, zone);
+    this.#before(url, "GET", kind, { zone });
     const response = await bounded(
       this.#fetch(target, {
         signal,
@@ -444,16 +451,10 @@ export class Wire {
     url: string,
     method: string,
     kind: RequestKind,
-    zone?: string,
-    uid?: string,
-    merge?: string,
+    intent: Record<string, string | undefined>,
+    targets: Element[] = [],
   ): void {
-    this.#deps.fire("partial:before-request", {
-      url,
-      method,
-      kind,
-      intent: { zone, uid, merge },
-    });
+    this.#deps.fire("partial:before-request", { url, method, kind, intent, targets });
   }
 
   /** Shape, queue or lock, send, and classify a single request. */
@@ -676,7 +677,10 @@ export class Wire {
         (body as FormData).set(NUMBER_FIELD, (number = again || uid()));
       }
       outcome ??= await this.#run(
-        request,
+        // A zone another request fills is not asked for, as its part would be dropped.
+        held.size < zones.length
+          ? { ...request, zone: [...held.keys()].join() }
+          : request,
         zones,
         target,
         method,
@@ -684,6 +688,10 @@ export class Wire {
         entry,
         isCurrent,
         { page, owner, pages },
+        // A zone may be lost to another request or replaced while this one waited.
+        targets.filter(
+          (el) => el.isConnected && isCurrent(el.getAttribute(ATTR_ZONE) ?? ""),
+        ),
         host,
         act,
       );
@@ -747,6 +755,7 @@ export class Wire {
     entry: AbortController | undefined,
     isCurrent: (zone?: string) => boolean,
     sender: Sender,
+    targets: Element[],
     host: string | undefined,
     act: Act | undefined,
   ): Promise<Outcome> {
@@ -760,9 +769,8 @@ export class Wire {
       request.url,
       method,
       safe && !request.abortable ? "zone" : "action",
-      request.zone,
-      request.uid,
-      request.headers?.[HEADER_MERGE],
+      { zone: request.zone, uid: request.uid, merge: mergeOf(request.headers) },
+      targets,
     );
     // One signal ends the request on its deadline or a supersede, armed after a tunnel.
     const deadline = new AbortController();

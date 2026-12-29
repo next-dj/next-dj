@@ -55,6 +55,8 @@ export interface NextEventMap {
     kind: RequestKind;
     // merge is set when the answer adds rows to the zone instead of replacing it.
     intent: { zone?: string; uid?: string; merge?: string };
+    // The zones and boundaries on screen the request fills, none for router traffic.
+    targets: readonly Element[];
   };
   "partial:before-apply": BeforeApply;
   // ok is false when any op threw or named an unknown verb, and stale when a newer

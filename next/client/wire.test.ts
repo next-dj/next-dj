@@ -1625,9 +1625,20 @@ describe("Wire before-request", () => {
     expect(ev!.detail.kind).toBe("zone");
   });
 
-  it("names the merge an answer that adds rows asks for", async () => {
+  it("hands over the zones and boundaries on screen the request fills", async () => {
+    document.body.innerHTML =
+      '<p data-next-zone="a"></p><p data-next-zone="b"></p><p data-next-boundary="c"></p>';
+    const [a, b, c] = document.querySelectorAll("p");
+    const layers = { resolveZone: zoneIn };
+    const h = makeWire(async () => envelopeResponse(ENVELOPE), { layers });
+    await h.wire.fetch({ url: "/list/", zone: "a, b,gone", boundaries: [c!] });
+    const ev = h.dispatched.find((d) => d.event === "partial:before-request");
+    expect(ev!.detail.targets).toEqual([c, a, b]);
+  });
+
+  it.each(["X-Next-Merge", "x-next-merge"])("names the merge of %s", async (name) => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
-    const headers = { "X-Next-Merge": "append" };
+    const headers = { [name]: "append" };
     await h.wire.fetch({ url: "/list/", zone: "z,z-more", headers });
     await h.wire.fetch({ url: "/list/", zone: "z" });
     const intents = h.dispatched
@@ -3341,6 +3352,8 @@ describe("Wire background requests", () => {
     const tick = h.wire.fetch({ url: "/p/", zone: "a,b", background: true });
     expect(signals).toHaveLength(2);
     expect(signals[0]!.aborted).toBe(false);
+    expect(new Headers(h.calls[1]!.init.headers).get("X-Next-Zone")).toBe("b");
+    expect(h.dispatched.at(-1)!.detail.intent).toEqual({ zone: "b" });
     replies[1]!(envelopeResponse(ENVELOPE));
     await tick;
     const polled = h.options[0]!.isCurrent;
@@ -3741,7 +3754,8 @@ describe("Wire exchange", () => {
           url: "/m/",
           method: "GET",
           kind: "prefetch",
-          intent: { zone: "sheet", uid: undefined },
+          intent: { zone: "sheet" },
+          targets: [],
         },
       },
     ]);
@@ -3822,6 +3836,24 @@ describe("Wire overload breaker", () => {
     expect(h.wire.backoff("/any/")).toBe(1000);
     vi.advanceTimersByTime(1000);
     expect(h.wire.backoff("/any/")).toBe(0);
+  });
+
+  it("hands over no zone a waiting tick lost or the page replaced", async () => {
+    document.body.innerHTML =
+      '<p data-next-zone="a"></p><p data-next-zone="b"></p><p data-next-zone="c"></p>';
+    const [, b, c] = document.querySelectorAll("p");
+    const replies = [busy(429, { "Retry-After": "5" })];
+    const h = makeWire(async () => replies.pop() ?? envelopeResponse(ENVELOPE), {
+      layers: { resolveZone: zoneIn },
+    });
+    await h.wire.fetch({ url: "/p/", zone: "z" });
+    const tick = h.wire.fetch({ url: "/p/", zone: "a,b,c", background: true });
+    await h.wire.fetch({ url: "/p/?q=1", zone: "a" });
+    b!.replaceWith(b!.cloneNode());
+    await vi.advanceTimersByTimeAsync(5000);
+    await tick;
+    const sent = h.dispatched.filter((d) => d.event === "partial:before-request");
+    expect(sent.at(-1)!.detail).toMatchObject({ url: resolved("/p/"), targets: [c] });
   });
 
   it("reads a Retry-After that names a date", async () => {

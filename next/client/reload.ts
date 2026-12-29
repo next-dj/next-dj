@@ -27,6 +27,7 @@ import {
 } from "./protocol";
 
 const PENDING = `[${ATTR_STATE}=idle],[${ATTR_STATE}=loading]`;
+const LOADS = `[${ATTR_RELOAD}=loading]`;
 const RESERVE_OFF = `[${ATTR_RESERVE}="off"]`;
 // The loading copies kept per boundary key, the oldest dropped past this many.
 const CAPTURED = 100;
@@ -53,6 +54,11 @@ interface Reload {
 interface LayerOpened {
   opener: Element | null;
   root: Element;
+}
+
+interface Requested {
+  intent: { merge?: string };
+  targets: readonly Element[];
 }
 
 // How long a request runs before its loading UI shows.
@@ -148,8 +154,8 @@ export function createReload(
         else swaps.push(shown);
   }
 
-  function show(name: string, { zone, swaps }: Reload): void {
-    const skeleton = stash(name);
+  function show({ zone, swaps }: Reload): void {
+    const skeleton = stash(String(zone.getAttribute(ATTR_ZONE)));
     if (skeleton !== undefined && !held(zone)) {
       swap(swaps, [[zone, skeleton]]);
       return;
@@ -202,26 +208,19 @@ export function createReload(
   }
 
   function onRequest(event: Event): void {
-    const { intent } = (
-      event as CustomEvent<{ intent: { zone?: string; merge?: string } }>
-    ).detail;
+    const { intent, targets } = (event as CustomEvent<Requested>).detail;
     // An answer that adds rows keeps those on the page, so nothing stands in for them,
     // the loading UI of a reload it took the zone over from included.
     const adds = intent.merge === "append" || intent.merge === "prepend";
-    for (const part of (intent.zone ?? "").split(",")) {
-      const name = part.trim();
-      const selector = `${holding(ATTR_ZONE, name)}[${ATTR_RELOAD}=loading]`;
-      // The request marks the zones it fills busy before the event names them.
-      for (const zone of matching(doc, selector)) {
-        if (adds) end(reloads, zone);
-        if (adds || !busy(zone) || reloads.has(zone)) continue;
-        const entry: Reload = {
-          zone,
-          timer: setTimeout(() => show(name, entry), delayOf(zone)),
-          swaps: [],
-        };
-        reloads.set(zone, entry);
-      }
+    for (const zone of targets) {
+      if (adds) end(reloads, zone);
+      if (adds || !zone.matches(LOADS) || reloads.has(zone)) continue;
+      const entry: Reload = {
+        zone,
+        timer: setTimeout(() => show(entry), delayOf(zone)),
+        swaps: [],
+      };
+      reloads.set(zone, entry);
     }
   }
 

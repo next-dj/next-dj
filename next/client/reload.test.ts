@@ -31,13 +31,15 @@ type Settle = (status?: string) => void;
 // Send a request that holds the zones it names busy until the returned call settles it.
 function requested(url: string, zone?: string, merge?: string): Settle {
   const zones = (zone ?? "").split(",").map((name) => name.trim());
-  const release = markBusy(
-    zones.map((name) => document.querySelector(`[data-next-zone="${name}"]`)),
+  const targets = zones.flatMap(
+    (name) => document.querySelector(`[data-next-zone="${name}"]`) ?? [],
   );
+  const release = markBusy(targets);
   emit("partial:before-request", {
     url,
     method: "GET",
     intent: zone === undefined ? {} : { zone, merge },
+    targets,
   });
   return (status = "ok") => {
     release();
@@ -526,21 +528,17 @@ describe("a zone reload showing loading content", () => {
     expect(byId("b-100").innerHTML).toBe("<i>b-100</i>");
   });
 
-  it("reads the zone names of a request trimmed", () => {
+  it("shows the loading content again on the next reload", () => {
     reloading(ready("b-1"));
     live("b-1");
     harness();
-    requested("/list/", "other , z ");
-    vi.advanceTimersByTime(150);
-    expect(byId("b-1").innerHTML).toBe("<i>wait</i>");
-  });
-
-  it("starts no delay for a mounted zone that has since left the page", () => {
-    reloading(ready("b-1"));
-    harness();
-    document.body.innerHTML = "";
-    requested("/list/", "z");
-    expect(vi.getTimerCount()).toBe(0);
+    for (const url of ["/list/", "/list/?q=a"]) {
+      const settle = requested(url, "z");
+      vi.advanceTimersByTime(150);
+      expect(byId("b-1").innerHTML).toBe("<i>wait</i>");
+      settle("error");
+      expect(byId("b-1").innerHTML).toBe("<p>content</p> tail");
+    }
   });
 
   it("starts a delay only for the zones that mark their reloads as loading", () => {
@@ -860,6 +858,29 @@ describe("a zone that a pagination link adds rows to", () => {
     expect(rows()).toEqual(["1"]);
     await lands();
   });
+
+  it("keeps its rows as a poll it shares with another zone passes it by", async () => {
+    document.body.insertAdjacentHTML("beforeend", '<p data-next-zone="stats"></p>');
+    await batch();
+    const lands = land;
+    void runtime.partial.fetch({ url: "/feed/", zone: "stats,feed", background: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rows()).toEqual(["1"]);
+    lands();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rows()).toEqual(["1", "2"]);
+  });
+
+  it("keeps the loading content of a filter as the batch it took over lands", async () => {
+    await batch();
+    filter();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(rows()).toEqual(["Loading"]);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(aborted).toBe(false);
+    expect(rows()).toEqual(["Loading"]);
+  });
 });
 
 describe("a zone of the page under a layer of the same name", () => {
@@ -922,6 +943,19 @@ describe("a zone of the page under a layer of the same name", () => {
     expect(texts()).toEqual(["reloading", "/item/"]);
     await answer("/");
     expect(texts()).toEqual(["/", "/item/"]);
+  });
+
+  it("keeps its skeleton as a batch loads in the layer", async () => {
+    const opening = runtime.partial.layers.open(null, "/item/", "a");
+    await answer("/item/");
+    await opening;
+    reload();
+    await vi.advanceTimersByTimeAsync(150);
+    const from = document.querySelector("dialog [data-next-zone]")!;
+    const headers = { "X-Next-Merge": "append" };
+    void runtime.partial.fetch({ url: "/item/?page=2", zone: "a", from, headers });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(texts()).toEqual(["reloading", "/item/"]);
   });
 
   it("leaves the loading template of the layer up as its own reload lands", async () => {

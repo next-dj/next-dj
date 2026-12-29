@@ -681,12 +681,20 @@ export class Applier {
         return;
       }
       options.before?.();
+      const lost = (zones ?? [])
+        .filter((zone) => isCurrent?.(zone) === false)
+        .map((zone) => this.#resolve({ zone }, state));
+      // An op inside a zone a newer request took over changes nothing there.
+      const skips = (op: Patch): boolean => {
+        const node = lost.length ? this.#resolve(targetOf(op), state) : null;
+        return lost.some((el) => el?.contains(node));
+      };
       // Resolved once more for the hooks of the ops, right ahead of the first op.
       let targets: Element[] | undefined;
       for (const hook of this.#deps.hooks.ops)
-        hook((targets ??= envelope.ops.flatMap(roots)));
+        hook((targets ??= envelope.ops.flatMap((op) => (skips(op) ? [] : roots(op)))));
       boundaries = undefined;
-      this.#runOps(envelope, state, done);
+      this.#runOps(envelope, state, skips, done);
     };
     const gated = (): void => {
       if (this.#holds.size) this.#queued.push(runOps);
@@ -696,7 +704,12 @@ export class Applier {
     return envelope;
   }
 
-  #runOps(envelope: Envelope, state: ApplyState, done: ApplyOptions["done"]): void {
+  #runOps(
+    envelope: Envelope,
+    state: ApplyState,
+    skips: (op: Patch) => boolean,
+    done: ApplyOptions["done"],
+  ): void {
     // Opened before the ops, so a layer.close writing history folds into this commit.
     const commit = this.#deps.navigation().begin();
     let applied: { envelope: Envelope; ok: boolean; nodes?: Element[] } = {
@@ -706,15 +719,10 @@ export class Applier {
     try {
       // ok becomes false on any caught failure, and partial:applied reports it.
       let ok = true;
-      const lost = (state.zones ?? [])
-        .filter((zone) => state.isCurrent?.(zone) === false)
-        .map((zone) => this.#resolve({ zone }, state));
       for (const op of envelope.ops) {
         // A failing op is contained, the rest apply and it surfaces as partial:error.
         try {
-          const node = lost.length ? this.#resolve(targetOf(op), state) : null;
-          if (lost.some((el) => el?.contains(node))) continue;
-          if (!this.#timedOp(op, state)) ok = false;
+          if (!skips(op) && !this.#timedOp(op, state)) ok = false;
         } catch (error) {
           ok = false;
           this.#opError(op, error, state.zones);

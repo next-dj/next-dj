@@ -201,7 +201,7 @@ A retry fetches the failed block alone when the block carries a token. A `load`,
 
 ## Show loading content on a zone reload
 
-A zone keeps its content while it reloads. `{% zone "note-list" tag="ul" reload="loading" delay="300ms" %}` shows loading content after the delay: `loading.note-list.djx` beside the page template, and the `loading.djx` of each component boundary inside. Use `defer="inline"` for a component that should render in place at first and show its loading state only on such a reload.
+A zone keeps its content while it reloads. `{% zone "note-list" tag="ul" reload="loading" delay="300ms" %}` shows loading content after the delay: `loading.note-list.djx` beside the page template, and the `loading.djx` of each component boundary inside. A batch that `{% more %}` adds to the zone shows none, so the rows stay. Use `defer="inline"` for a component that should render in place at first and show its loading state only on such a reload.
 
 ## When the server does not stream
 

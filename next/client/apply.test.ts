@@ -1409,6 +1409,26 @@ describe("Applier lifecycle events", () => {
     expect(merged).toEqual([{ saved: true }]);
   });
 
+  it("tells the ops hooks of no target in a zone a newer request took", () => {
+    document.body.innerHTML =
+      '<div data-next-zone="a">a0</div><div data-next-zone="b">b0</div>';
+    const seen: Element[] = [];
+    const applier = applierOf({
+      dispatch: () => undefined,
+      mergeContext: () => undefined,
+      document,
+      hooks: { before: [], ops: [(targets) => seen.push(...targets)], applied: [] },
+    });
+    applier.apply(
+      envelope([
+        { op: "inner", target: { zone: "a" }, html: "a1" },
+        { op: "inner", target: { zone: "b" }, html: "b1" },
+      ]),
+      { zones: ["a", "b"], isCurrent: (zone) => zone !== "a" },
+    );
+    expect(seen).toEqual([document.querySelector('[data-next-zone="b"]')]);
+  });
+
   it("names the zones of the request on an op error, none when it named none", () => {
     const { applier, dispatched } = makeApplier();
     applier.apply(envelope([{ op: "frobnicate" }]), { zones: ["cart", "list"] });
