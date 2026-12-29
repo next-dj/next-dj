@@ -148,7 +148,7 @@ A typical change goes through the steps below.
 
 1. Branch from ``main``.
 2. Add or update pages under ``docs/content/``.
-3. Build with ``make docs``, which runs ``make docs-lint`` first and then ``uv run --group docs sphinx-build -aETW --keep-going -b html docs docs/_build``.
+3. Build with ``make docs``, which runs ``make docs-lint`` first and then ``uv run --isolated --python 3.13 --no-dev --group docs sphinx-build -aETW --keep-going -b html docs docs/_build``.
 
 A green build is a hard precondition for merge.
 Local builds reveal anchor and cross reference issues quickly.
@@ -168,7 +168,7 @@ The project uses ``doc8`` for RST style.
 .. code-block:: bash
    :caption: shell
 
-   uv run doc8 docs/content
+   uv run pre-commit run doc8 --all-files
 
 The linter catches trailing whitespace and inconsistent indentation.
 It does not police line length, because semantic newlines put one sentence on one line however long that sentence runs.

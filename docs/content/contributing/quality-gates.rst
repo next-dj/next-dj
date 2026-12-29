@@ -146,7 +146,7 @@ It keeps the intersphinx inventories in the workflow cache until ``docs/conf.py`
 The link checker runs on a schedule in ``.github/workflows/links.yml``, because an external link breaks when its site changes rather than when a pull request does.
 The ``-W`` flag turns every Sphinx warning into an error, so an unresolved cross reference, a page missing from a toctree, or an unregistered role fails the build.
 ``make docs`` adds ``-a`` and ``-E`` to force a full rebuild, which is what picks up a change under ``docs/_templates/``.
-``uv run doc8 docs/content`` covers the reStructuredText style rules the pre-commit hooks also run.
+``uv run pre-commit run doc8 --all-files`` covers the reStructuredText style rules.
 
 Neither the Sphinx build nor ``doc8`` sees semantic newlines, so ``docs/prose_lint.py`` covers that rule on its own.
 It reports a line that holds the end of one sentence and the start of the next, and a sentence wrapped onto a second physical line, and it skips literal blocks, inline literals, roles, abbreviations, file names, and version numbers so the signal stays usable.
