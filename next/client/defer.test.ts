@@ -819,6 +819,21 @@ describe("incomplete boundaries", () => {
     h.left(byId("bare"));
     vi.advanceTimersByTime(2000);
     expect(h.requests).toEqual([]);
+    expect(h.reload).not.toHaveBeenCalled();
+  });
+
+  it("loads the page once for the boundaries no request can reach", () => {
+    document.body.innerHTML =
+      '<div id="b-1" data-next-boundary="b-1" data-next-state="loading">' +
+      "<p>wait</p></div>" +
+      '<div id="b-2" data-next-boundary="b-2" data-next-state="loading">' +
+      "<p>wait</p></div>";
+    const h = harness();
+    h.left(byId("b-1"));
+    h.left(byId("b-2"));
+    vi.advanceTimersByTime(2000);
+    expect(h.reload).toHaveBeenCalledTimes(1);
+    expect(h.requests).toEqual([]);
   });
 
   it("holds a re-request back while the overload window of the origin is open", async () => {

@@ -79,6 +79,7 @@ export function createDefer(
   const send = (request: WireRequest): Promise<Outcome> => partial.fetch(request);
   const trips = new WeakMap<Element, string>();
   const retried = new WeakSet<Element>();
+  let reloaded = false;
   const queues = new WeakMap<Element, string>();
   let halted = false;
 
@@ -170,12 +171,22 @@ export function createDefer(
     else fetch();
   }
 
+  // A boundary a stream left incomplete that no request can reach, in no zone and with no
+  // token, is a response cut short: the page loads once and the server streams it again,
+  // as a retry control outside every address does.
+  function unreachable(el: Element): void {
+    if (reloaded || !el.hasAttribute(ATTR_BOUNDARY)) return;
+    reloaded = true;
+    reloadOnce();
+  }
+
   // Each boundary a stream left incomplete is retried once after a jittered backoff and
   // no sooner than the overload breaker of its origin allows, so no stampede follows.
   function incomplete(el: Element): void {
     const target = el.closest(ADDRESSED);
-    if (halted || target === null || retried.has(target)) return;
-    retried.add(target);
+    if (halted || retried.has(target ?? el)) return;
+    retried.add(target ?? el);
+    if (target === null) return unreachable(el);
     const url = partial.layers.urlFor(target);
     const later = (): void => {
       const wait = kernel.backoff(url);

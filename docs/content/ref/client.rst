@@ -53,7 +53,7 @@ The server renders a script tag for each one a page needs, right after the runti
      - Carries and declared when
    * - ``boundaries``
      - The reader of a streamed page or partial response, and the fetch of client-trip boundaries, the ``data-next-fetch`` and ``data-next-retry`` controls, the token expiry reload, and the second fetch of an ``incomplete`` boundary.
-       Declared under the one need ``boundaries`` by a streamed page, by a page whose partial responses may stream, and by a page with a client-trip boundary or an error UI that offers a retry, so a boundary a stream fails or leaves incomplete is retried by the same bundle.
+       Declared under the one need ``boundaries`` by a streamed page, by a page whose partial responses may stream, and by a page with a client-trip boundary or an error UI that offers a retry, so a boundary a stream fails or leaves incomplete is retried by the same bundle, and a boundary a stream leaves incomplete that no request can reach loads the page once instead.
        Once it loads, ``Next.partial.fetch`` also takes an element, and fetches the boundary of a wrapper or reloads the zone of a zone element.
        Without the bundle such a call resolves as ``dropped``.
        The fills that wait apply as envelopes sized to an 8 ms budget, the cost of the last batch deciding how many fit, and the rest waits for ``scheduler.yield()`` where the browser has it and for the next animation frame otherwise, so a burst of fills from a cache hit never blocks input for one long task.
@@ -1181,7 +1181,7 @@ None of these modules is reachable from application code, so the names serve rea
      - The queue that applies the fills of a streamed page or partial response in batches sized to a time budget and marks a boundary left ``loading`` as ``incomplete``, shipped in the boundaries bundle.
        A document chunk carries its markup in a ``<template>`` the parser already streamed in, so the queue hands its nodes to the boundary operation and removes the template as the chunk is taken, landed or dropped.
    * - ``defer.ts``
-     - The client-trip fetch, the retry and fetch controls, and the page reload a refused expired token asks for, shipped in the boundaries bundle.
+     - The client-trip fetch, the retry and fetch controls, the page reload a refused expired token asks for, and the page load once of an incomplete boundary no request can reach, shipped in the boundaries bundle.
    * - ``reload.ts``
      - The loading UI of a reloading zone and its boundary skeletons, shipped in the reload bundle.
    * - ``more.ts``
