@@ -11,6 +11,7 @@ from typing import Final, Literal, TypeGuard
 from next.caches import IdentityMemo
 from next.conf.durations import MAX_DURATION, parse_duration
 from next.errors import DurationError
+from next.wire import PLACE_BODY, PLACE_HEADER
 
 from .merge import FROZEN_DEFAULTS
 from .settings import next_framework_settings
@@ -168,7 +169,7 @@ SHAPE: Final = Section(
                 "STORAGE": _PATH,
                 "SEAL": _PATH,
                 "BINDING": _PATH,
-                "CARRIER": choice(("header", "body")),
+                "CARRIER": choice((PLACE_HEADER, PLACE_BODY)),
                 "MAX_AGE": Shape(_age, "an integer from 1 or a dotted path"),
                 "MAX_BYTES": _CAP,
                 "MAX_STORED_BYTES": _CAP,

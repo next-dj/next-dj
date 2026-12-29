@@ -631,7 +631,7 @@ def _keep(
         grant.sectioned = True
 
 
-def forget_page_access(**kwargs: object) -> None:
+def forget_page_access() -> None:
     """Drop every memoised rule, so a settings reload reads the chains again."""
     _PAGES.clear()
 

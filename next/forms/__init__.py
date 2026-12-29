@@ -22,6 +22,7 @@ from .backends import (
     ResponseShaper,
 )
 from .base import (
+    ActionAnswer,
     BaseForm,
     BaseModelForm,
     BooleanField,
@@ -80,6 +81,7 @@ from .drafts import (
 )
 from .errors import (
     FormActionNotFoundError,
+    FormStoreError,
     SessionRotationError,
     UnregisteredComponentError,
 )
@@ -95,7 +97,7 @@ from .origin import (
     return_path,
 )
 from .rendering import render_origin_page
-from .runs import CacheFormRunBackend, FormRunBackend, RunRecord, form_run
+from .runs import CacheFormRunBackend, FormRunBackend, RunRecord, form_number
 from .serializers import (
     FieldKind,
     FieldSpec,
@@ -139,6 +141,7 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "ActionAnswer",
     "ActionGuard",
     "ActionOutcome",
     "ActionOutcomeKind",
@@ -181,6 +184,7 @@ __all__ = [
     "FormRunBackend",
     "FormSectionSpec",
     "FormSpec",
+    "FormStoreError",
     "FormWizard",
     "FormWizardBackend",
     "FormsetRowSpec",
@@ -226,8 +230,8 @@ __all__ = [
     "cleanup_extra_initial",
     "declare_every_action",
     "field_spec",
+    "form_number",
     "form_origin",
-    "form_run",
     "form_spec",
     "formset_factory",
     "formset_spec",

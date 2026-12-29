@@ -84,7 +84,7 @@ Tabs are compared with the draft
 formtools keys the storage by ``get_prefix``, which answers the class name by default, so two tabs of one wizard share it.
 The tabs of a ``FormWizard`` share a draft too, and the server compares each submission with it.
 The ``{% form %}`` tag writes the answers a page was rendered from into a hidden field as a digest, and the ``FormWizard`` turns away a page whose earlier answers changed since.
-A run completes once, so a second press of the last button gets the answer of the first one and never runs ``done`` again within the limits :ref:`topics-forms-wizard-once` names.
+A pass completes once, so a second press of the last button gets the answer of the first one and never runs ``done`` again within the limits :ref:`topics-forms-wizard-once` names.
 The template prints ``form.non_field_errors`` and the Django messages, which carry the reason to the visitor.
 
 Validation re-render is free

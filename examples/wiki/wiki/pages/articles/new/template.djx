@@ -9,6 +9,9 @@
   {% zone "article-form" %}
     {% form "article_create_form" zone="article-form" validate="blur" %}
       <div class="space-y-4">
+        {% for error in form.non_field_errors %}
+          {% component "alert" variant="destructive" text=error %}
+        {% endfor %}
         {% #component "field" label="Slug" for_id="id_slug" error=form.slug.errors|join:" " %}
           {% #slot "control" %}{{ form.slug }}{% /slot %}
         {% /component %}

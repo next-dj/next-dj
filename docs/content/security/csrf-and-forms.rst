@@ -140,7 +140,7 @@ The simplest way to obtain the origin is to read the hidden ``_next_form_origin`
    });
 
 This works because every ``{% form %}`` block emits the ``_next_form_origin`` hidden field.
-The wrapper names its fields one by one and leaves ``_next_form_run`` out, so each call runs the action.
+The wrapper names its fields one by one and leaves ``_next_form_number`` out, so each call runs the action.
 A script that posts all the fields of a form, as with ``new FormData(formElement)``, sends the number too, and the action then runs once until the form is rendered again, see :ref:`topics-forms-actions-repeats`.
 
 To post without a rendered form, use ``window.location.pathname + window.location.search``.
@@ -156,12 +156,15 @@ The current step and the next-step redirect both derive from the origin path, so
 The ``{% form %}`` tag emits the field on every render, so a tag-rendered wizard needs nothing extra.
 A hand-crafted wizard POST or an AJAX wizard submission must include the ``_next_form_origin`` field with the current page path.
 
-The tag also writes ``_next_form_pass`` on a wizard step, which lets the server turn away a page whose earlier answers changed since, see :ref:`topics-forms-wizard-runs`.
+The tag also writes ``_next_form_pass`` on a wizard step, which lets the server turn away a page whose earlier answers changed since, see :ref:`topics-forms-wizard-passes`.
 The field guards the visitor against their own tabs and grants nothing, since the draft is found by the session and never by the field.
 A hand-crafted submission copies it from the rendered form, and one without it is accepted and not compared.
 
-Every other form carries ``_next_form_run``, the number that runs its action once, unless its action is ``repeatable`` or its ``target`` opens another window, see :ref:`topics-forms-actions-repeats`.
+Every other form carries ``_next_form_number``, the number that runs its action once, unless its action is ``repeatable`` or its ``target`` opens another window, see :ref:`topics-forms-actions-repeats`.
 It replaces neither the CSRF token nor an access check, and a submission without it, or with the empty field of a page a cache may show again, is accepted.
+
+A form whose tag has ``key=`` also carries ``_next_form_key``, which names the copy of a repeated form that shows the typed values and the errors again.
+It grants nothing, and a submission without it is accepted.
 
 Cross origin requests
 ---------------------

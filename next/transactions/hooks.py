@@ -19,7 +19,43 @@ type HookFailed = Callable[[Hook, str | None, Exception], None]
 
 logger = logging.getLogger(__name__)
 
-_undoing: ContextVar[list[Hook] | None] = ContextVar(
+
+class _RollbackHooks:
+    """The rollback hooks of one block, taken until the block is over.
+
+    A part of the block may come undone on its own, and its hooks then wait for the end
+    of the block, whose transaction they stay out of.
+    """
+
+    __slots__ = ("_due", "_hooks", "over")
+
+    def __init__(self) -> None:
+        """Start with no hook."""
+        self._hooks: list[Hook] = []
+        self._due: set[int] = set()
+        self.over = False
+
+    def add(self, func: Hook) -> None:
+        """Keep `func` behind the hooks added before it."""
+        self._hooks.append(func)
+
+    def part(self) -> Callable[[], None]:
+        """Return what calls for the hooks added from here on, their part undone."""
+        start = len(self._hooks)
+        return lambda: self._due.update(range(start, len(self._hooks)))
+
+    def run(self, failed: HookFailed | None, *, undone: bool) -> None:
+        """Run the hooks called for, every one once the block is `undone`."""
+        try:
+            while self._hooks:
+                func = self._hooks.pop()
+                if undone or len(self._hooks) in self._due:
+                    _run(func, None, failed)
+        finally:
+            self.over = True
+
+
+_undoing: ContextVar[_RollbackHooks | None] = ContextVar(
     "next_rollback_hooks", default=None
 )
 
@@ -35,31 +71,50 @@ class HookedBlock:
     """
 
 
+def _taking() -> _RollbackHooks | None:
+    """Return the hooks of the block under way, as a copied context may outlive it."""
+    hooks = _undoing.get()
+    return None if hooks is None or hooks.over else hooks
+
+
 def on_rollback(func: Hook) -> None:
     """Run `func` if the block under way comes undone, the last hook first.
 
-    That is a refusal, an exception, a failed commit or a block marked for rollback. A
-    killed process runs no hook, so a refund that must happen needs a stored record.
+    That is a refusal, an exception, a failed commit, a block marked for rollback or an
+    error boundary that takes back the part `func` was set in. A killed process runs no
+    hook, so a refund that must happen needs a stored record.
     """
-    hooks = _undoing.get()
+    hooks = _taking()
     if hooks is None:
         msg = (
-            "on_rollback() works only inside a block that takes rollback hooks, such "
-            "as a form action, and in the thread that runs the block."
+            "on_rollback() works only inside a block that takes rollback hooks, a form "
+            "action or a page that opens a transaction, and not in a deferred part."
         )
         raise TransactionManagementError(msg)
-    hooks.append(func)
+    hooks.add(func)
+
+
+def part_hooks() -> Callable[[], None] | None:
+    """Return what an undone part calls for its hooks, `None` outside a block."""
+    hooks = _taking()
+    return None if hooks is None else hooks.part()
+
+
+def leave_block() -> None:
+    """Take the calling context out of the block, as work with its own end needs."""
+    _undoing.set(None)
 
 
 @contextmanager
 def block_hooks(
-    block: AbstractContextManager[object], failed: HookFailed
+    block: AbstractContextManager[object], failed: HookFailed | None = None
 ) -> Generator[HookedBlock]:
     """Enter the transaction `block` and run its hooks, none raising into the answer.
 
-    What it yields tells once the block is over whether its work was kept.
+    A hook that raises is logged and handed to `failed`. What the block yields tells
+    once it is over whether its work was kept.
     """
-    hooks: list[Hook] = []
+    hooks = _RollbackHooks()
     token = _undoing.set(hooks)
     hooked = HookedBlock()
     closing = False
@@ -77,12 +132,11 @@ def block_hooks(
             hooked.undone = True
         raise
     finally:
-        while hooked.undone and hooks:
-            _run(hooks.pop(), None, failed)
+        hooks.run(failed, undone=hooked.undone)
         _undoing.reset(token)
 
 
-def _closed(held: dict[str, int], failed: HookFailed) -> bool:
+def _closed(held: dict[str, int], failed: HookFailed | None) -> bool:
     """Keep each hook added since `held` from raising, and tell if the block is undone.
 
     Django drops each hook after the first that raises, and an error on one alias rolls
@@ -104,14 +158,23 @@ def _closed(held: dict[str, int], failed: HookFailed) -> bool:
     return doomed
 
 
-def _run(func: Hook, using: str | None, failed: HookFailed) -> None:
+def _run(func: Hook, using: str | None, failed: HookFailed | None) -> None:
     """Run one hook, logging and handing over what it raises."""
     try:
         func()
     except Exception as error:
         event = "rollback" if using is None else f"commit on {using!r}"
         logger.exception("Hook %r raised after the %s", func, event)
-        failed(func, using, error)
+        if failed is not None:
+            failed(func, using, error)
 
 
-__all__ = ["Hook", "HookFailed", "HookedBlock", "block_hooks", "on_rollback"]
+__all__ = [
+    "Hook",
+    "HookFailed",
+    "HookedBlock",
+    "block_hooks",
+    "leave_block",
+    "on_rollback",
+    "part_hooks",
+]

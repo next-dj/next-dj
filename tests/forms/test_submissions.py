@@ -30,6 +30,7 @@ from next.partial.headers import CONTENT_TYPE
 from next.testing import capture_signals, override_next_settings
 from tests.support.answers import ANSWERS, DURING, SESSION_FIRST
 from tests.support.caches import spied_store, store_json
+from tests.support.cases.origins import shown
 from tests.support.cases.repeats import (
     BLOCKED,
     COOKIE,
@@ -64,6 +65,7 @@ _LIKE, _LIKE_TWIN, _UNIQUE, _NUMBERED = 1, 2, 3, 4
 _LEAVE, _REMEMBER = 1, 2
 _SOCKETS, _TIDY, _GREET = 1, 2, 3
 _SESSIONS = "django.contrib.sessions.backends"
+_BLUR = {"X-Next-Validate": "title"}
 _ENGINES = pytest.mark.parametrize("engine", ["db", "cache", "signed_cookies"])
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -1126,6 +1128,26 @@ class TestUnderWay:
         order.press(partial=True, headers=blur)
         assert written() == ["a"]
 
+    @pytest.mark.parametrize("partial", [True, "box"], ids=["form", "zone"])
+    def test_a_message_waits_for_an_answer_the_runtime_never_drops(
+        self, order: Shown, *, partial: bool | str
+    ) -> None:
+        like = replace(order, nth=_LIKE)
+        for kind in ("like", "other"):
+            assert like.filled(kind=kind).press().status_code == 302
+        told = [
+            [
+                op["text"].startswith(SENT)
+                for op in order.filled(title="")
+                .press(partial=partial, headers=headers)
+                .json()["ops"]
+                if op["op"] == "toast"
+            ]
+            for headers in (_BLUR, {})
+        ]
+        assert told == [[], [True]]
+        assert opened(order.client).messages == []
+
     def test_a_validate_pass_asks_no_store(self, order: Shown, monkeypatch) -> None:
         calls = spied_store(monkeypatch)
         order.press(partial=True, headers={"X-Next-Validate": "title"})
@@ -1230,6 +1252,74 @@ class TestOutage:
         with override_next_settings(FORM_RUN_BACKEND=_served(Strict)):
             order.press()
             assert order.back(order.press()).errors[0].startswith(SENT)
+
+
+_KEY = "_next_form_key"
+_KEYLESS = 9
+
+
+def _listed(form: Shown, answer: HttpResponse, first: int) -> list[Shown]:
+    """Return the three forms of the list whose first form is `first`."""
+    html = shown(answer)
+    # A zone holds the forms of one list alone, a page every list ahead of it too.
+    start = 0 if html.count("<form") == 3 else first
+    return [Shown(form.client, html, start + nth) for nth in range(3)]
+
+
+class TestRepeatedForm:
+    """Of the forms of a list only the one that was sent gets its answer back."""
+
+    @pytest.mark.parametrize("partial", [False, True, "zone"], ids=str)
+    @pytest.mark.parametrize("headers", [{}, _BLUR], ids=["send", "blur"])
+    @pytest.mark.parametrize(
+        ("name", "first", "fresh"),
+        [("item_form", 0, None), ("named_form", 3, "given")],
+        ids=["built", "of-the-page"],
+    )
+    def test_the_others_show_neither_its_value_nor_its_error(
+        self, visitor: Client, name: str, first: int, fresh, headers, *, partial
+    ) -> None:
+        form = opened(visitor, "/list/", first + 1).filled(title="x")
+        zone = name if partial == "zone" else partial
+        answer = form.press(partial=zone, headers=headers if partial else {})
+        rows = _listed(form, answer, first)
+        assert [row.value("title") for row in rows] == [fresh, "x", fresh]
+        assert [bool(row.errors) for row in rows] == [False, True, False]
+        assert [row.hidden[_KEY] for row in rows] == ["a", "b", "c"]
+
+    @pytest.mark.parametrize("partial", [False, True, "zone"], ids=str)
+    @pytest.mark.parametrize(
+        ("name", "first", "typed"),
+        [("item_form", 0, {"title": "sent"}), ("poke", 6, {})],
+        ids=["form", "handler"],
+    )
+    def test_another_row_is_sent_while_one_runs(
+        self, visitor: Client, name: str, first: int, typed: dict, *, partial
+    ) -> None:
+        form = opened(visitor, "/list/", first + 1).filled(**typed)
+        zone = name if partial == "zone" else partial
+        told: list[HttpResponse] = []
+        DURING.append(lambda: told.append(form.press(partial=zone)))
+        form.press()
+        rows = _listed(form, told[0], first)
+        assert rows[1].number == form.number
+        assert form.number not in {rows[0].number, rows[2].number}
+        other = {"title": "other"} if typed else {}
+        assert rows[2].filled(**other).press()["Location"] == "/done/"
+        assert len(written()) == 2
+
+    def test_a_form_without_a_key_is_another_form(self, visitor: Client) -> None:
+        keyed = opened(visitor, "/list/", 1).filled(title="x")
+        assert keyed.back(keyed.press()).errors
+        assert replace(keyed.back(keyed.press()), nth=_KEYLESS).errors == []
+
+    def test_a_send_that_names_no_key_is_shown_in_every_row(
+        self, visitor: Client
+    ) -> None:
+        bare = opened(visitor, "/list/", _KEYLESS).filled(title="x")
+        assert _KEY not in bare.hidden
+        page = bare.back(bare.press())
+        assert [bool(replace(page, nth=nth).errors) for nth in (0, 1, 2)] == [True] * 3
 
 
 class TestNumbers:

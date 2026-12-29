@@ -45,7 +45,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``action_dispatched``
      - ``FormActionDispatch``
      - ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``duration_ms``, ``response_status``, ``dep_cache``
-     - After an action handler runs and its answer is built, once per stored wizard step, and once for the last step of a completed run.
+     - After an action handler runs and its answer is built, once per stored wizard step, and once for the last step of a completed pass.
        A refusal sends ``action_refused`` instead, and an action whose transaction is rolled back without an exception sends neither.
        ``response_status`` is the status of the answer.
        A render that raises after the action has run sends the signal too, with the status its exception answers with.
@@ -63,9 +63,9 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``action_refused``
      - ``FormActionDispatch``
      - ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``error``, ``step``
-     - Once per refusal, after its transaction rolled back, for a ``ValidationError`` from the body of a handler, an ``on_valid``, or a wizard ``done``, for a repeat of a form that is turned away, for a wizard page that is out of date, and for a wizard step whose draft could not be saved.
+     - Once per refusal, after its transaction rolled back, for a ``ValidationError`` from the body of an ``on_valid``, a wizard ``done``, or a handler that takes a form, for a repeat of a form or of a last wizard step that is turned away, for a wizard page whose earlier answers changed, whose draft is gone, or whose pass is completed, and for a wizard step whose draft could not be saved.
        ``error`` is that ``ValidationError``.
-       ``form`` is the bound form with the errors on it, or ``None`` for an action without a form and when a wizard sends the visitor to another step.
+       ``form`` is the bound form with the errors on it, or ``None`` for an action without a form, for a repeat whose first press used up the row or the right its form asks for, and when a wizard sends the visitor to another step.
        ``step`` is the wizard step, or ``None`` for an action that is no wizard.
        See :ref:`topics-forms-signals-action-refused` for the codes.
    * - ``action_registered``
@@ -453,7 +453,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``wizard_step_submitted``
      - The wizard class
      - ``step``, ``cleaned_data``, ``uid``, ``request``
-     - After a ``FormWizard`` step validates and is stored, and for the last step once the run completes.
+     - After a ``FormWizard`` step validates and is stored, and for the last step once the pass completes.
        ``cleaned_data`` is a copy of that step's validated data.
    * - ``zone_registered``
      - The compiled page template class

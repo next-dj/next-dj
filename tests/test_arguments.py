@@ -12,7 +12,7 @@ def test_no_function_deletes_an_argument_to_mark_it_unused() -> None:
     assert not lines, "\n".join([*lines, _KEEP])
 
 
-def test_no_private_function_takes_an_argument_it_never_reads() -> None:
+def test_no_function_takes_an_argument_it_never_reads() -> None:
     lines = dead_arguments()
     assert not lines, "\n".join([*lines, _DROP])
 
@@ -46,7 +46,14 @@ def test_the_scan_names_a_parameter_deleted_unread(source, named) -> None:
         pytest.param(
             "def _sum(a, b):\n    return a\n", ["x.py:1 _sum(b)"], id="unread"
         ),
-        pytest.param("def sum(a, b):\n    return a\n", [], id="public"),
+        pytest.param("def sum(a, b):\n    return a\n", ["x.py:1 sum(b)"], id="public"),
+        pytest.param(
+            "@register(NEXT)\ndef check(*args):\n    return []\n", [], id="decorated"
+        ),
+        pytest.param(
+            "class A:\n    def wait(self, slot):\n        return 0\n", [], id="hook"
+        ),
+        pytest.param("def receive(sender):\n    return 1\n", [], id="receiver"),
         pytest.param(
             "def _view(request):\n    return 1\nwrap(_view)\n", [], id="callback"
         ),
@@ -64,5 +71,5 @@ def test_the_scan_names_a_parameter_deleted_unread(source, named) -> None:
         pytest.param("def _get(key):\n    return lambda: key\n", [], id="closure"),
     ],
 )
-def test_the_scan_names_a_dead_argument_of_a_private_function(source, named) -> None:
-    assert dead("x.py", source) == named
+def test_the_scan_names_an_argument_no_contract_asks_for(source, named) -> None:
+    assert dead("x.py", source, frozenset({"receive"})) == named

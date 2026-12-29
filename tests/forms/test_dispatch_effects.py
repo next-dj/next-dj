@@ -12,6 +12,7 @@ from django.core.checks import Error
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError, transaction
+from django.dispatch import Signal
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.test import Client, override_settings
 from django.urls import path as url_path
@@ -35,8 +36,7 @@ from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.effects import _Join, after_commit
 from next.forms.drafts import StepData
 from next.forms.manager import form_action_manager
-from next.forms.passes import pass_slot
-from next.forms.runs import RunRecord, claim_run
+from next.forms.runs import RunRecord, claim_run, run_slot
 from next.forms.signals import (
     action_dispatched,
     action_hook_failed,
@@ -406,7 +406,7 @@ class TestWizardOrder:
         wizard.save_step("identity", {"name": ("Ada",)})
         wizard.save_step("scope", {"scope": ("more",)})
         request.session.save()
-        claim = claim_run(pass_slot(wizard.storage_id, wizard.run))
+        claim = claim_run(run_slot(wizard.storage_id, wizard.pass_id))
         claim.finish(RunRecord(finished=True))
         post = partial(_post, client_no_csrf, "inserting_wizard")
         assert post({"name": "Bo"}, "/request/identity/").url == "/request/scope/"
@@ -640,6 +640,38 @@ class TestPostCommitEffects:
         assert response.status_code == 302
         assert seen == [True]
         assert _messages(response) == ["Saved Ada."]
+
+    @pytest.mark.parametrize(
+        ("signal", "action", "name", "status"),
+        [
+            pytest.param(form_validation_failed, "effects_form", "", 200, id="invalid"),
+            pytest.param(
+                form_access_denied, "undeclared_form", "Ada", 403, id="denied"
+            ),
+        ],
+    )
+    def test_a_receiver_that_raises_changes_no_answer(
+        self,
+        client_no_csrf,
+        caplog,
+        signal: Signal,
+        action: str,
+        name: str,
+        status: int,
+    ) -> None:
+        def receiver(**kwargs: object) -> None:
+            raise LookupError
+
+        with capture_signals(signal) as recorder:
+            signal.connect(receiver)
+            try:
+                response = _post(client_no_csrf, action, {"name": name})
+            finally:
+                signal.disconnect(receiver)
+        assert response.status_code == status
+        assert len(recorder.events) == 1
+        logged = [r for r in caplog.records if r.name == "django.dispatch"]
+        assert [record.exc_info[0] for record in logged] == [LookupError]
 
     def test_effects_wait_for_every_open_transaction(self) -> None:
         ran: list[str] = []

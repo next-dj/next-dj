@@ -13,7 +13,7 @@ Read the needed values from it inside the receiver and do not retain the object 
 
 ``action_dispatched``, ``wizard_step_submitted``, and ``wizard_completed`` announce a write that is durable.
 They are sent once every transaction open around the action commits, together with the success flash and the clearing of a finished wizard draft, and a rollback drops them with the writes.
-They go out through ``send_robust``, so a receiver that raises is logged and the next receiver still runs, since the write it announces can no longer be undone.
+Every dispatch-time signal goes out through ``send_robust``, so a receiver that raises is logged, the next receiver still runs, and the visitor gets the same answer.
 A test inside the transaction that pytest-django or ``TestCase`` wraps it in runs those callbacks through ``django_capture_on_commit_callbacks(execute=True)`` or ``captureOnCommitCallbacks(execute=True)``, see :doc:`/content/topics/testing`.
 
 A submission the action does not carry out for one of the causes below sends the signal of that cause, so an audit of failed submissions connects to each of them.
@@ -84,7 +84,7 @@ action_dispatched
 
 Fires after a handler runs and the answer has been built.
 It fires as well when that answer fails to render, such as a page that raises in the re-render after the commit, since the action has run.
-It also fires once per stored wizard step and once for the last step of a completed run.
+It also fires once per stored wizard step and once for the last step of a completed pass.
 A refusal sends ``action_refused`` instead, and a wizard step that redirects to a missing step sends neither.
 A step advance runs no handler and reports ``duration_ms`` as ``0.0``, and the finalising step times the ``done`` call.
 The sender is ``FormActionDispatch``.
@@ -197,18 +197,23 @@ The signal goes out through ``send_robust``, so a receiver that raises stops no 
 action_refused
 --------------
 
-Fires when an action refuses a submission for a reason its form does not check.
-The refusal is a :class:`~django.core.exceptions.ValidationError` raised from the body of a handler, an ``on_valid``, or a wizard ``done``, see :ref:`topics-forms-actions-refusal`.
-A wizard also refuses a step posted from a page that is out of date, before the step form validates, see :ref:`topics-forms-wizard-runs`.
-It refuses as well a step whose draft could not be saved.
-Every action refuses a repeat of a form that does not get the first answer, see :ref:`topics-forms-actions-repeats`, while a repeat that gets it sends no signal.
+Fires when an action refuses a submission for a reason its form does not check, in the cases below.
+
+- The body of an ``on_valid``, a wizard ``done``, or a handler that takes a form raises a :class:`~django.core.exceptions.ValidationError`, see :ref:`topics-forms-actions-refusal`.
+- A repeat of a form does not get the first answer, with the code ``finished`` or ``running``, see :ref:`topics-forms-actions-repeats`.
+- A wizard step comes from a page whose earlier answers changed, whose draft is gone, or whose pass is completed, with the code ``changed``, ``expired``, or ``finished``, see :ref:`topics-forms-wizard-passes`.
+- The last step of a wizard arrives while another submission of it is under way, with the code ``running``.
+- The draft of a wizard step could not be saved, with the code ``unsaved``.
+
+A repeat that gets the first answer sends no signal.
+A ``ValidationError`` from a handler without a form sends none either and answers as a server error.
 The sender is ``FormActionDispatch``.
 
 The payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``error``, and ``step``.
 
 ``form``.
    The bound form with the errors of the refusal on it.
-   It is ``None`` when a wizard sends the visitor to another step instead of showing the posted one again, and for an action without a form.
+   It is ``None`` when a wizard sends the visitor to another step instead of showing the posted one again, for an action without a form, and for a repeat whose first press used up the row or the right its form asks for.
 
 ``url_kwargs``.
    A copy of the URL kwargs of the posted origin.
@@ -307,7 +312,7 @@ The payload carries ``step``, ``cleaned_data``, ``uid``, and ``request``.
    def log_step(sender, *, step, cleaned_data, **kwargs) -> None:
        logger.info("step %s submitted for %s", step, sender.__name__)
 
-The signal fires once per stored step, and for the last step once the run completes, so a finished wizard emits one event per step.
+The signal fires once per stored step, and for the last step once the pass completes, so a finished wizard emits one event per step.
 A step that is refused or redirects to a missing step sends no event.
 Connect without ``sender`` to observe every wizard and read the class from the ``sender`` argument.
 

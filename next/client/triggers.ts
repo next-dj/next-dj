@@ -26,8 +26,8 @@ import {
   ATTR_TARGET,
   ATTR_TRANSPORT,
   HEADER_MERGE,
+  NUMBER_FIELD,
   ORIGIN_FIELD,
-  RUN_FIELD,
   faultOf,
   isBusy,
   matching,
@@ -196,7 +196,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     if (!inPlace(asked(form, submitter, "target"))) {
       // The form stays on the screen, so its next press is an action of its own. The
       // browser reads the fields in this task, as the submit ends.
-      const field = form.querySelector<HTMLInputElement>(`input[name=${RUN_FIELD}]`);
+      const field = form.querySelector<HTMLInputElement>(`input[name=${NUMBER_FIELD}]`);
       if (field) {
         field.disabled = true;
         clock.setTimeout(() => (field.disabled = false), 0);
@@ -379,7 +379,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       watch(el, () => paginate(el, zone));
     }
     // A page with no validated form or filter never fetches the forms.
-    if (!forms && deps.forms && matching(root, FORMS).length > 0) {
+    if (!forms && deps.forms && matching(root, FORMS).length) {
       const started = epoch;
       deps.forms.whenLoaded((factory) => {
         TEST: if (started !== epoch) return;
@@ -390,7 +390,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     void zones?.refresh();
     // A subtree with no poll zone fetches no chunk for one.
     const polled = matching(root, `[${ATTR_POLL}]`);
-    if (polled.length > 0)
+    if (polled.length)
       withZones((built) => {
         for (const el of polled) built.start(el);
       });

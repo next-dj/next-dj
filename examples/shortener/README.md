@@ -209,7 +209,7 @@ class EditLinkForm(ModelForm):
 
 [`EditLinkForm`](shortener/pages/admin/links/%5Bslug%5D/page.py) is a `ModelForm` over `Link`, and `Meta.instance_from_url = "slug"` binds it to the row the origin URL names. The dispatcher resolves the posted origin URL, reads the `slug` it captured and loads the link, and an origin that names no link, an unknown slug or a page without a `[slug]` segment, answers `404`. The form therefore edits and never creates. The row loads through `Link.objects.visible_to(scope)`, never unscoped, so [`models.py`](shortener/models.py) gives `Link` a `LinkQuerySet` whose `visible_to` returns every link and [`deps.py`](shortener/deps.py) registers the visitor as the `scope` with `@current_resolver().dependency("scope")`. The panel is open to every visitor on purpose, as the next paragraph explains, so the lookup is open too, and without either half `manage.py check` reports `next.forms.E026`. A deployment with accounts narrows `visible_to` to the rows the user owns. A hidden `slug` field as the row id would do the opposite: a miss would save a new row with an empty slug, and the second such POST would fail on the unique constraint with a `500`. `TestLinkEdit` pins all three origins.
 
-The admin list keeps one form per row, the delete button. The same form renders once per row, so each carries `key=link.slug` (`data-next-key`) and a response lands on the submitted row, not the first. A looped `{% form %}` without `key=` or `zone=` raises `next.partial.W004`.
+The admin list keeps one form per row, the delete button. The same form renders once per row, so each carries `key=link.slug` (`data-next-key`) and a response lands on the submitted row, not the first. A looped `{% form %}` without `key=` raises `next.partial.W004`, beside a `zone=` too.
 
 The example signs nobody in, the `/admin/` panel included, so every page that declares an action, the home page, [`pages/admin/page.py`](shortener/pages/admin/page.py), the link detail page and the lookup of the second host, calls `page.public()`, which declares the actions open on purpose, and `manage.py permissions` lists the pages and their actions as `public`. `manage.py check` reports `next.forms.W018` for an action nothing guards only in a project that declares access, and the declaration itself is that guard. A deployment with accounts swaps the `page.public()` of `pages/admin/page.py` for `page.login_required(inherit=True)`, which closes the panel and every page below it, and drops the one of the link detail page, which would lift that requirement again for its own page.
 
@@ -458,6 +458,15 @@ A plain visit runs in autocommit and issues no `BEGIN`. With `?sync=1` the reads
 
 [`apply_clicks`](shortener/cache.py) registers the cache subtraction with `next.transactions.on_commit`. The hook waits for the commit, so a request that fails after the writes rolls the rows back and drops the hook. The cache keeps every click the database lost. [`flush_clicks`](shortener/cache.py) wraps the same function in `transaction.atomic()` for the management command.
 
+The `reset_clicks` action goes the other way round. It drops the counter first, because the home badge it morphs afterwards has to show the new total, and a rollback brings no cache entry back. The action therefore registers the return of the clicks with `next.transactions.on_rollback`:
+
+```python
+dropped = reset_clicks(slug)
+on_rollback(partial(increment_clicks, slug, dropped))
+```
+
+When the home page fails to render or the commit fails, the hook adds the dropped clicks to whatever was counted since. An action that lands runs no such hook. `TestResetClicksMorphsForeignBadge` breaks the render and finds the clicks in place.
+
 The redirect view is hot and holds nothing in the database for long, so [`views.py`](shortener/views.py) decorates it with `skip_atomic_requests` from `next.transactions`. Django's own `non_atomic_requests` takes an alias, and the decorator marks every alias the project holds, the one the next.dj policy owns.
 
 [`TestViewTransactions`](tests/test_integration.py) watches `connection.in_atomic_block` through `connection.execute_wrapper`. It proves that the stats read stays in autocommit, that the `UPDATE` of a sync runs inside a transaction, that a failure after the write restores the rows and leaves the cache counters in place, that `/s/<slug>/` opens no transaction, and that a page with no declaration follows `ATOMIC_REQUESTS`.
@@ -517,6 +526,8 @@ Both hosts share [`host/layout.djx`](host/layout.djx). A page of the other tree 
   {% component "nav_link" url_name="go:page_" label="Look up a link" variant="bar" %}
 {% endif %}
 ```
+
+The form at `/` only looks a slug up, so [`PreviewLinkForm`](go/pages/page.py) sets `Meta.repeatable = True`. Its form carries no number, and a visitor who goes back to it may look up another slug, or the same one again, without the note of section 5 that the form was sent before.
 
 `TestGoHost` sends the `Host` header through `NextClient(headers={"host": "go.localhost"})` and pins what each host serves and refuses. [`tests/e2e/test_go_host.py`](tests/e2e/test_go_host.py) follows a short address and the lookup in a browser.
 

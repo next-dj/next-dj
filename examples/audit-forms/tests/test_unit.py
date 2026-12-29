@@ -433,8 +433,20 @@ class TestAuditRowHelpers:
                 {"kind": AuditEntry.KIND_REFUSED, "payload": {"code": "changed"}},
                 "code=changed",
             ),
+            (
+                {
+                    "kind": AuditEntry.KIND_DISPATCHED,
+                    "payload": {"redirect": "/", "pass": "0123456789abcdef"},
+                },
+                "pass=01234567 · → /",
+            ),
         ],
-        ids=["no_metrics", "access_denial_layer_and_reason", "refusal_code"],
+        ids=[
+            "no_metrics",
+            "access_denial_layer_and_reason",
+            "refusal_code",
+            "filing_pass",
+        ],
     )
     def test_summary(self, make_audit_entry, fields, expected) -> None:
         assert _audit_row.summary(make_audit_entry(**fields)) == expected

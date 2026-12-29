@@ -43,9 +43,9 @@ class VoteForm(Form):
         return cleaned_data
 
     def on_invalid(self, request: HttpRequest) -> HttpResponse:
-        """Toast why the vote was refused, since the buttons carry no error slot.
+        """Toast why the vote was refused, beside the fresh results of the poll.
 
-        The runtime also gets the fresh results, a plain post a redirect with a flash.
+        Without the runtime the post redirects, and the reason goes along as a flash.
         """
         reason = next(chain.from_iterable(self.errors.values()))
         patches = Patches(request)

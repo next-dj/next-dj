@@ -2,6 +2,8 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
@@ -20,6 +22,8 @@ from next.forms.drafts import (
     encode_draft,
     posted_fields,
 )
+from next.forms.errors import FormStoreError
+from tests.support.caches import swallow_errors
 
 
 def _request():
@@ -28,8 +32,8 @@ def _request():
     return request
 
 
-def _draft(*steps: str, run: str = "r") -> WizardDraft:
-    draft = WizardDraft(run=run)
+def _draft(*steps: str, of: str = "r") -> WizardDraft:
+    draft = WizardDraft(pass_id=of)
     for step in steps:
         draft = draft.with_step(step, {"field": (step,)})
     return draft
@@ -39,7 +43,7 @@ class TestWizardDraft:
     """A draft moves one version per stored step and follows only its predecessor."""
 
     def test_fresh_drafts_name_distinct_runs(self) -> None:
-        assert WizardDraft.fresh().run != WizardDraft.fresh().run
+        assert WizardDraft.fresh().pass_id != WizardDraft.fresh().pass_id
         assert WizardDraft.fresh().version == 0
 
     def test_with_step_moves_the_step_last(self) -> None:
@@ -52,7 +56,7 @@ class TestWizardDraft:
         assert first.follows(None) is True
         assert _draft("a", "b").follows(None) is False
         assert _draft("a", "b").follows(first) is True
-        assert _draft("a", "b", run="other").follows(first) is False
+        assert _draft("a", "b", of="other").follows(first) is False
         assert first.follows(first) is False
 
 
@@ -92,7 +96,7 @@ class TestCodec:
                 "tags": ["a", "b"],
                 "csrfmiddlewaretoken": "t",
                 "_next_form_origin": "/",
-                "_next_form_run": "r",
+                "_next_form_number": "r",
             },
         )
         assert posted_fields(request) == {"name": ("Ada",), "tags": ("a", "b")}
@@ -110,9 +114,9 @@ class TestSessionFormWizardBackend:
         assert json.dumps(request.session[SESSION_DRAFTS_KEY])
         backend.clear(request, "wiz", "other-run")
         assert backend.load(request, "wiz") == draft
-        backend.clear(request, "wiz", draft.run)
+        backend.clear(request, "wiz", draft.pass_id)
         assert backend.load(request, "wiz") is None
-        backend.clear(request, "wiz", draft.run)
+        backend.clear(request, "wiz", draft.pass_id)
 
     def test_a_stale_version_is_refused(self) -> None:
         backend = SessionFormWizardBackend()
@@ -144,7 +148,7 @@ class TestSessionFormWizardBackend:
         request = _request()
         backend.save(request, "old", _draft("a"))
         with patch("next.forms.drafts.time.time", return_value=time.time() + 120):
-            backend.save(request, "new", WizardDraft(run="n").with_step("a", {}))
+            backend.save(request, "new", WizardDraft(pass_id="n").with_step("a", {}))
         assert backend.load(request, "old") is None
 
     def test_without_sessions(self) -> None:
@@ -183,6 +187,28 @@ def _table_key(request) -> str:
     return f"next.wizard.{digest}"
 
 
+def _slow_down(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    seconds: float,
+    meanwhile: Callable[[], object] = lambda: None,
+) -> None:
+    """Have the next call `name` of the cache answer `seconds` later."""
+    store = caches["default"]
+    real = getattr(store, name)
+    clocks = {clock: getattr(time, clock) for clock in ("time", "monotonic")}
+
+    def slow(*args: object, **kwargs: object) -> object:
+        answer = real(*args, **kwargs)
+        monkeypatch.setattr(store, name, real)
+        for clock, now in clocks.items():
+            monkeypatch.setattr(time, clock, lambda now=now: now() + seconds)
+        meanwhile()
+        return answer
+
+    monkeypatch.setattr(store, name, slow)
+
+
 class TestCacheFormWizardBackend:
     """Drafts in the cache, one table per session written under a held lock."""
 
@@ -203,7 +229,7 @@ class TestCacheFormWizardBackend:
         assert caches["alt"].get(key) == {"wiz": encode_draft(draft)}
         assert caches["default"].get(key) is None
         assert backend.load(request, "wiz") == draft
-        backend.clear(request, "wiz", draft.run)
+        backend.clear(request, "wiz", draft.pass_id)
         assert backend.load(request, "wiz") is None
 
     def test_a_held_table_refuses_the_write(self) -> None:
@@ -219,6 +245,85 @@ class TestCacheFormWizardBackend:
         finally:
             caches["default"].delete(key)
 
+    @pytest.mark.parametrize(
+        ("slow", "written"), [("add", False), ("get", False), ("set", True)]
+    )
+    def test_a_save_past_its_lock_is_reported_lost(
+        self, monkeypatch, slow: str, *, written: bool
+    ) -> None:
+        backend, request = CacheFormWizardBackend(), _request()
+        request.session.create()
+        with monkeypatch.context() as patched:
+            _slow_down(patched, slow, 11)
+            assert backend.save(request, "late", _draft("a")) is False
+        assert (backend.load(request, "late") is not None) is written
+        assert backend.save(request, "next", _draft("a")) is True
+
+    def test_a_save_past_its_lock_leaves_the_lock_of_the_next(
+        self, monkeypatch
+    ) -> None:
+        backend, request = CacheFormWizardBackend(), _request()
+        request.session.create()
+        store, lock = caches["default"], f"{_table_key(request)}:lock"
+        _slow_down(monkeypatch, "set", 11, lambda: store.add(lock, "another", 10))
+        assert backend.save(request, "late", _draft("a")) is False
+        assert store.get(lock) == "another"
+        assert backend.save(request, "next", _draft("a")) is False
+
+    def test_a_cache_that_swallows_its_errors_raises_at_a_save(
+        self, monkeypatch
+    ) -> None:
+        backend, request = CacheFormWizardBackend(), _request()
+        request.session.create()
+        swallow_errors(monkeypatch)
+        with pytest.raises(FormStoreError, match="'default'"):
+            backend.save(request, "wiz", _draft("a"))
+
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_a_cache_that_swallows_its_errors_loses_no_draft_to_a_post(
+        self, monkeypatch, method: str
+    ) -> None:
+        backend, request = CacheFormWizardBackend(), _request()
+        request.method = method
+        request.session.create()
+        assert backend.load(request, "wiz") is None
+        swallow_errors(monkeypatch)
+        told = pytest.raises(FormStoreError) if method == "POST" else nullcontext()
+        with told:
+            assert backend.load(request, "wiz") is None
+
+    def test_one_read_that_fails_unseen_loses_no_draft(self, monkeypatch) -> None:
+        backend, request = CacheFormWizardBackend(), _request()
+        draft = _draft("a")
+        assert backend.save(request, "one", draft) is True
+        store, table = caches["default"], _table_key(request)
+        lost, get = [], store.get
+
+        def read(key: str) -> object:
+            if key == table and not lost:
+                lost.append(key)
+                return None
+            return get(key)
+
+        monkeypatch.setattr(store, "get", read)
+        assert backend.load(request, "one") == draft
+        lost.clear()
+        assert backend.save(request, "two", _draft("b")) is True
+        assert backend.load(request, "one") == draft
+
+    @pytest.mark.parametrize("holders", [1, 2], ids=["once", "twice"])
+    def test_a_table_freed_while_it_is_asked_for_is_taken(
+        self, monkeypatch, holders: int
+    ) -> None:
+        backend, request = CacheFormWizardBackend(), _request()
+        request.session.create()
+        store = caches["default"]
+        answers, add = iter([False] * holders), store.add
+        monkeypatch.setattr(
+            store, "add", lambda *args: next(answers, True) and add(*args)
+        )
+        assert backend.save(request, "wiz", _draft("a")) is True
+
     def test_timeout(self, settings) -> None:
         settings.SESSION_COOKIE_AGE = 1234
         assert CacheFormWizardBackend()._max_age() == 1234
@@ -232,10 +337,10 @@ class TestCacheFormWizardBackend:
     def test_no_timeout_keeps_every_draft(self) -> None:
         backend = CacheFormWizardBackend({"OPTIONS": {"TIMEOUT": None}})
         request = _request()
-        old = WizardDraft(run="o", version=0).with_step("a", {})
+        old = WizardDraft(pass_id="o", version=0).with_step("a", {})
         backend.save(request, "old", old)
         with patch("next.forms.drafts.time.time", return_value=time.time() + 10**9):
-            backend.save(request, "new", WizardDraft(run="n").with_step("a", {}))
+            backend.save(request, "new", WizardDraft(pass_id="n").with_step("a", {}))
         assert backend.load(request, "old") == old
 
     def test_without_sessions(self) -> None:

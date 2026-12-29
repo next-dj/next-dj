@@ -80,6 +80,16 @@ class CountingStepsWizard(FormWizard):
         return super().get_steps()
 
 
+class FickleWizard(CountingStepsWizard):
+    """Wizard that reads an answer by one form and then lists another for it."""
+
+    def get_steps(self):
+        """Swap the form of the first step as soon as it reads the answer."""
+        answered = bool(self.get_all_cleaned_data())
+        [(name, _form_class), *rest] = super().get_steps()
+        return [(name, OptionalStep if answered else IdentityStep), *rest]
+
+
 class PrefillStep(Form):
     """Step with an optional field a hook gives a default."""
 
@@ -401,10 +411,10 @@ class TestWizardStorageInteraction:
     def test_each_save_moves_the_version(self) -> None:
         """Every stored step is the next version of the same run."""
         wizard = DemoWizard(_request())
-        run = wizard.draft.run
+        run = wizard.draft.pass_id
         wizard.save_step("identity", {"name": ("Ada",)})
         wizard.save_step("identity", {"name": ("Bo",)})
-        assert (wizard.draft.run, wizard.draft.version) == (run, 2)
+        assert (wizard.draft.pass_id, wizard.draft.version) == (run, 2)
         assert wizard.completed_steps() == ["identity"]
 
     def test_a_draft_another_request_moved_is_read_again(self) -> None:
@@ -429,19 +439,19 @@ class TestWizardStorageInteraction:
         """`clear_storage` removes every saved step and starts a new run."""
         wizard = DemoWizard(_request())
         wizard.save_step("identity", {"name": ("Ada",)})
-        run = wizard.draft.run
+        run = wizard.draft.pass_id
         wizard.clear_storage()
         assert wizard.get_all_cleaned_data() == {}
         assert wizard.completed_steps() == []
-        assert wizard.draft.run != run
+        assert wizard.draft.pass_id != run
 
     def test_clear_storage_of_another_run_keeps_the_draft(self) -> None:
         wizard = DemoWizard(_request())
         wizard.save_step("identity", {"name": ("Ada",)})
-        run = wizard.draft.run
+        run = wizard.draft.pass_id
         wizard.clear_storage("another")
-        assert (wizard.draft.run, wizard.completed_steps()) == (run, ["identity"])
-        assert DemoWizard(wizard.request).draft.run == run
+        assert (wizard.draft.pass_id, wizard.completed_steps()) == (run, ["identity"])
+        assert DemoWizard(wizard.request).draft.pass_id == run
         wizard.clear_storage(run)
         assert wizard.completed_steps() == []
 
@@ -768,6 +778,13 @@ class TestWizardStepCache:
         wizard.step_names()
         assert wizard.get_steps_calls == 2
 
+    def test_a_list_that_never_settles_ends(self) -> None:
+        """A step whose own answer swaps its form class is asked once per answer."""
+        wizard = FickleWizard(_request())
+        wizard.save_step("identity", {"name": ("x",)})
+        assert wizard.step_form_class("identity") in {IdentityStep, OptionalStep}
+        assert wizard.get_steps_calls == 2
+
     def test_step_form_class_reuses_cached_mapping(self) -> None:
         """Repeated `step_form_class` lookups reuse one cached mapping."""
         wizard = CountingStepsWizard(_request())
@@ -1003,7 +1020,7 @@ class TestWizardOnASharedPage:
         assert "public" in page["Cache-Control"]
         assert b'name="city"' in page.content
         assert b"_next_form_pass" not in page.content
-        assert b'name="_next_form_run" value=""' in page.content
+        assert b'name="_next_form_number" value=""' in page.content
 
     @pytest.mark.parametrize("address", ["/open/city/", "/late/city/"])
     def test_a_page_the_session_keeps_private_names_its_run(
@@ -1014,7 +1031,7 @@ class TestWizardOnASharedPage:
             shown = _body(page)
         assert "public" not in page["Cache-Control"]
         assert b"_next_form_pass" in shown
-        assert b"_next_form_run" not in shown
+        assert b"_next_form_number" not in shown
 
 
 class PermStep(Form):

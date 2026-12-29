@@ -520,6 +520,7 @@ OUTLINE = "outline"
 MANUSCRIPT = "manuscript"
 APPEND = "Append chapter"
 READ_ONLY = "data-outline-read-only"
+FINISHED = "This form has already been submitted."
 
 
 def outline_url(book: Book) -> str:
@@ -739,6 +740,26 @@ class TestManuscript:
             "This field is required."
         ]
         assert not draft.chapters.exists()
+
+    @pytest.mark.django_db(transaction=True)
+    def test_a_refused_repeat_says_why_beside_the_form(self, admin_client, book):
+        origin = manuscript_url(book)
+        page = admin_client.get(origin).content.decode()
+        old = hidden_fields(action_form(admin_client, page, "add_chapter_form"))
+
+        appended, refused = [
+            admin_client.post_action(
+                "add_chapter_form",
+                {**old, "title": title, "word_count": "300"},
+                origin=origin,
+            )
+            for title in ("Coda", "Epilogue")
+        ]
+
+        assert appended.status_code == 303
+        form = action_form(admin_client, refused.content.decode(), "add_chapter_form")
+        assert FINISHED in form
+        assert book.chapters.get().title == "Coda"
 
     def test_the_superuser_works_a_published_book(
         self, admin_client, editor, make_book
@@ -1411,6 +1432,31 @@ class TestLiveInlines:
         assert 'value="Rising"' in body
         main = form_fields(action_form(admin_client, body, "admin:change"))
         assert main["title"] == book.title
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize("action", _INLINE_ACTIONS)
+    def test_a_refused_repeat_says_why_on_the_row_it_was_sent_from(
+        self, admin_client, action, book_with_two_chapters
+    ):
+        book, first, _second = book_with_two_chapters
+        page = admin_client.get(change_url(book)).content.decode()
+        old = hidden_fields(action_form(admin_client, page, action))
+
+        saved, refused = [
+            admin_client.post_action(
+                action,
+                {**old, **self._payload(action, first.pk, number=number, title=title)},
+                origin=change_url(book),
+            )
+            for number, title in (("9", "Sent"), ("10", "Sent again"))
+        ]
+
+        assert saved.status_code == 302
+        assert refused["X-Next-Form"] == "invalid"
+        body = refused.content.decode()
+        assert FINISHED in find_form(body, contains='value="Sent again"')
+        assert body.count(FINISHED) == 1
+        assert not Chapter.objects.filter(title="Sent again").exists()
 
     def test_a_failed_row_of_a_second_inline_lands_in_its_own_section(
         self, admin_client, book_with_two_chapters, second_inline

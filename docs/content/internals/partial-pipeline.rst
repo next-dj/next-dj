@@ -225,7 +225,7 @@ Signals
 ``field_validated`` fires once per validate-only pass, with the action, the field names the pass checked, and the error count.
 ``intercept_access_denied`` fires when the joined rule of an intercepting page refuses a zone GET over its target or a form or action POST it serves, with the served page, the target page, the status, and the reason, beside the ``page_access_denied`` of ``next.pages`` that every refused entry of a page sends once.
 A refusal by the rule of the target on such a request reports as a refusal of the intercepting page, since the joined rule holds the rule of the target.
-Only ``sse_stream_opened`` and ``sse_stream_closed`` are sent robustly, so a raising receiver of any other partial signal breaks the operation that emitted it.
+``sse_stream_opened``, ``sse_stream_closed``, ``field_validated``, and ``intercept_access_denied`` are sent robustly, and a raising receiver of any other partial signal breaks the operation that emitted it.
 
 Extension points
 ----------------

@@ -113,6 +113,15 @@ the token, so the check reports it before the first one. An unannotated prop tak
 out-of-range constant ever reaches the check.
 """
 
+E_DEFER_TOKEN_CACHE_MISSING: Final = CheckCode("next.defer.E012")
+"""The cache of the token storage is no entry of `CACHES`.
+
+`DEFER['TOKENS']['OPTIONS']['CACHE_ALIAS']` of a `CacheStorage` or `SpillStorage` names
+an alias `CACHES` does not configure. A page that stores a boundary token there raises
+`InvalidCacheBackendError`, which is every page with a client-trip boundary under
+`CacheStorage` and one whose token outgrows `MAX_BYTES` under `SpillStorage`.
+"""
+
 W_DEFER_GZIP_BUFFERS_STREAM: Final = CheckCode("next.defer.W001")
 """`GZipMiddleware` is listed below Django 6.1 while next.dj encodes no page stream.
 
@@ -313,6 +322,14 @@ queues no job, so the call changes nothing. Removing the call clears it, and so 
 `page.protocol(enabled=True)`. `next.defer.W016` skips the page.
 """
 
+W_DEFER_TOKEN_CACHE_DUMMY: Final = CheckCode("next.defer.W019")
+"""The cache of the token storage is a `DummyCache`, which keeps nothing.
+
+`DEFER['TOKENS']['OPTIONS']['CACHE_ALIAS']` of a `CacheStorage` or `SpillStorage` names
+it. The page renders, and the reload of every boundary whose token lies in the cache is
+refused, so the client reloads the page instead.
+"""
+
 __all__ = [
     "E_BOUNDARY_OUTSIDE_MODULE",
     "E_DEFER_ACCESS_OBJECT_NOT_PROP",
@@ -323,6 +340,7 @@ __all__ = [
     "E_DEFER_SEAL_PROTECTS_NOTHING",
     "E_DEFER_SECRET_KEY_TOO_SHORT",
     "E_DEFER_TOKEN_CACHE_LOCMEM",
+    "E_DEFER_TOKEN_CACHE_MISSING",
     "E_DEFER_TOKEN_CACHE_SHARES_SESSIONS",
     "E_DEFER_TOKEN_MAX_AGE_INVALID",
     "W_DEFER_BINDING_BINDS_NOBODY",
@@ -340,6 +358,7 @@ __all__ = [
     "W_DEFER_SNAPSHOT_WITHOUT_TRIP",
     "W_DEFER_STREAM_CSP_REFUSES_SCRIPTS",
     "W_DEFER_THREAD_STATE_MISSING",
+    "W_DEFER_TOKEN_CACHE_DUMMY",
     "W_DEFER_TOKEN_CACHE_UNPICKLE_RISK",
     "W_DEFER_TOKEN_MAX_AGE_OVER_DAY",
     "W_DEFER_UNGUARDED_RELOAD",

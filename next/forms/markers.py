@@ -1,7 +1,8 @@
-"""Dependency injection markers and provider for form parameters."""
+"""The bound form a context holds, and the injection markers of form parameters."""
 
 import inspect
-from typing import get_args, get_origin, override
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, get_args, get_origin, override
 
 from django.forms import BaseForm, BaseFormSet
 
@@ -15,8 +16,34 @@ from next.deps import (
 from next.deps.markers import unwrap_annotated
 
 
+if TYPE_CHECKING:
+    from .wizard import FormWizard
+
+
 # A bound form is a form or a formset, so the context can carry an annotation of either.
 _FORM_BASES: tuple[type, ...] = (BaseForm, BaseFormSet)
+
+
+@dataclass(frozen=True, slots=True)
+class BoundForm:
+    """The form a submission left bound, as the context holds it under its action.
+
+    `key` names the one of the repeated forms that was sent, and `covered` is what the
+    page itself holds under the action, which the others of them still show.
+    """
+
+    form: "BaseForm | BaseFormSet[BaseForm]"
+    wizard: "FormWizard | None" = None
+    key: str | None = None
+    covered: object = None
+
+    def over(self, covered: object) -> "BoundForm":
+        """Return the form over what the page holds under its action."""
+        return replace(self, covered=covered)
+
+    def shown_under(self, key: str | None) -> object:
+        """Return what a form rendered under `key` shows, this one if it was sent."""
+        return self if self.key in {None, key} else self.covered
 
 
 class DForm[FormT](DDependencyBase[FormT]):
@@ -107,4 +134,4 @@ class CleanedDataProvider(RegisteredParameterProvider):
         return context.cleaned_data
 
 
-__all__ = ["CleanedDataProvider", "DForm", "FormProvider"]
+__all__ = ["BoundForm", "CleanedDataProvider", "DForm", "FormProvider"]

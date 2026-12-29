@@ -491,9 +491,15 @@ def mark_signing(*, request: HttpRequest, **kwargs: object) -> None:
 
 
 def signings(request: HttpRequest) -> int:
-    """Return how often `request` signed in, signed out or found its session ended."""
+    """Return how often `request` signed in or signed out."""
     held = held_next(request)
     return 0 if held is None else held.signings
+
+
+def session_ended(request: HttpRequest) -> bool:
+    """Whether `request` came with the cookie of a session that ended before it."""
+    held = held_next(request)
+    return held is not None and held.session_ended
 
 
 def hand_session(request: HttpRequest, started: str) -> None:
@@ -519,7 +525,7 @@ def hand_session(request: HttpRequest, started: str) -> None:
             request.session = store
             return
     if request.COOKIES.pop(settings.SESSION_COOKIE_NAME, None) is not None:
-        mark_signing(request=request)
+        next_of(request).session_ended = True
 
 
 def session_alive(session_key: str) -> bool:
@@ -555,6 +561,7 @@ __all__ = [
     "request_subject",
     "session_account",
     "session_alive",
+    "session_ended",
     "session_key",
     "session_store_class",
     "session_user",

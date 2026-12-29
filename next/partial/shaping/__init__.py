@@ -1,6 +1,7 @@
 """Shaping of form action outcomes into patch envelopes for partial requests."""
 
-from .outcomes import drain_messages, shape_partial
+from .morph import drain_messages
+from .outcomes import shape_partial
 from .validate import ActionRef, shape_validate
 
 

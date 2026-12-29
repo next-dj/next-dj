@@ -154,7 +154,7 @@ class TestWizardStorageRoundTripBudgets:
     ("action", "data"),
     [
         pytest.param(
-            "simple_form", {"name": "Ada", "_next_form_run": "0" * 32}, id="form"
+            "simple_form", {"name": "Ada", "_next_form_number": "0" * 32}, id="form"
         ),
         pytest.param("budget_wizard", {"scope": "ops"}, id="last-step"),
     ],

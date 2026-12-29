@@ -17,6 +17,7 @@ from next.testing import NextClient, capture_signals, envelope_of
 from tests.support import partial_meta, routed, write_page
 from tests.support.access import CONTEXT_CALLS, PAGE_HEAD, sign_in
 from tests.support.cases.intercepts import zone_body
+from tests.support.errors import fail_call
 
 
 pytestmark = pytest.mark.django_db
@@ -190,6 +191,16 @@ class TestDenialAnnounced:
         assert event.kwargs["target_file"].parent.parent.name == "photo"
         assert event.kwargs["request"].path == "/photo/3/"
         assert (event.kwargs["status"], event.kwargs["reason"]) == (status, reason)
+
+    def test_a_receiver_that_raises_changes_no_refusal(self, root: Path) -> None:
+        _site(root, intercept_source=_ANSWERING_GUARD.format(status=403))
+        intercept_access_denied.connect(fail_call)
+        try:
+            with routed(root):
+                response = NextClient().get_zones("/photo/3/", "peek")
+        finally:
+            intercept_access_denied.disconnect(fail_call)
+        assert response.status_code == 403
 
     @pytest.mark.parametrize(
         ("target", "intercept"),

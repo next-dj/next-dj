@@ -87,7 +87,7 @@ class TestHtmxAttributePassthrough:
         assert 'value="Ada"' in html
         swapped = find_form(html)
         assert 'id="contact"' in swapped.partition(">")[0]
-        assert hidden_fields(swapped)["_next_form_run"]
+        assert hidden_fields(swapped)["_next_form_number"]
 
 
 @pytest.mark.django_db()

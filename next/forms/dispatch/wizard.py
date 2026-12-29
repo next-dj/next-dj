@@ -17,11 +17,10 @@ from next.forms.passes import (
     keep_token,
     pass_names,
     pass_of,
-    pass_slot,
     posted_token,
     renew_token,
 )
-from next.forms.runs import RunRecord, RunState, read_run, wait_run
+from next.forms.runs import FormRefusal, RunRecord, read_run, run_slot, wait_run
 from next.pages.grants import spend_grants
 
 from .permissions import enforce_object_permissions
@@ -106,7 +105,7 @@ def open_wizard(
     )
     named = posted_token(request) is not None or wizard.next_step() is None
     if named and not backend.shaper.validating(request):
-        wait_run(pass_slot(wizard.storage_id, pass_of(wizard)))
+        wait_run(run_slot(wizard.storage_id, pass_of(wizard)))
     return wizard
 
 
@@ -122,7 +121,7 @@ def _detour(wizard: "FormWizard") -> str | None:
 
 
 def _turned_away(
-    wizard: "FormWizard", reason: RunState, form: "django_forms.Form | None" = None
+    wizard: "FormWizard", reason: FormRefusal, form: "django_forms.Form | None" = None
 ) -> RunRefusalError:
     """Return the refusal of a page that is out of date, on `form` while it can show.
 
@@ -133,7 +132,7 @@ def _turned_away(
     step = _detour(wizard)
     if step is not None:
         return RunRefusalError(reason, None, wizard, wizard.goto(step))
-    if reason not in {RunState.RUNNING, RunState.UNSAVED}:
+    if reason not in {FormRefusal.RUNNING, FormRefusal.UNSAVED}:
         renew_token(wizard)
     return RunRefusalError(reason, form, wizard)
 
@@ -144,7 +143,7 @@ def _told(
     record: RunRecord,
     sent: Submission,
     state: "DispatchState",
-) -> RepeatAnswer | RunState:
+) -> RepeatAnswer | FormRefusal:
     """Return what `sent` gets from the `record` that holds the pass `name`.
 
     The draft is read anew, and that of a completed pass reads as empty from then on, so
@@ -160,16 +159,16 @@ def _take_pass(
     request: "HttpRequest",
     wizard: "FormWizard",
     state: "DispatchState",
-) -> RepeatAnswer | RunState | None:
+) -> RepeatAnswer | FormRefusal | None:
     """Claim the pass of the request, or return what the press that holds it left.
 
     A pass without a token has more names than one, and each of them is claimed.
     """
     sent = _sent(backend, request, state)
-    names = {pass_slot(wizard.storage_id, name): name for name in pass_names(wizard)}
+    names = {run_slot(wizard.storage_id, name): name for name in pass_names(wizard)}
     held = state.run.take(sent, names)
     if held is None:
-        wizard.hold_run(pass_of(wizard))
+        wizard.hold_pass(pass_of(wizard))
         return None
     slot, record = held
     return _told(wizard, names[slot], record, sent, state)
@@ -180,7 +179,7 @@ def _held_off(
     request: "HttpRequest",
     wizard: "FormWizard",
     state: "DispatchState",
-) -> RepeatAnswer | RunState | None:
+) -> RepeatAnswer | FormRefusal | None:
     """Return what answers the step in place of its form, `None` for nothing.
 
     The last step claims its pass first of all, as the first press may have used up the
@@ -193,11 +192,11 @@ def _held_off(
     if drift is None:
         return None
     name = pass_of(wizard)
-    record = read_run(pass_slot(wizard.storage_id, name))
+    record = read_run(run_slot(wizard.storage_id, name))
     if record is None:
         return drift
     if checking:
-        return record.state
+        return record.refusal
     return _told(wizard, name, record, _sent(backend, request, state), state)
 
 
@@ -228,8 +227,7 @@ def _bind_wizard_step(
     elif _detour(wizard) is not None:
         raise _turned_away(wizard, reason)
     keep_token(wizard, posted_token(request))
-    form_kwargs = wizard.get_form_kwargs(step_name)
-    form = form_class(request.POST, request.FILES, **form_kwargs)
+    form = form_class(request.POST, request.FILES, **wizard.step_kwargs(step_name))
     denial = enforce_object_permissions(form, request, state)
     if denial is not None:
         return denial
@@ -286,13 +284,13 @@ def _revalidated(
     return merged
 
 
-def _drop_draft(wizard: "FormWizard", run: str) -> None:
-    """Drop the draft of the completed pass `run`, its failure logged.
+def _drop_draft(wizard: "FormWizard", pass_id: str) -> None:
+    """Drop the draft of the completed pass `pass_id`, its failure logged.
 
     `done` took place by then, so its visitor and its receivers are told either way.
     """
     try:
-        wizard.clear_storage(run)
+        wizard.clear_storage(pass_id)
     except Exception:
         logger.exception("A completed %s kept its draft", type(wizard).__name__)
 
@@ -321,7 +319,7 @@ def _complete(
     merged = _revalidated(request, action_name, posted, state)
     if not isinstance(merged, dict):
         return merged
-    run = wizard.run
+    pass_id = wizard.pass_id
     _submitted(request, wizard, state, posted.name, form)
     resolved = current_resolver().resolve_dependencies(
         wizard.done,
@@ -341,7 +339,7 @@ def _complete(
     state.prelude += state.run.finish(result, settings.SESSION_COOKIE_AGE)
     state.succeed(request, wizard, rerenders=result is None, merged=merged)
     state.prelude += [
-        partial(_drop_draft, wizard, run),
+        partial(_drop_draft, wizard, pass_id),
         partial(state.emit_wizard_completed, request, type(wizard), merged),
     ]
     state.reports.append(
@@ -388,7 +386,7 @@ def dispatch_wizard(
         found = _held_off(backend, request, wizard, state)
         if isinstance(found, RepeatAnswer):
             return found.outcome(action_name, state.uid)
-        raise _turned_away(wizard, found or RunState.UNSAVED, form)
+        raise _turned_away(wizard, found or FormRefusal.UNSAVED, form)
     _submitted(request, wizard, state, step_name, form)
     state.reports.append(
         partial(state.emit_action_dispatched, request, action_name, form, 0.0)

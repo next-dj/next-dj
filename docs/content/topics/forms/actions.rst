@@ -911,6 +911,10 @@ The rule has the limits below.
 - With ``atomic=False``, or with ``"writes"`` before the first write, the action has no transaction open.
   Django's ``on_commit`` then runs its hook while the action is running, at once or when an ``atomic`` block of the code itself commits, so its error is an error of the action.
   Such a hook takes ``robust=True``.
+- A hook registered with ``using=`` an alias the action opens no transaction on runs at once as well and takes ``robust=True``.
+  An alias outside ``TRANSACTIONS["ALIASES"]`` is one, unless ``ATOMIC_REQUESTS``, ``RULE``, or the ``AtomicOverride`` of the action opens a transaction on it.
+- The transaction of the action is closed when the ``on_invalid`` hook of a form runs, so a commit hook registered there runs at once.
+  Its error raises into the answer unless the hook takes ``robust=True``.
 
 .. _topics-forms-actions-on-rollback:
 
@@ -952,12 +956,13 @@ A request for a taken seat charges the card, rolls back, and refunds the charge.
 The hooks do not run in the cases below.
 
 - The action commits.
-- A savepoint inside the action rolls back and the action goes on.
+- An ``atomic`` block of your own inside the action rolls back and the action goes on.
 - The form is invalid.
 - A transaction the project opened around the request rolls back later.
 - The process is killed.
 
-Outside a form action ``on_rollback`` raises :class:`~django.db.transaction.TransactionManagementError`.
+``on_rollback`` works in a page whose request opens a transaction too, and in any other code, a deferred component or page boundary included, it raises :class:`~django.db.transaction.TransactionManagementError`.
+An ``error.djx`` that takes the place of a failed part undoes the writes of that part alone, and the hooks set in it run once the transaction is over, whether the rest commits or not, see :doc:`/content/topics/boundaries/errors`.
 With several database aliases the first one may have committed before the second fails, and the rows of the first then stay although the hooks run.
 A charge made by a stored job after the commit is safer than a refund in ``on_rollback``, since a refund that fails or a killed process leaves the money taken, see :doc:`/content/howto/run-a-job-that-must-not-be-lost`.
 
@@ -969,7 +974,7 @@ A form that is sent twice
 A visitor presses the button twice, reloads the page that answered a POST, or goes back and sends the form again.
 Without a guard each of those runs the action again, and one order becomes two.
 
-``{% form %}`` writes a random number into the hidden field ``_next_form_run`` of each form it renders.
+``{% form %}`` writes a random number into the hidden field ``_next_form_number`` of each form it renders.
 The server takes the number before the action and runs the action once per number.
 The guard needs no code in the form, works with and without JavaScript, and covers a visitor without a session.
 The form of a page a cache may show again is the exception, since only the client runtime gives it a number, see :ref:`topics-caching-forms`.
@@ -1116,12 +1121,14 @@ An action slower than ``LEASE`` loses the guard, so ``LEASE`` stays above the sl
 
 The guard reaches as far as the store does.
 The default cache of a project without ``CACHES`` lives inside one process, see :ref:`deployment-checklist-form-claims`.
-While the store fails the action runs without the guard and the error is logged.
+While the store fails the action runs without the guard and the error is logged, under a cache client told to hide its failures too.
 :doc:`/content/howto/change-what-a-repeated-submission-does` changes that and the other decisions, and :ref:`security-actions-run-store` states which store to trust with the answers.
 
 The runtime keeps the number of a send that got no answer.
 A network failure, a timeout, a server error, and a 409 with ``X-Next-Form: running`` leave a send without one.
 The next press then goes out under the same number, even when the page was refreshed in between, so a lost answer brings no second order.
+When the address of the page changed in between, as a live filter changes it, a form still sends the number the server wrote into it, while a number the runtime drew itself is drawn anew.
+The runtime draws one for a form of a page some cache keeps, and for a form that is sent again after an answer that left it on the page.
 A press while the page is on its way to the address the answer named repeats the same send too.
 After any other answer, a 409 of the action itself included, the next press carries a new number.
 
@@ -1180,7 +1187,7 @@ A call to an outside service is no part of the transaction, so the guard alone d
 A process killed after a charge and before the commit leaves the money taken and the number free once ``LEASE`` ends, so the next press charges again.
 Payment services close that gap with an idempotency key, a name of the call under which they carry it out once.
 
-``form_run(request)`` returns the number of the form, and ``self.run`` names the pass of a wizard.
+``form_number(request)`` returns the number of the form, and ``self.pass_id`` names the pass of a wizard.
 
 .. code-block:: python
    :caption: shop/pages/tickets/page.py
@@ -1188,7 +1195,7 @@ Payment services close that gap with an idempotency key, a name of the call unde
    from django.http import HttpRequest, HttpResponseRedirect
    from shop.payments import charge_card
 
-   from next.forms import CharField, Form, form_run
+   from next.forms import CharField, Form, form_number
 
    class TicketForm(Form):
        seat = CharField(max_length=8)
@@ -1197,8 +1204,8 @@ Payment services close that gap with an idempotency key, a name of the call unde
            login_required = True
 
        def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
-           seat, run = self.cleaned_data["seat"], form_run(request)
-           key = f"ticket:{request.user.pk}:{seat}:{run}" if run else None
+           seat, number = self.cleaned_data["seat"], form_number(request)
+           key = f"ticket:{request.user.pk}:{seat}:{number}" if number else None
            charge_card(amount=2500, idempotency_key=key)
            return HttpResponseRedirect("/tickets/")
 
@@ -1206,14 +1213,14 @@ Payment services close that gap with an idempotency key, a name of the call unde
    :caption: shop/pages/checkout/[step]/page.py, the finaliser
 
    def done(self, request: HttpRequest, cleaned_data: dict) -> HttpResponseRedirect:
-       key = f"checkout:{request.user.pk}:{self.run}"
+       key = f"checkout:{request.user.pk}:{self.pass_id}"
        charge_card(amount=cleaned_data["amount"], idempotency_key=key)
        return HttpResponseRedirect("/orders/")
 
 - Both values come from the browser, so the key also names the user and the purchase.
   A visitor who posts one number to two actions then never gets the second one for the charge of the first.
-- ``form_run`` returns ``None`` for a form without a number, and a key built from ``None`` would be one key for every visitor.
-- A refusal of the action renders a new number, while ``self.run`` stays the same when a refused ``done`` is sent again.
+- ``form_number`` returns ``None`` for a form without a number, and a key built from ``None`` would be one key for every visitor.
+- A refusal of the action renders a new number, while ``self.pass_id`` stays the same when a refused ``done`` is sent again.
   A service that gets the same key answers with the first charge, so an action that refunds in ``on_rollback`` needs a new key for the next one.
 
 .. _topics-forms-actions-requires-runtime:
@@ -1239,7 +1246,7 @@ A page a CDN caches carries no CSRF token in its HTML, so its forms post only th
 
 The flag changes no dispatch behaviour.
 It tells :checkcode:`next.forms.W011` that a shared page rendering this form has accepted the JavaScript requirement, so the warning stays for a shared page whose other forms must still work without the runtime.
-Like the guard keys, it survives subclassing through the inherited ``Meta``.
+Like the guard keys, it survives subclassing through the inherited ``Meta``, and an ``@action(form_class=F)`` without the keyword takes it from ``F.Meta``.
 
 .. _topics-forms-actions-transport:
 
@@ -1272,7 +1279,7 @@ Such an action, and one that leaves the request another session key, rolls back 
        return HttpResponse(status=204)
 
 ``Meta.transport`` on a ``Form``, ``ModelForm``, or ``FormWizard``, and the ``transport`` keyword of ``@action``, take the same values.
-Like the guard keys, ``Meta.transport`` survives subclassing through the inherited ``Meta``.
+Like the guard keys, ``Meta.transport`` survives subclassing through the inherited ``Meta``, and an ``@action(form_class=F)`` without the keyword takes it from ``F.Meta``.
 Any other value registers the action for HTTP alone and is reported as :checkcode:`next.forms.E023`.
 
 The server enforces the flag.
@@ -1347,7 +1354,7 @@ An empty return value sends nothing.
 
 The message is sent only when the action outcome shapes into a response with a status below 400, so a failed validation flashes nothing, and a refusal flashes nothing either.
 On a ``FormWizard`` the message is sent once, after ``done`` succeeds, interpolated over the merged step data.
-A message that raises answers a server error, although the action committed before it, and a wizard run stays completed.
+A message that raises answers a server error, although the action committed before it, and a wizard pass stays completed.
 ``action_dispatched`` is sent in that case with the status 500.
 Under the partial runtime a pending message becomes a toast patch of its own, one per message, unless a zone of the answer prints the messages itself, see :doc:`/content/ref/partial-protocol`.
 

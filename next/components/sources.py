@@ -72,7 +72,7 @@ def _register_page_tree_component_folders(manager: ComponentsManager) -> None:
             manager.register_router_walk_folder(folder, tree_root, scope_trail)
 
 
-def reset_components_manager_cache(**kwargs: object) -> None:
+def reset_components_manager_cache() -> None:
     """Drop the cached `ComponentsManager` so the next read rebuilds it."""
     _components_manager.forget()
 

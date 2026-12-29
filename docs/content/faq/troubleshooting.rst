@@ -184,12 +184,22 @@ A visitor who submits a page of a lost draft reads that the earlier answers are 
 A form comes back and says that it was already submitted
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The number of the form was spent by an earlier press, and this press carries other text or its first answer was not kept, see :ref:`topics-forms-actions-repeats`.
+The number of the form was spent by an earlier press, and one of the causes below keeps its answer from this one, see :ref:`topics-forms-actions-repeats`.
+
+- This press carries other text or another file.
+- The first answer was not kept, or was made for the runtime while this press came without it, or the other way round.
+- The session of the visitor changed in between, as after a login in another tab, so the server takes the press for one of another visitor.
+- ``replays`` of the backend under ``FORM_RUN_BACKEND`` declines the repeat, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
+
 The form came back with a new number, so the next press runs the action.
 
-When every press reads the same error, the page keeps the old number.
+A form that says it is being submitted already belongs to a first press that is still under way.
+A process killed inside the action leaves the same text until ``LEASE`` ends.
+
+When every press reads the same error, or a form nobody has sent reads it, the page shows a number that is taken.
 One of the causes below applies.
 
+- A form repeated in a loop has no ``key=``, so while one row is under way the answer shows its number in every row, see :doc:`/content/topics/forms/templates`.
 - A script or htmx replaces the fields and leaves the hidden inputs of the ``<form>``, so replace the whole form, see :doc:`/content/howto/drive-form-actions-with-htmx`.
 - A script posts the fields of a form that stays on the screen, and every press counts, so the action declares ``repeatable``, see :ref:`topics-forms-actions-repeatable`.
 - A ``{% cache %}`` tag or a ``cache_page`` entry holds the form and the visitor has no JavaScript, see :ref:`topics-caching-forms`.
@@ -227,14 +237,14 @@ A wizard says that the answers have changed or that the form was submitted
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The page the visitor submitted is out of date.
-Another tab changed an earlier answer, or the run of that page is already completed, see :ref:`topics-forms-wizard-runs`.
-Visitors who fill in several wizards at once need a draft per pass, which a URL segment such as ``orders/[uuid:run]/[step]`` gives them.
+Another tab changed an earlier answer, or the pass of that page is already completed, see :ref:`topics-forms-wizard-passes`.
+Visitors who fill in several wizards at once need a draft per pass, which a URL segment such as ``orders/[uuid:pass_id]/[step]`` gives them.
 
 A wizard step comes back with no reason
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The template prints neither ``{{ form.non_field_errors }}`` nor the messages of ``django.contrib.messages``.
-Add both, see :ref:`topics-forms-wizard-runs`, and check that ``MessageMiddleware`` and the ``messages`` context processor are configured.
+Add both, see :ref:`topics-forms-wizard-passes`, and check that ``MessageMiddleware`` and the ``messages`` context processor are configured.
 A receiver on ``action_refused`` logs the reason meanwhile, see :ref:`topics-forms-signals-action-refused`.
 
 A wizard finishes twice

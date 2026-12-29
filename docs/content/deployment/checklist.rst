@@ -229,11 +229,11 @@ The database cache has the properties below.
 
 - ``MAX_ENTRIES`` is ``300`` by default.
   A write past it deletes the expired entries first, and when the rest still exceeds the limit it deletes a share of them too, live claims among them.
-  Raise it above the number of submissions the project receives in ``TIMEOUT`` seconds and of wizard runs it completes in ``SESSION_COOKIE_AGE`` seconds.
+  Raise it above the number of submissions the project receives in ``TIMEOUT`` seconds and of wizard passes it completes in ``SESSION_COOKIE_AGE`` seconds.
 - Django reads each value through ``pickle``, so whoever can write to the table can run code in the worker.
 - A wizard takes its claim inside the transaction of the action when both use one database alias, so a killed process gives the claim back at once instead of after ``LEASE``.
   A form takes its claim before that transaction, so a process killed inside its action leaves the claim until ``LEASE`` ends.
-- On PostgreSQL a second press of the last step then waits for the transaction of the first one instead of being told at once that the run is under way.
+- On PostgreSQL a second press of the last step then waits for the transaction of the first one instead of being told at once that the form is being submitted.
   It holds a worker and a connection for that long.
 
 Static files

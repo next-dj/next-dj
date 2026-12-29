@@ -28,6 +28,7 @@ from kanban.services import WIP_LIMIT_REACHED
 from kanban.signals import release_socket_drags
 
 from next import realtime
+from next.forms import CacheFormRunBackend, RunRecord
 from next.realtime import Upstream, presence
 from next.router import CutKind
 from next.testing import (
@@ -40,6 +41,7 @@ from next.testing import (
     envelope_of,
     find_anchor,
     find_form,
+    hidden_fields,
     init_payload,
     memory_broker,
     override_websocket_mount,
@@ -50,6 +52,8 @@ pytestmark = pytest.mark.django_db
 
 SUBJECT = "f00dcafe0123456789abcdef"
 OTHER_SUBJECT = "c0ffee00aaaabbbbccccdddd"
+FINISHED = "This form has already been submitted."
+RUNNING = "This form is being submitted already."
 
 
 @pytest.fixture()
@@ -848,6 +852,83 @@ class TestSignIn:
         response = next_client.post_action("sign_out_form", {}, origin="/")
         assert response.status_code == 302
         assert "_auth_user_id" not in next_client.session
+
+
+class TestRepeatedPress:
+    """A press the server turns away says why inside the form it came from."""
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize(
+        ("action", "path", "first", "second"),
+        [
+            pytest.param(
+                "rename_board_form",
+                "settings/",
+                {"title": "One"},
+                {"title": "Two"},
+                id="rename",
+            ),
+            pytest.param(
+                "create_column_form",
+                "settings/",
+                {"title": "One"},
+                {"title": "Two"},
+                id="add-column",
+            ),
+            pytest.param(
+                "archive_board_form", "settings/", {"archived": "1"}, {}, id="archive"
+            ),
+            pytest.param(
+                "create_card_form",
+                "",
+                {"title": "One"},
+                {"title": "Two"},
+                id="add-card",
+            ),
+        ],
+    )
+    def test_other_values_from_an_old_page_are_refused_in_place(
+        self,
+        next_client: NextClient,
+        board: Board,
+        action: str,
+        path: str,
+        first: dict[str, str],
+        second: dict[str, str],
+    ) -> None:
+        origin = f"/board/{board.pk}/{path}"
+        url = next_client.get_action_url(action)
+        page = next_client.get(origin).content.decode()
+        old = hidden_fields(find_form(page, action=url))
+
+        with memory_broker():
+            accepted, refused = [
+                next_client.post_action(action, {**old, **data}, origin=origin)
+                for data in (first, second)
+            ]
+
+        assert accepted.status_code == 302
+        assert refused["X-Next-Form"] == "invalid"
+        body = refused.content.decode()
+        assert FINISHED in find_form(body, action=url)
+        assert body.count(FINISHED) == 1
+
+    def test_a_sign_out_still_under_way_is_not_run_again(
+        self, next_client: NextClient, ada: User, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _sign_in(next_client, ada)
+        url = next_client.get_action_url("sign_out_form")
+        form = find_form(next_client.get("/").content.decode(), action=url)
+        monkeypatch.setattr(
+            CacheFormRunBackend, "claim", lambda _self, _slot: RunRecord()
+        )
+
+        response = next_client.post_action(
+            "sign_out_form", hidden_fields(form), origin="/"
+        )
+
+        assert RUNNING in find_form(response.content.decode(), action=url)
+        assert "_auth_user_id" in next_client.session
 
 
 class TestRealtimeAccess:

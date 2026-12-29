@@ -20,31 +20,31 @@ The storage id is the ``snake_case`` of the wizard class name prefixed with a sh
 Backends treat the id as an opaque string.
 
 A backend stores ``WizardDraft`` values of ``next.forms.drafts``.
-A draft holds the ``run`` token of one pass through the wizard, a ``version`` that grows by one with each saved step, the time it was last ``touched``, and the ``steps``, the raw posted data of each saved step by field name.
-The dispatcher saves a step only when another step follows it, so the step that finishes the run never reaches the backend, its uploads included.
+A draft holds the ``pass_id`` of one pass through the wizard, a ``version`` that grows by one with each saved step, the time it was last ``touched``, and the ``steps``, the raw posted data of each saved step by field name.
+The dispatcher saves a step only when another step follows it, so the step that finishes the pass never reaches the backend, its uploads included.
 ``encode_draft`` and ``decode_draft`` turn a draft into plain JSON and back, the one codec every bundled backend stores by, and ``decode_draft`` answers ``None`` for anything ``encode_draft`` never wrote.
 
 ``load(request, storage_id) -> WizardDraft | None``.
    Returns the stored draft, or ``None`` when the visitor holds none.
 
 ``save(request, storage_id, draft) -> bool``.
-   Stores ``draft`` only when it is the version right after the stored one, in the same run, and answers ``False`` otherwise.
+   Stores ``draft`` only when it is the version right after the stored one, in the same pass, and answers ``False`` otherwise.
    ``False`` means another request moved the draft first, and the wizard reads the draft again and retries, so no update is lost.
    When every retry finds the draft moved again, the step comes back with its typed values and the error ``unsaved``, or ``changed`` when one of those writes altered an earlier answer, so the visitor submits it once more.
    A retry that succeeds keeps the posted step beside the answers the other request stored, and the next step opens with both.
 
-``clear(request, storage_id, run)``.
-   Drops the stored draft of ``run`` and keeps one a later run started.
-   The wizard calls it once ``done`` returned, its transaction committed, and the run is marked as completed.
-   It also calls it when a first step is saved over the draft of a completed run, and never for a repeat.
+``clear(request, storage_id, pass_id)``.
+   Drops the stored draft of ``pass_id`` and keeps one a later pass started.
+   The wizard calls it once ``done`` returned, its transaction committed, and the pass is marked as completed.
+   It also calls it when a first step is saved over the draft of a completed pass, and never for a repeat.
    A refusal, an exception from ``done``, and a failed commit call nothing, so the draft stays as it was for a retry.
 
 A backend subclasses ``FormWizardBackend`` and implements every one of these methods.
 The wizard reads and writes through this contract alone, so the backend choice is invisible to the wizard class.
 
-A backend keeps drafts and takes no part in completing a run.
+A backend keeps drafts and takes no part in completing a pass.
 The framework claims the completion through the backend of ``FORM_RUN_BACKEND``, under every wizard backend alike, see :ref:`topics-forms-wizard-once`.
-A draft that ``clear`` leaves behind does no harm to the next pass, because a first step saved over the draft of a completed run starts a new run.
+A draft that ``clear`` leaves behind does no harm to the next pass, because a first step saved over the draft of a completed pass starts a new pass.
 
 Revalidation
 ------------
@@ -81,7 +81,9 @@ The cache backend
 ``next.forms.CacheFormWizardBackend`` is the bundled alternative.
 It stores the draft table of one visitor in Django's configured cache, under ``next.wizard.`` and the SHA-256 digest of the session key, so the cache never shows the key itself.
 Choose it when drafts need their own lifetime separate from the session, or when they should live in a dedicated store such as a Redis alias.
-A write holds the table through ``cache.add`` of a lock key, so two requests of one visitor never lose an update.
+A write holds the table through ``cache.add`` of a lock key for up to ten seconds, so two requests of one visitor never write it at once.
+A write the cache delays past that answers ``False``, as another request may have written the table since, and the wizard reads the draft again and retries.
+While the cache fails a posted step answers a server error, with ``FormStoreError`` under a cache client told to hide its failures, so no visitor reads that the answers are gone.
 
 Because it keys drafts by session, ``SessionMiddleware`` must be enabled, and the backend creates a session on the first saved step.
 Saving a step on a request without session support raises ``ImproperlyConfigured`` instead of silently dropping the draft, and the same :checkcode:`next.forms.W004` check applies.
@@ -132,10 +134,10 @@ Draft expiry mid-wizard
 -----------------------
 
 A draft can vanish between two steps when the session ends, when the cache backend's ``TIMEOUT`` is short, when the table drops it past ``MAX_DRAFTS``, or when the cache evicts under pressure.
-The backend then answers ``None`` and the wizard starts a fresh run.
+The backend then answers ``None`` and the wizard starts a fresh pass.
 The dispatcher does not finalise over the gap.
 A step submission while an earlier step has no stored data redirects to the first incomplete step, so the visitor re-enters the lost data instead of triggering ``done`` with a partial draft.
-A message with the code ``expired`` tells them why, see :ref:`topics-forms-wizard-runs`.
+A message with the code ``expired`` tells them why, see :ref:`topics-forms-wizard-passes`.
 
 Configuration
 -------------
@@ -222,11 +224,13 @@ Point ``FORM_WIZARD_BACKEND["BACKEND"]`` at the class to use it.
            key = self._key(request, storage_id)
            return self._replace(key, draft.follows, json.dumps(encode_draft(draft)))
 
-       def clear(self, request: HttpRequest, storage_id: str, run: str) -> None:
+       def clear(self, request: HttpRequest, storage_id: str, pass_id: str) -> None:
            if request.session.session_key is None:
                return
            key = self._key(request, storage_id)
-           self._replace(key, lambda stored: stored is not None and stored.run == run)
+           self._replace(
+               key, lambda stored: stored is not None and stored.pass_id == pass_id
+           )
 
        def _key(self, request: HttpRequest, storage_id: str) -> str:
            visitor = hashlib.sha256(request.session.session_key.encode()).hexdigest()
@@ -267,7 +271,7 @@ Point ``FORM_WIZARD_BACKEND["BACKEND"]`` at the class to use it.
 The framework reads ``FORM_WIZARD_BACKEND`` on first use, caches the instance for the process, and resets the cache when settings reload, so the constructor runs once.
 :func:`next.testing.reset_framework` drops it between cases, the same way a settings reload does.
 The example stores the draft through ``encode_draft``, so it holds the same plain JSON the bundled backends write.
-``WATCH`` makes the comparison and the write one step, so ``save`` answers ``False`` when another request moved the draft in between, and ``clear`` never drops a later run.
+``WATCH`` makes the comparison and the write one step, so ``save`` answers ``False`` when another request moved the draft in between, and ``clear`` never drops a later pass.
 The key carries a digest of the session key, and the expiry removes a draft the visitor abandoned.
 ``load`` creates no session, so a visitor who only opens the first step gets none.
 A signed-cookie store or an external draft service follows the same shape, reading its own options from ``OPTIONS``.

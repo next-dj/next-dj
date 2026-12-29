@@ -1,6 +1,5 @@
 """HTML rendering for validation-error responses."""
 
-import types
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -11,10 +10,13 @@ from next.pages.boundaries import Caught, boundary_scope
 from next.pages.grants import admitted_visit, forget_result
 
 from .formsets import edited_records
+from .markers import BoundForm
 from .origin import form_origin, visit_of
+from .uid import sent_form
 
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from django.forms import BaseForm, BaseFormSet
@@ -89,15 +91,54 @@ def _bind_form(
     """Put the bound form, its wizard and the overrides into `context_data`."""
     form = params.form
     overrides = params.overrides or {}
-    if form is not None:
-        namespace = types.SimpleNamespace(form=form)
-        if wizard_class is not None and "wizard" not in overrides:
-            wizard = wizard_class(request=request, url_kwargs=params.url_kwargs)
-            namespace.wizard = wizard
-            context_data["wizard"] = wizard
-        context_data[params.action_name] = namespace
-        context_data["form"] = form
-    context_data.update(overrides)
+    wizard = None
+    if form is not None and wizard_class is not None and "wizard" not in overrides:
+        wizard = wizard_class(request=request, url_kwargs=params.url_kwargs)
+    bound = bound_overrides(request, params.action_name, form, wizard)
+    lay_overrides(context_data, {**bound, **overrides})
+
+
+def bound_overrides(
+    request: "HttpRequest",
+    action_name: str,
+    form: "BaseForm | BaseFormSet[BaseForm] | None",
+    wizard: "FormWizard | None",
+) -> dict[str, object]:
+    """Return what binds `form` into a render of its page or zone, nothing for none.
+
+    `{% form %}` reads the action name, and a template may read `form` and `wizard`.
+    """
+    if form is None:
+        return {}
+    sent = sent_form(request)
+    key = None if sent is None else sent.key
+    overrides: dict[str, object] = {
+        "form": form,
+        action_name: BoundForm(form, wizard, key),
+    }
+    if wizard is not None:
+        overrides["wizard"] = wizard
+    return overrides
+
+
+def lay_overrides(
+    context_data: dict[str, object], overrides: "Mapping[str, object]"
+) -> None:
+    """Put `overrides` over a page context, a bound form keeping what it covers."""
+    for name, value in overrides.items():
+        held = value
+        if isinstance(value, BoundForm):
+            held = value.over(context_data.get(name))
+        context_data[name] = held
+
+
+def replaced_names(overrides: "Mapping[str, object]") -> frozenset[str]:
+    """Return the names of `overrides` nothing reads the value of the page under."""
+    return frozenset(
+        name
+        for name, value in overrides.items()
+        if not isinstance(value, BoundForm) or value.key is None
+    )
 
 
 def forget_edited(
@@ -130,7 +171,10 @@ def render_origin_page(
 
 __all__ = [
     "ErrorRenderParams",
+    "bound_overrides",
     "forget_edited",
+    "lay_overrides",
     "render_form_page_with_errors",
     "render_origin_page",
+    "replaced_names",
 ]

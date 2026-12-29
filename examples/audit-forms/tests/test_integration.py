@@ -486,6 +486,40 @@ class TestOutdatedPage:
         assert AccessRequest.objects.count() == 1
         assert not AuditEntry.objects.filter(kind=AuditEntry.KIND_REFUSED).exists()
 
+    def test_a_cleared_application_cache_forgets_no_filed_pass(
+        self, next_client
+    ) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        approval = {**APPROVAL, "_next_form_pass": _shown_run(next_client, "approval")}
+        first = _post_step(next_client, "approval", approval)
+
+        caches["default"].clear()
+        again = _post_step(next_client, "approval", approval)
+
+        assert (again.status_code, again["Location"]) == (303, first["Location"])
+        assert AccessRequest.objects.count() == 1
+
+    def test_the_filing_row_names_the_pass_of_the_wizard(self, next_client) -> None:
+        passes = []
+        for _ in range(2):
+            _post_step(next_client, "identity", IDENTITY)
+            _post_step(next_client, "scope", SCOPE)
+            shown = _shown_run(next_client, "approval")
+            _post_step(next_client, "approval", OWN_APPROVER)
+            _post_step(next_client, "approval", {**APPROVAL, "_next_form_pass": shown})
+            passes.append(shown.partition(".")[0])
+
+        rows = AuditEntry.objects.filter(
+            source=AuditEntry.SOURCE_BACKEND, kind=AuditEntry.KIND_DISPATCHED
+        ).order_by("pk")
+        named = [row for row in rows if "pass" in row.payload]
+        assert [row.payload["pass"] for row in named] == passes
+        assert all(row.is_final_dispatch() for row in named)
+        assert len(set(passes)) == 2
+        log = next_client.get("/admin/audit/?kind=dispatched").content.decode()
+        assert all(f"pass={one[:8]}" in log for one in passes)
+
     def test_the_runtime_reads_why_in_a_toast(self, next_client) -> None:
         _post_step(next_client, "identity", IDENTITY)
         _post_step(next_client, "scope", SCOPE)

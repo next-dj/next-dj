@@ -86,10 +86,10 @@ The step forms subclass `django.forms`, not `next.forms`. A `next.forms` class r
 - A POST to a later step while an earlier one has no data redirects to the first gap, so `done` never sees partial data.
 - The last step is never stored. Its data and its uploads exist only in the request that finishes the wizard.
 - Before `done` every stored step is validated again. A step that no longer validates sends the visitor back to it and shows what they typed with the errors.
-- `done` runs inside the transaction of the action. After it returns and commits, the run is marked as completed and then the draft is cleared.
+- `done` runs inside the transaction of the action. After it returns and commits, the pass of the visitor through the wizard is marked as completed and then the draft is cleared.
 - `{% form %}` adds a hidden field that names the answers the page showed, so `done` never runs over answers another tab has changed since. The step comes back with a form error and the current answers, and the next press goes through. A form written by hand has no such field and no such protection.
-- A second press of the last step does not run `done` again. The same content gets the answer of the first press, unless `done` signed the visitor in or out, and while `done` still runs, the step comes back with a form error. Other content after `done` finished sends the visitor to the first step without data, with the reason in a Django message. The template therefore prints `{{ form.non_field_errors }}` and the layout prints `messages`. A wizard of one step shows the reason in the form both times, and the press after a finished run starts a new submission.
-- `self.run` names the pass inside `done` and stays the same when a refused `done` is sent again. Join it with the user and pass it to a payment service as its idempotency key.
+- A second press of the last step does not run `done` again. The same content gets the answer of the first press, unless `done` signed the visitor in or out, and while `done` still runs, the step comes back with a form error. Other content after `done` finished sends the visitor to the first step without data, with the reason in a Django message. The template therefore prints `{{ form.non_field_errors }}` and the layout prints `messages`. A wizard of one step shows the reason in the form both times, and the press after a finished pass starts a new submission.
+- `self.pass_id` names the pass inside `done` and stays the same when a refused `done` is sent again. Join it with the user and pass it to a payment service as its idempotency key.
 
 `done` is injected like any handler. Beside `request` and `cleaned_data` it can take `form`, the bound form of the last step, and any dependency, for example `scope=Depends("scope")`.
 
@@ -140,7 +140,7 @@ def done(self, request: HttpRequest, cleaned_data: dict[str, Any]) -> HttpRespon
     return HttpResponseRedirect(page_reverse("notes/[int:note]", note=note.pk))
 ```
 
-Any returned value ends the run once the transaction commits, a response with status 400 included, so returning an error page loses the input of the visitor.
+Any returned value ends the pass once the transaction commits, a response with status 400 included, so returning an error page loses the input of the visitor.
 
 ## Conditional steps and cross-step input
 
@@ -161,6 +161,10 @@ def get_form_kwargs(self, step: str) -> dict[str, Any]:
 ```
 
 `static_steps()` returns a copy of `Meta.steps`. `done` receives only the steps the final list names, so read a field of a conditional step with `cleaned_data.get("body", "")`. An `initial` from `get_form_kwargs` fills a step that has no stored input yet. A visitor who goes back sees their own text, a field they cleared included. Keep the `or {}`, because `get_cleaned_data_for_step` returns `None` for a step without valid data.
+
+- `get_steps` runs several times per request, until the list settles, so it writes nothing.
+- Inside `get_form_kwargs` the merged `get_all_cleaned_data()` holds the steps before the one being built.
+- A `ModelForm` step may get `{"instance": note}`. Each step receives a copy, so `note` in `done` still holds the values of the database. Write `cleaned_data` to the row there, since a bare `note.save()` changes nothing.
 
 ## Access
 
@@ -194,11 +198,11 @@ NEXT_FRAMEWORK = {
 }
 ```
 
-`done` runs once per run because the framework claims the run in a cache, whichever backend keeps the drafts. The `CACHE_ALIAS` option of `NEXT_FRAMEWORK["FORM_RUN_BACKEND"]` names that cache, `default` unless set, and every other form uses it too. Under several worker processes both caches are shared ones such as Redis, because a per-process cache lets two workers finish the same run. `check --deploy` reports one as `next.forms.W024`.
+`done` runs once per pass because the framework claims the pass in a cache, whichever backend keeps the drafts. The `CACHE_ALIAS` option of `NEXT_FRAMEWORK["FORM_RUN_BACKEND"]` names that cache, `default` unless set, and every other form uses it too. Under several worker processes both caches are shared ones such as Redis, because a per-process cache lets two workers finish the same pass. `check --deploy` reports one as `next.forms.W024`.
 
 A claim lasts for the `LEASE` option of the same backend, 300 seconds by default, so that a killed worker does not block the visitor for good. Raise it above the longest `done`, or a second press can start another one.
 
-To stop a run from completing, `done` raises. After `transaction.set_rollback(True)`, or a database error it catches around a save, the rows are gone, the draft stays and the run is open for the next press, but the visitor has already got the response of `done`, a redirect to the success page included.
+To stop a pass from completing, `done` raises. After `transaction.set_rollback(True)`, or a database error it catches around a save, the rows are gone, the draft stays and the pass is open for the next press, but the visitor has already got the response of `done`, a redirect to the success page included.
 
 ## Gotchas
 
@@ -211,7 +215,7 @@ To stop a run from completing, `done` raises. After `transaction.set_rollback(Tr
 - A `FileField` goes on the last step. Uploads of an earlier step are dropped, which `next.forms.W021` reports.
 - Two steps with the same field name overwrite each other in `cleaned_data`, which `next.forms.W017` reports. Read each with `get_cleaned_data_for_step`, or name the field in `shared_fields`.
 - An unknown step in the URL shows the first step, not a 404.
-- URL kwargs beside the step give each URL a draft of its own, so `/orders/1/edit/<step>/` and `/orders/2/edit/<step>/` do not mix. Two tabs on one URL share a draft. When a visitor has to fill two at a time, put an id into the route, `orders/new/[uuid:run]/[step]`, and redirect the "New" link to a fresh one. A visitor keeps eight of them, the backend option `MAX_DRAFTS`, and one more drops the oldest.
+- URL kwargs beside the step give each URL a draft of its own, so `/orders/1/edit/<step>/` and `/orders/2/edit/<step>/` do not mix. Two tabs on one URL share a draft. When a visitor has to fill two at a time, put an id into the route, `orders/new/[uuid:pass_id]/[step]`, and redirect the "New" link to a fresh one. A visitor keeps eight of them, the backend option `MAX_DRAFTS`, and one more drops the oldest.
 - The cache backend keys a draft by the session key, which a login changes. A wizard that starts before the login loses its draft there, while the session backend carries it over.
 
 ## Verify

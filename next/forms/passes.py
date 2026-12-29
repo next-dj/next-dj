@@ -16,7 +16,7 @@ from next.pages.responses import (
 from next.requests import next_of
 
 from .drafts import posted_digest
-from .runs import RunState, form_run, read_run, run_slot
+from .runs import FormRefusal, form_number, read_run, run_slot
 
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ _SEAL_LENGTH: Final = 32
 class PassToken:
     """The pass a page shows and the digest of the earlier answers it shows."""
 
-    run: str
+    pass_id: str
     sealed: str = ""
 
     @classmethod
@@ -52,7 +52,7 @@ class PassToken:
     @override
     def __str__(self) -> str:
         """Spell the token as the hidden field carries it."""
-        return f"{self.run}.{self.sealed}" if self.sealed else self.run
+        return f"{self.pass_id}.{self.sealed}" if self.sealed else self.pass_id
 
 
 def seal(earlier: "Iterable[tuple[str, StepData]]") -> str:
@@ -103,7 +103,7 @@ def shown_token(wizard: "FormWizard") -> PassToken | None:
         return None
     mark_fresh_render(wizard.request)
     earlier = _earlier(wizard)
-    return PassToken(draft.run, seal(earlier) if earlier else "")
+    return PassToken(draft.pass_id, seal(earlier) if earlier else "")
 
 
 def posted_token(request: "HttpRequest") -> PassToken | None:
@@ -134,31 +134,26 @@ def pass_names(wizard: "FormWizard") -> tuple[str, ...]:
     """
     token = posted_token(wizard.request)
     if token is not None:
-        return (token.run,)
+        return (token.pass_id,)
     draft = wizard.draft
-    number = form_run(wizard.request)
+    number = form_number(wizard.request)
     if number is None:
-        return (draft.run,)
-    return (draft.run, number) if draft.version else (number,)
+        return (draft.pass_id,)
+    return (draft.pass_id, number) if draft.version else (number,)
 
 
 def pass_of(wizard: "FormWizard") -> str:
-    """Return the name of the pass of the request, the same for a send and its retry."""
+    """Return the id of the pass of the request, the same for a send and its retry."""
     return pass_names(wizard)[0]
 
 
-def pass_slot(storage_id: str, run: str) -> str:
-    """Return the slot under which the completion of the pass `run` is claimed."""
-    return run_slot(storage_id, run)
-
-
-def completed(storage_id: str, run: str) -> bool:
-    """Whether the pass `run` ran to its end."""
-    record = read_run(pass_slot(storage_id, run))
+def completed(storage_id: str, pass_id: str) -> bool:
+    """Whether the pass `pass_id` ran to its end."""
+    record = read_run(run_slot(storage_id, pass_id))
     return record is not None and record.finished
 
 
-def drifted(wizard: "FormWizard", token: PassToken | None) -> RunState | None:
+def drifted(wizard: "FormWizard", token: PassToken | None) -> FormRefusal | None:
     """Return how the stored answers left the page behind `token`, `None` when they fit.
 
     The first step has no earlier answers, and a page without a token names none.
@@ -166,9 +161,9 @@ def drifted(wizard: "FormWizard", token: PassToken | None) -> RunState | None:
     if token is None or (not token.sealed and wizard.is_first()):
         return None
     earlier = _earlier(wizard)
-    if earlier and token == PassToken(wizard.draft.run, seal(earlier)):
+    if earlier and token == PassToken(wizard.draft.pass_id, seal(earlier)):
         return None
-    return RunState.CHANGED if wizard.draft.steps else RunState.EXPIRED
+    return FormRefusal.CHANGED if wizard.draft.steps else FormRefusal.EXPIRED
 
 
 __all__ = [
@@ -179,7 +174,6 @@ __all__ = [
     "keep_token",
     "pass_names",
     "pass_of",
-    "pass_slot",
     "posted_token",
     "renew_token",
     "seal",

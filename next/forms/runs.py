@@ -24,21 +24,21 @@ from next.backends import SingleBackendManager
 from next.caches import FRAMEWORK
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.shapes import (
-    EMPTY,
     Section,
     Shape,
+    backend_options,
     count,
     enforce,
     number,
     pick,
-    require,
     text,
 )
 from next.csrf import token_deferred
 from next.pages.responses import reused_render
-from next.requests import held_next, next_of
+from next.requests import next_of
 
-from .drafts import usable_options
+from .errors import FormStoreError
+from .uid import sent_form
 
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-RUN_FIELD_NAME: Final = "_next_form_run"
+NUMBER_FIELD_NAME: Final = "_next_form_number"
 """The hidden field with the number of one form, empty on a page some cache keeps."""
 
 RUN_BACKEND_KEY: Final = "FORM_RUN_BACKEND"
@@ -62,12 +62,14 @@ _SECONDS: Final = count(1)
 _WAIT: Final = number(positive=False)
 _FIRST_PAUSE: Final = 0.05
 _LONGEST_PAUSE: Final = 0.5
+_TAKE_PAUSES: Final = (0.0, _FIRST_PAUSE, 2 * _FIRST_PAUSE)
+"""The seconds ahead of each time a key is asked for, the first one at once."""
 
 type Outcome = list[Any]
 """What a repeat is answered with, plain JSON for any store."""
 
 
-class RunState(enum.StrEnum):
+class FormRefusal(enum.StrEnum):
     """Why a submission is turned away, the `code` of the error the visitor reads."""
 
     CHANGED = "changed"
@@ -82,20 +84,20 @@ class RunState(enum.StrEnum):
 
 
 _TEXTS: Final = {
-    RunState.CHANGED: gettext_lazy(
+    FormRefusal.CHANGED: gettext_lazy(
         "Your earlier answers have changed since this page was opened. "
         "Check them and submit again."
     ),
-    RunState.EXPIRED: gettext_lazy(
+    FormRefusal.EXPIRED: gettext_lazy(
         "Your earlier answers are not stored. Start from the first step."
     ),
-    RunState.RUNNING: gettext_lazy(
+    FormRefusal.RUNNING: gettext_lazy(
         "This form is being submitted already. Wait a moment before you try again."
     ),
-    RunState.FINISHED: gettext_lazy(
+    FormRefusal.FINISHED: gettext_lazy(
         "This form has already been submitted. Submit it again only to send a new one."
     ),
-    RunState.UNSAVED: gettext_lazy(
+    FormRefusal.UNSAVED: gettext_lazy(
         "Your answers could not be saved. Submit them again."
     ),
 }
@@ -117,9 +119,9 @@ class RunRecord:
     session: str = field(default="", repr=False)
 
     @property
-    def state(self) -> RunState:
+    def refusal(self) -> FormRefusal:
         """Return how a visitor is told of the run."""
-        return RunState.FINISHED if self.finished else RunState.RUNNING
+        return FormRefusal.FINISHED if self.finished else FormRefusal.RUNNING
 
 
 class FormRunBackend(ABC):
@@ -132,8 +134,7 @@ class FormRunBackend(ABC):
 
     def __init__(self, config: Mapping[str, Any] | None = None) -> None:
         """Keep the `OPTIONS` of the settings entry."""
-        raw = (config or EMPTY).get("OPTIONS", EMPTY)
-        self.options = require(RUN_OPTIONS, raw, usable_options, "a dict")
+        self.options = backend_options(RUN_OPTIONS, config)
 
     @abstractmethod
     def claim(self, slot: str) -> str | RunRecord:
@@ -233,6 +234,25 @@ def _decoded(held: object) -> RunRecord | None:
             return RunRecord()
 
 
+def take_key(alias: str, key: str, value: object, seconds: int) -> object:
+    """Put `value` under a free `key` of the cache `alias` and return what it holds.
+
+    A holder may free it between the two steps, and a replica may not have it yet, so a
+    key that reads as free is asked for again after a pause. One that is neither free
+    nor held to the end is a failure the client of the cache hides.
+    """
+    store = caches[alias]
+    for pause in _TAKE_PAUSES:
+        if pause:
+            time.sleep(pause)
+        if store.add(key, value, seconds):
+            return value
+        held = store.get(key)
+        if held is not None:
+            return held
+    raise FormStoreError(alias)
+
+
 def _claim_value() -> str:
     """Return a value no other claim holds, with the time it was made in front."""
     return f"{time.time():.3f}.{secrets.token_hex(16)}"
@@ -266,14 +286,10 @@ class CacheFormRunBackend(FormRunBackend):
 
     @override
     def claim(self, slot: str) -> str | RunRecord:
-        """Take `slot` until the lease ends, or return the record that holds it.
-
-        A holder that frees it between the two steps leaves it taken for this request.
-        """
+        """Take `slot` until the lease ends, or return the record that holds it."""
         value = _claim_value()
-        if self._cache().add(slot, value, self.lease):
-            return value
-        return self.read(slot) or RunRecord()
+        held = take_key(self.cache_alias, slot, value, self.lease)
+        return value if held == value else _decoded(held) or RunRecord()
 
     @override
     def read(self, slot: str) -> RunRecord | None:
@@ -347,7 +363,7 @@ class _Outage:
 
 @dataclass(frozen=True, slots=True)
 class RunClaim:
-    """The run of one number as one request holds it, under a value of its own.
+    """The run of one number or pass as one request holds it, by a value of its own.
 
     The action has run or come undone by then, so a store that fails changes no answer.
     """
@@ -371,12 +387,13 @@ class RunClaim:
             logger.exception("A form run that did not land was not freed")
 
 
-def run_slot(scope: str, run: str) -> str:
-    """Return the key of one run, a fixed length every store accepts.
+def run_slot(scope: str, name: str) -> str:
+    """Return the key of the run under `name`, a fixed length every store accepts.
 
-    A run is a random number, so its key needs no session and outlives a login.
+    The number of a form and the id of a wizard pass are random, so the key needs no
+    session and outlives a login. `scope` is the uid of the action or the storage id.
     """
-    return _SLOT_PREFIX + hashlib.sha256(f"{scope}\n{run}".encode()).hexdigest()
+    return _SLOT_PREFIX + hashlib.sha256(f"{scope}\n{name}".encode()).hexdigest()
 
 
 def claim_run(slot: str) -> RunClaim | RunRecord | None:
@@ -403,36 +420,35 @@ def wait_run(slot: str) -> None:
         backend.wait(slot)
 
 
-def form_run(request: "HttpRequest") -> str | None:
+def form_number(request: "HttpRequest") -> str | None:
     """Return the number of the rendered form a POST carries, `None` without one.
 
     It names one send of the form, so a handler may key an outside call by it. A number
     of another shape than the tag and the runtime write is a 400.
     """
-    if RUN_FIELD_NAME not in request.POST:
+    if NUMBER_FIELD_NAME not in request.POST:
         return None
-    raw = request.POST.get(RUN_FIELD_NAME, "")
+    raw = request.POST.get(NUMBER_FIELD_NAME, "")
     if not raw:
         return None
     if _NUMBER.fullmatch(raw) is None:
-        msg = f"{RUN_FIELD_NAME} must be 16 to 128 characters from [A-Za-z0-9-]."
+        msg = f"{NUMBER_FIELD_NAME} must be 16 to 128 characters from [A-Za-z0-9-]."
         raise BadRequest(msg)
     return raw
 
 
 class FormNumbers:
-    """The numbers the forms of one response carry, and the one a repeat shows again.
+    """The numbers the forms of one response carry.
 
     One random start serves the whole response, so a page of many forms stays small.
     """
 
-    __slots__ = ("_order", "_start", "kept")
+    __slots__ = ("_order", "_start")
 
     def __init__(self) -> None:
-        """Start with no number drawn and none to show again."""
+        """Start with no number drawn."""
         self._start = secrets.token_hex(16)
         self._order = itertools.count()
-        self.kept: tuple[str, str] | None = None
 
     def draw(self) -> str:
         """Return the next number, the random start alone for the first form."""
@@ -449,50 +465,41 @@ def _numbers(request: "HttpRequest") -> FormNumbers:
     return numbers
 
 
-def shown_number(request: "HttpRequest", uid: str | None) -> str:
-    """Return the number a form of the action `uid` shows, empty on a page shown twice.
+def shown_number(request: "HttpRequest", uid: str | None, key: str | None) -> str:
+    """Return the number the form of `uid` under `key` shows, empty on a page kept.
 
     A page without its CSRF token is one text for every visitor, and a page with an age
     comes back from the browser cache. The runtime draws the number of each send there.
     """
-    held = held_next(request)
-    numbers = None if held is None else held.form_numbers
-    if numbers is not None and numbers.kept is not None and numbers.kept[0] == uid:
-        return numbers.kept[1]
+    sent = sent_form(request)
+    if sent is not None and sent.number is not None and sent.is_form(uid, key):
+        return sent.number
     if token_deferred(request) or reused_render(request):
         return ""
     return _numbers(request).draw()
-
-
-def keep_number(request: "HttpRequest", uid: str, run: str) -> None:
-    """Have the forms of `uid` this response shows carry the number of the POST again.
-
-    A new one would let the next press run an action whose first press is under way.
-    """
-    _numbers(request).kept = (uid, run)
 
 
 FRAMEWORK.attach(run_backend_manager.reset)
 
 
 __all__ = [
+    "NUMBER_FIELD_NAME",
     "RUN_BACKEND_KEY",
-    "RUN_FIELD_NAME",
     "RUN_OPTIONS",
     "RUN_SECTION",
     "CacheFormRunBackend",
     "FormNumbers",
+    "FormRefusal",
     "FormRunBackend",
     "Outcome",
     "RunClaim",
     "RunRecord",
-    "RunState",
     "claim_run",
-    "form_run",
-    "keep_number",
+    "form_number",
     "read_run",
     "run_backend_manager",
     "run_slot",
     "shown_number",
+    "take_key",
     "wait_run",
 ]

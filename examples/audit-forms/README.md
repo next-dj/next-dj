@@ -2,7 +2,7 @@
 
 A three-step access-request workflow audited by **two parallel audit channels**: a custom `FormActionBackend` that writes synchronously inside `dispatch`, and signal receivers reacting to `action_dispatched`, `form_validation_failed`, `action_refused`, and `form_access_denied`, which alone tell a validation failure from a refusal. The admin page interleaves rows from both channels so you can compare them side by side.
 
-The example focuses on the form-action subsystem of next-dj: a custom backend wired through `NEXT_FRAMEWORK["FORM_ACTION_BACKENDS"]`, a declarative `FormWizard` that routes all three steps from one class, three composite components (`progress_bar` and `step_section` inside the form, `audit_row` shared between the admin and per-request audit pages), an audit log paged by a keyset cursor through `KeysetPager` and `{% more %}`, step drafts held in a cache alias of their own through `FORM_WIZARD_BACKEND`, a `request_id` correlation column on `AuditEntry`, and full coverage of the `next.testing` `SignalRecorder` API.
+The example focuses on the form-action subsystem of next-dj: a custom backend wired through `NEXT_FRAMEWORK["FORM_ACTION_BACKENDS"]`, a declarative `FormWizard` that routes all three steps from one class, three composite components (`progress_bar` and `step_section` inside the form, `audit_row` shared between the admin and per-request audit pages), an audit log paged by a keyset cursor through `KeysetPager` and `{% more %}`, step drafts held in a cache alias of their own through `FORM_WIZARD_BACKEND` and filed passes in another through `FORM_RUN_BACKEND`, a `request_id` correlation column on `AuditEntry`, and full coverage of the `next.testing` `SignalRecorder` API.
 
 ## What you will see
 
@@ -217,7 +217,7 @@ The identity and scope drafts survive the refusal, since only the final step was
 
 The last step shows a summary of the answers, and two tabs share one draft. A page therefore posts what it showed. When another tab changed an earlier answer, the submission files nothing and the step comes back with what was typed, the current answers and a non-field error that says why. The next press sends the answers the page shows now. The step template prints `form.non_field_errors` through the shared `alert` component, since a template that prints field errors alone would hide the reason.
 
-The last step sent twice files one request, and the second press gets the answer of the first. When the earlier answers are gone, because the run is already filed with another approver or the draft left the cache, the current step has nothing to show. The visitor is sent to the first step with a message of `django.contrib.messages`. The page draws it through the shared `flash_messages` component, and a submission the runtime sent reads it as a toast.
+The last step sent twice files one request, and the second press gets the answer of the first. When the earlier answers are gone, because the request is already filed with another approver or the draft left the cache, the current step has nothing to show. The visitor is sent to the first step with a message of `django.contrib.messages`. The page draws it through the shared `flash_messages` component, and a submission the runtime sent reads it as a toast.
 
 Both outcomes reach `action_refused`, and the error carries a `code`: `changed`, `finished`, `expired`, `running` for a second press while `done` still runs, or `unsaved` for a step whose draft could not be saved. The receiver keeps it in the `payload` of the `refused` row, and the log shows it in the summary column. `TestOutdatedPage` walks each case, and [`tests/e2e/test_tabs.py`](tests/e2e/test_tabs.py) changes an answer in a second tab of one browser.
 
@@ -241,7 +241,9 @@ The audit log can be read globally at `/admin/audit/` or per-request at `/reques
 
 The page loads the request as `DObject[AccessRequest]` from `next.deps`. The parameter is named after the `[int:access_request]` segment, so it reads the pk out of that URL kwarg and loads the row through `AccessRequest.objects.visible_to(scope)`, and a pk the query does not return answers `404`. `scope` is the named dependency [`access/deps.py`](access/deps.py) registers, the visitor in `request.user`. The portal has no accounts, so `visible_to` in [`access/models.py`](access/models.py) returns every request, and it is the one method a deployment narrows to the requester and the reviewers. The landing's `recent_requests` context reads through it too, taking the visitor as `Depends("scope")`. The `access_request` and `entries` contexts and the `audit_meta` callable of section 11 all declare the same parameter, and `entries` reads the trail off `access_request.audit_entries`. The segment is not `[int:request]` because the resolver reserves `request` for the `HttpRequest` itself.
 
-The correlation column on `AuditEntry.request` is populated on two rows: the `receipt_issued` row the service writes with the request, and the backend's **dispatched** row of the final step. The wizard's `done` calls `note_filing(request, access_request)` right after `create_access_request(...)`, which sets `request.filed_request_id` through the typed `FilingRequest`, and `AuditedFormActionBackend.dispatch` reads that attribute after `super()` returns. The value lives exactly as long as the request object, so nothing can leak it into a later dispatch the way a session key left behind by a failed response would. The backend reads the wizard step the same way, from the public `next.forms.form_origin(request).url_kwargs`, the origin match the dispatcher already resolved and memoised on the request. Signal-channel rows stay unlinked by design, because the signal channel sees only the kwargs the signal ships, and `AccessRequest.id` is not among them.
+The correlation column on `AuditEntry.request` is populated on two rows: the `receipt_issued` row the service writes with the request, and the backend's **dispatched** row of the final step. The wizard's `done` calls `note_filing(request, access_request, pass_id=self.pass_id)` right after `create_access_request(...)`, which sets `filed_request_id` and `filed_pass_id` on the request through the typed `FilingRequest`, and `AuditedFormActionBackend.dispatch` reads both attributes after `super()` returns. The value lives exactly as long as the request object, so nothing can leak it into a later dispatch the way a session key left behind by a failed response would. The backend reads the wizard step the same way, from the public `next.forms.form_origin(request).url_kwargs`, the origin match the dispatcher already resolved and memoised on the request. Signal-channel rows stay unlinked by design, because the signal channel sees only the kwargs the signal ships, and `AccessRequest.id` is not among them.
+
+`self.pass_id` names the pass through the wizard the request was filed from. It stays the same when a refused last step is sent again and changes with the next pass, and `done` completes once under it. Two requests with the same answers therefore show two passes in the log when somebody filled the wizard in twice. The row keeps the id in its `payload`, and the summary column prints the first characters. A second press that gets the first answer runs no `done`, so its `dispatched` row names neither a request nor a pass.
 
 ### 7. Wizard backend, not hidden form fields
 
@@ -258,6 +260,18 @@ Each step posts only its visible fields plus the framework's hidden `_next_form_
 Two options earn the swap for a flow that carries names, emails, and free-text reasons. `CACHE_ALIAS` sends drafts to `CACHES["wizards"]`, a store of their own rather than the application cache, so clearing one does not clear the other. `TIMEOUT` gives every draft a half-hour lifetime that a session cookie would not enforce on its own. The drafts of a visitor sit in one table under a key that holds a digest of the session key, capped by `MAX_DRAFTS` and keyed inside by storage id, so `SessionMiddleware` still names the bucket even though nothing is stored in the session itself.
 
 The effect on the page is the same either way: on `GET` of step 2 the team summary already reads "Computing", which is what `tests/test_integration.py::TestSessionResume` asserts. `TestCacheBackedDrafts` adds the storage half. The bucket is stored in the `wizards` alias, stays out of `default`, and is emptied once `done` runs.
+
+A filed pass is remembered in a third store. The framework claims a pass before `done` runs and keeps the answer, which is how the second press of section 4b gets the redirect of the first:
+
+```python
+# config/settings.py
+"FORM_RUN_BACKEND": {
+    "BACKEND": "next.forms.CacheFormRunBackend",
+    "OPTIONS": {"CACHE_ALIAS": "runs"},
+},
+```
+
+The backend is the default one and only its cache differs. In the application cache a `cache.clear()` would forget which passes are filed, and `LocMemCache` drops entries past 300, so `CACHES["runs"]` stands apart with a `MAX_ENTRIES` of its own. The options left out keep their defaults. `TestOutdatedPage` clears the application cache between two presses and still finds one request.
 
 ### 8. The audit log: a GET filter, a list that pages by cursor, totals that load when seen
 
@@ -380,7 +394,7 @@ The page module did not change for routing or steps. The only Python edit is the
 def done(self, request, cleaned_data):
     fields = {k: v for k, v in cleaned_data.items() if k != POLICY_FIELD}
     access_request = create_access_request(**fields)
-    note_filing(request, access_request)
+    note_filing(request, access_request, pass_id=self.pass_id)
     trail = page_reverse(
         "request/[int:access_request]/audit", access_request=access_request.pk
     )
@@ -392,7 +406,7 @@ def done(self, request, cleaned_data):
     )
 ```
 
-`note_filing` names the filed request on the request object for the backend audit row, so the correlation column stays populated without a session write.
+`note_filing` names the filed request and its pass on the request object for the backend audit row, so the correlation column stays populated without a session write.
 
 Both entry points into the wizard carry the same opener attributes: the landing page's `Start a new request` button and the topbar's `Start request` link. A plain link to `/request/identity/` would run the wizard as its own page, and there the final step's `layer.close` has no modal to close, so the operator would stay on step three with the request already created. The standalone page stays the no-JS path, where the fallback redirect lands the same flow on the result.
 

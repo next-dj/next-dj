@@ -264,6 +264,21 @@ class SingleBackendManager[T]:
             return type(held)
         return self._resolve(self._select_config())
 
+    def build(self) -> T:
+        """Return a new instance of the configured backend, kept and announced nowhere.
+
+        It is what a check asks, so a constructor that raises is named with its key.
+        """
+        config = self._select_config()
+        klass = self._resolve(config)
+        try:
+            return instantiate_backend(klass, config)
+        except ImproperlyConfigured:
+            raise
+        except Exception as exc:
+            dotted = config.get("BACKEND", self._default)
+            raise SettingBuildError(self._setting, dotted, exc) from exc
+
     def get(self) -> T:
         """Return the configured backend, built once under a double-checked lock.
 

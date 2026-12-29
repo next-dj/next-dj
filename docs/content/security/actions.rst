@@ -87,7 +87,7 @@ The dispatch view of the bundled backend is wrapped in :func:`~django.views.deco
 ``manage.py check`` reports a form action route that no CSRF check guards as :checkcode:`next.forms.E030`.
 A form that arrives twice runs its action once, see :ref:`topics-forms-actions-repeats`.
 That guard protects a visitor from an accident and is no access control.
-The number in ``_next_form_run`` comes from the client, who sends a new one, or none, to run the action again.
+The number in ``_next_form_number`` comes from the client, who sends a new one, or none, to run the action again.
 An action that must not repeat for a hostile client checks for it in the database, and a form that draws floods is throttled, see :doc:`/content/howto/rate-limit-form-actions`.
 
 .. _security-actions-run-store:
@@ -106,7 +106,7 @@ The bundled ``CacheFormRunBackend`` writes it to the cache its ``CACHE_ALIAS`` n
   Whoever reads the store can take over that session, which holds no user as the action ends, since a login is never kept.
   A session of the ``signed_cookies`` engine is never stored.
 
-Each entry sits under a SHA-256 digest of the action UID and the number of the form, or of the storage id of a wizard and its run.
+Each entry sits under a SHA-256 digest of the action UID and the number of the form, or of the storage id of a wizard and its pass.
 The answer goes back only to the session, the user, or the browser with the CSRF cookie that sent the form first.
 Anyone else who posts the number learns that the form was submitted and nothing more.
 A repeat of a redirect or of a stored body of a form answers before the page and the guards are asked again, since the first press may have taken the right away.

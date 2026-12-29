@@ -13,7 +13,7 @@ from django.test.utils import CaptureQueriesContext
 from notes.models import Note, Tenant
 from notes.themes import DEFAULT_ACCENT
 
-from next.testing import assert_metadata, envelope_of
+from next.testing import assert_metadata, envelope_of, find_form, hidden_fields
 
 
 pytestmark = pytest.mark.django_db
@@ -448,6 +448,39 @@ class TestNoteCreate:
         )
         assert Note.objects.filter(tenant=acme, title="Globex only").count() == 0
         assert Note.objects.filter(tenant=globex, title="Globex only").count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("action", "path"),
+    [
+        pytest.param("note_create_form", "/notes/new/", id="create"),
+        pytest.param("note_edit_form", "/notes/{pk}/edit/", id="edit"),
+    ],
+)
+@override_settings(DEBUG=False)
+def test_a_refused_repeat_says_why_beside_the_form(
+    next_client: NextClient, acme_note: Note, action: str, path: str
+) -> None:
+    origin = path.format(pk=acme_note.pk)
+    page = next_client.get(origin, HTTP_X_TENANT="acme").content.decode()
+    old = hidden_fields(find_form(page, contains='name="title"'))
+
+    saved, refused = [
+        next_client.post_action(
+            action,
+            {**old, "title": title, "body": ""},
+            origin=origin,
+            HTTP_X_TENANT="acme",
+        )
+        for title in ("First", "Second")
+    ]
+
+    assert saved.status_code == 302
+    form = find_form(refused.content.decode(), contains='value="Second"')
+    assert "This form has already been submitted." in form
+    assert Note.objects.filter(title="First").exists()
+    assert not Note.objects.filter(title="Second").exists()
 
 
 class TestTenantStaticServe:

@@ -18,10 +18,16 @@ from next.forms.manager import (
     resolve_component_anchor,
     resolve_page_anchor,
 )
+from next.forms.markers import BoundForm
 from next.forms.passes import WIZARD_FIELD_NAME, shown_token
-from next.forms.runs import RUN_FIELD_NAME, shown_number
+from next.forms.runs import NUMBER_FIELD_NAME, shown_number
 from next.forms.transport import TRANSPORT_ATTR
-from next.forms.uid import ORIGIN_FIELD_NAME, current_origin_path, posted_origin_path
+from next.forms.uid import (
+    KEY_FIELD_NAME,
+    ORIGIN_FIELD_NAME,
+    current_origin_path,
+    posted_origin_path,
+)
 from next.forms.widgets import bind_component_widgets
 from next.reads import Reading, Reads, opaque, own_reads
 from next.seeding import (
@@ -35,12 +41,12 @@ from next.seeding import (
     RenderFrame,
     ambient_frame,
 )
-from next.wire import ACTION_ATTR
+from next.wire import ACTION_ATTR, CSRF_FIELD, KEY_ATTR
 
 
-_CSRF_INPUT: Final = '<input type="hidden" name="csrfmiddlewaretoken" value="{}">'
+_CSRF_INPUT: Final = f'<input type="hidden" name="{CSRF_FIELD}" value="{{}}">'
 _HIDDEN_INPUT: Final = '<input type="hidden" name="{}" value="{}">'
-_RUN_INPUT: Final = f'<input type="hidden" name="{RUN_FIELD_NAME}" value="%s">'
+_NUMBER_INPUT: Final = f'<input type="hidden" name="{NUMBER_FIELD_NAME}" value="%s">'
 """The number of the form, whose letters, digits and hyphens need no escaping."""
 
 _IN_PLACE: Final = frozenset({"", "_self"})
@@ -138,14 +144,20 @@ class FormNode(template.Node):
             raise ImproperlyConfigured(msg)
         return cast("HttpRequest", request)
 
+    def _key(self, context: template.Context) -> str | None:
+        """Return the `key` of this form among repeated ones, `None` for none."""
+        expression = self.partial_attrs.get(KEY_ATTR)
+        return None if expression is None else str(expression.resolve(context))
+
     def _build_hidden_inputs(
         self,
         context: template.Context,
         request: "HttpRequest",
         meta: "ActionMeta | None",
         wizard: "FormWizard | None",
+        key: str | None,
     ) -> str:
-        """Build the CSRF, origin and run inputs, omitting a deferred CSRF token.
+        """Build the CSRF, origin, key and number inputs, a deferred CSRF token aside.
 
         Without the field Django reads the token from the header the runtime sends.
         """
@@ -154,12 +166,14 @@ class FormNode(template.Node):
             inputs.append(format_html(_CSRF_INPUT, get_token(request)))
         origin = posted_origin_path(request) or current_origin_path(request)
         inputs.append(format_html(_HIDDEN_INPUT, ORIGIN_FIELD_NAME, origin))
+        if key is not None:
+            inputs.append(format_html(_HIDDEN_INPUT, KEY_FIELD_NAME, key))
         shown = None if wizard is None else shown_token(wizard)
         if shown is not None:
             inputs.append(format_html(_HIDDEN_INPUT, WIZARD_FIELD_NAME, shown))
         elif self._runs_once(context, meta):
             uid = None if meta is None else meta.uid
-            inputs.append(_RUN_INPUT % shown_number(request, uid))
+            inputs.append(_NUMBER_INPUT % shown_number(request, uid, key))
         return "\n".join(inputs)
 
     def _runs_once(self, context: template.Context, meta: "ActionMeta | None") -> bool:
@@ -229,7 +243,10 @@ class FormNode(template.Node):
                 action_name, page_path=anchor_path
             )
 
+        key = self._key(context)
         form_obj = context.get(action_name)
+        if isinstance(form_obj, BoundForm):
+            form_obj = form_obj.shown_under(key)
         if form_obj and hasattr(form_obj, "form"):
             form_instance = form_obj.form
             wizard_instance = getattr(form_obj, "wizard", None)
@@ -260,7 +277,7 @@ class FormNode(template.Node):
             context, resolved_action_url, meta, form_instance
         )
         hidden_inputs = self._build_hidden_inputs(
-            context, request, meta, wizard_instance
+            context, request, meta, wizard_instance, key
         )
 
         push_kwargs: dict[str, object] = {_FORM: form_instance}

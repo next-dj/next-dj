@@ -295,7 +295,7 @@ The lease.
 
 ``finish(slot, value, record, at_least=0)``.
    Replaces the claim of ``value`` with ``record``, and leaves the slot alone when another request took it after the lease.
-   The record stays for the time of the backend, or for ``at_least`` seconds when that is longer, as a wizard asks for its runs.
+   The record stays for the time of the backend, or for ``at_least`` seconds when that is longer, as a wizard asks for its passes.
    The method also comes for a slot nobody claimed, which takes it, as the body a ``done`` answered with is kept under one.
    The method runs a second time for one ``value`` when the action returned a ``TemplateResponse``, whose body exists only after the view.
 
@@ -322,22 +322,34 @@ The test below checks ``RefusingFormRunBackend`` on a page ``/orders/new/`` whos
 
    from shop.models import Order
 
-   from next.testing import NextClient, find_form, hidden_fields, override_next_settings
+   from next.signals import action_refused
+   from next.testing import (
+       NextClient,
+       capture_signals,
+       find_form,
+       hidden_fields,
+       override_next_settings,
+   )
 
-   def test_a_second_press_is_refused(db) -> None:
+   def test_a_second_press_is_refused(db, django_capture_on_commit_callbacks) -> None:
        client = NextClient()
        html = client.get("/orders/new/").content.decode()
        data = {**hidden_fields(find_form(html)), "email": "ada@example.com"}
        backend = {"BACKEND": "shop.runs.RefusingFormRunBackend", "OPTIONS": {}}
        with override_next_settings(FORM_RUN_BACKEND=backend):
-           first = client.post_action("order_form", data, origin="/orders/new/")
-           again = client.post_action("order_form", data, origin="/orders/new/")
+           with django_capture_on_commit_callbacks(execute=True):
+               first = client.post_action("order_form", data, origin="/orders/new/")
+           with capture_signals(action_refused) as refusals:
+               client.post_action("order_form", data, origin="/orders/new/")
        assert first.status_code == 302
-       assert again["X-Next-Form"] == "invalid"
+       assert [event.kwargs["error"].code for event in refusals.events] == ["finished"]
        assert Order.objects.count() == 1
 
+The first press counts as finished once its transaction commits, which the ``db`` fixture never does.
+``django_capture_on_commit_callbacks`` stands in for the commit, and without it every backend refuses the second press with the code ``running``.
+
 ``post_action`` sends no number of its own, so a test that leaves ``hidden_fields`` out runs the action on every call.
-``manage.py check`` reports a ``BACKEND`` that does not import as :checkcode:`next.forms.E039` and a class outside the family as :checkcode:`next.forms.E040`.
+``manage.py check`` reports a ``BACKEND`` that does not import as :checkcode:`next.forms.E039`, a class outside the family as :checkcode:`next.forms.E040`, and a class that leaves an abstract method open or whose constructor raises as :checkcode:`next.forms.E041`.
 
 See also
 --------

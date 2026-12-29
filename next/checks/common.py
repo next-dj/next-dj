@@ -98,8 +98,13 @@ def cache_ceiling(alias: str) -> int | None:
     if klass is None or not issubclass(klass, _CULLING):
         return None
     options = config.get("OPTIONS")
-    named = options.get("MAX_ENTRIES") if isinstance(options, Mapping) else None
-    return named if isinstance(named, int) else DEFAULT_CEILING
+    inner = options if isinstance(options, Mapping) else {}
+    # Django takes both names, and any text `int` reads, over its default.
+    named: Any = config.get("max_entries", inner.get("MAX_ENTRIES"))
+    try:
+        return int(named)
+    except (TypeError, ValueError):
+        return DEFAULT_CEILING
 
 
 def _class_fault(klass: type) -> CacheFault | None:

@@ -633,6 +633,40 @@ class TestFrozenMergedValuesAreReadUnchanged:
                 config["OPTIONS"]["flag"] = False
 
 
+class _RaisingBackend(AlphaBackend):
+    """A member whose constructor asks for an option its entry left out."""
+
+    def __init__(self, config) -> None:
+        """Read the option the entry never names."""
+        super().__init__(config)
+        self.table = config["OPTIONS"]["TABLE"]
+
+
+class TestSingleBackendManagerBuild:
+    """A check builds the backend anew and leaves the one a request reads alone."""
+
+    def test_it_is_kept_and_announced_nowhere(self) -> None:
+        signal, recorder = Signal(), _Recorder()
+        signal.connect(recorder, weak=False)
+        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": ALPHA}}):
+            manager = SingleBackendManager(
+                _DICT_SETTING, base=FakeBackend, signal=signal
+            )
+            assert type(manager.build()) is AlphaBackend
+            assert (manager.peek(), recorder.calls) == (None, [])
+
+    def test_a_raising_constructor_is_named_with_its_key(self) -> None:
+        entry = {"BACKEND": f"{__name__}._RaisingBackend"}
+        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: entry}):
+            manager = SingleBackendManager(_DICT_SETTING, base=FakeBackend)
+            with pytest.raises(SettingBuildError, match="KeyError: 'OPTIONS'") as told:
+                manager.build()
+        assert (told.value.setting, told.value.dotted) == (
+            _DICT_SETTING,
+            entry["BACKEND"],
+        )
+
+
 class TestSingleBackendManagerSignal:
     """The one-backend families announce their load the way the list ones do."""
 

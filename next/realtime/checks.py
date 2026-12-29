@@ -11,12 +11,13 @@ from next.checks.urlconfs import in_urlconf
 from next.conf.checks import errors_for_unknown_keys
 from next.conf.scopes import scope_value
 from next.conf.settings import user_settings
+from next.conf.shapes import options_given
 from next.discovery import get_route_manager
 from next.pages.loaders import load_python_module_memo
 from next.pages.scan import iter_existing_scanned_pages
 from next.urlconfs import Urlconf, routed_views, served_urlconfs
 
-from .backends import BrokerBackend, MemoryBroker, valid_broker_options
+from .backends import BrokerBackend, MemoryBroker
 from .binding import binding_class
 from .codes import (
     E_REALTIME_BROKER_BACKEND_INVALID,
@@ -541,10 +542,10 @@ def _broker_errors(broker: Mapping[str, object]) -> list[CheckMessage]:
     )
     backend_class = _broker_class(broker)
     options = broker.get("OPTIONS")
-    if not valid_broker_options(options):
+    if not options_given(options):
         errors.append(
             E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING.emit(
-                f"{_PREFIX}['BROKER']['OPTIONS'] must be a mapping.", obj=settings
+                f"{_PREFIX}['BROKER']['OPTIONS'] must be a dict.", obj=settings
             )
         )
     if backend_class is not None:

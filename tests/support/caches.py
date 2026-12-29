@@ -42,6 +42,13 @@ def store_json(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(store, "set", through_json)
 
 
+def swallow_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the default cache answer as a client that hides a server that is down."""
+    store = caches["default"]
+    for name, answer in (("add", False), ("get", None), ("set", None)):
+        monkeypatch.setattr(store, name, lambda *_args, _answer=answer: _answer)
+
+
 def assert_bounded_by_insert_age[S](
     install: Callable[[int], Sequence[BoundedCache[Any, Any]]],
     read: Callable[[S], object],

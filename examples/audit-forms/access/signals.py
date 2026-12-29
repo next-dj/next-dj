@@ -61,7 +61,7 @@ def _on_form_validation_failed(
 def _on_action_refused(
     action_name: str, error: ValidationError, step: str | None, **kwargs: object
 ) -> None:
-    """Record one signal-sourced row per valid submission the server turned down.
+    """Record one signal-sourced row per submission refused past the checks of its form.
 
     A refusal of the wizard or the service names its fields or its code, never both.
     """

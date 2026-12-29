@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Final
 from django.conf import settings
 
 from next.conf.router import router_enabled
-from next.identity import in_cookie, signings
+from next.identity import in_cookie, session_ended, signings
 from next.partial.headers import ROUTER
 from next.requests import held_next, next_of
 from next.router.signals import router_cleared
@@ -60,7 +60,7 @@ def _cycled(request: HttpRequest, session: object) -> bool:
 
     A signed-cookie session names its data, so its key moves on every write.
     """
-    if signings(request):
+    if signings(request) or session_ended(request):
         return True
     sent = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
     if sent is None or getattr(session, "session_key", None) == sent:

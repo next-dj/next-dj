@@ -29,7 +29,17 @@ class _Frame:
     A transaction to come opens at the first statement of kind `opens`, a subtree never.
     """
 
-    __slots__ = ("acted", "block", "broken", "depth", "inside", "opened", "opens")
+    __slots__ = (
+        "acted",
+        "block",
+        "broken",
+        "depth",
+        "inside",
+        "kept",
+        "lost",
+        "opened",
+        "opens",
+    )
 
     def __init__(
         self,
@@ -38,14 +48,20 @@ class _Frame:
         inside: bool,
         opens: StatementKind | None,
         opened: Callable[[], None] | None,
+        lost: Callable[[], None] | None,
     ) -> None:
-        """Record the atomic depth, the kind that opens it and what runs as it opens."""
+        """Record the atomic depth, the kind that opens it and what runs as it opens.
+
+        `lost` runs as a database error the subtree caught takes its writes back.
+        """
         self.depth = depth
         self.inside = inside
         self.opens = opens
         self.opened = opened
+        self.lost = lost
         self.acted = False
         self.broken = False
+        self.kept = False
         self.block: transaction.Atomic | None = None
 
     @property
@@ -257,16 +273,43 @@ class _Guard:
     def settle(self, frame: _Frame, *, failed: bool) -> None:
         """Keep or undo what the frame did here, then stop watching it.
 
-        A rollback that leaves the transaction doomed did not hold, the subtree broke.
+        Blocks leave innermost first, so a kept one waits for each savepoint taken after
+        its own. A component drawn around a page boundary holds one, as it opens after
+        the level of the page and closes later. An error caught by then dooms that one,
+        unless a block of the project is open inside it and takes the error itself.
         """
-        if self._lazy(frame) and self._doomed():
+        around = self.frames[self.frames.index(frame) + 1 :]
+        try:
+            if frame.holds and not failed:
+                inside = [other for other in around if other.holds]
+                blocks = self.connection.atomic_blocks
+                if inside and self._doomed() and blocks[-1] is inside[-1].block:
+                    self._lose(inside.pop())
+                if inside:
+                    frame.kept = True
+                    return
+            self._close(frame, around, failed=failed)
+        finally:
+            inner = next((held for held in reversed(self.frames) if held.holds), None)
+            if inner is not None and inner.kept:
+                self.settle(inner, failed=False)
+
+    def _close(self, frame: _Frame, around: list[_Frame], *, failed: bool) -> None:
+        """Leave the block of `frame`, the subtrees `around` it going on without it.
+
+        A rollback that leaves the transaction doomed did not hold, the subtree broke. A
+        block kept while it is doomed rolls back all the same, so its work is lost.
+        """
+        doomed = self._doomed()
+        if self._lazy(frame) and doomed:
             frame.broken = True
         block = frame.block
-        around = self.frames[self.frames.index(frame) + 1 :]
         try:
             if block is not None:
                 if failed:
                     self._unwind(around)
+                elif doomed and frame.lost is not None:
+                    frame.lost()
                 block.__exit__(Exception if failed else None, None, None)
                 frame.broken = frame.broken or (failed and self._doomed())
         finally:
@@ -274,21 +317,30 @@ class _Guard:
             if not frame.acted:
                 self.pending -= 1
         if around:
-            self._outlive(around)
+            self._outlive([other for other in around if other in self.frames])
 
     def _unwind(self, around: list[_Frame]) -> None:
         """Undo the blocks subtrees opened after a failed one took, so they wait again.
 
-        A component drawn around a page boundary opens after its level and closes later.
+        One that is kept already goes for good.
         """
         for frame in reversed(around):
-            block, frame.block = frame.block, None
-            if block is not None:
-                block.__exit__(Exception, None, None)
-            frame.broken = False
-            if frame.acted:
-                frame.acted = False
-                self.pending += 1
+            self._lose(frame)
+            if frame.kept:
+                self.frames.remove(frame)
+                self.pending -= 1
+
+    def _lose(self, frame: _Frame) -> None:
+        """Undo the block of an open subtree, which then waits for a statement again."""
+        block, frame.block = frame.block, None
+        if block is not None:
+            block.__exit__(Exception, None, None)
+            if frame.lost is not None:
+                frame.lost()
+        frame.broken = False
+        if frame.acted:
+            frame.acted = False
+            self.pending += 1
 
     def _outlive(self, around: list[_Frame]) -> None:
         """Let the first subtree left open hold a savepoint once none around it does."""
@@ -331,16 +383,18 @@ class _Watch:
     A subtree outside a transaction still nests in a transaction to come.
     """
 
-    __slots__ = ("entries", "opened", "opens")
+    __slots__ = ("entries", "lost", "opened", "opens")
 
     def __init__(
         self,
         opens: StatementKind | None = None,
         opened: Callable[[], None] | None = None,
+        lost: Callable[[], None] | None = None,
     ) -> None:
         """Start covering no connection."""
         self.opens = opens
         self.opened = opened
+        self.lost = lost
         self.entries: dict[BaseDatabaseWrapper, tuple[_Guard, _Frame]] = {}
 
     def cover(self, session: "_Session", connection: BaseDatabaseWrapper) -> None:
@@ -350,7 +404,9 @@ class _Watch:
             return
         guard = session.guard(connection)
         depth = len(connection.atomic_blocks)
-        frame = _Frame(depth, inside=inside, opens=self.opens, opened=self.opened)
+        frame = _Frame(
+            depth, inside=inside, opens=self.opens, opened=self.opened, lost=self.lost
+        )
         guard.push(frame)
         self.entries[connection] = (guard, frame)
 
@@ -515,12 +571,18 @@ class LazySavepoint:
     It opens no transaction, it takes a savepoint in one open or to come on `aliases`.
     """
 
-    __slots__ = ("_aliases", "_closed", "_session", "_thread", "_watch")
+    __slots__ = ("_aliases", "_closed", "_lost", "_session", "_thread", "_watch")
 
     _session: _Session
 
-    def __init__(self, aliases: Iterable[str]) -> None:
-        """Hold the aliases in or awaiting a transaction the subtree nests in."""
+    def __init__(
+        self, aliases: Iterable[str], lost: Callable[[], None] | None = None
+    ) -> None:
+        """Hold the aliases in or awaiting a transaction the subtree nests in.
+
+        `lost` runs as a database error the subtree caught takes its writes back.
+        """
+        self._lost = lost
         self._aliases = tuple(dict.fromkeys(aliases))
         self._watch = self._watching()
         self._closed = False
@@ -561,7 +623,7 @@ class LazySavepoint:
         return not self._watch.broken
 
     def _watching(self) -> _Watch:
-        return _Watch()
+        return _Watch(lost=self._lost)
 
     def _close(self, *, failed: bool) -> None:
         if self._closed:

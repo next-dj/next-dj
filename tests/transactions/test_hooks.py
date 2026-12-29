@@ -1,6 +1,7 @@
 import contextlib
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextvars import Context, copy_context
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -17,6 +18,7 @@ from next.transactions import (
     on_rollback,
     request_atomic,
 )
+from next.transactions.hooks import leave_block, part_hooks
 from next.transactions.savepoints import WRITES
 
 
@@ -179,6 +181,28 @@ class TestRollbackHooks:
         assert seen == [False]
         assert Group.objects.filter(name="undone").exists()
 
+    @pytest.mark.parametrize("mode", [True, WRITES, False])
+    @pytest.mark.parametrize("around", [nullcontext, transaction.atomic])
+    def test_every_mode_runs_them_as_the_block_raises(
+        self, mode: AtomicMode, around: Callable[[], AbstractContextManager[object]]
+    ) -> None:
+        events: list[str] = []
+        undo = partial(on_rollback, partial(events.append, "undone"))
+        with around(), pytest.raises(LookupError):
+            _run(Mock(), undo, _write, _raise, mode=mode)
+        assert events == ["undone"]
+        assert _written() is (mode is False)
+
+    @pytest.mark.parametrize("mode", [True, WRITES, False])
+    def test_a_rollback_around_the_block_runs_none(self, mode: AtomicMode) -> None:
+        events: list[str] = []
+        undo = partial(on_rollback, partial(events.append, "undone"))
+        with transaction.atomic():
+            _run(Mock(), undo, _write, mode=mode)
+            transaction.set_rollback(True)
+        assert events == []
+        assert not _written()
+
     def test_a_commit_that_fails_runs_them(self) -> None:
         events: list[str] = []
         undo = partial(on_rollback, partial(events.append, "undone"))
@@ -226,9 +250,59 @@ class TestRollbackHooks:
         _run(Mock(), caught)
         assert events == []
 
+    @pytest.mark.parametrize(
+        ("ending", "ran"),
+        [
+            pytest.param(lambda: None, ["third", "second"], id="kept"),
+            pytest.param(_raise, ["last", "third", "second", "first"], id="undone"),
+        ],
+    )
+    def test_the_hooks_of_an_undone_part_run_whatever_the_block_does(
+        self, ending: Callable[[], object], ran: list[str]
+    ) -> None:
+        events: list[str] = []
+        inside: list[list[str]] = []
+
+        def part() -> None:
+            undo = part_hooks()
+            on_rollback(partial(events.append, "second"))
+            on_rollback(partial(events.append, "third"))
+            undo()
+            inside.append([*events])
+
+        with contextlib.suppress(LookupError):
+            _run(
+                Mock(),
+                partial(on_rollback, partial(events.append, "first")),
+                part,
+                partial(on_rollback, partial(events.append, "last")),
+                ending,
+            )
+        assert inside == [[]]
+        assert events == ran
+
+    def test_a_part_outside_a_block_has_nothing_to_undo(self) -> None:
+        assert part_hooks() is None
+
     def test_a_hook_outside_a_block_is_refused(self) -> None:
         with pytest.raises(TransactionManagementError, match="takes rollback hooks"):
             on_rollback(_raise)
+
+    def test_a_context_that_outlives_the_block_takes_no_hook(self) -> None:
+        copies: list[Context] = []
+        _run(Mock(), lambda: copies.append(copy_context()))
+        with pytest.raises(TransactionManagementError, match="takes rollback hooks"):
+            copies[0].run(on_rollback, _raise)
+        assert copies[0].run(part_hooks) is None
+
+    def test_a_context_that_left_the_block_takes_no_hook(self) -> None:
+        def leave() -> None:
+            context = copy_context()
+            context.run(leave_block)
+            with pytest.raises(TransactionManagementError):
+                context.run(on_rollback, _raise)
+
+        _run(Mock(), leave)
 
 
 def _nothing() -> None:

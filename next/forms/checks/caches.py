@@ -1,6 +1,5 @@
 """System checks for the caches that hold form runs and wizard drafts."""
 
-import logging
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -10,11 +9,9 @@ from django.conf import settings
 from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
-from next.backends import SingleBackendManager, instantiate_backend
+from next.backends import SingleBackendManager
 from next.checks import NEXT, CheckCode, register
 from next.checks.common import DEFAULT_CEILING, CacheFault, cache_ceiling, cache_fault
-from next.conf import next_framework_settings
-from next.errors import SettingShapeError
 from next.forms.codes import (
     E_FORMS_CACHE_MISSING,
     W_FORMS_CACHE_DUMMY,
@@ -22,18 +19,10 @@ from next.forms.codes import (
     W_FORMS_CACHE_SMALL,
 )
 from next.forms.drafts import WIZARD_OPTIONS, CacheFormWizardBackend
-from next.forms.runs import (
-    RUN_BACKEND_KEY,
-    RUN_OPTIONS,
-    CacheFormRunBackend,
-    run_backend_manager,
-)
-from next.forms.wizard import WIZARD_BACKEND_KEY, wizard_backend_manager
+from next.forms.runs import RUN_OPTIONS, CacheFormRunBackend, run_backend_manager
+from next.forms.wizard import wizard_backend_manager
 
 from .sources import iter_registered_actions
-
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,33 +101,22 @@ _NOT_SHARED: Final[Mapping[CacheFault, tuple[CheckCode, str]]] = MappingProxyTyp
 type _Caching = type[CacheFormRunBackend | CacheFormWizardBackend]
 
 
-def _alias_of[T](
-    manager: SingleBackendManager[T], setting: str, base: _Caching
-) -> str | None:
-    """Return the alias the backend under `setting` caches in, `None` for no `base`.
+def _alias_of[T](manager: SingleBackendManager[T], base: _Caching) -> str | None:
+    """Return the alias the backend of `manager` caches in, `None` for no `base`.
 
     A subclass may name its cache by itself, so the one configured is built and asked.
+    One that does not build is `next.forms.E041`.
     """
     try:
-        klass = manager.backend_class()
+        built = manager.build()
     except ImproperlyConfigured:
         return None
-    if not issubclass(klass, base):
-        return None
-    try:
-        return instantiate_backend(
-            klass, getattr(next_framework_settings, setting)
-        ).cache_alias
-    except SettingShapeError:
-        return None
-    except Exception:
-        logger.exception("%s names no cache of its own to check", klass.__name__)
-        return None
+    return getattr(built, "cache_alias", None) if isinstance(built, base) else None
 
 
 def _claim_alias() -> str | None:
     """Return the alias the runs of the forms are claimed in, `None` for no cache."""
-    return _alias_of(run_backend_manager, RUN_BACKEND_KEY, CacheFormRunBackend)
+    return _alias_of(run_backend_manager, CacheFormRunBackend)
 
 
 def _cache_uses() -> Iterator[CacheUse]:
@@ -149,9 +127,7 @@ def _cache_uses() -> Iterator[CacheUse]:
     claims = _claim_alias()
     if claims is not None:
         yield CacheUse(RUN_OPTIONS, claims, _CLAIMS)
-    drafts = _alias_of(
-        wizard_backend_manager, WIZARD_BACKEND_KEY, CacheFormWizardBackend
-    )
+    drafts = _alias_of(wizard_backend_manager, CacheFormWizardBackend)
     if drafts is not None:
         yield CacheUse(WIZARD_OPTIONS, drafts, _DRAFTS)
 

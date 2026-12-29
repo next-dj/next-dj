@@ -9,7 +9,10 @@
     <div class="space-y-6">
       {% component "chapter_table" chapters=manuscript.chapters words=manuscript.words %}
 
-      {% form "add_chapter_form" zone="manuscript" %}
+      {% form "add_chapter_form" zone="manuscript" class="space-y-3" %}
+        {% for error in form.non_field_errors %}
+          {% component "alert" variant="destructive" text=error %}
+        {% endfor %}
         <div class="grid gap-3 sm:grid-cols-[1fr_10rem_auto] sm:items-end">
           {% #component "field" label="Chapter title" for_id="id_title" error=form.title.errors.0 %}
             {% #slot "control" %}{{ form.title }}{% /slot %}

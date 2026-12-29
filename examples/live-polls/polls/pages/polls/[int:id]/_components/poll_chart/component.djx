@@ -41,6 +41,9 @@
     </p>
     {% form "vote_form" %}
       <div class="mt-3 grid gap-2">
+        {% for error in form.non_field_errors %}
+          {% component "alert" variant="destructive" text=error %}
+        {% endfor %}
         <input type="hidden" name="poll" value="{{ results.poll_id }}">
         <div class="grid gap-2 sm:grid-cols-2">
           {% for choice in results.choices %}

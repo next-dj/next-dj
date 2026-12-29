@@ -197,20 +197,19 @@ class TestCheckFormCaches:
             assert check_ids(check_form_caches()) == expected
 
     @pytest.mark.parametrize(
-        ("backend", "options", "logged"),
+        ("backend", "options"),
         [
-            pytest.param(f"{_HERE}.Unbuilt", {}, ["Unbuilt"], id="does-not-build"),
-            pytest.param(f"{_HERE}.Nameless", {}, ["Nameless"], id="names-no-alias"),
-            pytest.param(_WIZARD, {"TIMEOUT": -1}, [], id="told-by-another-check"),
+            pytest.param(f"{_HERE}.Unbuilt", {}, id="does-not-build"),
+            pytest.param(f"{_HERE}.Nameless", {}, id="names-no-alias"),
+            pytest.param(_WIZARD, {"TIMEOUT": -1}, id="misfit-option"),
         ],
     )
     def test_a_backend_that_answers_no_alias(
-        self, caplog, backend: str, options: dict[str, object], logged: list[str]
+        self, backend: str, options: dict[str, object]
     ) -> None:
         entry = {"BACKEND": backend, "OPTIONS": options}
         with override_next_settings(FORM_WIZARD_BACKEND=entry):
             assert check_form_caches() == []
-        assert [record.args[0] for record in caplog.records] == logged
 
     def test_a_check_announces_no_backend(self) -> None:
         entry = {"BACKEND": _WIZARD, "OPTIONS": {}}
@@ -304,6 +303,27 @@ class TestCheckFormClaimRoom:
                 },
                 100_000,
                 id="raised",
+            ),
+            pytest.param(
+                {
+                    "BACKEND": f"{_DJANGO}.db.DatabaseCache",
+                    "OPTIONS": {"MAX_ENTRIES": "100000"},
+                },
+                100_000,
+                id="raised-by-a-string",
+            ),
+            pytest.param(
+                {"BACKEND": f"{_DJANGO}.db.DatabaseCache", "max_entries": 100_000},
+                100_000,
+                id="raised-beside-the-options",
+            ),
+            pytest.param(
+                {
+                    "BACKEND": f"{_DJANGO}.db.DatabaseCache",
+                    "OPTIONS": {"MAX_ENTRIES": "many"},
+                },
+                300,
+                id="no-number",
             ),
             pytest.param({"BACKEND": _REDIS}, None, id="redis"),
             pytest.param({"BACKEND": "no.such.Cache"}, None, id="no-import"),

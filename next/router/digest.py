@@ -12,11 +12,11 @@ from functools import partial
 from typing import TYPE_CHECKING, Final
 
 from next.forms.passes import WIZARD_FIELD_NAME
-from next.forms.runs import RUN_FIELD_NAME
+from next.forms.runs import NUMBER_FIELD_NAME
 from next.pages.layouts import META, SLOT, ZONE, closing, opening
 from next.partial.zone import ZONE_ATTR
 from next.paths import ANCESTOR_MARK, PAGE_MARK
-from next.wire import CURRENT_ATTR
+from next.wire import CSRF_FIELD, CURRENT_ATTR
 
 from .render import ASSETS_MARK
 
@@ -37,14 +37,16 @@ REGION_STANDIN: Final = "\x00r"
 _REGION_KINDS: Final = (ZONE, META, ASSETS_MARK)
 _QUOTED: Final = re.compile(r"""(?:"[^"]*"|'[^']*')""")
 _NONCE_NAME: Final = "nonce="
-_CSRF_NAME: Final = re.compile(r"""name=["']csrfmiddlewaretoken["']""", re.IGNORECASE)
-_CSRF_HINT: Final = "ddlewareto"
-_CSRF_LEAD: Final = len("name='csrfmi")
+_CSRF_NAME: Final = re.compile(rf"""name=["']{CSRF_FIELD}["']""", re.IGNORECASE)
+_CSRF_CUT: Final = 6
+_CSRF_HINT: Final = CSRF_FIELD[_CSRF_CUT:16]
+"""A run of letters inside the field, rarer in a page than what the name opens with."""
+_CSRF_LEAD: Final = len("name='") + _CSRF_CUT
 _CSRF_VALUE: Final = re.compile(r"""(\svalue=)(?:"[^"]*"|'[^']*')""", re.IGNORECASE)
-_RUN_HINT: Final = 'name="_next_form_'
+_NUMBER_HINT: Final = 'name="_next_form_'
 """What opens the field of a number and of a pass, found without a pattern."""
-_RUN_VALUE: Final = re.compile(
-    rf'(name="(?:{RUN_FIELD_NAME}|{WIZARD_FIELD_NAME})" value=")[^"]*'
+_NUMBER_VALUE: Final = re.compile(
+    rf'(name="(?:{NUMBER_FIELD_NAME}|{WIZARD_FIELD_NAME})" value=")[^"]*'
 )
 """The number a `{% form %}` writes, in the one spelling the tag has for it."""
 _BODY_OPEN: Final = re.compile(r"<body(?![\w:-])", re.IGNORECASE)
@@ -209,10 +211,10 @@ def _masked_csrf(text: str, low: str) -> str:
     return "".join(pieces)
 
 
-def _masked_runs(text: str) -> str:
+def _masked_numbers(text: str) -> str:
     """Return `text` with the number of each form emptied, read from the first form."""
-    lead, hint, rest = text.partition(_RUN_HINT)
-    return lead + _RUN_VALUE.sub(r"\1", hint + rest) if hint else text
+    lead, hint, rest = text.partition(_NUMBER_HINT)
+    return lead + _NUMBER_VALUE.sub(r"\1", hint + rest) if hint else text
 
 
 def normalise(text: str, response_id: str) -> str:
@@ -229,7 +231,7 @@ def normalise(text: str, response_id: str) -> str:
     low = fold(text)
     cut = _without_nonces(text, low)
     cut = _masked_csrf(cut, low if cut is text else fold(cut))
-    cut = _masked_runs(cut)
+    cut = _masked_numbers(cut)
     if CURRENT_ATTR in cut:
         cut = cut.replace(PAGE_MARK, "").replace(ANCESTOR_MARK, "")
     return cut

@@ -36,7 +36,7 @@ COMPLETED: Final[list[dict[str, Any]]] = []
 
 _SHOWN: Final = re.compile(r'id="shown">([^<]*)<')
 _PASS_FIELD: Final = "_next_form_pass"
-_NUMBER_FIELD: Final = "_next_form_run"
+_NUMBER_FIELD: Final = "_next_form_number"
 _FOUND: Final = 302
 _OK: Final = 200
 
@@ -265,6 +265,102 @@ class ChainWizard(FormWizard):
 {_DONE}"""
 """A choice per step from the answer before it, the first of them a swapped step."""
 
+_QUOTE = f"""{_HEAD}
+
+class KindStep(forms.Form):
+    kind = forms.CharField(max_length=10)
+
+
+class SourceStep(forms.Form):
+    source = forms.CharField(max_length=10)
+
+
+class LinkStep(forms.Form):
+    link = forms.CharField(max_length=10)
+
+
+class ConfirmStep(forms.Form):
+    comment = forms.CharField(max_length=10)
+
+
+class QuoteWizard(FormWizard):
+    class Meta:
+        steps: ClassVar = [("kind", KindStep), ("confirm", ConfirmStep)]
+
+    def get_steps(self):
+        answers = self.get_all_cleaned_data()
+        steps = [("kind", KindStep)]
+        if answers.get("kind") == "quote":
+            steps.append(("source", SourceStep))
+        if answers.get("source") == "web":
+            steps.append(("link", LinkStep))
+        return [*steps, ("confirm", ConfirmStep)]
+{_DONE}"""
+"""A step brought in by the answer of a step another answer brought in."""
+
+_SHADE = f"""{_HEAD}
+
+class WordsStep(forms.Form):
+    words = forms.CharField(max_length=20)
+
+
+class ChoiceStep(forms.Form):
+    def __init__(self, *args, name, options, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields[name] = forms.ChoiceField(choices=[(one, one) for one in options])
+
+
+class ShadeWizard(FormWizard):
+    class Meta:
+        steps: ClassVar = [
+            ("words", WordsStep),
+            ("tag", ChoiceStep),
+            ("color", ChoiceStep),
+            ("shade", ChoiceStep),
+        ]
+
+    def get_form_kwargs(self, step):
+        if step == "words":
+            return {{}}
+        answers = self.get_all_cleaned_data()
+        options = {{
+            "tag": answers.get("words", "").split(),
+            "color": [f"{{answers.get('tag')}} red", f"{{answers.get('tag')}} blue"],
+            "shade": [f"light {{answers.get('color')}}"],
+        }}
+        return {{"name": step, "options": options[step]}}
+{_DONE}"""
+"""A choice per step from all the answers before it."""
+
+_RENAME = f"""{_HEAD}
+from functools import cached_property
+
+from django.contrib.auth.models import Group
+
+
+class NameStep(forms.ModelForm):
+    class Meta:
+        model = Group
+        fields: ClassVar = ["name"]
+
+
+class SureStep(forms.Form):
+    sure = forms.CharField(max_length=10)
+
+
+class RenameWizard(FormWizard):
+    class Meta:
+        steps: ClassVar = [("name", NameStep), ("sure", SureStep)]
+
+    @cached_property
+    def group(self):
+        return Group.objects.order_by("pk").first()
+
+    def get_form_kwargs(self, step):
+        return {{"instance": self.group}} if step == "name" else {{}}
+{_DONE}"""
+"""A step that edits a row the page prints beside it."""
+
 _SHARED_CACHE = 'cache = {"public": True, "s_maxage": 300}'
 _AGE = 'cache = {"max_age": 60}'
 
@@ -319,6 +415,9 @@ _PAGES: Final = (
     ("kind/[step]", _KIND, f'{{% zone "steps" %}}{_NOTED}{{% endzone %}}'),
     ("grown/[step]", _GROWN, _body("grown_wizard", _GROWN_SHOWN)),
     ("chain/[step]", _CHAIN, _body("chain_wizard")),
+    ("quote/[step]", _QUOTE, _body("quote_wizard")),
+    ("shade/[step]", _SHADE, _body("shade_wizard")),
+    ("rename/[step]", _RENAME, _body("rename_wizard", "{{ wizard.group.name }}")),
     (
         "lone/[step]",
         _SOLO.replace("page.public()", f"page.public()\n{_SHARED_CACHE}").replace(
@@ -389,8 +488,8 @@ def wizard_site(root: Path, **framework: object) -> Generator[None, None, None]:
         yield
 
 
-def run_token(html: str) -> str | None:
-    """Return the run token the form in `html` carries, `None` for none."""
+def pass_token(html: str) -> str | None:
+    """Return the pass token the form in `html` carries, `None` for none."""
     return hidden_fields(find_form(html)).get(_PASS_FIELD)
 
 
@@ -418,8 +517,8 @@ class StepPage:
 
     @property
     def token(self) -> str | None:
-        """Return the run token the form carries, `None` for none."""
-        return run_token(self.html)
+        """Return the pass token the form carries, `None` for none."""
+        return pass_token(self.html)
 
     @property
     def number(self) -> str | None:

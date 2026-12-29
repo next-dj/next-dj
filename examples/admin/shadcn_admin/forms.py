@@ -1,5 +1,6 @@
 import copy
 import types
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, ClassVar, cast
@@ -113,6 +114,20 @@ def submitted(form: django_forms.BaseModelForm | None) -> dict[str, Any]:
     Without a `form` nothing was posted, so the kwargs are empty and bind nothing.
     """
     return {} if form is None else {"data": form.data, "files": form.files}
+
+
+def keep_refusal(
+    form: django_forms.BaseModelForm,
+    failed: django_forms.BaseModelForm,
+    elsewhere: Iterable[str] = (),
+) -> None:
+    """Carry to the rebuilt `form` what the posted one was refused with.
+
+    Validation reports its own errors again, and those shown `elsewhere` stay there.
+    """
+    known = {*form.non_field_errors(), *elsewhere}
+    if refusal := [text for text in failed.non_field_errors() if text not in known]:
+        form.add_error(None, refusal)
 
 
 def build_inline_formsets(
@@ -366,11 +381,14 @@ class AdminInlineSpec:
         """Build the row form of `instance`, bound when `failed` edits that same row."""
         edited = None if failed is None else failed.instance
         ours = isinstance(edited, self.inline.model) and edited.pk == instance.pk
-        return self.row_form(
+        form = self.row_form(
             **submitted(failed if ours else None),
             instance=instance,
             auto_id=self._auto_id(instance),
         )
+        if ours:
+            keep_refusal(form, failed)
+        return form
 
     def row(self, obj: Model, failed: ParentScopedRow | None = None) -> RelatedRow:
         """Build the editing row of one child, with what `failed` posted for it."""

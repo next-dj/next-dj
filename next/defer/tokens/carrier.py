@@ -11,6 +11,7 @@ from django.http import HttpRequest
 
 from next.partial.headers import BOUNDARY
 from next.utils import request_header
+from next.wire import PLACE_BODY, PLACE_HEADER
 
 
 FIELD: Final = "_nb"
@@ -54,7 +55,7 @@ class TokenCarrier(ABC):
 class HeaderCarrier(TokenCarrier):
     """Carry the token in `X-Next-Boundary`, off access logs and `Referer`."""
 
-    place = "header"
+    place = PLACE_HEADER
     name = BOUNDARY
 
     @override
@@ -65,7 +66,7 @@ class HeaderCarrier(TokenCarrier):
 class BodyCarrier(TokenCarrier):
     """Carry the token in the `_nb` field of a form body, which has no size limit."""
 
-    place = "body"
+    place = PLACE_BODY
     name = FIELD
     methods = ("GET", "HEAD", "POST")
 

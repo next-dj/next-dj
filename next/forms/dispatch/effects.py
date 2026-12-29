@@ -73,7 +73,7 @@ def after_commit(
 def announce(signal: Signal, sender: object, **kwargs: object) -> None:
     """Send `signal` to every receiver, a raising one logged by Django and passed over.
 
-    The action has committed or rolled back by then, so no receiver can change that.
+    A signal tells what the dispatch decided, so no receiver changes its answer.
     """
     if signal.has_listeners(sender):
         signal.send_robust(sender=sender, **kwargs)

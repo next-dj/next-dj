@@ -201,7 +201,7 @@ _STEP = {"name": ("x",), "age": ("30",), "day": ("2026-06-11",), "amount": ("9.5
 
 
 def _draft() -> WizardDraft:
-    return WizardDraft(run="bench").with_step("one", _STEP)
+    return WizardDraft(pass_id="bench").with_step("one", _STEP)
 
 
 class TestBenchCacheWizardBackend:
@@ -209,7 +209,7 @@ class TestBenchCacheWizardBackend:
 
     @staticmethod
     def _request() -> types.SimpleNamespace:
-        return types.SimpleNamespace(session=_FakeSession())
+        return types.SimpleNamespace(session=_FakeSession(), method="POST")
 
     @pytest.mark.benchmark(group="forms.wizard")
     def test_save(self, benchmark) -> None:
@@ -218,7 +218,7 @@ class TestBenchCacheWizardBackend:
         draft = _draft()
 
         def run() -> None:
-            backend.clear(request, "wiz", draft.run)
+            backend.clear(request, "wiz", draft.pass_id)
             backend.save(request, "wiz", draft)
 
         benchmark(run)

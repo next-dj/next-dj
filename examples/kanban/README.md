@@ -194,7 +194,7 @@ The React root follows the framework-island contract. `Next.partial.onMount("#ka
 
 ### 6. The same board with and without JavaScript
 
-`template.djx` renders the whole board server-side: `{% component "column" %}` per column, `{% component "card" %}` per card, and a `{% form "create_card_form" %}` block in every column footer. Without JavaScript the page stays a working board: columns, cards, and one "Add" button per column that posts, redirects, and re-renders. React then mounts into `#kanban-board` and replaces that markup with the same layout driven by `window.Next.context.board`, down to the "New card" input, so the swap is invisible. The root carries `data-next-keep`, so a morph of the surrounding `board` zone in section 12 never walks into the React tree.
+`template.djx` renders the whole board server-side: `{% component "column" %}` per column, `{% component "card" %}` per card, and a `{% form "create_card_form" %}` block in every column footer. Without JavaScript the page stays a working board: columns, cards, and one "Add" button per column that posts, redirects, and re-renders. The form repeats once per column, so it carries `key=column.id`, and a refused card shows its reason in the column it was meant for. React then mounts into `#kanban-board` and replaces that markup with the same layout driven by `window.Next.context.board`, down to the "New card" input, so the swap is invisible. The root carries `data-next-keep`, so a morph of the surrounding `board` zone in section 12 never walks into the React tree.
 
 ### 7. Optimistic move and create with rollback
 

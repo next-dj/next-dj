@@ -222,14 +222,14 @@ The bundled ``SessionFormWizardBackend`` stores the posted data of each step ano
 It reads ``MAX_DRAFTS``, the most drafts one visitor keeps, an integer from 1 defaulting to ``8``.
 The bundled ``CacheFormWizardBackend`` stores drafts in the Django cache instead.
 It reads ``MAX_DRAFTS`` too, ``CACHE_ALIAS``, the cache the drafts live in, defaulting to ``"default"``, and ``TIMEOUT``, the draft expiry in seconds, defaulting to ``SESSION_COOKIE_AGE``.
-A value off its shape, an ``OPTIONS`` that is no dict, an empty or non-string ``CACHE_ALIAS``, a ``MAX_DRAFTS`` below 1, or a ``TIMEOUT`` that is neither an integer from 0 nor ``None``, raises ``ImproperlyConfigured`` when the backend is built and draws :checkcode:`next.conf.E005`.
+A value off its shape, an ``OPTIONS`` that is neither a dict nor ``None``, an empty or non-string ``CACHE_ALIAS``, a ``MAX_DRAFTS`` below 1, or a ``TIMEOUT`` that is neither an integer from 0 nor ``None``, raises ``ImproperlyConfigured`` when the backend is built and draws :checkcode:`next.conf.E005`.
 A key a bundled backend does not read, such as ``CACHE_ALIAS`` on the session backend, draws :checkcode:`next.conf.E001`, while a subclass may read keys of its own.
 The cache checks of `FORM_RUN_BACKEND`_ judge the ``CACHE_ALIAS`` of the drafts too, :checkcode:`next.forms.W025` excepted.
 The claim on the completion of a wizard goes to `FORM_RUN_BACKEND`_ under every wizard backend.
 
 Set ``BACKEND`` to a dotted path that subclasses ``FormWizardBackend`` to swap the persistence layer.
 A project value replaces the default dict whole, as :ref:`ref-settings-merge` describes, so the key names its ``BACKEND`` even when the point of setting it is ``OPTIONS``.
-``manage.py check`` reports a value that is no dict as :checkcode:`next.forms.E009`, a missing or non-string ``BACKEND`` as :checkcode:`next.forms.E016`, a path that does not import as :checkcode:`next.forms.E017`, and a class outside the family as :checkcode:`next.forms.E018`.
+``manage.py check`` reports a value that is no dict as :checkcode:`next.forms.E009`, a missing or non-string ``BACKEND`` as :checkcode:`next.forms.E016`, a path that does not import as :checkcode:`next.forms.E017`, a class outside the family as :checkcode:`next.forms.E018`, and a class that is abstract or whose constructor raises as :checkcode:`next.forms.E041`.
 See :doc:`/content/topics/forms/wizard-backend` for the contract, the revalidation, and a custom backend.
 
 FORM_RUN_BACKEND
@@ -264,7 +264,7 @@ An option the entry leaves out keeps its default.
      - Whole seconds from 1
      - How long the answer of an action waits for a repeat.
        After it the same number runs the action again.
-       The end of a wizard run is kept for ``SESSION_COOKIE_AGE`` when that is longer.
+       The end of a wizard pass is kept for ``SESSION_COOKIE_AGE`` when that is longer.
        A body ``done`` answered with is kept for ``TIMEOUT`` under a slot of its own, and a repeat after that reads ``finished``.
    * - ``LEASE``
      - Whole seconds from 1
@@ -278,9 +278,9 @@ An option the entry leaves out keeps its default.
 Set ``BACKEND`` to a dotted path that subclasses ``FormRunBackend`` to change what a repeat gets, what happens while the store is down, or where the claims live, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
 A project value replaces the default dict whole, as :ref:`ref-settings-merge` describes, so the key names its ``BACKEND`` even when the point of setting it is ``OPTIONS``.
 
-``manage.py check`` reports a value that is no dict as :checkcode:`next.forms.E037`, a missing or non-string ``BACKEND`` as :checkcode:`next.forms.E038`, a path that does not import as :checkcode:`next.forms.E039`, and a class outside the family as :checkcode:`next.forms.E040`.
+``manage.py check`` reports a value that is no dict as :checkcode:`next.forms.E037`, a missing or non-string ``BACKEND`` as :checkcode:`next.forms.E038`, a path that does not import as :checkcode:`next.forms.E039`, a class outside the family as :checkcode:`next.forms.E040`, and a class that is abstract or whose constructor raises as :checkcode:`next.forms.E041`.
 An option off its shape draws :checkcode:`next.conf.E005`, and a key the bundled backend does not read :checkcode:`next.conf.E001`, while a subclass may read keys of its own.
-The backend is built by the first submission, so a broken entry that no check caught raises :exc:`~django.core.exceptions.ImproperlyConfigured` there.
+The first submission builds the backend, and ``manage.py check`` builds one too, so a constructor should open no connection.
 
 The checks below judge the cache of ``CacheFormRunBackend`` and of a subclass.
 
@@ -299,6 +299,7 @@ The first entry is active and owns the patch wire format that partial rendering 
 Entries after the first are ignored, and ``manage.py check`` reports them with :checkcode:`next.partial.W005`.
 The value has to be a list or a tuple, since any other shape leaves the default in place and every page view and form action view raises ``SettingShapeError``.
 ``manage.py check`` reports it as :checkcode:`next.partial.E020` from the partial checks, which own the shape probe for this key.
+A class whose constructor raises is :checkcode:`next.partial.E025`.
 
 Default value.
 
@@ -961,6 +962,7 @@ A ``SECRET_KEY`` or an entry of ``SECRET_KEY_FALLBACKS`` shorter than 32 charact
 ``SpillStorage`` keeps the claims inside the token while the whole token fits ``MAX_BYTES`` and stores larger claims in the cache, so it has no threshold of its own.
 ``CacheStorage`` and ``SpillStorage`` write to ``CACHE_ALIAS``, and Django unpickles a cache entry before the token's MAC is checked, so the alias must name a cache whose writers are trusted exactly like those of the session cache.
 Leaving ``CACHE_ALIAS`` unset with either storage draws the :checkcode:`next.defer.W012` warning, and an alias that stores where the session engine keeps sessions is reported as :checkcode:`next.defer.E010`.
+An alias ``CACHES`` does not configure is reported as :checkcode:`next.defer.E012`, and a ``DummyCache`` draws the :checkcode:`next.defer.W019` warning.
 ``SignedSeal`` signs a token without hiding it, so a client reads its props, the component name, the scope, the URL, and the permission codenames the boundary renders under, while ``EncryptedSeal`` hides them all.
 
 Missing and unknown keys

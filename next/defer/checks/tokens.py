@@ -3,6 +3,7 @@
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 from django.apps import apps
@@ -21,9 +22,11 @@ from next.defer.codes import (
     E_DEFER_SEAL_PROTECTS_NOTHING,
     E_DEFER_SECRET_KEY_TOO_SHORT,
     E_DEFER_TOKEN_CACHE_LOCMEM,
+    E_DEFER_TOKEN_CACHE_MISSING,
     E_DEFER_TOKEN_CACHE_SHARES_SESSIONS,
     W_DEFER_BINDING_BINDS_NOBODY,
     W_DEFER_MAX_AGE_BELOW_SHELL_CACHE,
+    W_DEFER_TOKEN_CACHE_DUMMY,
     W_DEFER_TOKEN_CACHE_UNPICKLE_RISK,
 )
 from next.defer.connections.settle import AUTHENTICATION
@@ -285,6 +288,40 @@ def check_token_keys(*args: object, **kwargs: object) -> list[CheckMessage]:
     ]
 
 
+_UNUSABLE: Final[Mapping[CacheFault, tuple[CheckCode, str, str]]] = MappingProxyType(
+    {
+        CacheFault.MISSING: (
+            E_DEFER_TOKEN_CACHE_MISSING,
+            (
+                "names no entry of CACHES, so a page that stores a boundary token "
+                "there raises InvalidCacheBackendError."
+            ),
+            "Name a configured cache alias.",
+        ),
+        CacheFault.DUMMY: (
+            W_DEFER_TOKEN_CACHE_DUMMY,
+            (
+                "is a DummyCache, which keeps no token entry, so every reload of a "
+                "boundary whose token lies there is refused."
+            ),
+            "Name a cache every worker shares.",
+        ),
+    }
+)
+
+
+@register(NEXT)
+def check_token_store(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Report a token cache that is missing (`E012`) or keeps nothing (`W019`)."""
+    alias = _cache_storage()
+    fault = None if alias is None else cache_fault(alias)
+    if fault is None or fault not in _UNUSABLE:
+        return []
+    code, consequence, hint = _UNUSABLE[fault]
+    message = f"{where(_ALIAS)} {alias!r} {consequence}"
+    return [code.emit(message, hint=hint, obj=settings)]
+
+
 @register(NEXT, deploy=True)
 def check_token_cache(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Refuse a process-local token cache for a deployment (`next.defer.E003`)."""
@@ -335,4 +372,5 @@ __all__ = [
     "check_token_binding",
     "check_token_cache",
     "check_token_keys",
+    "check_token_store",
 ]

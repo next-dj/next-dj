@@ -7,6 +7,9 @@
   {% zone "note-form" %}
     {% form "note_create_form" zone="note-form" validate="blur" %}
       <div class="space-y-3">
+        {% for error in form.non_field_errors %}
+          {% component "alert" variant="destructive" text=error %}
+        {% endfor %}
         {% #component "field" label="Title" for_id="id_title" %}
           {% #slot "control" %}{{ form.title }}{% /slot %}
         {% /component %}

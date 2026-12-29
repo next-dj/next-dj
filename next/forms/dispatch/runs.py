@@ -13,18 +13,18 @@ from django.template.response import SimpleTemplateResponse
 
 from next.forms.drafts import posted_digest, posted_fields
 from next.forms.runs import (
+    FormRefusal,
     Outcome,
     RunClaim,
     RunRecord,
-    RunState,
     claim_run,
-    form_run,
-    keep_number,
+    form_number,
     read_run,
     run_backend_manager,
     run_slot,
     wait_run,
 )
+from next.forms.uid import note_sent_form
 from next.identity import (
     hand_session,
     in_cookie,
@@ -306,7 +306,7 @@ class Submission:
         key = session.session_key
         return "" if key is None or key == self.session else key
 
-    def met(self, record: RunRecord) -> RepeatAnswer | RunState:
+    def met(self, record: RunRecord) -> RepeatAnswer | FormRefusal:
         """Return what this send gets from the `record` of an earlier one.
 
         Another visitor with the same number is told of the run, never of its answer.
@@ -316,11 +316,11 @@ class Submission:
         outcome, mine = record.outcome, record.owner in self.owners
         hand_session(self.request, record.session if mine else "")
         if not mine or outcome is None:
-            return record.state
+            return record.refusal
         same = record.content == self.content
         if not run_backend_manager.get().replays(self.request, same=same):
-            return record.state
-        return _replay(outcome, is_partial=self.is_partial) or record.state
+            return record.refusal
+        return _replay(outcome, is_partial=self.is_partial) or record.refusal
 
 
 class FormRun:
@@ -340,7 +340,7 @@ class FormRun:
         self._claims = [] if claim is None else [claim]
         self._ends = False
         self.block: HookedBlock | None = None
-        self.met: RepeatAnswer | RunState | None = None
+        self.met: RepeatAnswer | FormRefusal | None = None
 
     @classmethod
     def of(
@@ -351,20 +351,22 @@ class FormRun:
         A wizard takes its pass on the last step instead, and a validate pass nothing.
         The wait comes first, so the session is read as the press waited for left it.
         """
+        note_sent_form(request, meta.uid)
         if meta.repeatable or meta.wizard_class is not None:
             return cls()
-        run = form_run(request)
-        if run is None or backend.shaper.validating(request):
+        number = form_number(request)
+        if number is None or backend.shaper.validating(request):
             return cls()
-        slot = run_slot(meta.uid, run)
+        slot = run_slot(meta.uid, number)
         wait_run(slot)
         sent = Submission.of(backend.shaper, request)
         claim = claim_run(slot)
         if not isinstance(claim, RunRecord):
             return cls(sent, claim)
         held = cls(sent)
-        if held.meet(sent, claim) is RunState.RUNNING:
-            keep_number(request, meta.uid, run)
+        if held.meet(sent, claim) is FormRefusal.RUNNING:
+            # A new number would let the next press run what the first one still runs.
+            note_sent_form(request, meta.uid, number)
         return held
 
     @property
@@ -386,15 +388,15 @@ class FormRun:
         self._sent = sent
         return None
 
-    def meet(self, sent: Submission, record: RunRecord) -> RepeatAnswer | RunState:
+    def meet(self, sent: Submission, record: RunRecord) -> RepeatAnswer | FormRefusal:
         """Take what `sent` gets from the `record` of an earlier press and return it."""
         self.met = sent.met(record)
         return self.met
 
     @property
-    def refusal(self) -> RunState | None:
+    def refusal(self) -> FormRefusal | None:
         """Return why the form is turned away, `None` when it is not."""
-        return self.met if isinstance(self.met, RunState) else None
+        return self.met if isinstance(self.met, FormRefusal) else None
 
     @property
     def shows_again(self) -> bool:

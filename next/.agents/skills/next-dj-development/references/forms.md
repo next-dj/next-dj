@@ -133,7 +133,7 @@ class DeleteNoteForm(Form):
 {% endfor %}
 ```
 
-`key` tells the repeated forms apart in the browser. `redirect_back` returns to the page of the form with its query string, so filters survive. A refused submission renders the page with status 200, and this template prints no error, so add `{{ form.errors }}` inside the block when the visitor should see why.
+`key` tells the repeated forms apart, with and without JavaScript. Without it a refused submission shows its values and errors in every row. `redirect_back` returns to the page of the form with its query string, so filters survive. A refused submission renders the page with status 200, and this template prints no error, so add `{{ form.errors }}` inside the block when the visitor should see why.
 
 ## Meta keys
 
@@ -188,19 +188,19 @@ A `transaction.on_commit` hook set inside an action that raises is logged and se
 
 ## A form sent twice
 
-`{% form %}` writes a random number into the hidden field `_next_form_run`, and the server runs the action once per number, with and without JavaScript. A repeat with the same content gets the answer of the first press, or an error in the form while that press still runs. A repeat with other content gets the form back with the typed text, a new number and an error, and the next press runs the action. So write no guard of your own against a second press.
+`{% form %}` writes a random number into the hidden field `_next_form_number`, and the server runs the action once per number, with and without JavaScript. A repeat with the same content gets the answer of the first press, or an error in the form while that press still runs. A repeat with other content gets the form back with the typed text, a new number and an error, and the next press runs the action. So write no guard of your own against a second press.
 
 - The error is a non-field error. A template that prints fields by hand prints `{{ form.non_field_errors }}` too, and an `@action` without a form reports through Django messages.
 - The number tells a repeat of one press and nothing else. Two tabs and a page loaded again are two submissions, so a row that must exist once needs a constraint in `Meta.constraints`.
 - Replace the whole `<form>` when a script updates a page, never its fields alone, or the spent number stays and every later press is refused. Keep `{% form %}` out of a `{% cache %}` block too, which keeps the spent number and hides the error.
-- A hand-written `<form>`, `target="_blank"`, `Next.partial.submit({ action, data })` without `_next_form_run` in `data` and `post_action` in a test send no number, so each press runs the action.
+- A hand-written `<form>`, `target="_blank"`, `Next.partial.submit({ action, data })` without `_next_form_number` in `data` and `post_action` in a test send no number, so each press runs the action.
 - A page with a `cache` that names `max_age`, a stale age, `public` or `s_maxage` renders the number empty, and the client runtime fills it. Without JavaScript such a form is not guarded, so give a page with an important form no `cache`.
-- A "Preview" button with `formtarget="_blank"` carries `name="_next_form_run" value=""` as well. Without JavaScript it would otherwise spend the number, and "Save" would show the preview again.
+- A "Preview" button with `formtarget="_blank"` carries `name="_next_form_number" value=""` as well. Without JavaScript it would otherwise spend the number, and "Save" would show the preview again.
 - A response with a status of 400 or higher frees the number while the rows stay committed, so refuse with `ValidationError` and not with an error response.
 - The numbers live in the `default` cache. Several worker processes need a shared one, `next.forms.W024` in [production.md](production.md). While the cache is down the action runs without the guard.
 - To refuse every repeat, to refuse while the cache is down or to wait for the first press, subclass `next.forms.CacheFormRunBackend` and name it under `FORM_RUN_BACKEND` ([recipe](https://next-dj.readthedocs.io/en/stable/content/howto/change-what-a-repeated-submission-does.html)).
 
-A call to an outside service can still happen twice when the process is killed before the commit. Pass the service a key made of the user, the purchase and `form_run(request)` from `next.forms`. The browser sends the number, so it is never the whole key, and it is `None` for a form without the field or with an empty one.
+A call to an outside service can still happen twice when the process is killed before the commit. Pass the service a key made of the user, the purchase and `form_number(request)` from `next.forms`. The browser sends the number, so it is never the whole key, and it is `None` for a form without the field or with an empty one.
 
 ## The form tag and field components
 

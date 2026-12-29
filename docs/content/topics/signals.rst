@@ -93,19 +93,19 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - After the backend stores an action target for a name.
    * - ``action_dispatched``
      - Forms
-     - After an action handler runs, its work is kept, and its answer is built or fails to render, once per stored wizard step, and once for the last step of a completed run.
+     - After an action handler runs, its work is kept, and its answer is built or fails to render, once per stored wizard step, and once for the last step of a completed pass.
    * - ``action_hook_failed``
      - Forms
      - When a commit hook or a rollback hook of an action raises.
    * - ``action_refused``
      - Forms
-     - After the rollback of a ``ValidationError`` from a handler, ``on_valid``, or ``done``, when a repeat of a form is turned away, and when a wizard turns away a page that is out of date or could not save its step.
+     - After the rollback of a ``ValidationError`` from ``on_valid``, ``done``, or a handler that takes a form, when a repeat of a form is turned away, and when a wizard turns away a page that is out of date or could not save its step.
    * - ``form_validation_failed``
      - Forms
      - When a bound form fails validation during dispatch.
    * - ``wizard_step_submitted``
      - Forms
-     - After a ``FormWizard`` step validates and is stored, and for the last step once the run completes.
+     - After a ``FormWizard`` step validates and is stored, and for the last step once the pass completes.
    * - ``wizard_completed``
      - Forms
      - Once the wizard ``done`` method returned for the final step and the action transaction committed, whatever status its response carries.
@@ -360,10 +360,10 @@ The signals that announce something already done, or that observe a response on 
 They are, by area:
 
 - Configuration and pages: ``settings_reloaded`` and ``page_access_denied``.
-- Forms: ``action_dispatched``, ``action_hook_failed``, ``action_refused``, ``wizard_step_submitted``, and ``wizard_completed``.
+- Forms: ``action_dispatched``, ``action_hook_failed``, ``action_refused``, ``form_validation_failed``, ``form_access_denied``, ``wizard_step_submitted``, and ``wizard_completed``.
 - Deferred work: ``boundary_failed``, ``boundary_job_started``, ``boundary_job_finished``, ``boundary_jobs_cut``, ``boundary_jobs_hung``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, and ``page_stream_declined``.
 - Dependency loader: ``batch_started`` and ``batch_finished``.
-- Server-sent events: ``sse_stream_opened`` and ``sse_stream_closed``.
+- Partial rendering: ``field_validated``, ``intercept_access_denied``, ``sse_stream_opened``, and ``sse_stream_closed``.
 - Client router: ``zone_shed``, ``router_cleared``, and ``navigation_rendered``.
 - Realtime: ``message_published``, ``message_dropped``, ``publish_failed``, ``upstream_received``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed``.
 

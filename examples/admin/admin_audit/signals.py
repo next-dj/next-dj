@@ -63,6 +63,6 @@ def log_admin_refusal(
     error: ValidationError,
     **_: object,
 ) -> None:
-    """Log an admin action that turned a valid form down, with the reason it gave."""
+    """Log a submission refused past the checks of its form, with the reason."""
     reason = " ".join(error.messages)[:200]
     _record(action_name, request, form, url_kwargs, refusal=reason)

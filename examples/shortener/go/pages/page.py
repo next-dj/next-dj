@@ -25,6 +25,9 @@ class PreviewLinkForm(Form):
         max_length=32, widget=ComponentWidget("input", placeholder="abc123")
     )
 
+    class Meta:
+        repeatable = True
+
     def clean_slug(self) -> str:
         """Refuse a slug no link has."""
         slug = self.cleaned_data["slug"]

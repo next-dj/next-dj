@@ -20,6 +20,8 @@ from next.testing import (
     assert_metadata,
     envelope_of,
     find_anchor,
+    find_form,
+    hidden_fields,
     parse_sitemap,
 )
 
@@ -269,6 +271,47 @@ class TestArticleEdit:
         body = response.content.decode()
         assert response.status_code == 200
         assert "<strong>posted preview</strong>" in body
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("action", "origin", "slugs"),
+    [
+        pytest.param(
+            "article_create_form", "/articles/new/", ("one", "two"), id="create"
+        ),
+        pytest.param(
+            "article_edit_form",
+            "/articles/edit/routing-internals/",
+            ("routing-internals", "routing-internals"),
+            id="edit",
+        ),
+    ],
+)
+def test_a_refused_repeat_says_why_beside_the_form(
+    next_client: NextClient,
+    routing_doc: Article,
+    action: str,
+    origin: str,
+    slugs: tuple[str, str],
+) -> None:
+    url = next_client.get_action_url(action)
+    page = next_client.get(origin).content.decode()
+    old = hidden_fields(find_form(page, action=url))
+
+    saved, refused = [
+        next_client.post_action(
+            action, {**old, "slug": slug, "title": title, "body_md": ""}, origin=origin
+        )
+        for slug, title in zip(slugs, ("First", "Second"), strict=True)
+    ]
+
+    assert saved.status_code == 302
+    form = find_form(refused.content.decode(), action=url)
+    assert "This form has already been submitted." in form
+    assert 'value="Second"' in form
+    assert Article.objects.filter(title="First").exists()
+    assert not Article.objects.filter(title="Second").exists()
 
 
 class TestArticleEditOrigin:

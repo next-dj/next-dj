@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from next.forms.origin import OriginMatch
     from next.forms.passes import PassToken
     from next.forms.runs import FormNumbers
+    from next.forms.uid import SentForm
     from next.pages.access import PageRefusal
     from next.pages.grants import Grant
     from next.pages.metadata.markers import ResolvedMetadata
@@ -133,6 +134,8 @@ class RequestNext:
         "reused_render",
         "root",
         "router_clear",
+        "sent_form",
+        "session_ended",
         "shared_offer",
         "shared_render",
         "signings",
@@ -159,7 +162,9 @@ class RequestNext:
         self.wizard_loads: dict[str, object] | None = None
         self.wizard_passes: dict[tuple[str, str], PassToken | None] | None = None
         self.form_numbers: FormNumbers | None = None
+        self.sent_form: SentForm | None = None
         self.signings = 0
+        self.session_ended = False
         self.dep_cache: dict[str, Any] | None = None
         self.consent: Consent | None = None
         self.site_origin: tuple[str, str] | None = None

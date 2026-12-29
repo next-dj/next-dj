@@ -18,7 +18,7 @@ from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.permissions import _owners
 from next.forms.dispatch.responses import normalize_handler_response
 from next.forms.origin import OriginMatch, filter_reserved_url_kwargs, form_origin
-from next.forms.runs import RUN_FIELD_NAME, read_run, run_slot
+from next.forms.runs import NUMBER_FIELD_NAME, read_run, run_slot
 from next.forms.uid import ORIGIN_FIELD_NAME, validated_origin_path
 from next.pages.access import forget_page_access
 from next.requests import next_of
@@ -342,7 +342,7 @@ class TestBenchNumberedDispatch:
         serial = itertools.count()
 
         def numbered() -> tuple[tuple[object, ...], dict[str, object]]:
-            number = {RUN_FIELD_NAME: f"{next(serial):032d}"}
+            number = {NUMBER_FIELD_NAME: f"{next(serial):032d}"}
             request = _action_request("/items/42/", text=text, **number)
             request.META["CSRF_COOKIE"] = "bench"
             return (backend, request, "bench_action", meta), {}
@@ -351,8 +351,9 @@ class TestBenchNumberedDispatch:
             FormActionDispatch.dispatch, setup=numbered, rounds=200, iterations=1
         )
         assert isinstance(response, HttpResponseRedirect)
-        slot = run_slot(meta.uid, f"{0:032d}")
-        assert (record := read_run(slot)) is None or record.finished
+        last = read_run(run_slot(meta.uid, f"{next(serial) - 1:032d}"))
+        assert last is not None
+        assert last.finished
         caches["default"].clear()
 
 

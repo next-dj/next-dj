@@ -500,6 +500,46 @@ class _MisfitForm(Form):
         atomic = "yes"
 
 
+class _TunneledForm(Form):
+    """An abstract form that states how its actions run."""
+
+    class Meta:
+        abstract = True
+        requires_runtime = True
+        repeatable = True
+        transport = "any"
+
+
+class TestActionInheritsMeta:
+    """``@action(form_class=F)`` takes from ``F.Meta`` what it does not state."""
+
+    @pytest.mark.parametrize(
+        ("form_class", "options", "expected"),
+        [
+            pytest.param(_TunneledForm, {}, (True, True, "any"), id="meta"),
+            pytest.param(
+                _TunneledForm,
+                {"requires_runtime": False, "repeatable": False, "transport": "http"},
+                (False, False, "http"),
+                id="options",
+            ),
+            pytest.param(
+                lambda: _TunneledForm, {}, (False, False, "http"), id="factory"
+            ),
+            pytest.param(None, {"transport": "any"}, (False, False, "any"), id="none"),
+        ],
+    )
+    def test_how_the_action_runs(
+        self, form_class: object, options: dict[str, object], expected: tuple
+    ) -> None:
+        action_decorator("inherits_meta", form_class=form_class, **options)(
+            _atomic_handler
+        )
+        meta = form_action_manager.default_backend.get_meta("inherits_meta")
+        assert meta is not None
+        assert (meta.requires_runtime, meta.repeatable, meta.transport) == expected
+
+
 class TestActionInheritsMetaAtomic:
     """``@action(form_class=F)`` without ``atomic=`` takes ``F.Meta.atomic``."""
 

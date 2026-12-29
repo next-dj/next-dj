@@ -47,9 +47,9 @@ class CountingWizardBackend(FormWizardBackend):
         self.saves += 1
         return self.inner.save(request, storage_id, draft)
 
-    def clear(self, request: HttpRequest, storage_id: str, run: str) -> None:
+    def clear(self, request: HttpRequest, storage_id: str, pass_id: str) -> None:
         self.clears += 1
-        self.inner.clear(request, storage_id, run)
+        self.inner.clear(request, storage_id, pass_id)
 
 
 class KeyedWizardBackend(FormWizardBackend):
@@ -72,5 +72,5 @@ class KeyedWizardBackend(FormWizardBackend):
         cache.set(self._key(request, storage_id), encode_draft(draft))
         return True
 
-    def clear(self, request: HttpRequest, storage_id: str, run: str) -> None:
+    def clear(self, request: HttpRequest, storage_id: str, pass_id: str) -> None:
         cache.delete(self._key(request, storage_id))

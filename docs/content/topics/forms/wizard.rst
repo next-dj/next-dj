@@ -147,14 +147,14 @@ A field declared by two steps is statically flagged by the :checkcode:`next.form
 A wizard whose steps repeat a field on purpose names it in ``Meta.shared_fields``, a field name or a list of them, and the check passes those fields for that wizard alone.
 ``Meta.success_message`` works on a wizard too.
 The message is flashed once, after ``done`` succeeds, interpolated over the merged step data, with ``get_success_message`` as the dynamic override.
-An override reads the answers from its ``cleaned_data`` argument, because the draft of a completed run can be dropped before the message is worded.
+An override reads the answers from its ``cleaned_data`` argument, because the draft of a completed pass can be dropped before the message is worded.
 ``Meta.success_url`` has no effect on a wizard, because ``done`` returns the response itself and no default ``on_valid`` runs to read the key.
 See :ref:`topics-forms-actions-success` for the message contract.
 
-The request that submits the last step claims the run before it builds the form, so a second press never completes it again, see :ref:`topics-forms-wizard-once`.
+The request that submits the last step claims the pass before it builds the form, so a second press never completes it again, see :ref:`topics-forms-wizard-once`.
 An invalid form, a refusal, an exception raised from ``done``, a failed commit, or a transaction marked for rollback gives the claim back, so a retry of the last step reaches ``done`` again with the earlier drafts intact.
-A ``transaction.on_commit`` hook registered in ``done`` that raises after the commit changes neither the answer nor the run.
-The run stays completed, its signals are sent with the status of the answer, and the error goes to ``action_hook_failed``, see :ref:`topics-forms-actions-after-commit`.
+A ``transaction.on_commit`` hook registered in ``done`` that raises after the commit changes neither the answer nor the pass.
+The pass stays completed, its signals are sent with the status of the answer, and the error goes to ``action_hook_failed``, see :ref:`topics-forms-actions-after-commit`.
 Re-check cross-step invariants inside ``done``, since the claim guards against a double run and not against data edited in the store.
 
 .. _topics-forms-wizard-refusal:
@@ -162,7 +162,7 @@ Re-check cross-step invariants inside ``done``, since the claim guards against a
 Refusing from ``done``
 ~~~~~~~~~~~~~~~~~~~~~~
 
-A :class:`~django.core.exceptions.ValidationError` raised from the body of ``done`` refuses the run.
+A :class:`~django.core.exceptions.ValidationError` raised from the body of ``done`` refuses the submission.
 The action transaction rolls back, the errors land on the last step form, and the last step re-renders with the visitor's input through the invalid path, HTTP 200 with ``X-Next-Form: invalid``.
 
 .. code-block:: python
@@ -222,7 +222,7 @@ The return value of ``done`` follows the same coercion as an action handler.
 .. warning::
 
    Every value ``done`` returns finalises the wizard once its transaction commits, ``None`` and an error status included.
-   The stored drafts are cleared and ``wizard_completed`` fires, so a run that must stay open for a retry raises ``ValidationError`` instead, see `Refusing from done`_.
+   The stored drafts are cleared and ``wizard_completed`` fires, so a pass that must stay open for a retry raises ``ValidationError`` instead, see `Refusing from done`_.
    The dispatcher coerces ``None`` into a success re-render of the origin page with status 200, which leaves the user on an empty last step with no confirmation, so return an explicit redirect away from the wizard.
 
 How step forms differ from standalone forms
@@ -267,7 +267,7 @@ Inside the block the tag publishes ``form``, the form of the current step, and `
 
 ``form.as_p`` and Django's other form layouts print the non-field errors.
 A template that lays the fields out one by one prints ``{{ form.non_field_errors }}`` itself, because a refusal of ``done`` and a page that is out of date report there.
-The page or its layout also prints the messages of ``django.contrib.messages``, which tell a visitor why the wizard sent them to another step, see :ref:`topics-forms-wizard-runs`.
+The page or its layout also prints the messages of ``django.contrib.messages``, which tell a visitor why the wizard sent them to another step, see :ref:`topics-forms-wizard-passes`.
 
 .. code-block:: jinja
    :caption: access/pages/request/[step]/template.djx, fields laid out by hand
@@ -316,6 +316,7 @@ The zero-argument methods are auto-called by Django templates, so a template wri
      - Zero-argument.
    * - ``get_all_cleaned_data()``
      - The merged cleaned data of the saved steps ``get_steps`` lists and of the step the current POST validated.
+       Inside ``get_form_kwargs`` only the steps before the one being built.
      - Zero-argument.
    * - ``get_cleaned_data_for_step(step)``
      - The cleaned data of ``step`` bound afresh from its stored data, or ``None`` when the step has not been submitted or no longer validates.
@@ -420,16 +421,16 @@ The ``form`` published inside the ``{% form %}`` block is built differently on a
 The template variable is the same name in every case.
 A template that renders ``{{ form.field.errors }}`` shows nothing on a clean GET and the errors on every other render.
 
-.. _topics-forms-wizard-runs:
+.. _topics-forms-wizard-passes:
 
-Runs and open tabs
-------------------
+Passes and open tabs
+--------------------
 
-A run is one pass through the wizard, and it is completed once ``done`` returned and its transaction committed.
+A pass is one walk of a visitor through the wizard, and it is completed once ``done`` returned and its transaction committed.
 The tabs of one visitor on the same wizard URL share one draft, so an answer changed in one tab changes what another tab is about to submit.
 The wizard therefore compares every step after the first with the page that posted it, and ``done`` receives the earlier answers that page was rendered from.
 
-The ``{% form %}`` tag writes the hidden field ``_next_form_pass``, which names the run the page shows and carries a keyed digest of the answers stored for the steps before the current one.
+The ``{% form %}`` tag writes the hidden field ``_next_form_pass``, which names the pass the page shows and carries a keyed digest of the answers stored for the steps before the current one.
 The digest never yields the answers back.
 Going back, changing an answer, and continuing passes in one tab, because the next step opens with a digest of the new answer.
 
@@ -443,17 +444,17 @@ A page that is out of date, and a step whose draft could not be saved, are turne
      - When
      - What the next submission does
    * - ``changed``
-     - The earlier answers differ from the ones the page was rendered from, belong to another run, or no longer list the step.
+     - The earlier answers differ from the ones the page was rendered from, belong to another pass, or no longer list the step.
      - It submits the answers the page shows now.
    * - ``finished``
-     - The run of the page is completed, and this submission is no repeat of its last step, see :ref:`topics-forms-wizard-once`.
-     - It belongs to a new run.
+     - The pass of the page is completed, and this submission is no repeat of its last step, see :ref:`topics-forms-wizard-once`.
+     - It belongs to a new pass.
    * - ``running``
      - Another submission of the last step is under way.
-     - It is turned away again while that one runs, gets its answer after it, and completes the run when it failed.
+     - It is turned away again while that one runs, gets its answer after it, and completes the pass when it failed.
    * - ``expired``
      - The storage holds no draft.
-     - It starts a run from the first step.
+     - It starts a pass from the first step.
    * - ``unsaved``
      - Other requests kept moving the draft, so the step was not saved.
        The step comes back with its input and asks the visitor to submit the answers again.
@@ -464,7 +465,7 @@ The visitor learns the reason in one of the ways below.
 - A step whose earlier steps all hold data comes back like an invalid form, HTTP 200 with the typed values kept, the error among ``form.non_field_errors``, and the earlier answers as they are stored now.
 - A step behind a gap has no form to show, so the visitor is redirected to the first step that lacks data and reads the text as a warning of ``django.contrib.messages``.
   A step the answers no longer list redirects to the first step the same way.
-  So does a later step after ``finished``, because the answers of the completed run count as gone, unless the visitor has already answered the earlier steps of the next run.
+  So does a later step after ``finished``, because the answers of the completed pass count as gone, unless the visitor has already answered the earlier steps of the next pass.
   The typed values of the refused step are dropped.
 - A partial request receives the same steps as an envelope, with the status 409, ``X-Next-Form: running``, and a ``Retry-After`` for ``running``.
   A partial answer that moves the wizard to another step turns every pending message of ``django.contrib.messages`` into a toast, a plain advance included.
@@ -481,68 +482,70 @@ The texts go through ``gettext``, so a translation in the project replaces them.
 
 .. _topics-forms-wizard-once:
 
-Completing a run once
-~~~~~~~~~~~~~~~~~~~~~
+Completing a pass once
+~~~~~~~~~~~~~~~~~~~~~~
 
-The last step claims its run before its form is built, in the store ``FORM_RUN_BACKEND`` names, the one every form uses, whatever backend stores the drafts.
+The last step claims its pass before its form is built, in the store ``FORM_RUN_BACKEND`` names, the one every form uses, whatever backend stores the drafts.
 The claim holds for ``LEASE`` seconds, and a form that is invalid or refused gives it back at once.
-A step that only its own answer makes the last one claims the run once its form is valid.
-Within the lease one run completes once, provided every process shares that store, see :ref:`deployment-checklist-form-claims`.
+A step that only its own answer makes the last one claims the pass once its form is valid.
+Within the lease one pass completes once, provided every process shares that store, see :ref:`deployment-checklist-form-claims`.
 
-A run whose transaction committed stays marked as completed for ``SESSION_COOKIE_AGE`` seconds, or for the ``TIMEOUT`` of the store when that is longer.
+A pass whose transaction committed stays marked as completed for ``SESSION_COOKIE_AGE`` seconds, or for the ``TIMEOUT`` of the store when that is longer.
 A body ``done`` answered with, such as a page or a string, is kept for the ``TIMEOUT`` of the store under a slot of its own, and a repeat after that reads ``finished``.
 
 A last step pressed while the first press runs reads ``running``, whatever rule of its form that press has broken.
 The last step sent again with the same content gets the answer of ``done``, as any form does, see :ref:`topics-forms-actions-repeats`.
 Its form is not built for that, so a name the first press has taken costs the repeat nothing.
 
-A last step with other content, an earlier step of the completed run, and a repeat whose answer is not kept read ``finished``.
+A last step with other content, an earlier step of the completed pass, and a repeat whose answer is not kept read ``finished``.
 Such a repeat reads it even when the first press used up the right or the row that the form of the last step asks for, through ``get_form_kwargs`` or ``has_object_permission``.
 It gets the reason as a message on a page of the wizard rather than a 403 or a 404.
 
-A ``done`` whose transaction commits ends the run whatever status it answers with, unlike an action of a plain form, which an error status leaves open.
-A ``done`` that signs the visitor in or out, or answers with a streaming response such as a ``FileResponse``, ends the run too, and its answer is not kept.
+A ``done`` whose transaction commits ends the pass whatever status it answers with, unlike an action of a plain form, which an error status leaves open.
+A ``done`` that signs the visitor in or out, or answers with a streaming response such as a ``FileResponse``, ends the pass too, and its answer is not kept.
 A file sent as a plain ``HttpResponse`` is kept like any other body.
 
 A ``done`` that returns while its transaction is marked for rollback completes nothing, see :ref:`topics-forms-actions-undone`.
 The visitor gets the response of ``done``, the draft stays, and the next press of the last step runs ``done`` again.
 
-``Meta.repeatable`` raises ``TypeError`` on a wizard, since a visitor who wants a second completion starts a new run.
-``self.run`` names the run inside ``done``, a key for outside services that stays the same when a refused ``done`` is sent again, see :ref:`topics-forms-actions-outside-key`.
+``Meta.repeatable`` raises ``TypeError`` on a wizard, since a visitor who wants a second completion starts a new pass.
+``self.pass_id`` names the pass inside ``done``, a key for outside services that stays the same when a refused ``done`` is sent again, see :ref:`topics-forms-actions-outside-key`.
 
-The run is marked as completed first and its draft is dropped after that, both after the commit.
+The pass is marked as completed first and its draft is dropped after that, both after the commit.
 A failure of either step is logged, and the visitor gets the answer of ``done``.
-A draft that could not be dropped is never completed again, because the next press of that run is told ``finished``.
-A repeat never touches the stored draft, so the first step of the next run is what drops one left behind, and it raises while the storage still refuses the write.
-A completed run drops its own draft alone, so answers the visitor started in another pass stay and prefill the next visit.
+A draft that could not be dropped is never completed again, because the next press of that pass is told ``finished``.
+A repeat never touches the stored draft, so the first step of the next pass is what drops one left behind, and it raises while the storage still refuses the write.
+A completed pass drops its own draft alone, so answers the visitor started in another pass stay and prefill the next visit.
 
 The guarantee has the limits below.
 
 - The rule and the guards of the page, the static guard of ``Meta``, and ``check_permissions`` of the wizard are asked before the claim.
   A repeat whose first press used up the permission they ask for is denied instead of getting the answer of ``done``.
-  A permission a run uses up belongs in ``has_object_permission`` of the last step form, which a repeat with the same content is not asked.
+  A permission a pass uses up belongs in ``has_object_permission`` of the last step form, which a repeat with the same content is not asked.
 - ``get_steps`` runs before the claim too, so one that raises for a row ``done`` has used up answers a repeat with that error.
-  A row a run uses up is loaded in ``get_form_kwargs`` of the last step instead.
+  A row a pass uses up is loaded in ``get_form_kwargs`` of the last step instead.
+- While the store of ``FORM_RUN_BACKEND`` fails, ``done`` runs without a claim and the error is logged, so a second press can run ``done`` again.
+  A backend whose ``unavailable`` raises refuses the submission instead, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
 - A ``done`` that runs longer than ``LEASE`` loses its claim, and a second press then runs ``done`` again, so ``LEASE`` stays above the slowest ``done``.
-- A process killed inside ``done`` leaves its claim until ``LEASE`` ends, so the visitor reads ``running`` until then and the next press completes the run.
-  A claim in a database cache on the alias of the action rolls back with the transaction, so the next press completes the run at once, see :ref:`deployment-checklist-form-claims`.
-- A process killed after the commit and before the run is marked as completed leaves the run open once ``LEASE`` ends, so one more press can complete it again.
-- A page a shared cache may store carries no ``_next_form_pass`` while nothing is stored, because every visitor would post the same run.
+- A process killed inside ``done`` leaves its claim until ``LEASE`` ends, so the visitor reads ``running`` until then and the next press completes the pass.
+  A claim in a database cache on the alias of the action rolls back with the transaction, so the next press completes the pass at once, see :ref:`deployment-checklist-form-claims`.
+- A process killed after the commit and before the pass is marked as completed leaves the pass open once ``LEASE`` ends, so one more press can complete it again.
+- A page a shared cache may store carries no ``_next_form_pass`` while nothing is stored, because every visitor would post the same pass.
   ``SessionFormWizardBackend`` reads the session, which keeps the page private, so the case concerns a backend that stores drafts elsewhere.
 - A first step the browser may show again, through ``max_age`` or a stale age of its page, keeps its age and carries no ``_next_form_pass`` until an answer is stored, under every backend.
   A page that shows stored answers or carries the field goes out without its age, see :ref:`topics-caching-forms`.
-- A page without ``_next_form_pass`` carries an empty ``_next_form_run`` instead, which the client runtime fills, and a run completes once under that number.
-  Once a draft is stored, such a page completes the run of the draft under both names, so sent twice it completes once.
-- A POST without a pass and without a number, from a hand-written form, a script, or such a page without JavaScript, is not compared with the draft, and its last step claims the run that is stored.
+- A page without ``_next_form_pass`` carries an empty ``_next_form_number`` instead, which the client runtime fills, and a pass completes once under that number.
+  Once a draft is stored, such a page completes the pass of the draft under both names, so sent twice it completes once.
+- A POST without a pass and without a number, from a hand-written form, a script, or such a page without JavaScript, is not compared with the draft, and its last step claims the pass that is stored.
   A one-step wizard stores nothing, so each such POST completes it again.
-- When a transaction the project opened around the request rolls back after ``done``, the run stays claimed until ``LEASE`` ends, and the next press after that runs ``done`` again.
+- When a transaction the project opened around the request rolls back after ``done``, the pass stays claimed until ``LEASE`` ends, and the next press after that runs ``done`` again.
   A claim kept in a database cache of the same transaction rolls back with it.
-- A commit hook the project registered before the action, in a transaction it opened around the request, still raises and drops the hooks after it, those that mark the run completed and drop its draft included.
+- A commit hook the project registered before the action, in a transaction it opened around the request, still raises and drops the hooks after it, those that mark the pass completed and drop its draft included.
   The next press after ``LEASE`` then runs ``done`` again over rows already committed.
 - With ``Meta.atomic = False``, or with ``"writes"`` before the first write, a ``transaction.on_commit`` hook of ``done`` runs while ``done`` is running.
   Its error fails ``done`` and gives the claim back, although the rows written before it are stored, so the hook takes ``robust=True``.
 - With several database aliases the first one may have committed before the second fails.
-  The run is given back, and a retry runs ``done`` over the rows the first alias keeps.
+  The pass is given back, and a retry runs ``done`` over the rows the first alias keeps.
 
 A write that must never happen twice also keeps a unique value of the pass in the database, such as the segment of `Independent passes`_, and ``done`` refuses when the value exists.
 
@@ -556,8 +559,8 @@ The visitor then fills in several orders at once, and no tab turns another away.
    :caption: the page tree
 
    shop/pages/orders/new/page.py
-   shop/pages/orders/[uuid:run]/[step]/page.py
-   shop/pages/orders/[uuid:run]/[step]/template.djx
+   shop/pages/orders/[uuid:pass_id]/[step]/page.py
+   shop/pages/orders/[uuid:pass_id]/[step]/template.djx
 
 The entry page picks the value and redirects to the first step, so a link to ``/orders/new/`` starts a pass.
 
@@ -571,12 +574,12 @@ The entry page picks the value and redirects to the first step, so a link to ``/
    from next.urls import page_reverse
 
    def render() -> HttpResponseRedirect:
-       run = uuid.uuid4()
+       pass_id = uuid.uuid4()
        return HttpResponseRedirect(
-           page_reverse("orders/[uuid:run]/[step]", run=run, step="address")
+           page_reverse("orders/[uuid:pass_id]/[step]", pass_id=pass_id, step="address")
        )
 
-The wizard needs no change, and ``done`` takes ``run`` by its name like any URL kwarg.
+The wizard needs no change, and ``done`` takes ``pass_id`` by its name like any URL kwarg.
 Each pass keeps a draft until it completes, and a visitor with more than ``MAX_DRAFTS`` of them loses the least recent one, see :doc:`wizard-backend`.
 A duplicated tab carries the same address and shares the draft with its origin.
 
@@ -599,7 +602,9 @@ When ``get_steps`` is not overridden it returns ``static_steps()``, a copy of ``
 The navigation helpers, the current-step resolution, and the final-step detection all read from ``get_steps``, so a conditional list flows through routing without extra wiring.
 ``done`` receives the merged data of the steps ``get_steps()`` lists at finish time only, in step order, so a step an edited answer dropped does not leak into ``done``.
 ``get_all_cleaned_data()`` merges the same steps.
-Inside ``get_steps`` no step list exists yet, so it merges the stored steps ``Meta.steps`` declares, each read by its declared form class, and the step the current POST validated.
+Inside ``get_steps`` it starts from the stored steps ``Meta.steps`` declares and the step the current POST validated.
+A step the override adds or gives another form class changes what can be read, so ``get_steps`` runs again with that step, until the list settles.
+The hook therefore writes nothing and answers from the data alone.
 A ``get_steps`` that adds a step after the posted one by its answer stores the posted step and advances to the added step.
 One whose answer opens a gap before the posted step redirects to the gap and drops the posted input.
 
@@ -609,6 +614,7 @@ Cross-step inputs
 Override ``get_form_kwargs`` to pass extra constructor arguments into a step form.
 The hook always receives the name of the step being built and returns a dict of keyword arguments for that step's form constructor.
 Read the merged cleaned data through ``self.get_all_cleaned_data()``, or one step's data through ``self.get_cleaned_data_for_step(step)``, to derive the kwargs.
+Inside the hook ``get_all_cleaned_data()`` merges the steps before the one being built, so each step may take its choices from every answer before it.
 
 .. code-block:: python
    :caption: seeding the approval step from an earlier choice
@@ -619,6 +625,8 @@ Read the merged cleaned data through ``self.get_all_cleaned_data()``, or one ste
        return {}
 
 A step form that accepts ``reviewer_pool`` reads it in its own ``__init__`` to build a field choice list.
+An ``instance`` for a ``ModelForm`` step reaches the form as a copy, so the object the wizard holds keeps the values the database has, whatever the visitor typed.
+``done`` writes ``cleaned_data`` to the row, or saves its ``form`` when the last step is the ``ModelForm``.
 The default ``get_form_kwargs`` returns an empty dict, so steps that need nothing extra require no override.
 A GET of a step the visitor opens before the earlier ones runs the hook too, so the hook handles the ``None`` that ``get_cleaned_data_for_step`` answers for a missing step.
 
@@ -643,10 +651,10 @@ A value that must follow an earlier answer on every visit is set by the ``__init
 Signals
 -------
 
-The wizard emits ``wizard_step_submitted`` after each stored step validates, and for the final step once the run completes.
+The wizard emits ``wizard_step_submitted`` after each stored step validates, and for the final step once the pass completes.
 It emits ``wizard_completed`` once ``done`` returned and the action transaction committed, whatever status the response of ``done`` carries.
 Both are sent with the wizard class as the sender, so a receiver connected with ``sender=MyWizard`` observes one wizard only.
-The drafts are cleared at the same moment, so a run that must stay open for a retry refuses through ``ValidationError``, see `Refusing from done`_.
+The drafts are cleared at the same moment, so a pass that must stay open for a retry refuses through ``ValidationError``, see `Refusing from done`_.
 A step that fails validation sends ``form_validation_failed``, and a refusal of ``done`` or of an outdated page sends ``action_refused`` with the name of the step.
 See :doc:`signals` for the payloads and the receiver-wiring pattern.
 

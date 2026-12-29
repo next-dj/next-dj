@@ -34,6 +34,7 @@ Add the package with ``uv add django-tasks-db``, then list its app and name its 
    INSTALLED_APPS = [
        "django.contrib.contenttypes",
        "django.contrib.auth",
+       "django.contrib.sessions",
        "next",
        "django.contrib.staticfiles",
        "django_tasks_db",
@@ -106,7 +107,7 @@ A stored task runs only while a worker process is up, next to the web processes.
    uv run python manage.py db_worker
 
 A worker that is down delays the jobs and loses none, since they wait in the table.
-``uv run python manage.py prune_db_task_results`` removes the rows of finished tasks.
+``uv run python manage.py prune_db_task_results`` removes the rows of tasks that finished at least 14 days ago, and ``--min-age-days`` names another age.
 
 What the recipe does not give
 -----------------------------

@@ -68,9 +68,9 @@ The same text is on the [system checks page](https://next-dj.readthedocs.io/en/s
 | 500 with `IntegrityError` on a valid form | A `ModelForm` skips a unique constraint that names a field outside `Meta.fields`, such as `owner`. Call `self.instance.full_clean()` before `self.save()`. |
 | A valid form comes back without a reason | A repeat of a spent form or a refusal of the action reports among the non-field errors. Print `{{ form.non_field_errors }}` in a form laid out by hand. |
 | The visitor lands on the success page and the row is missing | The action caught a database error around a bare save, so its transaction rolled back. Look for a warning of `next.forms.dispatch`, and catch the error outside a `transaction.atomic()` block. |
-| Every press says "already been submitted" | The page keeps the hidden `_next_form_run` of the first press. Replace the whole `<form>` and not its fields alone. |
-| 400 with `_next_form_run must be` | A script sends a number of its own that is not 16 to 128 characters from `[A-Za-z0-9-]`. |
-| A wizard step comes back or restarts without a reason | Another tab changed or finished the run, and the template hides why. Print `{{ form.non_field_errors }}` in the form and `messages` in the layout. |
+| Every press says "already been submitted" | The page keeps the hidden `_next_form_number` of the first press. Replace the whole `<form>` and not its fields alone. |
+| 400 with `_next_form_number must be` | A script sends a number of its own that is not 16 to 128 characters from `[A-Za-z0-9-]`. |
+| A wizard step comes back or restarts without a reason | Another tab changed the answers or finished the wizard, and the template hides why. Print `{{ form.non_field_errors }}` in the form and `messages` in the layout. |
 | POST redirects to the login page | The guard works as declared and the visitor is anonymous. |
 | The page renders again without errors or a redirect | The overridden `on_valid` returned `None`. Return a response or call `super().on_valid(request)`. |
 | The edit form is empty | Add `Meta.instance_from_url`. A `@context("form")` value never reaches the tag. |

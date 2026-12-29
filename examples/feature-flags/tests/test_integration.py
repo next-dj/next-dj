@@ -20,6 +20,7 @@ from next.testing import (
     assert_metadata,
     find_anchor,
     find_form,
+    hidden_fields,
     render_component_by_name,
     resolve_action_url,
 )
@@ -213,6 +214,31 @@ class TestAdminBulkToggle:
         )
 
         assert "Flag toggles saved." in response.content.decode()
+
+    def test_other_boxes_from_an_old_page_are_refused_with_the_reason(
+        self, next_client, write_gate, make_flag
+    ) -> None:
+        write_gate(enabled=True)
+        make_flag("beta", label="Beta")
+        make_flag("alpha", label="Alpha")
+        url = resolve_action_url("bulk_toggle_form")
+        page = next_client.get("/admin/").content.decode()
+        old = hidden_fields(find_form(page, action=url))
+
+        saved, refused = [
+            next_client.post_action(
+                "bulk_toggle_form",
+                {**old, "enabled_names": [WRITE_GATE_FLAG, name]},
+                origin="/admin/",
+            )
+            for name in ("beta", "alpha")
+        ]
+
+        assert saved.status_code == 302
+        form = find_form(refused.content.decode(), action=url)
+        assert "This form has already been submitted." in form
+        assert Flag.objects.get(name="beta").enabled is True
+        assert Flag.objects.get(name="alpha").enabled is False
 
     def test_save_invalidates_cache(self, next_client, write_gate, make_flag) -> None:
         write_gate(enabled=True)

@@ -2,7 +2,6 @@ import copy
 from typing import Any
 
 from django.contrib.auth import get_permission_codename
-from django.forms import ModelForm
 from shadcn_admin.admin import RowPermissionAdmin
 from shadcn_admin.forms import (
     QUICK_EDIT_ZONE,
@@ -11,21 +10,12 @@ from shadcn_admin.forms import (
     InlineErrors,
     ParentScopedRow,
     build_inline_formsets,
+    keep_refusal,
     submitted,
 )
 
 from next import Depends, component
 from next.forms import DForm, form_spec, formset_spec
-
-
-def keep_refusal(form: ModelForm, failed: InlineErrors) -> None:
-    """Carry to the rebuilt `form` what a handler refused the posted one with.
-
-    Validation reports its own errors again, and a row error stays on its row.
-    """
-    known = {*form.non_field_errors(), *failed.row_errors}
-    if refusal := [text for text in failed.non_field_errors() if text not in known]:
-        form.add_error(None, refusal)
 
 
 @component.context("form_state")
@@ -48,7 +38,7 @@ def form_state(
         **submitted(failed), instance=copy.copy(spec.stored), auto_id=spec.auto_id
     )
     if failed is not None:
-        keep_refusal(form, failed)
+        keep_refusal(form, failed, failed.row_errors)
     fieldsets = spec.model_admin.get_fieldsets(spec.request, spec.stored)
     opts = spec.model._meta
     row_rules = isinstance(spec.model_admin, RowPermissionAdmin)

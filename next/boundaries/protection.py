@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Concatenate
 
 from next.deps.runner import run_on_request_thread
+from next.transactions.hooks import part_hooks
 from next.transactions.policy import probe_atomic_aliases
 from next.transactions.savepoints import LazySavepoint
 
@@ -21,30 +22,32 @@ class Protection:
     Outside a transaction there is no savepoint, as autocommit has nothing to undo.
     """
 
-    __slots__ = ("_collector", "_held", "_mark", "_savepoint")
+    __slots__ = ("_collector", "_held", "_hooks", "_mark", "_savepoint")
 
     def __init__(
         self,
         savepoint: LazySavepoint | None,
         collector: AssetCollector | None,
         mark: int,
+        hooks: Callable[[], None] | None,
     ) -> None:
-        """Hold what `open` took."""
+        """Hold what `open` took, and what calls for the `on_rollback` hooks."""
         self._savepoint = savepoint
         self._collector = collector
         self._mark = mark
+        self._hooks = hooks
         self._held: Held | None = None
 
     @classmethod
     def open(cls, collector: AssetCollector | None) -> Protection:
         """Open a savepoint in the transactions on the thread, then mark the journal."""
-        aliases = probe_atomic_aliases()
+        aliases, hooks = probe_atomic_aliases(), part_hooks()
         savepoint = None
         if aliases:
-            savepoint = LazySavepoint(aliases)
+            savepoint = LazySavepoint(aliases, lost=hooks)
             savepoint.__enter__()
         mark = 0 if collector is None else collector.mark()
-        return cls(savepoint, collector, mark)
+        return cls(savepoint, collector, mark, hooks)
 
     def keep(self) -> None:
         """Release the savepoint, then the mark, keeping what the subtree did."""
@@ -78,11 +81,15 @@ class Protection:
             held.leave(self, failed=failed)
 
     def _roll_back(self) -> bool:
+        """Undo the writes and the journal, then call for the `on_rollback` hooks."""
         try:
-            return self._savepoint is None or self._savepoint.rollback()
+            undone = self._savepoint is None or self._savepoint.rollback()
         finally:
             if self._collector is not None:
                 self._collector.rollback(self._mark)
+        if undone and self._hooks is not None:
+            self._hooks()
+        return undone
 
     def bind(self, held: Held) -> None:
         """Let `held` close the protections opened inside this one before it closes."""

@@ -374,9 +374,9 @@ The partial surface
        Its lock is the page it sits on and its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``.
        A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, background?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
        The body gains ``_next_form_origin`` with the page of ``from``, or the current path and query without it, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.
-       A form goes out under its ``_next_form_run``, and the runtime draws a number for an empty field.
+       A form goes out under its ``_next_form_number``, and the runtime draws a number for an empty field.
        A send that got no answer keeps its number for the next press, and so does one whose answer has the page on its way to another address, see :ref:`topics-forms-actions-repeats`.
-       A ``SubmitAction`` carries no number unless its ``data`` names ``_next_form_run``, and an empty value there gets a new one, so an action that must run once names it.
+       A ``SubmitAction`` carries no number unless its ``data`` names ``_next_form_number``, and an empty value there gets a new one, so an action that must run once names it.
        ``from`` is the element the action is fired from, and it names the page of the sender as in a ``WireRequest``, see `WireRequest fields`_.
        A ``from`` inside a modal layer stamps the ``X-Next-Origin`` host the way a ``<form>`` in that layer does, so a redirect back returns the user to the host, see :doc:`/content/ref/forms`.
        A submit while the lock is held waits for it, and the waiting submits run one by one in the order they were made, so three quick creates send three requests.
@@ -860,7 +860,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
      - The triggers intercept a submit and lock on the uid, and the applier resolves a ``form`` target by it.
        The triggers listen in the bubble phase, so a submit a handler of the form cancelled stays cancelled, and one that a handler stops from propagating posts natively.
        A submitter's ``formaction`` replaces the URL, and a ``formmethod`` other than ``post`` or a ``formtarget`` or form ``target`` naming another browsing context leaves the submit to the browser.
-       A submit into another browsing context goes out without ``_next_form_run``, see :ref:`topics-forms-templates-target`.
+       A submit into another browsing context goes out without ``_next_form_number``, see :ref:`topics-forms-templates-target`.
    * - ``data-next-transport``
      - ``{% form %}``, from the transport of the action
      - The triggers, which let the submit and the inline validation of the form ride the open WebSocket when the action is declared ``transport="any"``, see :ref:`topics-forms-actions-transport`.

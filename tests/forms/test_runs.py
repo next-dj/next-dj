@@ -16,7 +16,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.forms import BaseForm
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
-from django.test import Client, override_settings
+from django.test import Client, RequestFactory, override_settings
 
 from next.errors import SettingShapeError
 from next.forms import FormWizard
@@ -31,10 +31,10 @@ from next.forms.manager import form_action_manager
 from next.forms.passes import seal
 from next.forms.runs import (
     CacheFormRunBackend,
+    FormRefusal,
     FormRunBackend,
     RunClaim,
     RunRecord,
-    RunState,
     claim_run,
     read_run,
     run_backend_manager,
@@ -54,7 +54,7 @@ from next.partial.headers import VALIDATE
 from next.testing import NextClient, capture_signals, override_next_settings
 from next.transactions import on_rollback
 from tests.support.answers import ANSWERS, DURING, EARLY, SESSION_FIRST
-from tests.support.caches import spied_store, store_json
+from tests.support.caches import spied_store, store_json, swallow_errors
 from tests.support.cases.origins import shown
 from tests.support.cases.repeats import (
     IN_COOKIE,
@@ -71,7 +71,7 @@ from tests.support.cases.wizards import (
     StepPage,
     Tab,
     complete,
-    run_token,
+    pass_token,
     wizard_site,
 )
 from tests.support.errors import fail_call
@@ -87,7 +87,7 @@ _MESSAGES = "django.contrib.messages.middleware.MessageMiddleware"
 _SLOTS = "next.form.run."
 
 
-def _told(state: RunState) -> list[str]:
+def _told(state: FormRefusal) -> list[str]:
     return [state.error().message]
 
 
@@ -111,6 +111,18 @@ def _confirm(tab: Tab, name: str = "a", size: str = "b") -> StepPage:
     return tab.open("/order/name/").send(name=name).send(size=size)
 
 
+def _wizard_of(page: StepPage) -> FormWizard:
+    """Return the wizard of `page` over the drafts its browser holds."""
+    request = RequestFactory().get(page.address)
+    request.session = page.tab.client.session
+    meta = next(
+        meta
+        for meta in form_action_manager.default_backend.iter_actions()
+        if meta.name == page.tab.action
+    )
+    return meta.wizard_class(request, {"step": page.address.split("/")[-2]})
+
+
 def _wizard(site: Path, name: str) -> type[FormWizard]:
     page = site / name / "[step]" / "page.py"
     meta = form_action_manager.get_action_meta(f"{name}_wizard", page_path=str(page))
@@ -128,7 +140,7 @@ class TestTwoTabs:
         two.open("/order/name/").send(name="tab2")
         back = last.send(note="typed")
         assert (back.address, back.shown) == ("/order/confirm/", "tab2/one")
-        assert back.errors == _told(RunState.CHANGED)
+        assert back.errors == _told(FormRefusal.CHANGED)
         assert 'value="typed"' in back.html
         assert COMPLETED == []
         assert back.send(note="typed").address == "/"
@@ -141,12 +153,12 @@ class TestTwoTabs:
         second = second.send(name="tab2").send(size="two")
         first = first.send(size="one")
         assert first.address == "/order/size/"
-        assert first.errors == _told(RunState.CHANGED)
+        assert first.errors == _told(FormRefusal.CHANGED)
         assert second.send(note="n").address == "/"
         assert COMPLETED == [{"name": "tab2", "size": "two", "note": "n"}]
         late = first.send(size="one")
         assert late.address == "/order/name/"
-        assert late.messages == _told(RunState.FINISHED)
+        assert late.messages == _told(FormRefusal.FINISHED)
 
     def test_equal_answers_of_a_later_run_are_not_the_run_shown(self, tabs) -> None:
         one, two = tabs
@@ -155,10 +167,34 @@ class TestTwoTabs:
         fresh = _confirm(two)
         assert last.send(note="first").address == "/"
         again = last.send(note="other")
-        assert again.errors == _told(RunState.FINISHED)
+        assert again.errors == _told(FormRefusal.FINISHED)
         assert len(COMPLETED) == 1
         assert fresh.send(note="second").address == "/"
         assert [run["note"] for run in COMPLETED] == ["first", "second"]
+
+    def test_equal_answers_of_another_open_pass_are_not_the_pass_shown(
+        self, tabs
+    ) -> None:
+        one, two = tabs
+        last = _confirm(one)
+        wizard = _wizard_of(last)
+        wizard.clear_storage()
+        wizard.request.session.save()
+        fresh = _confirm(two)
+        assert fresh.token.partition(".")[2] == last.token.partition(".")[2]
+        turned = last.send(note="n")
+        assert turned.errors == _told(FormRefusal.CHANGED)
+        assert COMPLETED == []
+        assert turned.send(note="n").address == "/"
+
+    def test_other_earlier_answers_make_no_repeat_of_the_last_step(self, tabs) -> None:
+        one, two = tabs
+        old = _confirm(one)
+        two.open("/order/name/").send(name="other")
+        assert two.open("/order/confirm/").send(note="n").address == "/"
+        late = old.send(note="n")
+        assert late.messages == _told(FormRefusal.FINISHED)
+        assert COMPLETED == [{"name": "other", "size": "b", "note": "n"}]
 
     def test_back_and_a_new_answer_pass_in_one_tab(self, tabs) -> None:
         one, _two = tabs
@@ -166,7 +202,7 @@ class TestTwoTabs:
         kept = name.send(name="first").send(size="one")
         assert name.send(name="second").address == "/order/size/"
         turned = kept.send(note="n")
-        assert turned.errors == _told(RunState.CHANGED)
+        assert turned.errors == _told(FormRefusal.CHANGED)
         assert turned.shown == "second/one"
         assert name.send(name="second").address == "/order/size/"
         assert turned.send(note="n").address == "/"
@@ -197,7 +233,7 @@ class TestTwoTabs:
         with capture_signals(*_OUTCOMES) as recorder:
             gone = last.send(approver="x")
         assert gone.address == "/branch/days/"
-        assert gone.messages == _told(RunState.CHANGED)
+        assert gone.messages == _told(FormRefusal.CHANGED)
         assert 'value="3"' in gone.html
         [event] = recorder
         assert event.signal is action_refused
@@ -232,7 +268,10 @@ class TestTwoTabs:
         with monkeypatch.context() as patched:
             patched.setattr(_DraftTable, "save", lambda *_args: False)
             back = page.send(name="kept")
-        assert (back.address, back.errors) == ("/order/name/", _told(RunState.UNSAVED))
+        assert (back.address, back.errors) == (
+            "/order/name/",
+            _told(FormRefusal.UNSAVED),
+        )
         assert 'value="kept"' in back.html
         assert back.token == page.token
         assert back.send(name="kept").address == "/order/size/"
@@ -256,7 +295,10 @@ class TestTwoTabs:
         with monkeypatch.context() as patched:
             patched.setattr(_DraftTable, "save", raced)
             back = size.send(size="b")
-        assert (back.address, back.errors) == ("/order/size/", _told(RunState.CHANGED))
+        assert (back.address, back.errors) == (
+            "/order/size/",
+            _told(FormRefusal.CHANGED),
+        )
         assert back.token != size.token
         assert back.send(size="b").address == "/order/confirm/"
 
@@ -282,7 +324,7 @@ class TestTwoTabs:
         with override_next_settings(TRANSACTIONS={"UNSAFE": False}):
             late = size.send(size="c")
         assert late.address == ("/" if replays else "/order/name/")
-        assert late.messages == ([] if replays else _told(RunState.FINISHED))
+        assert late.messages == ([] if replays else _told(FormRefusal.FINISHED))
         assert len(COMPLETED) == 1
 
 
@@ -302,12 +344,12 @@ class TestOneCompletion:
             )
         )
         assert last.send(note="n").address == "/"
-        assert [page.errors for page in told] == [_told(RunState.RUNNING)] * 2
+        assert [page.errors for page in told] == [_told(FormRefusal.RUNNING)] * 2
         assert told[0].token == last.token
         assert COMPLETED == [{"name": "tab1", "size": "b", "note": "n"}]
         late = told[0].send(note="again")
         assert late.address == "/order/name/"
-        assert late.messages == _told(RunState.FINISHED)
+        assert late.messages == _told(FormRefusal.FINISHED)
         assert len(COMPLETED) == 1
 
     @pytest.mark.usefixtures("site")
@@ -317,7 +359,7 @@ class TestOneCompletion:
         DURING.append(lambda: told.append(page.send(name="again")))
         DURING.append(lambda: told.append(told[0].send(name="third")))
         assert page.send(name="x").address == "/"
-        assert [answer.errors for answer in told] == [_told(RunState.RUNNING)] * 2
+        assert [answer.errors for answer in told] == [_told(FormRefusal.RUNNING)] * 2
         assert COMPLETED == [{"name": "x"}]
 
     def test_changed_answers_during_done_read_as_under_way(self, tabs) -> None:
@@ -328,7 +370,7 @@ class TestOneCompletion:
         DURING.append(lambda: other.send(name="tab2"))
         DURING.append(lambda: told.append(last.send(note="again")))
         assert last.send(note="n").address == "/"
-        assert told[0].errors == _told(RunState.RUNNING)
+        assert told[0].errors == _told(FormRefusal.RUNNING)
         assert told[0].token == last.token
 
     @pytest.mark.usefixtures("site")
@@ -349,9 +391,12 @@ class TestOneCompletion:
         told: list[StepPage] = []
         DURING.append(lambda: told.append(page.send(kind="simple")))
         assert page.send(kind="simple").address == "/"
-        assert (told[0].errors, told[0].token) == (_told(RunState.RUNNING), page.token)
+        assert (told[0].errors, told[0].token) == (
+            _told(FormRefusal.RUNNING),
+            page.token,
+        )
         spent = page.send(kind="simple", other="1")
-        assert spent.errors == _told(RunState.FINISHED)
+        assert spent.errors == _told(FormRefusal.FINISHED)
         assert spent.token not in {None, page.token}
         assert COMPLETED == [{"kind": "simple"}]
 
@@ -406,7 +451,7 @@ class TestOneCompletion:
         assert size.send(size="b").send(note="n").address == "/"
         late = size.send(size="b")
         assert late.address == "/order/name/"
-        assert late.messages == _told(RunState.FINISHED)
+        assert late.messages == _told(FormRefusal.FINISHED)
 
     @pytest.mark.usefixtures("site")
     def test_a_step_with_the_fields_of_the_last_gets_no_answer_of_done(self) -> None:
@@ -414,7 +459,7 @@ class TestOneCompletion:
         assert middle.send(note="b").send(note="b").address == "/"
         late = middle.send(note="b")
         assert late.address == "/same/first/"
-        assert late.messages == _told(RunState.FINISHED)
+        assert late.messages == _told(FormRefusal.FINISHED)
 
     @pytest.mark.usefixtures("site")
     def test_a_step_of_a_completed_pass_never_fills_the_next(self) -> None:
@@ -423,7 +468,7 @@ class TestOneCompletion:
         middle = one.open("/same/first/").send(note="a")
         assert middle.send(note="b").send(note="c").address == "/"
         fresh = two.open("/same/first/").send(note="a")
-        assert middle.send(note="old").errors == _told(RunState.FINISHED)
+        assert middle.send(note="old").errors == _told(FormRefusal.FINISHED)
         assert fresh.send(note="new").send(note="end").address == "/"
         assert len(COMPLETED) == 2
 
@@ -444,7 +489,7 @@ class TestOneCompletion:
         assert page.post(name="x").status_code == 302
         client.cookies.clear()
         client.cookies.load(held)
-        assert page.send(name="x").errors == _told(RunState.FINISHED)
+        assert page.send(name="x").errors == _told(FormRefusal.FINISHED)
         assert SESSION_KEY not in client.session
         assert COMPLETED == [{"name": "x"}]
 
@@ -453,7 +498,7 @@ class TestOneCompletion:
         page = Tab("solo_wizard").open("/solo/only/")
         assert page.send(name="x").address == "/"
         later(settings.SESSION_COOKIE_AGE - 5)
-        assert page.send(name="y").errors == _told(RunState.FINISHED)
+        assert page.send(name="y").errors == _told(FormRefusal.FINISHED)
         assert COMPLETED == [{"name": "x"}]
 
     @pytest.mark.usefixtures("site")
@@ -464,9 +509,9 @@ class TestOneCompletion:
         later(run_backend_manager.get().timeout - 5)
         assert page.post(name="x").content == b"paid"
         later(run_backend_manager.get().timeout + 5)
-        assert page.send(name="x").errors == _told(RunState.FINISHED)
+        assert page.send(name="x").errors == _told(FormRefusal.FINISHED)
         later(settings.SESSION_COOKIE_AGE - 5)
-        assert page.send(name="x").errors == _told(RunState.FINISHED)
+        assert page.send(name="x").errors == _told(FormRefusal.FINISHED)
         assert len(COMPLETED) == 1
 
     @pytest.mark.usefixtures("site")
@@ -493,17 +538,23 @@ class TestOneCompletion:
         assert page.post(name="x").content == b"paid"
         assert calls == ["add", "get", "get"]
 
-    def test_a_blur_on_a_completed_pass_checks_its_field(self, tabs) -> None:
+    @pytest.mark.parametrize("note", ["n", ""], ids=["valid", "empty"])
+    def test_a_blur_on_a_completed_pass_leads_to_the_first_step(
+        self, tabs, note: str
+    ) -> None:
         last = _confirm(tabs[0])
         assert last.send(note="n").address == "/"
         answer = last.tab.client.post_action(
             "order_wizard",
-            {"_next_form_pass": last.token, "note": "n"},
+            {"_next_form_pass": last.token, "note": note},
             origin="/order/confirm/",
-            partial=True,
+            partial="steps",
             headers={VALIDATE: "note"},
         )
-        assert "visit" not in [patch["op"] for patch in answer.json()["ops"]]
+        [step, told] = answer.json()["ops"]
+        assert (step["op"], step["target"]) == ("morph", {"zone": "steps"})
+        assert 'name="name"' in step["html"]
+        assert [told["text"]] == _told(FormRefusal.FINISHED)
         assert len(COMPLETED) == 1
 
     def test_the_runtime_gets_a_conflict_while_done_runs(self, tabs) -> None:
@@ -513,7 +564,7 @@ class TestOneCompletion:
         assert last.send(note="n").address == "/"
         assert (told[0].status_code, told[0]["Retry-After"]) == (409, "1")
         assert told[0]["X-Next-Form"] == "running"
-        assert run_token(shown(told[0])) == last.token
+        assert pass_token(shown(told[0])) == last.token
 
     def test_the_runtime_gets_a_conflict_for_a_step_that_cannot_show(
         self, tabs
@@ -552,7 +603,7 @@ class TestOneCompletion:
             DURING.append(lambda: told.append(last.send(note="n")))
             last.post(note="n")
         assert opened == [False]
-        assert (told[0].errors == _told(RunState.RUNNING)) is not freed
+        assert (told[0].errors == _told(FormRefusal.RUNNING)) is not freed
 
     @pytest.mark.usefixtures("site")
     def test_a_repeat_that_waited_gets_the_answer_of_done(self, monkeypatch) -> None:
@@ -593,7 +644,7 @@ class TestOneCompletion:
         done = FormWizard.get_success_message
 
         def named(wizard: FormWizard, cleaned_data: dict[str, object]) -> str:
-            names.append(wizard.run)
+            names.append(wizard.pass_id)
             return done(wizard, cleaned_data)
 
         monkeypatch.setattr(FormWizard, "get_success_message", named)
@@ -610,13 +661,13 @@ class TestOneCompletion:
         names: list[str] = []
 
         def hook(wizard: FormWizard, step: str) -> dict[str, object]:
-            names.append(wizard.run)
+            names.append(wizard.pass_id)
             return {}
 
         monkeypatch.setattr(FormWizard, "get_form_kwargs", hook)
         one.open("/order/name/").send(name="z").send(size="z")
         names.clear()
-        assert last.send(note="late").errors == _told(RunState.FINISHED)
+        assert last.send(note="late").errors == _told(FormRefusal.FINISHED)
         assert names[0] == last.token.partition(".")[0]
 
     @pytest.mark.usefixtures("site")
@@ -625,7 +676,7 @@ class TestOneCompletion:
         assert page.send(name="x").address == "/"
         assert page.send(name="x").address == "/"
         again = page.send(name="z")
-        assert again.errors == _told(RunState.FINISHED)
+        assert again.errors == _told(FormRefusal.FINISHED)
         assert 'value="z"' in again.html
         assert again.token not in {None, page.token}
         assert COMPLETED == [{"name": "x"}]
@@ -650,7 +701,7 @@ class TestOneCompletion:
         with capture_signals(*_OUTCOMES) as recorder:
             again = last.send(seats="3")
         assert again.address == "/strict/plan/"
-        assert again.messages == _told(RunState.FINISHED)
+        assert again.messages == _told(FormRefusal.FINISHED)
         [event] = recorder
         assert event.signal is action_refused
         assert (event.kwargs["step"], event.kwargs["form"]) == ("seats", None)
@@ -708,7 +759,7 @@ class TestBrokenRule:
         assert solo.send(name="x").address == "/"
         tab = Tab("solo_wizard") if name == "x" else solo.tab
         told = StepPage(tab, solo.address, solo.html).send(name=name)
-        assert told.errors == _told(RunState.FINISHED)
+        assert told.errors == _told(FormRefusal.FINISHED)
         assert f'value="{name}"' in told.html
 
     def test_a_press_under_way_says_so_and_nothing_else(self, solo: StepPage) -> None:
@@ -716,7 +767,7 @@ class TestBrokenRule:
         DURING.append(lambda: COMPLETED.append({"name": "x"}))
         DURING.append(lambda: told.append(solo.send(name="x")))
         solo.send(name="x")
-        assert told[0].errors == _told(RunState.RUNNING)
+        assert told[0].errors == _told(FormRefusal.RUNNING)
         assert told[0].token == solo.token
 
     def test_a_pass_that_never_completed_reads_the_rule(self, solo: StepPage) -> None:
@@ -749,7 +800,7 @@ class TestBrokenRule:
             back = page.send(name=name)
         assert (back.address, back.messages) == (
             "/once/only/",
-            _told(RunState.FINISHED),
+            _told(FormRefusal.FINISHED),
         )
         assert [event.signal for event in recorder] == [action_refused]
         assert COMPLETED == [{"name": "x"}]
@@ -769,7 +820,7 @@ class TestBrokenRule:
         assert page.post(name="z")["Location"] == "/solo/only/"
         COMPLETED.clear()
         told = page.tab.open("/solo/only/").messages
-        assert told == _told(RunState.FINISHED)
+        assert told == _told(FormRefusal.FINISHED)
 
     @pytest.mark.usefixtures("site")
     def test_a_right_it_uses_up_as_it_runs_reads_as_under_way(self) -> None:
@@ -778,7 +829,7 @@ class TestBrokenRule:
         DURING.append(lambda: COMPLETED.append({}))
         DURING.append(lambda: told.append(page.send(name="x")))
         page.post(name="x")
-        assert told[0].messages == _told(RunState.RUNNING)
+        assert told[0].messages == _told(FormRefusal.RUNNING)
         assert told[0].token == page.token
 
     def test_an_earlier_step_it_made_invalid_is_not_asked_for(
@@ -831,7 +882,7 @@ class TestClaimAhead:
         last = _confirm(one)
         two.open("/order/name/").send(name="z")
         calls = spied_store(monkeypatch, _SLOTS)
-        assert last.send(note="n").errors == _told(RunState.CHANGED)
+        assert last.send(note="n").errors == _told(FormRefusal.CHANGED)
         assert calls == ["add", "delete"]
 
     def test_a_gap_before_it(self, tabs, monkeypatch) -> None:
@@ -895,7 +946,7 @@ class TestOvertaken:
             assert told.address == "/"
         else:
             assert told.address == "/order/name/"
-            assert told.messages == _told(RunState.FINISHED)
+            assert told.messages == _told(FormRefusal.FINISHED)
 
     @pytest.mark.parametrize("seconds", [0, 1])
     def test_a_step_reads_its_session_once(
@@ -1113,7 +1164,7 @@ class TestUndone:
         assert len(COMPLETED) == 1
 
 
-_NUMBER = {"_next_form_run": "0f8fad5b-d9cb-469f-a165"}
+_NUMBER = {"_next_form_number": "0f8fad5b-d9cb-469f-a165"}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1138,7 +1189,7 @@ class TestNumberedPass:
         page = self._opened(name)
         for number in ("a" * 16, "b" * 16):
             for _ in range(2):
-                sent = page.send(name="x", _next_form_run=number)
+                sent = page.send(name="x", _next_form_number=number)
                 assert sent.address == "/"
         assert COMPLETED == [{"name": "x"}] * 2
 
@@ -1168,7 +1219,7 @@ class TestNumberedPass:
         tab = Tab("recent_wizard")
         first = tab.open("/recent/kind/")
         assert first.send(kind="full", **_NUMBER).address == "/recent/city/"
-        assert first.send(kind="simple", _next_form_run="b" * 16).address == "/"
+        assert first.send(kind="simple", _next_form_number="b" * 16).address == "/"
         assert tab.open("/recent/kind/").token is None
         assert COMPLETED == [{"kind": "simple"}]
 
@@ -1176,15 +1227,15 @@ class TestNumberedPass:
         first = Tab("recent_wizard").open("/recent/kind/")
         first.send(kind="full", **_NUMBER)
         for _ in range(2):
-            assert first.send(kind="simple", _next_form_run="b" * 16).address == "/"
+            assert first.send(kind="simple", _next_form_number="b" * 16).address == "/"
         assert COMPLETED == [{"kind": "simple"}]
 
     def test_a_copy_sent_again_over_a_newer_draft_leaves_the_draft_open(self) -> None:
         first = Tab("recent_wizard").open("/recent/kind/")
         first.send(kind="full", **_NUMBER)
-        assert first.send(kind="simple", _next_form_run="b" * 16).address == "/"
-        city = first.send(kind="full", _next_form_run="c" * 16)
-        assert first.send(kind="simple", _next_form_run="b" * 16).address == "/"
+        assert first.send(kind="simple", _next_form_number="b" * 16).address == "/"
+        city = first.send(kind="full", _next_form_number="c" * 16)
+        assert first.send(kind="simple", _next_form_number="b" * 16).address == "/"
         assert city.send(city="Riga").address == "/"
         assert COMPLETED == [{"kind": "simple"}, {"kind": "full", "city": "Riga"}]
 
@@ -1246,7 +1297,7 @@ class TestDraftLeftBehind:
             assert last.send(note="n").address == "/"
         again = last.send(note="other")
         assert again.address == "/order/name/"
-        assert again.messages == _told(RunState.FINISHED)
+        assert again.messages == _told(FormRefusal.FINISHED)
         assert len(COMPLETED) == 1
 
     def test_a_draft_that_could_not_be_dropped_completes_nothing_again(
@@ -1265,7 +1316,7 @@ class TestDraftLeftBehind:
         assert last.send(note="n").address == "/"
         again = last.send(note="other")
         assert again.address == "/order/name/"
-        assert again.messages == _told(RunState.FINISHED)
+        assert again.messages == _told(FormRefusal.FINISHED)
         assert len(COMPLETED) == 1
 
     def test_only_the_next_pass_drops_it(self, tabs, monkeypatch) -> None:
@@ -1275,7 +1326,7 @@ class TestDraftLeftBehind:
             assert last.send(note="n").address == "/"
             gone = last.send(note="other")
             assert gone.address == "/order/name/"
-            assert gone.messages == _told(RunState.FINISHED)
+            assert gone.messages == _told(FormRefusal.FINISHED)
         assert 'value="a"' in gone.html
         assert gone.send(name="new").token.partition(".")[0] != last.token[:32]
         assert len(COMPLETED) == 1
@@ -1299,7 +1350,7 @@ class TestDraftLeftBehind:
         assert recorder.events[1].kwargs["response_status"] == 500
         again = last.send(note="other")
         assert again.address == "/order/name/"
-        assert again.messages == _told(RunState.FINISHED)
+        assert again.messages == _told(FormRefusal.FINISHED)
         assert len(COMPLETED) == 1
 
     @pytest.mark.parametrize("around", [nullcontext, transaction.atomic])
@@ -1321,7 +1372,7 @@ class TestDraftLeftBehind:
                 around(),
             ):
                 assert last.post(note="n").status_code == 302
-            assert last.send(note="other").messages == _told(RunState.FINISHED)
+            assert last.send(note="other").messages == _told(FormRefusal.FINISHED)
         failed, _completed, dispatched = recorder.events
         assert (failed.signal, failed.kwargs["hook"]) == (action_hook_failed, fail_call)
         assert (failed.kwargs["event"], failed.kwargs["using"]) == ("commit", "default")
@@ -1421,7 +1472,7 @@ class TestDraftLeftBehind:
         assert (after.address, after.shown) == ("/order/confirm/", "a/big")
         end = after.send(note="second")
         assert end.address == "/order/name/"
-        assert end.messages == _told(RunState.FINISHED)
+        assert end.messages == _told(FormRefusal.FINISHED)
 
     @pytest.mark.parametrize(
         "site", ["SessionFormWizardBackend"], ids=["session"], indirect=True
@@ -1447,16 +1498,16 @@ class TestLostDraft:
         last.tab.client.cookies.clear()
         gone = last.send(note="n")
         assert gone.address == "/order/name/"
-        assert gone.messages == _told(RunState.EXPIRED)
+        assert gone.messages == _told(FormRefusal.EXPIRED)
         assert COMPLETED == []
 
     def test_a_later_step_opened_first_is_checked_too(self, tabs) -> None:
         one, two = tabs
         direct = one.open("/order/confirm/")
-        assert direct.send(note="n").messages == _told(RunState.EXPIRED)
+        assert direct.send(note="n").messages == _told(FormRefusal.EXPIRED)
         _confirm(two, "q", "r")
         unseen = direct.send(note="n")
-        assert unseen.errors == _told(RunState.CHANGED)
+        assert unseen.errors == _told(FormRefusal.CHANGED)
         assert unseen.shown == "q/r"
 
     def test_a_project_without_messages_still_redirects(self, tabs) -> None:
@@ -1514,7 +1565,7 @@ class TestShownToken:
             headers=headers,
         )
         assert answer.status_code == 200
-        assert run_token(shown(answer)) == last.token
+        assert pass_token(shown(answer)) == last.token
 
     def test_a_partial_refusal_carries_a_new_token(self, tabs) -> None:
         one, two = tabs
@@ -1524,8 +1575,8 @@ class TestShownToken:
         answer = last.post(note="n", partial=True)
         assert answer["X-Next-Form"] == "invalid"
         html = shown(answer)
-        assert _told(RunState.CHANGED)[0] in html
-        assert run_token(html) not in {None, last.token}
+        assert _told(FormRefusal.CHANGED)[0] in html
+        assert pass_token(html) not in {None, last.token}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1569,6 +1620,54 @@ class TestStepsOfAnswers:
         assert page.send(pair="alphaalpha").address == "/"
         [answers] = COMPLETED
         assert (answers["tag"], answers["pair"]) == ("alpha", "alphaalpha")
+
+    def test_a_step_an_added_step_brings_in_is_asked_for(self) -> None:
+        page = Tab("quote_wizard").open("/quote/kind/").send(kind="quote")
+        page = page.send(source="web")
+        assert page.address == "/quote/link/"
+        assert 'name="link"' in page.html
+        page = page.tab.open("/quote/confirm/").send(comment="skipped")
+        assert (page.address, COMPLETED) == ("/quote/link/", [])
+        page.send(link="here").send(comment="done")
+        [answers] = COMPLETED
+        assert answers == {
+            "kind": "quote",
+            "source": "web",
+            "link": "here",
+            "comment": "done",
+        }
+
+    def test_a_step_no_answer_brings_in_any_more_is_left_out(self) -> None:
+        page = Tab("quote_wizard").open("/quote/kind/").send(kind="quote")
+        page.send(source="web").send(link="here")
+        page = page.tab.open("/quote/kind/").send(kind="note")
+        assert page.address == "/quote/confirm/"
+        page.send(comment="done")
+        assert COMPLETED == [{"kind": "note", "comment": "done"}]
+
+    def test_a_choice_of_every_answer_before_it_can_be_made(self) -> None:
+        page = Tab("shade_wizard").open("/shade/words/").send(words="one two")
+        page = page.send(tag="one").send(color="one red")
+        assert page.address == "/shade/shade/"
+        assert "light one red" in page.html
+        assert page.send(shade="light one red").address == "/"
+        [answers] = COMPLETED
+        assert (answers["color"], answers["shade"]) == ("one red", "light one red")
+
+    @pytest.mark.parametrize("partial", [False, "steps"], ids=["page", "zone"])
+    def test_a_row_shows_what_is_saved_beside_the_answer(
+        self, *, partial: bool | str
+    ) -> None:
+        for name in ("Saved", "Taken"):
+            Group.objects.create(name=name)
+        page = Tab("rename_wizard").open("/rename/name/")
+        refused = shown(page.post(name="Taken", partial=partial))
+        assert 'value="Taken"' in refused
+        assert 'id="shown">Saved<' in refused
+        page.send(name="Typed")
+        again = page.tab.open("/rename/name/")
+        assert 'value="Typed"' in again.html
+        assert again.shown == "Saved"
 
     def test_the_first_read_lists_the_steps_of_the_answers(
         self, last: StepPage, monkeypatch
@@ -1638,7 +1737,7 @@ class TestRunClaim:
     def test_a_claim_is_taken_once_until_released(self) -> None:
         claim = _claimed("once")
         assert claim_run(claim.slot) == RunRecord()
-        assert read_run(claim.slot).state is RunState.RUNNING
+        assert read_run(claim.slot).refusal is FormRefusal.RUNNING
         assert read_run(run_slot("other", "once")) is None
         claim.release()
         assert read_run(claim.slot) is None
@@ -1647,7 +1746,7 @@ class TestRunClaim:
         claim = _claimed("done")
         claim.finish(_END)
         assert claim_run(claim.slot) == _END
-        assert read_run(claim.slot).state is RunState.FINISHED
+        assert read_run(claim.slot).refusal is FormRefusal.FINISHED
 
     def test_the_end_of_a_run_survives_a_store_that_keeps_json(
         self, monkeypatch
@@ -1662,10 +1761,44 @@ class TestRunClaim:
         claim.finish(RunRecord(finished=True))
         assert read_run(claim.slot) == RunRecord(finished=True)
 
-    def test_a_claim_freed_before_it_is_read_is_still_lost(self, monkeypatch) -> None:
-        claim = _claimed("freed")
-        monkeypatch.setattr(caches["default"], "get", lambda *_args: None)
-        assert claim_run(claim.slot) == RunRecord()
+    def test_a_claim_freed_before_it_is_read_is_taken(self, monkeypatch) -> None:
+        store, claim = caches["default"], _claimed("freed")
+
+        def freed(key: str) -> None:
+            store.delete(key)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(store, "get", freed)
+            taken = claim_run(claim.slot)
+        assert isinstance(taken, RunClaim)
+        assert store.get(claim.slot) == taken.value
+
+    def test_a_claim_whose_reply_was_lost_is_held(self, monkeypatch) -> None:
+        store = caches["default"]
+        add = store.add
+
+        def unanswered(*args: object) -> bool:
+            add(*args)
+            return False
+
+        monkeypatch.setattr(store, "add", unanswered)
+        assert isinstance(claim_run("slot"), RunClaim)
+
+    def test_a_claim_a_replica_shows_late_is_still_met(self, monkeypatch) -> None:
+        assert isinstance(claim_run("slot"), RunClaim)
+        store, slept = caches["default"], []
+        get = store.get
+        monkeypatch.setattr(time, "sleep", slept.append)
+        monkeypatch.setattr(store, "get", lambda key: get(key) if slept else None)
+        assert claim_run("slot") == RunRecord()
+
+    def test_a_store_that_swallows_its_errors_guards_nothing(
+        self, monkeypatch, caplog
+    ) -> None:
+        swallow_errors(monkeypatch)
+        assert claim_run("slot") is None
+        [record] = caplog.records
+        assert "'default'" in str(record.exc_info[1])
 
     @pytest.mark.parametrize(
         ("at_least", "kept"),

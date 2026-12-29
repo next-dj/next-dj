@@ -13,7 +13,10 @@
 
   {% component "link_card" %}
 
-  {% form "edit_link_form" class="flex items-center gap-2" %}
+  {% form "edit_link_form" class="flex flex-wrap items-center gap-2" %}
+    {% if form.non_field_errors %}
+      {% component "alert" text=form.non_field_errors|first %}
+    {% endif %}
     <label for="id_url" class="text-xs uppercase tracking-wide text-muted-foreground">Destination</label>
     <input id="id_url" name="url" type="url" value="{{ form.url.value }}"
       class="flex-1 rounded border border-border bg-background px-2 py-1 text-sm">

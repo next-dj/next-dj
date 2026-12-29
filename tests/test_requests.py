@@ -56,6 +56,7 @@ _FLAGS = (
     "fresh_render",
     "personal_render",
     "cookie_vary",
+    "session_ended",
 )
 
 _RESET = {

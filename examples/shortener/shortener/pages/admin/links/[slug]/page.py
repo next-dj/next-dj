@@ -1,14 +1,17 @@
+from functools import partial
+
 from config.hosts import go_url
 from django import forms
 from django.http import HttpRequest, HttpResponse
 from next_dj_examples_shared.slugs import DBySlug
-from shortener.cache import CLICK_PREFIX, reset_clicks
+from shortener.cache import CLICK_PREFIX, increment_clicks, reset_clicks
 from shortener.models import Link
 
 from next import action, context, page
 from next.forms import ModelForm
 from next.pages import MetadataDict
 from next.partial import Patches
+from next.transactions import on_rollback
 from next.urls import page_reverse
 
 
@@ -45,9 +48,10 @@ class EditLinkForm(ModelForm):
 def reset_link_clicks(request: HttpRequest, slug: str) -> HttpResponse:
     """Reset this link's cached clicks and refresh the home badge out of band.
 
-    The detail page morphs the home `links-badge` zone, redirecting without a runtime.
+    The cache stands outside the transaction, so a failed action puts the clicks back.
     """
-    reset_clicks(slug)
+    dropped = reset_clicks(slug)
+    on_rollback(partial(increment_clicks, slug, dropped))
     return (
         Patches(request)
         .morph_foreign_zone("links-badge", page_reverse(namespace="shortener"))

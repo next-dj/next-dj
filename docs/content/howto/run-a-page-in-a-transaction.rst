@@ -34,6 +34,7 @@ Know the default
 The transaction opens eagerly before the view runs, so an :func:`~django.db.transaction.on_commit` hook registered before the first query waits for the commit.
 An access check of the page runs before it opens, so a refused request opens none.
 An exception leaving the view rolls the transaction back, and a returned response commits it whatever its status.
+A hook that raises after the commit is logged and leaves the response as it is, since the rows are saved by then.
 
 Wrap one page
 ~~~~~~~~~~~~~

@@ -42,6 +42,7 @@ OWNERS: dict[str, str] = {
     "wizard_loads": "next/forms/wizard.py",
     "wizard_passes": "next/forms/passes.py",
     "form_numbers": "next/forms/runs.py",
+    "sent_form": "next/forms/uid.py",
     "dep_cache": "next/deps/cache.py",
     "consent": "next/consent/manager.py",
     "site_origin": "next/site/config.py",
@@ -58,6 +59,7 @@ OWNERS: dict[str, str] = {
     "router_clear": "next/router/navigation/clearing.py",
     "realtime_visitor": "next/realtime/binding.py",
     "signings": "next/identity.py",
+    "session_ended": "next/identity.py",
 }
 
 _STORE_ADVICE = (

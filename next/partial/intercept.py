@@ -43,7 +43,7 @@ def intercept_refused(
 ) -> None:
     """Send `intercept_access_denied` for the intercept over `target` that refused."""
     if intercept_access_denied.has_listeners(Intercept):
-        intercept_access_denied.send(
+        intercept_access_denied.send_robust(
             sender=Intercept,
             file_path=refusal.file_path,
             target_file=target,

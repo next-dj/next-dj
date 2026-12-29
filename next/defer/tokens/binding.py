@@ -9,7 +9,7 @@ from django.http import HttpRequest
 from django.utils.module_loading import import_string
 
 from next.defer.errors import BoundaryBindingError
-from next.identity import SubjectBinding, account_subject
+from next.identity import SubjectBinding, account_subject, session_key
 from next.introspect import signature_of
 
 
@@ -36,12 +36,6 @@ class NoBinding(SubjectBinding):
         return ""
 
 
-def _session_key(request: HttpRequest) -> str | None:
-    session = getattr(request, "session", None)
-    key = None if session is None else session.session_key
-    return key if isinstance(key, str) and key else None
-
-
 class SessionBinding(SubjectBinding):
     """Bind the Django session key, so the token fails in any other session."""
 
@@ -53,7 +47,7 @@ class SessionBinding(SubjectBinding):
 
         After the first byte no cookie can be set, so the caller drops retry instead.
         """
-        key = _session_key(request)
+        key = session_key(request)
         if key is None:
             msg = (
                 "the visitor has no session, so a session-bound token cannot be minted"
@@ -63,7 +57,7 @@ class SessionBinding(SubjectBinding):
 
     @override
     def bound(self, request: HttpRequest) -> str | None:
-        key = _session_key(request)
+        key = session_key(request)
         return None if key is None else f"{_SESSION}{key}"
 
 

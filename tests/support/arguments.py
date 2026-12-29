@@ -1,5 +1,6 @@
 import ast
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 
 from tests.django_setup import PROJECT_ROOT
@@ -75,19 +76,29 @@ def deleted(file: str, source: str) -> list[str]:
     ]
 
 
-def dead(file: str, source: str) -> list[str]:
-    """Name every parameter a private function neither reads nor owes to a contract.
+def _answers_for_itself(function: _Function, tree: ast.Module) -> bool:
+    """Whether a function alone decides what it takes, no contract asking for more.
+
+    A public method may be the hook of a contract, and a decorator calls what it wraps.
+    """
+    if function.name.startswith("_"):
+        return not function.name.endswith("__")
+    return function in tree.body and not function.decorator_list
+
+
+def dead(file: str, source: str, handed: frozenset[str] = frozenset()) -> list[str]:
+    """Name every parameter a function neither reads nor owes to a contract.
 
     A method overridden beside it shares its arguments with the one that overrides it.
+    `handed` names what other modules pass on as a value, a public receiver among them.
     """
     tree = ast.parse(source)
     overridden = {one.name for one in _functions(tree) if _overrides(one)}
-    shaped = _passed_on(tree) | overridden
+    shaped = _passed_on(tree) | overridden | handed
     return [
         f"{file}:{function.lineno} {function.name}({name})"
         for function in _functions(tree)
-        if function.name.startswith("_")
-        and not function.name.endswith("__")
+        if _answers_for_itself(function, tree)
         and function.name not in shaped
         and not _is_empty(function)
         for name in sorted(_unread(function) - _BOUND)
@@ -125,5 +136,7 @@ def deleted_arguments() -> list[str]:
 
 
 def dead_arguments() -> list[str]:
-    """Scan the framework for an argument of a private function nothing reads."""
-    return _scanned(dead, _framework())
+    """Scan the framework for an argument nothing reads and no contract asks for."""
+    trees = (ast.parse(file.read_text(encoding="utf-8")) for _, file in _framework())
+    handed = frozenset().union(*map(_passed_on, trees))
+    return _scanned(partial(dead, handed=handed), _framework())

@@ -21,5 +21,11 @@ def validation_failed() -> list[tuple[str, int]]:
 
 @context("refused")
 def refused() -> list[tuple[str, int]]:
-    """Return per-action counts of valid forms the server turned down."""
+    """Return per-action counts of submissions refused past the checks of a form."""
     return metrics.top_by_kind("forms.action_refused")
+
+
+@context("hook_failed")
+def hook_failed() -> list[tuple[str, int]]:
+    """Return per-action counts of the hooks that raised, which no visitor sees."""
+    return metrics.top_by_kind("forms.action_hook_failed")

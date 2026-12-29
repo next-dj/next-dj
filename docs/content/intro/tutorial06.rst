@@ -161,12 +161,12 @@ Teach its handler to answer a :term:`partial request` with a patch instead of a 
 .. code-block:: python
    :caption: notes/forms.py, complete file
 
-   from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+   from django.http import HttpRequest, HttpResponseRedirect
    from django.urls import reverse
    from notes.models import Note
 
    from next import Depends
-   from next.forms import BooleanField, ModelForm
+   from next.forms import ActionAnswer, BooleanField, ModelForm
    from next.partial import Patches, is_partial_request
 
    class CreateNoteForm(ModelForm):
@@ -179,7 +179,7 @@ Teach its handler to answer a :term:`partial request` with a patch instead of a 
        def get_form_kwargs(cls, scope=Depends("scope")) -> dict:
            return {"instance": Note(owner=scope)}
 
-       def on_valid(self, request: HttpRequest) -> HttpResponse:
+       def on_valid(self, request: HttpRequest) -> ActionAnswer:
            if is_partial_request(request):
                self.save()
                return Patches(request).morph(zone="note-list").response()
@@ -210,6 +210,7 @@ On that path the handler saves the note and returns a morph of the ``note-list``
 The zone renders on a GET visit of the address the form was posted from, so a filtered list keeps its filter.
 On the no-JavaScript path ``super().on_valid`` keeps the inherited behaviour.
 It saves and answers with a 302 ``HttpResponseRedirect`` to the origin, and the reload shows the new note.
+``ActionAnswer`` is the return type of ``on_valid``, everything the framework turns into an answer.
 
 .. note::
 
@@ -320,12 +321,12 @@ The files this part created or changed read as follows.
    .. code-block:: python
       :caption: notes/forms.py
 
-      from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+      from django.http import HttpRequest, HttpResponseRedirect
       from django.urls import reverse
       from notes.models import Note
 
       from next import Depends
-      from next.forms import BooleanField, ModelForm
+      from next.forms import ActionAnswer, BooleanField, ModelForm
       from next.partial import Patches, is_partial_request
 
       class CreateNoteForm(ModelForm):
@@ -338,7 +339,7 @@ The files this part created or changed read as follows.
           def get_form_kwargs(cls, scope=Depends("scope")) -> dict:
               return {"instance": Note(owner=scope)}
 
-          def on_valid(self, request: HttpRequest) -> HttpResponse:
+          def on_valid(self, request: HttpRequest) -> ActionAnswer:
               if is_partial_request(request):
                   self.save()
                   return Patches(request).morph(zone="note-list").response()

@@ -5,6 +5,7 @@ from next.partial.headers import CONTENT_TYPE, VALIDATE
 from next.partial.signals import field_validated
 from next.testing import NextClient, envelope_of
 from tests.support import CountingWizardBackend, action_uid
+from tests.support.errors import fail_call
 
 
 User = get_user_model()
@@ -301,6 +302,24 @@ class TestValidateSignalAndFieldNames:
         assert len(received) == 1
         assert received[0]["field_names"] == ("email",)
         assert received[0]["error_count"] == 1
+
+    def test_a_receiver_that_raises_changes_no_answer(
+        self, next_client: NextClient, caplog
+    ) -> None:
+        field_validated.connect(fail_call)
+        try:
+            answer = next_client.post_action(
+                "validate_form",
+                {"email": "bad"},
+                origin="/",
+                partial=True,
+                **{_VALIDATE_HEADER: "email"},
+            )
+        finally:
+            field_validated.disconnect(fail_call)
+        assert answer.status_code == 200
+        logged = [r for r in caplog.records if r.name == "django.dispatch"]
+        assert [record.exc_info[0] for record in logged] == [ConnectionError]
 
     def test_a_receiver_bound_to_another_sender_hears_nothing(
         self, next_client: NextClient

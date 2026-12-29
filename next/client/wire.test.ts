@@ -2399,10 +2399,23 @@ describe("Wire WebSocket tunnel", () => {
     expect(headers.get(HEADER_REQUEST_ID)).toMatch(/.+/);
   });
 
+  it("sends an action of a script under the number the script names", async () => {
+    const h = makeWire(async () => envelopeResponse(ENVELOPE));
+    const body = new FormData();
+    body.set("_next_form_number", "named-by-the-script");
+    const sent: unknown[] = [];
+    for (let press = 0; press < 2; press++) {
+      await h.wire.fetch({ ...post, body });
+      sent.push(body.get("_next_form_number"));
+    }
+    expect(h.calls).toHaveLength(2);
+    expect(sent).toEqual(["named-by-the-script", "named-by-the-script"]);
+  });
+
   it("sends a form the socket hands back under the number the socket had", async () => {
     const runs: unknown[] = [];
     const take = ({ body }: RequestInit): void =>
-      void runs.push((body as FormData).get("_next_form_run"));
+      void runs.push((body as FormData).get("_next_form_number"));
     const h = makeWire(
       async (_url, init) => {
         take(init);
@@ -2416,7 +2429,7 @@ describe("Wire WebSocket tunnel", () => {
       },
     );
     const body = new FormData();
-    body.set("_next_form_run", "");
+    body.set("_next_form_number", "");
     await h.wire.fetch({ ...post, body, form: "u1" });
     expect(runs).toEqual([expect.stringMatching(/^[0-9-]{16,}$/), runs[0]]);
   });

@@ -990,11 +990,12 @@ class DispatchState:
         action_name: str,
         form: "BaseForm | BaseFormSet[BaseForm]",
     ) -> None:
-        """Send `form_validation_failed` when a receiver listens for this sender."""
+        """Send `form_validation_failed`, its errors counted only for a receiver."""
         sender = self.signal_sender
         if form_validation_failed.has_listeners(sender):
-            form_validation_failed.send(
-                sender=sender,
+            announce(
+                form_validation_failed,
+                sender,
                 action_name=action_name,
                 uid=self.uid,
                 request=request,

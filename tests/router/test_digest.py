@@ -3,10 +3,10 @@ import re
 import pytest
 
 from next.forms.passes import WIZARD_FIELD_NAME
-from next.forms.runs import RUN_FIELD_NAME
+from next.forms.runs import NUMBER_FIELD_NAME
 from next.pages.layouts import META, SLOT, ZONE, closing, enclosed, opening
 from next.router.digest import (
-    _RUN_HINT,
+    _NUMBER_HINT,
     REGION_STANDIN,
     SLOT_STANDIN,
     body_bounds,
@@ -58,12 +58,12 @@ class TestRegions:
         assert regions(opening(ZONE, RESPONSE_ID) + "open", ZONE, RESPONSE_ID) == []
 
 
-@pytest.mark.parametrize("name", [RUN_FIELD_NAME, WIZARD_FIELD_NAME])
-class TestRunFields:
+@pytest.mark.parametrize("name", [NUMBER_FIELD_NAME, WIZARD_FIELD_NAME])
+class TestNumberFields:
     """The numbers of every form are masked by one pass from the first of them."""
 
     def test_the_hint_opens_the_field(self, name: str) -> None:
-        assert f'name="{name}"'.startswith(_RUN_HINT)
+        assert f'name="{name}"'.startswith(_NUMBER_HINT)
 
     def test_every_form_of_the_chrome_loses_its_number(self, name: str) -> None:
         form = f'<input type="hidden" name="{name}" value="%s"><input value="kept">'
@@ -91,8 +91,8 @@ class TestNormalise:
                 id="csrf",
             ),
             pytest.param(
-                '<input type="hidden" name="_next_form_run" value="one-2">',
-                '<input type="hidden" name="_next_form_run" value="two">',
+                '<input type="hidden" name="_next_form_number" value="one-2">',
+                '<input type="hidden" name="_next_form_number" value="two">',
                 id="form-run",
             ),
             pytest.param(

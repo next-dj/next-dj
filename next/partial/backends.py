@@ -2,9 +2,9 @@
 
 import re
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Final, TypeGuard, cast, override
+from typing import TYPE_CHECKING, Any, Final, cast, override
 
-from next.conf.shapes import require
+from next.conf.shapes import backend_options
 from next.serializers import dumps, loads
 
 from . import keys
@@ -21,11 +21,6 @@ _LINE_BREAK = re.compile(r"\r\n|\r|\n")
 
 OPTIONS_WHERE: Final = "PARTIAL_BACKENDS OPTIONS"
 """How a report names the `OPTIONS` of a `PARTIAL_BACKENDS` entry."""
-
-
-def options_valid(value: object) -> TypeGuard[dict[str, Any] | None]:
-    """Whether `value` is a usable `OPTIONS` of an entry, a dict or None for none."""
-    return value is None or isinstance(value, dict)
 
 
 def _sse_data_event(name: str, data: dict[str, Any] | str) -> str:
@@ -55,9 +50,7 @@ class PartialProtocolBackend(ABC):
     def __init__(self, config: "Mapping[str, Any] | None" = None) -> None:
         """Store the merged backend config and its options, refusing misfit options."""
         self._config: Mapping[str, Any] = config or {}
-        options = self._config.get("OPTIONS")
-        held = require(OPTIONS_WHERE, options, options_valid, "a dict or None")
-        self._options: Mapping[str, Any] = {} if held is None else held
+        self._options: Mapping[str, Any] = backend_options(OPTIONS_WHERE, config)
 
     @property
     def options(self) -> "Mapping[str, Any]":
@@ -133,9 +126,4 @@ class JsonPartialProtocolBackend(PartialProtocolBackend):
         return Envelope.from_dict(cast("dict[str, Any]", loads(body.decode())))
 
 
-__all__ = [
-    "OPTIONS_WHERE",
-    "JsonPartialProtocolBackend",
-    "PartialProtocolBackend",
-    "options_valid",
-]
+__all__ = ["OPTIONS_WHERE", "JsonPartialProtocolBackend", "PartialProtocolBackend"]

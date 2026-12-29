@@ -1,5 +1,5 @@
 <h2 class="mb-4 text-lg font-semibold">Form actions</h2>
-<div class="grid grid-cols-1 gap-6 md:grid-cols-3">
+<div class="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
   <div>
     <h3 class="mb-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">Dispatched</h3>
     {% component "counter_list" items=dispatched empty_message="No actions have been dispatched yet." %}
@@ -11,5 +11,9 @@
   <div>
     <h3 class="mb-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">Refused</h3>
     {% component "counter_list" items=refused empty_message="No refusals so far." %}
+  </div>
+  <div>
+    <h3 class="mb-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">Hook failed</h3>
+    {% component "counter_list" items=hook_failed empty_message="No commit or rollback hook has raised." %}
   </div>
 </div>

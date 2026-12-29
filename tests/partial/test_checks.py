@@ -16,7 +16,12 @@ from next.components import ComponentInfo, FileComponentsBackend
 from next.components.manager import components_manager
 from next.forms.backends import FormActionBackend, RegistryFormActionBackend
 from next.pages.manager import page
-from next.partial import Envelope, PartialProtocolBackend, checks
+from next.partial import (
+    Envelope,
+    JsonPartialProtocolBackend,
+    PartialProtocolBackend,
+    checks,
+)
 from next.partial.registry import register_patch_op
 from next.testing import override_next_settings, reset_framework
 from tests.support import (
@@ -551,13 +556,14 @@ class TestZoneReadsCheck:
 
 
 class TestRepeatedFormKeyCheck:
-    """`next.partial.W004` warns when a looped `{% form %}` has no key or zone."""
+    """`next.partial.W004` warns when a looped `{% form %}` has no key."""
 
-    def test_form_in_for_without_key_or_zone(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("zone", ["", ' zone="rows"'], ids=["alone", "in-a-zone"])
+    def test_form_in_for_without_key(self, tmp_path: Path, zone: str) -> None:
         page_file = _page_dir(tmp_path, "rows_bad")
         body = (
             "{% for item in items %}"
-            '{% form "rename_item" %}<input name="title">{% endform %}'
+            f'{{% form "rename_item"{zone} %}}<input name="title">{{% endform %}}'
             "{% endfor %}"
         )
         with _composed_pages((page_file, body)):
@@ -569,16 +575,6 @@ class TestRepeatedFormKeyCheck:
         body = (
             "{% for item in items %}"
             '{% form "rename_item" key=item.pk %}<input name="title">{% endform %}'
-            "{% endfor %}"
-        )
-        with _composed_pages((page_file, body)):
-            assert checks.check_repeated_form_has_key() == []
-
-    def test_form_in_for_with_zone_is_silent(self, tmp_path: Path) -> None:
-        page_file = _page_dir(tmp_path, "rows_zone")
-        body = (
-            "{% for item in items %}"
-            '{% form "rename_item" zone="rows" %}<input name="title">{% endform %}'
             "{% endfor %}"
         )
         with _composed_pages((page_file, body)):
@@ -1290,13 +1286,51 @@ class TestBackendPathCheck:
             assert checks.check_partial_backend_paths() == []
 
 
+class RaisingProtocol(JsonPartialProtocolBackend):
+    """A backend whose constructor needs an option the settings leave out."""
+
+    def __init__(self, config: object = None) -> None:
+        """Read the address every envelope goes to."""
+        super().__init__(config)
+        self.url = self.options["URL"]
+
+
+_RAISING = {"BACKEND": f"{__name__}.RaisingProtocol"}
+
+
+class TestBackendBuildsCheck:
+    """`next.partial.E025` fires when the active backend raises as it is built."""
+
+    @pytest.mark.parametrize("before", [[], ["x"]], ids=["first", "after_a_non_dict"])
+    def test_a_constructor_that_raises_is_named(self, before: list[object]) -> None:
+        with override_next_settings(PARTIAL_BACKENDS=[*before, _RAISING]):
+            (message,) = checks.check_partial_backend_builds()
+        assert message.id == "next.partial.E025"
+        assert "KeyError: 'URL'" in message.msg
+
+    @pytest.mark.parametrize(
+        "configs",
+        [
+            pytest.param([_BACKEND_DICT, _RAISING], id="not_the_active_one"),
+            pytest.param([{**_RAISING, "OPTIONS": {"URL": "u"}}], id="it_builds"),
+            pytest.param([{**_RAISING, "OPTIONS": "x"}], id="bad_options"),
+            pytest.param([{"BACKEND": "no.such.Backend"}], id="unimportable"),
+            pytest.param([{"BACKEND": 5}], id="no_path"),
+            pytest.param(["x"], id="no_entry"),
+        ],
+    )
+    def test_what_another_check_reports_is_left_to_it(self, configs: object) -> None:
+        with override_next_settings(PARTIAL_BACKENDS=configs):
+            assert checks.check_partial_backend_builds() == []
+
+
 class TestBackendsShapeCheck:
     """`next.partial.E020` fires when PARTIAL_BACKENDS is no list or tuple."""
 
     @pytest.mark.parametrize(
         "configs",
-        [_BACKEND_DICT, "next.partial.JsonPartialProtocolBackend"],
-        ids=["bare_dict", "dotted_path"],
+        [_BACKEND_DICT, "next.partial.JsonPartialProtocolBackend", None],
+        ids=["bare_dict", "dotted_path", "none"],
     )
     def test_non_list_value_errors(self, configs: object) -> None:
         with written({"PARTIAL_BACKENDS": configs}):

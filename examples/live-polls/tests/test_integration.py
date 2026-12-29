@@ -5,11 +5,13 @@ from datetime import timedelta
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.checks import run_checks
+from django.http import HttpResponse
 from django.test import Client, TestCase
 from django.utils import timezone
 from polls.models import Choice, Poll
 
 from next.conf import extend_default_backend
+from next.forms import CacheFormRunBackend, RunRecord
 from next.forms.signals import action_dispatched, form_validation_failed
 from next.partial import Patches
 from next.realtime import MemoryBroker, presence, publish
@@ -23,7 +25,10 @@ from next.testing import (
     build_form_for,
     envelope_of,
     find_anchor,
+    find_form,
+    hidden_fields,
     init_payload,
+    memory_broker,
     override_next_settings,
     resolve_action_url,
 )
@@ -301,6 +306,66 @@ class TestVoteAction:
     def test_namespaced_action_url_resolves(self) -> None:
         url = resolve_action_url("vote_form")
         assert url.startswith("/_next/form/")
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSecondVote:
+    """One rendered page casts one vote, whatever the visitor presses again."""
+
+    @staticmethod
+    def _votes(poll: Poll) -> dict[str, int]:
+        return dict(poll.choices.values_list("text", "votes"))
+
+    @staticmethod
+    def _press(
+        next_client: NextClient, page: str, poll: Poll, text: str
+    ) -> HttpResponse:
+        form = find_form(page, action=next_client.get_action_url("vote_form"))
+        data = {**hidden_fields(form), "choice": poll.choices.get(text=text).pk}
+        with memory_broker():
+            return next_client.post_action(
+                "vote_form", data, origin=f"/polls/{poll.pk}/"
+            )
+
+    def test_the_same_choice_counts_once(
+        self, next_client: NextClient, poll: Poll
+    ) -> None:
+        page = _detail_html(next_client, poll)
+        answers = [self._press(next_client, page, poll, "Tabs") for _ in range(2)]
+        assert [(one.status_code, one["Location"]) for one in answers] == [
+            (302, f"/polls/{poll.pk}/"),
+            (302, f"/polls/{poll.pk}/"),
+        ]
+        assert self._votes(poll) == {"Tabs": 1, "Spaces": 0}
+
+    def test_another_choice_from_an_old_page_is_refused_with_a_flash(
+        self, next_client: NextClient, poll: Poll
+    ) -> None:
+        old = _detail_html(next_client, poll)
+        self._press(next_client, old, poll, "Tabs")
+
+        refused = self._press(next_client, old, poll, "Spaces")
+        shown = _detail_html(next_client, poll)
+        assert refused.status_code == 303
+        assert "This form has already been submitted." in shown
+        assert self._votes(poll) == {"Tabs": 1, "Spaces": 0}
+
+        self._press(next_client, shown, poll, "Spaces")
+        assert self._votes(poll) == {"Tabs": 1, "Spaces": 1}
+
+    def test_a_press_over_a_running_one_says_so_above_the_buttons(
+        self, next_client: NextClient, poll: Poll, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        page = _detail_html(next_client, poll)
+        monkeypatch.setattr(
+            CacheFormRunBackend, "claim", lambda _self, _slot: RunRecord()
+        )
+        response = self._press(next_client, page, poll, "Tabs")
+        form = find_form(
+            response.content.decode(), action=next_client.get_action_url("vote_form")
+        )
+        assert "This form is being submitted already." in form
+        assert self._votes(poll) == {"Tabs": 0, "Spaces": 0}
 
 
 class TestPartialVote:

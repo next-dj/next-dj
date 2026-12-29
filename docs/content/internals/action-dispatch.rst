@@ -49,8 +49,8 @@ Pipeline
        ViewHook -- "deny" --> AccessDenied["form_access_denied signal"]
        ViewHook -- "allow, repeat of None" --> Visit
        ViewHook -- "allow, form_class" --> Build["Build form"]
-       ViewHook -- "allow, wizard_class" --> Await["Wait for the press that holds the run"]
-       Await -- "last step" --> Claim{"Claim the run"}
+       ViewHook -- "allow, wizard_class" --> Await["Wait for the press that holds the pass"]
+       Await -- "last step" --> Claim{"Claim the pass"}
        Await -- "earlier step" --> StepReach{"Every earlier step holds data"}
        Claim -- "lost, kept answer" --> Replay
        Claim -- "won, or lost without a kept answer" --> StepReach
@@ -99,7 +99,7 @@ Pipeline
        SaveStep -- "draft not saved" --> Refused
        StepsLeft -- "no, a step is missing" --> Gap
        StepsLeft -- "no, every step held" --> Done["Run done with merged data and the last step form"]
-       Done -- "returns, commit" --> Completed["Mark the run completed, drop the draft, wizard_step_submitted and wizard_completed signals"]
+       Done -- "returns, commit" --> Completed["Mark the pass completed, drop the draft, wizard_step_submitted and wizard_completed signals"]
        Done -- "raises ValidationError" --> Release["Release the claim, drafts kept"]
        Release --> Refused
        Advance --> ActionDispatched
@@ -165,10 +165,10 @@ Modules
    ``WizardDraft``, its JSON codec, the ``FormWizardBackend`` contract, and the session and cache backends.
 
 ``next.forms.runs``.
-   The numbers of ``_next_form_run``, ``FormRunBackend`` with its cache backend, the claim a form and a wizard take through it, and the ``RunState`` codes of a submission that is turned away, see `Form runs`_.
+   The numbers of ``_next_form_number``, ``FormRunBackend`` with its cache backend, the claim a form and a wizard take through it, and the ``FormRefusal`` codes of a submission that is turned away, see `Form runs`_.
 
 ``next.forms.passes``.
-   The token of ``_next_form_pass`` and the comparison of a wizard page with the stored draft, see `Wizard runs`_.
+   The token of ``_next_form_pass`` and the comparison of a wizard page with the stored draft, see `Wizard passes`_.
 
 ``next.forms.widgets``.
    ``ComponentWidget``, its choice, checkbox, and file subclasses, and the ``bind_component_widgets`` binder the ``{% form %}`` tag calls before rendering.
@@ -231,7 +231,7 @@ A claim that is held makes the send a repeat, and ``Submission.met`` of ``next.f
   A kept ``None`` renders the page anew after the admission, the guards, and ``check_permissions``.
 - Any other finished run is refused with ``finished``, on the bound form after the object check, or through ``django.contrib.messages`` for an action without a form.
 - A run still under way is refused with ``running``.
-  The outcome has the kind ``RUNNING``, and ``keep_number`` has the page show the posted number again.
+  The outcome has the kind ``RUNNING``, and the page shows the posted number again.
 
 ``FormRun.end`` turns the answer of the handler into a ``RunRecord`` with keyed digests of the visitor and the content, and the dispatcher owes the write to the commit, ahead of every other effect.
 A render or an effect that raises after the commit therefore leaves the run finished.
@@ -390,17 +390,17 @@ The dispatcher enters the transaction through ``block_hooks`` of ``next.transact
    Inside a transaction around the request they wait for that transaction.
 #. A block whose work is gone runs the rollback hooks, the last one first.
    That is a block left by an exception, a failed commit included, and one that ends while a connection is marked for rollback.
-#. The effects of the outcome follow the block, such as the end of a form or a wizard run and the success signals.
+#. The effects of the outcome follow the block, such as the end of a form run or a wizard pass and the success signals.
    Under a transaction around the request they wait for its commit.
    A block that was undone without an exception drops them, logs a warning, and leaves the outcome alone, which ``block.undone`` tells the dispatcher.
 
 The wrapping keeps one failing hook from dropping the hooks after it, and from rolling back the transaction of the next alias.
 
-Wizard runs
------------
+Wizard passes
+-------------
 
-The ``{% form %}`` tag writes into ``_next_form_pass`` the random ``run`` of the draft and an HMAC over the stored answers of the steps before the current one.
-On a step POST the dispatcher compares the token with the draft and finds a ``RunState`` for a page that is out of date.
+The ``{% form %}`` tag writes into ``_next_form_pass`` the random ``pass_id`` of the draft and an HMAC over the stored answers of the steps before the current one.
+On a step POST the dispatcher compares the token with the draft and finds a ``FormRefusal`` for a page that is out of date.
 The dispatcher then raises the same ``RefusalError`` a ``ValidationError`` of ``done`` becomes, with one of the results below.
 
 - A step that can still show is refused on its bound form, after the object check and a validate-only pass.
@@ -411,25 +411,25 @@ A re-render keeps the posted token, since a fresh one would pass answers another
 A refusal other than ``running``, a move to another step, a GET, and the re-render after a ``done`` that returned ``None`` carry a token of what is stored now.
 A step whose draft could not be saved, because other requests kept moving it, is refused with ``unsaved``.
 
-The dispatcher owns the run and takes the steps below on the last step.
+The dispatcher owns the completion of a pass and takes the steps below on the last step.
 
 #. The page admission, the static guard, and ``check_permissions`` admit the request.
-#. ``wait`` of the run backend waits for a completion of the posted run ahead of the transaction, which held open could keep the first one from its commit.
-#. The transaction opens, and the run is claimed through ``FORM_RUN_BACKEND``, the store of the form runs, under a digest of the storage id and the run, for ``LEASE`` seconds.
-   A page without a token has two names once a draft is stored, the run of the draft and the number of the form, and both are claimed.
+#. ``wait`` of the run backend waits for a completion of the posted pass ahead of the transaction, which held open could keep the first one from its commit.
+#. The transaction opens, and the pass is claimed through ``FORM_RUN_BACKEND``, the store of the form runs, under a digest of the storage id and the pass id, for ``LEASE`` seconds.
+   A page without a token has two names once a draft is stored, the pass id of the draft and the number of the form, and both are claimed.
 #. A claim that is held loads the draft again, answers a repeat of the same content with the answer of ``done``, and refuses any other.
-   The draft of a finished run reads as empty for the rest of the request.
+   The draft of a completed pass reads as empty for the rest of the request.
 #. The page is compared with the draft, the form is built, and its object check and its validation run.
 #. The stored steps are validated again and ``done`` runs.
 
-``FormRun`` gives every claim back unless ``done`` ended the run and its block kept the work, so an invalid form, a denial, and a refusal free it alike.
-A step that only its own answer makes the last one claims the run after its form is valid.
+``FormRun`` gives every claim back unless ``done`` ended the pass and its block kept the work, so an invalid form, a denial, and a refusal free it alike.
+A step that only its own answer makes the last one claims the pass after its form is valid.
 Each claim has a value of its own, which no other claim shares.
 The bundled backend compares that value before it ends or releases a claim whose lease is over, so a ``done`` that outlived its lease never touches the claim of another request.
 A last step sent again with the same content gets the answer of ``done``, the page path and the token of the step counting as content.
 Neither the version of the draft nor the session key is part of the claim, so a login inside ``done`` and a step saved meanwhile open no second completion.
-After the commit the run is marked as completed first and its draft is dropped after that.
-A ``done`` that signed the visitor in or out ends the run without an outcome, so its repeat reads ``finished``.
+After the commit the pass is marked as completed first and its draft is dropped after that.
+A ``done`` that signed the visitor in or out ends the pass without an outcome, so its repeat reads ``finished``.
 A repeat writes nothing to the draft.
 
 Validate-only short circuit
@@ -591,9 +591,9 @@ The forms subsystem sends the signals below.
   The target is a handler, a form class, or a wizard class.
 - ``form_validation_failed`` fires at request time, once per submission whose form fails validation, a failing wizard step included.
 - ``action_refused`` fires at request time after the rollback, once per refusal through ``ValidationError``, per repeat that is turned away, per wizard page that is out of date, and per step whose draft could not be saved, with the action name, the action uid, the live request, the bound form or ``None``, the URL kwargs, the error, and the wizard step in the payload.
-- ``action_dispatched`` fires at request time, once per handler invocation whose work is kept even when its answer fails to render, once per stored wizard step, and once for the last step of a completed run, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
+- ``action_dispatched`` fires at request time, once per handler invocation whose work is kept even when its answer fails to render, once per stored wizard step, and once for the last step of a completed pass, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
   A wizard step advance runs no handler and reports ``duration_ms`` as ``0.0``.
-- ``wizard_step_submitted`` fires at request time after a wizard step validates and is stored, and for the last step once the run completes, with the wizard class as the sender and the step name plus a copy of its cleaned data in the payload.
+- ``wizard_step_submitted`` fires at request time after a wizard step validates and is stored, and for the last step once the pass completes, with the wizard class as the sender and the step name plus a copy of its cleaned data in the payload.
 - ``wizard_completed`` fires at request time once the wizard ``done`` method returned and the action transaction committed, whatever status its response carries, with the wizard class as the sender and the merged cleaned data in the payload.
   A refusal, an exception from ``done``, a failed commit, and a transaction marked for rollback skip the signal and keep the saved drafts.
 - ``action_hook_failed`` fires when a commit hook or a rollback hook of an action raises, once per failing hook, see :ref:`topics-forms-signals-action-hook-failed`.

@@ -10,6 +10,7 @@ from next.defer.checks import (
     check_token_binding,
     check_token_cache,
     check_token_keys,
+    check_token_store,
     tokens as tokens_module,
 )
 from next.defer.tokens import SignedSeal
@@ -304,6 +305,39 @@ class TestCheckTokenCache:
         assert check_token_cache in registry.get_checks(include_deployment_checks=True)
         assert check_token_cache not in registry.get_checks()
         assert check_defer_tokens in registry.get_checks()
+
+
+class TestCheckTokenStore:
+    """``check_token_store`` reports a token cache that is missing or keeps nothing."""
+
+    @pytest.mark.parametrize("storage", ["CacheStorage", "SpillStorage"])
+    @pytest.mark.parametrize(
+        ("entry", "expected"),
+        [
+            pytest.param({}, ["next.defer.E012"], id="missing"),
+            pytest.param(
+                {"claims": {"BACKEND": _DUMMY}}, ["next.defer.W019"], id="dummy"
+            ),
+            pytest.param({"claims": {"BACKEND": _LOCMEM}}, [], id="locmem"),
+            pytest.param({"claims": {"BACKEND": _REDIS}}, [], id="shared"),
+        ],
+    )
+    def test_the_cache_behind_the_alias(
+        self, settings, storage: str, entry: dict[str, object], expected: list[str]
+    ) -> None:
+        settings.CACHES = {"default": {"BACKEND": _REDIS}, **entry}
+        options = {"STORAGE": f"next.defer.{storage}", "CACHE_ALIAS": "claims"}
+        with override_next_settings(DEFER=_tokens(**options)):
+            found = check_token_store()
+        assert check_ids(found) == expected
+        assert all("'claims'" in message.msg for message in found)
+
+    def test_inline_storage_reads_no_cache(self) -> None:
+        with override_next_settings(DEFER=_tokens(CACHE_ALIAS="nowhere")):
+            assert check_token_store() == []
+
+    def test_it_runs_at_startup(self) -> None:
+        assert check_token_store in registry.get_checks()
 
 
 class TestCheckTokenBinding:

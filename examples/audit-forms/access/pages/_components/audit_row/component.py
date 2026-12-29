@@ -49,6 +49,8 @@ def summary(entry: AuditEntry) -> str:
     payload = entry.payload if isinstance(entry.payload, dict) else {}
     if code := payload.get("code"):
         parts.append(f"code={code}")
+    if pass_id := payload.get("pass"):
+        parts.append(f"pass={pass_id[:8]}")
     redirect = payload.get("redirect")
     if redirect:
         parts.append(f"→ {redirect}")
@@ -64,7 +66,7 @@ def status_label(entry: AuditEntry) -> str:
 def payload_keys(entry: AuditEntry) -> list[str]:
     if not isinstance(entry.payload, dict):
         return []
-    return [str(k) for k in entry.payload if k not in {"redirect", "code"}]
+    return [str(k) for k in entry.payload if k not in {"redirect", "code", "pass"}]
 
 
 @component.context("data_attrs")

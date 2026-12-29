@@ -60,7 +60,7 @@ A request to ``/_next/form/<uid>/`` follows a fixed pipeline.
    A permission registered in a ``permissions.py`` waits for the bound form on a class-bound form.
 5. The dependency cache of the dispatch is installed on the request.
 6. The form class resolves through the dependency resolver and ``check_permissions`` runs on it, see :ref:`topics-forms-actions-dynamic-guards`.
-   A wizard claims its run here on the last step, and a repeat of a kept answer gets it, see :ref:`topics-forms-wizard-once`.
+   A wizard claims its pass here on the last step, and a repeat of a kept answer gets it, see :ref:`topics-forms-wizard-once`.
 7. The form is constructed with POST data, uploaded files, and the kwargs that ``get_form_kwargs`` returns, or the initial data of ``get_initial`` when the class does not override that hook.
 8. The registered permissions of ``Meta.permission_required`` are checked on the bound row as ``user.has_perm(perm, obj)``, see :ref:`topics-permissions`.
 9. ``has_object_permission`` runs on the bound form.

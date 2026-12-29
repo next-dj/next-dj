@@ -47,7 +47,7 @@ A boosted form submits to its own ``action`` attribute over AJAX, and the tag ha
    {% endform %}
 
 The ``id`` stands on the form itself, so htmx replaces the hidden fields together with the visible ones.
-One of them is ``_next_form_run``, the number that runs the action once, see :ref:`topics-forms-actions-repeats`.
+One of them is ``_next_form_number``, the number that runs the action once, see :ref:`topics-forms-actions-repeats`.
 With the ``id`` on an element inside the form the number of the first message would stay, and the server would turn every later message away as a repeat.
 
 ``hx-replace-url=request.get_full_path`` keeps the address of the page.
@@ -83,7 +83,7 @@ Assign it to a variable and pass it as ``hx-post`` when explicit htmx wiring is 
      <button type="submit">Send</button>
    {% endform %}
 
-htmx serialises the form on submit, so the hidden ``csrfmiddlewaretoken``, ``_next_form_origin``, and ``_next_form_run`` inputs that the tag emits travel with the request.
+htmx serialises the form on submit, so the hidden ``csrfmiddlewaretoken``, ``_next_form_origin``, and ``_next_form_number`` inputs that the tag emits travel with the request, and so does ``_next_form_key`` of a tag with ``key=``.
 Keep ``hx-post`` on the ``<form>`` element for that reason.
 An ``hx-post`` on an element outside the form would post without those fields and the dispatcher could not validate or re-render.
 A page that defers its CSRF token renders no ``csrfmiddlewaretoken`` input, so Django refuses the htmx request with 403, see :doc:`/content/security/csrf-and-forms`.

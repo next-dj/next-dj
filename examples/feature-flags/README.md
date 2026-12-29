@@ -199,7 +199,7 @@ class BulkToggleForm(Form):
     def get_initial(cls) -> dict[str, list[Flag]]:
         return {"enabled_names": services.flags_in_state(enabled=True)}
 
-    def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+    def on_valid(self, request: HttpRequest) -> ActionAnswer:
         chosen = self.cleaned_data["enabled_names"]
         services.set_enabled_flags(enabled_names=[flag.name for flag in chosen])
         return super().on_valid(request)
@@ -212,6 +212,7 @@ Details worth noting:
 - The write and every read of the pages live in `flags/services.py`, since a page tree reads through `visible_to(...)` or a function of `services.py` and writes through a form or a service. Flags have no owner to narrow them by, so the pages ask the service functions.
 - Only **changed** flags are saved. Untouched rows do not fire `post_save`, so the cache-invalidation receiver invalidates nothing unless there is a real state transition.
 - The redirect and the flash come from the declarative success contract. `Meta.success_url` and `Meta.success_message` let the overridden `on_valid` end with `super().on_valid(request)` instead of a hand-built `HttpResponseRedirect`. The base method redirects to the URL `page_reverse_lazy("admin")` resolves once the URLconf is ready, and flashes "Flag toggles saved." through Django's messages framework. The admin template calls the shared `flash_messages` component, which drains the queue and maps each level tag onto an `alert` variant.
+- One rendered form saves once. Boxes ticked on a page the visitor went back to are refused, and the template prints that reason from `form.non_field_errors` above the checkboxes. The page comes back with those boxes and a new number, so the next press saves them.
 
 The rows are drawn by the widget. `FlagCheckboxes` is a `ComponentCheckboxSelectMultiple` that overrides one Django method, `create_option`, where the choice still carries its row as `value.instance`:
 

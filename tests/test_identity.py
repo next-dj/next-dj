@@ -34,6 +34,7 @@ from next.identity import (
     request_subject,
     session_account,
     session_alive,
+    session_ended,
     session_key,
     session_store_class,
     signings,
@@ -430,7 +431,8 @@ class TestHandSession:
         request = self._request(SessionStore(sent), sent)
         hand_session(request, started)
         assert request.COOKIES == {}
-        assert signings(request) == (0 if sent is None else 1)
+        assert session_ended(request) is (sent is not None)
+        assert signings(request) == 0
         assert request.session.is_empty()
 
 

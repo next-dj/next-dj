@@ -14,7 +14,7 @@ import {
 } from "./test-doubles";
 import type { HeldRequest } from "./test-doubles";
 
-const RUN = "_next_form_run";
+const RUN = "_next_form_number";
 const PASS = "_next_form_pass";
 const ORIGIN = "_next_form_origin";
 const ACTION = "/_next/form/u/";
@@ -205,6 +205,63 @@ describe("the number of a form", () => {
     await send();
     expect(new Set(runs()).size).toBe(2);
     expect(runs()[2]).toMatch(SHAPE);
+  });
+
+  it("never comes back from a form no answer replaces", async () => {
+    show(form() + form({ id: "g", uid: "w", run: FRESH }));
+    await send("g");
+    await last().reply(200);
+    for (let sends = 0; sends < 1002; sends++) {
+      await send();
+      await last().reply(200);
+    }
+    await send("g");
+    expect(new Set(runs()).size).toBe(1004);
+  });
+
+  it("never comes back from a form others outlast", async () => {
+    const other = (run: number): string =>
+      form({ id: "g", uid: "w", run: `shown-by-the-server-${run + 2}` });
+    show(form() + other(0));
+    await send();
+    await last().reply(200);
+    for (let sends = 0; sends < 1001; sends++) {
+      show(form() + other(sends));
+      await send("g");
+      await last().reply(200);
+    }
+    await send();
+    expect(new Set(runs()).size).toBe(1003);
+  });
+
+  describe.each(LOST)("of %s on a page that moves", (_name, lose) => {
+    const move = (href: string): void => apply({ op: "url", action: "replace", href });
+
+    it("goes out again while the markup shows it", async () => {
+      show(form());
+      await send();
+      await lose();
+      move("/feed/?tab=2");
+      await send();
+      expect(sent.map((held) => fieldsOf(held).get(ORIGIN))).toEqual([
+        "/feed/",
+        "/feed/?tab=2",
+      ]);
+      expect(runs()).toEqual([SHOWN, SHOWN]);
+    });
+
+    it("is spent by the answer there, back at the first address too", async () => {
+      show(form());
+      await send();
+      await lose();
+      move("/feed/?tab=2");
+      await send();
+      await last().reply(200);
+      move("/feed/");
+      await send();
+      expect(runs().slice(0, 2)).toEqual([SHOWN, SHOWN]);
+      expect(runs()[2]).not.toBe(SHOWN);
+    });
   });
 
   describe("past an answer that holds a visit", () => {

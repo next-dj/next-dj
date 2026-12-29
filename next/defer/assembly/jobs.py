@@ -35,6 +35,7 @@ from next.deps.loader import open_loaders
 from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
 from next.pages.responses import shared_render
+from next.transactions.hooks import leave_block
 
 from .outcomes import Outcomes
 
@@ -50,6 +51,13 @@ class Holder(Protocol):
 
     def release(self) -> None:
         """Give back the slot no stream response took."""
+
+
+def _snapshot() -> ContextSnapshot:
+    """Return the context of the view for its jobs, outside the block the view runs."""
+    context = contextvars.copy_context()
+    context.run(leave_block)
+    return ContextSnapshot(context)
 
 
 def prepare(
@@ -69,7 +77,7 @@ def prepare(
     session.facts = facts
     session.threads = states.threads
     session.connections = states.connections
-    session.snapshot = ContextSnapshot(contextvars.copy_context())
+    session.snapshot = _snapshot()
     memo = request_memo.get()
     session.scope = batch_scope.get() if memo is None else memo.scope
     if session.scope is not None:
@@ -87,7 +95,7 @@ def _own_scope(
     scope = RequestScope(render_dep_cache(request), loop=loop)
     snapshot = session.snapshot
     if snapshot is None:
-        snapshot = session.snapshot = ContextSnapshot(contextvars.copy_context())
+        snapshot = session.snapshot = _snapshot()
     snapshot.context.run(batch_scope.set, scope)
     session.scope = scope
     open_loaders(scope, snapshot)

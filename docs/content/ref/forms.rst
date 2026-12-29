@@ -41,11 +41,11 @@ Advanced.
       * - Wizard storage
         - ``FormWizardBackend``, ``SessionFormWizardBackend``, ``CacheFormWizardBackend``, ``WizardDraft``
       * - Form runs
-        - ``FormRunBackend``, ``CacheFormRunBackend``, ``RunRecord``, and the helper ``form_run``
+        - ``FormRunBackend``, ``CacheFormRunBackend``, ``RunRecord``, and the helper ``form_number``
       * - Rendering and formsets
         - ``ComponentWidget``, ``ComponentSelect``, ``ComponentRadioSelect``, ``ComponentSelectMultiple``, ``ComponentCheckboxSelectMultiple``, ``ComponentCheckboxInput``, ``ComponentFileInput``, ``cleanup_extra_initial``
       * - Permissions and signals
-        - ``PermissionOutcome`` for the dynamic permission hooks, and the ``signals`` submodule
+        - ``PermissionOutcome`` for the dynamic permission hooks, ``ActionAnswer`` for ``on_valid`` and ``on_invalid``, and the ``signals`` submodule
 
 Framework machinery.
    The wiring lives on the owning submodules and is not re-exported at the package level.
@@ -64,13 +64,13 @@ Framework machinery.
    ``FormNode``, the node ``{% form %}`` compiles to, and ``anchor_lookup_from_context`` live in ``next.forms.nodes``, which is where the partial checks reach the node without importing the tag library.
    ``RegistrationDiagnostics`` and the ``registration_diagnostics`` instance live in ``next.forms.registration``.
    ``next.forms.transport`` holds the ``Transport`` alias, the ``TRANSPORTS`` it admits, the ``data-next-transport`` and ``X-Next-Transport`` names, and the tunnel refusals ``http_only`` and ``rotation_refused`` the dispatch answers with.
-   ``next.forms.runs`` holds the ``run_backend_manager`` instance, ``RUN_FIELD_NAME``, the wire name ``_next_form_run`` of the hidden field with the number of a form, and ``RunState``, whose values are the codes of a submission that is turned away, see :ref:`topics-forms-actions-repeats`.
-   ``next.forms.passes`` holds ``WIZARD_FIELD_NAME``, the wire name ``_next_form_pass`` of the hidden field a wizard step carries, see :ref:`topics-forms-wizard-runs`.
+   ``next.forms.runs`` holds the ``run_backend_manager`` instance, ``NUMBER_FIELD_NAME``, the wire name ``_next_form_number`` of the hidden field with the number of a form, and ``FormRefusal``, whose values are the codes of a submission that is turned away, see :ref:`topics-forms-actions-repeats`.
+   ``next.forms.passes`` holds ``WIZARD_FIELD_NAME``, the wire name ``_next_form_pass`` of the hidden field a wizard step carries, see :ref:`topics-forms-wizard-passes`.
    The forms system checks live in ``next.forms.checks``, a package of one-word submodules, ``actions``, ``caches``, ``config``, ``csrf``, ``protocol``, ``tags``, ``widgets``, and ``wizards`` for the checks themselves and ``sources`` for the registration readers they share.
    The framework application config imports the package at startup, and the forms package re-exports it, so ``next.forms.checks`` names the same package either way.
    ``next.forms.ports`` holds ``ActionOwnersImpl``, which binds the ``action_owners`` reader of ``sources`` to the ``ActionOwners`` port of :doc:`ports`.
-   ``FormActionNotFoundError``, ``SessionRotationError``, and ``UnregisteredComponentError`` live in ``next.forms.errors`` and are re-exported at the package level.
-   The UID helpers ``FORM_ACTION_REVERSE_NAME``, ``URL_NAME_FORM_ACTION``, ``ORIGIN_FIELD_NAME``, ``MAX_ORIGIN_LENGTH``, ``reverse_form_action``, ``current_origin_path``, ``is_path_only``, ``validated_origin_path``, and ``posted_origin_path`` live in ``next.forms.uid``.
+   ``FormActionNotFoundError``, ``FormStoreError``, ``SessionRotationError``, and ``UnregisteredComponentError`` live in ``next.forms.errors`` and are re-exported at the package level.
+   The UID helpers ``FORM_ACTION_REVERSE_NAME``, ``URL_NAME_FORM_ACTION``, ``ORIGIN_FIELD_NAME``, ``KEY_FIELD_NAME``, ``MAX_ORIGIN_LENGTH``, ``reverse_form_action``, ``current_origin_path``, ``is_path_only``, ``validated_origin_path``, and ``posted_origin_path`` live in ``next.forms.uid``.
 
 Internal hooks.
    Underscore-prefixed helpers inside the submodules, such as the helpers of ``next.forms.build`` that only that module calls, are implementation details.
@@ -242,6 +242,12 @@ When ``registry_empty`` is true the message also explains that no actions are re
 ``SessionRotationError`` is raised by ``cycle_key()``, ``flush()``, ``create()``, ``delete()``, their async forms, and an attribute write of the session in an action that runs over the WebSocket tunnel, before the store writes, see :ref:`topics-realtime-tunnel`.
 ``UnregisteredComponentError`` is a ``LookupError`` raised while a ``ComponentWidget`` renders a component name nothing registered, with the closest visible component names rendered into the message on first read.
 
+``FormStoreError`` stands for the failure a cache client hides, as one with ``ignore_exc`` or ``IGNORE_EXCEPTIONS`` does.
+Such a client answers as if another request held the key and then finds nothing under it.
+``unavailable`` of a run backend receives the error, and a wizard step raises it when ``CacheFormWizardBackend`` cannot store the draft.
+
+.. autoexception:: next.forms.FormStoreError
+
 .. autoexception:: next.forms.SessionRotationError
 
 .. autoexception:: next.forms.UnregisteredComponentError
@@ -251,6 +257,8 @@ Form base classes
 ~~~~~~~~~~~~~~~~~
 
 ``get_form_kwargs`` is the opt-in classmethod that returns the constructor kwargs, see :ref:`topics-forms-actions-form-kwargs`.
+``on_valid``, ``on_invalid``, and ``done`` of a wizard return ``ActionAnswer``, the ``HttpResponseBase | str | Model | None`` alias re-exported from ``next.forms``, and an override may name any one of them.
+An override that hands on ``super().on_valid(request)`` names the alias itself.
 ``on_invalid`` is the opt-in answer to an invalid or refused submission, called after the action transaction closed with the parameters the override names, see :ref:`topics-forms-actions-on-invalid`.
 ``check_permissions`` and ``has_object_permission`` are the opt-in dynamic permission hooks.
 Each returns ``PermissionOutcome``, the ``bool | HttpResponse | None`` alias re-exported from ``next.forms``.
@@ -273,7 +281,7 @@ Form wizard
 
 ``FormWizard`` routes a sequence of step forms across requests.
 ``FormWizardBackend`` is the draft-persistence contract of ``load``, ``save``, and ``clear``, ``SessionFormWizardBackend`` is the bundled default, and ``CacheFormWizardBackend`` is the cache-backed alternative.
-``WizardDraft`` is the value they store, the run token, the version, and the posted data of each saved step, every step but the last, and ``encode_draft`` and ``decode_draft`` of ``next.forms.drafts`` are the JSON codec every bundled backend stores it by.
+``WizardDraft`` is the value they store, the id of the pass, the version, and the posted data of each saved step, every step but the last, and ``encode_draft`` and ``decode_draft`` of ``next.forms.drafts`` are the JSON codec every bundled backend stores it by.
 The wizard ``check_permissions`` classmethod is the view-level dynamic permission hook, enforced per step POST.
 See :doc:`/content/topics/forms/wizard` and :doc:`/content/topics/forms/wizard-backend` for the topic guides.
 
@@ -310,11 +318,11 @@ Form runs
 ``claim`` returns the value of the claim it took, or the ``RunRecord`` of the claim that holds the number.
 ``run_backend_manager`` of ``next.forms.runs`` holds the instance ``FORM_RUN_BACKEND`` names, see :doc:`settings`.
 
-``form_run(request)`` returns the number a POST carries in ``_next_form_run``, and ``None`` for a form without one or with an empty field.
+``form_number(request)`` returns the number a POST carries in ``_next_form_number``, and ``None`` for a form without one or with an empty field.
 A value of another shape than 16 to 128 characters from ``[A-Za-z0-9-]`` raises :exc:`~django.core.exceptions.BadRequest`.
-``FormWizard.run`` names the pass of a wizard, see :ref:`topics-forms-actions-outside-key` for both.
+``FormWizard.pass_id`` names the pass of a wizard, see :ref:`topics-forms-actions-outside-key` for both.
 
-.. autofunction:: next.forms.form_run
+.. autofunction:: next.forms.form_number
 
 .. autoclass:: next.forms.FormRunBackend
    :members:
@@ -581,6 +589,7 @@ Action URL helpers
 ``reverse_form_action`` resolves the dispatch URL for an action UID under either URL wiring, the namespaced ``next:form_action`` route or the bare ``form_action`` route.
 It lives in ``next.forms.uid`` and is not re-exported at the package level.
 ``ORIGIN_FIELD_NAME`` is the wire name of the hidden origin field every rendered form carries, ``"_next_form_origin"``.
+``KEY_FIELD_NAME`` is the wire name ``"_next_form_key"`` of the hidden field with the ``key=`` of a repeated form, which only a tag with that argument writes.
 ``current_origin_path`` names the URL a rendering request should return to, its query string included.
 Its path is percent-encoded the way ``request.get_full_path()`` encodes it, so a ``?`` or a non-ASCII character inside a segment survives the round trip, and resolution decodes it back the way Django builds ``request.path``.
 ``validated_origin_path`` answers a posted value only when it is a same-site path of at most ``MAX_ORIGIN_LENGTH`` characters, and ``is_path_only`` is the path test it applies, see :doc:`/content/security/csrf-and-forms` for the rules.

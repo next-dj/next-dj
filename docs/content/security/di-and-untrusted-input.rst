@@ -236,7 +236,7 @@ Logs make it possible to spot mass scraping, credential stuffing, and other auto
 A repeat of a form that gets the first answer sends no signal, so ``action_dispatched`` records each run of an action once.
 A repeat that is turned away sends ``action_refused`` with the code ``finished`` or ``running``, see :ref:`topics-forms-actions-repeats`.
 
-The number ``form_run(request)`` returns is posted by the client like any other field.
+The number ``form_number(request)`` returns is posted by the client like any other field.
 A key built from it for an outside service names the user and the purchase as well, see :ref:`topics-forms-actions-outside-key`.
 
 See also

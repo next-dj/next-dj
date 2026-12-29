@@ -2,22 +2,25 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from django.conf import settings
 from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
+from next.backends import SingleBackendManager, resolve_backend_class
 from next.checks import NEXT, CheckCode, register
 from next.conf import import_class_cached
 from next.conf.checks import error_for_misfit, error_for_wrong_shape
 from next.conf.settings import user_settings
-from next.conf.shapes import Section, misfits, shown
+from next.conf.shapes import EMPTY, Section, misfits, options_given, shown
+from next.errors import BackendNotSubclassError, BackendPathError
 from next.forms.backends import FormActionBackend, ResponseShaper
 from next.forms.codes import (
     E_FORMS_ANCHOR_FILES_NOT_A_SEQUENCE,
     E_FORMS_ANCHOR_FILES_NOT_STRINGS,
     E_FORMS_BACKEND_ENTRY_NOT_DICT,
+    E_FORMS_BACKEND_NOT_BUILT,
     E_FORMS_BACKEND_NOT_IMPORTABLE,
     E_FORMS_BACKEND_NOT_STRING,
     E_FORMS_BACKEND_WRONG_BASE,
@@ -40,7 +43,6 @@ from next.forms.drafts import (
     CacheFormWizardBackend,
     FormWizardBackend,
     SessionFormWizardBackend,
-    usable_options,
 )
 from next.forms.manager import form_action_manager
 from next.forms.runs import (
@@ -49,8 +51,9 @@ from next.forms.runs import (
     RUN_SECTION,
     CacheFormRunBackend,
     FormRunBackend,
+    run_backend_manager,
 )
-from next.forms.wizard import WIZARD_BACKEND_KEY
+from next.forms.wizard import WIZARD_BACKEND_KEY, wizard_backend_manager
 from next.introspect import signature_of
 
 
@@ -66,9 +69,7 @@ def check_form_action_backends_configuration(
     raw = user_settings()
     if raw is None:
         return []
-    configs = raw.get(_FORM_ACTION_BACKEND_SETTINGS_KEY)
-    if configs is None:
-        return []
+    configs = raw.get(_FORM_ACTION_BACKEND_SETTINGS_KEY, ())
     if not isinstance(configs, list | tuple):
         key = _FORM_ACTION_BACKEND_SETTINGS_KEY
         return [
@@ -178,6 +179,7 @@ class _Entry:
     """
 
     key: str
+    manager: SingleBackendManager[Any]
     base: type
     not_dict: CheckCode
     not_string: CheckCode
@@ -189,6 +191,7 @@ class _Entry:
 
 _WIZARD: Final = _Entry(
     key=WIZARD_BACKEND_KEY,
+    manager=wizard_backend_manager,
     base=FormWizardBackend,
     not_dict=E_FORMS_WIZARD_BACKEND_NOT_DICT,
     not_string=E_FORMS_WIZARD_BACKEND_NOT_STRING,
@@ -203,6 +206,7 @@ _WIZARD: Final = _Entry(
 
 _RUN: Final = _Entry(
     key=RUN_BACKEND_KEY,
+    manager=run_backend_manager,
     base=FormRunBackend,
     not_dict=E_FORMS_RUN_BACKEND_NOT_DICT,
     not_string=E_FORMS_RUN_BACKEND_NOT_STRING,
@@ -226,30 +230,34 @@ def check_form_run_backend(*args: object, **kwargs: object) -> list[CheckMessage
 
 
 def _entry_errors(entry: _Entry) -> list[CheckMessage]:
-    """Validate one entry the project wrote, down to its backend class."""
+    """Validate one entry the project wrote, down to the backend it builds."""
     raw = user_settings()
-    config = None if raw is None else raw.get(entry.key)
-    if config is None:
+    if raw is None or entry.key not in raw:
         return []
+    config = raw[entry.key]
     where = f"NEXT_FRAMEWORK[{entry.key!r}]"
     if not isinstance(config, dict):
         message = f"{where} must be a dict with a BACKEND key."
         return [entry.not_dict.emit(message, obj=settings)]
-    backend_path = config.get("BACKEND")
-    if not isinstance(backend_path, str):
-        message = f"{where}.BACKEND must be a string."
-        return [entry.not_string.emit(message, obj=settings)]
+    named = f"{where}.BACKEND {config.get('BACKEND')!r}"
     try:
-        cls = import_class_cached(backend_path)
+        cls: type = resolve_backend_class(config, base=entry.base)
+        found = _option_errors(config.get("OPTIONS"), cls, entry)
+        if not found:
+            entry.manager.build()
+    except BackendPathError:
+        message = f"{where}.BACKEND must be a string that names a class."
+        found = [entry.not_string.emit(message, obj=settings)]
     except ImportError as exc:
-        message = f"{where}.BACKEND {backend_path!r} cannot be imported: {exc}."
-        return [entry.not_importable.emit(message, obj=settings)]
-    if not (isinstance(cls, type) and issubclass(cls, entry.base)):
-        message = (
-            f"{where}.BACKEND {backend_path!r} must subclass {entry.base.__name__}."
-        )
-        return [entry.wrong_base.emit(message, obj=settings)]
-    return _option_errors(config.get("OPTIONS", {}), cls, entry)
+        message = f"{named} cannot be imported: {exc}."
+        found = [entry.not_importable.emit(message, obj=settings)]
+    except BackendNotSubclassError:
+        message = f"{named} must subclass {entry.base.__name__}."
+        found = [entry.wrong_base.emit(message, obj=settings)]
+    except ImproperlyConfigured as exc:
+        message = f"{where} builds no backend, so its first request answers 500. {exc}"
+        found = [E_FORMS_BACKEND_NOT_BUILT.emit(message, obj=settings)]
+    return found
 
 
 def _option_errors(options: object, cls: type, entry: _Entry) -> list[CheckMessage]:
@@ -261,11 +269,11 @@ def _option_errors(options: object, cls: type, entry: _Entry) -> list[CheckMessa
     if found is None:
         return []
     base, section = found
-    if not usable_options(options):
+    if not options_given(options):
         return [error_for_wrong_shape(entry.where, "a dict", shown(options))]
     return [
         error_for_misfit(entry.where, misfit)
-        for misfit in misfits(options, section)
+        for misfit in misfits(options or EMPTY, section)
         if cls is base or not misfit.unknown
     ]
 

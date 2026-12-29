@@ -325,6 +325,15 @@ E_FORMS_RUN_BACKEND_NOT_IMPORTABLE: Final = CheckCode("next.forms.E039")
 E_FORMS_RUN_BACKEND_WRONG_BASE: Final = CheckCode("next.forms.E040")
 """`FORM_RUN_BACKEND['BACKEND']` imports into no `FormRunBackend` subclass."""
 
+E_FORMS_BACKEND_NOT_BUILT: Final = CheckCode("next.forms.E041")
+"""`FORM_RUN_BACKEND` or `FORM_WIZARD_BACKEND` names a class that builds no backend.
+
+The class leaves an abstract method open, or its constructor raises for the entry as the
+settings hold it. The check builds the backend as the first request does, so the message
+carries the methods or the exception. A bundled backend reports a misfit of its
+`OPTIONS` as `next.conf.E005` instead.
+"""
+
 W_FORMS_CACHE_DUMMY: Final = CheckCode("next.forms.W020")
 """A `CACHE_ALIAS` of the forms names a `DummyCache`, which keeps nothing.
 
@@ -376,6 +385,7 @@ __all__ = [
     "E_FORMS_ANCHOR_FILES_NOT_STRINGS",
     "E_FORMS_BACKENDS_NOT_A_SEQUENCE",
     "E_FORMS_BACKEND_ENTRY_NOT_DICT",
+    "E_FORMS_BACKEND_NOT_BUILT",
     "E_FORMS_BACKEND_NOT_IMPORTABLE",
     "E_FORMS_BACKEND_NOT_STRING",
     "E_FORMS_BACKEND_WRONG_BASE",

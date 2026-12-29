@@ -158,7 +158,7 @@ def x_default_url(pairs: Sequence[tuple[str, str]]) -> str | None:
     return dict(pairs).get(settings.LANGUAGE_CODE)
 
 
-def forget_translated_urls(**kwargs: object) -> None:
+def forget_translated_urls() -> None:
     """Drop the hreflang memo after a URLconf, router or language change."""
     _translated.clear()
 

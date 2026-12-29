@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from tests.support.answers import Answer
 
 
-NUMBER: Final = "_next_form_run"
+NUMBER: Final = "_next_form_number"
 """The hidden field that carries the number of a rendered form."""
 
 SENT: Final = "This form has already been submitted"
@@ -54,7 +54,7 @@ from django.contrib.auth.models import Group, User
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponseRedirect
 
-from next.forms import Form, ModelForm, action, form_run
+from next.forms import Form, ModelForm, action, form_number
 from next.pages import context, page
 from tests.support.cases.submissions import CLOSED, placed
 
@@ -102,7 +102,7 @@ def like(request):
 
 @action("numbered")
 def numbered(request):
-    return placed(form_run(request) or "none")
+    return placed(form_number(request) or "none")
 """
 
 _ROWS = f"""{_HEAD}
@@ -276,6 +276,41 @@ class HookedForm(Form):
 """
 
 
+_LIST = f"""{_HEAD}
+from types import SimpleNamespace
+
+
+@context("items")
+def items():
+    return ["a", "b", "c"]
+
+
+class ItemForm(Form):
+    title = forms.CharField(min_length=2, max_length=20)
+
+    def on_valid(self):
+        return placed(self.cleaned_data["title"])
+
+
+class NamedForm(Form):
+    title = forms.CharField(min_length=2, max_length=20)
+
+    def on_valid(self):
+        return placed(self.cleaned_data["title"])
+
+
+@context("named_form")
+def named_form():
+    return SimpleNamespace(form=NamedForm(initial={{"title": "given"}}))
+
+
+@action("poke")
+def poke():
+    return placed("poke")
+"""
+"""One form per row of a list, told apart by the key of its row."""
+
+
 def _form(action: str, body: str = "{{ form.as_div }}", attrs: str = "") -> str:
     return f'{{% form "{action}" {attrs}%}}{body}{{% endform %}}'
 
@@ -285,8 +320,21 @@ _ORDER_BODY = (
     f"{_form('like')}{_form('like')}{_form('unique_form')}{_form('numbered')}"
 )
 
+
+def _per_row(action: str) -> str:
+    return (
+        f'{{% zone "{action}" %}}{{% for item in items %}}'
+        f"{_form(action, attrs='key=item ')}{{% endfor %}}{{% endzone %}}"
+    )
+
+
+_LIST_BODY = f"{_per_row('item_form')}{_per_row('named_form')}{_per_row('poke')}" + (
+    _form("item_form")
+)
+
 _PAGES: Final = (
     ("", _HEAD, "<h1>Index</h1>"),
+    ("list", _LIST, _LIST_BODY),
     ("done", _HEAD, f"<h1>Done</h1>{MESSAGES}"),
     ("order", _ORDER, _ORDER_BODY),
     ("rows", _ROWS, _form("rows", "{{ form.non_form_errors }}{{ form }}")),
@@ -387,6 +435,13 @@ class Shown:
     def number(self) -> str | None:
         """Return the number of the form, `None` for no field."""
         return self.hidden.get(NUMBER)
+
+    def value(self, name: str) -> str | None:
+        """Return what the field `name` shows, `None` for an empty one."""
+        found = re.search(rf'<input[^>]*name="{name}"[^>]*>', self.block)
+        assert found is not None
+        value = re.search(r'\svalue="([^"]*)"', found[0])
+        return None if value is None else value[1]
 
     @property
     def errors(self) -> list[str]:

@@ -10,19 +10,19 @@ from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 
 from next.assets.assets import CollectedAsset
 from next.assets.manager import get_asset_manager
-from next.forms.runs import RunState
+from next.forms.runs import FormRefusal
 from next.forms.signals import action_refused, wizard_step_submitted
 from next.pages.access import PageRefusal
 from next.pages.visits import Visit
 from next.partial import ZoneRenderResult
-from next.partial.headers import CONTENT_TYPE
+from next.partial.headers import CONTENT_TYPE, VALIDATE
 from next.partial.shaping import outcomes as outcomes_module
-from next.partial.shaping.outcomes import _messages_watched
+from next.partial.shaping.morph import messages_watched
 from next.testing import NextClient, envelope_of
 from tests.support import CountingWizardBackend
 from tests.support.answers import ANSWERS
 from tests.support.cases.origins import shown
-from tests.support.cases.wizards import Tab, run_token, wizard_site
+from tests.support.cases.wizards import Tab, pass_token, wizard_site
 
 
 def _advance_identity(
@@ -287,7 +287,7 @@ def test_a_visitor_sent_back_reads_why_in_a_toast(tmp_path: Path, partial) -> No
         assert toasts == [
             {
                 "op": "toast",
-                "text": RunState.FINISHED.error().message,
+                "text": FormRefusal.FINISHED.error().message,
                 "variant": "warning",
             }
         ]
@@ -337,6 +337,22 @@ class TestPendingMessages:
         assert '<p class="message">Step saved.</p>' in shown(answer)
         assert _toasts(answer) == []
 
+    def test_a_validate_pass_that_prints_them_leaves_them_waiting(
+        self, tmp_path: Path
+    ) -> None:
+        with wizard_site(tmp_path):
+            page = Tab("kind_wizard").open("/kind/kind/")
+            assert page.post(kind="full").status_code == 302
+            blur = page.tab.client.post_action(
+                "kind_wizard",
+                {"kind": "full"},
+                origin=page.address,
+                partial="steps",
+                headers={VALIDATE: "kind"},
+            )
+            answers = [blur, page.post(kind="", partial="steps")]
+        assert ["Step saved." in shown(answer) for answer in answers] == [True, True]
+
 
 def _toasts(answer: HttpResponse) -> list[str]:
     return [op["text"] for op in envelope_of(answer).ops if op["op"] == "toast"]
@@ -385,23 +401,32 @@ class TestMessagesReadBefore:
             assert page.tab.open("/order/name/").messages == []
 
 
-@pytest.mark.parametrize("read", [[True], [False]], ids=["read", "waiting"])
+@pytest.mark.parametrize(
+    ("read", "printed", "left", "mark"),
+    [
+        pytest.param(True, False, False, True, id="read"),
+        pytest.param(False, False, False, False, id="waiting"),
+        pytest.param(False, True, False, True, id="printed"),
+        pytest.param(False, True, True, False, id="printed-and-left"),
+    ],
+)
 def test_a_render_that_raises_leaves_the_mark_of_the_messages(
-    rf, read: list[bool]
+    rf, *, read: bool, printed: bool, left: bool, mark: bool
 ) -> None:
     request = rf.get("/")
     request.session = {}
     request._messages = storage = FallbackStorage(request)
-    [storage.used] = read
+    storage.used = read
     seen = []
 
     def render() -> None:
         seen.append(storage.used)
+        storage.used = printed
         raise LookupError
 
-    with pytest.raises(LookupError), _messages_watched(request):
+    with pytest.raises(LookupError), messages_watched(request, left=left):
         render()
-    assert [storage.used] == read
+    assert storage.used is mark
     assert seen == [False]
 
 
@@ -412,7 +437,7 @@ def test_a_step_reached_on_a_shared_page_names_its_run(tmp_path: Path) -> None:
         answer = Tab("open_wizard").open("/open/city/").post(city="Riga", partial=True)
         html = shown(answer)
     assert 'name="seat"' in html
-    assert run_token(html) is not None
+    assert pass_token(html) is not None
 
 
 @pytest.mark.django_db()

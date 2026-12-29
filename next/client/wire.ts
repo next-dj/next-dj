@@ -16,11 +16,11 @@ import {
   HEADER_REQUEST_ID,
   HEADER_VERSION,
   HEADER_ZONE,
+  NUMBER_FIELD,
   PROTOCOL,
   REFUSAL_HTTP_ONLY,
   REQUEST_FLAG,
   ROUTER_CLEAR,
-  RUN_FIELD,
   STREAM_ACCEPT,
   asUrl,
   bare,
@@ -304,9 +304,9 @@ export class Wire {
   // The number each form was sent under last, as a refresh may replace the one its markup
   // shows. It goes out again without an answer, or while the action answered leaves.
   readonly #sent = new Map<string, [number: string, act?: Act | undefined]>();
-  // The numbers with an answer, the empty one of a shared page among them, so a form that
-  // still shows one draws the next.
-  readonly #spent = new Set([""]);
+  // The numbers with an answer, so a form that still shows one draws the next. One drawn
+  // here goes with its send instead, as no markup shows it and a page left open draws many.
+  readonly #spent = new Set<string>();
   /** Harness seam, absent from the shipped bundles: abort everything, drop all state. */
   declare _reset: () => void;
 
@@ -325,6 +325,7 @@ export class Wire {
       this.#parseHooks.clear();
       this.#breakers.clear();
       this.#sent.clear();
+      this.#spent.clear();
     };
   }
 
@@ -341,7 +342,7 @@ export class Wire {
     const baseType = contentType.replace(/;.*$/, "").trim();
     const hook = this.#parseHooks.get(baseType);
     const response = new Response(body, { headers: { "content-type": baseType } });
-    return hook === undefined ? JSON.parse(body) : hook(response, body);
+    return hook ? hook(response, body) : JSON.parse(body);
   }
 
   /** Whether a mutation of the same action and form instance is still in flight. */
@@ -379,7 +380,7 @@ export class Wire {
   backoff(url: string, attempt = 0): number {
     const origin = asUrl(url, this.#document.baseURI)?.origin ?? "";
     const open = (this.#breakers.get(origin)?.[0] ?? 0) - this.#clock.now();
-    return Math.max(open, attempt > 0 ? this.#jitter(attempt) : 0, 0);
+    return Math.max(open, attempt && this.#jitter(attempt), 0);
   }
 
   #jitter(attempt: number): number {
@@ -420,8 +421,8 @@ export class Wire {
     { signal, kind, headers, zone, speculative, plain, redirect }: Exchange,
   ): Promise<Response> {
     const target = sameOrigin(url, this.#document);
-    if (target === undefined) throw new TypeError("cross-origin request refused");
-    if (speculative && this.backoff(target) > 0) throw new Error("origin overloaded");
+    if (!target) throw new TypeError("cross-origin request refused");
+    if (speculative && this.backoff(target)) throw new Error("origin overloaded");
     this.#before(url, "GET", kind, zone);
     const response = await bounded(
       this.#fetch(target, {
@@ -510,14 +511,14 @@ export class Wire {
   async #send(request: WireRequest, zones: string[], act?: Act): Promise<Outcome> {
     TEST: if (!this.#active()) return none("dropped");
     const target = sameOrigin(request.url, this.#document);
-    if (target === undefined)
+    if (!target)
       return this.#refuse(zones, request.url, "cross-origin request refused");
     const method = (request.method ?? "GET").toUpperCase();
     const safe = SAFE_METHODS.has(method);
     const lock = lockOf(request);
     const { from } = request;
     const layers = this.#deps.layers();
-    const reads = safe && request.zone !== undefined;
+    const reads = safe && request.zone;
     // Read now, so the reply of a submit closes the layer it came from.
     const page = from ? pageOf(from) : reads ? layers.showing(request.url) : undefined;
     const owner = reads
@@ -545,7 +546,7 @@ export class Wire {
     if (page) locate();
     // An abortable POST (inline validation) queues like a safe GET, taking no lock.
     let unlock: (() => void) | undefined;
-    if (!safe && !request.abortable && request.uid !== undefined) {
+    if (!safe && !request.abortable && request.uid) {
       // A second submit is dropped while busy, so a double click sends one fetch.
       const busy = this.#busy.get(lock);
       if (busy) {
@@ -566,21 +567,18 @@ export class Wire {
     }
     if (!page) locate();
     const { queue } = request;
-    const background = request.background === true;
+    const background = !!request.background;
     const queued = safe || !!request.abortable;
-    const entry =
-      queued && (queue ?? request.zone) !== undefined
-        ? new AbortController()
-        : undefined;
-    const claiming = queued && queue === undefined;
+    const entry = queued && (queue ?? request.zone) ? new AbortController() : undefined;
+    const claiming = queued && !queue;
     const held = new Map<string, (fault?: string | null) => void>();
     // Give up one zone, or the whole request when none is named.
     const lose = (zone = ""): void => {
       held.get(zone)?.();
       held.delete(zone);
-      if (!zone || held.size === 0) entry?.abort();
+      if (!zone || !held.size) entry?.abort();
     };
-    if (entry && queue !== undefined) {
+    if (entry && queue) {
       const running = this.#claims.get(queue);
       if (background && running) return none("dropped");
       // Queued before a token wait, so a submit can still abort its own validation.
@@ -602,7 +600,7 @@ export class Wire {
     const isCurrent = (zone?: string): boolean => {
       TEST: if (!this.#active()) return false;
       return (
-        (zone === undefined || held.has(zone)) &&
+        (!zone || held.has(zone)) &&
         !entry?.signal.aborted &&
         // A queue an element names is its own, so its answer goes with it, as that of an
         // inline validation does with a form a patch replaced or a layer took away.
@@ -612,6 +610,7 @@ export class Wire {
     };
     let fault: string | null | undefined;
     let number: string | undefined;
+    let drawn: string | undefined;
     try {
       for (const zone of zones) {
         const at = pages.get(zone) ?? page;
@@ -626,11 +625,11 @@ export class Wire {
         held.set(zone, markBusy([el], background));
         if (claiming) this.#claims.set(key, { lose, path });
       }
-      if (held.size === 0 && zones.length > 0) return none("dropped");
+      if (!held.size && zones.length) return none("dropped");
       // A background GET waits out an overload in its queue, so the poll ticks that find
       // it still waiting are dropped and the poller backs off with the breaker. What a
       // mutation carries is sent at once, as its lock would hold back a submit.
-      if (background && safe && this.backoff(target) > 0)
+      if (background && safe && this.backoff(target))
         try {
           await bounded(
             new Promise<void>((go) => this.#clock.setTimeout(go, this.backoff(target))),
@@ -644,7 +643,7 @@ export class Wire {
       let csrf = this.#deps.csrf.current();
       let outcome: Outcome | undefined;
       // A deferred token is fetched inside the lock, so a double submit fetches once.
-      if (!safe && csrf?.token === undefined && csrf?.url !== undefined) {
+      if (!safe && csrf?.token === undefined && csrf?.url) {
         const ensured = await this.#ensureCsrf();
         // Told apart by the header, as a DOMException is not an Error in every realm.
         if (ensured === null) outcome = none("error");
@@ -660,17 +659,17 @@ export class Wire {
       // The server runs an action once per number. Set under the lock, so a submit that
       // waited for it learns how the one before ended. A form without the field stays so.
       const { body, form = "" } = request;
-      if (body instanceof FormData && body.has(RUN_FIELD)) {
-        const shown = body.get(RUN_FIELD) as string;
-        const [kept = "", last] = this.#sent.get(form) ?? [];
+      const shown = body instanceof FormData && body.get(NUMBER_FIELD);
+      if (typeof shown === "string") {
+        const [kept, last] = this.#sent.get(form) ?? [];
         // While the page leaves for the answer of a send, another press repeats that send.
         number =
-          !this.#spent.has(kept) || last?.going()
+          kept && (last?.going() || !this.#spent.has(kept))
             ? kept
-            : this.#spent.has(shown)
-              ? uid()
-              : shown;
-        body.set(RUN_FIELD, number);
+            : shown && !this.#spent.has(shown)
+              ? shown
+              : (drawn = uid());
+        (body as FormData).set(NUMBER_FIELD, number);
         if (form) this.#sent.set(form, [number, act]);
       }
       outcome ??= await this.#run(
@@ -686,14 +685,12 @@ export class Wire {
         act,
       );
       fault = faultOf(outcome);
-      const { error } = outcome as { error?: { status?: number } };
-      if (
-        number &&
-        form &&
-        !act?.running &&
-        (error?.status ?? (fault === null ? 0 : 500)) < 500
-      )
-        this.#spent.add(number);
+      // A failure without a status, as of the network, is below no number.
+      const status = (outcome as { error?: { status?: unknown } }).error
+        ?.status as number;
+      if (number && form && !act?.running && (fault === null || status < 500))
+        if (drawn && !act?.going()) this.#sent.delete(form);
+        else this.#spent.add(number);
       return outcome;
     } finally {
       unlock?.();
@@ -799,7 +796,7 @@ export class Wire {
             )
           : undefined;
       if (typeof tunneled === "string" && !request.abortable) {
-        if (own !== undefined) this.#deps.echo.forget(own);
+        if (own) this.#deps.echo.forget(own);
         const failed = this.#fail(zones, {
           kind: "undelivered",
           url: request.url,
@@ -810,7 +807,7 @@ export class Wire {
       }
       disarm = this.arm(deadline);
       let reply = typeof tunneled === "object" ? tunneled : undefined;
-      if (reply === undefined) {
+      if (!reply) {
         const response = await bounded(
           request.send
             ? request.send(target, init, this.#fetch)
@@ -827,7 +824,7 @@ export class Wire {
       if (act) act.running = response.headers.get(HEADER_FORM) === FORM_RUNNING;
       // A safe-GET response that a newer request superseded is dropped unreported.
       if (!isCurrent()) return none("dropped");
-      const navigates = request.boundaries === undefined && (redirected || safe);
+      const navigates = !request.boundaries && (redirected || safe);
       // A 409 on a safe method means an asset version mismatch with an empty body. The
       // runtime then loads the current URL and nothing else.
       if (response.status === 409 && safe && navigates)
@@ -838,9 +835,7 @@ export class Wire {
       const read = baseType === EVENT_STREAM ? this.#deps.reader() : undefined;
       // A mutation never navigates to its own endpoint, that would answer 405
       const foreign =
-        !crashed &&
-        hook === undefined &&
-        ((baseType !== CONTENT_TYPE && read === undefined) || redirected);
+        !crashed && !hook && ((baseType !== CONTENT_TYPE && !read) || redirected);
       if (foreign && (redirected || (response.status < 400 && navigates))) {
         // An unfollowed redirect hides its target, so the page itself loads again.
         const away = opaque ? undefined : where;
@@ -880,7 +875,7 @@ export class Wire {
             isCurrent,
             inspect,
           });
-          if (stale === true) return none("dropped");
+          if (stale) return none("dropped");
           nodes?.forEach(stamp);
           if (
             request.turn === "page" ||
@@ -904,7 +899,7 @@ export class Wire {
           return this.#fail(zones, { kind: "parse", body, error });
         }
       };
-      if (read !== undefined && !crashed)
+      if (read && !crashed)
         return await read(response, {
           signal: deadline.signal,
           open: () => {
@@ -924,9 +919,7 @@ export class Wire {
         if (foreign && navigates) this.#leave(zones, where, act, true);
         return failed;
       }
-      return await land(body, () =>
-        hook !== undefined ? hook(response, body) : JSON.parse(body),
-      );
+      return await land(body, () => (hook ? hook(response, body) : JSON.parse(body)));
     } catch (error) {
       // A request past its deadline may have committed, so its echo must refresh too.
       const reason = deadline.signal.reason as Error | undefined;
@@ -938,7 +931,7 @@ export class Wire {
           entry?.signal.aborted)
       )
         return none("dropped");
-      if (own !== undefined) this.#deps.echo.forget(own);
+      if (own) this.#deps.echo.forget(own);
       return this.#fail(
         zones,
         late
@@ -975,7 +968,7 @@ export class Wire {
         failed = this.#fail(zones, { kind: "network", error });
       },
     ) as boolean | undefined;
-    return failed ?? none(settled === true ? "ok" : "dropped");
+    return failed ?? none(settled ? "ok" : "dropped");
   }
 
   // Headers, not a plain record, so a caller writing a name in another case still
@@ -998,7 +991,7 @@ export class Wire {
     const version = this.#deps.version();
     if (version) headers.set(HEADER_VERSION, version);
     headers.set(HEADER_PROTOCOL, `${PROTOCOL}`);
-    if (request.zone !== undefined) headers.set(HEADER_ZONE, request.zone);
+    if (request.zone) headers.set(HEADER_ZONE, request.zone);
     if (!SAFE_METHODS.has(method) && csrf?.token !== undefined)
       headers.set(csrf.header, csrf.token);
     return headers;

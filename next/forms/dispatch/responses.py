@@ -13,7 +13,7 @@ from django.http import HttpResponse, HttpResponseBase, HttpResponseRedirect
 
 from next.forms.origin import form_origin
 from next.forms.rendering import render_origin_page
-from next.forms.runs import RunState
+from next.forms.runs import FormRefusal
 from next.introspect import callable_name, code_filename
 from next.pages import page
 from next.pages.responses import frame_page_response
@@ -110,14 +110,14 @@ class RunRefusalError(RefusalError):
 
     def __init__(
         self,
-        state: RunState,
+        reason: FormRefusal,
         form: "BaseForm | BaseFormSet[BaseForm] | None" = None,
         wizard: "FormWizard | None" = None,
         redirect_to: str | None = None,
     ) -> None:
-        """Hold the words of `state` for the form, or for the step to go to instead."""
-        super().__init__(form, state.error(), wizard, redirect_to)
-        self.running = state is RunState.RUNNING
+        """Hold the words of `reason` for the form, or for the step to go to instead."""
+        super().__init__(form, reason.error(), wizard, redirect_to)
+        self.running = reason is FormRefusal.RUNNING
 
 
 def called(

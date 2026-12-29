@@ -144,7 +144,7 @@ def site_config() -> SiteConfig:
     )
 
 
-def forget_site_config(**kwargs: object) -> None:
+def forget_site_config() -> None:
     """Drop the memoised site identity, so a settings reload takes effect."""
     site_config.cache_clear()
 

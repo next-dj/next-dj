@@ -29,6 +29,7 @@ import {
   CHUNK_STATE,
   HEADER_BOUNDARY,
   HEADER_ZONE,
+  PLACE_BODY,
   TOKEN_FIELD,
   matching,
   none,
@@ -124,7 +125,7 @@ export function createDefer(
       boundaries: [el],
       turn,
     };
-    if (place === "body") {
+    if (place === PLACE_BODY) {
       sent.method = "POST";
       sent.abortable = true;
       sent.body = new URLSearchParams({ [field]: token });

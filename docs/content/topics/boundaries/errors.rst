@@ -166,6 +166,7 @@ The protection uses Django's public transaction API, an execute wrapper per conn
 - A connection the subtree opens on another thread, or a copy of a connection, is not covered.
 - A statement is classified by its leading keyword, and one the classifier does not know counts as a write.
 - Everything outside the database stays done, a cache write, a sent email, a file, a call to another service, and a session or messages write.
+  In a request that opens a transaction ``next.transactions.on_rollback`` registers the function that takes such a call back, see :ref:`topics-forms-actions-on-rollback`.
 
 Tests
 -----
