@@ -151,7 +151,7 @@ Pull request checklist
 A documentation pull request lands under these conditions.
 
 - ``make docs`` is green.
-- ``uv run doc8 docs/content`` is green.
+- ``uv run pre-commit run doc8 --all-files`` is green.
 - ``make docs-lint`` reports no semantic newline violation.
 - Every new section follows its template.
 - Every page under ``content/internals/`` includes a ``.. mermaid::`` diagram, the section index excepted.

@@ -21,9 +21,12 @@ jobs:
     timeout-minutes: 20
     env:
       DJANGO_SETTINGS_MODULE: django.conf.global_settings
+      UV_PYTHON: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-python-uv
+        with:
+          python-version: "3.13"
       - name: Install docs dependencies
         run: uv sync --frozen --no-dev --group docs
       - name: Check documentation links

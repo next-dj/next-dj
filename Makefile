@@ -253,7 +253,7 @@ docs-lint: # check the documentation prose and its code snippets
 	uv run python docs/snippet_lint.py docs/content next/.agents
 
 docs: docs-lint # build documentation
-	uv run --group docs sphinx-build -aETW --keep-going -b html docs docs/_build
+	uv run --isolated --python 3.13 --no-dev --group docs sphinx-build -aETW --keep-going -b html docs docs/_build
 
 docs-serve: docs # build and serve documentation
 	@echo "Opening documentation in browser..."
@@ -263,4 +263,4 @@ docs-clean: # clean documentation build
 	rm -rf docs/_build
 
 docs-linkcheck: # check documentation links
-	uv run --group docs sphinx-build -b linkcheck docs docs/_build
+	uv run --isolated --python 3.13 --no-dev --group docs sphinx-build -b linkcheck docs docs/_build
