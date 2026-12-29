@@ -135,10 +135,14 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
             "BACKEND": "next.forms.SessionFormWizardBackend",
             "OPTIONS": {},
         },
-        "FORM_IDEMPOTENCY": {
-            "CACHE_ALIAS": "default",
-            "TIMEOUT": 86400,
-            "RETRY_AFTER": 1,
+        "FORM_RUN_BACKEND": {
+            "BACKEND": "next.forms.CacheFormRunBackend",
+            "OPTIONS": {
+                "CACHE_ALIAS": "default",
+                "TIMEOUT": 86400,
+                "LEASE": 300,
+                "WAIT": 0,
+            },
         },
         "TRANSACTIONS": {
             "SAFE": AUTO,

@@ -123,13 +123,19 @@ def build_post_request(http_request, *, origin: str = "/") -> HttpRequest:
 
 
 class DecliningShaper:
-    """Shaper that leaves every outcome and every validate pass to the default."""
+    """Shaper that leaves every outcome to the default and asks for no validate pass."""
 
     def shape(self, backend, request, outcome) -> None:
-        del backend, request, outcome
+        pass
+
+    def partial(self, request) -> bool:
+        return False
+
+    def validating(self, request) -> bool:
+        return False
 
     def validate(self, backend, request, form, *, action_name, uid, wizard) -> None:
-        del backend, request, form, action_name, uid, wizard
+        raise AssertionError
 
 
 DECLINING_SHAPER = f"{__name__}.{DecliningShaper.__qualname__}"

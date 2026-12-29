@@ -85,6 +85,8 @@ The count holds under the conditions below.
 - The cache alias names a cache every process shares, such as Redis or Memcached, because a ``LocMemCache`` counts per process.
 - Behind a reverse proxy ``REMOTE_ADDR`` holds the address of the proxy, so the project sets it from the header that proxy writes and discards a value the client sent, or every anonymous visitor shares one budget.
 - The dispatch view checks the CSRF token before it calls ``dispatch``, so the backend counts only requests that carry a valid token, and the proxy limit below bounds the rest.
+- A repeat of a form counts as well, although it runs no action, because the backend sees it before the guard of :ref:`topics-forms-actions-repeats`.
+  That guard is no limit on its own, since a client draws as many numbers as it likes.
 
 See :doc:`write-a-form-action-backend` for the other hooks a backend overrides.
 

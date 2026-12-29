@@ -42,7 +42,6 @@ _ANNOTATED_ONLY: Final = (Decimal, date, UUID, Model)
 
 def fetch(request: HttpRequest, model: type[Model], pk: object) -> Model:
     """Return the row of `model` with `pk` through its default manager."""
-    del request
     return model._default_manager.get(pk=pk)
 
 

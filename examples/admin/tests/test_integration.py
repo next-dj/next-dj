@@ -15,12 +15,14 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.staticfiles import finders
 from django.core.checks import run_checks
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import connection
 from django.db.models import UniqueConstraint
 from django.http import HttpResponse
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from library.admin import TagAdmin
 from library.demo import DEMO_BOOKS, seed_demo
 from library.models import Book, Chapter, Tag
 from shadcn_admin.forms import AdminFormSpec, AdminInlineSpec, InlineRights
@@ -1922,6 +1924,37 @@ class TestActivityLog:
         entries = list(AdminActivityLog.objects.filter(action="bulk_action"))
         assert len(entries) == 1
         assert entries[0].user == admin_user
+
+    def test_a_refused_save_records_its_reason(
+        self, admin_client, admin_user, monkeypatch
+    ):
+        def refuse(model_admin, request, obj, form, change):
+            msg = "The tag list is frozen."
+            raise ValidationError(msg)
+
+        monkeypatch.setattr(TagAdmin, "save_model", refuse)
+        response = admin_client.post_action(
+            "admin:add",
+            {"name": "Thriller", "slug": "thriller"},
+            origin="/admin/library/tag/add/",
+        )
+
+        assert response.status_code == 200
+        assert "The tag list is frozen." in response.content.decode()
+        assert not Tag.objects.exists()
+        [entry] = AdminActivityLog.objects.all()
+        assert (entry.action, entry.model_name, entry.object_repr) == (
+            "add",
+            "tag",
+            "Thriller",
+        )
+        assert entry.user == admin_user
+        assert entry.refusal == "The tag list is frozen."
+        assert entry.response_status is None
+
+        feed = admin_client.get("/admin/activity/").content.decode()
+        assert "Refused: The tag list is frozen." in feed
+        assert "add refused" in admin_client.get("/admin/").content.decode()
 
     def test_activity_page_renders_rows(self, admin_client):
         AdminActivityLog.objects.create(

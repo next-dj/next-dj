@@ -702,11 +702,16 @@ class _AnsweringShaper:
     """Shaper that answers every outcome itself and leaves validation alone."""
 
     def shape(self, backend, request, outcome) -> HttpResponse:
-        del backend, request, outcome
         return HttpResponse("shaped", status=202)
 
+    def partial(self, request) -> bool:
+        return False
+
+    def validating(self, request) -> bool:
+        return False
+
     def validate(self, backend, request, form, *, action_name, uid, wizard) -> None:
-        del backend, request, form, action_name, uid, wizard
+        raise AssertionError
 
 
 @contextmanager

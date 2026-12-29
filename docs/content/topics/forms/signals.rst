@@ -3,10 +3,10 @@
 Form signals
 ============
 
-The forms subsystem emits ``action_registered``, ``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``, ``form_backend_loaded``, and ``wizard_backend_loaded`` from ``next.forms.signals``.
+The forms subsystem emits ``action_registered``, ``action_dispatched``, ``action_hook_failed``, ``action_refused``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``, ``form_backend_loaded``, and ``wizard_backend_loaded`` from ``next.forms.signals``.
 Each imports equivalently from the owning module or from the aggregator ``next.signals``.
 
-Every dispatch-time signal (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) carries shared keyword arguments.
+Every dispatch-time signal (``action_dispatched``, ``action_hook_failed``, ``action_refused``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) carries shared keyword arguments.
 ``uid`` is the registry identity of the action, the same value the dispatch URL and the ``data-next-action`` markup attribute carry, or ``None`` when a custom backend stores no uid in its meta.
 ``request`` is the live ``HttpRequest`` being dispatched.
 Read the needed values from it inside the receiver and do not retain the object past the receiver call.
@@ -15,6 +15,15 @@ Read the needed values from it inside the receiver and do not retain the object 
 They are sent once every transaction open around the action commits, together with the success flash and the clearing of a finished wizard draft, and a rollback drops them with the writes.
 They go out through ``send_robust``, so a receiver that raises is logged and the next receiver still runs, since the write it announces can no longer be undone.
 A test inside the transaction that pytest-django or ``TestCase`` wraps it in runs those callbacks through ``django_capture_on_commit_callbacks(execute=True)`` or ``captureOnCommitCallbacks(execute=True)``, see :doc:`/content/topics/testing`.
+
+A submission the action does not carry out for one of the causes below sends the signal of that cause, so an audit of failed submissions connects to each of them.
+
+- ``form_validation_failed`` reports input the form does not accept.
+- ``action_refused`` reports a submission the action itself refuses.
+- ``form_access_denied`` reports a user who may not run the action.
+
+A login redirect, the static guard of the action, and a wizard redirect of a current page to a missing step send none.
+An action that returns while its transaction is marked for rollback sends none either, and only a warning of the logger ``next.forms.dispatch`` names it, see :ref:`topics-forms-actions-undone`.
 
 .. contents::
    :local:
@@ -76,7 +85,7 @@ action_dispatched
 Fires after a handler runs and the answer has been built.
 It fires as well when that answer fails to render, such as a page that raises in the re-render after the commit, since the action has run.
 It also fires once per stored wizard step and once for the last step of a completed run.
-A refusal through ``ValidationError`` sends nothing, and neither does a last step that redirects to a missing step or loses the completion claim.
+A refusal sends ``action_refused`` instead, and a wizard step that redirects to a missing step sends neither.
 A step advance runs no handler and reports ``duration_ms`` as ``0.0``, and the finalising step times the ``done`` call.
 The sender is ``FormActionDispatch``.
 
@@ -104,6 +113,7 @@ The payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwarg
    The dict is a shallow copy taken when the signal fires, so mutating it does not change the live dispatch cache.
 
 A receiver that needs request data reads it from ``request`` directly or from ``dep_cache``, without keeping a reference after it returns.
+A receiver that logs the posted data reads it through :func:`next.forms.posted_fields`, which leaves out the CSRF token and the fields of next.dj.
 
 .. code-block:: python
    :caption: notes/signals.py
@@ -136,13 +146,108 @@ Reading a named dependency from ``dep_cache`` lets a receiver reuse a value the 
 
 Filter on ``action_name`` when a receiver should observe only one action.
 
+.. _topics-forms-signals-action-hook-failed:
+
+action_hook_failed
+------------------
+
+Fires when a commit hook or a rollback hook of an action raises, once per failing hook, see :ref:`topics-forms-actions-after-commit`.
+The sender is ``FormActionDispatch``.
+The error is also logged by ``next.transactions.hooks``, and the visitor gets the same answer either way.
+
+The payload carries ``action_name``, ``uid``, ``request``, ``url_kwargs``, ``event``, ``using``, ``hook``, and ``error``.
+
+``event``.
+   ``"commit"`` for a :func:`~django.db.transaction.on_commit` hook, ``"rollback"`` for a ``next.transactions.on_rollback`` one.
+
+``using``.
+   The database alias whose commit ran the hook, or ``None`` for a rollback hook.
+
+``hook``.
+   The callable that raised, a :func:`~functools.partial` with its arguments when the code registered one.
+
+``error``.
+   The exception it raised.
+
+.. code-block:: python
+   :caption: notes/signals.py
+
+   import logging
+
+   from django.dispatch import receiver
+
+   from next.forms.signals import action_hook_failed
+
+   logger = logging.getLogger("notes.hooks")
+
+   @receiver(action_hook_failed)
+   def report_hook(sender, *, action_name, event, hook, error, **kwargs) -> None:
+       logger.error(
+           "%s hook %r of %s failed",
+           event,
+           hook,
+           action_name,
+           exc_info=error,
+       )
+
+The signal goes out through ``send_robust``, so a receiver that raises stops no other hook.
+
+.. _topics-forms-signals-action-refused:
+
+action_refused
+--------------
+
+Fires when an action refuses a submission for a reason its form does not check.
+The refusal is a :class:`~django.core.exceptions.ValidationError` raised from the body of a handler, an ``on_valid``, or a wizard ``done``, see :ref:`topics-forms-actions-refusal`.
+A wizard also refuses a step posted from a page that is out of date, before the step form validates, see :ref:`topics-forms-wizard-runs`.
+It refuses as well a step whose draft could not be saved.
+Every action refuses a repeat of a form that does not get the first answer, see :ref:`topics-forms-actions-repeats`, while a repeat that gets it sends no signal.
+The sender is ``FormActionDispatch``.
+
+The payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``error``, and ``step``.
+
+``form``.
+   The bound form with the errors of the refusal on it.
+   It is ``None`` when a wizard sends the visitor to another step instead of showing the posted one again, and for an action without a form.
+
+``url_kwargs``.
+   A copy of the URL kwargs of the posted origin.
+
+``error``.
+   The ``ValidationError`` itself.
+   A repeat that is turned away has the ``code`` ``"finished"`` or ``"running"``, and a wizard also sets ``"changed"``, ``"expired"``, and ``"unsaved"``.
+   Django sets ``code`` on an error with one message only, so a receiver reads it through ``getattr`` and takes the texts from ``error.messages``.
+
+``step``.
+   The wizard step the posted URL resolves to, which is the first step for a name the wizard no longer lists.
+   It is ``None`` for an action that is no wizard.
+
+.. code-block:: python
+   :caption: notes/signals.py
+
+   from django.dispatch import receiver
+
+   from next.forms.signals import action_refused
+
+   @receiver(action_refused)
+   def record_refusal(sender, *, action_name, step, error, **kwargs) -> None:
+       logger.info(
+           "%s refused at step %s (%s): %s",
+           action_name,
+           step,
+           getattr(error, "code", None),
+           " ".join(error.messages),
+       )
+
+The signal goes out through ``send_robust`` after the action transaction rolled back, so a row a receiver writes persists.
+The answer is built afterwards, so a receiver that raises costs the visitor nothing.
+
 .. _topics-forms-signals-form-validation-failed:
 
 form_validation_failed
 ----------------------
 
-Fires when the bound form fails validation during dispatch.
-It also fires once for a refusal, a :class:`~django.core.exceptions.ValidationError` raised from the body of a handler, an ``on_valid``, or a wizard ``done``, after the action transaction rolled back, with the counts read off the form the refusal's errors landed on, see :ref:`topics-forms-actions-refusal`.
+Fires when the bound form fails validation during dispatch, and never for a refusal, which `action_refused`_ reports.
 The sender is ``FormActionDispatch``.
 
 The payload carries ``action_name``, ``uid``, ``request``, ``error_count``, and ``field_names``.
@@ -169,7 +274,7 @@ The dispatcher only builds the payload and sends the signal when at least one re
            ", ".join(field_names),
        )
 
-The signal fires once per failed submission, so log volume scales with the failure rate rather than the request rate.
+The signal fires once per submission that fails validation, so log volume scales with the failure rate rather than the request rate.
 
 A failing ``FormWizard`` step sends the same signal, with ``action_name`` set to the wizard's action name and ``error_count`` and ``field_names`` read off the step form that failed.
 The payload names no step, so a receiver that needs to know which one failed pairs this signal with ``wizard_step_submitted``.
@@ -203,7 +308,7 @@ The payload carries ``step``, ``cleaned_data``, ``uid``, and ``request``.
        logger.info("step %s submitted for %s", step, sender.__name__)
 
 The signal fires once per stored step, and for the last step once the run completes, so a finished wizard emits one event per step.
-A last step that does not finish the run, because it redirects to a missing step, loses the completion claim, or is refused, sends no event.
+A step that is refused or redirects to a missing step sends no event.
 Connect without ``sender`` to observe every wizard and read the class from the ``sender`` argument.
 
 .. _topics-forms-signals-wizard-completed:
@@ -229,21 +334,27 @@ The payload carries ``cleaned_data``, ``uid``, and ``request``.
        logger.info("wizard %s completed", sender.__name__)
 
 The signal fires once per completed wizard, together with the clearing of its drafts.
-A refusal through ``ValidationError``, an exception raised from ``done``, and a failed commit skip the signal and keep the saved drafts for a retry, see :ref:`topics-forms-wizard-refusal`.
+A refusal through ``ValidationError``, an exception raised from ``done``, a failed commit, and a transaction marked for rollback skip the signal and keep the saved drafts for a retry, see :ref:`topics-forms-wizard-refusal`.
 
 .. _topics-forms-signals-form-access-denied:
 
 form_access_denied
 ------------------
 
-Fires when the access rule of the page tree, the origin page, a dynamic permission hook, or a registered permission checked on the bound form denies a request, never on the static ``ActionGuard`` path and never for a login redirect.
+Fires when the access rule of the page tree, the origin page, a dynamic permission hook, a registered permission checked on the bound form, or the body of the action denies a request, never on the static ``ActionGuard`` path and never for a login redirect.
 The sender is ``FormActionDispatch``.
 See :ref:`topics-forms-actions-dynamic-guards` for the hooks themselves and :doc:`/content/topics/pages` for the page-level check.
 
 The payload carries ``action_name``, ``uid``, ``request``, ``layer``, and ``reason``.
-``layer`` is ``"page"`` when the access rule of the page tree or a guard step of the owner or of the origin page refused the user, ``"view"`` for a ``check_permissions`` denial, or ``"object"`` for a ``has_object_permission`` denial or a registered ``Meta.permission_required`` permission refused on the bound form, see :ref:`topics-permissions`.
-``reason`` is ``"raised"`` when a hook raised :exc:`~django.core.exceptions.PermissionDenied`, ``"denied"`` when it returned ``False`` or a registered permission was refused, or ``"response"`` when it returned an ``HttpResponse`` short-circuit.
-A ``"page"`` denial is always ``"denied"``, see :ref:`topics-permissions-tree`.
+``layer`` is one of the values below.
+
+- ``"page"`` when the access rule of the page tree or a guard step of the owner or of the origin page refused the user.
+- ``"view"`` for a ``check_permissions`` denial.
+- ``"object"`` for a ``has_object_permission`` denial or a registered ``Meta.permission_required`` permission refused on the bound form, see :ref:`topics-permissions`.
+- ``"handler"`` when the body of a handler, an ``on_valid``, or a wizard ``done`` raised :exc:`~django.core.exceptions.PermissionDenied`.
+
+``reason`` is ``"raised"`` when a hook or the body of the action raised :exc:`~django.core.exceptions.PermissionDenied`, ``"denied"`` when a hook returned ``False`` or a registered permission was refused, or ``"response"`` when a hook returned an ``HttpResponse`` short-circuit.
+A ``"page"`` denial is always ``"denied"``, see :ref:`topics-permissions-tree`, and a ``"handler"`` denial is always ``"raised"``.
 
 The dispatcher builds the payload and sends the signal only when at least one receiver is connected, so an audit receiver adds no cost to an allowed request.
 
@@ -269,7 +380,7 @@ The dispatcher builds the payload and sends the signal only when at least one re
        )
 
 A receiver runs inside the dispatch, so keep it cheap.
-It runs outside any transaction the dispatch opened, after a refusal on the bound row has rolled back, so a row it writes and a :func:`~django.db.transaction.on_commit` hook it registers persist.
+It runs outside any transaction the dispatch opened, after a denial on the bound row or from the body of the action has rolled back, so a row it writes and a :func:`~django.db.transaction.on_commit` hook it registers persist.
 
 .. _topics-forms-signals-form-backend-loaded:
 

@@ -205,7 +205,7 @@ def _sse_frames(
 
 
 def _skip_all(message: Message) -> None:
-    del message
+    pass
 
 
 def _filtered(*topics: str, mode: str, cursor: str | None = None) -> TopicStream:

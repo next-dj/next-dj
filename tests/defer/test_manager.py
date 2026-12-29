@@ -20,7 +20,7 @@ from next.defer.errors import ExecutorStoppedError
 from next.defer.executors import LaneExecutor
 from next.defer.manager import DeferManager, defer_manager, forget_defer_backends
 from next.defer.tokens import StackedTokenBackend
-from next.defer.tokens.carrier import QueryCarrier
+from next.defer.tokens.carrier import BodyCarrier
 from next.errors import BackendImportError
 from next.testing import capture_signals, override_next_settings
 from tests.support.starts import started_here
@@ -293,9 +293,9 @@ class TestTokenBackend:
         assert manager.tokens() is not backend
 
     def test_the_settings_name_the_backend_options(self, manager: DeferManager) -> None:
-        tokens = {"OPTIONS": {"CARRIER": "query"}}
+        tokens = {"OPTIONS": {"CARRIER": "body"}}
         with override_next_settings(DEFER={"TOKENS": tokens}):
-            assert isinstance(manager.tokens().carrier, QueryCarrier)
+            assert isinstance(manager.tokens().carrier, BodyCarrier)
 
     def test_a_backend_that_does_not_import_is_refused(
         self, manager: DeferManager

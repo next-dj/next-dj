@@ -207,12 +207,10 @@ class TestAttributes:
     def test_the_header_carrier_is_left_unnamed(self) -> None:
         assert trip.token_attributes("a.b") == ' data-next-token="a.b"'
 
-    def test_a_query_place_is_written(self) -> None:
-        with override_next_settings(
-            DEFER={"TOKENS": {"OPTIONS": {"CARRIER": "query"}}}
-        ):
+    def test_a_body_place_is_written(self) -> None:
+        with override_next_settings(DEFER={"TOKENS": {"OPTIONS": {"CARRIER": "body"}}}):
             text = trip.token_attributes("a")
-        assert text == ' data-next-token="a" data-next-carrier="query:_nb"'
+        assert text == ' data-next-token="a" data-next-carrier="body:_nb"'
 
 
 class TestTripInput:

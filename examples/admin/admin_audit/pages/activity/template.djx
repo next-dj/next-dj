@@ -1,5 +1,5 @@
 <div class="space-y-6">
-  {% #component "page_header" title="Activity" description="Most recent admin actions captured via the action_dispatched signal." %}{% /component %}
+  {% #component "page_header" title="Activity" description="Most recent admin actions captured via the action_dispatched and action_refused signals." %}{% /component %}
 
   {% component "action_totals" %}
 
@@ -24,7 +24,7 @@
               <td class="px-3 py-2 align-top"><span class="rounded-full bg-muted px-2 py-0.5 text-xs">{{ row.action }}</span></td>
               <td class="px-3 py-2 align-top text-xs text-muted-foreground">{{ row.target|default:"—" }}</td>
               <td class="px-3 py-2 align-top">{{ row.object_repr|default:"—" }}</td>
-              <td class="px-3 py-2 align-top text-xs text-muted-foreground">{{ row.status }}</td>
+              <td class="px-3 py-2 align-top text-xs text-muted-foreground">{% if row.refusal %}Refused: {{ row.refusal }}{% else %}{{ row.status }}{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>

@@ -3,6 +3,7 @@
 // takes the URL from the `$chunks` payload entry, or from the caller for a bundle the
 // router names, and Next.ready resolves the scripts chunk once it has loaded.
 
+import { appendTag } from "./adapters";
 import type { Consent } from "./consent";
 import { PAYLOAD_CONSENT, PAYLOAD_SCRIPTS, asString, isRecord } from "./protocol";
 import type { Fire, PartialError } from "./protocol";
@@ -95,31 +96,6 @@ export interface Lazy<T> extends LazyModule<T> {
   land(value: T): void;
 }
 
-/** Append a chunk's script, calling done once on load, error or timeout, unless cancelled. */
-export function appendScript(
-  doc: Document,
-  src: string,
-  nonce: string | undefined,
-  done: (loaded: boolean, el: HTMLScriptElement) => void,
-): () => void {
-  const el = doc.createElement("script");
-  const cancel = (): void => {
-    clearTimeout(timer);
-    el.onload = el.onerror = null;
-  };
-  const end = (loaded: boolean): void => {
-    cancel();
-    done(loaded, el);
-  };
-  el.onload = () => end(true);
-  el.onerror = () => end(false);
-  if (nonce !== undefined) el.nonce = nonce;
-  el.src = src;
-  doc.head.append(el);
-  const timer = setTimeout(end, CHUNK_TIMEOUT, false);
-  return cancel;
-}
-
 /**
  * A loader for a chunk carrying one module, with at most one fetch in flight.
  *
@@ -148,8 +124,10 @@ export function lazyChunk<T>(deps: ChunkDeps, key: string): Lazy<T> {
     if (url === undefined || attempts >= CHUNK_ATTEMPTS)
       return Promise.resolve(undefined);
     attempts += 1;
+    const el = doc.createElement("script");
+    el.src = url;
     // Any end before the module registers fails, a file that ran without it included.
-    cancel = appendScript(doc, url, deps.nonce, (_loaded, el) => {
+    cancel = appendTag(el, deps.nonce, CHUNK_TIMEOUT, () => {
       // A retry appends a new tag, so the failed one is removed.
       el.remove();
       pending = undefined;

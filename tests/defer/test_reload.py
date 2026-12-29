@@ -373,24 +373,10 @@ class TestPageComponents:
         assert held() is None
 
 
-class TestVisitUrl:
-    """A reload visits its own path, its query less the token field."""
-
-    @pytest.mark.parametrize(
-        ("query", "visited"),
-        [
-            ("", "?"),
-            ("q=1", "?q=1"),
-            ("a=1&_nb=t&b=%C3%A9&c", "?a=1&b=%C3%A9&c"),
-            ("%5Fnb=t", "?"),
-            ("x=_nb&y_nb=1", "?x=_nb&y_nb=1"),
-        ],
-    )
-    def test_every_pair_but_the_field_is_kept_as_sent(
-        self, rf, query: str, visited: str
-    ) -> None:
-        request = rf.get("/home/", QUERY_STRING=query)
-        assert reload.visit_url(request) == visited
+@pytest.mark.parametrize("query", ["", "q=1", "a=1&_nb=t&b=%C3%A9&c"])
+def test_a_reload_visits_its_own_path_under_its_query_as_sent(rf, query: str) -> None:
+    request = rf.get("/home/", QUERY_STRING=query)
+    assert reload.page_address(request) == f"?{query}"
 
 
 class _Isolated:

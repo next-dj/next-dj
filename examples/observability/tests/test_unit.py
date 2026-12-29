@@ -19,12 +19,13 @@ from obs.models import MetricSnapshot
 from obs.pages.page import totals
 from obs.pages.stats.assets.page import assets, collector, dedup
 from obs.pages.stats.components.page import counters as components_counters
-from obs.pages.stats.forms.page import dispatched, validation_failed
+from obs.pages.stats.forms.page import dispatched, refused, validation_failed
 from obs.pages.stats.page import LIVE_TOTALS_ZONE, live_stats, live_zone, window
 from obs.pages.stats.pages.page import rows as page_rows
 from obs.serializers import ObsJsonSerializer, WrappedJsonSerializer
 from obs.signals import (
     on_action_dispatched,
+    on_action_refused,
     on_action_registered,
     on_asset_registered,
     on_backend_loaded,
@@ -394,6 +395,15 @@ RECEIVER_CASES = (
         id="forms_validation_failed",
     ),
     pytest.param(
+        ReceiverCase(
+            on_action_refused,
+            "forms.action_refused",
+            WINDOW_ACTION,
+            {"action_name": WINDOW_ACTION},
+        ),
+        id="forms_action_refused",
+    ),
+    pytest.param(
         ReceiverCase(on_asset_registered, "assets", "asset_registered"),
         id="assets_asset_registered",
     ),
@@ -512,11 +522,13 @@ class TestContexts:
         metrics.incr("components.rendered", "filter_window")
         assert components_counters() == [("stat_card", 2), ("filter_window", 1)]
 
-    def test_forms_dispatched_and_validation_failed(self) -> None:
+    def test_forms_dispatched_failed_and_refused(self) -> None:
         metrics.incr("forms.action_dispatched", "obs:filter_window", by=3)
         metrics.incr("forms.validation_failed", "obs:filter_window")
+        metrics.incr("forms.action_refused", "obs:filter_window", by=2)
         assert dispatched() == [("obs:filter_window", 3)]
         assert validation_failed() == [("obs:filter_window", 1)]
+        assert refused() == [("obs:filter_window", 2)]
 
     def test_assets_dedup_and_collector(self) -> None:
         metrics.incr("assets.dedup", "css", by=2)

@@ -1,12 +1,14 @@
 """System checks for the `NEXT_FRAMEWORK` keys the forms subsystem reads."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Final
 
 from django.conf import settings
 from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
-from next.checks import NEXT, register
+from next.checks import NEXT, CheckCode, register
 from next.conf import import_class_cached
 from next.conf.checks import error_for_misfit, error_for_wrong_shape
 from next.conf.settings import user_settings
@@ -21,6 +23,10 @@ from next.forms.codes import (
     E_FORMS_BACKEND_WRONG_BASE,
     E_FORMS_BACKENDS_NOT_A_SEQUENCE,
     E_FORMS_RENDER_INVALID_PAGE_NO_UID,
+    E_FORMS_RUN_BACKEND_NOT_DICT,
+    E_FORMS_RUN_BACKEND_NOT_IMPORTABLE,
+    E_FORMS_RUN_BACKEND_NOT_STRING,
+    E_FORMS_RUN_BACKEND_WRONG_BASE,
     E_FORMS_SHAPER_INVALID,
     E_FORMS_WIZARD_BACKEND_NOT_DICT,
     E_FORMS_WIZARD_BACKEND_NOT_IMPORTABLE,
@@ -37,11 +43,18 @@ from next.forms.drafts import (
     usable_options,
 )
 from next.forms.manager import form_action_manager
+from next.forms.runs import (
+    RUN_BACKEND_KEY,
+    RUN_OPTIONS,
+    RUN_SECTION,
+    CacheFormRunBackend,
+    FormRunBackend,
+)
+from next.forms.wizard import WIZARD_BACKEND_KEY
 from next.introspect import signature_of
 
 
 _FORM_ACTION_BACKEND_SETTINGS_KEY = "FORM_ACTION_BACKENDS"
-_FORM_WIZARD_BACKEND_SETTINGS_KEY = "FORM_WIZARD_BACKEND"
 _FORM_ANCHOR_FILES_SETTINGS_KEY = "FORM_ANCHOR_FILES"
 
 
@@ -123,7 +136,8 @@ def check_form_action_shapers(*args: object, **kwargs: object) -> list[CheckMess
             errors.append(
                 E_FORMS_SHAPER_INVALID.emit(
                     f"Form action backend {type(backend).__name__!r} answers through "
-                    f"{shaper!r}, which defines no shape() and validate().",
+                    f"{shaper!r}, which lacks shape(), partial(), validating() or "
+                    "validate().",
                     obj=settings,
                 )
             )
@@ -156,71 +170,103 @@ def _takes_uid(method: Callable[..., object]) -> bool:
     )
 
 
-@register(NEXT)
-def check_form_wizard_backend(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate `FORM_WIZARD_BACKEND` shape and import path."""
-    raw = user_settings()
-    if raw is None:
-        return []
-    config = raw.get(_FORM_WIZARD_BACKEND_SETTINGS_KEY)
-    if config is None:
-        return []
-    return _validate_form_wizard_backend(config)
+@dataclass(frozen=True, slots=True)
+class _Entry:
+    """One key naming a single backend, its codes and the options of the bundled ones.
+
+    A `BACKEND` of no string, of no import and of another base has a code of its own.
+    """
+
+    key: str
+    base: type
+    not_dict: CheckCode
+    not_string: CheckCode
+    not_importable: CheckCode
+    wrong_base: CheckCode
+    where: str
+    bundled: tuple[tuple[type, Section], ...]
 
 
-def _validate_form_wizard_backend(config: object) -> list[CheckMessage]:
-    """Validate the `FORM_WIZARD_BACKEND` entry down to its backend class."""
-    key = _FORM_WIZARD_BACKEND_SETTINGS_KEY
-    if not isinstance(config, dict):
-        return [
-            E_FORMS_WIZARD_BACKEND_NOT_DICT.emit(
-                f"NEXT_FRAMEWORK[{key!r}] must be a dict with a BACKEND key.",
-                obj=settings,
-            )
-        ]
-    backend_path = config.get("BACKEND")
-    if not isinstance(backend_path, str):
-        return [
-            E_FORMS_WIZARD_BACKEND_NOT_STRING.emit(
-                f"NEXT_FRAMEWORK[{key!r}].BACKEND must be a string.", obj=settings
-            )
-        ]
-    try:
-        cls = import_class_cached(backend_path)
-    except ImportError as exc:
-        return [
-            E_FORMS_WIZARD_BACKEND_NOT_IMPORTABLE.emit(
-                f"NEXT_FRAMEWORK[{key!r}].BACKEND {backend_path!r} cannot be "
-                f"imported: {exc}.",
-                obj=settings,
-            )
-        ]
-    if not (isinstance(cls, type) and issubclass(cls, FormWizardBackend)):
-        return [
-            E_FORMS_WIZARD_BACKEND_WRONG_BASE.emit(
-                f"NEXT_FRAMEWORK[{key!r}].BACKEND {backend_path!r} must subclass "
-                "FormWizardBackend.",
-                obj=settings,
-            )
-        ]
-    section = next((held for base, held in _BUNDLED if issubclass(cls, base)), None)
-    return [] if section is None else _option_errors(config.get("OPTIONS", {}), section)
+_WIZARD: Final = _Entry(
+    key=WIZARD_BACKEND_KEY,
+    base=FormWizardBackend,
+    not_dict=E_FORMS_WIZARD_BACKEND_NOT_DICT,
+    not_string=E_FORMS_WIZARD_BACKEND_NOT_STRING,
+    not_importable=E_FORMS_WIZARD_BACKEND_NOT_IMPORTABLE,
+    wrong_base=E_FORMS_WIZARD_BACKEND_WRONG_BASE,
+    where=WIZARD_OPTIONS,
+    bundled=(
+        (CacheFormWizardBackend, CACHE_OPTIONS),
+        (SessionFormWizardBackend, SESSION_OPTIONS),
+    ),
+)
 
-
-_BUNDLED: tuple[tuple[type[FormWizardBackend], Section], ...] = (
-    (CacheFormWizardBackend, CACHE_OPTIONS),
-    (SessionFormWizardBackend, SESSION_OPTIONS),
+_RUN: Final = _Entry(
+    key=RUN_BACKEND_KEY,
+    base=FormRunBackend,
+    not_dict=E_FORMS_RUN_BACKEND_NOT_DICT,
+    not_string=E_FORMS_RUN_BACKEND_NOT_STRING,
+    not_importable=E_FORMS_RUN_BACKEND_NOT_IMPORTABLE,
+    wrong_base=E_FORMS_RUN_BACKEND_WRONG_BASE,
+    where=RUN_OPTIONS,
+    bundled=((CacheFormRunBackend, RUN_SECTION),),
 )
 
 
-def _option_errors(options: object, section: Section) -> list[CheckMessage]:
-    """Return the `OPTIONS` misfits a bundled wizard backend refuses when built."""
+@register(NEXT)
+def check_form_wizard_backend(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Validate `FORM_WIZARD_BACKEND` shape and import path."""
+    return _entry_errors(_WIZARD)
+
+
+@register(NEXT)
+def check_form_run_backend(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Validate `FORM_RUN_BACKEND` shape and import path."""
+    return _entry_errors(_RUN)
+
+
+def _entry_errors(entry: _Entry) -> list[CheckMessage]:
+    """Validate one entry the project wrote, down to its backend class."""
+    raw = user_settings()
+    config = None if raw is None else raw.get(entry.key)
+    if config is None:
+        return []
+    where = f"NEXT_FRAMEWORK[{entry.key!r}]"
+    if not isinstance(config, dict):
+        message = f"{where} must be a dict with a BACKEND key."
+        return [entry.not_dict.emit(message, obj=settings)]
+    backend_path = config.get("BACKEND")
+    if not isinstance(backend_path, str):
+        message = f"{where}.BACKEND must be a string."
+        return [entry.not_string.emit(message, obj=settings)]
+    try:
+        cls = import_class_cached(backend_path)
+    except ImportError as exc:
+        message = f"{where}.BACKEND {backend_path!r} cannot be imported: {exc}."
+        return [entry.not_importable.emit(message, obj=settings)]
+    if not (isinstance(cls, type) and issubclass(cls, entry.base)):
+        message = (
+            f"{where}.BACKEND {backend_path!r} must subclass {entry.base.__name__}."
+        )
+        return [entry.wrong_base.emit(message, obj=settings)]
+    return _option_errors(config.get("OPTIONS", {}), cls, entry)
+
+
+def _option_errors(options: object, cls: type, entry: _Entry) -> list[CheckMessage]:
+    """Return the `OPTIONS` misfits a bundled backend refuses or never reads.
+
+    A subclass may read a key its base does not know, so only the base reports one.
+    """
+    found = next((pair for pair in entry.bundled if issubclass(cls, pair[0])), None)
+    if found is None:
+        return []
+    base, section = found
     if not usable_options(options):
-        return [error_for_wrong_shape(WIZARD_OPTIONS, "a dict", shown(options))]
+        return [error_for_wrong_shape(entry.where, "a dict", shown(options))]
     return [
-        error_for_misfit(WIZARD_OPTIONS, misfit)
+        error_for_misfit(entry.where, misfit)
         for misfit in misfits(options, section)
-        if not misfit.unknown
+        if cls is base or not misfit.unknown
     ]
 
 
@@ -254,5 +300,6 @@ __all__ = [
     "check_form_action_backends_configuration",
     "check_form_action_shapers",
     "check_form_anchor_files",
+    "check_form_run_backend",
     "check_form_wizard_backend",
 ]

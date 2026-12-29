@@ -9,12 +9,14 @@ from access.forms import POLICY_FIELD, AcknowledgedStep
 from access.models import AccessRequest, AuditEntry
 from access.signals import _on_form_access_denied
 from django.contrib.sessions.backends.db import SessionStore
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.http import HttpRequest, QueryDict
 
 from next.forms.manager import form_action_manager
 from next.forms.signals import (
     action_dispatched,
+    action_refused,
     form_access_denied,
     form_validation_failed,
 )
@@ -326,6 +328,12 @@ SIGNAL_SENDS = [
         AuditEntry.KIND_ACCESS_DENIED,
         id="access_denied",
     ),
+    pytest.param(
+        action_refused,
+        {"error": ValidationError("Outdated.", code="changed"), "step": None},
+        AuditEntry.KIND_REFUSED,
+        id="refused",
+    ),
 ]
 
 
@@ -421,8 +429,12 @@ class TestAuditRowHelpers:
                 },
                 "view/denied",
             ),
+            (
+                {"kind": AuditEntry.KIND_REFUSED, "payload": {"code": "changed"}},
+                "code=changed",
+            ),
         ],
-        ids=["no_metrics", "access_denial_layer_and_reason"],
+        ids=["no_metrics", "access_denial_layer_and_reason", "refusal_code"],
     )
     def test_summary(self, make_audit_entry, fields, expected) -> None:
         assert _audit_row.summary(make_audit_entry(**fields)) == expected

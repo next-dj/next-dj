@@ -209,7 +209,7 @@ export interface Envelope {
   readonly assets: readonly Asset[];
   readonly form: FormMeta | null;
   csrf?: { header: string; token: string };
-  request_id?: string;
+  request_id?: string | undefined;
 }
 
 /** A custom-op handler, which pushes the elements it inserts for the mount pass. */
@@ -419,17 +419,14 @@ export function parseEnvelope(raw: unknown, diagnostics?: Diagnostics): Envelope
   const assets = Array.isArray(wire.assets) ? wire.assets.filter(isAsset) : [];
   diagnostics?.dropped(wire);
   const form = parseFormMeta(wire.form);
-  const envelope: Envelope = { version, ops, assets, form };
+  const request_id = asString(raw.request_id);
+  const envelope: Envelope = { version, ops, assets, form, request_id };
   if (isRecord(raw.csrf)) {
     const header = asString(raw.csrf.header);
     const token = asString(raw.csrf.token);
     if (header !== undefined && token !== undefined) {
       envelope.csrf = { header, token };
     }
-  }
-  const requestId = asString(raw.request_id);
-  if (requestId !== undefined) {
-    envelope.request_id = requestId;
   }
   return envelope;
 }

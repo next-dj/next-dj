@@ -22,6 +22,7 @@ import type { Navigation, NavigationDeps } from "./navigation";
 import type { PartialRequest } from "./partial";
 import {
   CONTENT_TYPE,
+  HEADER_ZONE,
   REQUEST_TIMEOUT_MS,
   absolute,
   currentUrl,
@@ -33,12 +34,12 @@ import type { Dispatch, Fire, PageUrl } from "./protocol";
 import type { HistoryHost } from "./router";
 import { createSse } from "./sse";
 import { createTriggers } from "./triggers";
-import type { TriggerDeps, Triggers } from "./triggers";
+import type { Sent, TriggerDeps, TriggerRequest, Triggers } from "./triggers";
 import { Wire } from "./wire";
 import { createWebSocketTransport } from "./ws";
 import { createZones } from "./zones";
 import type { VisibilityAdapter } from "./sse";
-import type { Clock, Outcome, WireDeps } from "./wire";
+import type { Clock, FetchAdapter, Outcome, WireDeps } from "./wire";
 
 // A URL as a producer resolves it on the page now, a leading `/` a path on its origin.
 export const resolved = (url: string): PageUrl =>
@@ -293,15 +294,75 @@ export function patchesAt(url: string, ops: unknown[]): Response {
   return response;
 }
 
-// The triggers of a page with no layer, pager or dev channel.
+/** A request a suite answers by hand, each answer settled once its page has taken it. */
+export interface HeldRequest {
+  get: string;
+  headers: Headers;
+  body: BodyInit | null | undefined;
+  signal: AbortSignal;
+  /** Answer an envelope of the ops. */
+  answer(...ops: unknown[]): Promise<void>;
+  /** Answer a status with an envelope of the parts, or with a body as it is spelled. */
+  reply(
+    status: number,
+    wire?: Record<string, unknown> | string,
+    headers?: Record<string, string>,
+  ): Promise<void>;
+  fail(error: Error): Promise<void>;
+}
+
+// A fetch that holds every request in sent until the suite answers it.
+export function heldFetch(sent: HeldRequest[]): FetchAdapter {
+  return (url, init) =>
+    new Promise((resolve, reject) => {
+      const { pathname, search } = new URL(url);
+      const { signal } = init as RequestInit & { signal: AbortSignal };
+      const headers = new Headers(init.headers);
+      const zones = headers.get(HEADER_ZONE) ?? "";
+      const reply: HeldRequest["reply"] = (status, wire = {}, extra = {}) => {
+        const text =
+          typeof wire === "string"
+            ? wire
+            : JSON.stringify({ version: "v1", ops: [], form: null, ...wire });
+        resolve(
+          new Response(status === 204 ? null : text, {
+            status,
+            headers: { "content-type": CONTENT_TYPE, ...extra },
+          }),
+        );
+        return flush();
+      };
+      sent.push({
+        get: `${init.method} ${pathname}${search} ${zones}`.trim(),
+        headers,
+        body: init.body,
+        signal,
+        answer: (...ops) => reply(200, { ops }),
+        reply,
+        fail(error) {
+          reject(error);
+          return flush();
+        },
+      });
+    });
+}
+
+// The triggers of a page with no layer, pager or dev channel. A fetch names as much of
+// its outcome as the case reads, and one that only records its request ends ok.
 export function triggersOf({
   dispatch,
+  fetch,
   ...over
-}: Partial<Omit<TriggerDeps, "fire">> &
-  Pick<TriggerDeps, "fetch" | "abort" | "zones"> & { dispatch?: Dispatch }): Triggers {
+}: Partial<Omit<TriggerDeps, "fire" | "fetch">> &
+  Pick<TriggerDeps, "abort" | "zones"> & {
+    fetch: (request: TriggerRequest) => Sent;
+    dispatch?: Dispatch;
+  }): Triggers {
   const doc = over.document ?? document;
   return createTriggers({
-    page: (_link, request) => over.fetch(request),
+    fetch: async (request) =>
+      ({ status: "ok", applied: true, ...(await fetch(request)) }) as Outcome,
+    page: (_link, request) => fetch(request),
     locked: no,
     history: defaultHistory(),
     rewrite: () => true,

@@ -26,7 +26,10 @@ class AdminActivityLogQuerySet(models.QuerySet):
 
 
 class AdminActivityLog(models.Model):
-    """One row per `action_dispatched` for any `admin:*` action."""
+    """One row per `admin:*` action, dispatched or refused.
+
+    A refused action sent no response, so it carries its reason and no status.
+    """
 
     ACTION_ADD = "add"
     ACTION_CHANGE = "change"
@@ -45,7 +48,8 @@ class AdminActivityLog(models.Model):
     app_label = models.CharField(max_length=64, blank=True)
     model_name = models.CharField(max_length=64, blank=True)
     object_repr = models.CharField(max_length=200, blank=True)
-    response_status = models.PositiveSmallIntegerField()
+    response_status = models.PositiveSmallIntegerField(null=True, blank=True)
+    refusal = models.CharField(max_length=200, blank=True)
 
     objects = AdminActivityLogQuerySet.as_manager()
 

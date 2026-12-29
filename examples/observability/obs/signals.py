@@ -22,6 +22,7 @@ from next.conf.signals import settings_reloaded
 from next.deps.signals import provider_registered
 from next.forms.signals import (
     action_dispatched,
+    action_refused,
     action_registered,
     form_backend_loaded,
     form_validation_failed,
@@ -165,6 +166,12 @@ def on_action_dispatched(*, action_name: str, **_: object) -> None:
 def on_form_validation_failed(*, action_name: str, **_: object) -> None:
     """Count the validation failures by action."""
     incr("forms.validation_failed", action_name)
+
+
+@receiver(action_refused)
+def on_action_refused(*, action_name: str, **_: object) -> None:
+    """Count the refusals of valid forms by action."""
+    incr("forms.action_refused", action_name)
 
 
 @receiver(boundary_failed)

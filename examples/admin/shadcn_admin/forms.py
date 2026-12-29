@@ -212,6 +212,7 @@ class InlineErrors(django_forms.BaseModelForm):
     """Main form base that reports the errors of its inline formsets as its own."""
 
     admin_spec: ClassVar[AdminFormSpec]
+    row_errors: tuple[str, ...] = ()
 
     def clean(self) -> dict[str, Any] | None:
         """Fail the form when a posted inline formset does not validate."""
@@ -224,6 +225,7 @@ class InlineErrors(django_forms.BaseModelForm):
                         errors.extend(field_errors)
                 errors.extend(fs.non_form_errors())
         if errors:
+            self.row_errors = tuple(errors)
             raise ValidationError(errors)
         return cleaned
 

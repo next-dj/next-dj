@@ -41,7 +41,7 @@ export interface MorphOptions {
 }
 
 type Ctx = Required<Omit<MorphOptions, "mode" | "keyed">> & {
-  ids: Map<Element, Set<string>>;
+  ids: Map<Node, Set<string>>;
 };
 
 const no = (): boolean => false;
@@ -65,7 +65,7 @@ function readId(el: Element, keyed: Keyed): string | null {
 // descendants. Collected ids are also added to the universe for the intersection.
 function collectIds(
   root: Element,
-  into: Map<Element, Set<string>>,
+  into: Map<Node, Set<string>>,
   universe: Set<string>,
   keyed: Keyed,
 ): void {
@@ -79,7 +79,7 @@ function collectIds(
 function consume(
   el: Element,
   root: Element,
-  into: Map<Element, Set<string>>,
+  into: Map<Node, Set<string>>,
   universe: Set<string>,
   keyed: Keyed,
 ): void {
@@ -100,58 +100,16 @@ function consume(
 }
 
 // Persistent ids live in both trees, an id on one side owns no match and cannot vote.
-function intersects(a: Set<string> | undefined, persistent: Set<string>): boolean {
-  if (a === undefined) return false;
-  for (const id of a) {
-    if (persistent.has(id)) return true;
-  }
-  return false;
-}
-
-function sharesPersistent(
-  oldIds: Set<string> | undefined,
-  newIds: Set<string>,
-  persistent: Set<string>,
-): boolean {
-  if (oldIds === undefined) return false;
-  for (const id of oldIds) {
-    if (persistent.has(id) && newIds.has(id)) return true;
+function intersects(ids: Set<string> | undefined, others: Set<string>): boolean {
+  if (ids === undefined) return false;
+  for (const id of ids) {
+    if (others.has(id)) return true;
   }
   return false;
 }
 
 function isElement(node: Node): node is Element {
   return node.nodeType === 1;
-}
-
-// A hard match is two same-tag elements sharing a persistent id.
-function isHardMatch(
-  ctx: Ctx,
-  oldNode: Node,
-  newNode: Element,
-  newIds: Set<string>,
-  persistent: Set<string>,
-): boolean {
-  return (
-    isElement(oldNode) &&
-    oldNode.tagName === newNode.tagName &&
-    sharesPersistent(ctx.ids.get(oldNode), newIds, persistent)
-  );
-}
-
-// A soft match is a same-tag pair with no id, ids are reserved for a hard match.
-function isSoftMatch(
-  ctx: Ctx,
-  oldNode: Node,
-  newNode: Node,
-  persistent: Set<string>,
-): boolean {
-  if (oldNode.nodeType !== newNode.nodeType) return false;
-  if (isElement(oldNode) && isElement(newNode)) {
-    if (oldNode.tagName !== newNode.tagName) return false;
-    return !intersects(ctx.ids.get(oldNode), persistent);
-  }
-  return true;
 }
 
 // Find a match for one new child. A hard match is searched along the whole scan, a
@@ -165,26 +123,22 @@ function findMatch(
 ): Node | null {
   // A child with no persistent id can only soft match, so a list of id-less rows
   // costs one step per row instead of a scan of every sibling left.
-  const ids = isElement(newChild) ? ctx.ids.get(newChild) : undefined;
-  if (ids !== undefined && isElement(newChild) && intersects(ids, persistent)) {
+  const ids = ctx.ids.get(newChild);
+  if (ids !== undefined && intersects(ids, persistent)) {
     for (let scan = pointer; scan && scan !== end; scan = scan.nextSibling) {
-      if (isHardMatch(ctx, scan, newChild, ids, persistent)) return scan;
+      // A hard match is two elements of one tag sharing an id.
+      if (scan.nodeName === newChild.nodeName && intersects(ctx.ids.get(scan), ids))
+        return scan;
     }
   }
-  if (!pointer || pointer === end) return null;
-  return isSoftMatch(ctx, pointer, newChild, persistent) ? pointer : null;
-}
-
-// A hyphenated tag or a shadow root is atomic. On a tag match only attributes
-// sync, and the engine never morphs its children or enters the shadow root.
-function isAtomic(el: Element): boolean {
-  return el.tagName.includes("-") || el.shadowRoot != null;
-}
-
-// A keep node is left untouched so a foreign root mounted into it survives, hard
-// matched by id or paired by position when the server gives it no stable id.
-function isKept(el: Element): boolean {
-  return el.hasAttribute(ATTR_KEEP);
+  // A soft match is a pair of one tag, or of one kind of text, the old one without an id
+  // that a hard match may still ask for.
+  return pointer &&
+    pointer !== end &&
+    pointer.nodeName === newChild.nodeName &&
+    !intersects(ctx.ids.get(pointer), persistent)
+    ? pointer
+    : null;
 }
 
 function emit(
@@ -318,19 +272,17 @@ function morphNode(
   if (ctx.beforeNode(oldEl, newEl) === false) return;
   if (!emit(ctx, oldEl, "next:morph-element", { newNode: newEl })) return;
 
-  if (isKept(oldEl)) {
-    // A keep node with an id is untouched: no attribute sync, no recursion.
-    ctx.afterNode(oldEl, newEl);
-    return;
-  }
-
-  // A checked radio that takes a new name would uncheck the group it enters.
-  if (oldEl instanceof HTMLInputElement) oldEl.checked = false;
-  syncAttributes(ctx, oldEl, newEl);
-  syncLive(ctx, oldEl, newEl);
-
-  if (!isAtomic(oldEl)) {
-    morphChildren(ctx, oldEl, newEl, persistent);
+  // A keep node is left untouched so a foreign root mounted into it survives, hard
+  // matched by id or paired by position when the server gives it no stable id.
+  if (!oldEl.hasAttribute(ATTR_KEEP)) {
+    // A checked radio that takes a new name would uncheck the group it enters.
+    if (oldEl instanceof HTMLInputElement) oldEl.checked = false;
+    syncAttributes(ctx, oldEl, newEl);
+    syncLive(ctx, oldEl, newEl);
+    // A hyphenated tag or a shadow root is atomic. Only its attributes sync, and the
+    // engine never morphs its children or enters the shadow root.
+    if (!oldEl.tagName.includes("-") && !oldEl.shadowRoot)
+      morphChildren(ctx, oldEl, newEl, persistent);
   }
   ctx.afterNode(oldEl, newEl);
 }
@@ -350,20 +302,14 @@ function morphChildren(
   while (newChild !== null) {
     const next = newChild.nextSibling;
     const match = findMatch(ctx, pointer, newChild, persistent, end);
-    if (match === null) {
-      // Unmatched, the only path new content takes into the document.
-      if (ctx.beforeNode(null, newChild) !== false) {
-        oldParent.insertBefore(newChild, pointer);
-      }
-      newChild = next;
-      continue;
+    if (match) {
+      if (match === pointer) pointer = match.nextSibling;
+      else ctx.move(oldParent, match, pointer);
+      applyMatch(ctx, match, newChild, persistent);
     }
-    if (match === pointer) {
-      pointer = match.nextSibling;
-    } else {
-      ctx.move(oldParent, match, pointer);
-    }
-    applyMatch(ctx, match, newChild, persistent);
+    // Unmatched, the only path new content takes into the document.
+    else if (ctx.beforeNode(null, newChild) !== false)
+      oldParent.insertBefore(newChild, pointer);
     newChild = next;
   }
   while (pointer && pointer !== end) {
@@ -382,14 +328,9 @@ function applyMatch(
   newChild: Node,
   persistent: Set<string>,
 ): void {
-  if (isElement(match) && isElement(newChild)) {
-    morphNode(ctx, match, newChild, persistent);
-    return;
-  }
-  // Text and comments match by nodeType, only nodeValue is synced.
-  if (match.nodeValue !== newChild.nodeValue) {
-    match.nodeValue = newChild.nodeValue;
-  }
+  if (isElement(match)) morphNode(ctx, match, newChild as Element, persistent);
+  // A text or a comment matches its own kind, only the value is synced.
+  else if (match.nodeValue !== newChild.nodeValue) match.nodeValue = newChild.nodeValue;
 }
 
 type Control = HTMLInputElement | HTMLSelectElement;
@@ -549,7 +490,7 @@ function prepare(
   body: (ctx: Ctx, persistent: Set<string>) => void,
 ): void {
   const keyed = options.keyed;
-  const ids = new Map<Element, Set<string>>();
+  const ids = new Map<Node, Set<string>>();
   const oldUniverse = new Set<string>();
   const newUniverse = new Set<string>();
   for (const el of olds) collectIds(el, ids, oldUniverse, keyed);

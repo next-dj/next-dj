@@ -177,7 +177,6 @@ class BoomComponentsBackend(ComponentsBackend):
 
     def __init__(self, config: dict[str, Any]) -> None:
         """Raise the kind of error the loader never swallows."""
-        del config
         msg = "boom"
         raise RuntimeError(msg)
 
@@ -234,7 +233,6 @@ class PlainAssetBackend(StaticFilesBackend):
 
     def register_file(self, source_path: Path, logical_name: str, kind: str) -> str:
         """Return the URL the logical name and kind spell."""
-        del source_path
         return f"/static/next/{logical_name}{default_kinds.extension(kind)}"
 
 
@@ -251,7 +249,6 @@ class RecordingAssetBackend(StaticFilesBackend):
 
     def register_file(self, source_path: Path, logical_name: str, kind: str) -> str:
         """Record the registration and return the URL the logical name spells."""
-        del source_path
         self.calls.append((logical_name, kind))
         return f"/static/next/{logical_name}{default_kinds.extension(kind)}"
 

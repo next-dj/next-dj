@@ -2,7 +2,7 @@
 
 A full Django admin UI rebuilt on next.dj. Every page reads data straight from `django.contrib.admin` (`AdminSite.is_registered`, `AdminSite.get_model_admin`, `ModelAdmin.get_changelist_instance`, `ModelAdmin.get_form`, `get_inline_instances`, `get_action_choices`, `save_model`, `delete_model`, `log_addition` / `log_change` / `log_deletions`), and none of `django/contrib/admin/templates/` ends up in the response. The HTML is shadcn-style Tailwind from the shared kit in [`../_shared/_components/`](../_shared/_components/).
 
-The example shows nine reusable patterns. A request-aware `@action(form_class=...)` factory that turns each `ModelAdmin.get_form` result into a per-request `Form` class. A shared actions module ([`shadcn_admin/forms.py`](shadcn_admin/forms.py)) that owns the add and change factories and handlers, with all per-request state collapsed into one frozen `AdminFormSpec` dataclass shared through `Depends("admin_spec")`. The `admin_form` composite keeps only the template and its `form_state` render context. Access declared on the page tree, a staff login the root `page.py` passes down its tree with `inherit=True` over a login that `NEXT_FRAMEWORK["LOGIN_REQUIRED"]` asks of every page, with the sign-in pages lifted out of both through `page.public(inherit=True)`. Declarative guards on every mutating action, `login_required=True` at registration plus the matching `ModelAdmin` permission check inside the handler. Inline-formset validation that runs inside the main form's `clean()`, so failures route through the framework's re-render path instead of a 400. A single project-level layout that owns the admin chrome, with the sign-in pages cut out of it by an `(auth)` route group that carries its own root layout. An audit feed wired to `action_dispatched`, recording every admin dispatch through a single receiver without touching the handlers themselves, with its feed page served from the `pages/` tree of the app that owns the log. And `django.contrib.messages` plumbed end-to-end, where handlers write through `messages.success` / `messages.error`, `ModelAdmin.message_user` from custom bulk actions flows through the same channel, and one `flash_messages` component drains the queue at the top of every page. And intercepting routes, which open the change form, the history of a row and a manuscript peek as modals over the page that links them, while the address bar keeps the honest URL of the page in the modal.
+The example shows nine reusable patterns. A request-aware `@action(form_class=...)` factory that turns each `ModelAdmin.get_form` result into a per-request `Form` class. A shared actions module ([`shadcn_admin/forms.py`](shadcn_admin/forms.py)) that owns the add and change factories and handlers, with all per-request state collapsed into one frozen `AdminFormSpec` dataclass shared through `Depends("admin_spec")`. The `admin_form` composite keeps only the template and its `form_state` render context. Access declared on the page tree, a staff login the root `page.py` passes down its tree with `inherit=True` over a login that `NEXT_FRAMEWORK["LOGIN_REQUIRED"]` asks of every page, with the sign-in pages lifted out of both through `page.public(inherit=True)`. Declarative guards on every mutating action, `login_required=True` at registration plus the matching `ModelAdmin` permission check inside the handler. Inline-formset validation that runs inside the main form's `clean()`, so failures route through the framework's re-render path instead of a 400. A single project-level layout that owns the admin chrome, with the sign-in pages cut out of it by an `(auth)` route group that carries its own root layout. An audit feed wired to `action_dispatched` and `action_refused`, recording every dispatched and refused admin action through two receivers without touching the handlers themselves, with its feed page served from the `pages/` tree of the app that owns the log. And `django.contrib.messages` plumbed end-to-end, where handlers write through `messages.success` / `messages.error`, `ModelAdmin.message_user` from custom bulk actions flows through the same channel, and one `flash_messages` component drains the queue at the top of every page. And intercepting routes, which open the change form, the history of a row and a manuscript peek as modals over the page that links them, while the address bar keeps the honest URL of the page in the modal.
 
 ## What you will see
 
@@ -19,13 +19,13 @@ The example shows nine reusable patterns. A request-aware `@action(form_class=..
 | `/admin/<app_label>/<model_name>/<pk>/history/` | `LogEntry` rows for the object with Added / Changed / Deleted labels and the change message. |
 | `/admin/library/book/<book>/outline/` | The chapters of one book in reading order, opened from the Outline button on the book's change view and open to every admin, with a link to the manuscript and a peek at it wherever the user may change the book (sections 15 and 16). |
 | `/admin/library/book/<book>/manuscript/` | The same chapters with an Append chapter form. An editor reaches it on drafts of their own or of nobody, and everything else answers `403` (section 15). |
-| `/admin/activity/` | Activity feed from `admin_audit.AdminActivityLog`, written by an `action_dispatched` receiver. One row per `admin:add` / `admin:change` / `admin:delete` / `admin:bulk_action`, under totals per action that load after the page (section 8). Staff without `admin_audit.view_adminactivitylog` get `403`. |
+| `/admin/activity/` | Activity feed from `admin_audit.AdminActivityLog`, written by the `action_dispatched` and `action_refused` receivers. One row per `admin:add` / `admin:change` / `admin:delete` / `admin:bulk_action`, under totals per action that load after the page (section 8). Staff without `admin_audit.view_adminactivitylog` get `403`. |
 
 A `library` app ships demo models. `Author`, `Tag`, `Book` (FK to Author, an optional FK `editor` to the account that works it, M2M to Tag, `autocomplete_fields=("author",)`, `filter_horizontal=("tags",)`, `is_featured: BooleanField` for the checkbox flow, custom `mark_as_published` action), and `Chapter` (inline under Book). The combination exercises every flow above: text inputs, textarea, selects single and multi, checkbox, date, number, autocomplete, and tabular inlines. The app also ships a page tree of its own with two pages under each book, the outline and the manuscript of section 15.
 
 [`library/demo.py`](library/demo.py) holds the demo catalog and the `seed_demo` management command writes it, so every row of the table above has data behind it. It seeds 19 public-domain books by 7 authors under 6 tags, spread across all three `status` values, featured and plain, tagged and untagged, with and without a publication date, and chapters on two of them. `BookAdmin.list_per_page` is 12, so the book changelist opens on page 1 of 2 and every `list_filter` facet, including the `tags` "empty" branch, resolves to a non-empty result. Migrations carry schema only, so the catalog stays empty until you run the command, and a second run adds nothing. The command also creates two ordinary staff accounts, `editor` and `copyeditor`, each with its username as the password, whose rights section 14 narrows, and hands the books of each author to one of them, so `Mathilda` is a draft of `editor` and `The Mysterious Island` a draft of `copyeditor`. No superuser is seeded, so `createsuperuser` remains the step that gives you the full login.
 
-A second Django app `admin_audit` ships one model (`AdminActivityLog`), one signal receiver, the activity feed page, and the two functions that add the feed to the sidebar and a Recent activity panel to the dashboard (section 12). The receiver hangs off the framework's `action_dispatched` signal and writes a row per dispatch, and the feed answers at `/admin/activity/` from the app's own `pages/activity/` directory (section 8).
+A second Django app `admin_audit` ships one model (`AdminActivityLog`), two signal receivers, the activity feed page, and the two functions that add the feed to the sidebar and a Recent activity panel to the dashboard (section 12). The receivers hang off the framework's `action_dispatched` and `action_refused` signals and write a row per dispatched or refused action, and the feed answers at `/admin/activity/` from the app's own `pages/activity/` directory (section 8).
 
 ## How to run
 
@@ -187,18 +187,23 @@ The form template renders three submit buttons:
 
 [`library/admin.py`](library/admin.py) declares an `@admin.action` on `BookAdmin` that flips selected books to the `published` status. The existing changelist action bar (rendered from `model_admin.get_actions`) picks it up automatically and the `admin:bulk_action` handler routes the POST through `model_admin.response_action(...)`. Django's built-in `delete_selected` is switched off with `admin.site.disable_action("delete_selected")` in [`shadcn_admin/admin.py`](shadcn_admin/admin.py), because its confirmation step renders `django.contrib.admin`'s own templates and reverses into the `admin` URL namespace, neither of which this example routes. Deleting goes through the per-object delete page of section 10. The interpolated description "Mark selected books as published" comes from `%(verbose_name_plural)s` resolution inside the changelist serializer.
 
-### 8. Audit feed driven by `action_dispatched`
+### 8. Audit feed driven by `action_dispatched` and `action_refused`
 
-The [`admin_audit`](admin_audit/) Django app records every admin dispatch through a single signal receiver in [`admin_audit/signals.py`](admin_audit/signals.py), which the framework imports at startup:
+The [`admin_audit`](admin_audit/) Django app records every admin action through two signal receivers in [`admin_audit/signals.py`](admin_audit/signals.py), which the framework imports at startup:
 
 ```python
 @receiver(action_dispatched)
-def log_admin_action(
-    *, action_name, request, form, url_kwargs, response_status, **_
-):
-    ...
-    AdminActivityLog.objects.create(user=request.user, ...)
+def log_admin_action(*, action_name, request, form, url_kwargs, response_status, **_):
+    _record(action_name, request, form, url_kwargs, response_status=response_status)
+
+
+@receiver(action_refused)
+def log_admin_refusal(*, action_name, request, form, url_kwargs, error, **_):
+    reason = " ".join(error.messages)[:200]
+    _record(action_name, request, form, url_kwargs, refusal=reason)
 ```
+
+A handler that raises `ValidationError` over a valid form, a `ModelAdmin.save_model` with a rule of its own for one, refuses the action. The transaction rolls back and `action_dispatched` stays silent, so a log built on it alone would lose the attempt. The row of a refusal keeps the reason in `refusal` and no `response_status`, the feed prints it in the Status column and the dashboard panel marks the action as refused. The change view rebuilds its form from what was posted, so `keep_refusal` in [`admin_form/component.py`](shadcn_admin/_components/admin_form/component.py) carries the message over to the page.
 
 `action_dispatched` carries the live `request`, the bound `form`, a copy of `url_kwargs`, and the response status. The receiver declares each one as a required keyword argument, so a payload that stops carrying a name fails loudly at the first dispatch instead of logging blanks. The actor is `request.user`, the same for every action: an admin action never reaches the signal anonymously, because the login rule refuses the request before the handler runs. The [`/admin/activity/` page](admin_audit/pages/activity/page.py) reads the log and renders the latest 50 rows. The root of the tree declares `page.permission_required("admin_audit.view_adminactivitylog", inherit=True)` (section 12), so a staff account without that right, like the seeded `editor`, gets a `403` there as well as a sidebar without the app.
 
@@ -521,7 +526,7 @@ Nine pieces of next.dj carry the example.
 ## Further reading
 
 - [`next/forms/decorators.py`](../../next/forms/decorators.py) and [`next/forms/dispatch/`](../../next/forms/dispatch/) for the `@action` factory contract.
-- [`next/forms/signals.py`](../../next/forms/signals.py) for the `action_dispatched` / `form_validation_failed` payload contracts.
+- [`next/forms/signals.py`](../../next/forms/signals.py) for the `action_dispatched` / `action_refused` signals.
 - [`next/templatetags/forms.py`](../../next/templatetags/forms.py) for `{% form %}` argument compilation.
 - [`docs/content/topics/forms/actions.rst`](../../docs/content/topics/forms/actions.rst) for the form-action lifecycle, including the guards and the factory pattern used by sections 4 and 5 above.
 - [`docs/content/topics/layouts.rst`](../../docs/content/topics/layouts.rst) and [`docs/content/topics/pages.rst`](../../docs/content/topics/pages.rst) for the project-level layout shown in section 1.

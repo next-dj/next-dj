@@ -148,7 +148,7 @@ def area_of(module: str) -> str:
 
 def is_checks(module: str) -> bool:
     """Tell whether a module belongs to the system checks of its area."""
-    return "checks" in module.split(".")[1:]
+    return "checks" in module.split(".")[2:]
 
 
 def _where(area: str) -> str:

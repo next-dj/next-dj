@@ -826,7 +826,6 @@ class _PartialUnawareBackend(RegistryFormActionBackend):
 
     def shape_response(self, request: object, outcome: object) -> object:
         """Serve a full page regardless of the partial switch."""
-        del request, outcome
         return object()
 
 
@@ -923,7 +922,6 @@ class _GetattrShaperBackend(RegistryFormActionBackend):
 
 def _full_page(backend: object, request: object, outcome: object) -> object:
     """Serve a full page regardless of the partial switch."""
-    del backend, request, outcome
     return object()
 
 
@@ -939,7 +937,6 @@ class _StaticHookBackend(RegistryFormActionBackend):
     @staticmethod
     def shape_response(request: object, outcome: object) -> object:
         """Serve a full page regardless of the partial switch."""
-        del request, outcome
         return object()
 
 

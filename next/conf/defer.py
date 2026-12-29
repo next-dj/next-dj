@@ -168,7 +168,7 @@ SHAPE: Final = Section(
                 "STORAGE": _PATH,
                 "SEAL": _PATH,
                 "BINDING": _PATH,
-                "CARRIER": choice(("header", "query", "body")),
+                "CARRIER": choice(("header", "body")),
                 "MAX_AGE": Shape(_age, "an integer from 1 or a dotted path"),
                 "MAX_BYTES": _CAP,
                 "MAX_STORED_BYTES": _CAP,

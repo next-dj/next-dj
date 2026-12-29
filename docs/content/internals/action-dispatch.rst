@@ -13,7 +13,7 @@ Overview
 --------
 
 The dispatcher runs at ``/_next/form/<uid>/`` where the UID is 20 hex characters, a 12-character SHA-256 digest of the scope key followed by an 8-character digest of the scope key and the action name.
-The dispatcher loads the action handler, replays a resent submission, asks the login of the declared access guard, asks the admission of the pages the action answers to, enforces the permissions of the guard, builds the form, runs the validation chain, and either calls the handler or re-renders the origin page.
+The dispatcher loads the action handler, claims the number of the form or repeats the answer of its first press, asks the login of the declared access guard, asks the admission of the pages the action answers to, enforces the permissions of the guard, builds the form, runs the validation chain, and either calls the handler or re-renders the origin page.
 A verb outside GET and POST is refused with HTTP 405 before the UID is looked up.
 A GET reaches the lookup, so an unknown UID answers HTTP 404 and a registered one answers HTTP 405.
 Every action is declared before the first request, so an unknown UID answers 404 at once, see :doc:`/content/topics/forms/backends`.
@@ -30,11 +30,10 @@ Pipeline
        Endpoint --> Lookup["Resolve action by UID"]
        Lookup -- unknown UID --> NotFound["HTTP 404"]
        Lookup -- "found, non-POST" --> NotAllowed
-       Lookup -- "found, POST" --> RunOnce{"run_once on the idempotency key"}
-       RunOnce -- "stored outcome" --> Replay["Replay the stored response"]
-       RunOnce -- "first run under way" --> Conflict["HTTP 409 with Retry-After"]
-       RunOnce -- "malformed key" --> BadRequest["HTTP 400"]
-       RunOnce -- "no key or first claim" --> Origin0{"Origin resolves"}
+       Lookup -- "found, POST" --> RunOnce{"FormRun.of claims the number"}
+       RunOnce -- "kept answer" --> Replay["Repeat the redirect or the body"]
+       RunOnce -- "malformed number" --> BadRequest["HTTP 400"]
+       RunOnce -- "claimed, no number, or a repeat without a kept answer" --> Origin0{"Origin resolves"}
        Origin0 -- no --> BadRequest
        Origin0 -- yes --> Login{"Static guard login"}
        Login -- anonymous --> LoginRedirect["Redirect to LOGIN_URL, a refused visit under the runtime"]
@@ -48,8 +47,16 @@ Pipeline
        Guard -- "pass, wizard_class" --> ViewHook
        ViewHook -- "deny" --> HookDenied["HTTP 403 or response"]
        ViewHook -- "deny" --> AccessDenied["form_access_denied signal"]
+       ViewHook -- "allow, repeat of None" --> Visit
        ViewHook -- "allow, form_class" --> Build["Build form"]
-       ViewHook -- "allow, wizard_class" --> WizardStep["Bind current wizard step"]
+       ViewHook -- "allow, wizard_class" --> Await["Wait for the press that holds the run"]
+       Await -- "last step" --> Claim{"Claim the run"}
+       Await -- "earlier step" --> StepReach{"Every earlier step holds data"}
+       Claim -- "lost, kept answer" --> Replay
+       Claim -- "won, or lost without a kept answer" --> StepReach
+       StepReach -- no --> Gap["HTTP 302 to the missing step, input dropped"]
+       StepReach -- "no, page out of date" --> ActionRefused["action_refused signal"]
+       StepReach -- yes --> WizardStep["Bind current wizard step"]
        HandlerOnly --> HandlerOnlyResponse["Handler response or HTTP 204"]
        HandlerOnly --> ActionDispatched["action_dispatched signal"]
        Build --> RegisteredPerms{"Registered permissions on the bound row"}
@@ -61,13 +68,19 @@ Pipeline
        ObjectHook -- "deny" --> AccessDenied
        ObjectHook -- allow --> ValidateOnly{"Validate-only intent"}
        ValidateOnly -- yes --> ValidateEnvelope["Validation envelope, no handler"]
-       ValidateOnly -- "no, form_class" --> Validate{"Form valid"}
-       ValidateOnly -- "no, wizard_class" --> WizardValid{"Step valid"}
+       ValidateOnly -- "no, form_class" --> Repeated{"Repeat turned away"}
+       Repeated -- yes --> Refused
+       Repeated -- no --> Validate{"Form valid"}
+       ValidateOnly -- "no, wizard_class" --> Outdated{"Page out of date, or the claim lost"}
+       Outdated -- yes --> Refused
+       Outdated -- no --> WizardValid{"Step valid"}
        Validate -- yes --> Handler["Run handler"]
        Handler -- returns --> Response["Handler response"]
        Handler -- returns --> ActionDispatched
        Handler -- "raises ValidationError" --> Refused["Roll back, lay errors on the form"]
-       Refused --> FormFailed
+       Handler -- "raises PermissionDenied" --> HandlerDenied["Roll back, HTTP 403"]
+       HandlerDenied --> AccessDenied
+       Refused --> ActionRefused
        Refused --> OnInvalid
        Validate -- no --> OnInvalid{"on_invalid answers"}
        OnInvalid -- "a response" --> HookResponse["Hook response"]
@@ -83,11 +96,10 @@ Pipeline
        StepsLeft -- yes --> SaveStep["Save step draft"]
        SaveStep --> StepSubmitted["wizard_step_submitted signal"]
        SaveStep --> Advance["HTTP 302 to next step"]
-       StepsLeft -- "no, a step is missing" --> Gap["HTTP 302 to the missing step, input dropped"]
-       StepsLeft -- "no, every step held" --> Claim{"Claim the run"}
-       Claim -- lost --> FirstStep["HTTP 302 to the first step"]
-       Claim -- won --> Done["Run done with merged data and the last step form"]
-       Done -- "returns, commit" --> Completed["Clear drafts, wizard_step_submitted and wizard_completed signals"]
+       SaveStep -- "draft not saved" --> Refused
+       StepsLeft -- "no, a step is missing" --> Gap
+       StepsLeft -- "no, every step held" --> Done["Run done with merged data and the last step form"]
+       Done -- "returns, commit" --> Completed["Mark the run completed, drop the draft, wizard_step_submitted and wizard_completed signals"]
        Done -- "raises ValidationError" --> Release["Release the claim, drafts kept"]
        Release --> Refused
        Advance --> ActionDispatched
@@ -109,14 +121,14 @@ Modules
 ``next.forms.dispatch``.
    ``FormActionDispatch`` runs the pipeline per request.
    Manages the bound form, the dependency cache of the POST, and the response selection.
-   It is also the sender of ``form_access_denied``, ``action_dispatched``, and ``form_validation_failed``.
+   It is also the sender of ``form_access_denied``, ``action_dispatched``, ``action_hook_failed``, ``action_refused``, and ``form_validation_failed``.
 
 ``next.forms.build``.
    Form construction and hook invocation shared by rendering and dispatch, through ``resolve_form_class``, ``build_form``, ``construct_form``, ``initial_form_kwargs``, ``resolve_and_call``, and ``form_action_context_callable``.
 
-``next.forms.dispatch.permissions``, ``next.forms.dispatch.responses``, ``next.forms.dispatch.wizard``.
+``next.forms.dispatch.permissions``, ``next.forms.dispatch.responses``, ``next.forms.dispatch.runs``, ``next.forms.dispatch.wizard``.
    The pipeline bodies behind ``FormActionDispatch``, split by concern.
-   Guard and permission enforcement, outcome types and response coercion, and wizard step dispatch.
+   Guard and permission enforcement, outcome types and response coercion, the claim of a form and the answer of a repeat, and wizard step dispatch.
 
 ``next.forms.backends``.
    ``FormActionBackend`` abstract contract and ``RegistryFormActionBackend`` default implementation.
@@ -152,8 +164,11 @@ Modules
 ``next.forms.drafts``.
    ``WizardDraft``, its JSON codec, the ``FormWizardBackend`` contract, and the session and cache backends.
 
-``next.forms.idempotency``.
-   The ``X-Next-Idempotency-Key`` replay that runs a resent submission once, see :ref:`topics-forms-actions-idempotency`.
+``next.forms.runs``.
+   The numbers of ``_next_form_run``, ``FormRunBackend`` with its cache backend, the claim a form and a wizard take through it, and the ``RunState`` codes of a submission that is turned away, see `Form runs`_.
+
+``next.forms.passes``.
+   The token of ``_next_form_pass`` and the comparison of a wizard page with the stored draft, see `Wizard runs`_.
 
 ``next.forms.widgets``.
    ``ComponentWidget``, its choice, checkbox, and file subclasses, and the ``bind_component_widgets`` binder the ``{% form %}`` tag calls before rendering.
@@ -194,14 +209,44 @@ Modules
 ``next.partial.shaping``.
    The package behind ``FormShaper``, which turns a dispatch outcome into a patch envelope for a partial request, see `Partial shaping`_.
 
-Idempotent resends
-------------------
+Form runs
+---------
 
-``FormActionDispatch.dispatch`` hands every POST to ``run_once`` of ``next.forms.idempotency`` under the UID of the action, before the origin resolves.
-A request that carries ``X-Next-Idempotency-Key`` and has a session or a signed-in user claims a slot in the cache ``FORM_IDEMPOTENCY["CACHE_ALIAS"]`` names, keyed by the session or user, the UID, and the key.
-The claiming request runs the pipeline and stores its status, body, and the headers the client reads, unless it raised or answered a server error or a misdirected 421, which frees the slot.
-A resend finds the stored outcome and replays it without running any step below, and one that finds the slot still pending answers 409 with ``Retry-After``.
-A malformed key answers 400, and a request without a key or without a holder runs the pipeline directly, see :ref:`topics-forms-actions-idempotency`.
+The tag draws a number per form through ``FormNumbers``, one random start for the response with an order behind it, and asks no store.
+It writes an empty field on a page whose CSRF token is deferred and on one ``prepare_page_render`` marked as reused by the browser, see :ref:`topics-caching-forms`.
+``FormRun.of`` of ``next.forms.dispatch.runs`` claims the posted number before any access check and before the form is built, because the first press may have taken away the row or the right a repeat would be asked for.
+The slot is a SHA-256 digest of the action UID and the number, so it depends on no session.
+A ``repeatable`` action, a validate-only pass, and a wizard, which claims its pass later, skip the claim.
+
+A form and a wizard therefore take the same stages in a different order.
+
+- A form waits, claims, passes the access checks, and is built inside the transaction.
+- A wizard passes the access checks, waits, opens the transaction, claims on the last step, and is built after that.
+
+``wait`` of the backend lets a run under way end, before any transaction opens and before the dispatcher reads who sends the form.
+A claim that is held makes the send a repeat, and ``Submission.met`` of ``next.forms.dispatch.runs`` leads its record to one of the results below.
+
+- The same visitor with the same content gets the kept answer, as long as ``replays`` of the backend agrees.
+  A redirect and a body leave at once through ``shape_response`` with ``replayed`` set.
+  A kept ``None`` renders the page anew after the admission, the guards, and ``check_permissions``.
+- Any other finished run is refused with ``finished``, on the bound form after the object check, or through ``django.contrib.messages`` for an action without a form.
+- A run still under way is refused with ``running``.
+  The outcome has the kind ``RUNNING``, and ``keep_number`` has the page show the posted number again.
+
+``FormRun.end`` turns the answer of the handler into a ``RunRecord`` with keyed digests of the visitor and the content, and the dispatcher owes the write to the commit, ahead of every other effect.
+A render or an effect that raises after the commit therefore leaves the run finished.
+The record also names a session without a user that the action started, never one of the ``signed_cookies`` engine.
+``hand_session`` of ``next.identity`` gives it to a repeat of the same visitor whose own session is missing or dead, with what the request wrote beneath it.
+A repeat left with no session, whose cookie names an ended one, leaves that cookie to the answer of the first press and answers ``X-Next-Router: clear``.
+A live session, and any session of the ``signed_cookies`` engine, is not touched, so ``SessionMiddleware`` treats it as in any request.
+The receiver ``mark_signing`` counts a login or a logout as ``user_logged_in`` and ``user_logged_out`` report it, and ``Submission.signed`` reads the count.
+An action that did not commit, one that signed the visitor in or out, one whose answer is an error, and one whose answer leaves the form on the screen frees the number.
+A moved session key alone frees nothing.
+Under a transaction around the request the write waits for its commit, and the claim stays until then.
+A ``SystemExit`` or another exception outside ``Exception`` that comes during the commit leaves the claim to its lease, since the action may have committed.
+
+A store that raises on a claim or a read is handed to ``unavailable`` of the backend, and one that raises on the end or the release is logged, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
+See :ref:`topics-forms-actions-repeats` for what the visitor sees.
 
 Page admission
 --------------
@@ -303,8 +348,8 @@ A layer that denies an action may answer with a response, the login redirect of 
 - A redirect becomes an ``ActionOutcome`` and leaves through ``shape_response`` of the backend, like every outcome.
 - Any other response, such as a 402 page, passes as it is and skips ``shape_response``.
 
-``DispatchState.committed`` turns true once the action has run to its end and its transaction has closed with an outcome other than ``INVALID``.
-A redirect while it is false has the kind ``DENIED``, whether the handler never ran, a guard step stopped it midway, or its ``ValidationError`` rolled the block back.
+``DispatchState.committed`` turns true once the action has run to its end and its transaction has closed over its work with an outcome other than ``INVALID``.
+A redirect that comes in place of the outcome while it is false has the kind ``DENIED``, whether the handler never ran, a guard step stopped it midway, or its ``ValidationError`` rolled the block back.
 An action under ``atomic=False`` has no block to roll back, so a guard step that stops it midway answers ``DENIED`` while the rows written before that stay.
 A guard step that redirects in the render after the commit denies nothing, so its redirect has the kind ``RESULT``.
 The success signals and the success message then follow that answer, as they follow any other.
@@ -326,9 +371,66 @@ The response is shaped once the block has exited, so an invalid re-render and th
 
 A :class:`~django.core.exceptions.ValidationError` from the body of a handler, an ``on_valid``, or a wizard ``done`` leaves the block as a ``RefusalError`` of ``next.forms.dispatch.responses``, which carries the bound form, the error, and the wizard.
 The block rolls back, and the dispatcher catches the refusal after it.
-It drops the effects the success would have run, lays the errors on the form, drops the wizard step the request held, sends ``form_validation_failed``, and answers the ``INVALID`` outcome.
+It drops the effects the success would have run, lays the errors on the form, drops the wizard step the request held, sends ``action_refused``, and answers the ``INVALID`` outcome.
 Every ``INVALID`` outcome drops the model rows and querysets of the dispatch cache, so an ``on_invalid`` hook and a later access check load them again.
-Effects owed on an exit by exception, the release of a won wizard claim, run after any exception leaves the block, a refusal included, and never on a normal exit.
+``FormRun`` closes around the block and gives a won claim back whenever the work of the block is gone, a refusal included, and never after a commit that ended the run.
+
+A :exc:`~django.core.exceptions.PermissionDenied` from the same bodies is recorded as a denial of the ``"handler"`` layer and raised on, so the transaction rolls back and ``form_access_denied`` goes out after it.
+A ``PermissionDenied`` from a dependency of the handler raises without the signal, since only the call of the body is watched.
+
+Commit, hooks, and effects
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The dispatcher enters the transaction through ``block_hooks`` of ``next.transactions``, which follows the order below.
+
+#. The action runs, and ``next.transactions.on_rollback`` collects its hooks.
+#. Before the block exits, every commit hook registered inside it is wrapped, so an error is logged and sent as ``action_hook_failed`` instead of raising.
+   The wrapping reaches Django's hooks, those of a library, and every alias, and leaves a hook registered before the block as it was.
+#. The block commits and runs its commit hooks.
+   Inside a transaction around the request they wait for that transaction.
+#. A block whose work is gone runs the rollback hooks, the last one first.
+   That is a block left by an exception, a failed commit included, and one that ends while a connection is marked for rollback.
+#. The effects of the outcome follow the block, such as the end of a form or a wizard run and the success signals.
+   Under a transaction around the request they wait for its commit.
+   A block that was undone without an exception drops them, logs a warning, and leaves the outcome alone, which ``block.undone`` tells the dispatcher.
+
+The wrapping keeps one failing hook from dropping the hooks after it, and from rolling back the transaction of the next alias.
+
+Wizard runs
+-----------
+
+The ``{% form %}`` tag writes into ``_next_form_pass`` the random ``run`` of the draft and an HMAC over the stored answers of the steps before the current one.
+On a step POST the dispatcher compares the token with the draft and finds a ``RunState`` for a page that is out of date.
+The dispatcher then raises the same ``RefusalError`` a ``ValidationError`` of ``done`` becomes, with one of the results below.
+
+- A step that can still show is refused on its bound form, after the object check and a validate-only pass.
+- A step behind a gap, or one ``get_steps`` no longer lists, is refused before its form is built, so ``get_form_kwargs`` never runs over missing answers.
+  The refusal carries a URL instead of a form, and the outcome is a ``WIZARD_ADVANCE``, or a ``RUNNING`` while another submission is inside ``done``, with the reason among the messages of ``django.contrib.messages``.
+
+A re-render keeps the posted token, since a fresh one would pass answers another tab changed off as seen.
+A refusal other than ``running``, a move to another step, a GET, and the re-render after a ``done`` that returned ``None`` carry a token of what is stored now.
+A step whose draft could not be saved, because other requests kept moving it, is refused with ``unsaved``.
+
+The dispatcher owns the run and takes the steps below on the last step.
+
+#. The page admission, the static guard, and ``check_permissions`` admit the request.
+#. ``wait`` of the run backend waits for a completion of the posted run ahead of the transaction, which held open could keep the first one from its commit.
+#. The transaction opens, and the run is claimed through ``FORM_RUN_BACKEND``, the store of the form runs, under a digest of the storage id and the run, for ``LEASE`` seconds.
+   A page without a token has two names once a draft is stored, the run of the draft and the number of the form, and both are claimed.
+#. A claim that is held loads the draft again, answers a repeat of the same content with the answer of ``done``, and refuses any other.
+   The draft of a finished run reads as empty for the rest of the request.
+#. The page is compared with the draft, the form is built, and its object check and its validation run.
+#. The stored steps are validated again and ``done`` runs.
+
+``FormRun`` gives every claim back unless ``done`` ended the run and its block kept the work, so an invalid form, a denial, and a refusal free it alike.
+A step that only its own answer makes the last one claims the run after its form is valid.
+Each claim has a value of its own, which no other claim shares.
+The bundled backend compares that value before it ends or releases a claim whose lease is over, so a ``done`` that outlived its lease never touches the claim of another request.
+A last step sent again with the same content gets the answer of ``done``, the page path and the token of the step counting as content.
+Neither the version of the draft nor the session key is part of the claim, so a login inside ``done`` and a step saved meanwhile open no second completion.
+After the commit the run is marked as completed first and its draft is dropped after that.
+A ``done`` that signed the visitor in or out ends the run without an outcome, so its repeat reads ``finished``.
+A repeat writes nothing to the draft.
 
 Validate-only short circuit
 ---------------------------
@@ -389,11 +491,20 @@ The shapes below cover every partial answer, the ``ActionOutcomeKind`` members p
    The failed form comes back as a morph.
    A zone the request names and the origin page declares re-renders with the bound form in the overrides, and without such a zone the envelope morphs the form by uid and asks the client to trim it out of the rendered page.
    The response carries ``X-Next-Form: invalid`` and ``X-Next-Action: <uid>`` alongside the envelope, and the machine-readable form meta rides in the patches.
+   The pending ``contrib.messages`` turn into toast patches unless the zone printed them.
+
+``RUNNING``.
+   A repeat whose first press is still under way comes back as the same morph, with the status 409, ``X-Next-Form: running``, and ``Retry-After``.
+   The header tells it from a 409 the action answered itself, so the client counts the send as unanswered and keeps its number.
+   The envelope names no form outcome.
+   An action without a form has its markup redrawn with the reason in a toast, and a wizard step that cannot show brings the toast alone.
 
 ``WIZARD_ADVANCE``.
    A step advance is a master-zone morph, never a redirect.
    An outcome with no target answers HTTP 204, and a wizard the shaper cannot resolve to a page falls back to a plain redirect, as does a next step whose page refuses to serve the request.
    The resolved case renders the next step's zone directly on a visit of the next step URL, so its form carries that URL, and pushes the URL to history only when the wizard opts in.
+   A move to another step drains the pending ``contrib.messages`` into toast patches, a plain advance included, since no page load follows that would show them.
+   A zone that prints the messages itself shows them there, and no toast follows.
 
 ``RESULT``.
    A handler response, or the redirect of an ``on_invalid`` hook.
@@ -402,6 +513,7 @@ The shapes below cover every partial answer, the ``ActionOutcomeKind`` members p
    A ``307`` or ``308`` to the origin of the request passes as it is, since a ``visit`` is a ``GET`` and drops the body such a redirect asks to send again.
    The envelope takes over the cookies of the redirect and its headers, except the ``Location`` and the headers that describe a body, and joins the ``Vary`` of both.
    A ``None`` result runs the success funnel, which morphs the form or its zone in place and drains the pending ``contrib.messages`` into toast patches.
+   A zone that prints the messages itself shows them there, and no toast follows.
    Anything else falls back to the default full-page envelope.
 
 ``DENIED``.
@@ -477,13 +589,15 @@ The forms subsystem sends the signals below.
 
 - ``action_registered`` fires at import time, once per registration when the registry stores the action target, and again for every declared action when the backends are rebuilt from a change to ``NEXT_FRAMEWORK``.
   The target is a handler, a form class, or a wizard class.
-- ``form_validation_failed`` fires at request time, once per failing submission, including a failing wizard step and a refusal through ``ValidationError``.
-- ``action_dispatched`` fires at request time, once per successful handler invocation even when its answer fails to render, once per stored wizard step, and once for the last step of a completed run, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
+- ``form_validation_failed`` fires at request time, once per submission whose form fails validation, a failing wizard step included.
+- ``action_refused`` fires at request time after the rollback, once per refusal through ``ValidationError``, per repeat that is turned away, per wizard page that is out of date, and per step whose draft could not be saved, with the action name, the action uid, the live request, the bound form or ``None``, the URL kwargs, the error, and the wizard step in the payload.
+- ``action_dispatched`` fires at request time, once per handler invocation whose work is kept even when its answer fails to render, once per stored wizard step, and once for the last step of a completed run, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
   A wizard step advance runs no handler and reports ``duration_ms`` as ``0.0``.
 - ``wizard_step_submitted`` fires at request time after a wizard step validates and is stored, and for the last step once the run completes, with the wizard class as the sender and the step name plus a copy of its cleaned data in the payload.
 - ``wizard_completed`` fires at request time once the wizard ``done`` method returned and the action transaction committed, whatever status its response carries, with the wizard class as the sender and the merged cleaned data in the payload.
-  A refusal, an exception from ``done``, and a failed commit skip the signal and keep the saved drafts.
-- ``form_access_denied`` fires at request time when the admission of the owner or of the origin page, a dynamic permission hook, or a registered permission on the bound form denies a request, never on the static guard path, with the action name, the action uid, the live request, the ``layer`` (``"page"``, ``"view"``, or ``"object"``), and the ``reason`` (``"raised"``, ``"denied"``, or ``"response"``) in the payload.
+  A refusal, an exception from ``done``, a failed commit, and a transaction marked for rollback skip the signal and keep the saved drafts.
+- ``action_hook_failed`` fires when a commit hook or a rollback hook of an action raises, once per failing hook, see :ref:`topics-forms-signals-action-hook-failed`.
+- ``form_access_denied`` fires at request time when the admission of the owner or of the origin page, a dynamic permission hook, a registered permission on the bound form, or the body of the action denies a request, never on the static guard path, with the action name, the action uid, the live request, the ``layer`` (``"page"``, ``"view"``, ``"object"``, or ``"handler"``), and the ``reason`` (``"raised"``, ``"denied"``, or ``"response"``) in the payload.
   A ``"page"`` denial is always ``"denied"``, for a refused rule and for a guard step that raised a 403.
 - ``form_backend_loaded`` fires once per ``FORM_ACTION_BACKENDS`` entry the loader turns into an instance, on first use and again on every rebuild a change to ``NEXT_FRAMEWORK`` triggers, and a skipped entry sends nothing.
 - ``wizard_backend_loaded`` fires when the single ``FORM_WIZARD_BACKEND`` instance is built, on first use and again after a settings reload rebuilds it.
@@ -502,7 +616,7 @@ Extension points
 - Name another ``ResponseShaper`` class under the entry's ``OPTIONS["SHAPER"]`` to change how every outcome and validate-only pass of the backend is shaped.
 - Register the custom backend through ``FORM_ACTION_BACKENDS``.
 - Subscribe to ``action_dispatched`` for audit and cache invalidation.
-- Subscribe to ``form_validation_failed`` for alerting on failure rates.
+- Subscribe to ``form_validation_failed`` for alerting on failure rates, and to ``action_refused`` for the refusals of valid input.
 
 See also
 --------

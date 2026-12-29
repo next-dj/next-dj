@@ -15,6 +15,9 @@ SEC_FETCH_SITE: Final = "Sec-Fetch-Site"
 RESPONSE_FORM: Final = "X-Next-Form"
 """The response header naming the outcome of a form submission."""
 
+FORM_RUNNING: Final = "running"
+"""The outcome of a send whose first press still runs, so it was not answered yet."""
+
 RESPONSE_ACTION: Final = "X-Next-Action"
 """The response header naming the form uid an invalid submission belongs to."""
 

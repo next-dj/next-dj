@@ -111,9 +111,9 @@ E_FORMS_SHAPER_INVALID: Final = CheckCode("next.forms.E024")
 """The `OPTIONS["SHAPER"]` of a loaded form action backend is unusable.
 
 It names a path that does not import, a class that cannot be built without arguments, or
-one whose instances lack `shape()` or `validate()`, or a backend's own `shaper` answers
-with no such object. A path the backend cannot resolve raises the same message as
-`ImproperlyConfigured` on every form POST it shapes, so the check reports it first.
+one whose instances lack `shape()`, `partial()`, `validating()` or `validate()`, or a
+backend's own `shaper` answers with no such object. A path that cannot be resolved
+raises the same message as `ImproperlyConfigured` on every form POST as well.
 """
 
 E_FORMS_RENDER_INVALID_PAGE_NO_UID: Final = CheckCode("next.forms.E025")
@@ -278,10 +278,14 @@ enforces CSRF itself, as the view `csrf_enforced` wraps does, nor sits behind
 then post to the action on behalf of a signed-in visitor.
 """
 
-E_FORMS_IDEMPOTENCY_CACHE_MISSING: Final = CheckCode("next.forms.E031")
-"""`FORM_IDEMPOTENCY["CACHE_ALIAS"]` names an alias `CACHES` does not configure.
+E_FORMS_CACHE_MISSING: Final = CheckCode("next.forms.E031")
+"""A `CACHE_ALIAS` of the forms names an alias `CACHES` does not configure.
 
-Every keyed form submission raises `InvalidCacheBackendError` until it is fixed.
+The `OPTIONS` of `FORM_RUN_BACKEND` are read when it names `CacheFormRunBackend` or a
+subclass, and those of `FORM_WIZARD_BACKEND` when it names `CacheFormWizardBackend` or a
+subclass. With the first every submitted form and every last step of a wizard raises
+`InvalidCacheBackendError`. With the second every submitted step of a wizard raises it,
+and so does a wizard page of a visitor with a session.
 """
 
 E_FORMS_PAGE_OUTSIDE_PROTOCOL: Final = CheckCode("next.forms.E032")
@@ -306,10 +310,28 @@ the step fails once it validates. Only `Meta.steps` is read, never what `get_ste
 returns. Serve the formset as an action of its own, or build it inside the step form.
 """
 
-W_FORMS_IDEMPOTENCY_CACHE_DUMMY: Final = CheckCode("next.forms.W020")
-"""`FORM_IDEMPOTENCY["CACHE_ALIAS"]` names a `DummyCache`, which keeps no key.
+E_FORMS_RUN_BACKEND_NOT_DICT: Final = CheckCode("next.forms.E037")
+"""`FORM_RUN_BACKEND` is not a dict, so the key names no backend at all.
 
-Every resend of a submission then runs the action again.
+The shape of the entry itself carries `next.forms.E038` to `next.forms.E040`.
+"""
+
+E_FORMS_RUN_BACKEND_NOT_STRING: Final = CheckCode("next.forms.E038")
+"""`FORM_RUN_BACKEND` names no `BACKEND`, or names one that is not a string."""
+
+E_FORMS_RUN_BACKEND_NOT_IMPORTABLE: Final = CheckCode("next.forms.E039")
+"""The `FORM_RUN_BACKEND` `BACKEND` path cannot be imported."""
+
+E_FORMS_RUN_BACKEND_WRONG_BASE: Final = CheckCode("next.forms.E040")
+"""`FORM_RUN_BACKEND['BACKEND']` imports into no `FormRunBackend` subclass."""
+
+W_FORMS_CACHE_DUMMY: Final = CheckCode("next.forms.W020")
+"""A `CACHE_ALIAS` of the forms names a `DummyCache`, which keeps nothing.
+
+The `OPTIONS` of `FORM_RUN_BACKEND` are read when it names `CacheFormRunBackend` or a
+subclass, and those of `FORM_WIZARD_BACKEND` when it names `CacheFormWizardBackend` or a
+subclass. With the first a form submitted twice runs its action twice and a wizard can
+finish twice. With the second a wizard of several steps never reaches `done`.
 """
 
 W_FORMS_WIZARD_STORED_STEP_FILE_FIELD: Final = CheckCode("next.forms.W021")
@@ -318,6 +340,30 @@ W_FORMS_WIZARD_STORED_STEP_FILE_FIELD: Final = CheckCode("next.forms.W021")
 The draft stores the posted data of every step another step follows and no upload, so
 the file never reaches `done`. The last step is never stored, and `done` receives its
 uploads through its `form`. Only `Meta.steps` is read, never what `get_steps` returns.
+"""
+
+W_FORMS_CACHE_NOT_SHARED: Final = CheckCode("next.forms.W024")
+"""A `CACHE_ALIAS` of the forms names a cache that can hand one claim to two requests.
+
+The cache is a `LocMemCache`, which lives inside one process, or a `FileBasedCache`,
+whose `add` looks for a key and then writes it. The `OPTIONS` of `FORM_RUN_BACKEND` are
+read when it names `CacheFormRunBackend` or a subclass, and those of
+`FORM_WIZARD_BACKEND` when it names `CacheFormWizardBackend` or a subclass. With several
+workers a form submitted twice can run its action twice, a wizard can finish twice, and
+a stored step can be missing. The check carries `deploy=True` and needs a registered
+action. A Redis, Memcached or database cache clears it, and so does a `FileBasedCache`
+subclass with its own `add`. A single process lists it in `SILENCED_SYSTEM_CHECKS`.
+"""
+
+W_FORMS_CACHE_SMALL: Final = CheckCode("next.forms.W025")
+"""The cache of the form runs keeps no more than 300 entries.
+
+It is a `DatabaseCache`, a `FileBasedCache` or a `LocMemCache` whose `MAX_ENTRIES` is
+left at the default of Django or set no higher. Past that count it drops live entries,
+the claim of a form among them, so a form submitted twice can run its action twice. The
+`OPTIONS` of `FORM_RUN_BACKEND` are read when it names `CacheFormRunBackend` or a
+subclass. The check carries `deploy=True` and needs a registered action. A larger
+`MAX_ENTRIES` clears it, and so does Redis or Memcached.
 """
 
 __all__ = [
@@ -333,15 +379,19 @@ __all__ = [
     "E_FORMS_BACKEND_NOT_IMPORTABLE",
     "E_FORMS_BACKEND_NOT_STRING",
     "E_FORMS_BACKEND_WRONG_BASE",
+    "E_FORMS_CACHE_MISSING",
     "E_FORMS_COMPONENT_ACTION_OBJECT_PERMISSION",
     "E_FORMS_DECLARATION_WITHOUT_PAGE",
-    "E_FORMS_IDEMPOTENCY_CACHE_MISSING",
     "E_FORMS_INSTANCE_FROM_URL_NOT_MODEL_FORM",
     "E_FORMS_INSTANCE_FROM_URL_UNKNOWN_FIELD",
     "E_FORMS_INSTANCE_FROM_URL_UNSCOPED",
     "E_FORMS_META_SCOPE_INVALID",
     "E_FORMS_PAGE_OUTSIDE_PROTOCOL",
     "E_FORMS_RENDER_INVALID_PAGE_NO_UID",
+    "E_FORMS_RUN_BACKEND_NOT_DICT",
+    "E_FORMS_RUN_BACKEND_NOT_IMPORTABLE",
+    "E_FORMS_RUN_BACKEND_NOT_STRING",
+    "E_FORMS_RUN_BACKEND_WRONG_BASE",
     "E_FORMS_SHAPER_INVALID",
     "E_FORMS_SHARED_ACTION_COLLISION",
     "E_FORMS_TRANSPORT_INVALID",
@@ -353,10 +403,12 @@ __all__ = [
     "E_FORMS_WIZARD_STEP_IS_FORMSET",
     "E_FORMS_WIZARD_URL_PARAM_MISSING",
     "W_FORMS_ACTION_ACCESS_UNDECLARED",
+    "W_FORMS_CACHE_DUMMY",
+    "W_FORMS_CACHE_NOT_SHARED",
+    "W_FORMS_CACHE_SMALL",
     "W_FORMS_CSRF_EAGER_SHARED_PAGE",
     "W_FORMS_CSRF_FIELD_DEFERRED",
     "W_FORMS_EMPTY_BRANCH",
-    "W_FORMS_IDEMPOTENCY_CACHE_DUMMY",
     "W_FORMS_OUTSIDE_ACTION_UNDECLARED",
     "W_FORMS_OUTSIDE_BASE_DIR",
     "W_FORMS_PERMISSION_WITHOUT_AUTH",

@@ -4,6 +4,7 @@ import io
 import re
 from dataclasses import dataclass
 from io import StringIO
+from typing import TYPE_CHECKING
 
 import pytest
 from config.hosts import GO_HOST
@@ -21,7 +22,12 @@ from next.testing import (
     envelope_of,
     find_anchor,
     find_form,
+    hidden_fields,
 )
+
+
+if TYPE_CHECKING:
+    from django.http import HttpResponse
 
 
 pytestmark = pytest.mark.django_db
@@ -91,6 +97,44 @@ class TestShorten:
         assert response.status_code == 200
         assert b"Enter a valid URL" in response.content
         assert Link.objects.count() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSecondPress:
+    """One rendered page shortens once, whatever the visitor presses again."""
+
+    @staticmethod
+    def _press(next_client, page: str, url: str) -> HttpResponse:
+        data = {**hidden_fields(find_form(page)), "url": url}
+        return next_client.post_action("create_link_form", data, origin="/")
+
+    def test_the_same_link_is_created_once(self, next_client) -> None:
+        page = next_client.get("/").content.decode()
+        answers = [
+            self._press(next_client, page, "https://example.com/a") for _ in range(2)
+        ]
+        assert [(one.status_code, one["Location"]) for one in answers] == [
+            (302, "/"),
+            (302, "/"),
+        ]
+        assert Link.objects.count() == 1
+
+    def test_another_address_from_an_old_page_is_asked_for_again(
+        self, next_client
+    ) -> None:
+        old = next_client.get("/").content.decode()
+        self._press(next_client, old, "https://example.com/a")
+
+        refused = self._press(next_client, old, "https://example.com/b")
+        shown = refused.content.decode()
+        assert refused.status_code == 200
+        assert "This form has already been submitted." in shown
+        assert 'value="https://example.com/b"' in shown
+        assert Link.objects.count() == 1
+
+        accepted = self._press(next_client, shown, "https://example.com/b")
+        assert (accepted.status_code, accepted["Location"]) == (302, "/")
+        assert Link.objects.count() == 2
 
 
 class TestSlugRedirect:

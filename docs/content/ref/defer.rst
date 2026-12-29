@@ -214,7 +214,8 @@ Tokens
        The dotted path of a ``SubjectBinding`` subclass selects a binding of the project, and the dotted path of a request callable binds the subject it returns.
    * - ``CARRIER``
      - ``"header"``
-     - ``"header"`` sends ``X-Next-Boundary``, ``"query"`` the ``_nb`` query field, and ``"body"`` a ``POST`` form field, the places the client runtime knows.
+     - ``"header"`` sends ``X-Next-Boundary`` and ``"body"`` the ``_nb`` field of a ``POST`` form, the places the client runtime knows.
+       Neither puts the token in a URL, so no access log, ``Referer`` header, or redirect carries it.
 
 The storage, the seal and the binding are dotted paths, such as ``"next.defer.EncryptedSeal"``, and a project class takes the place of a shipped one by subclassing ``TokenStorage``, ``TokenSeal`` or ``SubjectBinding``.
 A token reads ``version.epoch.profile.sealed``, where the profile names the ``tokens=`` overrides of the component it was minted for, ``0`` for none.

@@ -89,7 +89,6 @@ def _decorate(
     """Mark `response` the way `decorator` marks the response of a view it wraps."""
 
     def view(request: HttpRequest) -> HttpResponseBase:
-        del request
         return response
 
     decorator(view)(request)

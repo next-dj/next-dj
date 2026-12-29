@@ -49,11 +49,13 @@ from next.pages.responses import (
     finish_zone_response,
     frame_page_response,
     headers_problems,
+    mark_fresh_render,
     mark_personal_render,
     never_store,
     personal_render,
     prepare_page_render,
     response_policy,
+    reused_render,
     robots_tag,
     settle_shared_cache,
     unshare,
@@ -944,6 +946,24 @@ class TestLateCookies:
         response.render()
         settle_shared_cache(request, response)
         assert response["Cache-Control"] == "public, max-age=60"
+
+    @pytest.mark.parametrize("lazy", [False, True], ids=["rendered", "lazy"])
+    def test_a_page_of_what_a_press_changes_keeps_no_age(
+        self, tmp_path, rf: RequestFactory, *, lazy: bool
+    ) -> None:
+        file_path = write_page(tmp_path, "", "template = 'x'\n")
+        request = rf.get("/")
+        ages = {"max_age": 60, "stale_while_revalidate": 30, "stale_if_error": 30}
+        control = cache_control({**ages, "immutable": True, "must_revalidate": True})
+        response = SimpleTemplateResponse(engines["templates"].from_string("x"))
+        if not lazy:
+            response.render()
+            mark_fresh_render(request)
+        finish_response(response, ResponsePolicy(control), request, file_path)
+        if lazy:
+            mark_fresh_render(request)
+            response.render()
+        assert response["Cache-Control"] == "private, must-revalidate"
 
     def test_a_lazy_page_that_read_the_visitor_is_not(self, tmp_path) -> None:
         lazy = SimpleTemplateResponse(engines["templates"].from_string("x"))
@@ -1921,6 +1941,31 @@ class TestCsrfDeferral:
         with override_settings(NEXT_FRAMEWORK={"CSRF_DELIVERY": delivery}):
             prepare_page_render(policy, request)
         assert token_deferred(request) is deferred
+
+    @pytest.mark.parametrize(
+        ("cache", "personal", "reused"),
+        [
+            (None, False, False),
+            (False, False, False),
+            (0, False, False),
+            (60, False, True),
+            (60, True, True),
+            (SHARED, False, True),
+            ({"public": True, "s_maxage": 60}, False, False),
+            ({"max_age": 0, "stale_while_revalidate": 30}, False, True),
+            ({"max_age": 0, "stale_if_error": 30}, False, True),
+            ({"max_age": 60, "no_cache": True}, False, False),
+            ({"max_age": 60, "no_store": True}, False, False),
+        ],
+        ids=str,
+    )
+    def test_a_page_the_browser_may_show_again_is_flagged(
+        self, cache, personal, reused, rf: RequestFactory
+    ) -> None:
+        request = rf.get("/")
+        policy = ResponsePolicy(cache_control(cache), personal=personal)
+        prepare_page_render(policy, request)
+        assert reused_render(request) is reused
 
     def test_a_shared_page_ships_the_endpoint_and_sets_no_cookie(
         self, tmp_path

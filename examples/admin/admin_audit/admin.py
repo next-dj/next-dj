@@ -31,7 +31,7 @@ def recent_activity(user: Visitor) -> tuple[Panel, ...]:
         return ()
     rows = tuple(
         PanelRow(
-            entry.action,
+            f"{entry.action} refused" if entry.refusal else entry.action,
             entry.object_repr,
             f"{entry.user or '—'} · "
             f"{timezone.localtime(entry.timestamp):%Y-%m-%d %H:%M:%S}",

@@ -22,10 +22,13 @@ from django.contrib import auth
 from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
 from django.contrib.sessions.backends.base import SessionBase
 from django.contrib.sessions.backends.db import SessionStore as DatabaseStore
+from django.contrib.sessions.backends.signed_cookies import SessionStore as CookieStore
 from django.http import HttpRequest
 from django.http.response import HttpResponseBase
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
+
+from next.requests import CSRF_HELD_META, held_next, next_of
 
 
 if TYPE_CHECKING:
@@ -334,15 +337,44 @@ class SessionView:
 type RequestSession = SessionBase | SessionView
 
 
-def store_class(session: object) -> type:
-    """Return the class of the store a session holds, through any view over it."""
-    return session.store_class if isinstance(session, SessionView) else type(session)
-
-
 def request_session(request: HttpRequest) -> RequestSession | None:
     """Return the request's session store or the view over it, None without one."""
     session = getattr(request, "session", None)
     return session if isinstance(session, SessionBase | SessionView) else None
+
+
+def session_key(request: HttpRequest) -> str | None:
+    """Return the key of the request's session, read without loading it."""
+    key = getattr(getattr(request, "session", None), "session_key", None)
+    return key if isinstance(key, str) and key else None
+
+
+def in_cookie(session: object) -> bool:
+    """Whether `session` lives in its own cookie, so no store knows that it ended."""
+    kind = session.store_class if isinstance(session, SessionView) else type(session)
+    return issubclass(kind, CookieStore)
+
+
+def visitor_proofs(request: HttpRequest) -> tuple[str, ...]:
+    """Return what tells the visitor of `request`, the strongest first, none if unknown.
+
+    The CSRF secret comes last, as it still proves one who had no session before. The
+    key of a signed cookie is the data it holds, so its user is read from there.
+    """
+    secret = request.META.get(CSRF_HELD_META)
+    browser = () if secret is None else (f"csrf:{secret}",)
+    key = session_key(request)
+    if key is not None:
+        session = request.session
+        if not in_cookie(session):
+            return (f"session:{key}", *browser)
+        user_id = session.get(SESSION_KEY)
+        if user_id is not None:
+            return (f"user:{user_id}", *browser)
+    user = getattr(request, "user", None)
+    if user is not None and user.is_authenticated:
+        return (f"user:{user.pk}", *browser)
+    return browser
 
 
 def view_session(
@@ -419,9 +451,11 @@ def _seconds_left(store: SessionBase, *, deadline: bool) -> int | None:
     """Return the seconds a loaded session has left, or None when the store cannot tell.
 
     A database row keeps the deadline of every session, a cache keeps it out of reach.
+    The store names the row, as one that hashes its keys saves it under another name.
     """
     if deadline and isinstance(store, DatabaseStore):
-        rows = store.get_model_class().objects.filter(session_key=store.session_key)
+        row = store.create_model_instance({})
+        rows = store.get_model_class().objects.filter(pk=row.pk)
         stored = rows.values_list("expire_date", flat=True).first()
         return 0 if stored is None else store.get_expiry_age(expiry=stored)
     fixed = _deadline(store)
@@ -451,6 +485,43 @@ def live_store(
     return store, left
 
 
+def mark_signing(*, request: HttpRequest, **kwargs: object) -> None:
+    """Count a login or a logout on its request, as the signals of Django report it."""
+    next_of(request).signings += 1
+
+
+def signings(request: HttpRequest) -> int:
+    """Return how often `request` signed in, signed out or found its session ended."""
+    held = held_next(request)
+    return 0 if held is None else held.signings
+
+
+def hand_session(request: HttpRequest, started: str) -> None:
+    """Give a repeat without a live session the one its first press `started`.
+
+    What this request wrote stays, except where that session holds the same name. With
+    none to give, the cookie of an ended session is left to the answer of that press.
+    Neither concerns a view, whose reply sets no cookie, nor a session kept in its
+    cookie, as no server can tell that it ended.
+    """
+    held = getattr(request, "session", None)
+    if not isinstance(held, SessionBase) or in_cookie(held):
+        return
+    written = dict(held.items())
+    if held.session_key is not None:
+        return
+    if started:
+        store = type(held)(started)
+        known = set(store.keys())
+        if store.session_key == started:
+            store.update({name: written[name] for name in written.keys() - known})
+            store.modified = True
+            request.session = store
+            return
+    if request.COOKIES.pop(settings.SESSION_COOKIE_NAME, None) is not None:
+        mark_signing(request=request)
+
+
 def session_alive(session_key: str) -> bool:
     """Whether a handshake would find the stored session live, without its user."""
     return live_store(session_key) is not None
@@ -475,16 +546,21 @@ __all__ = [
     "account_subject",
     "bind_user",
     "bound_salt",
+    "hand_session",
     "hold_session",
+    "in_cookie",
     "live_store",
+    "mark_signing",
     "request_session",
     "request_subject",
     "session_account",
     "session_alive",
+    "session_key",
     "session_store_class",
     "session_user",
-    "store_class",
+    "signings",
     "stored_session",
     "subject_digest",
     "view_session",
+    "visitor_proofs",
 ]

@@ -1,6 +1,6 @@
 # Observability dashboard
 
-A self-hosted dashboard that watches the framework from the inside. Signals from nine framework subsystems land in eighteen receivers, accumulate in an in-process counter store, and surface in a table, a Chart.js bar chart, or a React sparkline. Five more receivers turn the realtime signals into Prometheus series behind a `/metrics/` endpoint. Nothing here monkey-patches the framework, every hook is a documented extension point.
+A self-hosted dashboard that watches the framework from the inside. Signals from nine framework subsystems land in twenty receivers, accumulate in an in-process counter store, and surface in a table, a Chart.js bar chart, or a React sparkline. Five more receivers turn the realtime signals into Prometheus series behind a `/metrics/` endpoint. Nothing here monkey-patches the framework, every hook is a documented extension point.
 
 The page tree is `obs/pages/`. The components live next to the pages that use them. The `JSON_SERIALIZER` setting points at a custom class. Two pages declare their CDN dependencies through page-level `scripts = [...]` lists so the framework collects them, dedupes them, and emits them through `{% collect_scripts %}` ahead of every widget's co-located file. One of those lists also holds a staticfiles name beside a vendor URL, and an opt-in profile runs the project on `ManifestStaticFilesStorage` so the name picks up a content hash the hardcoded path never would. Two co-located widgets read `window.Next.context.<key>`, the sparkline through a per-decorator serializer override that wraps the payload in a versioned envelope, the bar chart flat through the global default. The entire frontend arrives from CDNs, so the dashboard runs without `npm`. The asset collector picks up `.css`, `.js`, and `.jsx` files, the last through a custom `BabelJsxBackend` that emits `<script type="text/babel">` tags.
 
@@ -12,7 +12,7 @@ The page tree is `obs/pages/`. The components live next to the pages that use th
 | `/stats/` | Live page with the Chart.js bar chart and the window filter. `?window=1m`, `?window=5m`, and `?window=1h` each re-aggregate over real minute buckets. |
 | `/stats/pages/` | Per-page render counts and mean render times, a page boundary whose table streams in under the stats tabs. |
 | `/stats/components/` | Per-component render counts. |
-| `/stats/forms/` | Action dispatch and validation-failure counts. |
+| `/stats/forms/` | Action dispatch, validation-failure and refusal counts, a refusal being a valid form that `on_valid` turned down with `ValidationError`. |
 | `/stats/assets/` | Asset, dedup, and HTML-injection totals. |
 | `/realtime/` | Live streams per transport, publications, upstream nudges, and unsubscribes by reason, read back from the Prometheus registry. The page holds its own topic stream, so opening it moves the numbers it shows. |
 | `/realtime/stream/` | The `TopicStream` of the `obs:pulse` topic the realtime page subscribes to, over a WebSocket under ASGI and over SSE otherwise. |
@@ -92,7 +92,7 @@ obs/
 ├── backends.py               <- CountingComponentsBackend, BabelJsxBackend
 ├── asset_policies.py        <- InstrumentedDedup
 ├── serializers.py            <- ObsJsonSerializer + WrappedJsonSerializer
-├── signals.py                <- eighteen counter receivers, four Prometheus receivers
+├── signals.py                <- twenty counter receivers, five Prometheus receivers
 ├── exporter.py               <- Prometheus series, topic families, the scrape guard
 ├── realtime.py               <- obs:pulse topic, its authorizer, the `nudge` upstream handler
 ├── management/commands/flush_metrics.py
@@ -261,7 +261,7 @@ A counter is addressed by a `kind` and a `key`. When the interesting part of an 
 | urls | `route_registered` | `urls.route` | URL path |
 | urls | `routes_reloaded` | `urls` | `routes_reloaded` |
 | components | `component_registered`, `components_registered`, `component_rendered` | `components.registered`, `components.rendered` | component name |
-| forms | `action_registered`, `action_dispatched`, `form_validation_failed` | `forms.action_registered`, `forms.action_dispatched`, `forms.validation_failed` | action name |
+| forms | `action_registered`, `action_dispatched`, `form_validation_failed`, `action_refused` | `forms.action_registered`, `forms.action_dispatched`, `forms.validation_failed`, `forms.action_refused` | action name |
 | assets | `asset_registered`, `collector_finalized`, `html_injected` | `assets` | `asset_registered`, `collector_finalized`, `html_injected`, `injected_bytes_total` |
 | server | `watch_specs_ready` | `server` | `watch_specs_ready` |
 | boundaries | `boundary_failed` | `boundaries.failed` | boundary name |

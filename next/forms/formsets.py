@@ -83,6 +83,19 @@ def edited_records(form: BaseForm | BaseFormSet[BaseForm]) -> list[object]:
     return [instance for instance in held if instance is not None]
 
 
+def forget_errors(form: BaseForm | BaseFormSet[BaseForm]) -> None:
+    """Drop every error of a bound form or formset, its values left to show.
+
+    A repeat may break a rule by the very row its first press wrote.
+    """
+    if isinstance(form, BaseFormSet):
+        form.non_form_errors().clear()
+        for row in form.forms:
+            row.errors.clear()
+    else:
+        form.errors.clear()
+
+
 def _messages(form: BaseForm, prefix: str) -> dict[str, list[str]]:
     """Return the field errors of one form as strings, each name behind `prefix`."""
     return {

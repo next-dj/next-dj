@@ -303,7 +303,6 @@ class DeliveryPolicy(ABC):
 
         The page tells the runtime, which asks for a stream only when it may come.
         """
-        del request
         return True
 
 

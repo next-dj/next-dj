@@ -138,7 +138,6 @@ class BrokerBackend(ABC):
     @classmethod
     def check_deployment(cls, options: Mapping[str, object]) -> list[CheckMessage]:
         """Return the `check --deploy` messages for the `OPTIONS` this backend reads."""
-        del options
         return []
 
     def validate_publication(self, topic: str, envelope: object) -> Envelope:
@@ -841,7 +840,6 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
     @override
     def open_feed(self, probe: float) -> BrokerFeed:
         """Open the running loop's feed, one subscriber the broker queues for."""
-        del probe
         return _MemoryFeed(self)
 
     def register(self, topics: Iterable[str], subscriber: _Subscriber) -> None:

@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 from functools import partial
+from typing import TYPE_CHECKING
 
 from django.db import transaction
 from django.dispatch import receiver
 
 from next.forms.signals import (
     action_dispatched,
+    action_refused,
     form_access_denied,
     form_validation_failed,
 )
 
 from .models import AuditEntry
+
+
+if TYPE_CHECKING:
+    from django.core.exceptions import ValidationError
 
 
 @receiver(action_dispatched)
@@ -51,13 +57,36 @@ def _on_form_validation_failed(
     )
 
 
+@receiver(action_refused)
+def _on_action_refused(
+    action_name: str, error: ValidationError, step: str | None, **kwargs: object
+) -> None:
+    """Record one signal-sourced row per valid submission the server turned down.
+
+    A refusal of the wizard or the service names its fields or its code, never both.
+    """
+    code = getattr(error, "code", None)
+    transaction.on_commit(
+        partial(
+            AuditEntry.objects.create,
+            action_name=action_name,
+            kind=AuditEntry.KIND_REFUSED,
+            source=AuditEntry.SOURCE_SIGNAL,
+            step=step or "",
+            error_count=len(error.messages),
+            field_names=list(getattr(error, "error_dict", {})),
+            payload={"code": code} if code else {},
+        )
+    )
+
+
 @receiver(form_access_denied)
 def _on_form_access_denied(
     action_name: str, layer: str, reason: str, **kwargs: object
 ) -> None:
-    """Record one signal-sourced row per denial of a dynamic permission hook.
+    """Record one signal-sourced row per `form_access_denied`, whatever layer denied.
 
-    The denied step writes no draft, so this row is the only trace of the attempt.
+    The signal channel keeps the layer and the reason, which the backend rows lack.
     """
     transaction.on_commit(
         partial(

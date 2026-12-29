@@ -11,6 +11,7 @@ from django.utils.encoding import escape_uri_path
 
 from next.backends import SingleBackendManager
 from next.caches import FRAMEWORK
+from next.pages.responses import mark_fresh_render, mark_personal_render
 from next.requests import next_of
 
 from .backends import ActionRegistration
@@ -18,6 +19,7 @@ from .base import (
     PermissionOutcome,
     format_success_message,
     meta_atomic,
+    meta_repeatable,
     meta_requires_runtime,
     meta_transport,
     refuse_async_hooks,
@@ -29,6 +31,7 @@ from .base import (
 from .drafts import FormWizardBackend, StepData, WizardDraft
 from .guards import meta_policy
 from .manager import form_action_manager
+from .passes import completed, pass_of
 from .registration import registration_diagnostics
 from .signals import wizard_backend_loaded
 from .uid import scope_key_for
@@ -38,7 +41,7 @@ if TYPE_CHECKING:
     from django.forms import Form as DjangoForm
 
 
-_FORM_WIZARD_BACKEND_KEY: Final[str] = "FORM_WIZARD_BACKEND"
+WIZARD_BACKEND_KEY: Final[str] = "FORM_WIZARD_BACKEND"
 
 _SAVE_ATTEMPTS: Final = 3
 """How often a step save reloads the draft another request moved before it gives up."""
@@ -55,7 +58,7 @@ def _request_drafts(request: "HttpRequest") -> dict[str, object]:
 
 # The settings key carries its own default path, so no fallback here.
 wizard_backend_manager = SingleBackendManager(
-    _FORM_WIZARD_BACKEND_KEY, base=FormWizardBackend, signal=wizard_backend_loaded
+    WIZARD_BACKEND_KEY, base=FormWizardBackend, signal=wizard_backend_loaded
 )
 
 
@@ -88,6 +91,16 @@ WIZARD_HOOKS: Final = (
     "get_success_message",
 )
 """Hooks a wizard declares, each refused at class creation when async."""
+
+
+def _refuse_repeatable(cls: "type[FormWizard]") -> None:
+    """Refuse `Meta.repeatable`, as a pass completes once whatever its page declares."""
+    if meta_repeatable(cls):
+        msg = (
+            f"{cls.__name__} sets Meta.repeatable, which a FormWizard does not take. "
+            "One pass runs done once, and a new pass starts from the first step."
+        )
+        raise TypeError(msg)
 
 
 def _auto_register_wizard_class(cls: "type[FormWizard]") -> None:
@@ -138,6 +151,7 @@ class FormWizard:
         """Register the wizard subclass automatically and stamp the hook flag."""
         super().__init_subclass__(**kwargs)
         refuse_async_hooks(cls, WIZARD_HOOKS)
+        _refuse_repeatable(cls)
         cls._has_check_permissions = stamp_hook_flag(
             FormWizard.check_permissions, cls.check_permissions
         )
@@ -177,11 +191,23 @@ class FormWizard:
         self.storage_id = f"{_storage_scope_hash(scope_key)}:{self.wizard_id}"
         self._backend = wizard_backend_manager.get()
         self._draft: WizardDraft | None = None
-        self._cleaned: dict[str, dict[str, Any] | None] = {}
+        self._bound: dict[str, DjangoForm | None] = {}
         self._steps_cache: list[tuple[str, type[DjangoForm]]] | None = None
-        self._step_map_cache: dict[str, type[DjangoForm]] | None = None
         self._resolving = False
         self._held: tuple[str, DjangoForm] | None = None
+        self._run: str | None = None
+
+    @property
+    def run(self) -> str:
+        """Return the name of this pass, the same again when a refused `done` is resent.
+
+        `done` runs once under it, so it keys an outside call that must happen once.
+        """
+        return self._run or pass_of(self)
+
+    def hold_run(self, run: str) -> None:
+        """Take `run` as the pass this request completes, whatever storage holds."""
+        self._run = run
 
     @classmethod
     def _meta(cls) -> object:
@@ -201,23 +227,27 @@ class FormWizard:
         """Return the step list. Override for conditional steps."""
         return self.static_steps()
 
-    def get_form_kwargs(self, step: str | None = None) -> dict[str, Any]:
+    def get_form_kwargs(self, step: str) -> dict[str, Any]:
         """Return extra kwargs for the `step` form. Override for cross-step inputs."""
-        del step
         return {}
 
     @property
     def draft(self) -> WizardDraft:
         """Return the stored draft of this run, loaded once per request.
 
-        The memo on the request lets sibling wizard instances share one backend load.
+        The memo on the request lets sibling wizard instances share one backend load. A
+        page that reads stored answers belongs to one visitor and to this moment.
         """
         if self._draft is None:
             memo = _request_drafts(self.request)
             held = memo.get(self.storage_id)
             if not isinstance(held, WizardDraft):
                 held = self._backend.load(self.request, self.storage_id)
-                held = WizardDraft.fresh() if held is None else held
+                if held is None:
+                    held = WizardDraft.fresh()
+                else:
+                    mark_personal_render(self.request)
+                    mark_fresh_render(self.request)
                 memo[self.storage_id] = held
             self._draft = held
         return self._draft
@@ -225,8 +255,7 @@ class FormWizard:
     def _hold(self, draft: WizardDraft) -> None:
         """Take `draft` as the current one, so every derived answer is read again."""
         self._take(draft)
-        self._cleaned = {}
-        self._invalidate_step_caches()
+        self._forget_answers()
 
     def _take(self, draft: WizardDraft) -> None:
         """Take `draft` as the current one, keeping the answers it cannot change."""
@@ -264,20 +293,19 @@ class FormWizard:
         """
         if self._held is not None and self._held[0] == step:
             return dict(self._held[1].cleaned_data)
-        if step not in self._cleaned:
-            self._cleaned[step] = None
-            form = self.bind_step(step)
-            valid = form is not None and form.is_valid()
-            self._cleaned[step] = (
-                dict(form.cleaned_data) if form is not None and valid else None
-            )
-        held = self._cleaned[step]
-        return None if held is None else dict(held)
+        if step not in self._bound:
+            self._bound[step] = None
+            bound = self.bind_step(step)
+            if bound is not None:
+                bound.full_clean()
+            self._bound[step] = bound
+        form = self._bound[step]
+        return dict(form.cleaned_data) if form is not None and form.is_valid() else None
 
     def get_all_cleaned_data(self) -> dict[str, Any]:
         """Return the merged cleaned data of every listed step that revalidates.
 
-        Within `get_steps` no step is listed yet, so every stored and held step merges.
+        Within `get_steps` no step is listed yet, so the declared and held steps merge.
         """
         names = self.completed_steps() if self._resolving else self.step_names()
         merged: dict[str, Any] = {}
@@ -312,21 +340,22 @@ class FormWizard:
         Every read sees it, and the dispatcher stores it only when another step follows.
         """
         self._held = (step, form)
-        self._cleaned = {}
-        self._invalidate_step_caches()
+        self._forget_answers()
 
     def forget_held_step(self) -> None:
         """Drop the step this request holds, so every read sees storage alone again."""
         self._held = None
-        self._cleaned = {}
-        self._invalidate_step_caches()
+        self._forget_answers()
 
     def save_step(self, step: str, data: StepData) -> bool:
         """Store the posted data of `step` as the next version of the draft.
 
         A draft another request moved first is read again, so its write is never lost.
+        The first step over a draft whose run completed starts a new run.
         """
         for _attempt in range(_SAVE_ATTEMPTS):
+            if self._completed_before(step):
+                self.clear_storage()
             draft = self.draft.with_step(step, data)
             if self._backend.save(self.request, self.storage_id, draft):
                 if self._held_step() == step:
@@ -338,37 +367,64 @@ class FormWizard:
             self._hold(WizardDraft.fresh() if stored is None else stored)
         return False
 
-    def claim(self) -> bool:
-        """Take the completion of this run at its version, True for one request only."""
-        return self._backend.claim(self.request, self.storage_id, self.draft)
+    def _completed_before(self, step: str) -> bool:
+        """Whether `step` opens a pass over a stored draft whose run completed.
 
-    def release(self) -> None:
-        """Give back the claim of this run at its version, so a retry may finish it."""
-        self._backend.release(self.request, self.storage_id, self.draft)
+        Such a draft stays when `done` answers a server error, or when a request that
+        read the session earlier writes it back.
+        """
+        if not self.draft.version or self.step_names()[:1] != [step]:
+            return False
+        return completed(self.storage_id, self.draft.run)
 
-    def clear_storage(self) -> None:
-        """Drop the stored draft of this run through the backend."""
-        self._backend.clear(self.request, self.storage_id, self.draft.run)
-        self._hold(WizardDraft.fresh())
+    def clear_storage(self, run: str | None = None) -> None:
+        """Drop the stored draft of `run`, the stored one unless named.
 
-    def _invalidate_step_caches(self) -> None:
-        """Drop cached steps so `get_steps` re-evaluates against fresh stored data."""
+        A draft of any other run stays, as another tab may still be filling it in.
+        """
+        stored = self.draft.run
+        self._backend.clear(self.request, self.storage_id, run or stored)
+        if run in {None, stored}:
+            self._hold(WizardDraft.fresh())
+
+    def reread_draft(self, completed: str | None) -> None:
+        """Read the draft from storage anew, that of the pass `completed` as empty.
+
+        Its storage is left as it is, as the first step of the next pass drops it.
+        """
+        _request_drafts(self.request).pop(self.storage_id, None)
+        self._draft = None
+        self._forget_answers()
+        if completed == self.draft.run:
+            self._hold(WizardDraft.fresh())
+
+    def _forget_answers(self) -> None:
+        """Drop the bound forms and the steps, so both are read from the data again."""
+        self._bound = {}
         self._steps_cache = None
-        self._step_map_cache = None
 
     def _resolved_steps(self) -> "list[tuple[str, type[DjangoForm]]]":
         """Return the `get_steps` output, cached until stored data changes."""
-        if self._steps_cache is None:
-            self._resolving = True
-            try:
-                self._steps_cache = list(self.get_steps())
-            finally:
-                self._resolving = False
+        if self._steps_cache is not None:
+            return self._steps_cache
+        if self._resolving:
+            return list(self.get_steps())
+        # `get_steps` binds declared classes, so no form it reads is kept for later.
+        outer, self._bound, self._resolving = self._bound, {}, True
+        try:
+            self._steps_cache = list(self.get_steps())
+        finally:
+            self._bound, self._resolving = outer, False
         return self._steps_cache
 
     def step_names(self) -> list[str]:
         """Return the ordered step names for this request."""
         return [name for name, _ in self._resolved_steps()]
+
+    def _asked_step(self) -> str | None:
+        """Return the step the URL names, listed or not, `None` when it names none."""
+        raw = self.url_kwargs.get(self.url_param)
+        return None if raw is None else str(raw)
 
     def current_step(self) -> str:
         """Return the active step from the URL kwarg, defaulting to the first.
@@ -376,10 +432,10 @@ class FormWizard:
         URL kwargs without the `Meta.url_param` key name another segment and raise.
         """
         names = self.step_names()
-        raw = self.url_kwargs.get(self.url_param)
-        if raw is not None and str(raw) in names:
-            return str(raw)
-        if raw is None and self.url_kwargs:
+        asked = self._asked_step()
+        if asked is not None and asked in names:
+            return asked
+        if asked is None and self.url_kwargs:
             captured = ", ".join(repr(key) for key in self.url_kwargs)
             msg = (
                 f"{type(self).__name__} reads its current step from the "
@@ -412,25 +468,29 @@ class FormWizard:
 
     def goto(self, step: str) -> str:
         """Return the page URL for `step`, derived from the wizard page path."""
-        return _replace_step_segment(self.base_path, self.current_step(), step)
+        shown = self._asked_step() or self.current_step()
+        return _replace_step_segment(self.base_path, shown, step)
 
     def step_form_class(self, step: str | None = None) -> "type[DjangoForm] | None":
         """Return the form class registered for `step` (or the current step)."""
         target = step or self.current_step()
-        if self._step_map_cache is None:
-            self._step_map_cache = dict(self._resolved_steps())
-        return self._step_map_cache.get(target)
+        return dict(self._resolved_steps()).get(target)
 
     def current_form(self) -> "DjangoForm | None":
-        """Return an unbound form for the current step, prefilled from storage."""
+        """Return the form of the current step, a stored answer over any `initial`.
+
+        A stored step that no longer validates comes back bound, showing its errors.
+        """
         step = self.current_step()
         form_class = self.step_form_class(step)
         if form_class is None:
             return None
-        kwargs = dict(self.get_form_kwargs(step))
         stored = self.get_cleaned_data_for_step(step)
+        if stored is None and step in self.draft.steps:
+            return self._bound[step]
+        kwargs = dict(self.get_form_kwargs(step))
         if stored is not None:
-            kwargs.setdefault("initial", stored)
+            kwargs["initial"] = {**(kwargs.get("initial") or {}), **stored}
         return form_class(**kwargs)
 
     def template_namespace(self) -> types.SimpleNamespace:
@@ -455,4 +515,4 @@ class FormWizard:
 FRAMEWORK.attach(wizard_backend_manager.reset)
 
 
-__all__ = ["FormWizard", "wizard_backend_manager"]
+__all__ = ["WIZARD_BACKEND_KEY", "FormWizard", "wizard_backend_manager"]

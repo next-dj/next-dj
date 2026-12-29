@@ -179,6 +179,70 @@ Confirm that ``django.contrib.sessions`` is in ``INSTALLED_APPS`` and ``SessionM
 ``manage.py check`` reports :checkcode:`next.forms.W004` when sessions are missing while wizards are registered.
 With ``CacheFormWizardBackend`` the usual cause is a local-memory cache under a multi-worker server, where each worker holds its own copy of the draft.
 Point that backend at a shared cache such as Redis, and check that its ``TIMEOUT`` does not expire mid-flow.
+A visitor who submits a page of a lost draft reads that the earlier answers are not stored and continues from the first step.
+
+A form comes back and says that it was already submitted
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The number of the form was spent by an earlier press, and this press carries other text or its first answer was not kept, see :ref:`topics-forms-actions-repeats`.
+The form came back with a new number, so the next press runs the action.
+
+When every press reads the same error, the page keeps the old number.
+One of the causes below applies.
+
+- A script or htmx replaces the fields and leaves the hidden inputs of the ``<form>``, so replace the whole form, see :doc:`/content/howto/drive-form-actions-with-htmx`.
+- A script posts the fields of a form that stays on the screen, and every press counts, so the action declares ``repeatable``, see :ref:`topics-forms-actions-repeatable`.
+- A ``{% cache %}`` tag or a ``cache_page`` entry holds the form and the visitor has no JavaScript, see :ref:`topics-caching-forms`.
+
+An action answers as if it worked and its rows are missing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The action caught a database error around a save, or called ``transaction.set_rollback(True)``, and its transaction is rolled back as it ends.
+The log of ``next.forms.dispatch`` holds a warning with the name of the action, and no success message goes out.
+Save in a :func:`~django.db.transaction.atomic` block of its own, or raise ``ValidationError`` to tell the visitor, see :ref:`topics-forms-actions-undone`.
+
+A form comes back with no error at all
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The template prints the errors of its fields and leaves out ``{{ form.non_field_errors }}``, where a repeat and a refusal of the action report.
+Print them above the fields.
+A ``{% form %}`` inside Django's ``{% cache %}`` tag hides every error the same way, see :ref:`topics-caching-forms`.
+
+A form sent twice runs its action twice
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+One of the causes below applies.
+
+- The processes do not share the store, because the ``CACHE_ALIAS`` of ``FORM_RUN_BACKEND`` names a ``LocMemCache``, the ``default`` cache of a project without ``CACHES``, which ``manage.py check --deploy`` reports as :checkcode:`next.forms.W024`.
+- The cache drops live entries, which :checkcode:`next.forms.W025` reports, or was down, which the log of ``next.forms.runs`` says.
+- The action runs longer than ``LEASE``.
+- The form is written by hand, opens its answer in another window, or belongs to a ``repeatable`` action, so it carries no number.
+- The page is one a cache may show again, by ``max_age`` for example, so its form carries an empty number, and the visitor has no JavaScript to fill it, see :ref:`topics-caching-forms`.
+- The first press got an answer with a status of 400 or higher, which leaves the number free although the action wrote its rows.
+- The first press was rolled back without an exception, which the log of ``next.forms.dispatch`` says, see :ref:`topics-forms-actions-undone`.
+- The first press signed the visitor in or out, which leaves the number free.
+- The visitor loaded the page again, so the second form is a new one, and a unique constraint in the database is what refuses it.
+
+A wizard says that the answers have changed or that the form was submitted
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The page the visitor submitted is out of date.
+Another tab changed an earlier answer, or the run of that page is already completed, see :ref:`topics-forms-wizard-runs`.
+Visitors who fill in several wizards at once need a draft per pass, which a URL segment such as ``orders/[uuid:run]/[step]`` gives them.
+
+A wizard step comes back with no reason
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The template prints neither ``{{ form.non_field_errors }}`` nor the messages of ``django.contrib.messages``.
+Add both, see :ref:`topics-forms-wizard-runs`, and check that ``MessageMiddleware`` and the ``messages`` context processor are configured.
+A receiver on ``action_refused`` logs the reason meanwhile, see :ref:`topics-forms-signals-action-refused`.
+
+A wizard finishes twice
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The usual cause is a claim that not every process sees, because the ``CACHE_ALIAS`` of ``FORM_RUN_BACKEND`` names a ``LocMemCache``, the ``default`` cache of a project without ``CACHES``.
+``manage.py check --deploy`` reports it as :checkcode:`next.forms.W024`, and :ref:`deployment-checklist-form-claims` lists the caches that fit.
+:ref:`topics-forms-wizard-once` lists the other causes, a ``done`` slower than ``LEASE`` among them.
 
 ``ImproperlyConfigured`` from a wizard step save
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

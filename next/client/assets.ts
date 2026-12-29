@@ -2,7 +2,7 @@
 // the baseline an envelope manifest is a delta against, so the loaded-asset list never
 // travels to the server. A version mismatch loads the page once, so no CDN loops it.
 
-import { defaultClock } from "./adapters";
+import { appendTag, defaultClock } from "./adapters";
 import type { Asset, AssetLoad } from "./apply";
 import type { Act, Leaves } from "./leave";
 import { ATTR_STREAMED, assetKey, scriptNonce } from "./protocol";
@@ -95,9 +95,9 @@ export function createAssets(deps: AssetsDeps): Assets {
   // Detach the pending catch-up scan, undefined once the registry is complete.
   // Doubles as the "still watching the parse window" flag.
   let unwatch: (() => void) | undefined;
-  // Asset phases waiting for the end of the parse, held so a discarded instance
-  // can drop them instead of firing into a document it no longer seeds.
-  const deferred = new Set<() => void>();
+  // Asset phases waiting for the end of the parse, held so an instance the harness
+  // discards can drop them instead of firing into a document it no longer seeds.
+  const deferred: (() => void)[] = [];
   // Whether this instance has taken its one baseline scan. A delta can arrive
   // before seed(), and an unseeded registry would re-insert the whole manifest.
   let seeded = false;
@@ -143,12 +143,8 @@ export function createAssets(deps: AssetsDeps): Assets {
       parsed();
       return;
     }
-    const onParsed = (): void => {
-      deferred.delete(onParsed);
-      parsed();
-    };
-    deferred.add(onParsed);
-    doc.addEventListener("DOMContentLoaded", onParsed, { once: true });
+    TEST: deferred.push(parsed);
+    doc.addEventListener("DOMContentLoaded", parsed, { once: true });
   }
 
   function scan(): void {
@@ -165,11 +161,11 @@ export function createAssets(deps: AssetsDeps): Assets {
     // Seed the inline bodies already materialised into the head, keyed by the
     // verb that would have inserted them, so a first zone GET does not re-run.
     for (const style of doc.querySelectorAll<HTMLStyleElement>("style")) {
-      claim(inlineKey("link", textOf(style)));
+      claim(inlineKey("link", style.textContent));
     }
     for (const script of doc.querySelectorAll<HTMLScriptElement>("script:not([src])")) {
       const load = script.type === "module" ? "module" : "script";
-      claim(inlineKey(load, textOf(script)));
+      claim(inlineKey(load, script.textContent));
     }
   }
 
@@ -181,27 +177,17 @@ export function createAssets(deps: AssetsDeps): Assets {
     return true;
   }
 
-  function insertStyle(body: string): void {
-    const el = doc.createElement("style");
-    el.textContent = body;
+  function insert(el: HTMLScriptElement | HTMLStyleElement, body?: string): void {
+    if (body !== undefined) el.textContent = body;
     if (nonce !== undefined) el.nonce = nonce;
     doc.head.append(el);
-  }
-
-  // async is pinned false so a src element joins the in-order list.
-  function makeScript(load: "script" | "module"): HTMLScriptElement {
-    const el = doc.createElement("script");
-    if (load === "module") el.type = "module";
-    el.async = false;
-    if (nonce !== undefined) el.nonce = nonce;
-    return el;
   }
 
   function fail(message: string, zones?: string[]): void {
     deps.fire("partial:error", {
       kind: "asset",
       error: new Error(message),
-      ...(zones === undefined ? {} : { zones }),
+      ...(zones && { zones }),
     } satisfies PartialError);
   }
 
@@ -219,10 +205,13 @@ export function createAssets(deps: AssetsDeps): Assets {
       for (const asset of manifest) {
         if (asset.load !== "link") continue;
         if (asset.inline !== undefined) {
-          if (claim(inlineKey("link", asset.inline))) insertStyle(asset.inline);
+          if (claim(inlineKey("link", asset.inline)))
+            insert(doc.createElement("style"), asset.inline);
           continue;
         }
-        if (isEmptyUrl(asset)) continue;
+        // An empty url resolves to the document itself, so it would fetch the page as a
+        // stylesheet and claim the key of the real asset addressing it.
+        if (!asset.url) continue;
         const key = urlKey(asset.url);
         if (!loaded.has(key)) {
           const own: Waiters = [];
@@ -273,20 +262,16 @@ export function createAssets(deps: AssetsDeps): Assets {
   function loadJs(manifest: readonly Asset[]): void {
     whenParsed(() => {
       for (const asset of manifest) {
-        const { load } = asset;
+        const { load, inline, url } = asset;
         if (load !== "script" && load !== "module") continue;
-        if (asset.inline !== undefined) {
-          if (!claim(inlineKey(load, asset.inline))) continue;
-          const el = makeScript(load);
-          el.textContent = asset.inline;
-          doc.head.append(el);
-          continue;
-        }
-        if (isEmptyUrl(asset)) continue;
-        if (!claim(urlKey(asset.url))) continue;
-        const el = makeScript(load);
-        el.src = asset.url;
-        doc.head.append(el);
+        const key = inline === undefined ? url && urlKey(url) : inlineKey(load, inline);
+        if (!key || !claim(key)) continue;
+        const el = doc.createElement("script");
+        if (load === "module") el.type = load;
+        // Pinned false so a src element joins the in-order list.
+        el.async = false;
+        if (inline === undefined) el.src = url;
+        insert(el, inline);
       }
     });
   }
@@ -327,10 +312,9 @@ export function createAssets(deps: AssetsDeps): Assets {
       // A discarded instance must stop watching a document it no longer seeds.
       // seeded stays set, since a rescan here would read that same document.
       unwatch?.();
-      for (const onParsed of deferred) {
-        doc.removeEventListener("DOMContentLoaded", onParsed);
+      for (const parsed of deferred.splice(0)) {
+        doc.removeEventListener("DOMContentLoaded", parsed);
       }
-      deferred.clear();
       loaded.clear();
       knownVersion = "";
     };
@@ -339,20 +323,10 @@ export function createAssets(deps: AssetsDeps): Assets {
   return exposed;
 }
 
-// An empty url resolves to the document itself, so such an entry would fetch
-// the page as a stylesheet and claim the key of the real asset addressing it.
-function isEmptyUrl(asset: Asset): boolean {
-  return asset.url === "";
-}
-
 // The dedup key for an inline body, scoped by the insertion verb so head bodies
 // and manifest bodies match byte for byte across any kind carrying them.
 function inlineKey(load: AssetLoad, body: string): string {
   return `inline:${load}:${body}`;
-}
-
-function textOf(element: Element): string {
-  return element.textContent;
 }
 
 /** The default loader, inserting a <link> and racing its load against the timeout. */
@@ -361,19 +335,6 @@ export function nativeLinkLoader(doc: Document): LinkLoader {
     const link = doc.createElement("link");
     link.rel = "stylesheet";
     link.href = url;
-    if (nonce !== undefined) link.nonce = nonce;
-    // A sheet that loads after the timeout already reported failure, and a browser
-    // is free to fire load and error both, so the first outcome is the only one.
-    let settled = false;
-    const finish = (ok: boolean): void => {
-      if (settled) return;
-      settled = true;
-      clock.clearTimeout(timer);
-      done(ok);
-    };
-    link.onload = () => finish(true);
-    link.onerror = () => finish(false);
-    const timer = clock.setTimeout(() => finish(false), timeoutMs);
-    doc.head.append(link);
+    appendTag(link, nonce, timeoutMs, done, clock);
   };
 }

@@ -5,11 +5,13 @@ import pytest
 from config.storages import MANIFEST_STORAGES
 from django.core.cache import cache
 from django.core.checks import run_checks
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.test import override_settings
 from obs import metrics
 from obs.cdn import BABEL, CHART_JS, REACT, REACT_DOM, SHA384
 from obs.exporter import RENDER_REASONS, RENDERS_BY_PURPOSE, render_labels, seed_series
+from obs.forms import AutoRefreshForm
 from obs.metrics import PREFIX, CounterLostError
 from obs.models import MetricSnapshot
 from prometheus_client import REGISTRY
@@ -34,6 +36,7 @@ from next.deps import RegisteredParameterProvider
 from next.deps.signals import provider_registered
 from next.forms.signals import (
     action_dispatched,
+    action_refused,
     action_registered,
     form_backend_loaded,
     form_validation_failed,
@@ -62,7 +65,12 @@ GROUP_SAMPLES: dict[str, list] = {
     "pages": [template_loaded, context_registered, page_rendered],
     "urls": [route_registered, routes_reloaded],
     "components": [component_registered, components_registered, component_rendered],
-    "forms": [action_registered, action_dispatched, form_validation_failed],
+    "forms": [
+        action_registered,
+        action_dispatched,
+        form_validation_failed,
+        action_refused,
+    ],
     "assets": [asset_registered, collector_finalized, html_injected],
     "server": [watch_specs_ready],
     "backends": [
@@ -536,6 +544,20 @@ class TestPollZone:
         response = choose_refresh("off", partial=False)
         assert response.status_code == 303
         assert response["Location"] == "/?window=1h&refresh=off"
+
+    def test_a_refusal_counts_apart_from_the_invalid_forms(
+        self, choose_refresh, monkeypatch
+    ) -> None:
+        def refuse(form) -> None:
+            msg = "Polling is paused."
+            raise ValidationError(msg)
+
+        monkeypatch.setattr(AutoRefreshForm, "on_valid", refuse)
+        response = choose_refresh("off", partial=False)
+
+        assert response["X-Next-Form"] == "invalid"
+        assert metrics.read_kind("forms.action_refused") == {"auto_refresh_form": 1}
+        assert metrics.read_kind("forms.validation_failed") == {}
 
     def test_an_unknown_interval_is_refused_by_the_form(self, choose_refresh) -> None:
         with SignalRecorder(form_validation_failed) as recorder:

@@ -136,6 +136,10 @@ _GRANTS: Final = frozenset(
 )
 """The `Cache-Control` directives that let a cache keep a copy or serve it stale."""
 _SHARED: Final = frozenset({"public", "s_maxage"})
+_ASKING: Final = frozenset({"no_store", "no_cache"})
+_BROWSER_AGES: Final = ("max_age", "stale_while_revalidate", "stale_if_error")
+"""The ages for which the browser of one visitor may show a copy it keeps."""
+_REUSING: Final = frozenset({*_BROWSER_AGES, "immutable"})
 _PERSONAL: Final = _SHARED | {"private"}
 _SHARING: Final = frozenset({"public", "s-maxage"})
 """The `Cache-Control` directives that let a shared cache store a response."""
@@ -189,6 +193,17 @@ class CacheControl:
         ages = dict(self.directives)
         age = ages.get("max_age", ages.get("s_maxage"))
         return age if is_int(age) else None
+
+    @property
+    def reused(self) -> bool:
+        """Whether a browser may show its copy again without asking for the page."""
+        held = dict(self.directives)
+        return _ASKING.isdisjoint(held) and any(held.get(age) for age in _BROWSER_AGES)
+
+    def ageless(self) -> CacheControl:
+        """Return the directives without what lets a browser show its copy again."""
+        kept = tuple(pair for pair in self.directives if pair[0] not in _REUSING)
+        return CacheControl(kept, self.vary)
 
     def private(self) -> CacheControl:
         """Return the directives with every shared-cache permission dropped."""
@@ -579,13 +594,34 @@ def _dynamic_cache(
 def prepare_page_render(policy: ResponsePolicy, request: HttpRequest) -> None:
     """Prepare the render of a full page according to its policy.
 
-    CSRF is deferred where `CSRF_DELIVERY` requires, and a shareable page is flagged.
+    CSRF is deferred as `CSRF_DELIVERY` asks, and a page some cache keeps is flagged.
     """
     mode = csrf_delivery()
     if mode is CsrfDelivery.LAZY or (mode is CsrfDelivery.AUTO and policy.shared):
         defer_token(request)
     if policy.shared:
         mark_shared_render(request)
+    if policy.stamp.reused:
+        next_of(request).reused_render = True
+
+
+def reused_render(request: HttpRequest | None) -> bool:
+    """Whether the browser may show the page of this render again from its cache."""
+    held = held_next(request)
+    return held is not None and held.reused_render
+
+
+def mark_fresh_render(request: HttpRequest) -> None:
+    """Mark a render of what the next press changes, so a browser asks for it again."""
+    next_of(request).fresh_render = True
+
+
+def _stamp_of(policy: ResponsePolicy, request: HttpRequest) -> CacheControl:
+    """Return the private cache of the page, no age left on a fresh render."""
+    held = held_next(request)
+    if held is not None and held.fresh_render:
+        return policy.stamp.ageless()
+    return policy.stamp
 
 
 def mark_shared_render(request: HttpRequest) -> None:
@@ -670,14 +706,13 @@ def _sets_cookie(response: HttpResponseBase) -> bool:
     return bool(response.cookies) or response.has_header("Set-Cookie")
 
 
-def _personal(request: HttpRequest, response: HttpResponseBase) -> bool:
-    """Whether `response` is specific to the visitor, by a cookie, session or HTML.
+def follows_visitor(request: HttpRequest) -> bool:
+    """Whether the render of `request` read the visitor by now, so it stays private.
 
     An `Authorization` header or a read CSP nonce makes it personal too.
     """
     if (
-        _sets_cookie(response)
-        or token_minted(request)
+        token_minted(request)
         or request.META.get("HTTP_AUTHORIZATION")
         or personal_render(request)
         or cookie_varies(request)
@@ -686,6 +721,11 @@ def _personal(request: HttpRequest, response: HttpResponseBase) -> bool:
         return True
     session = getattr(request, "session", None)
     return bool(getattr(session, "accessed", False))
+
+
+def _personal(request: HttpRequest, response: HttpResponseBase) -> bool:
+    """Whether `response` is specific to the visitor, by a cookie, session or HTML."""
+    return _sets_cookie(response) or follows_visitor(request)
 
 
 def _directive(part: str) -> str:
@@ -760,14 +800,12 @@ def _after_render(
 ) -> None:
     """Set the robots and `Vary` headers of a lazily rendered response.
 
-    A `stamped` one whose render left the success range keeps no age of the page.
+    A `stamped` one loses the ages of the page if its render left the success range, or
+    if it showed what the next press changes.
     """
-    if (
-        stamped
-        and not is_page(response)
-        and response.get("Cache-Control") == policy.stamp.text
-    ):
-        response.headers["Cache-Control"] = policy.refusal.text
+    if stamped and response.get("Cache-Control") == policy.stamp.text:
+        control = _stamp_of(policy, request) if is_page(response) else policy.refusal
+        response.headers["Cache-Control"] = control.text
     _finish(response, policy, request)
 
 
@@ -799,7 +837,7 @@ def _apply_cache(
     headers a CDN reads first go, and come back when the shared offer is granted.
     """
     page = is_page(response)
-    control = policy.stamp if page else policy.refusal
+    control = _stamp_of(policy, request) if page else policy.refusal
     cdn = () if _CDN_NAMES.isdisjoint(names) else _take_cdn_headers(response)
     response.headers["Cache-Control"] = control.text
     if control.vary:
@@ -954,17 +992,20 @@ __all__ = [
     "drop_cdn_headers",
     "finish_response",
     "finish_zone_response",
+    "follows_visitor",
     "frame_page_response",
     "headers_problems",
     "is_header_name",
     "is_header_value",
     "is_page",
+    "mark_fresh_render",
     "mark_personal_render",
     "mark_shared_render",
     "never_store",
     "personal_render",
     "prepare_page_render",
     "response_policy",
+    "reused_render",
     "robots_tag",
     "settle_shared_cache",
     "shared_render",

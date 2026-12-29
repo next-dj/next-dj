@@ -85,8 +85,11 @@ The step forms subclass `django.forms`, not `next.forms`. A `next.forms` class r
 - A visit to an earlier step shows the stored values.
 - A POST to a later step while an earlier one has no data redirects to the first gap, so `done` never sees partial data.
 - The last step is never stored. Its data and its uploads exist only in the request that finishes the wizard.
-- Before `done` every stored step is validated again. A step that no longer validates sends the visitor back to it.
-- `done` runs inside the transaction of the action. After it returns and commits, the draft is cleared.
+- Before `done` every stored step is validated again. A step that no longer validates sends the visitor back to it and shows what they typed with the errors.
+- `done` runs inside the transaction of the action. After it returns and commits, the run is marked as completed and then the draft is cleared.
+- `{% form %}` adds a hidden field that names the answers the page showed, so `done` never runs over answers another tab has changed since. The step comes back with a form error and the current answers, and the next press goes through. A form written by hand has no such field and no such protection.
+- A second press of the last step does not run `done` again. The same content gets the answer of the first press, unless `done` signed the visitor in or out, and while `done` still runs, the step comes back with a form error. Other content after `done` finished sends the visitor to the first step without data, with the reason in a Django message. The template therefore prints `{{ form.non_field_errors }}` and the layout prints `messages`. A wizard of one step shows the reason in the form both times, and the press after a finished run starts a new submission.
+- `self.run` names the pass inside `done` and stays the same when a refused `done` is sent again. Join it with the user and pass it to a payment service as its idempotency key.
 
 `done` is injected like any handler. Beside `request` and `cleaned_data` it can take `form`, the bound form of the last step, and any dependency, for example `scope=Depends("scope")`.
 
@@ -137,7 +140,7 @@ def done(self, request: HttpRequest, cleaned_data: dict[str, Any]) -> HttpRespon
     return HttpResponseRedirect(page_reverse("notes/[int:note]", note=note.pk))
 ```
 
-Any returned value ends the run, a response with status 400 included, so returning an error page loses the input of the visitor.
+Any returned value ends the run once the transaction commits, a response with status 400 included, so returning an error page loses the input of the visitor.
 
 ## Conditional steps and cross-step input
 
@@ -150,14 +153,14 @@ def get_steps(self) -> list[tuple[str, type[forms.BaseForm]]]:
         return [step for step in steps if step[0] != "body"]
     return steps
 
-def get_form_kwargs(self, step=None) -> dict[str, Any]:
-    if step == "body" and step not in self.completed_steps():
+def get_form_kwargs(self, step: str) -> dict[str, Any]:
+    if step == "body":
         title = self.get_cleaned_data_for_step("title") or {}
         return {"initial": {"body": f"About {title.get('title', '')}"}}
     return {}
 ```
 
-`static_steps()` returns a copy of `Meta.steps`. `done` receives only the steps the final list names, so read a field of a conditional step with `cleaned_data.get("body", "")`. An `initial` from `get_form_kwargs` wins over the stored input. Keep the `completed_steps()` test, or a visitor who goes back sees the default instead of their text.
+`static_steps()` returns a copy of `Meta.steps`. `done` receives only the steps the final list names, so read a field of a conditional step with `cleaned_data.get("body", "")`. An `initial` from `get_form_kwargs` fills a step that has no stored input yet. A visitor who goes back sees their own text, a field they cleared included. Keep the `or {}`, because `get_cleaned_data_for_step` returns `None` for a step without valid data.
 
 ## Access
 
@@ -174,11 +177,11 @@ A wizard in a `page.py` answers to the rule of its page on every step POST. A wi
 | `push_steps` | `True` puts each step into the browser history when the wizard updates in place |
 | `login_required`, `permission_required`, `public`, `abstract`, `atomic`, `scope`, `transport` | the same as on a form |
 
-To advance without a page load, wrap the form in a zone and name it, `{% form "note_wizard" zone="wizard" %}`, see [partial-rendering.md](partial-rendering.md).
+To advance without a page load, wrap the form in a zone and name it, `{% form "note_wizard" zone="wizard" %}`, see [partial-rendering.md](partial-rendering.md). A move to another step then turns every pending Django message into a toast, unless the zone prints `messages` itself.
 
 ## Where drafts live
 
-The default backend keeps drafts in the Django session, so the signed-cookie engine puts them into the browser, readable by the visitor. A draft holds the text as it was posted. Ask for a password on the last step, which is never stored. A dedicated cache with a short lifetime fits personal data better. `wizards` is an entry you add to `CACHES`. Without it a submitted step answers 500 with `InvalidCacheBackendError`, and no check reports that:
+The default backend keeps drafts in the Django session, so the signed-cookie engine puts them into the browser, readable by the visitor. A draft holds the text as it was posted. Ask for a password on the last step, which is never stored. A dedicated cache with a short lifetime fits personal data better. `wizards` is an entry you add to `CACHES`. Without it a submitted step answers 500 with `InvalidCacheBackendError`, which `manage.py check` reports as `next.forms.E031`:
 
 `config/settings.py`:
 
@@ -191,18 +194,24 @@ NEXT_FRAMEWORK = {
 }
 ```
 
-Both backends claim the completion through the cache that `CACHE_ALIAS` names, `default` unless set. Under several worker processes that cache is a shared one such as Redis, because a per-process cache lets two workers finish the same run.
+`done` runs once per run because the framework claims the run in a cache, whichever backend keeps the drafts. The `CACHE_ALIAS` option of `NEXT_FRAMEWORK["FORM_RUN_BACKEND"]` names that cache, `default` unless set, and every other form uses it too. Under several worker processes both caches are shared ones such as Redis, because a per-process cache lets two workers finish the same run. `check --deploy` reports one as `next.forms.W024`.
+
+A claim lasts for the `LEASE` option of the same backend, 300 seconds by default, so that a killed worker does not block the visitor for good. Raise it above the longest `done`, or a second press can start another one.
+
+To stop a run from completing, `done` raises. After `transaction.set_rollback(True)`, or a database error it catches around a save, the rows are gone, the draft stays and the run is open for the next press, but the visitor has already got the response of `done`, a redirect to the success page included.
 
 ## Gotchas
 
 - `done` is required and returns a response. `None` renders the emptied last step, which looks like a failure.
 - `Meta.success_url` does nothing on a wizard, since only the default `on_valid` reads it.
+- A last step sent twice gets the answer of `done` again, but the page guard, the `Meta` guard and `check_permissions` are asked first. When `done` uses up the permission they ask for, such as "one request per user", the repeat answers 403. Check such a rule in `done`, or in `has_object_permission` of a last step form built on `next.forms.Form` with `Meta.abstract = True`.
+- `Meta.repeatable` raises `TypeError` on a wizard. A visitor who wants to finish it again starts from the first step.
 - `get_initial` and `on_valid` of a step form are never called. Prefill through `get_form_kwargs` of the wizard and write in `done`.
 - A formset cannot be a step, `next.forms.E033`. Build it inside the form of the step.
 - A `FileField` goes on the last step. Uploads of an earlier step are dropped, which `next.forms.W021` reports.
 - Two steps with the same field name overwrite each other in `cleaned_data`, which `next.forms.W017` reports. Read each with `get_cleaned_data_for_step`, or name the field in `shared_fields`.
 - An unknown step in the URL shows the first step, not a 404.
-- URL kwargs beside the step give each URL a draft of its own, so `/orders/1/edit/<step>/` and `/orders/2/edit/<step>/` do not mix. A visitor keeps eight of them, the backend option `MAX_DRAFTS`, and one more drops the oldest.
+- URL kwargs beside the step give each URL a draft of its own, so `/orders/1/edit/<step>/` and `/orders/2/edit/<step>/` do not mix. Two tabs on one URL share a draft. When a visitor has to fill two at a time, put an id into the route, `orders/new/[uuid:run]/[step]`, and redirect the "New" link to a fresh one. A visitor keeps eight of them, the backend option `MAX_DRAFTS`, and one more drops the oldest.
 - The cache backend keys a draft by the session key, which a login changes. A wizard that starts before the login loses its draft there, while the session backend carries it over.
 
 ## Verify

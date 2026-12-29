@@ -1,12 +1,45 @@
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
+
+from django.core.cache import caches
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    import pytest
+
     from next.caches import BoundedCache
+
+
+def spied_store(monkeypatch: pytest.MonkeyPatch, prefix: str = "") -> list[str]:
+    """Return the calls the default cache gets for keys of `prefix`, in order."""
+    store, calls = caches["default"], []
+
+    def counted(name: str, real: Callable[..., object]) -> Callable[..., object]:
+        def call(key: str, *args: object, **kwargs: object) -> object:
+            if key.startswith(prefix):
+                calls.append(name)
+            return real(key, *args, **kwargs)
+
+        return call
+
+    for name in ("add", "get", "set", "delete"):
+        monkeypatch.setattr(store, name, counted(name, getattr(store, name)))
+    return calls
+
+
+def store_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the default cache keep what JSON in UTF-8 keeps, as a store of text does."""
+    store = caches["default"]
+    put = store.set
+
+    def through_json(key: str, value: object, timeout: int) -> None:
+        put(key, json.loads(json.dumps(value, ensure_ascii=False).encode()), timeout)
+
+    monkeypatch.setattr(store, "set", through_json)
 
 
 def assert_bounded_by_insert_age[S](

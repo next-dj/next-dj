@@ -25,6 +25,7 @@ def activity_state(request: HttpRequest) -> dict[str, Any]:
             ),
             "object_repr": entry.object_repr,
             "status": entry.response_status,
+            "refusal": entry.refusal,
         }
         for entry in entries
     ]

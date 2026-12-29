@@ -54,8 +54,8 @@ A request to a page URL is routed once, then answered as :ref:`internals-request
 
 A partial request carries ``X-Next-Request: 1``, a header no cross-site form can set without a CORS preflight, so no request from another site reaches a boundary reload.
 ``next.defer.lifecycle.boundary_token`` reads the token from the configured carrier once and keeps it on ``request.next``.
-A reload renders its component against a GET visit of the page URL whose query and body carry no token field, so nothing the component renders echoes it.
-A token in the URL counts only beside ``X-Next-Request``, so a link that carries one reloads nothing, and any other page request reads the field as an ordinary query parameter.
+A reload renders its component against a bodiless GET visit of the page URL, its query string as sent, so no field of the token reaches the component.
+A token is never read from the URL, so a link that carries one reloads nothing, and a page reads a ``_nb`` query parameter as any other.
 ``note_purpose`` records on ``request.next`` why the view renders, as ``purpose``, and how much of the page a router prefetch asks for, as ``depth``, see :ref:`ref-request-next`.
 :ref:`topics-router-prefetch-visits` says why ``depth`` is no visit counter.
 

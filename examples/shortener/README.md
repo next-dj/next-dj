@@ -179,14 +179,18 @@ Creating the row is its own problem: [`create_link`](shortener/services.py) trie
   {% #component "field" label="Long URL" for_id="id_url" %}
     {% #slot "control" %}{{ form.url }}{% /slot %}
   {% /component %}
-  {% if form.errors %}
+  {% if form.url.errors %}
     {% component "alert" variant="destructive" text=form.url.errors|first %}
+  {% elif form.non_field_errors %}
+    {% component "alert" text=form.non_field_errors|first %}
   {% endif %}
   {% component "button" type="submit" text="Shorten" variant="default" %}
 {% endform %}
 ```
 
 The `{% form "name" %}` tag resolves the form to its stable UID endpoint, injects a CSRF token, and exposes the bound `form` in the block.
+
+It also gives the rendered form a number of its own, and the server runs `on_valid` once for that number. A second press over a slow answer therefore creates one link with JavaScript off too, and gets the answer of the first. When the browser brings the old page back from memory, as Back can do, another address sent from it is not shortened at once. The page comes back with the address as typed and a note that this form was sent before, and the next press creates the second link. That note is a non-field error, which is why the template prints `form.non_field_errors` beside the errors of the field. Nothing in `page.py` asks for any of this. `TestSecondPress` walks both cases, and the browser suite presses twice on a page without scripts.
 
 > `{% form %}`, `{% component %}`, `{% collect_styles %}`, `{% url %}` etc. are all globally loaded template tags. **Do not** write `{% load forms components next_static %}`, because the `next.templates.NextTemplates` backend in `TEMPLATES` adds them as Django builtins.
 

@@ -5,10 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
-from django.contrib.sessions.backends.signed_cookies import SessionStore as SignedStore
 
 from next.conf.router import router_enabled
-from next.identity import store_class
+from next.identity import in_cookie, signings
 from next.partial.headers import ROUTER
 from next.requests import held_next, next_of
 from next.router.signals import router_cleared
@@ -57,14 +56,16 @@ def clear_on_logout(*, request: HttpRequest, **kwargs: object) -> None:
 
 
 def _cycled(request: HttpRequest, session: object) -> bool:
-    """Whether `session` changed its key during `request`.
+    """Whether `session` changed its key during `request`, or was found ended.
 
     A signed-cookie session names its data, so its key moves on every write.
     """
+    if signings(request):
+        return True
     sent = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
     if sent is None or getattr(session, "session_key", None) == sent:
         return False
-    return not issubclass(store_class(session), SignedStore)
+    return not in_cookie(session)
 
 
 def clearing(request: HttpRequest) -> bool:

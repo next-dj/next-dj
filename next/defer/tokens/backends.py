@@ -112,16 +112,14 @@ class BoundaryTokenBackend(ABC):
 
     def validate(self, tokens: Pairs[object]) -> None:
         """Refuse a component's overrides the backend cannot run under, none here."""
-        del tokens
+        return
 
     def prop_limit(self, tokens: Pairs[object] = ()) -> int:
         """Return the longest text one prop value carries under `tokens`."""
-        del tokens
         return DEFAULT_LIMIT
 
     def bound(self, request: HttpRequest, tokens: Pairs[object] = ()) -> bool:
         """Whether the token of `request` ties it to its visitor, a private render."""
-        del request, tokens
         return True
 
     def profile(self, token: str) -> str | None:
@@ -129,7 +127,6 @@ class BoundaryTokenBackend(ABC):
 
         A reload opens a named token under the overrides of that name alone.
         """
-        del token
         return None
 
     def redeem(

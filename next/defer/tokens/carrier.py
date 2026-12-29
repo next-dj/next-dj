@@ -1,20 +1,20 @@
 """Where the client puts a boundary token and where the server reads it from.
 
-The client runtime knows these three places alone, so `CARRIER` names one of them.
+The client runtime knows these places alone, so `CARRIER` names one of them.
 """
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import ClassVar, Final, override
 
-from django.http import HttpRequest, QueryDict
+from django.http import HttpRequest
 
 from next.partial.headers import BOUNDARY
 from next.utils import request_header
 
 
 FIELD: Final = "_nb"
-"""The query or form field the `query` and `body` carriers hold a token in."""
+"""The form field the `body` carrier holds a token in."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,13 +32,6 @@ class CarrierPlace:
     def as_dict(self) -> dict[str, str]:
         """Return the descriptor as the mapping a JSON payload carries."""
         return {"place": self.place, "name": self.name}
-
-
-def _joined(values: list[str]) -> str | None:
-    """Return the value sent, several joined by a comma that no token parses with."""
-    if not values:
-        return None
-    return ",".join(values)
 
 
 class TokenCarrier(ABC):
@@ -69,44 +62,22 @@ class HeaderCarrier(TokenCarrier):
         return request_header(request, self.name) or None
 
 
-class _FieldCarrier(TokenCarrier):
-    """Carry the token in one field of a query string or a form body."""
-
-    name = FIELD
-
-    @abstractmethod
-    def fields(self, request: HttpRequest) -> QueryDict:
-        """Return the fields the token is read from."""
-
-    @override
-    def extract(self, request: HttpRequest) -> str | None:
-        return _joined(self.fields(request).getlist(self.name))
-
-
-class QueryCarrier(_FieldCarrier):
-    """Carry the token in `?_nb=`, where access logs and `Referer` headers see it."""
-
-    place = "query"
-
-    @override
-    def fields(self, request: HttpRequest) -> QueryDict:
-        return request.GET
-
-
-class BodyCarrier(_FieldCarrier):
+class BodyCarrier(TokenCarrier):
     """Carry the token in the `_nb` field of a form body, which has no size limit."""
 
     place = "body"
+    name = FIELD
     methods = ("GET", "HEAD", "POST")
 
     @override
-    def fields(self, request: HttpRequest) -> QueryDict:
-        return request.POST
+    def extract(self, request: HttpRequest) -> str | None:
+        """Return the field, one sent twice joined by a comma no token parses with."""
+        values = request.POST.getlist(self.name)
+        return ",".join(values) if values else None
 
 
 CARRIERS: Final[dict[str, TokenCarrier]] = {
-    carrier.place: carrier
-    for carrier in (HeaderCarrier(), QueryCarrier(), BodyCarrier())
+    carrier.place: carrier for carrier in (HeaderCarrier(), BodyCarrier())
 }
 """The carriers `TOKENS["OPTIONS"]["CARRIER"]` names, by the place they use."""
 
@@ -117,6 +88,5 @@ __all__ = [
     "BodyCarrier",
     "CarrierPlace",
     "HeaderCarrier",
-    "QueryCarrier",
     "TokenCarrier",
 ]

@@ -1,19 +1,28 @@
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from django.core.exceptions import BadRequest, PermissionDenied
-from django.http import Http404, HttpResponse, HttpResponseRedirect
+from django.contrib import messages
+from django.contrib.messages.storage.fallback import FallbackStorage
+from django.core.exceptions import BadRequest, PermissionDenied, ValidationError
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 
 from next.assets.assets import CollectedAsset
 from next.assets.manager import get_asset_manager
+from next.forms.runs import RunState
+from next.forms.signals import action_refused, wizard_step_submitted
 from next.pages.access import PageRefusal
 from next.pages.visits import Visit
 from next.partial import ZoneRenderResult
 from next.partial.headers import CONTENT_TYPE
 from next.partial.shaping import outcomes as outcomes_module
+from next.partial.shaping.outcomes import _messages_watched
 from next.testing import NextClient, envelope_of
 from tests.support import CountingWizardBackend
+from tests.support.answers import ANSWERS
+from tests.support.cases.origins import shown
+from tests.support.cases.wizards import Tab, run_token, wizard_site
 
 
 def _advance_identity(
@@ -264,6 +273,146 @@ class TestWizardAdvanceWholePage:
     ) -> None:
         assert 'value="/wizard/scope/"' in morph_html
         assert 'value="/wizard/identity/"' not in morph_html
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("partial", ["steps", True], ids=["zone", "whole-page"])
+def test_a_visitor_sent_back_reads_why_in_a_toast(tmp_path: Path, partial) -> None:
+    with wizard_site(tmp_path):
+        tab = Tab("order_wizard")
+        last = tab.open("/order/name/").send(name="a").send(size="b")
+        assert last.send(note="n").address == "/"
+        answer = last.post(note="other", partial=partial)
+        toasts = [op for op in envelope_of(answer).ops if op["op"] == "toast"]
+        assert toasts == [
+            {
+                "op": "toast",
+                "text": RunState.FINISHED.error().message,
+                "variant": "warning",
+            }
+        ]
+        html = shown(answer)
+        assert 'value="/order/name/"' in html
+        assert 'name="name"' in html
+        assert tab.open("/order/name/").messages == []
+
+
+@pytest.mark.django_db(transaction=True)
+class TestPendingMessages:
+    """A partial advance shows what waits in `django.contrib.messages` once."""
+
+    @staticmethod
+    def _saying(request: HttpRequest, **_kwargs: object) -> None:
+        messages.info(request, "Step saved.")
+
+    @pytest.fixture(autouse=True)
+    def _receiver(self) -> Iterator[None]:
+        wizard_step_submitted.connect(self._saying)
+        yield
+        wizard_step_submitted.disconnect(self._saying)
+
+    @pytest.mark.parametrize(
+        ("action", "address", "data", "partial"),
+        [
+            ("order_wizard", "/order/name/", {"name": "a"}, "steps"),
+            ("order_wizard", "/order/name/", {"name": "a"}, True),
+            ("kind_wizard", "/kind/kind/", {"kind": "full"}, True),
+        ],
+        ids=["zone", "whole-page", "printed-around-the-form"],
+    )
+    def test_they_turn_into_toasts(
+        self, tmp_path: Path, action: str, address: str, data: dict, partial
+    ) -> None:
+        with wizard_site(tmp_path):
+            tab = Tab(action)
+            answer = tab.open(address).post(partial=partial, **data)
+            ops = envelope_of(answer).ops
+            assert [op["text"] for op in ops if op["op"] == "toast"] == ["Step saved."]
+            assert tab.open(address).messages == []
+
+    def test_a_zone_that_prints_them_gets_no_toast(self, tmp_path: Path) -> None:
+        with wizard_site(tmp_path):
+            page = Tab("kind_wizard").open("/kind/kind/")
+            answer = page.post(kind="full", partial="steps")
+        assert '<p class="message">Step saved.</p>' in shown(answer)
+        assert _toasts(answer) == []
+
+
+def _toasts(answer: HttpResponse) -> list[str]:
+    return [op["text"] for op in envelope_of(answer).ops if op["op"] == "toast"]
+
+
+@pytest.mark.django_db(transaction=True)
+class TestMessagesReadBefore:
+    """A message queued after the pending ones were read is told all the same."""
+
+    @staticmethod
+    def _renewing(request: HttpRequest, **_kwargs: object) -> None:
+        assert list(messages.get_messages(request)) == []
+        messages.info(request, "fresh")
+
+    @pytest.fixture(autouse=True)
+    def _receivers(self) -> Iterator[None]:
+        for signal in (wizard_step_submitted, action_refused):
+            signal.connect(self._renewing)
+        yield
+        for signal in (wizard_step_submitted, action_refused):
+            signal.disconnect(self._renewing)
+
+    @pytest.mark.parametrize(
+        ("action", "address", "data", "answered"),
+        [
+            pytest.param("order_wizard", "/order/name/", {"name": "a"}, [], id="step"),
+            pytest.param(
+                "solo_wizard", "/solo/only/", {"name": "a"}, [None], id="none"
+            ),
+            pytest.param(
+                "solo_wizard",
+                "/solo/only/",
+                {"name": "a"},
+                [ValidationError("no")],
+                id="refusal",
+            ),
+        ],
+    )
+    def test_it_is_toasted_and_never_shown_later(
+        self, tmp_path: Path, action: str, address: str, data: dict, answered: list
+    ) -> None:
+        with wizard_site(tmp_path):
+            ANSWERS.extend(answered)
+            page = Tab(action).open(address)
+            assert _toasts(page.post(partial="steps", **data)) == ["fresh"]
+            assert page.tab.open("/order/name/").messages == []
+
+
+@pytest.mark.parametrize("read", [[True], [False]], ids=["read", "waiting"])
+def test_a_render_that_raises_leaves_the_mark_of_the_messages(
+    rf, read: list[bool]
+) -> None:
+    request = rf.get("/")
+    request.session = {}
+    request._messages = storage = FallbackStorage(request)
+    [storage.used] = read
+    seen = []
+
+    def render() -> None:
+        seen.append(storage.used)
+        raise LookupError
+
+    with pytest.raises(LookupError), _messages_watched(request):
+        render()
+    assert [storage.used] == read
+    assert seen == [False]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_step_reached_on_a_shared_page_names_its_run(tmp_path: Path) -> None:
+    entry = {"BACKEND": "next.forms.CacheFormWizardBackend", "OPTIONS": {}}
+    with wizard_site(tmp_path, FORM_WIZARD_BACKEND=entry):
+        answer = Tab("open_wizard").open("/open/city/").post(city="Riga", partial=True)
+        html = shown(answer)
+    assert 'name="seat"' in html
+    assert run_token(html) is not None
 
 
 @pytest.mark.django_db()

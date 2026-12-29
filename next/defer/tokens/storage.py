@@ -62,7 +62,6 @@ class TokenStorage(ABC):
 
         `None` lets the mint refuse the token, which renders the boundary in place.
         """
-        del data, terms
         return None
 
 

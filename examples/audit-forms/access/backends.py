@@ -6,18 +6,13 @@ from django.http import HttpRequest
 
 from access.forms import POLICY_FIELD
 from access.models import AuditEntry
-from next.forms import RegistryFormActionBackend, form_origin
+from next.forms import RegistryFormActionBackend, form_origin, posted_fields
 
 
 if TYPE_CHECKING:
     from django.http import HttpResponse
 
     from access.models import AccessRequest
-
-
-_RESERVED_FORM_KEYS = frozenset(
-    {"csrfmiddlewaretoken", "_next_form_origin", POLICY_FIELD}
-)
 
 
 class FilingRequest(HttpRequest):
@@ -32,14 +27,14 @@ def note_filing(request: HttpRequest, access_request: AccessRequest) -> None:
 
 
 def _safe_form_payload(request: HttpRequest) -> dict[str, list[str]]:
-    """Capture POST keys for the audit row, dropping framework-internal fields.
+    """Capture the posted answers for the audit row, the policy acknowledgement aside.
 
-    A real project adds its secret field names to `_RESERVED_FORM_KEYS`.
+    A real project leaves its secret fields out the same way.
     """
     return {
-        key: values
-        for key, values in request.POST.lists()
-        if key not in _RESERVED_FORM_KEYS
+        name: list(values)
+        for name, values in posted_fields(request).items()
+        if name != POLICY_FIELD
     }
 
 

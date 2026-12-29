@@ -78,7 +78,7 @@ COMPONENT_MODULE: Final = "component.py"
 
 type _Branch = Literal["wizard", "handler", "form"]
 
-type DenialLayer = Literal["page", "view", "object"]
+type DenialLayer = Literal["page", "view", "object", "handler"]
 type HookLayer = Literal["view", "object"]
 type DenialReason = Literal["raised", "denied", "response"]
 
@@ -538,7 +538,7 @@ def _enforce_permission_hook(
             hook, request, state.url_kwargs, deps=(state.dep_cache, state.dep_stack)
         )
     except PermissionDenied:
-        state.refuse(layer, "raised")
+        state.deny(layer, "raised")
         raise
     return _resolve_permission_outcome(raw, state, layer=layer)
 
@@ -550,10 +550,10 @@ def _resolve_permission_outcome(
     try:
         denial = _normalize_permission(raw)
     except PermissionDenied:
-        state.refuse(layer, "denied")
+        state.deny(layer, "denied")
         raise
     if denial is not None:
-        state.refuse(layer, "response")
+        state.deny(layer, "response")
     return denial
 
 
@@ -616,7 +616,7 @@ def enforce_registered_permissions(
     for obj in [saved_instance(member) for member in members] or [None]:
         for perm in permissions:
             if not user.has_perm(perm, obj):
-                state.refuse("object", "denied")
+                state.deny("object", "denied")
                 raise PermissionDenied
 
 

@@ -22,6 +22,7 @@ from tests.support.cases.bare import PROBES, Probe
 
 
 _PARTIAL = {"HTTP_X_NEXT_REQUEST": "1"}
+_BODY = {"TOKENS": {"OPTIONS": {"CARRIER": "body"}}}
 
 
 class TestRequestKind:
@@ -64,26 +65,19 @@ class TestDecideRoute:
         assert decide_route(request) is RequestKind.PAGE
         assert token_of(request) is None
 
-    @pytest.mark.parametrize(
-        ("carrier", "build"),
-        [
-            pytest.param(
-                "query", lambda rf: rf.get("/?_nb=1.1.abc", **_PARTIAL), id="query"
-            ),
-            pytest.param(
-                "body",
-                lambda rf: rf.post("/", {"_nb": "1.1.abc"}, **_PARTIAL),
-                id="body",
-            ),
-        ],
-    )
-    def test_a_field_carrier_reads_the_token(self, rf, carrier: str, build) -> None:
-        with override_next_settings(
-            DEFER={"TOKENS": {"OPTIONS": {"CARRIER": carrier}}}
-        ):
-            request = build(rf)
+    @pytest.mark.parametrize("token", ["1.1.abc", ""], ids=["token", "empty"])
+    def test_a_body_carrier_reads_the_token(self, rf, token: str) -> None:
+        with override_next_settings(DEFER=_BODY):
+            request = rf.post("/", {"_nb": token}, **_PARTIAL)
             assert decide_route(request) is RequestKind.BOUNDARY
-            assert token_of(request) == "1.1.abc"
+            assert token_of(request) == token
+
+    @pytest.mark.parametrize("defer", [{}, _BODY], ids=["header", "body"])
+    def test_a_token_in_the_url_is_no_boundary(self, rf, defer: dict) -> None:
+        with override_next_settings(DEFER=defer):
+            request = rf.get("/?_nb=1.1.abc", **_PARTIAL)
+            assert decide_route(request) is RequestKind.PAGE
+            assert token_of(request) is None
 
     def test_the_token_is_read_once(self, rf) -> None:
         request = rf.get("/", HTTP_X_NEXT_BOUNDARY="t", **_PARTIAL)
@@ -98,14 +92,6 @@ class TestDecideRoute:
         assert token_of(request) is None
         assert next_of(request).boundary_token is None
         assert not [name for name in vars(request) if name.startswith("_next_")]
-
-    def test_an_empty_token_field_is_still_carried(self, rf) -> None:
-        with override_next_settings(
-            DEFER={"TOKENS": {"OPTIONS": {"CARRIER": "query"}}}
-        ):
-            request = rf.get("/?_nb=", **_PARTIAL)
-            assert decide_route(request) is RequestKind.BOUNDARY
-            assert token_of(request) == ""
 
 
 class TestBareRequest:

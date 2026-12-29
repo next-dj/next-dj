@@ -20,6 +20,10 @@ Forms
    Injects the ``csrfmiddlewaretoken`` CSRF field unless the page defers its token, see :doc:`/content/security/csrf-and-forms`.
    It always injects the ``_next_form_origin`` field, which carries the URL of the rendering page, query string included.
    The query string rides along so a redirect back to the origin lands on the same filtered, searched, or paginated view the visitor submitted from.
+   It injects the ``_next_form_run`` field with a random number, so the server runs the action once for this rendering, see :ref:`topics-forms-actions-repeats`.
+   The field is empty on a page whose CSRF token is deferred and on a page the browser may show again for an age of its ``cache``, where the client runtime fills it, see :ref:`topics-caching-forms`.
+   It is left out for an action declared ``repeatable`` and for a ``target`` other than ``_self``, see :ref:`topics-forms-templates-target`.
+   A step of a ``FormWizard`` carries the ``_next_form_pass`` field in its place, see :ref:`topics-forms-wizard-runs`.
    The block body has access to the bound or unbound form through ``{{ form }}``.
 
    Optional ``attr="value"`` arguments after the action name render as HTML attributes on the ``<form>`` element, for example ``{% form "upload_form" class="stack" %}``.

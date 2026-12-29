@@ -26,6 +26,20 @@ A view that opens the transaction itself names it with ``atomic_scope(request, k
 
 .. autofunction:: next.transactions.on_commit
 
+.. autofunction:: next.transactions.on_rollback
+
+``on_rollback`` belongs to the code of a form action, see :ref:`topics-forms-actions-on-rollback` for the outcomes that run its hooks and those that do not.
+Outside an action it raises :class:`~django.db.transaction.TransactionManagementError`.
+
+.. autofunction:: next.transactions.block_hooks
+
+``block`` is the context manager that opens the transaction, as ``request_atomic(scope)`` returns it.
+``failed`` receives the hook, the database alias whose commit ran it or ``None`` for a rollback hook, and the exception.
+The ``with`` statement yields an object whose ``undone`` tells after the block whether the work of the block is gone.
+It is true after an exception, a failed commit, and a block that ends while its transaction is marked for rollback, which raises nothing.
+Only a custom form backend that runs the handler itself calls ``block_hooks``, see :doc:`/content/howto/write-a-form-action-backend`.
+The bundled dispatch already does, and sends ``action_hook_failed`` from ``failed``, see :doc:`signals`.
+
 .. py:data:: next.transactions.AtomicMode
 
    ``True``, ``False``, or ``"writes"``, the mode of every transaction choice.

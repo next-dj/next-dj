@@ -295,6 +295,11 @@ def meta_requires_runtime(cls: type) -> bool:
     return bool(getattr(getattr(cls, "Meta", None), "requires_runtime", False))
 
 
+def meta_repeatable(cls: type) -> bool:
+    """Return Meta.repeatable, whether each press is an action of its own, inherited."""
+    return bool(getattr(getattr(cls, "Meta", None), "repeatable", False))
+
+
 def meta_transport(cls: type) -> Transport:
     """Return Meta.transport, inherited like the guard, HTTP for an unknown value."""
     value = getattr(getattr(cls, "Meta", None), "transport", "http")
@@ -362,6 +367,7 @@ def _register_form_class(cls: type, file_path: str) -> None:
             guard=guard,
             public=public,
             requires_runtime=meta_requires_runtime(cls),
+            repeatable=meta_repeatable(cls),
             transport=meta_transport(cls),
             atomic=meta_atomic(cls),
         )
@@ -440,12 +446,11 @@ class _InvalidHook:
         super().__init_subclass__(**kwargs)
         cls._has_on_invalid = stamp_hook_flag(_InvalidHook.on_invalid, cls.on_invalid)
 
-    def on_invalid(self, request: HttpRequest) -> HttpResponseBase | str | None:
+    def on_invalid(self) -> HttpResponseBase | str | None:
         """Answer a submission that failed, `None` leaving it to the response shaper.
 
         It runs after the action transaction closed, so its writes stand on their own.
         """
-        del request
         return None
 
 

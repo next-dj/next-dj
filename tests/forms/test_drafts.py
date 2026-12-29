@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import time
@@ -17,7 +18,7 @@ from next.forms.drafts import (
     WizardDraft,
     decode_draft,
     encode_draft,
-    step_payload,
+    posted_fields,
 )
 
 
@@ -83,7 +84,7 @@ class TestCodec:
     def test_misfit_decodes_to_none(self, raw: object) -> None:
         assert decode_draft(raw) is None
 
-    def test_step_payload_leaves_out_framework_fields(self) -> None:
+    def test_posted_fields_leave_out_framework_fields(self) -> None:
         request = RequestFactory().post(
             "/",
             {
@@ -91,9 +92,10 @@ class TestCodec:
                 "tags": ["a", "b"],
                 "csrfmiddlewaretoken": "t",
                 "_next_form_origin": "/",
+                "_next_form_run": "r",
             },
         )
-        assert step_payload(request) == {"name": ("Ada",), "tags": ("a", "b")}
+        assert posted_fields(request) == {"name": ("Ada",), "tags": ("a", "b")}
 
 
 class TestSessionFormWizardBackend:
@@ -151,14 +153,11 @@ class TestSessionFormWizardBackend:
         assert backend.load(request, "wiz") is None
         with pytest.raises(ImproperlyConfigured, match="requires Django sessions"):
             backend.save(request, "wiz", _draft("a"))
-        with pytest.raises(ImproperlyConfigured, match="requires Django sessions"):
-            backend.claim(request, "wiz", _draft("a"))
 
     @pytest.mark.parametrize(
         ("options", "named"),
         [
             pytest.param("garbage", "['OPTIONS'] must be a dict", id="options"),
-            pytest.param({"CACHE_ALIAS": ""}, "['CACHE_ALIAS']", id="alias"),
             pytest.param({"MAX_DRAFTS": 0}, "['MAX_DRAFTS']", id="cap"),
         ],
     )
@@ -179,6 +178,11 @@ _CACHES = {
 }
 
 
+def _table_key(request) -> str:
+    digest = hashlib.sha256(request.session.session_key.encode()).hexdigest()
+    return f"next.wizard.{digest}"
+
+
 class TestCacheFormWizardBackend:
     """Drafts in the cache, one table per session written under a held lock."""
 
@@ -194,7 +198,8 @@ class TestCacheFormWizardBackend:
         assert request.session.session_key is None
         draft = _draft("a")
         assert backend.save(request, "wiz", draft) is True
-        key = f"next_wizard:{request.session.session_key}"
+        key = _table_key(request)
+        assert request.session.session_key not in key
         assert caches["alt"].get(key) == {"wiz": encode_draft(draft)}
         assert caches["default"].get(key) is None
         assert backend.load(request, "wiz") == draft
@@ -205,7 +210,7 @@ class TestCacheFormWizardBackend:
         backend = CacheFormWizardBackend()
         request = _request()
         backend.save(request, "wiz", _draft("a"))
-        key = f"next_wizard:{request.session.session_key}:lock"
+        key = f"{_table_key(request)}:lock"
         caches["default"].add(key, value=True)
         try:
             assert backend.save(request, "wiz", _draft("a", "b")) is False
@@ -243,6 +248,7 @@ class TestCacheFormWizardBackend:
     @pytest.mark.parametrize(
         ("options", "named"),
         [
+            pytest.param({"CACHE_ALIAS": ""}, "['CACHE_ALIAS']", id="alias"),
             pytest.param({"TIMEOUT": "30"}, "['TIMEOUT']", id="timeout"),
             pytest.param({"TIMEOUT": True}, "['TIMEOUT']", id="bool-timeout"),
             pytest.param({"MAX_DRAFTS": "2"}, "['MAX_DRAFTS']", id="cap"),
@@ -255,17 +261,3 @@ class TestCacheFormWizardBackend:
     def test_no_config_reads_the_defaults(self) -> None:
         backend = CacheFormWizardBackend()
         assert (backend.cache_alias, backend.max_drafts) == ("default", 8)
-
-
-@pytest.mark.parametrize(
-    "backend_class", [SessionFormWizardBackend, CacheFormWizardBackend]
-)
-def test_claim_once_per_version_until_released(backend_class) -> None:
-    backend = backend_class()
-    request = _request()
-    draft = _draft("a", run=WizardDraft.fresh().run)
-    assert backend.claim(request, "wiz", draft) is True
-    assert backend.claim(request, "wiz", draft) is False
-    backend.release(request, "wiz", draft)
-    assert backend.claim(request, "wiz", draft) is True
-    assert backend.claim(request, "wiz", draft.with_step("a", {})) is True

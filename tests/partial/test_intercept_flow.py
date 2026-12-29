@@ -76,14 +76,12 @@ _CONDITIONAL_GET = [
 
 
 def _shared_denial(request, exception=None) -> HttpResponse:
-    del request, exception
     response = HttpResponse("denied", status=403)
     response["Cache-Control"] = "public, max-age=600"
     return response
 
 
 def _shared_missing(request, exception=None) -> HttpResponse:
-    del request, exception
     response = HttpResponse("missing", status=404)
     response["Cache-Control"] = "public, max-age=600"
     return response

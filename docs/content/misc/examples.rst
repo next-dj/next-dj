@@ -57,7 +57,7 @@ The table runs roughly in order of how much it assumes.
        Titles each panel with a one-line ``metadata`` dict and keeps the admin subtree ``noindex``.
      - :doc:`/content/topics/components`, :doc:`/content/topics/signals`
    * - :repo:`audit-forms <tree/main/examples/audit-forms>`
-     - Records an audit trail of every submission through two independent channels, a custom form action backend and receivers on ``action_dispatched`` and ``form_validation_failed``.
+     - Records an audit trail of every submission through two independent channels, a custom form action backend and receivers on the forms signals, which keep a refusal apart from invalid input.
        Runs a multi-step wizard inside a modal layer above an audit log that pages by cursor through a ``KeysetPager``, with totals that load when they scroll into view from one aggregate query and offer a retry when their request fails.
        Opens intercepting routes as modals over the real pages, a ``(.)request/[int:access_request]/audit/`` peek with a polling zone inside the modal, a ``(...)`` peek of the same request from ``/admin/audit/``, and a receipt modal over a target whose body is a ``render()`` function.
        Titles its pages, keeps the wizard and the audit pages ``noindex``, and titles a request audit by its primary key through ``@page.metadata``, so no personal data reaches a tab title.

@@ -29,9 +29,19 @@ class FormShaper(ResponseShaper):
         outcome: "ActionOutcome",
     ) -> "HttpResponseBase | None":
         """Return the envelope for one outcome of a partial request."""
-        if not partial_intent(request).partial:
+        if not self.partial(request):
             return None
         return shape_partial(backend, request, outcome)
+
+    @override
+    def partial(self, request: "HttpRequest") -> bool:
+        """Whether the client runtime sent the request."""
+        return partial_intent(request).partial
+
+    @override
+    def validating(self, request: "HttpRequest") -> bool:
+        """Whether the request names fields to validate."""
+        return bool(partial_intent(request).validate_fields)
 
     @override
     def validate(
@@ -43,16 +53,13 @@ class FormShaper(ResponseShaper):
         action_name: str,
         uid: str,
         wizard: "FormWizard | None",
-    ) -> "HttpResponse | None":
-        """Return the form morph envelope when the request names fields to validate."""
-        intent = partial_intent(request)
-        if not intent.validate_fields:
-            return None
+    ) -> "HttpResponse":
+        """Return the envelope that morphs the form with the errors of those fields."""
         return shape_validate(
             backend,
             request,
             form,
-            intent,
+            partial_intent(request),
             ActionRef(action_name=action_name, uid=uid),
             wizard=wizard,
         )

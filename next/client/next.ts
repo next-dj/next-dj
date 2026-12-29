@@ -20,7 +20,7 @@ import {
 } from "./protocol";
 import type { Dispatch, PartialError, RequestKind } from "./protocol";
 import type { Router } from "./router";
-import type { Settled } from "./wire";
+import type { Outcome, Settled } from "./wire";
 
 /** The client context store, shared by _init, the context op, and csrf meta. */
 export type NextContext = Readonly<Record<string, unknown>>;
@@ -71,11 +71,10 @@ export interface NextEventMap {
   "partial:layer-accepted": { result: unknown };
   "partial:layer-dismissed": { reason: string };
   "partial:submit-start": { form: HTMLFormElement; submitter: HTMLElement | null };
-  // status is the Outcome status, error as well when the request threw.
-  "partial:submit-end": {
+  // The Outcome of the request, a bare error one when the request threw.
+  "partial:submit-end": Outcome & {
     form: HTMLFormElement;
     submitter: HTMLElement | null;
-    status: string;
   };
   "next:stream-gap": { topic: string; from: number; to: number };
   "next:stream-state": {

@@ -30,27 +30,21 @@ The dispatcher saves a step only when another step follows it, so the step that 
 ``save(request, storage_id, draft) -> bool``.
    Stores ``draft`` only when it is the version right after the stored one, in the same run, and answers ``False`` otherwise.
    ``False`` means another request moved the draft first, and the wizard reads the draft again and retries, so no update is lost.
-   When every retry finds the draft moved again, the dispatcher redirects to the same step and drops the posted input, so the visitor submits the step once more.
-
-``claim(request, storage_id, draft) -> bool``.
-   Takes the completion of the run of ``draft`` at its version, ``True`` for one request in all.
-   A request that loses the claim goes back to the first step, so two submissions of the last step never both run ``done``.
-
-``release(request, storage_id, draft)``.
-   Gives back the claim ``claim`` took on ``draft``, so a later submission of the same version wins it again.
-   A backend that takes its claim as a row written inside the action transaction has nothing to give back, since the rollback removes the row, and implements ``release`` with an empty body.
+   When every retry finds the draft moved again, the step comes back with its typed values and the error ``unsaved``, or ``changed`` when one of those writes altered an earlier answer, so the visitor submits it once more.
+   A retry that succeeds keeps the posted step beside the answers the other request stored, and the next step opens with both.
 
 ``clear(request, storage_id, run)``.
    Drops the stored draft of ``run`` and keeps one a later run started.
+   The wizard calls it once ``done`` returned, its transaction committed, and the run is marked as completed.
+   It also calls it when a first step is saved over the draft of a completed run, and never for a repeat.
+   A refusal, an exception from ``done``, and a failed commit call nothing, so the draft stays as it was for a retry.
 
 A backend subclasses ``FormWizardBackend`` and implements every one of these methods.
 The wizard reads and writes through this contract alone, so the backend choice is invisible to the wizard class.
 
-The claim lives through the completion as below.
-
-- The request that submits the last step claims the run after every stored step validates again, right before ``done``.
-- A ``ValidationError`` from ``done``, any other exception from it, and a failed commit release the claim, and the draft stays as it was, so a retry of the last step reaches ``done`` again.
-- A ``done`` that returns and commits keeps the claim and clears the draft, so a late resend of the same version loses the claim and goes back to the first step.
+A backend keeps drafts and takes no part in completing a run.
+The framework claims the completion through the backend of ``FORM_RUN_BACKEND``, under every wizard backend alike, see :ref:`topics-forms-wizard-once`.
+A draft that ``clear`` leaves behind does no harm to the next pass, because a first step saved over the draft of a completed run starts a new run.
 
 Revalidation
 ------------
@@ -66,15 +60,14 @@ The session backend
 
 ``next.forms.SessionFormWizardBackend`` is the default backend.
 It stores the drafts of one visitor in ``request.session`` as one table, so durability and worker sharing follow the project's session engine.
-Database-backed and cache-backed sessions share drafts across workers out of the box, which makes the default safe under a multi-worker server.
+A session engine every worker reaches, such as the database engine, shares the drafts across workers.
+The claims need a shared cache of their own, since the ``default`` alias of a project without ``CACHES`` is a ``LocMemCache`` inside one process, see :ref:`deployment-checklist-form-claims`.
 Because it writes to the session, ``django.contrib.sessions`` must be installed and ``SessionMiddleware`` enabled.
 Saving a step on a request without session support raises ``ImproperlyConfigured`` instead of silently dropping the draft, and the :checkcode:`next.forms.W004` system check flags the misconfiguration at startup.
 Concurrent requests of one visitor follow the last write of the session store.
+Django saves no session with a response of status 500 and above, so a ``done`` that answers one leaves its draft in the session until the next pass replaces it.
 
-The backend reads the keys below from ``OPTIONS``.
-
-``CACHE_ALIAS``.
-   The cache alias the completion claims are added to, defaulting to ``"default"``, since ``cache.add`` is the one atomic step a store offers.
+The backend reads the key below from ``OPTIONS``.
 
 ``MAX_DRAFTS``.
    The most drafts one visitor keeps, an integer from 1, defaulting to ``8``.
@@ -86,7 +79,7 @@ The cache backend
 -----------------
 
 ``next.forms.CacheFormWizardBackend`` is the bundled alternative.
-It stores the draft table of one visitor in Django's configured cache, under the session key.
+It stores the draft table of one visitor in Django's configured cache, under ``next.wizard.`` and the SHA-256 digest of the session key, so the cache never shows the key itself.
 Choose it when drafts need their own lifetime separate from the session, or when they should live in a dedicated store such as a Redis alias.
 A write holds the table through ``cache.add`` of a lock key, so two requests of one visitor never lose an update.
 
@@ -95,12 +88,13 @@ Saving a step on a request without session support raises ``ImproperlyConfigured
 
 Durability and worker sharing follow whichever cache the project configures.
 A local-memory cache loses drafts on restart and does not share them between workers, which suits development and tests only.
-A Redis, Memcached, or database cache shares drafts across workers and survives a restart, which suits production.
+A Redis, Memcached, or database cache shares drafts across workers and survives a restart of the application, which suits production.
 
 The backend reads the keys below from ``OPTIONS``.
 
 ``CACHE_ALIAS``.
-   The cache alias to read and write, defaulting to ``"default"``.
+   The cache alias that holds the drafts, defaulting to ``"default"``.
+   The claims go to the ``CACHE_ALIAS`` of ``FORM_RUN_BACKEND`` instead, which may name the same cache.
 
 ``TIMEOUT``.
    The draft lifetime in seconds, an integer from 0 or ``None`` for no expiry, defaulting to the ``SESSION_COOKIE_AGE`` setting.
@@ -141,6 +135,7 @@ A draft can vanish between two steps when the session ends, when the cache backe
 The backend then answers ``None`` and the wizard starts a fresh run.
 The dispatcher does not finalise over the gap.
 A step submission while an earlier step has no stored data redirects to the first incomplete step, so the visitor re-enters the lost data instead of triggering ``done`` with a partial draft.
+A message with the code ``expired`` tells them why, see :ref:`topics-forms-wizard-runs`.
 
 Configuration
 -------------
@@ -178,6 +173,10 @@ System checks read the key, one per condition.
 :checkcode:`next.forms.E016` fires when ``BACKEND`` is not a string.
 :checkcode:`next.forms.E017` fires when the dotted path cannot be imported.
 :checkcode:`next.forms.E018` fires when the imported class is no ``FormWizardBackend``.
+:checkcode:`next.conf.E001` fires when ``OPTIONS`` holds a key a bundled backend does not read, such as ``CACHE_ALIAS`` on the session backend.
+A subclass may read keys of its own, so no unknown key of it is reported.
+:checkcode:`next.forms.E031` fires when the ``CACHE_ALIAS`` of the cache backend names no configured cache, and :checkcode:`next.forms.W020` when it names a ``DummyCache``.
+:checkcode:`next.forms.W024` fires under ``--deploy`` when it names a cache of one process or a file cache.
 
 Writing a custom backend
 ------------------------
@@ -189,14 +188,20 @@ Point ``FORM_WIZARD_BACKEND["BACKEND"]`` at the class to use it.
 .. code-block:: python
    :caption: access/wizard_backend.py, a Redis-backed wizard store
 
+   import hashlib
    import json
+   from collections.abc import Callable
    from typing import Any
 
    import redis
+   from django.conf import settings
    from django.http import HttpRequest
 
    from next.forms import FormWizardBackend
    from next.forms.drafts import WizardDraft, decode_draft, encode_draft
+
+   def _decoded(raw: bytes | None) -> WizardDraft | None:
+       return None if raw is None else decode_draft(json.loads(raw))
 
    class RedisFormWizardBackend(FormWizardBackend):
        """Wizard draft store backed by one Redis key per visitor and wizard."""
@@ -206,45 +211,48 @@ Point ``FORM_WIZARD_BACKEND["BACKEND"]`` at the class to use it.
            url = options.get("URL", "redis://localhost:6379/0")
            self._client = redis.Redis.from_url(url)
 
-       def _key(self, request: HttpRequest, storage_id: str) -> str:
-           if request.session.session_key is None:
-               request.session.create()
-           return f"next_wizard:{request.session.session_key}:{storage_id}"
-
        def load(self, request: HttpRequest, storage_id: str) -> WizardDraft | None:
-           raw = self._client.get(self._key(request, storage_id))
-           return None if raw is None else decode_draft(json.loads(raw))
+           if request.session.session_key is None:
+               return None
+           return _decoded(self._client.get(self._key(request, storage_id)))
 
        def save(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> bool:
+           if request.session.session_key is None:
+               request.session.create()
            key = self._key(request, storage_id)
+           return self._replace(key, draft.follows, json.dumps(encode_draft(draft)))
+
+       def clear(self, request: HttpRequest, storage_id: str, run: str) -> None:
+           if request.session.session_key is None:
+               return
+           key = self._key(request, storage_id)
+           self._replace(key, lambda stored: stored is not None and stored.run == run)
+
+       def _key(self, request: HttpRequest, storage_id: str) -> str:
+           visitor = hashlib.sha256(request.session.session_key.encode()).hexdigest()
+           return f"wizard:{visitor}:{storage_id}"
+
+       def _replace(
+           self,
+           key: str,
+           allows: Callable[[WizardDraft | None], bool],
+           value: str | None = None,
+       ) -> bool:
+           """Write `value`, or drop the key without one, if `allows` takes the stored draft."""
            with self._client.pipeline() as pipe:
                try:
                    pipe.watch(key)
-                   raw = pipe.get(key)
-                   stored = None if raw is None else decode_draft(json.loads(raw))
-                   if not draft.follows(stored):
+                   if not allows(_decoded(pipe.get(key))):
                        return False
                    pipe.multi()
-                   pipe.set(key, json.dumps(encode_draft(draft)))
+                   if value is None:
+                       pipe.delete(key)
+                   else:
+                       pipe.set(key, value, ex=settings.SESSION_COOKIE_AGE)
                    pipe.execute()
                except redis.WatchError:
                    return False
            return True
-
-       def _claim_key(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> str:
-           return f"{self._key(request, storage_id)}:claim:{draft.run}:{draft.version}"
-
-       def claim(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> bool:
-           key = self._claim_key(request, storage_id, draft)
-           return bool(self._client.set(key, 1, nx=True, ex=86400))
-
-       def release(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> None:
-           self._client.delete(self._claim_key(request, storage_id, draft))
-
-       def clear(self, request: HttpRequest, storage_id: str, run: str) -> None:
-           stored = self.load(request, storage_id)
-           if stored is not None and stored.run == run:
-               self._client.delete(self._key(request, storage_id))
 
 .. code-block:: python
    :caption: config/settings.py, the added keys
@@ -259,6 +267,9 @@ Point ``FORM_WIZARD_BACKEND["BACKEND"]`` at the class to use it.
 The framework reads ``FORM_WIZARD_BACKEND`` on first use, caches the instance for the process, and resets the cache when settings reload, so the constructor runs once.
 :func:`next.testing.reset_framework` drops it between cases, the same way a settings reload does.
 The example stores the draft through ``encode_draft``, so it holds the same plain JSON the bundled backends write.
+``WATCH`` makes the comparison and the write one step, so ``save`` answers ``False`` when another request moved the draft in between, and ``clear`` never drops a later run.
+The key carries a digest of the session key, and the expiry removes a draft the visitor abandoned.
+``load`` creates no session, so a visitor who only opens the first step gets none.
 A signed-cookie store or an external draft service follows the same shape, reading its own options from ``OPTIONS``.
 
 Building the instance sends ``wizard_backend_loaded``.

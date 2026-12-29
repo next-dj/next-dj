@@ -71,7 +71,6 @@ class SitemapBackend(ABC):
 
         A `robots.txt` names the sitemap only under a URLconf that has one.
         """
-        del urlconf
         return self.serves()
 
     def cache_control(self) -> CacheControl | None:

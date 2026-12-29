@@ -49,11 +49,11 @@ async def _send(topic: str, name: str, data: object = None) -> bool:
 
 
 def _first(upstream: Upstream) -> None:
-    del upstream
+    pass
 
 
 def _second(upstream: Upstream) -> None:
-    del upstream
+    pass
 
 
 def _shared[F: Callable[..., object]](handler: F) -> F:
@@ -102,7 +102,7 @@ class _Slotted:
     __slots__ = ()
 
     def __call__(self, upstream: Upstream) -> None:
-        del upstream
+        pass
 
 
 class TestPattern:
@@ -453,7 +453,7 @@ class TestDispatch:
 
 
 async def _quiet(upstream: Upstream) -> None:
-    del upstream
+    pass
 
 
 def _upstream() -> Upstream:

@@ -9,7 +9,7 @@ from next.introspect import defining_file
 from next.transactions import AtomicMode, AtomicOverride
 
 from .backends import ActionRegistration
-from .base import Form, compute_scope, is_self_registered, meta_atomic
+from .base import Form, compute_scope, is_self_registered, meta_atomic, meta_repeatable
 from .guards import ActionGuard, build_action_guard, form_guard, joined_guard
 from .manager import form_action_manager
 from .registration import checked_atomic, registration_diagnostics
@@ -30,6 +30,7 @@ class _ActionOptions(TypedDict, total=False):
     permission_required: str | Iterable[str] | None
     public: bool
     requires_runtime: bool
+    repeatable: bool
     transport: Transport
     atomic: AtomicMode | AtomicOverride | None
 
@@ -63,6 +64,7 @@ class _HandlerSpec:
     guard: ActionGuard | None = None
     public: bool = False
     requires_runtime: bool = False
+    repeatable: bool = False
     transport: Transport = "http"
     atomic: object = _FROM_FORM
 
@@ -97,6 +99,7 @@ def _register_handler(
             guard=spec.guard,
             public=spec.public,
             requires_runtime=spec.requires_runtime,
+            repeatable=spec.repeatable,
             transport=transport,
             atomic=_atomic_of(spec, owner),
         )
@@ -115,6 +118,7 @@ def action[C: Callable[..., Any]](
     permission_required: str | Iterable[str] | None = None,
     public: bool = False,
     requires_runtime: bool = False,
+    repeatable: bool = False,
     transport: Transport = "http",
     atomic: AtomicMode | AtomicOverride | None = None,
 ) -> Callable[[C], C]: ...
@@ -150,6 +154,9 @@ def action(
         ),
         form_guard(form_class) if isinstance(form_class, type) else None,
     )
+    repeatable = options.get(
+        "repeatable", isinstance(form_class, type) and meta_repeatable(form_class)
+    )
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         if isinstance(func, type):
@@ -165,6 +172,7 @@ def action(
                 guard=guard,
                 public=options.get("public", False),
                 requires_runtime=options.get("requires_runtime", False),
+                repeatable=repeatable,
                 transport=options.get("transport", "http"),
                 atomic=options.get("atomic", _FROM_FORM),
             ),

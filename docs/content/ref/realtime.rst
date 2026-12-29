@@ -1070,6 +1070,10 @@ The load is read-only.
 A session whose hash only matches a ``SECRET_KEY_FALLBACKS`` entry keeps working.
 Rotating the key belongs to the next HTTP request, and the socket has no response to carry a new cookie.
 The ``db``, ``cache``, ``cached_db``, and ``file`` engines work.
+Under the default binding a deleted row of ``db`` or ``cached_db`` ends the session, also while the cache of ``cached_db`` still holds it.
+A subclass of the ``db`` or ``cached_db`` store may keep its rows under a hash of the session key, provided its ``create_model_instance`` returns the row under that hash, which is the hook :doc:`Django documents for such an engine <django:topics/http/sessions>`.
+A store that hashes the key elsewhere, such as in its ``save``, is not supported, because a live session then reads as a finished one.
+Its sockets close with ``4401``, its SSE streams end, and each ticket negotiation gives the visitor a new session, which is empty unless the request has already loaded the old one.
 The signed-cookie engine breaks the default binding, which :checkcode:`next.realtime.W002` reports, see :ref:`topics-realtime-signed-cookie`.
 ``SignedCookieBinding`` removes that limit and needs no server-side session engine, see `Ticket binding`_.
 The ``file`` engine replaces an expired session with a new file when it loads one, over the socket as over HTTP, and the socket then finds the session gone.

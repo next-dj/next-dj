@@ -250,7 +250,7 @@ class TestChunks:
     def test_a_failure_is_sent_as_the_element_an_inline_page_holds(
         self, make_chunks, tag: str | None, body: str, *, debug: bool
     ) -> None:
-        retry = ' data-next-token="t" data-next-carrier="query:t"'
+        retry = ' data-next-token="t" data-next-carrier="body:t"'
         with override_settings(DEBUG=debug):
             session = open_session()
             job = _job(session)

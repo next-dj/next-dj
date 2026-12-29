@@ -1620,7 +1620,6 @@ class _AnsweringShaper(DecliningShaper):
     """Shaper that answers every outcome itself."""
 
     def shape(self, backend, request, outcome) -> HttpResponse:
-        del backend, request, outcome
         return HttpResponse("shaped", status=202)
 
 

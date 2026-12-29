@@ -1,12 +1,6 @@
 import pytest
 
-from next.defer.tokens.carrier import (
-    CARRIERS,
-    BodyCarrier,
-    CarrierPlace,
-    HeaderCarrier,
-    QueryCarrier,
-)
+from next.defer.tokens.carrier import CARRIERS, BodyCarrier, CarrierPlace, HeaderCarrier
 
 
 class TestDescriptors:
@@ -20,7 +14,6 @@ class TestDescriptors:
                 "header:X-Next-Boundary",
                 {"place": "header", "name": "X-Next-Boundary"},
             ),
-            (QueryCarrier(), "query:_nb", {"place": "query", "name": "_nb"}),
             (BodyCarrier(), "body:_nb", {"place": "body", "name": "_nb"}),
         ],
     )
@@ -49,14 +42,9 @@ class TestExtract:
         assert BodyCarrier().extract(request) == "tok"
         assert BodyCarrier().extract(rf.post("/?_nb=q")) is None
 
-    def test_the_query_carrier_reads_the_query(self, rf) -> None:
-        request = rf.get("/?_nb=tok", HTTP_X_NEXT_BOUNDARY="header")
-        assert QueryCarrier().extract(request) == "tok"
-        assert QueryCarrier().extract(rf.get("/")) is None
-
     def test_a_repeated_field_joins_into_text_no_token_parses_as(self, rf) -> None:
-        request = rf.get("/?_nb=a&_nb=b")
-        assert QueryCarrier().extract(request) == "a,b"
+        request = rf.post("/", {"_nb": ["a", "b"]})
+        assert BodyCarrier().extract(request) == "a,b"
 
 
 class TestChoice:
@@ -65,8 +53,7 @@ class TestChoice:
     def test_each_place_names_its_carrier(self) -> None:
         assert {name: carrier.place for name, carrier in CARRIERS.items()} == {
             "header": "header",
-            "query": "query",
             "body": "body",
         }
         assert BodyCarrier.methods == ("GET", "HEAD", "POST")
-        assert HeaderCarrier.methods == QueryCarrier.methods == ("GET", "HEAD")
+        assert HeaderCarrier.methods == ("GET", "HEAD")

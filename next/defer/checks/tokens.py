@@ -8,12 +8,11 @@ from typing import Final
 from django.apps import apps
 from django.conf import settings
 from django.core.cache import DEFAULT_CACHE_ALIAS
-from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, CheckCode, register
-from next.checks.common import raw_scope
+from next.checks.common import CacheFault, cache_fault, raw_scope
 from next.conf.defer import SCOPE, defer_option
 from next.conf.imports import import_backend_class
 from next.defer.codes import (
@@ -286,24 +285,11 @@ def check_token_keys(*args: object, **kwargs: object) -> list[CheckMessage]:
     ]
 
 
-def _locmem(alias: str) -> bool:
-    """Whether the cache under `alias` keeps its entries inside one process."""
-    config = settings.CACHES.get(alias)
-    backend = config.get("BACKEND") if isinstance(config, Mapping) else None
-    if not isinstance(backend, str):
-        return False
-    try:
-        klass = import_backend_class(backend)
-    except ImportError:
-        return False
-    return isinstance(klass, type) and issubclass(klass, LocMemCache)
-
-
 @register(NEXT, deploy=True)
 def check_token_cache(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Refuse a process-local token cache for a deployment (`next.defer.E003`)."""
     alias = _cache_storage()
-    if alias is None or not _locmem(alias):
+    if alias is None or cache_fault(alias) is not CacheFault.PROCESS_LOCAL:
         return []
     return [
         E_DEFER_TOKEN_CACHE_LOCMEM.emit(

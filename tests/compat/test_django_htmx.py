@@ -7,6 +7,7 @@ from django.test import override_settings
 
 from next.forms import Form
 from next.forms.manager import form_action_manager
+from next.testing import find_form, hidden_fields
 
 
 pytest.importorskip("django_htmx")
@@ -31,9 +32,8 @@ class CompatHtmxForm(Form):
 
 
 HX_SOURCE = (
-    '{% form "compat_htmx_form" hx-boost="true" hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}'
-    '<div id="contact">{{ form.as_div }}</div>'
-    "{% endform %}"
+    '{% form "compat_htmx_form" id="contact" hx-boost="true" hx-replace-url=request.get_full_path hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}'
+    "{{ form.as_div }}{% endform %}"
 )
 
 
@@ -56,6 +56,7 @@ class TestHtmxAttributePassthrough:
         meta = form_action_manager.get_action_meta("compat_htmx_form")
         assert meta is not None
         assert 'hx-boost="true"' in html
+        assert f'hx-replace-url="{csrf_request.get_full_path()}"' in html
         assert 'hx-select="#contact"' in html
         assert 'hx-target="#contact"' in html
         assert 'hx-swap="outerHTML"' in html
@@ -84,6 +85,9 @@ class TestHtmxAttributePassthrough:
         assert 'hx-boost="true"' in html
         assert 'hx-select="#contact"' in html
         assert 'value="Ada"' in html
+        swapped = find_form(html)
+        assert 'id="contact"' in swapped.partition(">")[0]
+        assert hidden_fields(swapped)["_next_form_run"]
 
 
 @pytest.mark.django_db()

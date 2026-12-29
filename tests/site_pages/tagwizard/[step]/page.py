@@ -30,5 +30,4 @@ class TaggedWizard(FormWizard):
 
     def done(self, request: HttpRequest, cleaned_data: dict) -> HttpResponseRedirect:
         """Redirect to a thank-you page once both steps are stored."""
-        del request, cleaned_data
         return HttpResponseRedirect("/thanks/")

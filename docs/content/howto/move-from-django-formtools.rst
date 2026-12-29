@@ -32,7 +32,11 @@ The wizard API deliberately reuses the formtools names where the semantics match
    * - ``condition_dict``
      - A ``get_steps()`` override returning the filtered step list.
    * - ``get_form_kwargs(step)``
-     - ``get_form_kwargs(step)``, same name and shape.
+     - ``get_form_kwargs(step)``, same name, with ``step`` a required argument the framework always passes.
+   * - ``initial_dict`` / ``get_form_initial(step)``
+     - The ``initial`` key of ``get_form_kwargs(step)``, which gives way to a stored answer.
+   * - ``get_prefix(request)``
+     - A URL segment beside ``[step]``, whose value keys a draft of its own.
    * - ``get_all_cleaned_data()``
      - ``get_all_cleaned_data()``, same name, returns the merged dict of every listed step, each stored step validated again from its stored data.
    * - ``get_cleaned_data_for_step(step)``
@@ -73,6 +77,15 @@ formtools revalidates every form at the end and passes the instances into ``done
 The ``FormWizard`` stores the posted data of each step another step follows through the backend, validates every stored step again before ``done``, and passes one merged dict of their cleaned data together with the posted last step.
 ``done`` also receives the bound last step form under the ``form`` parameter, and per-step access goes through ``get_cleaned_data_for_step``.
 A field declared by two steps takes the value of the later step, and the :checkcode:`next.forms.W017` system check warns about such collisions unless ``Meta.shared_fields`` of the wizard names the field.
+
+Tabs are compared with the draft
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+formtools keys the storage by ``get_prefix``, which answers the class name by default, so two tabs of one wizard share it.
+The tabs of a ``FormWizard`` share a draft too, and the server compares each submission with it.
+The ``{% form %}`` tag writes the answers a page was rendered from into a hidden field as a digest, and the ``FormWizard`` turns away a page whose earlier answers changed since.
+A run completes once, so a second press of the last button gets the answer of the first one and never runs ``done`` again within the limits :ref:`topics-forms-wizard-once` names.
+The template prints ``form.non_field_errors`` and the Django messages, which carry the reason to the visitor.
 
 Validation re-render is free
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

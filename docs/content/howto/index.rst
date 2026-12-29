@@ -152,6 +152,12 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`rate-limit-form-actions`
    Throttle form submissions per client in a backend and at the proxy.
 
+:doc:`change-what-a-repeated-submission-does`
+   Decide what a form sent twice gets, what happens while the store of the numbers is down, and where it lives.
+
+:doc:`run-a-job-that-must-not-be-lost`
+   Store a job with the change in one transaction through a database task backend, and let a worker run it.
+
 .. rubric:: Testing
 
 :doc:`test-a-page-with-actions`
@@ -309,6 +315,8 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    integrate-django-allauth-forms
    write-a-form-action-backend
    rate-limit-form-actions
+   change-what-a-repeated-submission-does
+   run-a-job-that-must-not-be-lost
    extend-a-default-backend
    test-a-page-with-actions
    test-a-component-in-isolation

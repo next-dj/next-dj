@@ -510,7 +510,7 @@ class TestBoundaryOfAnotherUrlconf:
 class TestGetBoundary:
     """`get_boundary` mints a token and reloads the component through the view."""
 
-    @pytest.mark.parametrize("carrier", [None, "query", "body"])
+    @pytest.mark.parametrize("carrier", [None, "body"])
     def test_the_component_reloads_through_each_carrier(
         self, trip_pages: Path, carrier: str | None
     ) -> None:
@@ -550,7 +550,7 @@ def _signed_in(name: str) -> NextClient:
 class TestReloadBoundary:
     """`reload_boundary` sends a token as the runtime does and returns the response."""
 
-    @pytest.mark.parametrize("carrier", [None, "query", "body"])
+    @pytest.mark.parametrize("carrier", [None, "body"])
     def test_a_token_minted_for_one_user_is_refused_for_another(
         self, trip_pages: Path, carrier: str | None
     ) -> None:
@@ -632,7 +632,7 @@ _TRIP_WRAPPER = re.compile(
 class TestFollowBoundary:
     """`follow_boundary` reloads a wrapper of a rendered page with its own token."""
 
-    @pytest.mark.parametrize("carrier", [None, "query", "body"])
+    @pytest.mark.parametrize("carrier", [None, "body"])
     def test_the_rendered_token_reloads_through_each_carrier(
         self, trip_pages: Path, carrier: str | None
     ) -> None:
@@ -657,7 +657,7 @@ class TestFollowBoundary:
         assert reloaded.id == found["id"]
         assert reloaded.html == "<p>card a</p>"
         assert sent[0]["PATH_INFO"] == "/shop/"
-        assert str(sent[0]["QUERY_STRING"]).startswith("q=1")
+        assert sent[0]["QUERY_STRING"] == "q=1"
         assert sent[0]["HTTP_X_NEXT_ZONE"] == found["id"]
 
     @pytest.mark.parametrize("field", ["id", "key"])
@@ -743,7 +743,7 @@ class TestFollowBoundary:
 class TestAsyncBoundaries:
     """`AsyncNextClient` reaches a client-trip boundary as `NextClient` does."""
 
-    @pytest.mark.parametrize("carrier", [None, "query", "body"])
+    @pytest.mark.parametrize("carrier", [None, "body"])
     def test_the_component_reloads_through_each_carrier(
         self, trip_pages: Path, carrier: str | None
     ) -> None:

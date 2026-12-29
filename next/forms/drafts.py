@@ -3,11 +3,12 @@
 A draft keeps the posted data of each step another step follows, never the last one.
 """
 
+import hashlib
 import secrets
 import time
 import types
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, TypeGuard, cast, override
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Final, TypeGuard, cast, override
 from django.conf import settings
 from django.core.cache import caches
 from django.core.exceptions import ImproperlyConfigured
+from django.utils.crypto import salted_hmac
 
 from next.conf.shapes import EMPTY, Section, Shape, count, enforce, pick, require, text
 
@@ -32,7 +34,7 @@ type StepData = Mapping[str, tuple[str, ...]]
 class WizardDraft:
     """The posted data of each saved step of one run of a wizard, at one version.
 
-    The run token names the run, so its completion is claimed once per version.
+    The run token names one pass, and a page of the pass sends it back to complete it.
     """
 
     run: str
@@ -64,13 +66,27 @@ _CSRF_FIELD: Final = "csrfmiddlewaretoken"
 _FRAMEWORK_PREFIX: Final = "_next_"
 
 
-def step_payload(request: "HttpRequest") -> StepData:
-    """Return what a step POST carries for its form, the framework fields left out."""
+def posted_fields(request: "HttpRequest") -> StepData:
+    """Return what a POST carries for its form, the CSRF and framework fields aside."""
     return {
         name: tuple(request.POST.getlist(name))
         for name in request.POST
         if name != _CSRF_FIELD and not name.startswith(_FRAMEWORK_PREFIX)
     }
+
+
+def posted_digest(salt: str, rows: Iterable[Iterable[str]]) -> str:
+    """Return a keyed digest of `rows` of posted text, which never yields them back.
+
+    Each text goes in behind its length, so no two sets of rows share one spelling.
+    """
+    pieces: list[bytes] = []
+    for row in rows:
+        for posted in row:
+            raw = posted.encode("utf-8", "surrogatepass")
+            pieces += (b"%d:" % len(raw), raw)
+        pieces.append(b";")
+    return salted_hmac(salt, b"".join(pieces), algorithm="sha256").hexdigest()
 
 
 def encode_draft(draft: WizardDraft) -> dict[str, object]:
@@ -192,27 +208,12 @@ class FormWizardBackend(ABC):
         """
 
     @abstractmethod
-    def claim(
-        self, request: "HttpRequest", storage_id: str, draft: WizardDraft
-    ) -> bool:
-        """Take the completion of the run of `draft` at its version, once in all."""
-
-    @abstractmethod
-    def release(
-        self, request: "HttpRequest", storage_id: str, draft: WizardDraft
-    ) -> None:
-        """Give back the claim `claim` took on `draft`, so a retry of its version wins.
-
-        A claim that rolls back with the action transaction has nothing to give back.
-        """
-
-    @abstractmethod
     def clear(self, request: "HttpRequest", storage_id: str, run: str) -> None:
         """Drop the stored draft of `run`, keeping one a later run started."""
 
 
 def usable_options(value: object) -> TypeGuard[Mapping[str, object]]:
-    """Whether a wizard backend `OPTIONS` value is a mapping."""
+    """Whether the `OPTIONS` of a backend is a mapping."""
     return isinstance(value, Mapping)
 
 
@@ -226,15 +227,14 @@ def usable_timeout(value: object) -> TypeGuard[int | None]:
 WIZARD_OPTIONS: Final = "NEXT_FRAMEWORK['FORM_WIZARD_BACKEND']['OPTIONS']"
 """Where a report names the `OPTIONS` of the wizard backend."""
 
-_ALIAS: Final = Shape(text, "a non-empty string")
 _MAX_DRAFTS: Final = Shape(count(1), "an integer from 1")
 
-SESSION_OPTIONS: Final = Section({"CACHE_ALIAS": _ALIAS, "MAX_DRAFTS": _MAX_DRAFTS})
+SESSION_OPTIONS: Final = Section({"MAX_DRAFTS": _MAX_DRAFTS})
 """The `OPTIONS` of `SessionFormWizardBackend`, which its reader and its check share."""
 
 CACHE_OPTIONS: Final = Section(
     {
-        "CACHE_ALIAS": _ALIAS,
+        "CACHE_ALIAS": Shape(text, "a non-empty string"),
         "TIMEOUT": Shape(usable_timeout, "an integer from 0 or None"),
         "MAX_DRAFTS": _MAX_DRAFTS,
     }
@@ -259,10 +259,7 @@ def _no_sessions(backend: object) -> ImproperlyConfigured:
 
 
 class _DraftTable(FormWizardBackend):
-    """The drafts of one visitor as one table, capped and pruned on every write.
-
-    A completion is claimed through `cache.add`, the one atomic step a cache offers.
-    """
+    """The drafts of one visitor as one table, capped and pruned on every write."""
 
     _section: Section = SESSION_OPTIONS
 
@@ -271,11 +268,7 @@ class _DraftTable(FormWizardBackend):
         raw = (config or EMPTY).get("OPTIONS", EMPTY)
         options = require(WIZARD_OPTIONS, raw, usable_options, "a dict")
         enforce(WIZARD_OPTIONS, options, self._section)
-        self.cache_alias: str = pick(options, "CACHE_ALIAS", text, _DEFAULTS)
         self.max_drafts: int = pick(options, "MAX_DRAFTS", count(1), _DEFAULTS)
-
-    def _cache(self) -> "BaseCache":
-        return caches[self.cache_alias]
 
     def _max_age(self) -> int | None:
         """Return how long an untouched draft is kept, `None` for no limit."""
@@ -292,7 +285,6 @@ class _DraftTable(FormWizardBackend):
     @contextmanager
     def _locked(self, request: "HttpRequest") -> Iterator[bool]:
         """Hold the table of the visitor for one read and write, True when held."""
-        del request
         yield True
 
     @override
@@ -317,31 +309,6 @@ class _DraftTable(FormWizardBackend):
             return True
 
     @override
-    def claim(
-        self, request: "HttpRequest", storage_id: str, draft: WizardDraft
-    ) -> bool:
-        """Add the claim key of the run at its version, which only one caller adds."""
-        key = self._claim_key(request, storage_id, draft)
-        return bool(self._cache().add(key, value=True, timeout=self._max_age()))
-
-    @override
-    def release(
-        self, request: "HttpRequest", storage_id: str, draft: WizardDraft
-    ) -> None:
-        """Delete the claim key of the run at its version."""
-        self._cache().delete(self._claim_key(request, storage_id, draft))
-
-    def _claim_key(
-        self, request: "HttpRequest", storage_id: str, draft: WizardDraft
-    ) -> str:
-        """Return the cache key that claims the run of `draft` at its version."""
-        session_key = _session_key(request, create=True)
-        if not session_key:
-            raise _no_sessions(self)
-        run = f"{draft.run}:{draft.version}"
-        return f"next_wizard:claim:{session_key}:{storage_id}:{run}"
-
-    @override
     def clear(self, request: "HttpRequest", storage_id: str, run: str) -> None:
         """Drop the draft of `run`, leaving it to expire when another write holds it."""
         stored = self.load(request, storage_id)
@@ -361,7 +328,7 @@ SESSION_DRAFTS_KEY: Final = "_next_wizard"
 
 
 class SessionFormWizardBackend(_DraftTable):
-    """Stores drafts in the request session, claiming completions in the cache.
+    """Stores drafts in the request session.
 
     Concurrent requests of one visitor follow the last write of the session store.
     """
@@ -391,6 +358,7 @@ class CacheFormWizardBackend(_DraftTable):
         """Read `CACHE_ALIAS`, `TIMEOUT` and `MAX_DRAFTS` from `OPTIONS`."""
         super().__init__(config)
         options = cast("Mapping[str, object]", (config or EMPTY).get("OPTIONS", EMPTY))
+        self.cache_alias: str = pick(options, "CACHE_ALIAS", text, _DEFAULTS)
         self._timeout_option: tuple[int | None] | None = (
             (pick(options, "TIMEOUT", usable_timeout, EMPTY),)
             if "TIMEOUT" in options
@@ -402,11 +370,17 @@ class CacheFormWizardBackend(_DraftTable):
         held = self._timeout_option
         return settings.SESSION_COOKIE_AGE if held is None else held[0]
 
+    def _cache(self) -> "BaseCache":
+        return caches[self.cache_alias]
+
     def _key(self, request: "HttpRequest", *, create: bool) -> str:
+        """Return the cache key of the visitor, which never shows the session key."""
         session_key = _session_key(request, create=create)
         if not session_key and create:
             raise _no_sessions(self)
-        return f"next_wizard:{session_key}" if session_key else ""
+        if not session_key:
+            return ""
+        return "next.wizard." + hashlib.sha256(session_key.encode()).hexdigest()
 
     @override
     @contextmanager
@@ -442,7 +416,8 @@ __all__ = [
     "WizardDraft",
     "decode_draft",
     "encode_draft",
-    "step_payload",
+    "posted_digest",
+    "posted_fields",
     "usable_options",
     "usable_timeout",
 ]

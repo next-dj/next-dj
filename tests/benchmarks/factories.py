@@ -70,7 +70,6 @@ def noop_form_handler(**kwargs) -> None:  # pragma: no cover - bench stub
 
 def noop_signal_receiver(sender: object, **kwargs) -> None:  # pragma: no cover
     """No-op Django signal receiver for signal-overhead benchmarks."""
-    del sender
 
 
 def build_component_info(root: Path, name: str = "c") -> ComponentInfo:

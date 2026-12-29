@@ -93,10 +93,16 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - After the backend stores an action target for a name.
    * - ``action_dispatched``
      - Forms
-     - After an action handler runs and its answer is built or fails to render, once per stored wizard step, and once for the last step of a completed run.
+     - After an action handler runs, its work is kept, and its answer is built or fails to render, once per stored wizard step, and once for the last step of a completed run.
+   * - ``action_hook_failed``
+     - Forms
+     - When a commit hook or a rollback hook of an action raises.
+   * - ``action_refused``
+     - Forms
+     - After the rollback of a ``ValidationError`` from a handler, ``on_valid``, or ``done``, when a repeat of a form is turned away, and when a wizard turns away a page that is out of date or could not save its step.
    * - ``form_validation_failed``
      - Forms
-     - When a bound form fails validation during dispatch, or a ``ValidationError`` from a handler, ``on_valid``, or ``done`` refuses it.
+     - When a bound form fails validation during dispatch.
    * - ``wizard_step_submitted``
      - Forms
      - After a ``FormWizard`` step validates and is stored, and for the last step once the run completes.
@@ -105,7 +111,7 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - Once the wizard ``done`` method returned for the final step and the action transaction committed, whatever status its response carries.
    * - ``form_access_denied``
      - Forms
-     - When the access rule of the page tree, the origin page, a dynamic permission hook, or a registered permission on the bound form denies a request, never on the static guard path.
+     - When the access rule of the page tree, the origin page, a dynamic permission hook, a registered permission on the bound form, or a ``PermissionDenied`` from the body of the action denies a request, never on the static guard path.
    * - ``form_backend_loaded``
      - Forms
      - After a form action backend is created from its configuration entry.
@@ -339,6 +345,7 @@ The call waits for the commit of the outermost transaction and never runs when t
 Outside a transaction, in autocommit, it runs at once.
 The save, delete, and many-to-many model signals send the database alias as ``using``, and passing it on makes the hook wait on that database rather than on the default one.
 Inside a transaction the hook runs after ``send`` has returned, so its return value never reaches the caller and an exception it raises surfaces at the commit, while in autocommit it runs and raises inside ``send``.
+A hook registered inside the transaction of a form action is logged instead of raising at the commit, see :ref:`topics-forms-actions-after-commit`.
 
 :func:`~django.db.transaction.on_commit` keeps the hook in the memory of the process until the commit.
 A process that dies between the commit and the hook, or a hook that raises, leaves the change stored and the reaction undone, and nothing retries it.
@@ -353,7 +360,7 @@ The signals that announce something already done, or that observe a response on 
 They are, by area:
 
 - Configuration and pages: ``settings_reloaded`` and ``page_access_denied``.
-- Forms: ``action_dispatched``, ``wizard_step_submitted``, and ``wizard_completed``.
+- Forms: ``action_dispatched``, ``action_hook_failed``, ``action_refused``, ``wizard_step_submitted``, and ``wizard_completed``.
 - Deferred work: ``boundary_failed``, ``boundary_job_started``, ``boundary_job_finished``, ``boundary_jobs_cut``, ``boundary_jobs_hung``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, and ``page_stream_declined``.
 - Dependency loader: ``batch_started`` and ``batch_finished``.
 - Server-sent events: ``sse_stream_opened`` and ``sse_stream_closed``.
@@ -389,7 +396,7 @@ A receiver is an observation point, and its failure should cost an observation r
 A robust send runs every receiver even after one raises.
 ``settings_reloaded`` re-raises the first error once the chain is done, since a settings reload has to reach every manager that cached something from ``NEXT_FRAMEWORK``, and leaving the managers behind a failed receiver holding stale state would be worse than the error itself.
 Every other robust signal logs a raising receiver and drops its error, so an observer never fails the refusal, the committed action, the stream, the navigation, or the publication it watches.
-The form signals and ``page_access_denied`` announce a decision already taken, the form signals a write that has committed, so a receiver can no longer undo it.
+These form signals and ``page_access_denied`` announce a decision or a transaction that is over, so a receiver cannot undo it.
 The realtime signals sent from an event loop, and ``message_published`` from ``apublish``, run their synchronous receivers on ``next.bridge.workers.shared_pool``, which runs the connection checks of a request before and after each call, see :doc:`/content/ref/bridge`.
 A receiver that raises an exception outside ``Exception`` reaches the sender as a ``RuntimeError`` caused by it.
 

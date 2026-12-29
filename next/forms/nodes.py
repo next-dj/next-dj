@@ -18,6 +18,8 @@ from next.forms.manager import (
     resolve_component_anchor,
     resolve_page_anchor,
 )
+from next.forms.passes import WIZARD_FIELD_NAME, shown_token
+from next.forms.runs import RUN_FIELD_NAME, shown_number
 from next.forms.transport import TRANSPORT_ATTR
 from next.forms.uid import ORIGIN_FIELD_NAME, current_origin_path, posted_origin_path
 from next.forms.widgets import bind_component_widgets
@@ -37,6 +39,13 @@ from next.wire import ACTION_ATTR
 
 
 _CSRF_INPUT: Final = '<input type="hidden" name="csrfmiddlewaretoken" value="{}">'
+_HIDDEN_INPUT: Final = '<input type="hidden" name="{}" value="{}">'
+_RUN_INPUT: Final = f'<input type="hidden" name="{RUN_FIELD_NAME}" value="%s">'
+"""The number of the form, whose letters, digits and hyphens need no escaping."""
+
+_IN_PLACE: Final = frozenset({"", "_self"})
+"""The `target` values that let the answer take the place of the page."""
+
 _FORM: Final = "form"
 _WIZARD: Final = "wizard"
 
@@ -47,6 +56,7 @@ if TYPE_CHECKING:
     from django.template.base import FilterExpression
 
     from next.forms.backends import ActionMeta
+    from next.forms.wizard import FormWizard
     from next.interpolation import Interpolation
 
 
@@ -110,6 +120,7 @@ class FormNode(template.Node):
         self.nodelist = nodelist
         self.attrs = attrs
         self.partial_attrs = partial_attrs or {}
+        self._target = dict(attrs).get("target")
 
     def has_partial_attr(self, attr: str) -> bool:
         """Return True when the tag compiled the given `data-next-*` attribute."""
@@ -127,23 +138,39 @@ class FormNode(template.Node):
             raise ImproperlyConfigured(msg)
         return cast("HttpRequest", request)
 
-    @staticmethod
-    def _build_hidden_inputs(request: "HttpRequest") -> str:
-        """Build the CSRF and origin hidden inputs, omitting a deferred CSRF token.
+    def _build_hidden_inputs(
+        self,
+        context: template.Context,
+        request: "HttpRequest",
+        meta: "ActionMeta | None",
+        wizard: "FormWizard | None",
+    ) -> str:
+        """Build the CSRF, origin and run inputs, omitting a deferred CSRF token.
 
         Without the field Django reads the token from the header the runtime sends.
         """
         inputs: list[str] = []
         if not token_deferred(request):
             inputs.append(format_html(_CSRF_INPUT, get_token(request)))
-        inputs.append(
-            format_html(
-                '<input type="hidden" name="{}" value="{}">',
-                ORIGIN_FIELD_NAME,
-                posted_origin_path(request) or current_origin_path(request),
-            )
-        )
+        origin = posted_origin_path(request) or current_origin_path(request)
+        inputs.append(format_html(_HIDDEN_INPUT, ORIGIN_FIELD_NAME, origin))
+        shown = None if wizard is None else shown_token(wizard)
+        if shown is not None:
+            inputs.append(format_html(_HIDDEN_INPUT, WIZARD_FIELD_NAME, shown))
+        elif self._runs_once(context, meta):
+            uid = None if meta is None else meta.uid
+            inputs.append(_RUN_INPUT % shown_number(request, uid))
         return "\n".join(inputs)
+
+    def _runs_once(self, context: template.Context, meta: "ActionMeta | None") -> bool:
+        """Whether the form carries a number, so a second press repeats the first.
+
+        A form that answers into another window stays on the screen for a new press.
+        """
+        if meta is not None and meta.repeatable:
+            return False
+        target = self._target
+        return target is None or str(target.resolve(context)).lower() in _IN_PLACE
 
     def _opening_tag(
         self,
@@ -232,7 +259,9 @@ class FormNode(template.Node):
         opening_tag = self._opening_tag(
             context, resolved_action_url, meta, form_instance
         )
-        hidden_inputs = self._build_hidden_inputs(request)
+        hidden_inputs = self._build_hidden_inputs(
+            context, request, meta, wizard_instance
+        )
 
         push_kwargs: dict[str, object] = {_FORM: form_instance}
         if wizard_instance is not None:

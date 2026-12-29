@@ -327,7 +327,8 @@ Shaping
 
 ``FormShaper`` is the default ``ResponseShaper`` of every form backend, named by the ``OPTIONS["SHAPER"]`` entry of ``FORM_ACTION_BACKENDS``.
 Its ``shape`` answers a partial request through ``shape_partial`` and a plain one with ``None``, so the backend serves the full page.
-Its ``validate`` answers a submission whose ``X-Next-Validate`` header names fields with a form morph envelope and any other with ``None``.
+Its ``partial`` is true for a request the client runtime sent.
+Its ``validating`` is true for a submission whose ``X-Next-Validate`` header names fields, and its ``validate`` answers that one with a form morph envelope.
 A project that shapes form responses differently names its own class under ``OPTIONS["SHAPER"]``, and a subclass of ``FormShaper`` keeps the patch envelopes for what it does not change.
 A custom backend that overrides ``shape_response`` without calling ``super().shape_response`` or ``self.shaper.shape`` serves a full page to a partial request, which the :checkcode:`next.partial.W002` check warns about.
 See :doc:`forms` for the protocol and :doc:`settings` for the option.

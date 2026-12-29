@@ -102,6 +102,7 @@ class ActionMeta:
     guard: ActionGuard | None = None
     public: bool = False
     requires_runtime: bool = False
+    repeatable: bool = False
     transport: "Transport" = "http"
     atomic: AtomicOverride | None = None
 
@@ -138,6 +139,8 @@ class ActionRegistration:
     """Whether the action is declared open to everyone its origin page admits."""
     requires_runtime: bool = False
     """Whether every form posting here submits through the client runtime."""
+    repeatable: bool = False
+    """Whether each press is an action of its own, so the form carries no number."""
     transport: "Transport" = "http"
     """Whether the action also answers through a tunnel, `"any"`, or HTTP alone."""
     atomic: AtomicOverride | None = None
@@ -170,6 +173,18 @@ class ResponseShaper(Protocol):
     ) -> "HttpResponseBase | None":
         """Return the response for one outcome, `None` to leave it to the default."""
 
+    def partial(self, request: "HttpRequest") -> bool:
+        """Whether the answer to `request` patches its page rather than replaces it.
+
+        A body kept for a repeat goes back only to a request that answers the same.
+        """
+
+    def validating(self, request: "HttpRequest") -> bool:
+        """Whether `request` asks for a validate-only pass, which runs no action.
+
+        Such a pass claims no number of its form, so a check never meets a submission.
+        """
+
     def validate(
         self,
         backend: "FormActionBackend",
@@ -179,8 +194,8 @@ class ResponseShaper(Protocol):
         action_name: str,
         uid: str,
         wizard: "FormWizard | None",
-    ) -> "HttpResponse | None":
-        """Return the answer of a validate-only pass, `None` when none was asked."""
+    ) -> "HttpResponse":
+        """Return the answer of the validate-only pass `validating` found."""
 
 
 def _load_shaper(dotted: object) -> ResponseShaper:
@@ -212,7 +227,8 @@ def _load_shaper(dotted: object) -> ResponseShaper:
             return shaper
     msg = (
         f"OPTIONS['SHAPER'] {dotted!r} of a form action backend is not a "
-        "ResponseShaper class, whose instances define shape() and validate()."
+        "ResponseShaper class, whose instances define shape(), partial(), "
+        "validating() and validate()."
     )
     raise ImproperlyConfigured(msg)
 
@@ -271,7 +287,6 @@ class FormActionBackend(ABC):
 
         A `page_path` lookup returns that path's meta or the shared fallback only.
         """
-        del action_name, page_path
         return None
 
     def iter_actions(self) -> "Iterable[ActionMeta]":
@@ -294,7 +309,7 @@ class FormActionBackend(ABC):
 
     def restore(self, snapshot: object) -> None:
         """Put back the actions captured by a token from `snapshot`."""
-        del snapshot
+        return
 
     def render_invalid_page(
         self,
@@ -312,7 +327,6 @@ class FormActionBackend(ABC):
         The `request` is a GET visit of the page, so the posted values are in `form`
         alone. The `uid` names the dispatched action, which a component may declare.
         """
-        del request, action_name, form, page_file_path, url_kwargs, overrides, uid
         return ""
 
     def shape_response(
@@ -341,6 +355,7 @@ def _action_meta(registration: ActionRegistration, uid: str) -> ActionMeta:
         guard=registration.guard,
         public=registration.public,
         requires_runtime=registration.requires_runtime,
+        repeatable=registration.repeatable,
         transport=registration.transport,
         atomic=registration.atomic,
     )

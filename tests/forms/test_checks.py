@@ -25,6 +25,7 @@ from next.forms.checks import (
     check_form_action_collisions,
     check_form_action_shapers,
     check_form_anchor_files,
+    check_form_run_backend,
     check_form_wizard_backend,
     check_form_wizard_sessions,
     check_form_wizard_steps,
@@ -46,7 +47,7 @@ from next.forms.manager import FormActionManager, form_action_manager
 from next.forms.registration import registration_diagnostics
 from next.forms.signals import action_registered
 from next.permissions.access import declare_public, require_login
-from tests.support import routed, write_page
+from tests.support import check_ids, routed, write_page
 from tests.support.access import login_required_setting
 from tests.support.checks import written
 from tests.support.forms import DECLINING_SHAPER, DecliningShaper, serve_form_backends
@@ -617,6 +618,21 @@ class TestCheckFormWizardBackend:
             [error] = check_form_wizard_backend()
         assert "['MAX_DRAFTS'] must be" in error.msg
 
+    @pytest.mark.parametrize(
+        ("backend", "expected"),
+        [
+            ("next.forms.SessionFormWizardBackend", ["next.conf.E001"]),
+            ("tests.support.wizard.ProjectSessionBackend", []),
+        ],
+    )
+    def test_an_option_the_bundled_backend_does_not_read(
+        self, backend: str, expected: list[str]
+    ) -> None:
+        """A backend of a project may read options its base does not know."""
+        entry = {"BACKEND": backend, "OPTIONS": {"CACHE_ALIAS": "default"}}
+        with written({"FORM_WIZARD_BACKEND": entry}):
+            assert check_ids(check_form_wizard_backend()) == expected
+
     def test_the_options_of_another_backend_are_its_own(self) -> None:
         entry = {"BACKEND": "tests.support.wizard.CountingWizardBackend", "OPTIONS": 1}
         with written({"FORM_WIZARD_BACKEND": entry}):
@@ -656,6 +672,60 @@ class TestCheckFormWizardBackend:
         assert len(errors) == 1
         assert errors[0].id == "next.forms.E018"
         assert "FormWizardBackend" in errors[0].msg
+
+
+class TestCheckFormRunBackend:
+    """A `FORM_RUN_BACKEND` entry that serves no form is reported down to its class."""
+
+    @pytest.mark.parametrize(
+        ("framework", "expected"),
+        [
+            pytest.param({}, [], id="absent"),
+            pytest.param("garbage", [], id="no-framework"),
+            pytest.param({"FORM_RUN_BACKEND": []}, ["next.forms.E037"], id="no-dict"),
+            pytest.param({"FORM_RUN_BACKEND": {}}, ["next.forms.E038"], id="no-path"),
+            pytest.param(
+                {"FORM_RUN_BACKEND": {"BACKEND": "no.such.Module"}},
+                ["next.forms.E039"],
+                id="no-import",
+            ),
+            pytest.param(
+                {"FORM_RUN_BACKEND": {"BACKEND": "next.forms.CacheFormWizardBackend"}},
+                ["next.forms.E040"],
+                id="another-base",
+            ),
+            pytest.param(
+                {"FORM_RUN_BACKEND": {"BACKEND": "next.forms.CacheFormRunBackend"}},
+                [],
+                id="bundled",
+            ),
+        ],
+    )
+    def test_the_entry(self, framework: object, expected: list[str]) -> None:
+        with written(framework):
+            assert check_ids(check_form_run_backend()) == expected
+
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            pytest.param({"WAIT": 1.5, "LEASE": 60}, [], id="fits"),
+            pytest.param([], ["next.conf.E005"], id="no-dict"),
+            pytest.param({"LEASE": 0, "WAIT": -1}, ["next.conf.E005"] * 2, id="shape"),
+            pytest.param({"RETRY_AFTER": 1}, ["next.conf.E001"], id="unknown"),
+        ],
+    )
+    def test_the_options_of_the_bundled_backend(
+        self, options: object, expected: list[str]
+    ) -> None:
+        entry = {"BACKEND": "next.forms.CacheFormRunBackend", "OPTIONS": options}
+        with written({"FORM_RUN_BACKEND": entry}):
+            assert check_ids(check_form_run_backend()) == expected
+
+    def test_a_backend_of_a_project_reads_options_of_its_own(self) -> None:
+        backend = "tests.forms.test_submissions.Impatient"
+        entry = {"BACKEND": backend, "OPTIONS": {"TABLE": "runs"}}
+        with written({"FORM_RUN_BACKEND": entry}):
+            assert check_form_run_backend() == []
 
 
 def _without_sessions(installed_apps: list[str]) -> list[str]:

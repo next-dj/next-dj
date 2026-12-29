@@ -21,7 +21,12 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 from django.utils import timezone
 
-from next.identity import session_user, stored_session
+from next.identity import (
+    session_alive,
+    session_store_class,
+    session_user,
+    stored_session,
+)
 from next.realtime import access as access_module
 from next.realtime.access import Access, AccessCheck, Liveness, _Request
 from next.realtime.limits import heartbeat_seconds
@@ -32,7 +37,15 @@ _CACHE = "django.contrib.sessions.backends.cache"
 _CACHED_DB = "django.contrib.sessions.backends.cached_db"
 _FILE = "django.contrib.sessions.backends.file"
 _SIGNED = "django.contrib.sessions.backends.signed_cookies"
-_ENGINES = ("django.contrib.sessions.backends.db", _CACHE, _CACHED_DB, _FILE, _SIGNED)
+_ENGINES = (
+    "django.contrib.sessions.backends.db",
+    _CACHE,
+    _CACHED_DB,
+    _FILE,
+    _SIGNED,
+    "tests.realtime.hashed.db",
+    "tests.realtime.hashed.cached",
+)
 
 
 @pytest.mark.parametrize(("value", "expected"), [(5, 5.0), (0.5, 0.5)])
@@ -485,6 +498,19 @@ def test_stored_session_of_a_row_deleted_after_the_load_is_gone() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("engine", ["db", "cached_db"])
+def test_a_session_whose_row_was_deleted_is_gone(engine: str) -> None:
+    with override_settings(SESSION_ENGINE=f"django.contrib.sessions.backends.{engine}"):
+        session = session_store_class()()
+        session.create()
+        key = session.session_key
+        assert stored_session(key) is not None
+        Session.objects.filter(session_key=key).delete()
+        assert stored_session(key) is None
+        assert not session_alive(key)
+
+
+@pytest.mark.django_db(transaction=True)
 def test_stored_session_of_an_expired_row_is_gone_and_left_in_place() -> None:
     session = SessionStore()
     session.create()
@@ -639,7 +665,7 @@ def test_stored_session_of_an_expired_signed_cookie_is_gone() -> None:
 
 
 def _gone(key: str) -> None:
-    del key
+    pass
 
 
 def _read(key: str, reload, *, force: bool = False) -> _Request:
@@ -701,7 +727,7 @@ def test_a_failed_liveness_read_is_retried_by_the_next_caller(
 
 class _Unheard(Future[object]):
     def add_done_callback(self, fn: object) -> None:
-        del fn
+        pass
 
 
 def test_a_caller_woken_before_a_failed_read_is_dropped_reads_again(

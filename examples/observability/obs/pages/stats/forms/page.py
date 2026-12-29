@@ -17,3 +17,9 @@ def dispatched() -> list[tuple[str, int]]:
 def validation_failed() -> list[tuple[str, int]]:
     """Return per-action validation failure counts."""
     return metrics.top_by_kind("forms.validation_failed")
+
+
+@context("refused")
+def refused() -> list[tuple[str, int]]:
+    """Return per-action counts of valid forms the server turned down."""
+    return metrics.top_by_kind("forms.action_refused")

@@ -126,7 +126,8 @@ Override ``shape_response`` to change the envelope without touching the HTML, fo
            return response
 
 ``outcome.kind`` discriminates the pipeline outcomes, so the handler-result and wizard-advance envelopes stay default.
-``ActionOutcomeKind.INVALID`` only ever represents a failed validation.
+``ActionOutcomeKind.INVALID`` represents a form that comes back with errors, from its validation, from a refusal of the action, or from a repeat that is turned away.
+A repeat of a form whose first press is still under way is an ``ActionOutcomeKind.RUNNING`` of its own, see :ref:`topics-forms-actions-repeats`.
 A valid submission whose handler returns ``None`` leaves the pipeline as a ``RESULT`` outcome.
 Its default envelope re-renders the origin without re-entering ``shape_response``, so the 422 override never touches successful submissions.
 Override ``render_invalid_page`` instead when only the error HTML changes and the envelope stays as shipped, keeping its keyword-only ``uid`` parameter, which every caller passes.
@@ -165,7 +166,7 @@ A from-scratch backend overrides the hook so its actions participate in checks s
 
 The fragment shows only the storage and the hook.
 A from-scratch backend also implements the abstract methods ``register_action``, ``get_action_url``, ``generate_urls``, and ``dispatch``, which fill and consume ``self._metas``.
-The yielded values carry the required ``name``, ``uid``, ``file_path``, and ``scope`` fields, the target, and the access ``guard``, the same ``ActionMeta`` ``get_meta`` returns.
+The yielded values carry the required ``name``, ``uid``, ``file_path``, and ``scope`` fields, the target, the access ``guard``, and the ``repeatable`` flag, the same ``ActionMeta`` ``get_meta`` returns.
 
 Mount a view of your own
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -174,6 +175,9 @@ A backend whose ``generate_urls`` mounts its own view wraps it as the bundled vi
 It applies ``next.transactions.skip_atomic_requests`` to the final callable, after every decorator, so ``ATOMIC_REQUESTS`` leaves it alone.
 A ``dispatch`` that delegates to ``FormActionDispatch.dispatch`` opens no transaction of its own, since the pipeline opens the one ``atomic_scope`` names once the access checks pass.
 Only a backend that runs the handler itself opens that transaction, through ``request_atomic(atomic_scope(request, RequestKind.ACTION, meta.atomic))``.
+It wraps that block as ``block_hooks(request_atomic(scope), failed)`` of ``next.transactions``, so ``on_rollback`` works in the handler and a commit hook that raises leaves the answer alone, see :doc:`/content/ref/transactions`.
+Entered with ``as block``, it tells through ``block.undone`` whether the handler returned over work that is rolled back, and the backend then sends no success signal and no success message.
+Such a backend claims no number of a form either, so a form sent twice runs its handler twice.
 
 .. code-block:: python
    :caption: notes/backends.py

@@ -13,7 +13,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIRequest
 
 from next.conf.shapes import positive_number
-from next.identity import hold_session, request_subject
+from next.identity import hold_session, request_subject, session_key
 from next.partial.sse import PatchStreamWriter, sse_heartbeat_seconds
 from next.partial.stream import StreamEnd, StreamHello, StreamSkip, stream_hello
 
@@ -146,13 +146,13 @@ class TopicStream(PatchStreamWriter):
         self.topics = selected
         self._single = len(selected) == 1
         self._subscription_timeout = interval
-        session_key = _session_key(request)
+        key = session_key(request)
         hold_session(request)
         self._user = getattr(request, "user", None)
         self._access = AccessCheck(
             selected,
             authorizer=self._authorize,
-            session_key=session_key,
+            session_key=key,
             user=self._user,
             interval=interval,
         )
@@ -449,12 +449,6 @@ class _NoAsyncItems:
 
     async def __anext__(self) -> TopicItem:
         raise StopAsyncIteration
-
-
-def _session_key(request: HttpRequest) -> str | None:
-    """Return the request's persisted session key, read without loading the session."""
-    key = getattr(getattr(request, "session", None), "session_key", None)
-    return key if isinstance(key, str) and key else None
 
 
 def _imported(path: str, kind: str) -> Callable[..., Any]:

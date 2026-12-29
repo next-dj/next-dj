@@ -96,7 +96,6 @@ class TicketIntrospectionView(View):
 
         A gateway outside Python cannot run the transform, so the default refuses.
         """
-        del claims, user, expires_in
         return None
 
     def post(self, request: HttpRequest) -> JsonResponse:

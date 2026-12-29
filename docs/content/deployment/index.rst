@@ -73,8 +73,10 @@ What each feature asks of the host
      - An ASGI server with a WebSocket library, such as ``uvicorn[standard]``, a proxy that forwards ``Upgrade``, and under the default ticket binding a session engine that stores sessions on the server, see :doc:`/content/howto/stream-over-websockets`.
    * - Realtime across processes or hosts
      - Redis, through the ``broker`` extra and ``RedisBroker``, see :doc:`/content/howto/fan-out-across-processes-with-redis`.
+   * - A form that runs once when it is sent twice
+     - A cache shared by every process, see :ref:`deployment-checklist-form-claims`.
    * - Form wizards
-     - A session or cache store shared by every worker, see :doc:`checklist`.
+     - A session or cache store shared by every worker for the drafts and a shared cache for the claims, see :doc:`checklist`.
 
 A serverless host serves pages and client-trip boundaries, while streaming depends on its invoke mode, see :ref:`deployment-serverless`.
 

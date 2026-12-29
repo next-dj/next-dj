@@ -307,9 +307,13 @@ def test_resolve_claims_unimportable_or_non_callable_reference_is_a_bad_ticket(
         resolve_claims(claims)
 
 
-_STORED = tuple(
-    f"django.contrib.sessions.backends.{name}"
-    for name in ("db", "cache", "cached_db", "file")
+_STORED = (
+    *(
+        f"django.contrib.sessions.backends.{name}"
+        for name in ("db", "cache", "cached_db", "file")
+    ),
+    "tests.realtime.hashed.db",
+    "tests.realtime.hashed.cached",
 )
 _SIGNED = "django.contrib.sessions.backends.signed_cookies"
 
@@ -362,7 +366,6 @@ def _respond(view, cookie: str | None) -> tuple[HttpResponse, str | None]:
 def test_ticket_for_an_established_session_keeps_the_cookie_it_binds(
     any_engine: str,
 ) -> None:
-    del any_engine
     _response, cookie = _respond(_write_session, None)
     assert cookie is not None
     response, held = _respond(_issue, cookie)
@@ -376,7 +379,6 @@ def test_ticket_for_an_established_session_keeps_the_cookie_it_binds(
 def test_ticket_without_a_live_session_binds_the_cookie_it_sets(
     stored_engine: str, cookie: str | None
 ) -> None:
-    del stored_engine
     response, held = _respond(_issue, cookie)
     assert held is not None
     assert held != cookie

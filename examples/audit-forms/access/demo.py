@@ -9,6 +9,7 @@ from access.services import create_access_request
 
 WIZARD_ACTION = "access_request_wizard"
 REQUESTERS = 8
+SELF_APPROVERS = (2, 7)
 TEAMS = ("Computing", "Compilers", "Networks", "Storage")
 PROJECTS = ("engine", "ledger", "atlas")
 
@@ -25,7 +26,7 @@ def _backend(kind: str, step: str, **fields: object) -> AuditEntry:
 
 
 def _signal(kind: str, **fields: object) -> AuditEntry:
-    """Build a row a signal receiver writes, which never sees the step."""
+    """Build a row a signal receiver writes, which sees a step only on a refusal."""
     return AuditEntry(
         action_name=WIZARD_ACTION, kind=kind, source=AuditEntry.SOURCE_SIGNAL, **fields
     )
@@ -48,7 +49,8 @@ def _file(number: int) -> AccessRequest:
 def _journey(number: int) -> list[list[AuditEntry]]:
     """Return the POSTs of one requester, each as the rows it leaves in both channels.
 
-    Every third requester first fails validation and every fourth one is denied once.
+    Every third requester first fails validation, every fourth one is denied once and
+    every fifth one first names themselves as the approver and is refused.
     """
     posts: list[list[AuditEntry]] = []
     if number % 3 == 0:
@@ -76,6 +78,24 @@ def _journey(number: int) -> list[list[AuditEntry]]:
                     AuditEntry.KIND_ACCESS_DENIED,
                     access_layer="view",
                     access_reason="denied",
+                ),
+            ]
+        )
+    if number in SELF_APPROVERS:
+        posts.append(
+            [
+                _backend(AuditEntry.KIND_REQUEST_STARTED, "approval"),
+                _signal(
+                    AuditEntry.KIND_REFUSED,
+                    step="approval",
+                    error_count=1,
+                    field_names=["approver_email"],
+                ),
+                _backend(
+                    AuditEntry.KIND_DISPATCHED,
+                    "approval",
+                    response_status=200,
+                    payload={"redirect": ""},
                 ),
             ]
         )

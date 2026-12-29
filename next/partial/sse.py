@@ -424,7 +424,6 @@ class PatchStreamWriter(EventWriter["EventItem"]):
 
         The writer adds it to the codec's frame, so every protocol backend carries it.
         """
-        del frame
         return None
 
 
