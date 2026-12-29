@@ -175,7 +175,7 @@ A backend whose ``generate_urls`` mounts its own view wraps it as the bundled vi
 It applies ``next.transactions.skip_atomic_requests`` to the final callable, after every decorator, so ``ATOMIC_REQUESTS`` leaves it alone.
 A ``dispatch`` that delegates to ``FormActionDispatch.dispatch`` opens no transaction of its own, since the pipeline opens the one ``atomic_scope`` names once the access checks pass.
 Only a backend that runs the handler itself opens that transaction, through ``request_atomic(atomic_scope(request, RequestKind.ACTION, meta.atomic))``.
-It wraps that block as ``block_hooks(request_atomic(scope), failed)`` of ``next.transactions``, so ``on_rollback`` works in the handler and a commit hook that raises leaves the answer alone, see :doc:`/content/ref/transactions`.
+It wraps that block as ``HookedBlock(request_atomic(scope), failed)`` of ``next.transactions``, so ``on_rollback`` works in the handler and a commit hook that raises leaves the answer alone, see :doc:`/content/ref/transactions`.
 Entered with ``as block``, it tells through ``block.undone`` whether the handler returned over work that is rolled back, and the backend then sends no success signal and no success message.
 Such a backend claims no number of a form either, so a form sent twice runs its handler twice.
 

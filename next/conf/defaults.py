@@ -9,7 +9,7 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
-from next.wire import NAV_ATTR
+from next.wire import NAV_ATTR, PLACE_HEADER
 
 
 if TYPE_CHECKING:
@@ -193,7 +193,7 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
                     "STORAGE": "next.defer.InlineStorage",
                     "SEAL": "next.defer.SignedSeal",
                     "BINDING": "auto",
-                    "CARRIER": "header",
+                    "CARRIER": PLACE_HEADER,
                     "MAX_AGE": 600,
                     "MAX_BYTES": 2048,
                     "MAX_STORED_BYTES": 65536,

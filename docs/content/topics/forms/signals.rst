@@ -230,9 +230,13 @@ The payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwarg
 .. code-block:: python
    :caption: notes/signals.py
 
+   import logging
+
    from django.dispatch import receiver
 
    from next.forms.signals import action_refused
+
+   logger = logging.getLogger("notes.refusals")
 
    @receiver(action_refused)
    def record_refusal(sender, *, action_name, step, error, **kwargs) -> None:

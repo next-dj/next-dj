@@ -9,7 +9,7 @@ from next.introspect import defining_file
 from next.transactions import AtomicMode, AtomicOverride
 
 from .backends import ActionRegistration
-from .base import Form, compute_scope, declared, is_self_registered
+from .base import Form, action_options, compute_scope, is_self_registered
 from .guards import ActionGuard, build_action_guard, form_guard, joined_guard
 from .manager import form_action_manager
 from .registration import registration_diagnostics
@@ -73,7 +73,7 @@ def _register_handler(
             (func.__qualname__, str(scope))
         )
         return
-    runs = declared(form_class, options, f"@action {func.__qualname__!r}")
+    runs = action_options(form_class, options, f"@action {func.__qualname__!r}")
     form_action_manager.register_action(
         ActionRegistration(
             name=spec.name,

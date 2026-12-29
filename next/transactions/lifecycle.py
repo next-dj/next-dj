@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Final
 
 from next.lifecycle import Share
 
-from .hooks import block_hooks
+from .hooks import HookedBlock
 from .policy import atomic_scope, request_atomic, safe_aliases
 from .savepoints import keep_savepoints
 
@@ -39,7 +39,7 @@ class _Atomic:
         """
         self._kept = keep_savepoints()
         scope = atomic_scope(call.request, call.kind, override)
-        self._atomic = block_hooks(request_atomic(scope))
+        self._atomic = HookedBlock(request_atomic(scope))
 
     def __enter__(self) -> None:
         """Keep the savepoint guards, then open the transaction."""

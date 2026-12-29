@@ -1,11 +1,15 @@
+from pathlib import Path
+
 import pytest
 from django.contrib.auth import get_user_model
+from django.test import override_settings
 
 from next.partial.headers import CONTENT_TYPE, VALIDATE
 from next.partial.signals import field_validated
 from next.testing import NextClient, envelope_of
-from tests.support import CountingWizardBackend, action_uid
+from tests.support import CountingWizardBackend, action_uid, routed
 from tests.support.errors import fail_call
+from tests.support.pages import loaded_page
 
 
 User = get_user_model()
@@ -15,8 +19,51 @@ _VALIDATE_HEADER = f"HTTP_{VALIDATE.upper().replace('-', '_')}"
 pytestmark = pytest.mark.django_db
 
 
+_FLAG_PAGE = """
+from django import forms
+
+from next.forms import Form
+from next.pages import context, page
+
+page.public()
+
+
+@context("flag", serialize=True)
+def flag():
+    return 1
+
+
+class FlagForm(Form):
+    title = forms.CharField(max_length=5)
+
+    def on_valid(self):
+        return None
+"""
+
+
 class _ForeignSender:
     """A sender no validate pass ever sends under."""
+
+
+@pytest.mark.parametrize(
+    ("headers", "carried"),
+    [({}, [{"flag": 1}]), ({VALIDATE: "title"}, [])],
+    ids=["send", "blur"],
+)
+def test_only_a_send_carries_the_client_context(
+    tmp_path: Path, headers: dict[str, str], carried: list[object]
+) -> None:
+    body = '{% zone "box" %}{{ flag }}{% form "flag_form" %}{{ form }}{% endform %}'
+    with override_settings(BASE_DIR=tmp_path):
+        loaded_page(tmp_path, _FLAG_PAGE)
+        (tmp_path / "template.djx").write_text(f"{body}{{% endzone %}}")
+    with routed(tmp_path):
+        answer = NextClient().post_action(
+            "flag_form", {"title": ""}, origin="/", partial="box", headers=headers
+        )
+    ops = answer.json()["ops"]
+    assert ops[0]["op"] == "morph"
+    assert [op["data"] for op in ops if op["op"] == "context"] == carried
 
 
 @pytest.fixture()

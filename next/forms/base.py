@@ -77,8 +77,7 @@ type PermissionOutcome = bool | HttpResponse | None
 type ActionAnswer = HttpResponseBase | str | Model | None
 """What an action, `on_valid` and `on_invalid` may return, as the dispatcher reads it.
 
-A string is the body, a model instance redirects to its `get_absolute_url()`, and `None`
-shows the page again.
+A string is the body, a model leads to its `get_absolute_url()`, `None` to the page.
 """
 
 
@@ -305,7 +304,7 @@ def meta_value(cls: object, name: str, default: object = None) -> object:
 
 
 @dataclass(frozen=True, slots=True)
-class Declared:
+class ActionOptions:
     """How an action runs, as its options or the `Meta` of its form state it."""
 
     requires_runtime: bool
@@ -314,9 +313,9 @@ class Declared:
     atomic: AtomicOverride | None
 
 
-def declared(
+def action_options(
     cls: object, options: Mapping[str, object] = EMPTY, owner: str = ""
-) -> Declared:
+) -> ActionOptions:
     """Return how an action of the form `cls` runs, an option of `owner` over `Meta`.
 
     A factory in place of `cls` states nothing, as only a request builds its class. A
@@ -329,7 +328,7 @@ def declared(
             return options.get(name, default), owner
         return meta_value(form, name, default), f"Meta.{name} of {form.__qualname__!r}"
 
-    return Declared(
+    return ActionOptions(
         requires_runtime=bool(stated("requires_runtime", default=False)[0]),
         repeatable=bool(stated("repeatable", default=False)[0]),
         transport=checked_transport(*stated("transport", "http")),
@@ -349,10 +348,8 @@ def _declared_success_url(cls: type) -> str | None:
 
 def format_success_message(cls: type, cleaned_data: dict[str, Any]) -> str:
     """Interpolate Meta.success_message over cleaned_data, empty when undeclared."""
-    template = getattr(getattr(cls, "Meta", None), "success_message", "")
-    if not template:
-        return ""
-    return str(template) % cleaned_data
+    template = meta_value(cls, "success_message")
+    return str(template) % cleaned_data if template else ""
 
 
 def is_self_registered(cls: type) -> bool:
@@ -383,7 +380,7 @@ def _register_form_class(cls: type, file_path: str) -> None:
     setattr(cls, _SELF_REGISTERED_ATTR, True)
     scope, name, file_path = gate
     guard, public = meta_policy(cls)
-    runs = declared(cls)
+    runs = action_options(cls)
     form_action_manager.register_action(
         ActionRegistration(
             name=name,
@@ -472,12 +469,17 @@ class _InvalidHook:
         super().__init_subclass__(**kwargs)
         cls._has_on_invalid = stamp_hook_flag(_InvalidHook.on_invalid, cls.on_invalid)
 
-    def on_invalid(self) -> ActionAnswer:
-        """Answer a submission that failed, `None` leaving it to the response shaper.
+    if TYPE_CHECKING:
+        # An override names what it reads, so a type checker takes any parameters.
+        on_invalid: Callable[..., ActionAnswer]
+    else:
 
-        It runs after the action transaction closed, so its writes stand on their own.
-        """
-        return None
+        def on_invalid(self) -> ActionAnswer:
+            """Answer a failed submission, `None` leaving it to the response shaper.
+
+            It runs after the transaction closed, so its writes stand on their own.
+            """
+            return None
 
 
 class _InitialSource(Protocol):
@@ -571,7 +573,7 @@ class BaseModelForm(FormKwargsHook, _PermissionHooks, _InvalidHook, _DjangoModel
 
         A URL that captures no such kwarg is a 404, so the form never runs as a create.
         """
-        spec = getattr(getattr(cls, "Meta", None), "instance_from_url", None)
+        spec = meta_value(cls, "instance_from_url")
         if not spec:
             return {}
         lookup = _instance_lookup_from_spec(spec, url_kwargs)

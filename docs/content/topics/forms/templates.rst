@@ -90,6 +90,7 @@ An answer in another window
 
 ``target`` decides whether the form carries a number.
 A form whose answer opens elsewhere, as with ``target="_blank"``, stays on the screen for the next press, so the tag writes no ``_next_form_number`` and each press runs the action.
+``target="_top"`` and ``target="_parent"`` count as such a target too, outside a frame included.
 ``target="_self"`` and a form without ``target`` keep the number.
 
 A button with ``formtarget`` opens the answer of a form that carries a number.

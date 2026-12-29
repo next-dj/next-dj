@@ -301,12 +301,15 @@ export class Wire {
   // row. Every request reports its answer here and every background or speculative one
   // holds back while it is open.
   readonly #breakers = new Map<string, [until: number, strikes: number]>();
-  // The number each form was sent under last, as a refresh may replace the one its markup
-  // shows. It goes out again without an answer, or while the action answered leaves.
-  readonly #sent = new Map<string, [number: string, act?: Act | undefined]>();
+  // The number of the last send of each form that is over, as a refresh may replace the one
+  // its markup shows. It goes out again without an answer, or while the answered one leaves.
+  readonly #sent = new Map<
+    string | undefined,
+    [number: string, act?: Act | undefined]
+  >();
   // The numbers with an answer, so a form that still shows one draws the next. One drawn
   // here goes with its send instead, as no markup shows it and a page left open draws many.
-  readonly #spent = new Set<string>();
+  readonly #spent = new Set<string | undefined>();
   /** Harness seam, absent from the shipped bundles: abort everything, drop all state. */
   declare _reset: () => void;
 
@@ -545,8 +548,11 @@ export class Wire {
     // which is for whatever is on screen as it leaves.
     if (page) locate();
     // An abortable POST (inline validation) queues like a safe GET, taking no lock.
+    const queued = safe || request.abortable;
     let unlock: (() => void) | undefined;
-    if (!safe && !request.abortable && request.uid) {
+    // The number of an earlier send or of the markup, empty for one drawn here.
+    let again: string | false | undefined;
+    if (!queued && request.uid) {
       // A second submit is dropped while busy, so a double click sends one fetch.
       const busy = this.#busy.get(lock);
       if (busy) {
@@ -555,10 +561,12 @@ export class Wire {
           for (const resume of busy.splice(0)) resume(false);
         if (!(await new Promise<boolean>((resume) => busy.push(resume))))
           return none("dropped");
+        // Asked for before the one ahead of it ended, so it repeats no send.
+        if (request.form) again = "";
       }
       TEST: if (!this.#active()) return none("dropped");
       const waiters = busy ?? [];
-      if (!busy) this.#busy.set(lock, waiters);
+      this.#busy.set(lock, waiters);
       unlock = () => {
         const next = waiters.shift();
         if (next) next(true);
@@ -566,9 +574,7 @@ export class Wire {
       };
     }
     if (!page) locate();
-    const { queue } = request;
-    const background = !!request.background;
-    const queued = safe || !!request.abortable;
+    const { queue, background } = request;
     const entry = queued && (queue ?? request.zone) ? new AbortController() : undefined;
     const claiming = queued && !queue;
     const held = new Map<string, (fault?: string | null) => void>();
@@ -610,7 +616,6 @@ export class Wire {
     };
     let fault: string | null | undefined;
     let number: string | undefined;
-    let drawn: string | undefined;
     try {
       for (const zone of zones) {
         const at = pages.get(zone) ?? page;
@@ -656,21 +661,19 @@ export class Wire {
           });
         }
       }
-      // The server runs an action once per number. Set under the lock, so a submit that
-      // waited for it learns how the one before ended. A form without the field stays so.
-      const { body, form = "" } = request;
+      // The server runs an action once per number. A form without the field stays so.
+      const { body, form } = request;
       const shown = body instanceof FormData && body.get(NUMBER_FIELD);
       if (typeof shown === "string") {
         const [kept, last] = this.#sent.get(form) ?? [];
         // While the page leaves for the answer of a send, another press repeats that send.
-        number =
+        again ??=
           kept && (last?.going() || !this.#spent.has(kept))
             ? kept
-            : shown && !this.#spent.has(shown)
-              ? shown
-              : (drawn = uid());
-        (body as FormData).set(NUMBER_FIELD, number);
-        if (form) this.#sent.set(form, [number, act]);
+            : !this.#spent.has(shown) && shown;
+        // The numbers this send passed over repeat no later one either.
+        if (!again) this.#spent.add(shown).add(kept);
+        (body as FormData).set(NUMBER_FIELD, (number = again || uid()));
       }
       outcome ??= await this.#run(
         request,
@@ -688,9 +691,12 @@ export class Wire {
       // A failure without a status, as of the network, is below no number.
       const status = (outcome as { error?: { status?: unknown } }).error
         ?.status as number;
-      if (number && form && !act?.running && (fault === null || status < 500))
-        if (drawn && !act?.going()) this.#sent.delete(form);
-        else this.#spent.add(number);
+      if (number && form) {
+        if (!act?.running && (fault === null || status < 500))
+          if (again || act?.going()) this.#spent.add(number);
+          else number = "";
+        this.#sent.set(form, [number, act]);
+      }
       return outcome;
     } finally {
       unlock?.();
@@ -749,7 +755,7 @@ export class Wire {
     // this point is dirty relative to the response it will receive.
     const snapshot = this.#deps.dirtySnapshot();
     const safe = SAFE_METHODS.has(method);
-    const quiet = safe || !!request.abortable;
+    const quiet = safe || request.abortable;
     this.#before(
       request.url,
       method,
@@ -865,7 +871,7 @@ export class Wire {
               away = href;
               refusal = refused;
               if (request.navigate === false) return;
-              this.#leave(zones, href, act, quiet || refused);
+              this.#leave(zones, href, act, refused || quiet);
             },
             // The page a mutation answers from another release owes the load, so the
             // visit the mutation stopped is asked for first.

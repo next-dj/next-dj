@@ -1,7 +1,6 @@
 """Backend abstractions and in-memory registry for form actions."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from typing import (
@@ -24,6 +23,7 @@ from django.views.decorators.http import require_http_methods
 
 from next.caches import SETTINGS, BoundedCache
 from next.conf.merge import FROZEN_DEFAULTS
+from next.conf.shapes import backend_options
 from next.transactions import AtomicOverride, skip_atomic_requests
 from next.urlconfs import UrlPlace, url_place
 
@@ -45,7 +45,7 @@ from .uid import (
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
     from django import forms as django_forms
@@ -155,6 +155,9 @@ class ActionRegistration:
     """
 
 
+ACTION_OPTIONS: Final = "OPTIONS of an entry in NEXT_FRAMEWORK['FORM_ACTION_BACKENDS']"
+"""Where a report names the `OPTIONS` of a form action backend."""
+
 _SHAPER_OPTION: Final = "SHAPER"
 _DEFAULT_SHAPER: Final[str] = FROZEN_DEFAULTS["FORM_ACTION_BACKENDS"][0]["OPTIONS"][
     _SHAPER_OPTION
@@ -189,13 +192,16 @@ class ResponseShaper(Protocol):
         self,
         backend: "FormActionBackend",
         request: "HttpRequest",
-        form: "BaseForm | BaseFormSet[BaseForm]",
+        form: "BaseForm | BaseFormSet[BaseForm] | None",
         *,
         action_name: str,
         uid: str,
         wizard: "FormWizard | None",
     ) -> "HttpResponse":
-        """Return the answer of the validate-only pass `validating` found."""
+        """Return the answer of the validate-only pass `validating` found.
+
+        The `form` is `None` for an action without one, which has nothing to check.
+        """
 
 
 def _load_shaper(dotted: object) -> ResponseShaper:
@@ -243,9 +249,8 @@ class FormActionBackend(ABC):
 
         A subclass that never calls this answers through the default shaper.
         """
-        options = None if config is None else config.get("OPTIONS")
-        if options is not None and isinstance(options, Mapping):
-            self._shaper_path = options.get(_SHAPER_OPTION, _DEFAULT_SHAPER)
+        options = backend_options(ACTION_OPTIONS, config)
+        self._shaper_path = options.get(_SHAPER_OPTION, _DEFAULT_SHAPER)
 
     @cached_property
     def shaper(self) -> ResponseShaper:

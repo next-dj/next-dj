@@ -69,7 +69,8 @@ Refuse every repeat
        },
    }
 
-Every repeat of a finished press then gets its form back with the error ``finished``, the reload of a page that answered a POST included.
+Every repeat of a finished press is then turned away with the code ``finished``, the reload of a page that answered a POST included.
+A form comes back with that error, while an action without a form and a wizard of several steps lead to a page with the reason among its messages.
 An option the entry leaves out keeps its default.
 
 Repeat the first answer always
@@ -177,7 +178,9 @@ Override ``wait`` for a rhythm of your own, or for a store that tells of the end
                time.sleep(0.2)
 
 ``wait`` returns once the press that holds ``slot`` has ended or the time is up.
-Every press of a form calls it ahead of its claim, and every step of a wizard ahead of its transaction, so a free slot returns at once.
+A press that carries a number calls it ahead of its claim, unless the action is ``repeatable`` or the press only validates.
+A wizard step calls it ahead of its transaction when the page names its pass or the step is the last one.
+The slot is free for most of these calls, so ``wait`` returns at once then.
 The framework claims the slot after the call, and a repeat that still finds the first press running is told so.
 No transaction is open during the call.
 
@@ -298,6 +301,7 @@ The lease.
    The record stays for the time of the backend, or for ``at_least`` seconds when that is longer, as a wizard asks for its passes.
    The method also comes for a slot nobody claimed, which takes it, as the body a ``done`` answered with is kept under one.
    The method runs a second time for one ``value`` when the action returned a ``TemplateResponse``, whose body exists only after the view.
+   It also runs again without the ``outcome`` when the first call raises, so a store that cannot take an answer still tells a repeat ``finished``.
 
 ``release(slot, value)``.
    Frees the slot while ``value`` holds it.

@@ -193,8 +193,7 @@ def note_sent_form(
 ) -> None:
     """Keep which form the POST of the action `uid` came from, for the renders of it.
 
-    A form that names no key and shows no `number` again is told from none, so most
-    dispatches keep nothing.
+    A form that names no key and shows no `number` again is told from none.
     """
     posted = request.POST
     # `POST.get` raises and catches inside for a field that is not there.

@@ -655,12 +655,13 @@ class TestSingleBackendManagerBuild:
             assert type(manager.build()) is AlphaBackend
             assert (manager.peek(), recorder.calls) == (None, [])
 
-    def test_a_raising_constructor_is_named_with_its_key(self) -> None:
+    @pytest.mark.parametrize("asked", ["build", "get"])
+    def test_a_raising_constructor_is_named_with_its_key(self, asked: str) -> None:
         entry = {"BACKEND": f"{__name__}._RaisingBackend"}
         with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: entry}):
             manager = SingleBackendManager(_DICT_SETTING, base=FakeBackend)
             with pytest.raises(SettingBuildError, match="KeyError: 'OPTIONS'") as told:
-                manager.build()
+                getattr(manager, asked)()
         assert (told.value.setting, told.value.dotted) == (
             _DICT_SETTING,
             entry["BACKEND"],

@@ -221,6 +221,8 @@ Markup a cache keeps would show one number to many visits, so the framework and 
 - A page a shared cache may store, and a page under ``CSRF_DELIVERY="lazy"``, carries the field empty, so its bytes are the same for every visitor.
 - A page the browser may show again on its own carries the field empty too, or a visit from the browser cache would repeat a spent number.
   That is a ``cache`` with ``max_age``, ``stale_while_revalidate``, or ``stale_if_error`` above zero and without ``no_cache`` and ``no_store``.
+- A page whose ``render()`` returns HTML with a ``{% form %}`` in it is built before its ``cache`` is read, so the form keeps its number and the page goes out without its ages.
+  A ``render()`` that returns a :class:`~django.template.response.TemplateResponse` renders later and keeps the ages, with the field empty.
 - A page that shows stored answers of a wizard, or a step that carries ``_next_form_pass``, goes out without ``max_age``, the stale ages, and ``immutable``, whatever its ``cache`` declares.
   The browser then asks for it again, since the next step changes what it shows.
   A first step without stored answers keeps its age and carries no such field, see :ref:`topics-forms-wizard-once`.

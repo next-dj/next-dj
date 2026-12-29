@@ -22,6 +22,7 @@ from next.consent.manager import (
     server_render,
 )
 from next.diagnostics import QUIET_PERIOD, degraded, watch_degraded
+from next.errors import SettingBuildError
 from next.pages.responses import mark_shared_render, shared_render
 from next.requests import next_of
 from next.testing import ManualClock, override_next_settings
@@ -310,7 +311,7 @@ class TestFailingBackend:
     @pytest.mark.parametrize(
         ("backend", "error"),
         [
-            (BrokenInitBackend, RuntimeError),
+            (BrokenInitBackend, SettingBuildError),
             (RaisingReadBackend, RuntimeError),
             (WrongTypeBackend, TypeError),
         ],

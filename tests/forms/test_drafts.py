@@ -73,16 +73,16 @@ class TestCodec:
         "raw",
         [
             None,
-            {"run": 1, "version": 1, "touched": 0, "steps": {}},
-            {"run": "r", "version": True, "touched": 0, "steps": {}},
-            {"run": "r", "version": 1, "touched": "0", "steps": {}},
-            {"run": "r", "version": 1, "touched": False, "steps": {}},
-            {"run": "r", "version": 1, "touched": 0, "steps": []},
-            {"run": "r", "version": 1, "touched": 0, "steps": {"a": []}},
-            {"run": "r", "version": 1, "touched": 0, "steps": {1: {}}},
-            {"run": "r", "version": 1, "touched": 0, "steps": {"a": {"f": "x"}}},
-            {"run": "r", "version": 1, "touched": 0, "steps": {"a": {"f": [1]}}},
-            {"run": "r", "version": 1, "touched": 0, "steps": {"a": {2: ["x"]}}},
+            {"pass_id": 1, "version": 1, "touched": 0, "steps": {}},
+            {"pass_id": "r", "version": True, "touched": 0, "steps": {}},
+            {"pass_id": "r", "version": 1, "touched": "0", "steps": {}},
+            {"pass_id": "r", "version": 1, "touched": False, "steps": {}},
+            {"pass_id": "r", "version": 1, "touched": 0, "steps": []},
+            {"pass_id": "r", "version": 1, "touched": 0, "steps": {"a": []}},
+            {"pass_id": "r", "version": 1, "touched": 0, "steps": {1: {}}},
+            {"pass_id": "r", "version": 1, "touched": 0, "steps": {"a": {"f": "x"}}},
+            {"pass_id": "r", "version": 1, "touched": 0, "steps": {"a": {"f": [1]}}},
+            {"pass_id": "r", "version": 1, "touched": 0, "steps": {"a": {2: ["x"]}}},
         ],
     )
     def test_misfit_decodes_to_none(self, raw: object) -> None:
@@ -183,8 +183,8 @@ _CACHES = {
 
 
 def _table_key(request) -> str:
-    digest = hashlib.sha256(request.session.session_key.encode()).hexdigest()
-    return f"next.wizard.{digest}"
+    visitor = request.session.session_key.encode()
+    return f"next.wizard.{hashlib.blake2b(visitor, digest_size=16).hexdigest()}"
 
 
 def _slow_down(
@@ -310,6 +310,23 @@ class TestCacheFormWizardBackend:
         lost.clear()
         assert backend.save(request, "two", _draft("b")) is True
         assert backend.load(request, "one") == draft
+
+    def test_a_clear_leaves_a_pass_that_started_ahead_of_its_lock(
+        self, monkeypatch
+    ) -> None:
+        backend, request = CacheFormWizardBackend(), _request()
+        old, newer = _draft("a"), _draft("a", of="newer")
+        assert backend.save(request, "wiz", old) is True
+        store, table = caches["default"], _table_key(request)
+        add = store.add
+
+        def overtaken(*args: object) -> bool:
+            store.set(table, {"wiz": encode_draft(newer)}, 60)
+            return add(*args)
+
+        monkeypatch.setattr(store, "add", overtaken)
+        backend.clear(request, "wiz", old.pass_id)
+        assert backend.load(request, "wiz") == newer
 
     @pytest.mark.parametrize("holders", [1, 2], ids=["once", "twice"])
     def test_a_table_freed_while_it_is_asked_for_is_taken(

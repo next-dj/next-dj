@@ -33,14 +33,14 @@ It works in a page that opens a transaction too, a ``render()`` that answers a P
 A failure an ``error.djx`` contains runs the hooks of the failed part, once the transaction is over.
 In any other code, a deferred component or page boundary included, it raises :class:`~django.db.transaction.TransactionManagementError`.
 
-.. autofunction:: next.transactions.block_hooks
+.. autoclass:: next.transactions.HookedBlock
 
 ``block`` is the context manager that opens the transaction, as ``request_atomic(scope)`` returns it.
 ``failed`` receives the hook, the database alias whose commit ran it or ``None`` for a rollback hook, and the exception.
 Without ``failed`` a hook that raises is logged alone, as in a page.
-The ``with`` statement yields an object whose ``undone`` tells after the block whether the work of the block is gone.
+The ``undone`` attribute tells after the block whether its work is gone.
 It is true after an exception, a failed commit, and a block that ends while its transaction is marked for rollback, which raises nothing.
-Only a custom form backend that runs the handler itself calls ``block_hooks``, see :doc:`/content/howto/write-a-form-action-backend`.
+Only a custom form backend that runs the handler itself enters a ``HookedBlock``, see :doc:`/content/howto/write-a-form-action-backend`.
 The bundled dispatch already does, and sends ``action_hook_failed`` from ``failed``, see :doc:`signals`.
 
 .. py:data:: next.transactions.AtomicMode

@@ -1,4 +1,3 @@
-import time
 from collections.abc import Callable, Generator
 from dataclasses import replace
 from importlib import import_module
@@ -27,9 +26,10 @@ from next.forms.signals import action_dispatched, action_refused, form_access_de
 from next.forms.transport import TRANSPORT_SCOPE_KEY
 from next.partial import FormShaper, Patches
 from next.partial.headers import CONTENT_TYPE
+from next.router.digest import normalise
 from next.testing import capture_signals, override_next_settings
 from tests.support.answers import ANSWERS, DURING, SESSION_FIRST
-from tests.support.caches import spied_store, store_json
+from tests.support.caches import movable_clocks, spied_store, store_json
 from tests.support.cases.origins import shown
 from tests.support.cases.repeats import (
     BLOCKED,
@@ -241,6 +241,13 @@ class TestRepeat:
         order.press()
         assert order.press()["Location"] == "/row/1/"
 
+    @pytest.mark.parametrize("status", [303, 307])
+    def test_a_redirect_repeats_under_its_own_status(
+        self, order: Shown, status: int
+    ) -> None:
+        ANSWERS.append(HttpResponse(status=status, headers={"Location": "/done/"}))
+        assert [order.press().status_code for _ in range(2)] == [status] * 2
+
     def test_an_answer_of_another_mode_is_refused(self, order: Shown) -> None:
         request = RequestFactory().post("/", headers={"X-Next-Request": "1"})
         ANSWERS.append(Patches(request).toast("Saved").response())
@@ -371,6 +378,19 @@ class TestOtherContent:
         assert [press(*file) for file in sent] == [302, 302, 200, 200]
         assert written() == ["a"]
 
+    def test_every_file_of_one_field_counts(self, order: Shown) -> None:
+        def press(*sizes: int) -> int:
+            docs = [SimpleUploadedFile("a.txt", b"x" * size) for size in sizes]
+            return order.filled(doc=docs).press().status_code
+
+        sent = [(1, 1), (1, 1), (1, 2), (2, 1)]
+        assert [press(*sizes) for sizes in sent] == [302, 302, 200, 200]
+
+    def test_a_text_is_no_file_of_its_name_and_size(self, order: Shown) -> None:
+        doc = SimpleUploadedFile("a.txt", b"x")
+        assert order.filled(upload=doc).press().status_code == 302
+        assert order.filled(upload=["a.txt", "1"]).press().status_code == 200
+
     def test_a_handler_that_edits_the_post_changes_no_content(
         self, visitor: Client
     ) -> None:
@@ -412,6 +432,13 @@ class TestVisitor:
         opened(stranger)
         told = form.back(form.by(stranger).press())
         assert told.errors[0].startswith(SENT)
+        assert written() == ["a"]
+
+    def test_the_next_session_of_one_browser_gets_no_answer(self, order: Shown) -> None:
+        order.press()
+        another, name = returning(), settings.CSRF_COOKIE_NAME
+        another.cookies[name] = order.client.cookies[name].value
+        assert order.back(order.by(another).press()).errors[0].startswith(SENT)
         assert written() == ["a"]
 
     def test_a_session_the_first_press_started_changes_no_owner(self) -> None:
@@ -1121,12 +1148,21 @@ class TestUnderWay:
         assert "toast" in [patch["op"] for patch in answer.json()["ops"]]
 
     def test_a_validate_pass_takes_and_meets_nothing(self, order: Shown) -> None:
-        blur = {"X-Next-Validate": "title"}
-        answer = self._pressed_during(order, partial=True, headers=blur)
+        answer = self._pressed_during(order, partial=True, headers=_BLUR)
         assert answer.status_code == 200
         assert BUSY not in answer.content.decode()
-        order.press(partial=True, headers=blur)
+        order.press(partial=True, headers=_BLUR)
         assert written() == ["a"]
+
+    def test_a_validate_pass_runs_no_action_without_a_form(
+        self, visitor: Client
+    ) -> None:
+        form = opened(visitor, nth=_LIKE)
+        answer = form.press(partial=True, headers={"X-Next-Validate": "kind"})
+        assert (answer.status_code, answer.json()["ops"]) == (200, [])
+        assert written() == []
+        assert form.press(partial=True).status_code == 200
+        assert written() == ["like"]
 
     @pytest.mark.parametrize("partial", [True, "box"], ids=["form", "zone"])
     def test_a_message_waits_for_an_answer_the_runtime_never_drops(
@@ -1150,7 +1186,7 @@ class TestUnderWay:
 
     def test_a_validate_pass_asks_no_store(self, order: Shown, monkeypatch) -> None:
         calls = spied_store(monkeypatch)
-        order.press(partial=True, headers={"X-Next-Validate": "title"})
+        order.press(partial=True, headers=_BLUR)
         assert calls == []
 
     def test_the_other_forms_of_the_page_get_numbers_of_their_own(
@@ -1169,17 +1205,16 @@ class TestUnderWay:
             order.press()
         assert BUSY in order.press().content.decode()
         assert written() == ["a"]
-        later = time.time() + 301
-        monkeypatch.setattr(time, "time", lambda: later)
+        movable_clocks(monkeypatch)(301)
         assert order.press().status_code == 302
 
     def test_a_press_past_its_lease_leaves_the_next_one_its_end(
         self, order: Shown, monkeypatch
     ) -> None:
-        now = time.time()
+        later = movable_clocks(monkeypatch)
 
         def overtaken() -> None:
-            monkeypatch.setattr(time, "time", lambda: now + 301)
+            later(301)
             ANSWERS.append(HttpResponse("second"))
             assert order.press().content == b"second"
             ANSWERS.append(HttpResponse("first"))
@@ -1221,14 +1256,23 @@ class TestUnderWay:
 class TestOutage:
     """A store that fails leaves the decision to its backend."""
 
-    @pytest.mark.parametrize("call", ["add", "set"])
+    @pytest.mark.parametrize(("call", "logged"), [("add", 1), ("set", 2)])
     def test_the_action_runs_and_the_log_says_so(
-        self, order: Shown, monkeypatch, caplog, call: str
+        self, order: Shown, monkeypatch, caplog, call: str, logged: int
     ) -> None:
         monkeypatch.setattr(caches["default"], call, fail_call)
         assert order.press().status_code == 302
         assert written() == ["a"]
-        assert [record.exc_info[0] for record in caplog.records] == [ConnectionError]
+        raised = [record.exc_info[0] for record in caplog.records]
+        assert raised == [ConnectionError] * logged
+
+    def test_a_process_that_ends_while_it_asks_is_no_outage(
+        self, order: Shown, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(caches["default"], "add", lambda *_args: _killed())
+        with pytest.raises(SystemExit):
+            order.press()
+        assert written() == []
 
     def test_a_number_that_could_not_be_freed(
         self, order: Shown, monkeypatch, caplog
@@ -1340,6 +1384,13 @@ class TestNumbers:
             form.press()
         assert written() == ["like"] * 3
 
+    def test_the_chrome_around_a_form_is_told_from_no_other_render(
+        self, visitor: Client
+    ) -> None:
+        one, other = (visitor.get("/order/").content.decode() for _ in range(2))
+        assert one != other
+        assert normalise(one, "id") == normalise(other, "id")
+
     def test_the_render_asks_no_store(self, visitor: Client, monkeypatch) -> None:
         calls = spied_store(monkeypatch)
         visitor.get("/order/")
@@ -1356,6 +1407,8 @@ class TestNumbers:
             pytest.param(5, True, id="this-window"),
             pytest.param(6, True, id="this-window-in-capitals"),
             pytest.param(7, True, id="empty-target"),
+            pytest.param(8, False, id="the-window-of-a-frame"),
+            pytest.param(9, False, id="the-parent-of-a-frame"),
         ],
     )
     def test_a_form_that_repeats_on_purpose_carries_none(
@@ -1381,12 +1434,17 @@ class TestNumbers:
             order.filled(**{NUMBER: ""}).press()
         assert written() == ["a", "a"]
 
-    @pytest.mark.parametrize("number", ["short", "a" * 129, "a b" * 8, "ü" * 20])
+    @pytest.mark.parametrize("number", ["a" * 15, "a" * 129, "a b" * 8, "ü" * 20])
     def test_a_number_of_another_shape_is_a_bad_request(
         self, order: Shown, number: str
     ) -> None:
         assert order.filled(**{NUMBER: number}).press().status_code == 400
         assert written() == []
+
+    @pytest.mark.parametrize("size", [16, 128])
+    def test_a_number_at_either_bound_is_taken(self, order: Shown, size: int) -> None:
+        assert order.filled(**{NUMBER: "a" * size}).press().status_code == 302
+        assert written() == ["a"]
 
     def test_a_handler_reads_the_number(self, visitor: Client) -> None:
         form = opened(visitor, nth=_NUMBERED)
@@ -1433,6 +1491,14 @@ class TestAgedPage:
     def test_a_form_an_action_shows_again_carries_one(self, visitor: Client) -> None:
         form = opened(visitor, "/aged/")
         assert form.back(form.press()).number
+
+    def test_a_page_built_ahead_of_its_age_loses_it_to_a_number(
+        self, visitor: Client
+    ) -> None:
+        answer = visitor.get("/eager/")
+        assert Shown(visitor, answer.content.decode()).number
+        assert answer["Cache-Control"] == "private"
+        assert visitor.get("/aged/")["Cache-Control"] == "private, max-age=60"
 
 
 class TestShaperOfAProject:

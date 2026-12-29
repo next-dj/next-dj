@@ -23,7 +23,7 @@ from next.boundaries.failures import Boundary, BoundaryFailure, ErrorKind
 from next.boundaries.protection import Protection, protect
 from next.boundaries.scope import current, keep_held, render_boundaries
 from next.testing import capture_signals
-from next.transactions import block_hooks, on_rollback, savepoints
+from next.transactions import HookedBlock, on_rollback, savepoints
 from tests.support.boundaries import RecordingErrorUI, raising
 from tests.support.statements import statement_log
 
@@ -473,7 +473,7 @@ class TestOverlap:
     @pytest.mark.parametrize("fails", [False, True], ids=["kept", "failed"])
     def test_two(self, *, around: bool, fails: bool, caught: bool) -> None:
         undone: list[str] = []
-        with block_hooks(transaction.atomic()):
+        with HookedBlock(transaction.atomic()):
             level = protect()
             _hooked("level", undone)
             part = protect()
@@ -500,7 +500,7 @@ class TestOverlap:
     @pytest.mark.parametrize("ending", ["inner", "level", "none"])
     def test_three(self, ending: str) -> None:
         undone: list[str] = []
-        with block_hooks(transaction.atomic()):
+        with HookedBlock(transaction.atomic()):
             before = len(connection.savepoint_ids)
             first = protect()
             _hooked("first", undone)
@@ -528,7 +528,7 @@ class TestOverlap:
 
     def test_a_second_error_takes_back_no_part_that_is_kept_already(self) -> None:
         undone: list[str] = []
-        with block_hooks(transaction.atomic()):
+        with HookedBlock(transaction.atomic()):
             before = len(connection.savepoint_ids)
             parts = {}
             for name in ("section", "leaf", "shell"):
@@ -551,7 +551,7 @@ class TestOverlap:
         self, *, fails: bool
     ) -> None:
         undone: list[str] = []
-        with block_hooks(transaction.atomic()):
+        with HookedBlock(transaction.atomic()):
             level = protect()
             _hooked("level", undone)
             part = protect()

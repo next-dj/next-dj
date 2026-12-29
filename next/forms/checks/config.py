@@ -41,19 +41,16 @@ from next.forms.drafts import (
     SESSION_OPTIONS,
     WIZARD_OPTIONS,
     CacheFormWizardBackend,
-    FormWizardBackend,
     SessionFormWizardBackend,
 )
 from next.forms.manager import form_action_manager
 from next.forms.runs import (
-    RUN_BACKEND_KEY,
     RUN_OPTIONS,
     RUN_SECTION,
     CacheFormRunBackend,
-    FormRunBackend,
     run_backend_manager,
 )
-from next.forms.wizard import WIZARD_BACKEND_KEY, wizard_backend_manager
+from next.forms.wizard import wizard_backend_manager
 from next.introspect import signature_of
 
 
@@ -117,6 +114,9 @@ def _validate_single_form_action_backend(
                 obj=settings,
             )
         ]
+    options = config.get("OPTIONS")
+    if not options_given(options):
+        return [error_for_wrong_shape(f"{prefix}['OPTIONS']", "a dict", shown(options))]
     return []
 
 
@@ -178,9 +178,7 @@ class _Entry:
     A `BACKEND` of no string, of no import and of another base has a code of its own.
     """
 
-    key: str
     manager: SingleBackendManager[Any]
-    base: type
     not_dict: CheckCode
     not_string: CheckCode
     not_importable: CheckCode
@@ -190,9 +188,7 @@ class _Entry:
 
 
 _WIZARD: Final = _Entry(
-    key=WIZARD_BACKEND_KEY,
     manager=wizard_backend_manager,
-    base=FormWizardBackend,
     not_dict=E_FORMS_WIZARD_BACKEND_NOT_DICT,
     not_string=E_FORMS_WIZARD_BACKEND_NOT_STRING,
     not_importable=E_FORMS_WIZARD_BACKEND_NOT_IMPORTABLE,
@@ -205,9 +201,7 @@ _WIZARD: Final = _Entry(
 )
 
 _RUN: Final = _Entry(
-    key=RUN_BACKEND_KEY,
     manager=run_backend_manager,
-    base=FormRunBackend,
     not_dict=E_FORMS_RUN_BACKEND_NOT_DICT,
     not_string=E_FORMS_RUN_BACKEND_NOT_STRING,
     not_importable=E_FORMS_RUN_BACKEND_NOT_IMPORTABLE,
@@ -231,17 +225,16 @@ def check_form_run_backend(*args: object, **kwargs: object) -> list[CheckMessage
 
 def _entry_errors(entry: _Entry) -> list[CheckMessage]:
     """Validate one entry the project wrote, down to the backend it builds."""
-    raw = user_settings()
-    if raw is None or entry.key not in raw:
+    raw, key, base = user_settings(), entry.manager.setting, entry.manager.base
+    if raw is None or key not in raw:
         return []
-    config = raw[entry.key]
-    where = f"NEXT_FRAMEWORK[{entry.key!r}]"
+    config, where = raw[key], f"NEXT_FRAMEWORK[{key!r}]"
     if not isinstance(config, dict):
         message = f"{where} must be a dict with a BACKEND key."
         return [entry.not_dict.emit(message, obj=settings)]
     named = f"{where}.BACKEND {config.get('BACKEND')!r}"
     try:
-        cls: type = resolve_backend_class(config, base=entry.base)
+        cls: type = resolve_backend_class(config, base=base)
         found = _option_errors(config.get("OPTIONS"), cls, entry)
         if not found:
             entry.manager.build()
@@ -252,7 +245,7 @@ def _entry_errors(entry: _Entry) -> list[CheckMessage]:
         message = f"{named} cannot be imported: {exc}."
         found = [entry.not_importable.emit(message, obj=settings)]
     except BackendNotSubclassError:
-        message = f"{named} must subclass {entry.base.__name__}."
+        message = f"{named} must subclass {base.__name__}."
         found = [entry.wrong_base.emit(message, obj=settings)]
     except ImproperlyConfigured as exc:
         message = f"{where} builds no backend, so its first request answers 500. {exc}"

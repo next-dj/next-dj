@@ -39,8 +39,8 @@ from next.permissions.manager import permission_manager
 from next.permissions.markers import OPEN, AccessRule, Requirement, joined
 from next.ports import route_access_slot, served_page_slot
 from next.urlconfs import current_urlconf
+from next.utils import announce
 
-from .effects import announce
 from .responses import refused_origin
 
 

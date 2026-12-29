@@ -7,10 +7,11 @@ from typing import TYPE_CHECKING, Final
 from django.conf import settings
 
 from next.conf.router import router_enabled
-from next.identity import in_cookie, session_ended, signings
+from next.identity import in_cookie, session_ended
 from next.partial.headers import ROUTER
 from next.requests import held_next, next_of
 from next.router.signals import router_cleared
+from next.utils import announce
 
 from .state import Routing
 
@@ -41,8 +42,7 @@ def router_clear(request: HttpRequest, reason: str = "policy") -> None:
     if _clear_reason(request) is not None:
         return
     next_of(request).router_clear = reason
-    if router_cleared.has_listeners(Routing):
-        router_cleared.send_robust(sender=Routing, reason=reason, request=request)
+    announce(router_cleared, Routing, reason=reason, request=request)
 
 
 def clear_on_login(*, request: HttpRequest, **kwargs: object) -> None:
@@ -58,9 +58,10 @@ def clear_on_logout(*, request: HttpRequest, **kwargs: object) -> None:
 def _cycled(request: HttpRequest, session: object) -> bool:
     """Whether `session` changed its key during `request`, or was found ended.
 
-    A signed-cookie session names its data, so its key moves on every write.
+    A signed-cookie session names its data, so its key moves on every write. A login or
+    a logout cleared the router already, as its signal came.
     """
-    if signings(request) or session_ended(request):
+    if session_ended(request):
         return True
     sent = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
     if sent is None or getattr(session, "session_key", None) == sent:

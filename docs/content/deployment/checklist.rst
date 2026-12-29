@@ -167,7 +167,7 @@ See :doc:`/content/topics/forms/wizard-backend` for the backend trade-offs.
 Form claims
 -----------
 
-Each submitted form and the last step of a wizard take a claim with ``cache.add`` in the cache that the ``CACHE_ALIAS`` of ``FORM_RUN_BACKEND`` names, so a form sent twice runs its action once, see :ref:`topics-forms-actions-repeats`.
+A submitted form that carries a number and the last step of a wizard take a claim with ``cache.add`` in the cache that the ``CACHE_ALIAS`` of ``FORM_RUN_BACKEND`` names, so a form sent twice runs its action once, see :ref:`topics-forms-actions-repeats`.
 The claim holds only as far as that cache reaches.
 Review these for every project with a form, and first of all when it runs in more than one process.
 

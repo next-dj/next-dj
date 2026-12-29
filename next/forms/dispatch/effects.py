@@ -3,7 +3,6 @@
 from collections.abc import Callable, Sequence
 
 from django.db import connections
-from django.dispatch import Signal
 
 from next.transactions import on_commit
 
@@ -70,13 +69,4 @@ def after_commit(
         on_commit(join.committed, using=alias, robust=True)
 
 
-def announce(signal: Signal, sender: object, **kwargs: object) -> None:
-    """Send `signal` to every receiver, a raising one logged by Django and passed over.
-
-    A signal tells what the dispatch decided, so no receiver changes its answer.
-    """
-    if signal.has_listeners(sender):
-        signal.send_robust(sender=sender, **kwargs)
-
-
-__all__ = ["Effect", "after_commit", "announce", "open_transactions"]
+__all__ = ["Effect", "after_commit", "open_transactions"]

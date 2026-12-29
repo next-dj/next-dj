@@ -7,6 +7,7 @@ from django import forms as django_forms
 from django.contrib.auth.models import Group
 from django.test import override_settings
 
+from next.errors import SettingShapeError
 from next.forms import (
     ActionRegistration,
     Form,
@@ -307,6 +308,16 @@ class TestFormActionBackendsConfigurationCheck:
         assert any(
             e.id == "next.forms.E015" and "cannot be imported" in e.msg for e in errors
         )
+
+    def test_options_of_another_shape_are_an_error(self, settings) -> None:
+        """The check names what the backend refuses as it is built."""
+        entry = {"BACKEND": "next.forms.RegistryFormActionBackend", "OPTIONS": ["x"]}
+        settings.NEXT_FRAMEWORK = {"FORM_ACTION_BACKENDS": [entry]}
+        [error] = check_form_action_backends_configuration()
+        assert error.id == "next.conf.E005"
+        assert "['FORM_ACTION_BACKENDS'][0]['OPTIONS'] must be a dict" in error.msg
+        with pytest.raises(SettingShapeError, match="must be a dict"):
+            RegistryFormActionBackend(entry)
 
     def test_wrong_type_backend_is_an_error(self, settings) -> None:
         """A class not subclassing `FormActionBackend` triggers next.forms.E003."""

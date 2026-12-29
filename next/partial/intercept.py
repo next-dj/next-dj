@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from next.intercept import Intercept, intercepts
 from next.pages.access import PageRefusal
+from next.utils import announce
 
 from .headers import partial_intent
 from .registry import zones_served
@@ -42,15 +43,15 @@ def intercept_refused(
     request: "HttpRequest", target: "Path", refusal: PageRefusal
 ) -> None:
     """Send `intercept_access_denied` for the intercept over `target` that refused."""
-    if intercept_access_denied.has_listeners(Intercept):
-        intercept_access_denied.send_robust(
-            sender=Intercept,
-            file_path=refusal.file_path,
-            target_file=target,
-            request=request,
-            status=refusal.status,
-            reason="raised" if refusal.error is not None else "response",
-        )
+    announce(
+        intercept_access_denied,
+        Intercept,
+        file_path=refusal.file_path,
+        target_file=target,
+        request=request,
+        status=refusal.status,
+        reason="raised" if refusal.error is not None else "response",
+    )
 
 
 class InterceptServing:

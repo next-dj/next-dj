@@ -236,7 +236,7 @@ class TestBenchSessionWizardBackend:
 
     @staticmethod
     def _request() -> types.SimpleNamespace:
-        return types.SimpleNamespace(session={})
+        return types.SimpleNamespace(session={}, method="POST")
 
     @pytest.mark.benchmark(group="forms.wizard")
     def test_save(self, benchmark) -> None:

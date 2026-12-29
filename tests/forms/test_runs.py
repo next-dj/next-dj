@@ -4,6 +4,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from functools import partial
 from importlib import import_module
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -13,9 +14,16 @@ from django.contrib.auth.models import Group, User
 from django.contrib.sessions.backends.db import SessionStore
 from django.core.cache import InvalidCacheBackendError, caches
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.core.management import call_command
+from django.db import connection, transaction
 from django.forms import BaseForm
-from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import (
+    FileResponse,
+    Http404,
+    HttpRequest,
+    HttpResponse,
+    HttpResponseRedirect,
+)
 from django.test import Client, RequestFactory, override_settings
 
 from next.errors import SettingShapeError
@@ -54,7 +62,7 @@ from next.partial.headers import VALIDATE
 from next.testing import NextClient, capture_signals, override_next_settings
 from next.transactions import on_rollback
 from tests.support.answers import ANSWERS, DURING, EARLY, SESSION_FIRST
-from tests.support.caches import spied_store, store_json, swallow_errors
+from tests.support.caches import movable_clocks, spied_store, store_json, swallow_errors
 from tests.support.cases.origins import shown
 from tests.support.cases.repeats import (
     IN_COOKIE,
@@ -427,11 +435,31 @@ class TestOneCompletion:
         with capture_signals(wizard_completed, *_OUTCOMES) as recorder:
             first, again = (last.post(note="n", partial=partial) for _ in range(2))
         assert (first.status_code, first.content) == (again.status_code, again.content)
+        assert first.headers.get("Location") == again.headers.get("Location")
         assert [event.signal for event in recorder] == [
             wizard_completed,
             action_dispatched,
         ]
         assert COMPLETED == [{"name": "a", "size": "b", "note": "n"}]
+
+    @pytest.mark.usefixtures("site")
+    def test_a_done_that_answers_with_a_file_ends_the_pass(self) -> None:
+        page = Tab("solo_wizard").open("/solo/only/")
+        ANSWERS.append(FileResponse(BytesIO(b"report")))
+        assert page.post(name="x").getvalue() == b"report"
+        assert page.send(name="x").errors == _told(FormRefusal.FINISHED)
+        assert COMPLETED == [{"name": "x"}]
+
+    @pytest.mark.usefixtures("site")
+    def test_the_page_of_a_none_names_a_new_pass_for_a_step_its_answer_ended(
+        self,
+    ) -> None:
+        page = Tab("kind_wizard").open("/kind/kind/")
+        ANSWERS.append(None)
+        page.send(kind="simple")
+        again = page.send(kind="simple")
+        assert again.errors == []
+        assert again.token not in {None, page.token}
 
     @pytest.mark.usefixtures("site")
     def test_the_page_of_a_done_that_shows_it_again_comes_twice(self) -> None:
@@ -652,6 +680,27 @@ class TestOneCompletion:
         last.send(note="n").send(note="ok")
         assert names == [last.token.partition(".")[0]]
 
+    def test_a_pass_without_a_token_keeps_its_name_past_its_draft(
+        self, site: Path, tabs, monkeypatch
+    ) -> None:
+        names: list[str] = []
+
+        def done(wizard: FormWizard, cleaned_data: dict[str, object]) -> object:
+            names.append(wizard.pass_id)
+            return complete(cleaned_data)
+
+        def worded(wizard: FormWizard, _cleaned_data: dict[str, object]) -> str:
+            names.append(wizard.pass_id)
+            return ""
+
+        monkeypatch.setattr(_wizard(site, "order"), "done", done)
+        monkeypatch.setattr(_wizard(site, "order"), "get_success_message", worded)
+        last = _confirm(tabs[0])
+        last.tab.client.post_action(
+            "order_wizard", {"note": "n"}, origin="/order/confirm/"
+        )
+        assert names == [last.token.partition(".")[0]] * 2
+
     def test_the_hooks_of_a_step_read_the_name_its_page_posted(
         self, tabs, monkeypatch
     ) -> None:
@@ -716,6 +765,28 @@ class TestOneCompletion:
         assert refused.token == last.token
         assert refused.send(note="ok").address == "/"
         assert [run["note"] for run in COMPLETED] == ["ok"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_claim_in_the_database_rolls_back_with_its_action(
+    tmp_path: Path, monkeypatch
+) -> None:
+    backend = "django.core.cache.backends.db.DatabaseCache"
+    entry = {"default": {"BACKEND": backend, "LOCATION": "form_runs"}}
+    with override_settings(CACHES=entry), wizard_site(tmp_path):
+        call_command("createcachetable", verbosity=0)
+        try:
+            page = Tab("solo_wizard").open("/solo/only/")
+            page.tab.client.raise_request_exception = False
+            ANSWERS.append(ConnectionError())
+            with monkeypatch.context() as patched:
+                patched.setattr(RunClaim, "release", lambda _claim: None)
+                assert page.post(name="x").status_code == 500
+            assert page.send(name="x").address == "/"
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute("DROP TABLE form_runs")
+    assert COMPLETED == [{"name": "x"}]
 
 
 _RULE = "That name is taken."
@@ -1702,7 +1773,7 @@ class TestStepsOfAnswers:
 
 _LEASE = 300
 _END = RunRecord(
-    finished=True, owner="o", content="c", outcome=["again"], session="key"
+    finished=True, owner="o", content="c", outcome={"kind": "page"}, session="key"
 )
 
 
@@ -1713,14 +1784,8 @@ def _claimed(name: str) -> RunClaim:
 
 
 @pytest.fixture()
-def later(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
-    """Move the clock the claims and the cache read by some seconds."""
-    started = time.time()
-
-    def move(seconds: float) -> None:
-        monkeypatch.setattr(time, "time", lambda: started + seconds)
-
-    return move
+def later(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    return movable_clocks(monkeypatch)
 
 
 @pytest.fixture()
@@ -1824,6 +1889,34 @@ class TestRunClaim:
         assert read_run(late.slot) == RunRecord()
         current.release()
         assert read_run(late.slot) is None
+
+    @pytest.mark.parametrize("clock", ["time", "monotonic"])
+    def test_a_clock_set_back_or_stopped_renews_no_lease(
+        self, later, clock: str
+    ) -> None:
+        late = _claimed("late")
+        later(_LEASE + 1)
+        _claimed("late")
+        later(0, clock)
+        late.finish(_END)
+        late.release()
+        assert read_run(late.slot) == RunRecord()
+
+    def test_an_answer_the_store_refuses_still_ends_the_run(
+        self, monkeypatch, caplog
+    ) -> None:
+        claim, store = _claimed("refused"), caches["default"]
+        put = store.set
+
+        def refusing(key: str, value: dict[str, object], timeout: int) -> None:
+            if value["outcome"] is not None:
+                raise ConnectionError
+            put(key, value, timeout)
+
+        monkeypatch.setattr(store, "set", refusing)
+        claim.finish(_END)
+        assert read_run(claim.slot) == replace(_END, outcome=None)
+        assert [record.exc_info[0] for record in caplog.records] == [ConnectionError]
 
     def test_a_run_past_its_lease_still_ends_when_nobody_took_it(self, later) -> None:
         late = _claimed("alone")

@@ -13,7 +13,7 @@ from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, CheckCode, register
-from next.checks.common import CacheFault, cache_fault, raw_scope
+from next.checks.common import CacheFault, CacheUse, cache_fault, raw_scope
 from next.conf.defer import SCOPE, defer_option
 from next.conf.imports import import_backend_class
 from next.defer.codes import (
@@ -288,22 +288,27 @@ def check_token_keys(*args: object, **kwargs: object) -> list[CheckMessage]:
     ]
 
 
-_UNUSABLE: Final[Mapping[CacheFault, tuple[CheckCode, str, str]]] = MappingProxyType(
+_TOKENS_LOST: Final[Mapping[CacheFault, str]] = MappingProxyType(
+    {
+        CacheFault.MISSING: (
+            "names no entry of CACHES, so a page that stores a boundary token there "
+            "raises InvalidCacheBackendError."
+        ),
+        CacheFault.DUMMY: (
+            "is a DummyCache, which keeps no token entry, so every reload of a "
+            "boundary whose token lies there is refused."
+        ),
+    }
+)
+
+_UNUSABLE: Final[Mapping[CacheFault, tuple[CheckCode, str]]] = MappingProxyType(
     {
         CacheFault.MISSING: (
             E_DEFER_TOKEN_CACHE_MISSING,
-            (
-                "names no entry of CACHES, so a page that stores a boundary token "
-                "there raises InvalidCacheBackendError."
-            ),
             "Name a configured cache alias.",
         ),
         CacheFault.DUMMY: (
             W_DEFER_TOKEN_CACHE_DUMMY,
-            (
-                "is a DummyCache, which keeps no token entry, so every reload of a "
-                "boundary whose token lies there is refused."
-            ),
             "Name a cache every worker shares.",
         ),
     }
@@ -314,12 +319,9 @@ _UNUSABLE: Final[Mapping[CacheFault, tuple[CheckCode, str, str]]] = MappingProxy
 def check_token_store(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Report a token cache that is missing (`E012`) or keeps nothing (`W019`)."""
     alias = _cache_storage()
-    fault = None if alias is None else cache_fault(alias)
-    if fault is None or fault not in _UNUSABLE:
+    if alias is None:
         return []
-    code, consequence, hint = _UNUSABLE[fault]
-    message = f"{where(_ALIAS)} {alias!r} {consequence}"
-    return [code.emit(message, hint=hint, obj=settings)]
+    return CacheUse(where(_ALIAS), alias, _TOKENS_LOST).reports(_UNUSABLE)
 
 
 @register(NEXT, deploy=True)

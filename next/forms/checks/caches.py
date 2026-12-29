@@ -1,7 +1,6 @@
 """System checks for the caches that hold form runs and wizard drafts."""
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final
 
@@ -11,7 +10,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from next.backends import SingleBackendManager
 from next.checks import NEXT, CheckCode, register
-from next.checks.common import DEFAULT_CEILING, CacheFault, cache_ceiling, cache_fault
+from next.checks.common import DEFAULT_CEILING, CacheFault, CacheUse, cache_ceiling
 from next.forms.codes import (
     E_FORMS_CACHE_MISSING,
     W_FORMS_CACHE_DUMMY,
@@ -23,15 +22,6 @@ from next.forms.runs import RUN_OPTIONS, CacheFormRunBackend, run_backend_manage
 from next.forms.wizard import wizard_backend_manager
 
 from .sources import iter_registered_actions
-
-
-@dataclass(frozen=True, slots=True)
-class CacheUse:
-    """One setting that names a cache, and what each fault of that cache leads to."""
-
-    where: str
-    alias: str
-    consequences: Mapping[CacheFault, str]
 
 
 _CLAIMS: Final[Mapping[CacheFault, str]] = MappingProxyType(
@@ -126,23 +116,15 @@ def _cache_uses() -> Iterator[CacheUse]:
     """
     claims = _claim_alias()
     if claims is not None:
-        yield CacheUse(RUN_OPTIONS, claims, _CLAIMS)
+        yield CacheUse(f"{RUN_OPTIONS}['CACHE_ALIAS']", claims, _CLAIMS)
     drafts = _alias_of(wizard_backend_manager, CacheFormWizardBackend)
     if drafts is not None:
-        yield CacheUse(WIZARD_OPTIONS, drafts, _DRAFTS)
+        yield CacheUse(f"{WIZARD_OPTIONS}['CACHE_ALIAS']", drafts, _DRAFTS)
 
 
 def _reports(codes: Mapping[CacheFault, tuple[CheckCode, str]]) -> list[CheckMessage]:
     """Return a message for each cache whose fault `codes` covers."""
-    reports: list[CheckMessage] = []
-    for use in _cache_uses():
-        fault = cache_fault(use.alias)
-        if fault is None or fault not in codes:
-            continue
-        code, hint = codes[fault]
-        message = f"{use.where}['CACHE_ALIAS'] {use.alias!r} {use.consequences[fault]}"
-        reports.append(code.emit(message, hint=hint, obj=settings))
-    return reports
+    return [report for use in _cache_uses() for report in use.reports(codes)]
 
 
 @register(NEXT)

@@ -119,6 +119,26 @@ def _class_fault(klass: type) -> CacheFault | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class CacheUse:
+    """One setting that names a cache, and what each fault of that cache leads to."""
+
+    where: str
+    alias: str
+    consequences: Mapping[CacheFault, str]
+
+    def reports(
+        self, codes: Mapping[CacheFault, tuple[CheckCode, str]]
+    ) -> list[CheckMessage]:
+        """Return the message of the fault of the cache, none for one `codes` lacks."""
+        fault = cache_fault(self.alias)
+        if fault is None or fault not in codes:
+            return []
+        code, hint = codes[fault]
+        message = f"{self.where} {self.alias!r} {self.consequences[fault]}"
+        return [code.emit(message, hint=hint, obj=settings)]
+
+
 def takes_request(func: Callable[..., Any]) -> bool:
     """Whether `func` can be called with the request as its one positional argument.
 

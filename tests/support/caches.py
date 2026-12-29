@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import TYPE_CHECKING, Any
 
 from django.core.cache import caches
@@ -40,6 +41,18 @@ def store_json(monkeypatch: pytest.MonkeyPatch) -> None:
         put(key, json.loads(json.dumps(value, ensure_ascii=False).encode()), timeout)
 
     monkeypatch.setattr(store, "set", through_json)
+
+
+def movable_clocks(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Return what sets the clocks of the cache and of its leases seconds from now."""
+    started = {name: getattr(time, name)() for name in ("time", "monotonic")}
+
+    def move(seconds: float, *names: str) -> None:
+        for name in names or started:
+            now = started[name] + seconds
+            monkeypatch.setattr(time, name, lambda now=now: now)
+
+    return move
 
 
 def swallow_errors(monkeypatch: pytest.MonkeyPatch) -> None:

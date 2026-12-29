@@ -800,8 +800,7 @@ def _after_render(
 ) -> None:
     """Set the robots and `Vary` headers of a lazily rendered response.
 
-    A `stamped` one loses the ages of the page if its render left the success range, or
-    if it showed what the next press changes.
+    A `stamped` one keeps no age if its render failed or showed what a press changes.
     """
     if stamped and response.get("Cache-Control") == policy.stamp.text:
         control = _stamp_of(policy, request) if is_page(response) else policy.refusal

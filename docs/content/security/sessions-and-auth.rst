@@ -52,7 +52,7 @@ The last step is never persisted, so what it collects stays inside the request t
 The dispatcher validates every step again from that data before ``done``, so a stored step never reaches ``done`` without passing its form.
 
 The bundled ``SessionFormWizardBackend`` writes one ``_next_wizard`` key into ``request.session``, a table of the visitor's drafts by storage id, capped at ``MAX_DRAFTS`` and pruned of drafts older than ``SESSION_COOKIE_AGE`` on every write.
-The bundled ``CacheFormWizardBackend`` writes the same table to the Django cache instead, under ``next.wizard.`` and the SHA-256 digest of the session key, so a reader of the cache learns no session key.
+The bundled ``CacheFormWizardBackend`` writes the same table to the Django cache instead, under ``next.wizard.`` and a digest of the session key, so a reader of the cache learns no session key.
 It creates a session for a visitor without one, so it depends on the session even though the bytes live elsewhere.
 Each needs ``django.contrib.sessions`` installed, and ``manage.py check`` reports :checkcode:`next.forms.W004` when a wizard is registered without it.
 

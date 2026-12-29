@@ -193,7 +193,7 @@ A `transaction.on_commit` hook set inside an action that raises is logged and se
 - The error is a non-field error. A template that prints fields by hand prints `{{ form.non_field_errors }}` too, and an `@action` without a form reports through Django messages.
 - The number tells a repeat of one press and nothing else. Two tabs and a page loaded again are two submissions, so a row that must exist once needs a constraint in `Meta.constraints`.
 - Replace the whole `<form>` when a script updates a page, never its fields alone, or the spent number stays and every later press is refused. Keep `{% form %}` out of a `{% cache %}` block too, which keeps the spent number and hides the error.
-- A hand-written `<form>`, `target="_blank"`, `Next.partial.submit({ action, data })` without `_next_form_number` in `data` and `post_action` in a test send no number, so each press runs the action.
+- A hand-written `<form>`, a `target` other than `_self`, `Next.partial.submit({ action, data })` without `_next_form_number` in `data` and `post_action` in a test send no number, so each press runs the action.
 - A page with a `cache` that names `max_age`, a stale age, `public` or `s_maxage` renders the number empty, and the client runtime fills it. Without JavaScript such a form is not guarded, so give a page with an important form no `cache`.
 - A "Preview" button with `formtarget="_blank"` carries `name="_next_form_number" value=""` as well. Without JavaScript it would otherwise spend the number, and "Save" would show the preview again.
 - A response with a status of 400 or higher frees the number while the rows stay committed, so refuse with `ValidationError` and not with an error response.

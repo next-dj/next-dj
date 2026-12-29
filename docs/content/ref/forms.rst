@@ -515,6 +515,7 @@ It stores ``repeatable`` the same way, because the tag writes no number into suc
 ``partial`` tells whether the answer to a request patches its page rather than replaces it, so a body kept for a repeat goes back only to a request that is answered the same way.
 ``validating`` tells whether a request asks only to validate some fields, and the pipeline then leaves the number of the form alone and runs no action.
 ``validate`` answers such a request once both permission layers pass, is called for no other, and always returns a response.
+Its ``form`` is ``None`` for an action without a form, whose handler such a request does not run either.
 
 ``FormActionBackend.shaper`` holds the instance of the class the entry's ``OPTIONS["SHAPER"]`` names, resolved once on first use, and the default ``next.partial.FormShaper`` answers partial requests with patch envelopes.
 ``next.forms`` never imports ``next.partial``, the dotted path is the only link between them.

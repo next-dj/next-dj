@@ -180,8 +180,7 @@ def _render_step(
 ) -> str | None:
     """Render the next step on the `visit` of its URL and return the zone it morphs.
 
-    The zone renders directly, as the step lives on another URL, its assets forwarded.
-    A form without one is morphed alone.
+    The zone renders with its assets, as the step lives on another URL, else the form.
     """
     wizard = type(cast("FormWizard", outcome.wizard))(
         request=visit, url_kwargs=url_kwargs

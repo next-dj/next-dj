@@ -4,8 +4,11 @@ from typing import TYPE_CHECKING, override
 
 from next.forms.backends import ResponseShaper
 from next.partial.headers import partial_intent
+from next.partial.patches import Patches
 
+from .csrf import csrf_rotated
 from .outcomes import shape_partial
+from .responses import envelope_response
 from .validate import ActionRef, shape_validate
 
 
@@ -48,13 +51,20 @@ class FormShaper(ResponseShaper):
         self,
         backend: "FormActionBackend",
         request: "HttpRequest",
-        form: "BaseForm | BaseFormSet[BaseForm]",
+        form: "BaseForm | BaseFormSet[BaseForm] | None",
         *,
         action_name: str,
         uid: str,
         wizard: "FormWizard | None",
     ) -> "HttpResponse":
-        """Return the envelope that morphs the form with the errors of those fields."""
+        """Return the envelope that morphs the form with the errors of those fields.
+
+        An action without a form gets an envelope that changes nothing.
+        """
+        if form is None:
+            return envelope_response(
+                Patches(request), request=request, rotated=csrf_rotated(request)
+            )
         return shape_validate(
             backend,
             request,

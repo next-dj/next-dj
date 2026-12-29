@@ -23,6 +23,8 @@ const RUNNING = { "X-Next-Form": "running" };
 const SHOWN = "shown-by-the-server-1";
 const FRESH = "shown-by-the-server-2";
 const SHAPE = /^[A-Za-z0-9-]{16,128}$/;
+// A thousand sends take seconds, and more on a busy machine.
+const LONG = 30_000;
 
 interface Markup {
   run?: string | null;
@@ -207,7 +209,7 @@ describe("the number of a form", () => {
     expect(runs()[2]).toMatch(SHAPE);
   });
 
-  it("never comes back from a form no answer replaces", async () => {
+  it("never comes back from a form no answer replaces", { timeout: LONG }, async () => {
     show(form() + form({ id: "g", uid: "w", run: FRESH }));
     await send("g");
     await last().reply(200);
@@ -219,7 +221,7 @@ describe("the number of a form", () => {
     expect(new Set(runs()).size).toBe(1004);
   });
 
-  it("never comes back from a form others outlast", async () => {
+  it("never comes back from a form others outlast", { timeout: LONG }, async () => {
     const other = (run: number): string =>
       form({ id: "g", uid: "w", run: `shown-by-the-server-${run + 2}` });
     show(form() + other(0));
@@ -593,6 +595,79 @@ describe("the number of a form", () => {
     expect(runs()[0]).toBe(SHOWN);
     expect(runs()[1]).not.toBe(SHOWN);
     expect(runs()[1]).toMatch(SHAPE);
+  });
+
+  it.each<[string, () => Promise<void>, () => Promise<void>]>([
+    [
+      "an answer that leaves the page",
+      () => sent[0]!.reply(200, { ops: [{ op: "visit", href: "/feed/" }] }),
+      () => sent[1]!.reply(200, { ops: [{ op: "visit", href: "/feed/" }] }),
+    ],
+    [
+      "a lost send",
+      () => sent[0]!.fail(new TypeError("offline")),
+      () => sent[1]!.fail(new TypeError("offline")),
+    ],
+  ])("is new for each submit that waited behind %s", async (_name, first, second) => {
+    show(form());
+    for (let submits = 0; submits < 3; submits++) void partial.submit(formed());
+    await flush();
+    await first();
+    await second();
+    expect(runs()[0]).toBe(SHOWN);
+    expect(new Set(runs()).size).toBe(3);
+  });
+
+  it("comes back to no send past the one that waited behind a lost one", async () => {
+    show(form());
+    for (let submits = 0; submits < 2; submits++) void partial.submit(formed());
+    await flush();
+    await sent[0]!.fail(new TypeError("offline"));
+    await sent[1]!.reply(200);
+    await send();
+    expect(new Set(runs()).size).toBe(3);
+  });
+
+  it("comes back to no lost send once a refresh and a later one passed it", async () => {
+    show(form());
+    void partial.submit(formed());
+    await flush();
+    show(form({ run: FRESH }));
+    void partial.submit(formed());
+    await flush();
+    await sent[0]!.fail(new TypeError("offline"));
+    await sent[1]!.reply(200);
+    show(form());
+    await send();
+    expect(new Set(runs()).size).toBe(3);
+  });
+
+  it("is kept for a script that names it and waits its turn", async () => {
+    show(form());
+    void partial.submit({ action: ACTION, data: { t: 1 } });
+    void partial.submit({ action: ACTION, data: { [RUN]: FRESH } });
+    await flush();
+    await last().reply(200);
+    expect(runs()[1]).toBe(FRESH);
+  });
+
+  it("is not taken from a send in flight by the same form of a layer", async () => {
+    show(form());
+    const opened = partial.layers.open(null, "/feed/", "body");
+    await flush();
+    const html = form({ id: "g", run: FRESH });
+    await last().reply(200, {
+      ops: [{ op: "inner", target: { zone: "body" }, html }],
+    });
+    await opened;
+    sent.length = 0;
+    await send();
+    await send("g");
+    expect(runs()).toEqual([SHOWN, FRESH]);
+    await sent[1]!.reply(200);
+    await sent[0]!.fail(new TypeError("offline"));
+    await send();
+    expect(runs()[2]).toBe(SHOWN);
   });
 
   it("is drawn for the fields of a script that leave it empty", async () => {

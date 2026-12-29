@@ -52,11 +52,11 @@ from next.pages.responses import frame_page_response
 from next.permissions.markers import OPEN
 from next.ports import marked_zones, stamp_router
 from next.requests import RequestKind
-from next.transactions import atomic_scope, block_hooks, request_atomic
-from next.utils import redirects
+from next.transactions import HookedBlock, atomic_scope, request_atomic
+from next.utils import announce, redirects
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 
-from .effects import Effect, after_commit, announce, open_transactions
+from .effects import Effect, after_commit, open_transactions
 from .permissions import (
     action_branch,
     check_login,
@@ -367,7 +367,7 @@ class FormActionDispatch:
         """
         scope = atomic_scope(request, RequestKind.ACTION, meta.atomic)
         failed = partial(state.emit_action_hook_failed, request, action_name)
-        with block_hooks(request_atomic(scope), failed) as block:
+        with HookedBlock(request_atomic(scope), failed) as block:
             state.run.block = block
             routed = FormActionDispatch._route(
                 backend, request, action_name, meta, state
@@ -401,6 +401,9 @@ class FormActionDispatch:
             return dispatch_wizard(backend, request, action_name, state.wizard, state)
         branch = action_branch(meta)
         if branch == "handler":
+            validated = maybe_validate_only(backend, request, None, action_name, state)
+            if validated is not None:
+                return validated
             handler = cast("Callable[..., Any]", meta.handler)
             return FormActionDispatch._dispatch_handler_only(
                 handler, request, action_name, state

@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 def maybe_validate_only(
     backend: "FormActionBackend",
     request: "HttpRequest",
-    form: "django_forms.Form",
+    form: "django_forms.Form | None",
     action_name: str,
     state: "DispatchState",
     *,
@@ -58,7 +58,8 @@ def maybe_validate_only(
 ) -> "HttpResponse | None":
     """Return a validate-only response when the request asks for one.
 
-    Runs only after both authorization layers pass, so no validator is an oracle.
+    Runs only after both authorization layers pass, so no validator is an oracle. The
+    `form` is `None` for an action without one, which such a pass must not run either.
     """
     if not backend.shaper.validating(request):
         return None
@@ -116,8 +117,7 @@ def _detour(wizard: "FormWizard") -> str | None:
     """
     step = wizard.current_step()
     gap = wizard.first_incomplete_step(before=step)
-    asked = wizard.url_kwargs.get(wizard.url_param)
-    return step if gap is None and asked is not None and str(asked) != step else gap
+    return step if gap is None and wizard.asked_step not in {None, step} else gap
 
 
 def _turned_away(
@@ -335,7 +335,7 @@ def _complete(
     duration_ms = (time.perf_counter() - start) * 1000
     result = normalize_handler_response(raw, wizard.done)
     renew_token(wizard)
-    # A page of the pass may come back for as long as its draft would be kept.
+    # A page of the pass may come back for as long as the session that holds its draft.
     state.prelude += state.run.finish(result, settings.SESSION_COOKIE_AGE)
     state.succeed(request, wizard, rerenders=result is None, merged=merged)
     state.prelude += [

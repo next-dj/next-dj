@@ -329,9 +329,8 @@ E_FORMS_BACKEND_NOT_BUILT: Final = CheckCode("next.forms.E041")
 """`FORM_RUN_BACKEND` or `FORM_WIZARD_BACKEND` names a class that builds no backend.
 
 The class leaves an abstract method open, or its constructor raises for the entry as the
-settings hold it. The check builds the backend as the first request does, so the message
-carries the methods or the exception. A bundled backend reports a misfit of its
-`OPTIONS` as `next.conf.E005` instead.
+settings hold it. The check builds the backend as the first request does and names what
+was missing or raised. A misfit in the `OPTIONS` of a bundled one is `next.conf.E005`.
 """
 
 W_FORMS_CACHE_DUMMY: Final = CheckCode("next.forms.W020")

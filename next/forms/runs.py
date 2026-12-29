@@ -12,7 +12,7 @@ import secrets
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Final, override
 
@@ -34,10 +34,10 @@ from next.conf.shapes import (
     text,
 )
 from next.csrf import token_deferred
-from next.pages.responses import reused_render
+from next.pages.responses import mark_fresh_render, reused_render
 from next.requests import next_of
 
-from .errors import FormStoreError
+from .leases import free_key, lease_value, leased, take_key
 from .uid import sent_form
 
 
@@ -62,10 +62,8 @@ _SECONDS: Final = count(1)
 _WAIT: Final = number(positive=False)
 _FIRST_PAUSE: Final = 0.05
 _LONGEST_PAUSE: Final = 0.5
-_TAKE_PAUSES: Final = (0.0, _FIRST_PAUSE, 2 * _FIRST_PAUSE)
-"""The seconds ahead of each time a key is asked for, the first one at once."""
 
-type Outcome = list[Any]
+type Outcome = dict[str, Any]
 """What a repeat is answered with, plain JSON for any store."""
 
 
@@ -220,7 +218,7 @@ def _decoded(held: object) -> RunRecord | None:
         case {
             "owner": str(owner),
             "content": str(content),
-            "outcome": list() | None as outcome,
+            "outcome": dict() | None as outcome,
             "session": str(session),
         }:
             return RunRecord(
@@ -232,35 +230,6 @@ def _decoded(held: object) -> RunRecord | None:
             )
         case _:
             return RunRecord()
-
-
-def take_key(alias: str, key: str, value: object, seconds: int) -> object:
-    """Put `value` under a free `key` of the cache `alias` and return what it holds.
-
-    A holder may free it between the two steps, and a replica may not have it yet, so a
-    key that reads as free is asked for again after a pause. One that is neither free
-    nor held to the end is a failure the client of the cache hides.
-    """
-    store = caches[alias]
-    for pause in _TAKE_PAUSES:
-        if pause:
-            time.sleep(pause)
-        if store.add(key, value, seconds):
-            return value
-        held = store.get(key)
-        if held is not None:
-            return held
-    raise FormStoreError(alias)
-
-
-def _claim_value() -> str:
-    """Return a value no other claim holds, with the time it was made in front."""
-    return f"{time.time():.3f}.{secrets.token_hex(16)}"
-
-
-def _age(value: str) -> float:
-    """Return the seconds since `value` was made for its claim."""
-    return time.time() - float(value.rpartition(".")[0])
 
 
 class CacheFormRunBackend(FormRunBackend):
@@ -280,14 +249,10 @@ class CacheFormRunBackend(FormRunBackend):
     def _cache(self) -> "BaseCache":
         return caches[self.cache_alias]
 
-    def _leased(self, value: str) -> bool:
-        """Whether the claim of `value` still holds, so nothing else took its slot."""
-        return _age(value) < self.lease
-
     @override
     def claim(self, slot: str) -> str | RunRecord:
         """Take `slot` until the lease ends, or return the record that holds it."""
-        value = _claim_value()
+        value = lease_value()
         held = take_key(self.cache_alias, slot, value, self.lease)
         return value if held == value else _decoded(held) or RunRecord()
 
@@ -303,7 +268,7 @@ class CacheFormRunBackend(FormRunBackend):
         store = self._cache()
         kept = _encoded(record)
         seconds = max(self.timeout, at_least)
-        held = value if self._leased(value) else store.get(slot)
+        held = value if leased(value, self.lease) else store.get(slot)
         if held is None:
             store.add(slot, kept, seconds)
         elif held == value:
@@ -311,10 +276,7 @@ class CacheFormRunBackend(FormRunBackend):
 
     @override
     def release(self, slot: str, value: str) -> None:
-        """Free `slot`, reading it first only once the lease is over."""
-        store = self._cache()
-        if self._leased(value) or store.get(slot) == value:
-            store.delete(slot)
+        free_key(self.cache_alias, slot, value, self.lease)
 
     @override
     def wait(self, slot: str) -> None:
@@ -373,11 +335,17 @@ class RunClaim:
     value: str
 
     def finish(self, record: RunRecord, at_least: int = 0) -> None:
-        """Keep the end of the run, so no repeat runs it again."""
-        try:
-            self.backend.finish(self.slot, self.value, record, at_least)
-        except Exception:
-            logger.exception("The end of a form run was not kept")
+        """Keep the end of the run, so no repeat runs it again.
+
+        A store that fails to take the answer is asked to keep the end without it.
+        """
+        for kept in (record, replace(record, outcome=None)):
+            try:
+                self.backend.finish(self.slot, self.value, kept, at_least)
+            except Exception:
+                logger.exception("The end of a form run was not kept")
+            else:
+                return
 
     def release(self) -> None:
         """Free a run that did not land, so the next press may claim it."""
@@ -462,6 +430,8 @@ def _numbers(request: "HttpRequest") -> FormNumbers:
     numbers = namespace.form_numbers
     if numbers is None:
         numbers = namespace.form_numbers = FormNumbers()
+        # A page that renders ahead of its cache policy learns here to keep no age.
+        mark_fresh_render(request)
     return numbers
 
 
@@ -500,6 +470,5 @@ __all__ = [
     "run_backend_manager",
     "run_slot",
     "shown_number",
-    "take_key",
     "wait_run",
 ]

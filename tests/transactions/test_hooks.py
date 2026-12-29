@@ -14,7 +14,7 @@ from django.db.transaction import TransactionManagementError
 from next.transactions import (
     AtomicMode,
     AtomicScope,
-    block_hooks,
+    HookedBlock,
     on_rollback,
     request_atomic,
 )
@@ -44,7 +44,7 @@ def _run(
     block: AbstractContextManager[object] | None = None,
 ) -> None:
     opened = block or request_atomic(AtomicScope(("default",), atomic=mode))
-    with block_hooks(opened, failed):
+    with HookedBlock(opened, failed):
         for step in steps:
             step()
 
@@ -120,7 +120,7 @@ class TestCommitHooks:
             SimpleNamespace(all=lambda **_options: held),
         )
         failed = Mock()
-        with block_hooks(nullcontext(), failed):
+        with HookedBlock(nullcontext(), failed):
             for connection in held:
                 connection.run_on_commit.append((set(), _raise, False))
         for connection in held:
@@ -348,7 +348,7 @@ class TestUndone:
         with (
             around(),
             contextlib.suppress(LookupError, SystemExit, IntegrityError),
-            block_hooks(opened, Mock()) as block,
+            HookedBlock(opened, Mock()) as block,
         ):
             _write()
             step()
@@ -364,9 +364,34 @@ class TestUndone:
             transaction.atomic(),
             patch.object(connection, "savepoint_rollback", side_effect=SystemExit),
             contextlib.suppress(SystemExit),
-            block_hooks(transaction.atomic(), Mock()) as block,
+            HookedBlock(transaction.atomic(), Mock()) as block,
         ):
             on_rollback(partial(events.append, "undone"))
             transaction.set_rollback(True)
         assert block.undone
         assert events == ["undone"]
+
+    @pytest.mark.parametrize("looks", [0, 1], ids=["entering", "leaving"])
+    def test_an_exit_as_the_block_opens_or_closes_leaves_nothing_open(
+        self, monkeypatch, looks: int
+    ) -> None:
+        connection, events = connections["default"], []
+        answers = [[connection]] * looks
+
+        def looked(**_options: object) -> list[object]:
+            if not answers:
+                raise SystemExit
+            return answers.pop()
+
+        monkeypatch.setattr(
+            "next.transactions.hooks.connections", SimpleNamespace(all=looked)
+        )
+        block = HookedBlock(transaction.atomic(), Mock())
+        with contextlib.suppress(SystemExit), block:
+            _write()
+            on_rollback(partial(events.append, "undone"))
+        assert not connection.in_atomic_block
+        assert not _written()
+        assert part_hooks() is None
+        assert events == ["undone"] * looks
+        assert block.undone is bool(looks)

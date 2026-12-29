@@ -14,7 +14,6 @@ from django.template.response import SimpleTemplateResponse
 from next.forms.drafts import posted_digest, posted_fields
 from next.forms.runs import (
     FormRefusal,
-    Outcome,
     RunClaim,
     RunRecord,
     claim_run,
@@ -34,9 +33,19 @@ from next.identity import (
     visitor_proofs,
 )
 from next.pages.responses import never_store
-from next.utils import redirects
 
-from .responses import HTTP_ERROR_FLOOR, ActionOutcome, ActionOutcomeKind
+from .answers import (
+    KeptAnswer,
+    KeptApart,
+    KeptBody,
+    KeptPage,
+    KeptRedirect,
+    decode_answer,
+    encode_answer,
+    kept_answer,
+    spends,
+)
+from .responses import ActionOutcome, ActionOutcomeKind
 
 
 if TYPE_CHECKING:
@@ -55,23 +64,8 @@ logger = logging.getLogger(__name__)
 _OWNER_SALT: Final = "next.forms.run.owner"
 _CONTENT_SALT: Final = "next.forms.run.content"
 
-_ON_SCREEN: Final = frozenset({204, 205})
-"""The statuses that leave the page with the form where it is."""
-
-_BODY: Final = "body"
-"""How an outcome that holds the bytes of its answer opens."""
-
 _APART: Final = "apart"
-"""How an outcome opens whose answer lies in the slot it names, for a shorter time."""
-
-_BODY_PREFIXES: Final = ("content-", "location", "x-next-")
-_BODY_LENGTH: Final = "content-length"
-_MAX_BODY: Final = 256 * 1024
-"""The longest body kept for a repeat, as a cache may drop a claim with a larger one."""
-
-_TEXT: Final = "utf-8"
-_BYTES: Final = "latin-1"
-"""The codec of a body that is no text, one character for every byte."""
+"""What names the slot of a body beside the slot of the run it ended."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,83 +94,24 @@ class _ReplayedRedirect(HttpResponse):
         return self["Location"]
 
 
-def _spends(raw: HttpResponseBase | str | None, *, shown: bool) -> bool:
-    """Whether the answer `raw` spends the number of its form.
-
-    An error does not, nor does an answer that leaves the form on the screen, whose next
-    press is a new one. `shown` tells that a `None` shows the page rather than a 204.
-    """
-    if raw is None:
-        return shown
-    if isinstance(raw, str):
-        return True
-    disposition = str(raw.get("Content-Disposition", "")).lower()
-    return not (
-        raw.streaming
-        or raw.status_code in _ON_SCREEN
-        or raw.status_code >= HTTP_ERROR_FLOOR
-        or disposition.startswith("attachment")
-    )
-
-
-def _of_body(name: str) -> bool:
-    """Whether the header `name` belongs to the body and goes with it to a repeat."""
-    lowered = name.lower()
-    return lowered != _BODY_LENGTH and lowered.startswith(_BODY_PREFIXES)
-
-
-def _outcome(raw: HttpResponseBase | str | None, *, is_partial: bool) -> Outcome | None:
-    """Return what a repeat of the form is answered with, `None` for no such answer.
-
-    A redirect and a page are made again for the repeat, any other answer is its bytes.
-    """
-    if raw is None:
-        return ["again"]
-    response = HttpResponse(raw) if isinstance(raw, str) else raw
-    if redirects(response):
-        return ["redirect", response.status_code, response["Location"]]
-    if not isinstance(response, HttpResponse) or (
-        isinstance(response, SimpleTemplateResponse) and not response.is_rendered
-    ):
-        return None
-    content = response.content
-    if len(content) > _MAX_BODY:
-        return None
-    headers = [[name, value] for name, value in response.items() if _of_body(name)]
-    codec = _TEXT
-    try:
-        body = content.decode(codec)
-    except UnicodeDecodeError:
-        codec = _BYTES
-        body = content.decode(codec)
-    return [_BODY, is_partial, response.status_code, body, codec, headers]
-
-
-def _replay(outcome: Outcome | None, *, is_partial: bool) -> RepeatAnswer | None:
-    """Return the answer `outcome` keeps, `None` for one made for the other mode."""
-    match outcome:
-        case ["again"]:
+def _replay(answer: KeptAnswer | None, *, is_partial: bool) -> RepeatAnswer | None:
+    """Return the kept `answer` anew, `None` for a body made for the other mode."""
+    match answer:
+        case KeptPage():
             return RepeatAnswer(None)
-        case ["redirect", int(status), str(url)]:
+        case KeptRedirect(status, url):
             return RepeatAnswer(
                 _ReplayedRedirect(status=status, headers={"Location": url})
             )
-        case [
-            "body",
-            bool(mode),
-            int(status),
-            str(body),
-            str(codec),
-            list(headers),
-        ] if mode is is_partial:
-            response = HttpResponse(body.encode(codec), status=status)
-            for name, value in headers:
+        case KeptBody() if answer.is_partial is is_partial:
+            response = HttpResponse(answer.content, status=answer.status)
+            for name, value in answer.headers:
                 response[name] = value
             never_store(response)
             return RepeatAnswer(response)
-        case ["apart", str(slot)]:
+        case KeptApart(slot):
             held = read_run(slot) or RunRecord()
-            return _replay(held.outcome, is_partial=is_partial)
+            return _replay(decode_answer(held.outcome), is_partial=is_partial)
         case _:
             return None
 
@@ -257,27 +192,29 @@ class Submission:
         An answer that went with a login or a logout is not kept, as its cookie is not.
         A visitor whose session is another one now is told by the last proof he has.
         """
-        signed, mode = self.signed, self.is_partial
+        answer = None if self.signed else kept_answer(raw, is_partial=self.is_partial)
         proof = 0 if session_key(self.request) == self.session else -1
-        record = RunRecord(
-            finished=True,
-            owner=self.owners[proof] if self.owners else "",
-            content=self.content,
-            outcome=None if signed else _outcome(raw, is_partial=mode),
-        )
-        return partial(self._finish, claim, record, at_least)
+        owner = self.owners[proof] if self.owners else ""
+        return partial(self._finish, claim, owner, answer, at_least)
 
-    def _finish(self, claim: RunClaim, record: RunRecord, at_least: int) -> None:
+    def _finish(
+        self, claim: RunClaim, owner: str, answer: KeptAnswer | None, at_least: int
+    ) -> None:
         """Write the end of the run with the key of a session the action started.
 
         Only the end is kept `at_least` that long, so a body goes apart for less.
         """
-        outcome = record.outcome
-        if at_least and outcome is not None and outcome[0] == _BODY:
+        if at_least and isinstance(answer, KeptBody):
             apart = replace(claim, slot=run_slot(claim.slot, _APART))
-            apart.finish(RunRecord(finished=True, outcome=outcome))
-            outcome = [_APART, apart.slot]
-        ended = replace(record, outcome=outcome, session=self._started())
+            apart.finish(RunRecord(finished=True, outcome=encode_answer(answer)))
+            answer = KeptApart(apart.slot)
+        ended = RunRecord(
+            finished=True,
+            owner=owner,
+            content=self.content,
+            outcome=None if answer is None else encode_answer(answer),
+            session=self._started(),
+        )
         claim.finish(ended, at_least)
 
     def _started(self) -> str:
@@ -320,7 +257,8 @@ class Submission:
         same = record.content == self.content
         if not run_backend_manager.get().replays(self.request, same=same):
             return record.refusal
-        return _replay(outcome, is_partial=self.is_partial) or record.refusal
+        again = _replay(decode_answer(outcome), is_partial=self.is_partial)
+        return again or record.refusal
 
 
 class FormRun:
@@ -414,7 +352,7 @@ class FormRun:
         sent = self._sent
         if sent is None or sent.signed:
             return []
-        if not _spends(raw, shown=has_form or sent.is_partial):
+        if not spends(raw, shown=has_form or sent.is_partial):
             return []
         return self.finish(raw)
 

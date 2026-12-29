@@ -79,10 +79,12 @@ The cache backend
 -----------------
 
 ``next.forms.CacheFormWizardBackend`` is the bundled alternative.
-It stores the draft table of one visitor in Django's configured cache, under ``next.wizard.`` and the SHA-256 digest of the session key, so the cache never shows the key itself.
+It stores the draft table of one visitor in Django's configured cache, under ``next.wizard.`` and a digest of the session key, so the cache never shows the key itself.
 Choose it when drafts need their own lifetime separate from the session, or when they should live in a dedicated store such as a Redis alias.
 A write holds the table through ``cache.add`` of a lock key for up to ten seconds, so two requests of one visitor never write it at once.
 A write the cache delays past that answers ``False``, as another request may have written the table since, and the wizard reads the draft again and retries.
+Such a write can still land over the table of that other request, since the Django cache has no conditional write.
+A project whose cache stalls that long keeps its drafts in a store that has one, as `Writing a custom backend`_ shows.
 While the cache fails a posted step answers a server error, with ``FormStoreError`` under a cache client told to hide its failures, so no visitor reads that the answers are gone.
 
 Because it keys drafts by session, ``SessionMiddleware`` must be enabled, and the backend creates a session on the first saved step.

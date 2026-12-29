@@ -381,7 +381,7 @@ A ``PermissionDenied`` from a dependency of the handler raises without the signa
 Commit, hooks, and effects
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The dispatcher enters the transaction through ``block_hooks`` of ``next.transactions``, which follows the order below.
+The dispatcher enters the transaction through ``HookedBlock`` of ``next.transactions``, which follows the order below.
 
 #. The action runs, and ``next.transactions.on_rollback`` collects its hooks.
 #. Before the block exits, every commit hook registered inside it is wrapped, so an error is logged and sent as ``action_hook_failed`` instead of raising.

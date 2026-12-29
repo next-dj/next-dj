@@ -141,6 +141,24 @@ _AGED = _LEAD.replace('"public": True, "s_maxage": 300', '"max_age": 60').replac
 )
 """A page a browser shows again from its own cache for a minute."""
 
+_EAGER = f"""{_HEAD}
+from django.http import HttpResponse
+from django.template import engines
+
+cache = {{"max_age": 60}}
+
+
+@action("eager", scope="shared")
+def eager(request):
+    return placed("eager")
+
+
+def render(request):
+    form = engines.all()[0].from_string('{{% form "eager" %}}{{% endform %}}')
+    return HttpResponse(form.render({{}}, request))
+"""
+"""A page with an age that builds its answer before the framework reads that age."""
+
 _ENTER = f"""{_HEAD}
 
 class EnterForm(Form):
@@ -340,6 +358,7 @@ _PAGES: Final = (
     ("rows", _ROWS, _form("rows", "{{ form.non_form_errors }}{{ form }}")),
     ("lead", _LEAD, _form("lead_form")),
     ("aged", _AGED, _form("aged_form")),
+    ("eager", _EAGER, ""),
     ("hooked", _HOOKED, _form("hooked_form")),
     ("enter", _ENTER, _form("enter_form") + _form("leave") + _form("remember")),
     ("spent", _SPENT, f"{MESSAGES}{_form('spent_form')}"),
@@ -353,7 +372,9 @@ _PAGES: Final = (
         + _form("away", attrs='target="frame" ')
         + _form("away", attrs='target="_self" ')
         + _form("away", attrs='target="_SELF" ')
-        + _form("away", attrs='target="" '),
+        + _form("away", attrs='target="" ')
+        + _form("away", attrs='target="_top" ')
+        + _form("away", attrs='target="_parent" '),
     ),
     (
         "open",

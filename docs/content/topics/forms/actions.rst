@@ -974,7 +974,8 @@ A form that is sent twice
 A visitor presses the button twice, reloads the page that answered a POST, or goes back and sends the form again.
 Without a guard each of those runs the action again, and one order becomes two.
 
-``{% form %}`` writes a random number into the hidden field ``_next_form_number`` of each form it renders.
+``{% form %}`` writes a random number into the hidden field ``_next_form_number`` of the form it renders.
+A ``repeatable`` action, a form that answers into another window, and a wizard step that names its pass carry none.
 The server takes the number before the action and runs the action once per number.
 The guard needs no code in the form, works with and without JavaScript, and covers a visitor without a session.
 The form of a page a cache may show again is the exception, since only the client runtime gives it a number, see :ref:`topics-caching-forms`.
@@ -1033,7 +1034,7 @@ A repeat that is turned away sends ``action_refused`` with one of the codes belo
      - It runs the action, because the form came back with a new number.
    * - ``running``
      - The first press is still under way.
-     - It gets the first answer once that press is over, because the form keeps its number.
+     - With the same content it gets the first answer once that press is over, because the form keeps its number.
 
 The reason lands among the non-field errors of the form, or among the ``non_form_errors`` of a formset.
 A template that prints the errors of its fields alone hides it, so a hand-written form prints ``{{ form.non_field_errors }}`` too.
@@ -1115,7 +1116,8 @@ The number stays free, and the next press runs the action, in the cases below.
   A logout counts also when the action writes to the new session afterwards, and so does a login of the user who is signed in already.
   A change of the session key alone, as ``update_session_auth_hash`` makes, spends the number, and so does a ``session.flush()`` of the project.
 
-An error after the commit, such as a page that fails to render, leaves the number spent, so the next press never repeats the work.
+A page that fails to render after the commit leaves the number spent, so the next press does not repeat the work.
+The number is taken only until ``LEASE`` ends when the store fails to keep the end of the run, and the same holds when a hook of the project around the request drops the hooks after it, see `Work after the commit`_.
 A process killed inside the action leaves the number taken until ``LEASE`` ends, 300 seconds by default, and the next press after that runs the action.
 An action slower than ``LEASE`` loses the guard, so ``LEASE`` stays above the slowest one.
 

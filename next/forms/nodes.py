@@ -50,7 +50,7 @@ _NUMBER_INPUT: Final = f'<input type="hidden" name="{NUMBER_FIELD_NAME}" value="
 """The number of the form, whose letters, digits and hyphens need no escaping."""
 
 _IN_PLACE: Final = frozenset({"", "_self"})
-"""The `target` values that let the answer take the place of the page."""
+"""The `target` values that keep the answer in the page, as `inPlace` of the runtime."""
 
 _FORM: Final = "form"
 _WIZARD: Final = "wizard"

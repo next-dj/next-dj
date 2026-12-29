@@ -3,7 +3,7 @@
 import copy
 import hashlib
 import types
-from typing import TYPE_CHECKING, Any, ClassVar, Final, override
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, override
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Model
@@ -20,7 +20,7 @@ from .backends import ActionRegistration
 from .base import (
     ActionAnswer,
     PermissionOutcome,
-    declared,
+    action_options,
     format_success_message,
     meta_value,
     refuse_async_hooks,
@@ -29,7 +29,7 @@ from .base import (
     to_snake_case,
     when_owned,
 )
-from .drafts import FormWizardBackend, StepData, WizardDraft
+from .drafts import WIZARD_BACKEND_KEY, FormWizardBackend, StepData, WizardDraft
 from .guards import meta_policy
 from .manager import form_action_manager
 from .passes import completed, pass_of
@@ -44,9 +44,8 @@ if TYPE_CHECKING:
     from django.forms import Form as DjangoForm
 
     type Steps = list[tuple[str, type[DjangoForm]]]
+    type StepClasses = dict[str, type[DjangoForm]]
 
-
-WIZARD_BACKEND_KEY: Final[str] = "FORM_WIZARD_BACKEND"
 
 _SAVE_ATTEMPTS: Final = 3
 """How often a step save reloads the draft another request moved before it gives up."""
@@ -124,11 +123,11 @@ def _register_wizard_class(cls: "type[FormWizard]", file_path: str) -> None:
     if gate is None:
         return
     scope, name, file_path = gate
-    if not list(getattr(getattr(cls, "Meta", None), "steps", []) or []):
+    if not cls.static_steps():
         registration_diagnostics.wizard_without_steps.append(cls.__qualname__)
     cls._storage_scope_key = scope_key_for(file_path, scope)
     guard, public = meta_policy(cls)
-    runs = declared(cls)
+    runs = action_options(cls)
     form_action_manager.register_action(
         ActionRegistration(
             name=name,
@@ -191,11 +190,15 @@ class FormWizard:
         scope_key = (
             type(self).__dict__.get("_storage_scope_key") or type(self).__module__
         )
+        param = self.url_param
+        asked = self.url_kwargs.get(param)
+        self.asked_step: str | None = None if asked is None else str(asked)
+        """The step the URL names, listed or not, `None` when it names none."""
         # Each URL a wizard serves, its step aside, keeps a draft of its own.
         bound = sorted(
             (name, str(value))
             for name, value in self.url_kwargs.items()
-            if name != self.url_param
+            if name != param
         )
         if bound:
             scope_key = f"{scope_key}|{bound!r}"
@@ -203,8 +206,8 @@ class FormWizard:
         self._backend = wizard_backend_manager.get()
         self._draft: WizardDraft | None = None
         self._bound: dict[str, DjangoForm | None] = {}
-        self._steps_cache: Steps | None = None
-        self._found: Steps | None = None
+        self._steps_cache: StepClasses | None = None
+        self._found: StepClasses | None = None
         self._asking: str | None = None
         self._held: tuple[str, DjangoForm] | None = None
         self._pass_id: str | None = None
@@ -222,18 +225,14 @@ class FormWizard:
         self._pass_id = pass_id
 
     @classmethod
-    def _meta(cls) -> object:
-        return getattr(cls, "Meta", None)
-
-    @classmethod
     def static_steps(cls) -> "list[tuple[str, type[DjangoForm]]]":
         """Return the steps declared on `Meta.steps`, ignoring `get_steps` overrides."""
-        return list(getattr(cls._meta(), "steps", []) or [])
+        return list(cast("Steps", meta_value(cls, "steps")) or [])
 
     @property
     def url_param(self) -> str:
         """Return the URL kwarg name that carries the current step."""
-        return getattr(self._meta(), "url_param", "step")
+        return cast("str", meta_value(type(self), "url_param", "step"))
 
     def get_steps(self) -> "list[tuple[str, type[DjangoForm]]]":
         """Return the step list. Override for conditional steps."""
@@ -424,8 +423,8 @@ class FormWizard:
         self._bound = {}
         self._steps_cache = None
 
-    def _resolved_steps(self) -> "Steps":
-        """Return the `get_steps` output, cached until stored data changes.
+    def _resolved_steps(self) -> "StepClasses":
+        """Return the `get_steps` output by name, cached until stored data changes.
 
         A hook that lists the steps while `get_steps` runs reads the ones found so far.
         """
@@ -434,7 +433,7 @@ class FormWizard:
         if self._steps_cache is None:
             outer = self._bound, self._asking
             try:
-                self._steps_cache = self._settled_steps()
+                self._steps_cache = dict(self._settled_steps())
             finally:
                 self._bound, self._asking = outer
                 self._found = None
@@ -450,8 +449,10 @@ class FormWizard:
         self._asking = None
         known, rounds = self.static_steps(), 0
         while True:
-            self._found, self._bound = known, {}
+            self._found, self._bound = dict(known), {}
             listed = list(self.get_steps())
+            if listed == known:
+                return listed
             names = {name for name, _form_class in listed}
             found = listed + [pair for pair in known if pair[0] not in names]
             if found == known:
@@ -464,20 +465,14 @@ class FormWizard:
 
     def step_names(self) -> list[str]:
         """Return the ordered step names for this request."""
-        return [name for name, _ in self._resolved_steps()]
-
-    def _asked_step(self) -> str | None:
-        """Return the step the URL names, listed or not, `None` when it names none."""
-        raw = self.url_kwargs.get(self.url_param)
-        return None if raw is None else str(raw)
+        return list(self._resolved_steps())
 
     def current_step(self) -> str:
         """Return the active step from the URL kwarg, defaulting to the first.
 
         URL kwargs without the `Meta.url_param` key name another segment and raise.
         """
-        names = self.step_names()
-        asked = self._asked_step()
+        names, asked = self._resolved_steps(), self.asked_step
         if asked is not None and asked in names:
             return asked
         if asked is None and self.url_kwargs:
@@ -490,7 +485,7 @@ class FormWizard:
                 "captured kwarg."
             )
             raise ImproperlyConfigured(msg)
-        return names[0] if names else ""
+        return next(iter(names), "")
 
     def is_first(self) -> bool:
         """Return True when the current step is the first step."""
@@ -504,22 +499,22 @@ class FormWizard:
 
     def next_step(self, step: str | None = None) -> str | None:
         """Return the step following `step` (or the current step), or None."""
-        names = self.step_names()
         target = step or self.current_step()
-        if target not in names:
-            return None
-        index = names.index(target)
-        return names[index + 1] if index + 1 < len(names) else None
+        names = iter(self._resolved_steps())
+        for name in names:
+            if name == target:
+                return next(names, None)
+        return None
 
     def goto(self, step: str) -> str:
         """Return the page URL for `step`, derived from the wizard page path."""
-        shown = self._asked_step() or self.current_step()
+        shown = self.asked_step or self.current_step()
         return _replace_step_segment(self.base_path, shown, step)
 
     def step_form_class(self, step: str | None = None) -> "type[DjangoForm] | None":
         """Return the form class registered for `step` (or the current step)."""
         target = step or self.current_step()
-        return dict(self._resolved_steps()).get(target)
+        return self._resolved_steps().get(target)
 
     def current_form(self) -> "DjangoForm | None":
         """Return the form of the current step, a stored answer over any `initial`.
@@ -558,4 +553,4 @@ class FormWizard:
 FRAMEWORK.attach(wizard_backend_manager.reset)
 
 
-__all__ = ["WIZARD_BACKEND_KEY", "FormWizard", "wizard_backend_manager"]
+__all__ = ["FormWizard", "wizard_backend_manager"]
