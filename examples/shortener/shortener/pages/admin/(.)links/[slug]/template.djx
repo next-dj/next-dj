@@ -6,6 +6,9 @@
     {% component "stat_card" label="Pending clicks" value=pending %}
   </div>
   {% form "edit_link_form" zone="link-peek" class="space-y-2" %}
+    {% if form.non_field_errors %}
+      {% component "alert" text=form.non_field_errors|first %}
+    {% endif %}
     <label for="peek_url" class="block text-xs uppercase tracking-wide text-muted-foreground">Destination</label>
     <div class="flex items-center gap-2">
       <input id="peek_url" name="url" type="url" value="{{ form.url.value }}"

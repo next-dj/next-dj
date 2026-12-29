@@ -47,12 +47,11 @@ class BodyOnlyView(TicketIntrospectionView):
     def grant(
         self, claims: TicketClaims, user: object, expires_in: int | None
     ) -> dict[str, Any]:
-        del user, expires_in
         return {"rooms": list(claims.topics)}
 
 
 def skip_everything(message: Message) -> None:
-    del message
+    pass
 
 
 def keep_everything(message: Message) -> Message:

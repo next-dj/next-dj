@@ -48,12 +48,11 @@ _BOUNDARY: Final = {**_FLAG, ZONE: "b-0a0b0c0d-0"}
 class Probe:
     """What a request carries to be read as one of the protocol, beside its method.
 
-    `query` ends the URL and `body` is sent with a method that has one.
+    `body` is sent with a method that has one.
     """
 
     id: str
     headers: Mapping[str, str]
-    query: str = ""
     body: str = ""
 
     @property
@@ -74,7 +73,6 @@ _BY_HEADER: Final = {
 }
 _BY_CARRIER: Final = {
     "header": Probe("carrier-header", {**_BOUNDARY, BOUNDARY: _TOKEN}),
-    "query": Probe("carrier-query", _BOUNDARY, query=f"?{FIELD}={_TOKEN}"),
     "body": Probe("carrier-body", _BOUNDARY, body=f"{FIELD}={_TOKEN}"),
 }
 

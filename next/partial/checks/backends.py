@@ -5,14 +5,17 @@ from typing import Final
 from django.conf import settings
 from django.contrib.staticfiles.storage import ManifestFilesMixin
 from django.core.checks import CheckMessage
+from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, register
 from next.conf import import_class_cached, next_framework_settings
 from next.conf.checks import error_for_unusable_path
 from next.conf.imports import class_problem
 from next.conf.settings import user_settings
-from next.partial.backends import PartialProtocolBackend, options_valid
+from next.conf.shapes import options_given
+from next.partial.backends import PartialProtocolBackend
 from next.partial.codes import (
+    E_BACKEND_NOT_BUILT,
     E_BACKEND_STREAM_DATA_ABSTRACT,
     E_BACKEND_WITHOUT_PATH,
     E_BACKENDS_NOT_A_SEQUENCE,
@@ -21,7 +24,12 @@ from next.partial.codes import (
     W_MANIFEST_VERSION_NO_STORAGE,
     W_TOO_MANY_BACKENDS,
 )
-from next.partial.manager import MANIFEST_VERSION, PARTIAL_BACKENDS_KEY, VERSION_OPTION
+from next.partial.manager import (
+    MANIFEST_VERSION,
+    PARTIAL_BACKENDS_KEY,
+    VERSION_OPTION,
+    partial_backend_manager,
+)
 from next.partial.sse import (
     HEARTBEAT_OPTION,
     RETRY_OPTION,
@@ -58,10 +66,7 @@ def check_partial_backends_is_a_list(
     The settings merge keeps the default for a non-list value, so only this names it.
     """
     raw = user_settings()
-    if raw is None:
-        return []
-    configs = raw.get(PARTIAL_BACKENDS_KEY)
-    if configs is None or isinstance(configs, list | tuple):
+    if raw is None or isinstance(raw.get(PARTIAL_BACKENDS_KEY, ()), list | tuple):
         return []
     return [
         E_BACKENDS_NOT_A_SEQUENCE.emit(
@@ -140,6 +145,31 @@ def check_partial_backend_paths(*args: object, **kwargs: object) -> list[CheckMe
 
 
 @register(NEXT)
+def check_partial_backend_builds(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Error when the constructor of the active backend raises (`next.partial.E025`)."""
+    valid = (entry for entry in partial_backend_configs() if isinstance(entry, dict))
+    config = next(valid, {})
+    dotted = config.get("BACKEND")
+    if (
+        not isinstance(dotted, str)
+        or class_problem(dotted, PartialProtocolBackend) is not None
+        or not options_given(config.get("OPTIONS"))
+    ):
+        return []
+    try:
+        partial_backend_manager.build()
+    except ImproperlyConfigured as exc:
+        return [
+            E_BACKEND_NOT_BUILT.emit(
+                f"NEXT_FRAMEWORK[{PARTIAL_BACKENDS_KEY!r}] builds no backend, so the "
+                f"first partial request answers 500. {exc}",
+                obj=settings,
+            )
+        ]
+    return []
+
+
+@register(NEXT)
 def check_partial_backend_sse_options(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
@@ -152,7 +182,7 @@ def check_partial_backend_sse_options(
         if not isinstance(config, dict):
             continue
         options = config.get("OPTIONS")
-        if not options_valid(options):
+        if not options_given(options):
             messages.append(
                 E_SSE_OPTION_INVALID.emit(
                     f"PARTIAL_BACKENDS entry {index} sets OPTIONS to {options!r}, "
@@ -337,6 +367,7 @@ def _staticfiles_storage_path() -> str | None:
 __all__ = [
     "check_asset_version_moves_between_deploys",
     "check_manifest_version_has_manifest_storage",
+    "check_partial_backend_builds",
     "check_partial_backend_implements_stream_data",
     "check_partial_backend_names_a_path",
     "check_partial_backend_paths",

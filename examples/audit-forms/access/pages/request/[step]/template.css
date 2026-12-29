@@ -1,0 +1,7 @@
+.send-error {
+  display: none;
+}
+
+form[data-next-error]:not([data-next-pending]) .send-error {
+  display: block;
+}

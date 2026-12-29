@@ -41,26 +41,29 @@ A boosted form submits to its own ``action`` attribute over AJAX, and the tag ha
 .. code-block:: jinja
    :caption: contact/pages/contact/template.djx
 
-   {% form "contact_form" hx-boost="true" hx-push-url="false" hx-sync="this:drop" hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}
-     <div id="contact">
-       {{ form.as_div }}
-       <button type="submit">Send</button>
-     </div>
+   {% form "contact_form" id="contact" hx-boost="true" hx-replace-url=request.get_full_path hx-sync="this:drop" hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}
+     {{ form.as_div }}
+     <button type="submit">Send</button>
    {% endform %}
 
-``hx-push-url="false"`` keeps the address of the page.
+The ``id`` stands on the form itself, so htmx replaces the hidden fields together with the visible ones.
+One of them is ``_next_form_number``, the number that runs the action once, see :ref:`topics-forms-actions-repeats`.
+With the ``id`` on an element inside the form the number of the first message would stay, and the server would turn every later message away as a repeat.
+
+``hx-replace-url=request.get_full_path`` keeps the address of the page.
 htmx pushes the request URL of a boosted element into the history, so without the attribute the address bar holds the dispatch URL after an invalid submission, and a reload of that URL answers 405.
+``hx-push-url="false"`` is no substitute, since some releases of htmx 2, 2.0.10 among them, push that URL on a boosted form in spite of it.
 
 ``hx-sync="this:drop"`` drops a second press while the first request is in flight.
-htmx sends no ``X-Next-Idempotency-Key``, and without the attribute it sends the second press after the first one.
-A form that still holds its values at that moment runs the action twice.
+The number of the form keeps a second press from running the action again either way, and the attribute spares its request.
+On a page a cache may show again the number is empty, and htmx sends it as it stands, so there the attribute is the only guard, see :ref:`topics-caching-forms`.
 
 A submission from this markup takes one of the flows below.
 
 Invalid submission.
    The dispatcher re-renders the full origin page with HTTP 200 and the bound failing form.
-   ``hx-select`` extracts ``#contact`` from that page and swaps it into the target, so the entered values and the field errors land in place.
-   The ``<form>`` stays in the document with its ``hx-*`` attributes, so the next submission behaves the same way.
+   ``hx-select`` extracts the ``#contact`` form from that page and swaps it into the target, so the entered values and the field errors land in place.
+   The new ``<form>`` carries the same ``hx-*`` attributes and htmx processes it, so the next submission behaves the same way.
 
 Valid submission.
    The handler answers with a redirect, the request machinery follows it before htmx sees the response, and the selected fragment of the destination page lands in the target.
@@ -75,14 +78,12 @@ Assign it to a variable and pass it as ``hx-post`` when explicit htmx wiring is 
    :caption: contact/pages/contact/template.djx
 
    {% action_url "contact_form" as contact_endpoint %}
-   {% form "contact_form" hx-post=contact_endpoint hx-sync="this:drop" hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}
-     <div id="contact">
-       {{ form.as_div }}
-       <button type="submit">Send</button>
-     </div>
+   {% form "contact_form" id="contact" hx-post=contact_endpoint hx-sync="this:drop" hx-select="#contact" hx-target="#contact" hx-swap="outerHTML" %}
+     {{ form.as_div }}
+     <button type="submit">Send</button>
    {% endform %}
 
-htmx serialises the form on submit, so the hidden ``csrfmiddlewaretoken`` and ``_next_form_origin`` inputs that the tag emits travel with the request.
+htmx serialises the form on submit, so the hidden ``csrfmiddlewaretoken``, ``_next_form_origin``, and ``_next_form_number`` inputs that the tag emits travel with the request, and so does ``_next_form_key`` of a tag with ``key=``.
 Keep ``hx-post`` on the ``<form>`` element for that reason.
 An ``hx-post`` on an element outside the form would post without those fields and the dispatcher could not validate or re-render.
 A page that defers its CSRF token renders no ``csrfmiddlewaretoken`` input, so Django refuses the htmx request with 403, see :doc:`/content/security/csrf-and-forms`.
@@ -133,13 +134,13 @@ Distinguish re-render from redirect
 An invalid submission answers with the headers ``X-Next-Form: invalid`` and ``X-Next-Action: <uid>``.
 A successful submission redirects, the redirect is followed transparently, and the final response carries neither header.
 An htmx event listener reads the headers to tell the outcomes apart.
-``event.detail.elt`` is the form that sent the request, so the listener marks that form among several of one action.
+``htmx:afterSettle`` fires on the form the answer put in place, so ``event.detail.elt`` marks that form among several of one action.
 
 .. code-block:: html
    :caption: reacting to a validation failure
 
    <script>
-     document.body.addEventListener("htmx:afterRequest", (event) => {
+     document.body.addEventListener("htmx:afterSettle", (event) => {
        const { xhr, elt } = event.detail;
        if (xhr.getResponseHeader("X-Next-Form") === "invalid") {
          elt.classList.add("has-errors");
@@ -181,7 +182,7 @@ Verification
 ------------
 
 Submit the form with an invalid value in the browser.
-Only the ``#contact`` region swaps, the entered values stay, and the errors show.
+Only the ``#contact`` form swaps, the entered values stay, and the errors show.
 A ``NextClient`` test asserts the server side of the same flow.
 
 .. code-block:: python

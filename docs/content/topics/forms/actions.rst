@@ -190,6 +190,7 @@ It runs for a form that fails validation, for a refusal raised from a handler, `
            return None
 
 ``self`` is the bound form with its errors.
+The base method takes no arguments, so an override names the parameters it reads and calls ``super().on_invalid()`` without any.
 The hook resolves through the injector like ``on_valid``, with ``request`` by its name, URL kwargs by name, and the dependency cache the dispatch shares, and an ``async def`` one raises ``AsyncCallableError`` when its class registers.
 The dispatcher calls it once the action transaction has closed and before the backend shapes the response, so a write the hook makes commits on its own.
 The hook loads a model row or a queryset again rather than reading it from that cache, since the failed validation or the rolled back handler wrote into it.
@@ -437,7 +438,7 @@ A service that checks what the form cannot see, such as stock or a balance, rais
   A key of the error dict that names a field of the form lands on that field, and any other key and a message without a key land among the non-field errors.
   A formset takes every message among its ``non_form_errors()``.
 - The origin page re-renders with the user's input through the invalid path, HTTP 200 with ``X-Next-Form: invalid``, and the ``on_invalid`` hook of the form answers first when it is declared.
-- One ``form_validation_failed`` is sent, and no ``action_dispatched`` and no success message.
+- One ``action_refused`` is sent, and no ``form_validation_failed``, no ``action_dispatched``, and no success message, see :ref:`topics-forms-signals-action-refused`.
 - The re-render resolves over a dependency cache of its own, so the page shows what the database stores after the rollback.
 
 Only the call of the body is guarded, so a ``ValidationError`` from a dependency the handler declares, from ``get_initial``, or from a form factory raises like any other exception.
@@ -741,7 +742,7 @@ The hooks share the per-request dependency cache with ``get_form_kwargs``, ``get
 A ``Depends`` value resolved inside a hook is not resolved again downstream in the same dispatch, so a tenant or permission lookup runs once across the hooks and the handler.
 A render that follows the action resolves it again over a cache of its own.
 
-The ``form_access_denied`` signal fires on an origin-page denial, a dynamic-hook denial, and a registered permission refused on the bound form, never on the static guard path, see :ref:`topics-forms-signals-form-access-denied` for its sender, payload, and receiver rules.
+The ``form_access_denied`` signal fires on an origin-page denial, a dynamic-hook denial, a registered permission refused on the bound form, and a ``PermissionDenied`` raised from the body of the action, never on the static guard path, see :ref:`topics-forms-signals-form-access-denied` for its sender, payload, and receiver rules.
 
 On a ``FormWizard`` the ``check_permissions`` classmethod runs per step POST, before the step form binds, so a denied step writes no storage.
 The wizard class has no object-level hook of its own.
@@ -795,7 +796,7 @@ Transactions
 ------------
 
 An action runs inside one transaction on each alias of ``TRANSACTIONS["ALIASES"]``, because a ``POST`` follows the method rule of next.dj views with or without ``ATOMIC_REQUESTS``, see ``TRANSACTIONS`` in :doc:`/content/ref/settings`.
-The dispatch runs the page rules, the guards, and ``check_permissions`` before it opens the transaction and commits it once the handler returns, so a refused request opens none, an exception rolls the work back, and a returned value commits it whatever its status.
+The dispatch runs the page rules, the guards, and ``check_permissions`` before it opens the transaction and commits it once the handler returns, so a refused request opens none, an exception rolls the work back, and a returned value commits it whatever its status, unless the transaction is marked for rollback, see :ref:`topics-forms-actions-undone`.
 The response is shaped after the commit, so it renders what was saved.
 The form binds inside the transaction, so ``get_initial``, a ``form_class`` factory, the permissions checked on the bound row, and ``has_object_permission`` see the row the handler writes, and a ``select_for_update()`` in ``get_initial`` holds its lock until the commit.
 A check that must lock its row therefore belongs to ``has_object_permission``, and its refusal sends ``form_access_denied`` after the rollback, so a receiver that writes an audit row keeps it.
@@ -851,22 +852,378 @@ An ``@action(form_class=F)`` that passes no ``atomic=`` takes ``F.Meta.atomic``,
 Any other value applies nothing, leaves the action on the method rule, and is reported as :checkcode:`next.transactions.E001`.
 ``page.transaction()`` decides for the page view of its ``page.py`` alone and never for the actions the page declares, so each action carries its own choice.
 
-.. _topics-forms-actions-idempotency:
+.. _topics-forms-actions-undone:
 
-Idempotent resends
-------------------
+A rollback without an exception
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The client runtime sends every submission with an ``X-Next-Idempotency-Key`` header, one key per submission and the same key on each resend of it.
-The dispatcher runs the first request of a key and stores its status, its body, and the headers the client reads, so a double click or a retry after a lost answer runs the action once.
-A resend of a stored key gets that response back and runs nothing, no handler, no signal, and no flash.
-A resend that arrives while the first run is still under way answers 409 with a ``Retry-After`` header.
-A raised exception, a server error, a 421 of the tunnel, and a streamed or file response free the key, so the next resend runs the action again.
+An action can return while its transaction is marked for rollback.
+The cause is ``transaction.set_rollback(True)``, or a database error the code catches around a save.
+The rows of the action are gone, and the framework treats the action as not completed.
 
-A key holds 1 to 128 characters from ``[A-Za-z0-9-]``, and any other value answers 400.
-The key is held per session, or per user without a session, so a request without the header, or without a session or a signed-in user, runs the action on every resend.
-A hand-written client therefore either posts no key or sends a fresh key per submission and the same key on each of its resends.
-``NEXT_FRAMEWORK["FORM_IDEMPOTENCY"]`` names the cache under ``CACHE_ALIAS``, how long an outcome is kept under ``TIMEOUT``, and the ``Retry-After`` seconds under ``RETRY_AFTER``, see :ref:`ref-settings`.
-The cache holds the answers a user received, so :ref:`security-actions-idempotency-store` states which cache to trust with them.
+- The visitor gets the response of the handler, a redirect to a success page included.
+- No ``action_dispatched`` and no success message go out, and the ``on_rollback`` hooks run.
+- The logger ``next.forms.dispatch`` holds a warning with the name of the action.
+- The number of the form stays free, so the next press runs the action, see :ref:`topics-forms-actions-repeats`.
+- A wizard keeps its draft, and the next press of the last step runs ``done`` again.
+
+The response tells the visitor nothing of the rollback, so an action that gives up raises ``ValidationError`` instead.
+A save whose error the code handles belongs in a :func:`~django.db.transaction.atomic` block of its own, which rolls back alone and leaves the rest of the action to commit.
+
+.. _topics-forms-actions-after-commit:
+
+Work after the commit
+---------------------
+
+A :func:`~django.db.transaction.on_commit` hook registered while a form action runs does not raise into the answer.
+The rule covers a form, an ``@action`` handler, a wizard step, and ``done``, hooks a library registers, several database aliases, and a transaction the project opened around the request.
+An error of the hook is logged by ``next.transactions.hooks`` and sent as the :ref:`action_hook_failed <topics-forms-signals-action-hook-failed>` signal.
+The other hooks still run, and the visitor gets the answer of the action, so the hook needs no ``robust=True``.
+
+.. code-block:: python
+   :caption: shop/pages/orders/place/page.py
+
+   from functools import partial
+
+   from django.db import transaction
+   from django.http import HttpRequest, HttpResponseRedirect
+   from shop.models import Order
+   from shop.warehouse import notify_warehouse
+
+   from next.forms import ModelForm
+
+   class PlaceOrderForm(ModelForm):
+       class Meta:
+           model = Order
+           fields = ["email"]
+
+       def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+           order = self.save()
+           transaction.on_commit(partial(notify_warehouse, order.pk))
+           return HttpResponseRedirect("/orders/place/")
+
+When ``notify_warehouse`` raises, the order is stored and the visitor is redirected.
+The hook is not retried, so work that must happen belongs in a stored job, see :doc:`/content/howto/run-a-job-that-must-not-be-lost`.
+
+The rule has the limits below.
+
+- A hook the project registered before the action, in a transaction it opened itself around the request, still raises, and Django then drops every hook after it, those of the framework included.
+- With ``atomic=False``, or with ``"writes"`` before the first write, the action has no transaction open.
+  Django's ``on_commit`` then runs its hook while the action is running, at once or when an ``atomic`` block of the code itself commits, so its error is an error of the action.
+  Such a hook takes ``robust=True``.
+- A hook registered with ``using=`` an alias the action opens no transaction on runs at once as well and takes ``robust=True``.
+  An alias outside ``TRANSACTIONS["ALIASES"]`` is one, unless ``ATOMIC_REQUESTS``, ``RULE``, or the ``AtomicOverride`` of the action opens a transaction on it.
+- The transaction of the action is closed when the ``on_invalid`` hook of a form runs, so a commit hook registered there runs at once.
+  Its error raises into the answer unless the hook takes ``robust=True``.
+
+.. _topics-forms-actions-on-rollback:
+
+Undoing outside calls
+---------------------
+
+A rollback removes rows and leaves a call to another service in place.
+``next.transactions.on_rollback(func)``, called inside an action, registers the function that takes such a call back.
+The hooks run after the rollback, the last one first, when the action refuses with ``ValidationError``, raises, or fails to commit, in every atomic mode.
+They also run when the action returns but its transaction is marked for rollback, see :ref:`topics-forms-actions-undone`.
+A hook that raises is logged, sends ``action_hook_failed``, and stops none of the others.
+
+.. code-block:: python
+   :caption: shop/pages/seats/page.py
+
+   from functools import partial
+
+   from django.http import HttpRequest, HttpResponseRedirect
+   from shop.models import Seat
+   from shop.payments import charge_card, refund_charge
+
+   from next.forms import CharField, Form, ValidationError
+   from next.transactions import on_rollback
+
+   class SeatForm(Form):
+       number = CharField(max_length=8)
+
+       def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+           charge = charge_card(amount=2500)
+           on_rollback(partial(refund_charge, charge))
+           free = Seat.objects.filter(number=self.cleaned_data["number"], taken=False)
+           if not free.update(taken=True):
+               raise ValidationError({"number": "The seat is taken."})
+           return HttpResponseRedirect("/seats/")
+
+``charge_card`` and ``refund_charge`` stand for the client of the payment provider.
+A request for a taken seat charges the card, rolls back, and refunds the charge.
+
+The hooks do not run in the cases below.
+
+- The action commits.
+- An ``atomic`` block of your own inside the action rolls back and the action goes on.
+- The form is invalid.
+- A transaction the project opened around the request rolls back later.
+- The process is killed.
+
+``on_rollback`` works in a page whose request opens a transaction too, and in any other code, a deferred component or page boundary included, it raises :class:`~django.db.transaction.TransactionManagementError`.
+An ``error.djx`` that takes the place of a failed part undoes the writes of that part alone, and the hooks set in it run once the transaction is over, whether the rest commits or not, see :doc:`/content/topics/boundaries/errors`.
+With several database aliases the first one may have committed before the second fails, and the rows of the first then stay although the hooks run.
+A charge made by a stored job after the commit is safer than a refund in ``on_rollback``, since a refund that fails or a killed process leaves the money taken, see :doc:`/content/howto/run-a-job-that-must-not-be-lost`.
+
+.. _topics-forms-actions-repeats:
+
+A form that is sent twice
+-------------------------
+
+A visitor presses the button twice, reloads the page that answered a POST, or goes back and sends the form again.
+Without a guard each of those runs the action again, and one order becomes two.
+
+``{% form %}`` writes a random number into the hidden field ``_next_form_number`` of the form it renders.
+A ``repeatable`` action, a form that answers into another window, and a wizard step that names its pass carry none.
+The server takes the number before the action and runs the action once per number.
+The guard needs no code in the form, works with and without JavaScript, and covers a visitor without a session.
+The form of a page a cache may show again is the exception, since only the client runtime gives it a number, see :ref:`topics-caching-forms`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 50 20
+
+   * - What the visitor does
+     - What the visitor sees
+     - The action runs
+   * - Clicks twice with the client runtime
+     - The answer of the first click, since the runtime drops the second one, see :ref:`topics-forms-templates-submission-state`.
+     - Once
+   * - Presses again without JavaScript while the answer is slow
+     - The answer of the first press when it is over, and otherwise the form with the text that it is being submitted.
+     - Once
+   * - Presses F5 on the page that answered the POST
+     - The same answer.
+     - Once
+   * - Goes back to the old page and sends the same text
+     - The answer of the first press.
+     - Once
+   * - Goes back to the old page and sends other text
+     - The form with the typed text, a new number, and the reason.
+     - Once, and again on the next press
+   * - Goes back and the browser loads the page again
+     - The answer of a new submission, whatever the text, since the page carries a new number.
+     - Twice
+   * - Sends the form of a page rendered after the first answer
+     - The answer of a new submission.
+     - Twice
+   * - Sends the same form from two tabs
+     - Two answers, since each tab holds a number of its own.
+     - Twice
+
+Chromium sends one request for a double click without JavaScript, so a second request comes from a press over a slow answer.
+The browser decides whether Back restores the page it had or asks the server for it.
+The number therefore tells a repeat of one press, and a row that must exist once also needs a unique constraint in the database, see `Refusing a valid submission`_.
+
+What a repeat is told
+~~~~~~~~~~~~~~~~~~~~~
+
+A repeat that gets the first answer runs nothing, no handler, no signal, and no success message.
+A repeat that is turned away sends ``action_refused`` with one of the codes below in ``error``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 42 42
+
+   * - Code
+     - When
+     - What the next press does
+   * - ``finished``
+     - The action ran, and this press carries other content or its answer is not kept.
+     - It runs the action, because the form came back with a new number.
+   * - ``running``
+     - The first press is still under way.
+     - With the same content it gets the first answer once that press is over, because the form keeps its number.
+
+The reason lands among the non-field errors of the form, or among the ``non_form_errors`` of a formset.
+A template that prints the errors of its fields alone hides it, so a hand-written form prints ``{{ form.non_field_errors }}`` too.
+An action without a form has no errors to show, so the reason goes out as a warning of ``django.contrib.messages``.
+The visitor is redirected back to the page of the form for ``finished`` and gets that page at once for ``running``.
+
+The first press may use up what the form is built from, such as the right ``has_object_permission`` asks for or the row ``get_initial`` loads.
+A repeat that meets that after the first press is over reads ``finished`` rather than a 403 or a 404, with the reason as such a warning on the page of the form.
+The rule and the guards of the page, the static guard of ``Meta``, and ``check_permissions`` of a declared class still deny a repeat that has no kept answer to get.
+
+.. code-block:: jinja
+   :caption: notes/pages/note/template.djx, a form laid out by hand
+
+   {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
+   {% form "note_form" %}
+     {{ form.non_field_errors }}
+     {{ form.title }} {{ form.title.errors }}
+     <button type="submit">Save</button>
+   {% endform %}
+
+A partial request reads ``finished`` as an invalid form, or as a refused visit for an action without a form.
+It reads ``running`` as a 409 with ``X-Next-Form: running`` and ``Retry-After``, which redraws the form as well.
+A full page that shows the form again carries ``X-Next-Form: invalid`` for either code.
+The ``on_invalid`` hook answers ``finished`` like any refusal and is not asked about ``running``.
+The texts go through ``gettext``, so a translation in the project replaces them.
+
+What is kept of a send
+~~~~~~~~~~~~~~~~~~~~~~
+
+The answer is kept for ``TIMEOUT`` seconds, 86400 by default, in the cache ``FORM_RUN_BACKEND`` names.
+
+- A redirect is kept as its address, so it answers a press with and without the runtime alike.
+- An action that returned ``None`` is kept as a note to render the page anew, and the access of the page is asked again.
+- Any other answer is kept as its status, its body up to 256 KiB, its ``Content-`` headers except the length, its ``Location``, and its ``X-Next-`` headers.
+
+A cookie and every other header go out once, with the first answer.
+A session the action started for a visitor who came without one is the exception, because the visitor would lose it with an answer that never arrived.
+A visitor whose session has expired counts as one without a session.
+A ``done`` that signs the visitor out and writes to the new session starts one too.
+The store keeps the key of the new session beside the answer, and a repeat sets its cookie.
+The exception has the limits below.
+
+- Under the ``signed_cookies`` engine no session is handed to a repeat, since the cookie is its only copy.
+- Over the WebSocket tunnel no session is started for a repeat or handed to one, since a socket sets no cookie.
+
+A repeat whose session has ended in its store, and that is handed no other, leaves the cookie to the first answer and answers ``X-Next-Router: clear``.
+Under an engine with a store on the server a repeat of an action that signs the visitor in, or that changes the password, therefore signs nobody out.
+
+In every other respect the session of a repeat is that of any request, and Django lets the last request that saves a session win.
+Two presses that overlap can therefore lose a write in the cases below.
+
+- A repeat that read the session before the first press saved it, and then writes to it, replaces what that press wrote.
+- A repeat that has no live session, is handed none, and writes to it starts a new session, whose cookie replaces that of the first answer.
+  After a login or a password change in the first press the visitor is then signed out, and a session that press started is lost while it still runs.
+  A middleware that writes on every request does that, and so do a reason kept in the session, as under ``SessionStorage``, and the ``file`` engine for a session past its age.
+- Under ``signed_cookies`` the cookie is the whole session, and a repeat still holds the one from before the first press.
+  A repeat that sets the cookie replaces all the first press wrote, a login or a logout included, whether it writes to the session, runs under ``SESSION_SAVE_EVERY_REQUEST``, or sends a cookie past its age.
+  After a password change in the first press a repeat that loads the user finds the old password hash, and Django deletes the cookie.
+
+Who sent the form and what it held are kept as keyed digests, so the store never yields a posted value from them.
+The content is every posted field of the project, and a file counts by its name and its size.
+A file changed without a change of either is taken for the same content.
+The first answer goes back to the visitor who sent the form and to nobody else, whoever posts the number.
+
+The action ran and a repeat reads ``finished`` even with the same content in the cases below.
+
+- The body of the answer is longer than 256 KiB.
+- The answer was made for the runtime, such as ``Patches``, and the repeat comes without it, or the other way round.
+
+The number stays free, and the next press runs the action, in the cases below.
+
+- The form is invalid, the action refuses with ``ValidationError``, or the visitor is denied.
+- The action raises before its transaction commits, or returns while the transaction is marked for rollback.
+- The answer has a status of 400 or higher.
+  What the action wrote is committed all the same, so an action that gives up raises ``ValidationError`` instead.
+- The answer leaves the form on the screen, as a stream, a download with ``Content-Disposition: attachment``, a 204, and a 205 do.
+- The action signs the visitor in or out, as the ``user_logged_in`` and ``user_logged_out`` signals of ``django.contrib.auth`` report it.
+  A kept answer carries no cookie of a login, so the next press signs in again.
+  A logout counts also when the action writes to the new session afterwards, and so does a login of the user who is signed in already.
+  A change of the session key alone, as ``update_session_auth_hash`` makes, spends the number, and so does a ``session.flush()`` of the project.
+
+A page that fails to render after the commit leaves the number spent, so the next press does not repeat the work.
+The number is taken only until ``LEASE`` ends when the store fails to keep the end of the run, and the same holds when a hook of the project around the request drops the hooks after it, see `Work after the commit`_.
+A process killed inside the action leaves the number taken until ``LEASE`` ends, 300 seconds by default, and the next press after that runs the action.
+An action slower than ``LEASE`` loses the guard, so ``LEASE`` stays above the slowest one.
+
+The guard reaches as far as the store does.
+The default cache of a project without ``CACHES`` lives inside one process, see :ref:`deployment-checklist-form-claims`.
+While the store fails the action runs without the guard and the error is logged, under a cache client told to hide its failures too.
+:doc:`/content/howto/change-what-a-repeated-submission-does` changes that and the other decisions, and :ref:`security-actions-run-store` states which store to trust with the answers.
+
+The runtime keeps the number of a send that got no answer.
+A network failure, a timeout, a server error, and a 409 with ``X-Next-Form: running`` leave a send without one.
+The next press then goes out under the same number, even when the page was refreshed in between, so a lost answer brings no second order.
+When the address of the page changed in between, as a live filter changes it, a form still sends the number the server wrote into it, while a number the runtime drew itself is drawn anew.
+The runtime draws one for a form of a page some cache keeps, and for a form that is sent again after an answer that left it on the page.
+A press while the page is on its way to the address the answer named repeats the same send too.
+After any other answer, a 409 of the action itself included, the next press carries a new number.
+
+A form without the field runs the action on every press.
+That is a hand-written ``<form>``, a script that posts fields of its own, a form that opens its answer in another window, and ``post_action`` in a test.
+A field that arrives empty counts as no field.
+A client that wants the guard sends 16 to 128 characters from ``[A-Za-z0-9-]`` in the field, a fresh random value per submission and the same one on each repeat.
+Any other value answers 400, except for a ``repeatable`` action, which never reads the field.
+
+A wizard guards its completion by the pass rather than by the number of one page, see :ref:`topics-forms-wizard-once`.
+
+.. _topics-forms-actions-repeatable:
+
+An action that repeats on purpose
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``repeatable`` states that every press is an action of its own.
+The tag then writes no number, and the server reads none.
+
+.. code-block:: python
+   :caption: shop/pages/counter/page.py
+
+   from django.db.models import F
+   from django.http import HttpRequest
+   from shop.models import Counter
+
+   from next import action
+   from next.forms import CharField, Form, redirect_back
+
+   class ReactionForm(Form):
+       emoji = CharField(max_length=8)
+
+       class Meta:
+           repeatable = True
+
+       def on_valid(self, request: HttpRequest):
+           Counter.objects.filter(name=self.cleaned_data["emoji"]).update(total=F("total") + 1)
+           return redirect_back(request)
+
+   @action("add_one", repeatable=True)
+   def add_one(request: HttpRequest):
+       Counter.objects.filter(name="visits").update(total=F("total") + 1)
+       return redirect_back(request)
+
+Most forms need no ``repeatable``, because the page after each answer carries a new number.
+It fits an action whose second press from one old page has to count, such as a reaction, a vote up, or a dice roll.
+An ``@action(form_class=F)`` without the keyword takes ``F.Meta.repeatable``, and the key is inherited with ``Meta`` like ``atomic``.
+A ``FormWizard`` refuses the key with a ``TypeError``, since a pass completes once.
+
+.. _topics-forms-actions-outside-key:
+
+A key for outside services
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A call to an outside service is no part of the transaction, so the guard alone does not make it happen once.
+A process killed after a charge and before the commit leaves the money taken and the number free once ``LEASE`` ends, so the next press charges again.
+Payment services close that gap with an idempotency key, a name of the call under which they carry it out once.
+
+``form_number(request)`` returns the number of the form, and ``self.pass_id`` names the pass of a wizard.
+
+.. code-block:: python
+   :caption: shop/pages/tickets/page.py
+
+   from django.http import HttpRequest, HttpResponseRedirect
+   from shop.payments import charge_card
+
+   from next.forms import CharField, Form, form_number
+
+   class TicketForm(Form):
+       seat = CharField(max_length=8)
+
+       class Meta:
+           login_required = True
+
+       def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+           seat, number = self.cleaned_data["seat"], form_number(request)
+           key = f"ticket:{request.user.pk}:{seat}:{number}" if number else None
+           charge_card(amount=2500, idempotency_key=key)
+           return HttpResponseRedirect("/tickets/")
+
+.. code-block:: python
+   :caption: shop/pages/checkout/[step]/page.py, the finaliser
+
+   def done(self, request: HttpRequest, cleaned_data: dict) -> HttpResponseRedirect:
+       key = f"checkout:{request.user.pk}:{self.pass_id}"
+       charge_card(amount=cleaned_data["amount"], idempotency_key=key)
+       return HttpResponseRedirect("/orders/")
+
+- Both values come from the browser, so the key also names the user and the purchase.
+  A visitor who posts one number to two actions then never gets the second one for the charge of the first.
+- ``form_number`` returns ``None`` for a form without a number, and a key built from ``None`` would be one key for every visitor.
+- A refusal of the action renders a new number, while ``self.pass_id`` stays the same when a refused ``done`` is sent again.
+  A service that gets the same key answers with the first charge, so an action that refunds in ``on_rollback`` needs a new key for the next one.
 
 .. _topics-forms-actions-requires-runtime:
 
@@ -891,7 +1248,7 @@ A page a CDN caches carries no CSRF token in its HTML, so its forms post only th
 
 The flag changes no dispatch behaviour.
 It tells :checkcode:`next.forms.W011` that a shared page rendering this form has accepted the JavaScript requirement, so the warning stays for a shared page whose other forms must still work without the runtime.
-Like the guard keys, it survives subclassing through the inherited ``Meta``.
+Like the guard keys, it survives subclassing through the inherited ``Meta``, and an ``@action(form_class=F)`` without the keyword takes it from ``F.Meta``.
 
 .. _topics-forms-actions-transport:
 
@@ -924,7 +1281,7 @@ Such an action, and one that leaves the request another session key, rolls back 
        return HttpResponse(status=204)
 
 ``Meta.transport`` on a ``Form``, ``ModelForm``, or ``FormWizard``, and the ``transport`` keyword of ``@action``, take the same values.
-Like the guard keys, ``Meta.transport`` survives subclassing through the inherited ``Meta``.
+Like the guard keys, ``Meta.transport`` survives subclassing through the inherited ``Meta``, and an ``@action(form_class=F)`` without the keyword takes it from ``F.Meta``.
 Any other value registers the action for HTTP alone and is reported as :checkcode:`next.forms.E023`.
 
 The server enforces the flag.
@@ -999,7 +1356,9 @@ An empty return value sends nothing.
 
 The message is sent only when the action outcome shapes into a response with a status below 400, so a failed validation flashes nothing, and a refusal flashes nothing either.
 On a ``FormWizard`` the message is sent once, after ``done`` succeeds, interpolated over the merged step data.
-Under the partial runtime a pending message becomes a toast patch of its own, one per message, see :doc:`/content/ref/partial-protocol`.
+A message that raises answers a server error, although the action committed before it, and a wizard pass stays completed.
+``action_dispatched`` is sent in that case with the status 500.
+Under the partial runtime a pending message becomes a toast patch of its own, one per message, unless a zone of the answer prints the messages itself, see :doc:`/content/ref/partial-protocol`.
 
 The messages framework must be fully installed, with ``django.contrib.messages`` in ``INSTALLED_APPS`` and ``MessageMiddleware`` in ``MIDDLEWARE``.
 Without it a valid submission raises ``MessageFailure`` rather than silently dropping the message, and the :checkcode:`next.forms.W009` check reports the gap at ``manage.py check`` time.

@@ -125,7 +125,6 @@ class ComponentWidget(django_forms.Widget):
 
         `attrs` is resolved, save for the extra call its own `{{ expr }}` strings read.
         """
-        del name, attrs
         return {"value": self.format_value(value)}
 
     def _own_context(

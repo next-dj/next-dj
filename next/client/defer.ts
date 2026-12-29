@@ -29,8 +29,8 @@ import {
   CHUNK_STATE,
   HEADER_BOUNDARY,
   HEADER_ZONE,
+  PLACE_BODY,
   TOKEN_FIELD,
-  absolute,
   matching,
   none,
   resolveUrl,
@@ -62,8 +62,9 @@ type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
   token?: string;
 };
 
-const statusOf = ({ error }: Outcome): number =>
-  error?.kind === "http" ? error.status : 0;
+// The status of a bare refusal, as an envelope brings what its boundary shows.
+const statusOf = ({ error, envelope }: Outcome): number =>
+  !envelope && error?.kind === "http" ? error.status : 0;
 
 const rearm = ({ error }: Outcome): { status: string } => ({
   status: error !== undefined && error.kind !== "http" ? "error" : "ok",
@@ -104,7 +105,7 @@ export function createDefer(
     queues.set(el, el.id);
   }
 
-  // The token travels where the boundary's carrier says: a header, the query or a body.
+  // The token travels where the boundary's carrier says, in a header or a form body.
   async function boundary(
     el: Element,
     page: PageUrl,
@@ -124,11 +125,7 @@ export function createDefer(
       boundaries: [el],
       turn,
     };
-    if (place === "query") {
-      const url = new URL(page);
-      url.searchParams.set(field, token);
-      sent.url = absolute(url);
-    } else if (place === "body") {
+    if (place === PLACE_BODY) {
       sent.method = "POST";
       sent.abortable = true;
       sent.body = new URLSearchParams({ [field]: token });

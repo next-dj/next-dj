@@ -3,7 +3,6 @@ from django.urls import LocalePrefixPattern, URLResolver, include, path, re_path
 
 
 def view(request: HttpRequest) -> HttpResponse:
-    del request
     return HttpResponse()
 
 

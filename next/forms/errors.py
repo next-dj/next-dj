@@ -119,6 +119,21 @@ class FormActionNotFoundError(LookupError):
         return message
 
 
+class FormStoreError(RuntimeError):
+    """Raised when the cache of the form runs or the wizard drafts hides its failure.
+
+    A client told so neither takes a key nor holds one while its server is down.
+    """
+
+    def __init__(self, alias: str) -> None:
+        """Store the alias of the cache."""
+        self.alias = alias
+        super().__init__(
+            f"The cache {alias!r} neither takes a key nor holds one, as a client that "
+            "hides its failures answers while its server is down."
+        )
+
+
 class SessionRotationError(RuntimeError):
     """Raised when a tunneled action rotates or flushes the session, before it writes.
 
@@ -163,6 +178,7 @@ class UnregisteredComponentError(LookupError):
 
 __all__ = [
     "FormActionNotFoundError",
+    "FormStoreError",
     "SessionRotationError",
     "UnregisteredComponentError",
 ]

@@ -598,6 +598,44 @@ describe("a native leave", () => {
   });
 });
 
+describe("an action the page is on its way for", () => {
+  const left = (page: ReturnType<typeof made>): Act => {
+    const act = page.act();
+    act.leave("/file/");
+    act.end();
+    return act;
+  };
+
+  it("is so until its own load had its time, whatever leaves later", () => {
+    const page = made();
+    const act = left(page);
+    expect(act.going()).toBe(true);
+    pass(REQUEST_TIMEOUT_MS);
+    expect(act.going()).toBe(false);
+    page.seen();
+    expect(act.going()).toBe(false);
+  });
+
+  it("is so again once Back brings its page from the cache", () => {
+    const page = made();
+    const act = left(page);
+    pass(REQUEST_TIMEOUT_MS);
+    page.restored(true);
+    expect(act.going()).toBe(true);
+    left(page);
+    expect(act.going()).toBe(false);
+  });
+
+  it("is not once Back returns from a link followed after its file", () => {
+    const page = made();
+    const act = left(page);
+    pass(REQUEST_TIMEOUT_MS);
+    page.seen();
+    page.restored(true);
+    expect(act.going()).toBe(false);
+  });
+});
+
 describe("a page restored from the back-forward cache", () => {
   it("forgets the leave that put it there", () => {
     const page = made();

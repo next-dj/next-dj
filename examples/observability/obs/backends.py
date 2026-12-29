@@ -69,6 +69,5 @@ class BabelJsxBackend(StaticFilesBackend):
 
         Babel-standalone copies the nonce onto the compiled script it injects.
         """
-        del request
         nonce_attr = format_html(' nonce="{}"', nonce) if nonce else ""
         return self._babel_tag.format(url=escape(url), nonce_attr=nonce_attr)

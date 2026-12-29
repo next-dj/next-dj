@@ -18,7 +18,7 @@ _REQUESTS_MODULE = "next/requests.py"
 KNOWN: dict[tuple[str, str], str] = {
     ("next/forms/transport.py", "session"): "a fresh session copy so no write is saved",
     ("next/identity.py", "auser"): "the loaded user, paired as the middleware does",
-    ("next/identity.py", "session"): "a view over the session that refuses rotation",
+    ("next/identity.py", "session"): "a view or a stored one for a visitor without any",
     ("next/identity.py", "user"): "one loaded user that `request.auser` answers too",
     ("next/pages/visits.py", "attached"): "what middleware set on the live request",
     ("next/testing/client.py", "session"): "the client session on a built request",
@@ -40,6 +40,9 @@ OWNERS: dict[str, str] = {
     "component_lookups": "next/forms/widgets.py",
     "origin_match": "next/forms/origin.py",
     "wizard_loads": "next/forms/wizard.py",
+    "wizard_passes": "next/forms/passes.py",
+    "form_numbers": "next/forms/runs.py",
+    "sent_form": "next/forms/uid.py",
     "dep_cache": "next/deps/cache.py",
     "consent": "next/consent/manager.py",
     "site_origin": "next/site/config.py",
@@ -48,11 +51,15 @@ OWNERS: dict[str, str] = {
     "shared_render": "next/pages/responses.py",
     "shared_offer": "next/pages/responses.py",
     "personal_render": "next/pages/responses.py",
+    "reused_render": "next/pages/responses.py",
+    "fresh_render": "next/pages/responses.py",
     "cookie_vary": "next/pages/responses.py",
     "response_id": "next/pages/layouts.py",
     "metadata": "next/pages/metadata/resolve.py",
     "router_clear": "next/router/navigation/clearing.py",
     "realtime_visitor": "next/realtime/binding.py",
+    "signings": "next/identity.py",
+    "session_ended": "next/identity.py",
 }
 
 _STORE_ADVICE = (

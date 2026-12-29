@@ -83,7 +83,7 @@ Each key accepts one shape, and a value of any other type is never merged into i
 
 - The list keys (``PAGE_BACKENDS``, ``COMPONENT_BACKENDS``, ``ASSET_BACKENDS``, ``FORM_ACTION_BACKENDS``, ``PARTIAL_BACKENDS``, ``TEMPLATE_LOADERS``, ``FORM_ANCHOR_FILES``, ``URLCONFS``) accept a list or a tuple.
   Every element of ``URLCONFS`` is a string that is not empty, and one element of another shape makes the whole list a mistyped value.
-- The mapping keys (``NEXT_JS_OPTIONS``, ``FORM_WIZARD_BACKEND``, ``FORM_IDEMPOTENCY``, ``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, ``CONSENT``, ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``BRIDGE``, ``DEFER``, ``COMPRESSION``, ``ROUTER``) accept a dict.
+- The mapping keys (``NEXT_JS_OPTIONS``, ``FORM_WIZARD_BACKEND``, ``FORM_RUN_BACKEND``, ``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, ``CONSENT``, ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``BRIDGE``, ``DEFER``, ``COMPRESSION``, ``ROUTER``) accept a dict.
 - The dotted-path keys (``URL_RESOLVER``, ``ROUTE_VISIBILITY``, ``DEPENDENCY_RESOLVER``, ``DEV_SERVER``, ``COMPONENT_TEMPLATE_LOADER``, ``JSON_SERIALIZER``) accept a string naming an importable class.
 - ``CSRF_DELIVERY`` accepts a string naming a mode.
 - ``ASSET_VERSION`` accepts a string or ``None``.
@@ -188,7 +188,7 @@ Default value.
 
 ``OPTIONS["SHAPER"]`` is the dotted path to the ``ResponseShaper`` class a backend asks before its default response envelope, and an entry without it keeps ``next.partial.FormShaper``.
 The option applies only to a backend that passes its config to the base initialiser, so a subclass with its own ``__init__`` calls ``super().__init__(config)``, and one that does not keeps ``next.partial.FormShaper``.
-The backend imports and instantiates the class the first time it shapes a response, and a path that does not import, a class that cannot be built without arguments, or one without ``shape`` and ``validate`` raises :class:`~django.core.exceptions.ImproperlyConfigured` there.
+The backend imports and instantiates the class the first time it shapes a response, and a path that does not import, a class that cannot be built without arguments, or one that lacks ``shape``, ``partial``, ``validating``, or ``validate`` raises :class:`~django.core.exceptions.ImproperlyConfigured` there.
 ``manage.py check`` resolves the shaper of every loaded backend and reports the same failures as :checkcode:`next.forms.E024`.
 See :doc:`forms` under *Backends* for the protocol.
 
@@ -219,36 +219,77 @@ Default value.
    }
 
 The bundled ``SessionFormWizardBackend`` stores the posted data of each step another step follows in the Django session, so drafts share the durability of the session engine.
-It reads ``CACHE_ALIAS``, the cache its completion claims go to, defaulting to ``"default"``, and ``MAX_DRAFTS``, the most drafts one visitor keeps, an integer from 1 defaulting to ``8``.
+It reads ``MAX_DRAFTS``, the most drafts one visitor keeps, an integer from 1 defaulting to ``8``.
 The bundled ``CacheFormWizardBackend`` stores drafts in the Django cache instead.
-It reads the same keys, with ``CACHE_ALIAS`` naming the cache the drafts live in, and adds ``TIMEOUT``, the draft expiry in seconds, defaulting to ``SESSION_COOKIE_AGE``.
-A value off its shape, an ``OPTIONS`` that is no dict, an empty or non-string ``CACHE_ALIAS``, a ``MAX_DRAFTS`` below 1, or a ``TIMEOUT`` that is neither an integer from 0 nor ``None``, raises ``ImproperlyConfigured`` when the backend is built and draws :checkcode:`next.conf.E005`.
+It reads ``MAX_DRAFTS`` too, ``CACHE_ALIAS``, the cache the drafts live in, defaulting to ``"default"``, and ``TIMEOUT``, the draft expiry in seconds, defaulting to ``SESSION_COOKIE_AGE``.
+A value off its shape, an ``OPTIONS`` that is neither a dict nor ``None``, an empty or non-string ``CACHE_ALIAS``, a ``MAX_DRAFTS`` below 1, or a ``TIMEOUT`` that is neither an integer from 0 nor ``None``, raises ``ImproperlyConfigured`` when the backend is built and draws :checkcode:`next.conf.E005`.
+A key a bundled backend does not read, such as ``CACHE_ALIAS`` on the session backend, draws :checkcode:`next.conf.E001`, while a subclass may read keys of its own.
+The cache checks of `FORM_RUN_BACKEND`_ judge the ``CACHE_ALIAS`` of the drafts too, :checkcode:`next.forms.W025` excepted.
+The claim on the completion of a wizard goes to `FORM_RUN_BACKEND`_ under every wizard backend.
 
 Set ``BACKEND`` to a dotted path that subclasses ``FormWizardBackend`` to swap the persistence layer.
 A project value replaces the default dict whole, as :ref:`ref-settings-merge` describes, so the key names its ``BACKEND`` even when the point of setting it is ``OPTIONS``.
-``manage.py check`` reports a value that is no dict as :checkcode:`next.forms.E009`, a missing or non-string ``BACKEND`` as :checkcode:`next.forms.E016`, a path that does not import as :checkcode:`next.forms.E017`, and a class outside the family as :checkcode:`next.forms.E018`.
+``manage.py check`` reports a value that is no dict as :checkcode:`next.forms.E009`, a missing or non-string ``BACKEND`` as :checkcode:`next.forms.E016`, a path that does not import as :checkcode:`next.forms.E017`, a class outside the family as :checkcode:`next.forms.E018`, and a class that is abstract or whose constructor raises as :checkcode:`next.forms.E041`.
 See :doc:`/content/topics/forms/wizard-backend` for the contract, the revalidation, and a custom backend.
 
-FORM_IDEMPOTENCY
+FORM_RUN_BACKEND
 ~~~~~~~~~~~~~~~~
 
-Dict holding where the outcome of a keyed form submission is kept, so one run answers every resend of it.
+Single backend that lets each rendered form run its action once and each wizard complete once.
+See :ref:`topics-forms-actions-repeats` for what a visitor gets who sends a form twice.
 
 Default value.
 
 .. code-block:: python
 
-   {"CACHE_ALIAS": "default", "TIMEOUT": 86400, "RETRY_AFTER": 1}
+   {
+       "BACKEND": "next.forms.CacheFormRunBackend",
+       "OPTIONS": {"CACHE_ALIAS": "default", "TIMEOUT": 86400, "LEASE": 300, "WAIT": 0},
+   }
 
-The client runtime sends each submission with an ``X-Next-Idempotency-Key`` header, the same key on every resend of it, 1 to 128 characters from ``[A-Za-z0-9-]``, and any other value is a 400.
-The first request of a key for one session or user runs the action and stores its status, body, and the headers the client reads under ``CACHE_ALIAS`` for ``TIMEOUT`` seconds.
-A resend gets that stored response back and runs nothing, no handler, no signal, and no flash.
-A resend that arrives while the first run is still under way answers 409 with ``Retry-After`` of ``RETRY_AFTER`` seconds.
-A server error or a raised exception frees the key, so a resend runs the action again.
-A request without the header, or without a session or a signed-in user to hold the key under, runs the action on every resend.
+``CacheFormRunBackend`` keeps the claims and the answers in the Django cache and reads the options below.
+An option the entry leaves out keeps its default.
 
-``TIMEOUT`` and ``RETRY_AFTER`` are whole seconds from 1, and a value off its shape draws :checkcode:`next.conf.E005`.
-``manage.py check`` reports a ``CACHE_ALIAS`` that ``CACHES`` does not configure as :checkcode:`next.forms.E031`, and one that names a ``DummyCache``, which keeps no key, as :checkcode:`next.forms.W020`.
+.. list-table::
+   :header-rows: 1
+   :widths: 20 25 55
+
+   * - Option
+     - Value
+     - Effect
+   * - ``CACHE_ALIAS``
+     - An alias of ``CACHES``
+     - The cache that holds the claims and the answers, which every process has to reach.
+   * - ``TIMEOUT``
+     - Whole seconds from 1
+     - How long the answer of an action waits for a repeat.
+       After it the same number runs the action again.
+       The end of a wizard pass is kept for ``SESSION_COOKIE_AGE`` when that is longer.
+       A body ``done`` answered with is kept for ``TIMEOUT`` under a slot of its own, and a repeat after that reads ``finished``.
+   * - ``LEASE``
+     - Whole seconds from 1
+     - How long a press that has not ended holds its number, so a killed process frees it at last.
+       Set it above the slowest action and the slowest wizard ``done`` of the project, since a second press after the lease runs the action again.
+   * - ``WAIT``
+     - Seconds from 0, a fraction included
+     - How long a repeat waits for the first press before it is told that the form is being submitted.
+       A waiting repeat holds a worker, and ``0`` answers at once.
+
+Set ``BACKEND`` to a dotted path that subclasses ``FormRunBackend`` to change what a repeat gets, what happens while the store is down, or where the claims live, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
+A project value replaces the default dict whole, as :ref:`ref-settings-merge` describes, so the key names its ``BACKEND`` even when the point of setting it is ``OPTIONS``.
+
+``manage.py check`` reports a value that is no dict as :checkcode:`next.forms.E037`, a missing or non-string ``BACKEND`` as :checkcode:`next.forms.E038`, a path that does not import as :checkcode:`next.forms.E039`, a class outside the family as :checkcode:`next.forms.E040`, and a class that is abstract or whose constructor raises as :checkcode:`next.forms.E041`.
+An option off its shape draws :checkcode:`next.conf.E005`, and a key the bundled backend does not read :checkcode:`next.conf.E001`, while a subclass may read keys of its own.
+The first submission builds the backend, and ``manage.py check`` builds one too, so a constructor should open no connection.
+
+The checks below judge the cache of ``CacheFormRunBackend`` and of a subclass.
+
+- :checkcode:`next.forms.E031` reports a ``CACHE_ALIAS`` that ``CACHES`` does not configure, under which every submitted form raises.
+- :checkcode:`next.forms.W020` reports a ``DummyCache``, which keeps nothing.
+- :checkcode:`next.forms.W024` reports under ``--deploy`` a ``LocMemCache``, which lives inside one process, and a ``FileBasedCache``, whose ``add`` is not atomic.
+- :checkcode:`next.forms.W025` reports under ``--deploy`` a cache of Django whose ``MAX_ENTRIES`` is left at the default of 300 or set no higher, since past it live claims are dropped.
+
+See :ref:`deployment-checklist-form-claims` for the caches that fit.
 
 PARTIAL_BACKENDS
 ~~~~~~~~~~~~~~~~
@@ -258,6 +299,7 @@ The first entry is active and owns the patch wire format that partial rendering 
 Entries after the first are ignored, and ``manage.py check`` reports them with :checkcode:`next.partial.W005`.
 The value has to be a list or a tuple, since any other shape leaves the default in place and every page view and form action view raises ``SettingShapeError``.
 ``manage.py check`` reports it as :checkcode:`next.partial.E020` from the partial checks, which own the shape probe for this key.
+A class whose constructor raises is :checkcode:`next.partial.E025`.
 
 Default value.
 
@@ -864,7 +906,7 @@ Tokens are signed with ``SECRET_KEY``, and ``SECRET_KEY_FALLBACKS`` keeps the to
 
 ``CARRIER`` names where the browser sends the token on a reload.
 ``"header"`` sends it in the ``X-Next-Boundary`` header, and ``"body"`` in the ``_nb`` field of a ``POST`` body.
-``"query"`` sends it in the ``_nb`` query field, which access logs and ``Referer`` headers see.
+Neither puts it in the URL, so the query string of the page reaches the reload as sent.
 
 ``CONNECTION_STATE`` and ``THREAD_STATE`` list the dotted paths of ``ConnectionState`` and ``ThreadState`` subclasses, which replay per-connection and thread-local state on a pool thread, see :doc:`/content/howto/replay-request-state-on-a-pool-thread`.
 
@@ -920,6 +962,7 @@ A ``SECRET_KEY`` or an entry of ``SECRET_KEY_FALLBACKS`` shorter than 32 charact
 ``SpillStorage`` keeps the claims inside the token while the whole token fits ``MAX_BYTES`` and stores larger claims in the cache, so it has no threshold of its own.
 ``CacheStorage`` and ``SpillStorage`` write to ``CACHE_ALIAS``, and Django unpickles a cache entry before the token's MAC is checked, so the alias must name a cache whose writers are trusted exactly like those of the session cache.
 Leaving ``CACHE_ALIAS`` unset with either storage draws the :checkcode:`next.defer.W012` warning, and an alias that stores where the session engine keeps sessions is reported as :checkcode:`next.defer.E010`.
+An alias ``CACHES`` does not configure is reported as :checkcode:`next.defer.E012`, and a ``DummyCache`` draws the :checkcode:`next.defer.W019` warning.
 ``SignedSeal`` signs a token without hiding it, so a client reads its props, the component name, the scope, the URL, and the permission codenames the boundary renders under, while ``EncryptedSeal`` hides them all.
 
 Missing and unknown keys

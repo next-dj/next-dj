@@ -169,6 +169,14 @@ it or `page.protocol(enabled=True)` clears it. The checks of how a zone, a `{% m
 or a looped form renders in a partial request skip a page outside the protocol.
 """
 
+E_BACKEND_NOT_BUILT: Final = CheckCode("next.partial.E025")
+"""The first entry of `PARTIAL_BACKENDS` names a class whose constructor raises.
+
+The check builds the backend as the first partial request does, which answers 500, so
+the message carries the exception. Another check reports `OPTIONS` that is no dict and a
+class that does not import, has another base or leaves an abstract method open.
+"""
+
 W_WITH_OVER_ZONE: Final = CheckCode("next.partial.W001")
 """A `{% zone %}` is a direct child of a `{% with %}` block.
 
@@ -193,12 +201,13 @@ The staticfiles storage does not hash files, so the version guard stays silent.
 """
 
 W_FORM_IN_FOR_NO_KEY: Final = CheckCode("next.partial.W004")
-"""A `{% form %}` renders directly inside a `{% for %}` without a `key=` or a `zone=`.
+"""A `{% form %}` renders directly inside a `{% for %}` without a `key=`.
 
-The loop is in a composed page, and a partial morph cannot tell the repeated instances
-apart. The check does not descend into a component template, so a looped
-`{% component %}` holding the form is not flagged. Threading a `key=` into the form
-keeps the repeated morph of the loop correct.
+The loop is in a composed page, and nothing tells its forms apart. A refused one then
+shows its values and errors in every other one, and a partial morph lands on the first.
+A `zone=` around the loop does not help, as the zone renders every row. The check does
+not descend into a component template, so a looped `{% component %}` holding the form is
+not flagged. A `key=` with a stable per-row value clears it.
 """
 
 W_TOO_MANY_BACKENDS: Final = CheckCode("next.partial.W005")
@@ -237,6 +246,7 @@ Declaring the reads of the class with `register_node_reads` clears it.
 
 __all__ = [
     "E_BACKENDS_NOT_A_SEQUENCE",
+    "E_BACKEND_NOT_BUILT",
     "E_BACKEND_STREAM_DATA_ABSTRACT",
     "E_BACKEND_WITHOUT_PATH",
     "E_COMPOSED_TEMPLATE_SYNTAX",

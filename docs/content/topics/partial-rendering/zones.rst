@@ -302,8 +302,10 @@ Repeated forms
 
 A repeated form needs the same key.
 A ``{% form %}`` rendered inside a ``{% for %}`` produces one instance per iteration, all sharing the action uid the morph addresses.
-Give each instance a ``key=`` with a stable per-row value, ``{% form "rename_item" key=item.pk %}``, so an invalid submit re-renders the submitted instance rather than the first one on the page.
-A wrapping ``zone=`` is the alternative, and a looped form with neither earns the :checkcode:`next.partial.W004` warning at ``manage.py check``.
+Give each instance a ``key=`` with a stable per-row value, ``{% form "rename_item" key=item.pk %}``, so the answer to a submission lands on the submitted instance.
+The key travels with the form too, so when its page or its zone renders again only that row keeps what the visitor typed, the errors, and the number that guards it from a second send.
+Every other row renders as on a visit.
+A ``zone=`` around the list does not replace the key, and a looped form without a key earns the :checkcode:`next.partial.W004` warning at ``manage.py check``.
 
 The check does not descend into a component template, so a form inside a looped ``{% component %}`` is not flagged and still needs its ``key=``.
 

@@ -131,8 +131,7 @@ class CreateNoteForm(ModelForm):
 - `morph(zone=...)` renders a zone of the page that holds the form, in this response. Here it empties the form.
 - `refresh(zone=...)` tells the browser to fetch the zone again under its current URL. Use it when the new state is easier to fetch than to render in the handler. Both keep a filter of the query string, one typed into a live filter included, because a morph renders as a GET of the address the page shows. A misspelled name sends no request and raises no error, and with `DEBUG` the browser console says that the refresh waits for such a zone.
 - `zone=` on `{% form %}` makes an invalid submission re-render that zone instead of the whole page on the server. It is an optimisation.
-- `validate="blur"` on `{% form %}` checks a field when focus leaves it, with no server code. A form that repeats in a loop needs `key=` for it, or the message lands in the first form of the list, and no `zone=`, which shows the message in every row.
-
+- `validate="blur"` on `{% form %}` checks a field when focus leaves it, with no server code.
 ## Patches operations
 
 Import from `next.partial`. Every method except `response` returns the builder, and operations apply in order.
@@ -201,10 +200,10 @@ The modal and the edit page render the same form, so it lives in `forms.py` and 
 `notes/forms.py`:
 
 ```python
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest
 from notes.models import Note
 
-from next.forms import ModelForm, form_origin, return_path
+from next.forms import ActionAnswer, ModelForm, form_origin, return_path
 from next.partial import Patches
 
 class EditNoteForm(ModelForm):
@@ -214,7 +213,7 @@ class EditNoteForm(ModelForm):
         instance_from_url = {"note": "pk"}
         login_required = True
 
-    def on_valid(self, request: HttpRequest) -> HttpResponse:
+    def on_valid(self, request: HttpRequest) -> ActionAnswer:
         origin = form_origin(request)
         if origin is None or return_path(request) == origin.origin:
             return super().on_valid(request)
@@ -283,14 +282,14 @@ The last column of the ordering is unique and no column is nullable. The pager o
 
 - A zone inside `{% for %}`, `{% if %}` or `{% has_perm %}` answers 400 `unknown zone`, because it cannot render alone. Put the condition inside the zone. The same holds for a zone in the slot of a component that has a `component.py`, and a `{% zone %}` in a component template is `next.partial.E005`. A zone inside `{% with %}` renders alone with that variable empty, `next.partial.W001`.
 - `data-next-target` on a plain link does nothing. A link navigates, and a filter is a GET form.
-- A `{% form %}` in a loop needs `key=note.pk`, or a failed submission updates the first form of the list.
+- A `{% form %}` in a loop needs `key=note.pk`, beside `zone=` too. Without it the answer to a refused submission or to `validate="blur"` updates the first form of the list, and with `zone=` alone every row shows the values and errors of the submitted one, `next.partial.W004`.
 - A script inside a modal passes the element it acts for, `Next.partial.submit({ action, data, from: button })`, and `Next.partial.fetch` takes `from` too. Without it the answer may fill a zone of the same name in another open page.
 - A form in a modal with `zone="note-list"` updates `note-list` of that modal only. Once the visitor has closed the modal, the answer changes no `note-list` at all. To update a zone of the same name on the page under the modal, call `layer_close()` before `morph`.
 - `validate="off"` turns validation on, since only the presence of the argument counts. Leave it out.
 - A `<script>` in patched HTML never runs. Co-located component scripts load, and code binds with `Next.partial.onMount`, see [assets-and-javascript.md](assets-and-javascript.md).
 - A page whose body comes from `render()` has no zones and answers 400. Give it a `template.djx`.
 - A zone update restores the markup of the server, so a class that a script added to an element is gone.
-- htmx on a `{% form %}` works beside the runtime, which leaves alone a submit that htmx has taken. Add `hx-push-url="false"` to a form with `hx-boost`, or a refused submit leaves the dispatch URL in the address bar. Add `hx-sync="this:drop"`, or a double click posts twice. Elements that the router or a patch brings need `Next.partial.onMount("[hx-boost],[hx-post]", (el) => htmx.process(el))`. Prefer zones.
+- htmx on a `{% form %}` works beside the runtime, which leaves alone a submit that htmx has taken. Add `hx-replace-url=request.get_full_path` to a form with `hx-boost`, or a refused submit leaves the dispatch URL in the address bar. Give the form itself the `id` that `hx-target` and `hx-select` name, with `hx-swap="outerHTML"`, or the hidden number of the first send stays and the server turns every later one away as a repeat. Elements that the router or a patch brings need `Next.partial.onMount("[hx-boost],[hx-post]", (el) => htmx.process(el))`. Prefer zones.
 
 ## Verify
 

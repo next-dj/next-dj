@@ -78,8 +78,8 @@ def _preempted(call: PageCall) -> HttpResponseBase | None:
 
 
 def _visited(call: PageCall) -> str:
-    """Return the URL the page access of a reload asks, the page less the token."""
-    return reload.visit_url(call.request)
+    """Return the URL the page access of a reload asks, the one its render visits."""
+    return reload.page_address(call.request)
 
 
 def _refused(_call: PageCall, denial: HttpResponseBase) -> HttpResponseBase:

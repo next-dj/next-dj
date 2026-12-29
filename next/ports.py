@@ -10,7 +10,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol, override
 
 from django.core.exceptions import ImproperlyConfigured
-from django.http import HttpResponse
 
 
 if TYPE_CHECKING:
@@ -385,16 +384,6 @@ class ZoneMarking(Protocol):
         """Return the block marking zone HTML for `path`, else for the form's page."""
 
 
-class PendingAnswer(Protocol):
-    """Answers a submission whose first run under the same key is still under way.
-
-    `next.partial` sits above `next.forms`, so the action dispatch reaches it here.
-    """
-
-    def __call__(self, request: HttpRequest, /) -> HttpResponse:
-        """Return the envelope that changes nothing, which the client applies as is."""
-
-
 class ServedPage(Protocol):
     """Picks the page serving the zones a request names and announces its refusal.
 
@@ -526,7 +515,6 @@ page_views_slot = PortSlot["PageViews"]("page views port")
 route_access_slot = PortSlot["RouteAccess"]("route access port")
 router_stamp_slot = PortSlot["RouterStamp"]("router stamp port")
 zone_marking_slot = PortSlot["ZoneMarking"]("zone marking port")
-pending_answer_slot = PortSlot["PendingAnswer"]("pending answer port")
 served_page_slot = PortSlot["ServedPage"]("served page port")
 seo_routes_slot = PortSlot["SeoRoutes"]("seo routes port")
 server_load_slot = PortSlot["ServerLoad"]("server load port")
@@ -575,12 +563,6 @@ def stamp_router(response: HttpResponseBase, request: HttpRequest) -> HttpRespon
     return response if stamp is None else stamp(response, request)
 
 
-def pending_answer(request: HttpRequest) -> HttpResponse:
-    """Return the bound protocol's answer to a pending submission, empty unbound."""
-    answer = pending_answer_slot.peek()
-    return HttpResponse(b"") if answer is None else answer(request)
-
-
 def server_backlog() -> float | None:
     """Return the backlog the bound server load reports, `None` when none is bound."""
     load = server_load_slot.peek()
@@ -605,7 +587,6 @@ __all__ = [
     "PageScan",
     "PageScripts",
     "PageViews",
-    "PendingAnswer",
     "PortList",
     "PortSlot",
     "Ranked",
@@ -631,8 +612,6 @@ __all__ = [
     "page_scan_slot",
     "page_scripts",
     "page_views_slot",
-    "pending_answer",
-    "pending_answer_slot",
     "render_deferred",
     "route_access_slot",
     "router_stamp_slot",

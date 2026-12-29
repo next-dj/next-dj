@@ -408,8 +408,9 @@ The rendered form carries several hidden inputs from different sources.
 ``confirm`` is a real field on ``DeleteNoteForm``, so the template posts it explicitly.
 The ``{% form %}`` tag emits the framework fields itself.
 ``csrfmiddlewaretoken`` carries the CSRF token and ``_next_form_origin`` records the page URL with its query string, such as ``/notes/7/`` or ``/?q=gro``.
+``_next_form_number`` holds a random number, by which the server runs the action once when the button is pressed twice, see :ref:`topics-forms-actions-repeats`.
 
-The dispatcher resolves that path against the URLconf, which recovers the captured ``id`` through the URL converter.
+The dispatcher resolves the origin path against the URLconf, which recovers the captured ``id`` through the URL converter.
 ``instance_from_url`` therefore finds the ``id`` without any extra argument on the tag.
 
 .. warning::

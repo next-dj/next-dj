@@ -13,8 +13,11 @@ from django.test import RequestFactory, override_settings
 from next.forms import Form, ModelForm, PermissionOutcome
 from next.forms.drafts import CacheFormWizardBackend, SessionFormWizardBackend
 from next.forms.manager import form_action_manager
+from next.forms.passes import shown_token
 from next.forms.registration import registration_diagnostics
 from next.forms.wizard import FormWizard, _replace_step_segment, wizard_backend_manager
+from next.testing import NextClient
+from tests.support.cases.wizards import wizard_site
 
 
 class IdentityStep(Form):
@@ -75,6 +78,38 @@ class CountingStepsWizard(FormWizard):
         """Count each evaluation and delegate to the declared steps."""
         self.get_steps_calls = getattr(self, "get_steps_calls", 0) + 1
         return super().get_steps()
+
+
+class FickleWizard(CountingStepsWizard):
+    """Wizard that reads an answer by one form and then lists another for it."""
+
+    def get_steps(self):
+        """Swap the form of the first step as soon as it reads the answer."""
+        answered = bool(self.get_all_cleaned_data())
+        [(name, _form_class), *rest] = super().get_steps()
+        return [(name, OptionalStep if answered else IdentityStep), *rest]
+
+
+class PrefillStep(Form):
+    """Step with an optional field a hook gives a default."""
+
+    name = django_forms.CharField(max_length=100)
+    code = django_forms.CharField(max_length=100, required=False)
+
+
+class PrefillWizard(FormWizard):
+    """Wizard whose `get_form_kwargs` names the `initial` of its first step."""
+
+    class Meta:
+        """The step under test, then one that keeps it stored."""
+
+        steps: ClassVar = [("prefill", PrefillStep), ("scope", ScopeStep)]
+
+    initial: ClassVar[dict | None] = {}
+
+    def get_form_kwargs(self, step=None):
+        """Return the `initial` the test asks for."""
+        return {"initial": self.initial}
 
 
 def _request(*, path: str = "/wizard/identity/"):
@@ -376,10 +411,10 @@ class TestWizardStorageInteraction:
     def test_each_save_moves_the_version(self) -> None:
         """Every stored step is the next version of the same run."""
         wizard = DemoWizard(_request())
-        run = wizard.draft.run
+        run = wizard.draft.pass_id
         wizard.save_step("identity", {"name": ("Ada",)})
         wizard.save_step("identity", {"name": ("Bo",)})
-        assert (wizard.draft.run, wizard.draft.version) == (run, 2)
+        assert (wizard.draft.pass_id, wizard.draft.version) == (run, 2)
         assert wizard.completed_steps() == ["identity"]
 
     def test_a_draft_another_request_moved_is_read_again(self) -> None:
@@ -404,23 +439,21 @@ class TestWizardStorageInteraction:
         """`clear_storage` removes every saved step and starts a new run."""
         wizard = DemoWizard(_request())
         wizard.save_step("identity", {"name": ("Ada",)})
-        run = wizard.draft.run
+        run = wizard.draft.pass_id
         wizard.clear_storage()
         assert wizard.get_all_cleaned_data() == {}
         assert wizard.completed_steps() == []
-        assert wizard.draft.run != run
+        assert wizard.draft.pass_id != run
 
-    def test_claim_is_taken_once_per_version(self) -> None:
-        """A second claim of one run at one version is refused until released."""
-        request = _request()
-        wizard = DemoWizard(request)
+    def test_clear_storage_of_another_run_keeps_the_draft(self) -> None:
+        wizard = DemoWizard(_request())
         wizard.save_step("identity", {"name": ("Ada",)})
-        assert wizard.claim() is True
-        assert DemoWizard(request).claim() is False
-        wizard.release()
-        assert DemoWizard(request).claim() is True
-        wizard.save_step("identity", {"name": ("Bo",)})
-        assert wizard.claim() is True
+        run = wizard.draft.pass_id
+        wizard.clear_storage("another")
+        assert (wizard.draft.pass_id, wizard.completed_steps()) == (run, ["identity"])
+        assert DemoWizard(wizard.request).draft.pass_id == run
+        wizard.clear_storage(run)
+        assert wizard.completed_steps() == []
 
     def test_wizard_id_and_url_param_defaults(self) -> None:
         """The wizard exposes its derived id and URL parameter."""
@@ -653,8 +686,50 @@ class TestWizardFormResolution:
         form = DemoWizard(request).current_form()
         assert form.initial == {"name": "Ada"}
 
-    def test_current_form_none_when_no_class(self) -> None:
-        """`current_form` returns None when no class backs the current step."""
+    @pytest.mark.parametrize(
+        ("initial", "stored", "expected"),
+        [
+            pytest.param({}, "c1", "c1", id="empty-initial"),
+            pytest.param(None, "c1", "c1", id="none-initial"),
+            pytest.param({"code": "x"}, "c1", "c1", id="stored-answer-wins"),
+            pytest.param({"code": "x"}, "", "", id="erased-answer-stays-erased"),
+            pytest.param({"code": "x"}, None, "x", id="default-of-an-unsaved-step"),
+        ],
+    )
+    def test_a_stored_answer_wins_over_the_initial_of_a_hook(
+        self, monkeypatch, initial: dict | None, stored: str | None, expected: str
+    ) -> None:
+        monkeypatch.setattr(PrefillWizard, "initial", initial)
+        request = _request()
+        if stored is not None:
+            answers = {"name": ("Ada",), "code": (stored,)}
+            assert PrefillWizard(request).save_step("prefill", answers)
+        form = PrefillWizard(request).current_form()
+        assert form.is_bound is False
+        assert form["code"].value() == expected
+        assert form["name"].value() == (None if stored is None else "Ada")
+
+    def test_a_stored_step_that_fails_now_shows_what_was_typed(self) -> None:
+        request = _request()
+        DemoWizard(request).save_step("identity", {"name": ("x" * 200,)})
+        form = DemoWizard(request).current_form()
+        assert form.is_bound is True
+        assert form["name"].value() == "x" * 200
+        assert list(form.errors) == ["name"]
+
+    def test_a_stored_step_is_validated_once_to_show_it(self, monkeypatch) -> None:
+        request = _request()
+        DemoWizard(request).save_step("identity", {"name": ("x" * 200,)})
+        cleaned: list[IdentityStep] = []
+
+        def clean(form: IdentityStep) -> None:
+            cleaned.append(form)
+
+        monkeypatch.setattr(IdentityStep, "clean", clean)
+        assert DemoWizard(request).current_form().errors
+        assert len(cleaned) == 1
+
+    def test_a_wizard_without_steps_shows_no_form(self) -> None:
 
         class EmptyWizard(FormWizard):
             class Meta:
@@ -663,7 +738,9 @@ class TestWizardFormResolution:
             def done(self, request, cleaned_data) -> HttpResponse:
                 return HttpResponse("ok")
 
-        assert EmptyWizard(_request()).current_form() is None
+        wizard = EmptyWizard(_request())
+        assert wizard.current_form() is None
+        assert shown_token(wizard) is None
 
     def test_template_namespace_exposes_form_and_wizard(self) -> None:
         """`template_namespace` carries the current form and the wizard."""
@@ -699,6 +776,13 @@ class TestWizardStepCache:
         wizard.step_names()
         wizard.clear_storage()
         wizard.step_names()
+        assert wizard.get_steps_calls == 2
+
+    def test_a_list_that_never_settles_ends(self) -> None:
+        """A step whose own answer swaps its form class is asked once per answer."""
+        wizard = FickleWizard(_request())
+        wizard.save_step("identity", {"name": ("x",)})
+        assert wizard.step_form_class("identity") in {IdentityStep, OptionalStep}
         assert wizard.get_steps_calls == 2
 
     def test_step_form_class_reuses_cached_mapping(self) -> None:
@@ -781,9 +865,7 @@ class TestWizardHooks:
 
     def test_get_form_kwargs_default_is_empty(self) -> None:
         """The default `get_form_kwargs` returns an empty mapping."""
-        wizard = DemoWizard(_request())
-        assert wizard.get_form_kwargs() == {}
-        assert wizard.get_form_kwargs("identity") == {}
+        assert DemoWizard(_request()).get_form_kwargs("identity") == {}
 
     def test_get_form_kwargs_override_feeds_current_form(self) -> None:
         """A `get_form_kwargs` override flows into the constructed step form."""
@@ -890,6 +972,66 @@ class TestWizardBackendSelection:
             ),
         ):
             wizard_backend_manager.get()
+
+
+def _body(response) -> bytes:
+    if response.streaming:
+        return b"".join(response.streaming_content)
+    return response.content
+
+
+@pytest.mark.django_db()
+class TestWizardOnASharedPage:
+    """A page a shared cache may keep turns private once it shows stored answers."""
+
+    @pytest.mark.parametrize(
+        "backend",
+        [
+            pytest.param("next.forms.CacheFormWizardBackend", id="cache"),
+            pytest.param("tests.support.wizard.KeyedWizardBackend", id="own"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("action", "address"),
+        [
+            pytest.param("open_wizard", "/open/city/", id="page"),
+            pytest.param("late_wizard", "/late/city/", id="streamed-component"),
+        ],
+    )
+    def test_stored_answers_stay_out_of_a_shared_cache(
+        self, tmp_path, backend: str, action: str, address: str
+    ) -> None:
+        entry = {"BACKEND": backend, "OPTIONS": {}}
+        with wizard_site(tmp_path, FORM_WIZARD_BACKEND=entry):
+            client = NextClient()
+            saved = client.post_action(action, {"city": "Riga"}, origin=address)
+            assert saved.status_code == 302
+            page = client.get(address)
+            assert b"Riga" in _body(page)
+        assert "private" in page["Cache-Control"]
+        assert "public" not in page["Cache-Control"]
+
+    def test_a_page_with_nothing_stored_stays_shared_and_names_no_run(
+        self, tmp_path
+    ) -> None:
+        entry = {"BACKEND": "next.forms.CacheFormWizardBackend", "OPTIONS": {}}
+        with wizard_site(tmp_path, FORM_WIZARD_BACKEND=entry):
+            page = NextClient().get("/open/city/")
+        assert "public" in page["Cache-Control"]
+        assert b'name="city"' in page.content
+        assert b"_next_form_pass" not in page.content
+        assert b'name="_next_form_number" value=""' in page.content
+
+    @pytest.mark.parametrize("address", ["/open/city/", "/late/city/"])
+    def test_a_page_the_session_keeps_private_names_its_run(
+        self, tmp_path, address: str
+    ) -> None:
+        with wizard_site(tmp_path):
+            page = NextClient().get(address)
+            shown = _body(page)
+        assert "public" not in page["Cache-Control"]
+        assert b"_next_form_pass" in shown
+        assert b"_next_form_number" not in shown
 
 
 class PermStep(Form):

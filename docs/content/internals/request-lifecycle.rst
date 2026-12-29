@@ -394,7 +394,7 @@ The foreign morph names the page in the call rather than in the POST.
 A foreign page whose module declares ``render()`` has no template source for its zones, so the morph raises ``DynamicForeignPageError`` without running it.
 
 Every row but the GET rows asks with the same kind of request.
-It builds that request with ``next.pages.visits.visit_request``, a new request of the same class for a GET of the URL under admission, the posted origin on an action POST and an origin zone morph, the next step's URL on a wizard advance, the named URL on a foreign morph that was given one, the URL a ``morph_url`` names, and the page URL less the token field on a boundary reload.
+It builds that request with ``next.pages.visits.visit_request``, a new request of the same class for a GET of the URL under admission, the posted origin on an action POST and an origin zone morph, the next step's URL on a wizard advance, the named URL on a foreign morph that was given one, the URL a ``morph_url`` names, and the page URL as sent on a boundary reload.
 A guard step keyed on identity, on ``request.GET``, on ``request.method``, or on a canonical-URL comparison therefore answers the same on every row as it does on a visit.
 The one gap is a foreign morph whose caller named the page by file path, which carries no URL of that page and presents the posted origin, see :doc:`/content/topics/pages`.
 A render that follows an action runs on a visit of the same kind, so its context callables read the request its guard steps read, see :ref:`topics-forms-validation-rerender-visit`.

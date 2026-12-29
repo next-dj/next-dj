@@ -52,24 +52,28 @@ The render pipeline
 
 A request to ``/_next/form/<uid>/`` follows a fixed pipeline.
 
-1. A resend of an idempotency key replays the stored answer, see :ref:`topics-forms-actions-idempotency`.
-2. The dispatcher checks the transport the action admits and asks the login of the static guard, so an anonymous POST meets the login redirect whatever origin it names.
+1. The dispatcher checks the transport the action admits and claims the number of the form.
+   A repeat of a kept answer gets it here, before any access check, unless that answer is the page rendered anew, see :ref:`topics-forms-actions-repeats`.
+2. The login of the static guard is asked, so an anonymous POST meets the login redirect whatever origin it names.
 3. The posted origin resolves to its page module and typed URL kwargs, and a missing origin answers HTTP 400.
 4. The page that owns the action and the origin page admit the request, and then the permissions of the static guard run, see :ref:`topics-forms-actions-guards`.
    A permission registered in a ``permissions.py`` waits for the bound form on a class-bound form.
 5. The dependency cache of the dispatch is installed on the request.
 6. The form class resolves through the dependency resolver and ``check_permissions`` runs on it, see :ref:`topics-forms-actions-dynamic-guards`.
+   A wizard claims its pass here on the last step, and a repeat of a kept answer gets it, see :ref:`topics-forms-wizard-once`.
 7. The form is constructed with POST data, uploaded files, and the kwargs that ``get_form_kwargs`` returns, or the initial data of ``get_initial`` when the class does not override that hook.
 8. The registered permissions of ``Meta.permission_required`` are checked on the bound row as ``user.has_perm(perm, obj)``, see :ref:`topics-permissions`.
 9. ``has_object_permission`` runs on the bound form.
 10. A request that names validate fields short circuits here.
     The form validates, the response carries only the errors of the named fields, and the handler never runs.
-11. ``form.is_valid()`` runs.
+11. A repeat that is turned away stops here and goes back to its page with the typed values and the reason.
+    The ``on_invalid`` hook is asked for it, unless the first press is still under way.
+12. ``form.is_valid()`` runs.
     On a valid form the handler is called with the dependency-resolved parameters and its return value goes to the client.
     On an invalid form the dispatcher loads the origin page and renders its template on a visit of the posted origin, with ``form`` set to the bound failing form.
-12. A handler, an ``on_valid``, or a wizard ``done`` that raises :class:`~django.core.exceptions.ValidationError` from its body refuses the valid form.
+13. A handler, an ``on_valid``, or a wizard ``done`` that raises :class:`~django.core.exceptions.ValidationError` from its body refuses the valid form.
     The transaction rolls back, the errors land on the bound form, and the origin page re-renders exactly as for an invalid form.
-13. The ``on_invalid`` hook of an invalid or refused form runs once the transaction has closed, and a value it returns answers the request in place of the re-render.
+14. The ``on_invalid`` hook of an invalid or refused form runs once the transaction has closed, and a value it returns answers the request in place of the re-render.
 
 .. _topics-forms-validation-rerender-refusal:
 
@@ -79,6 +83,7 @@ Failed validation and refusal
 A form reaches the re-render when its fields fail validation and when the code that runs on the valid form refuses it.
 The refusal is a :class:`~django.core.exceptions.ValidationError` raised from the body of a handler, an ``on_valid``, or a wizard ``done``, typically by a service that checks what the form cannot see.
 A key of the error dict that names a field of the form lands on that field, and any other key and a message without a key land among the non-field errors, so ``{{ form.non_field_errors }}`` belongs in a template whose action can refuse.
+A repeat that is turned away reports there as well, so every form template that prints its errors by hand prints them too.
 The re-render that follows a refusal is the one this page describes, with the same status, the same headers, and the user's input in the fields.
 See :ref:`topics-forms-actions-refusal` for the rollback and the signals.
 
@@ -264,8 +269,12 @@ Signals
 The signals below fire during the validation pipeline.
 
 ``form_validation_failed``.
-   Fires when ``form.is_valid()`` returns false, and once after the rollback of a refusal.
+   Fires when ``form.is_valid()`` returns false, and never for a refusal.
    Payload carries ``action_name``, ``uid``, ``request``, ``error_count``, and ``field_names``.
+
+``action_refused``.
+   Fires once after the rollback of a refusal.
+   Payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``error``, and ``step``.
 
 ``action_dispatched``.
    Fires after the handler returns successfully, and never for a refusal.
@@ -307,7 +316,7 @@ The dispatcher treats these failures the same as field validation failures.
 Audit trail
 ~~~~~~~~~~~
 
-Subscribe to ``form_validation_failed`` to log every rejected attempt, see :ref:`topics-forms-signals-form-validation-failed`.
+Subscribe to ``form_validation_failed`` to log invalid input and to ``action_refused`` to log each refusal, see :doc:`signals`.
 
 See also
 --------

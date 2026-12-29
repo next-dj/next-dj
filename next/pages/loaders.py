@@ -492,7 +492,6 @@ class TemplateLoader(ABC):
 
         The page manager snapshots the mtime of the result for stale-cache detection.
         """
-        del file_path
         return None
 
 

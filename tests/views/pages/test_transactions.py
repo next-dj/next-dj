@@ -1,5 +1,6 @@
+import contextlib
 from collections.abc import Callable, Generator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from unittest import mock
 
@@ -9,9 +10,10 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.core.handlers.base import BaseHandler
 from django.db import connection, connections, transaction
+from django.db.transaction import TransactionManagementError
 from django.db.utils import ConnectionHandler
 from django.http import HttpRequest
-from django.test import AsyncClient, override_settings
+from django.test import AsyncClient, Client, override_settings
 
 from next.pages.loaders import load_python_module_memo
 from next.partial.headers import BOUNDARY
@@ -29,8 +31,10 @@ from tests.support import (
     unified_view,
     write_page,
 )
-from tests.support.access import COMPONENTS
+from tests.support.access import COMPONENTS, CONTEXT_CALLS
+from tests.support.components import write_component
 from tests.support.rules import KINDS_SEEN
+from tests.support.streams import streaming
 from tests.support.views import ZONED_BODY, write_dynamic_page
 
 
@@ -57,6 +61,30 @@ def _writing_page(
         "    transaction.on_commit(lambda: EVENTS.append('commit'))\n"
         "    EVENTS.append(f'atomic={connection.in_atomic_block}')\n"
         "    Group.objects.create(name='from-page')\n"
+        f"    {ending}\n"
+    )
+    return page_file
+
+
+def _hooked_page(directory: Path, declaration: str, hook: str, ending: str) -> Path:
+    """Write a `page.py` whose `render()` writes a row and leaves one `hook`."""
+    page_file = directory / "page.py"
+    page_file.write_text(
+        "from django.contrib.auth.models import Group\n"
+        "from django.db import transaction\n"
+        "from django.http import HttpResponse\n"
+        "from next.pages import page\n"
+        "from next.transactions import on_rollback\n"
+        f"{declaration}\n"
+        "EVENTS = []\n\n\n"
+        "def fail():\n"
+        "    EVENTS.append('failed')\n"
+        "    raise ConnectionError('the mail server is down')\n\n\n"
+        "def undo():\n"
+        "    EVENTS.append('undone')\n\n\n"
+        "def render(request):\n"
+        "    Group.objects.create(name='from-page')\n"
+        f"    {hook}\n"
         f"    {ending}\n"
     )
     return page_file
@@ -141,6 +169,44 @@ class TestPageTransaction:
         )
         unified_view(page_instance, page_file)(_request("POST"))
         assert _events(page_file) == ["commit", "atomic=False"]
+
+    @pytest.mark.parametrize("atomic", ["True", "'writes'"])
+    def test_a_commit_hook_that_raises_changes_no_answer(
+        self, page_instance, tmp_path, caplog, atomic: str
+    ) -> None:
+        page_file = _hooked_page(
+            tmp_path,
+            f"page.transaction(atomic={atomic})",
+            "transaction.on_commit(fail)",
+            "return HttpResponse('saved')",
+        )
+        response = unified_view(page_instance, page_file)(_request("POST"))
+        assert response.content == b"saved"
+        assert _events(page_file) == ["failed"]
+        assert Group.objects.filter(name="from-page").exists()
+        assert "raised after the commit on 'default'" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("ending", "events"),
+        [
+            pytest.param("raise ValueError('page failed')", ["undone"], id="raises"),
+            pytest.param("return HttpResponse('saved')", [], id="commits"),
+        ],
+    )
+    def test_a_rollback_hook_runs_once_the_page_comes_undone(
+        self, page_instance, tmp_path, ending: str, events: list[str]
+    ) -> None:
+        page_file = _hooked_page(tmp_path, "", "on_rollback(undo)", ending)
+        with contextlib.suppress(ValueError):
+            unified_view(page_instance, page_file)(_request("POST"))
+        assert _events(page_file) == events
+
+    def test_a_page_without_a_transaction_takes_no_rollback_hook(
+        self, page_instance, tmp_path
+    ) -> None:
+        page_file = _hooked_page(tmp_path, "", "on_rollback(undo)", "return ''")
+        with pytest.raises(TransactionManagementError, match="takes rollback hooks"):
+            unified_view(page_instance, page_file)(_request("GET"))
 
 
 class _Refused:
@@ -434,8 +500,11 @@ def test_an_eager_post_needs_the_database(page_instance, tmp_path) -> None:
 
 
 _BOUNDARY_WRITE_SYNC = """
+from functools import partial
 from django.contrib.auth.models import Group
 from next.pages import context, page
+from next.transactions import on_rollback
+from tests.support.access import note_call
 
 page.transaction(atomic="writes")
 
@@ -443,12 +512,16 @@ page.transaction(atomic="writes")
 @context("value")
 def value():
     Group.objects.create(name="boundary")
+    on_rollback(partial(note_call, "refunded"))
     raise ValueError("context")
 """
 
 _BOUNDARY_WRITE_ASYNC = """
+from functools import partial
 from django.contrib.auth.models import Group
 from next.pages import context, page
+from next.transactions import on_rollback
+from tests.support.access import note_call
 
 page.transaction(atomic="writes")
 
@@ -456,6 +529,7 @@ page.transaction(atomic="writes")
 @context("value")
 async def value():
     await Group.objects.acreate(name="boundary")
+    on_rollback(partial(note_call, "refunded"))
     raise ValueError("context")
 
 
@@ -474,15 +548,111 @@ def guarded_pages(tmp_path: Path) -> Path:
     return pages
 
 
+@pytest.fixture()
+def calls() -> list[str]:
+    """Return the names the pages of one test note, empty at first."""
+    CONTEXT_CALLS.clear()
+    return CONTEXT_CALLS
+
+
+_CHARGING = """
+from functools import partial
+from django.contrib.auth.models import Group
+from django.db.transaction import TransactionManagementError
+from next.components import component
+from next.transactions import on_rollback
+from tests.support.access import note_call
+
+
+@component.context("claim")
+def claim():
+    Group.objects.create(name="claimed")
+    try:
+        on_rollback(partial(note_call, "refunded"))
+    except TransactionManagementError:
+        note_call("no block")
+    raise LookupError("the seat is taken")
+"""
+
+_SWALLOWING = """
+from functools import partial
+from django.contrib.auth.models import Group
+from django.db import IntegrityError
+from next.components import component
+from next.transactions import on_rollback
+from tests.support.access import note_call
+
+
+@component.context("claim")
+def claim():
+    Group.objects.create(name="claimed")
+    on_rollback(partial(note_call, "refunded"))
+    try:
+        Group.objects.create(name="claimed")
+    except IntegrityError:
+        return "caught"
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", ["True", "'writes'"])
+def test_a_part_that_swallows_a_database_error_runs_its_rollback_hook(
+    tmp_path: Path, calls: list[str], client: Client, mode: str
+) -> None:
+    files = {"module": _SWALLOWING, "error": "<p>sorry</p>", "loading": None}
+    write_component(tmp_path, "pay", body="{{ claim }}", **files)
+    source = f"from next.pages import page\n\npage.transaction(atomic={mode})\n"
+    write_page(tmp_path, source=source, body='{% component "pay" %}')
+    with routed(tmp_path, COMPONENT_BACKENDS=COMPONENTS):
+        assert b"caught" in client.get("/").content
+    assert not Group.objects.exists()
+    assert calls == ["refunded"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("tag", "served", "noted"),
+    [
+        pytest.param('{% component "pay" %}', nullcontext, ["refunded"], id="in-place"),
+        pytest.param(
+            '{% component "pay" defer="stream" %}', streaming, ["no block"], id="job"
+        ),
+        pytest.param(
+            '{% component "pay" defer="stream" %}',
+            nullcontext,
+            ["no block"],
+            id="job-of-an-unstreamed-page",
+        ),
+    ],
+)
+def test_a_contained_component_runs_its_rollback_hook_or_takes_none(
+    tmp_path: Path,
+    calls: list[str],
+    tag: str,
+    served: Callable[[], AbstractContextManager[None]],
+    noted: list[str],
+) -> None:
+    files = {"module": _CHARGING, "error": "<p>sorry</p>", "loading": None}
+    write_component(tmp_path, "pay", **files)
+    source = "from next.pages import page\n\npage.transaction(atomic=True)\n"
+    write_page(tmp_path, source=source, body=f"<html><body>{tag}</body></html>")
+    with routed(tmp_path, COMPONENT_BACKENDS=COMPONENTS), served():
+        answer = Client(headers={"User-Agent": "Mozilla/5.0"}).get("/")
+        body = b"".join(answer) if answer.streaming else answer.content
+    assert answer.streaming is (served is streaming)
+    assert b"sorry" in body
+    assert calls == noted
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "source", [_BOUNDARY_WRITE_SYNC, _BOUNDARY_WRITE_ASYNC], ids=["sync", "async"]
 )
 class TestBoundaryInsideALazyPage:
-    """A page boundary undoes its writes inside a `"writes"` page."""
+    """A page boundary undoes its writes and outside calls inside a `"writes"` page."""
 
     def test_the_write_of_a_contained_failure_rolls_back(
-        self, guarded_pages: Path, source: str, client
+        self, guarded_pages: Path, source: str, client, calls: list[str]
     ) -> None:
         write_page(guarded_pages / "sec" / "leaf", source=source, body="{{ value }}")
         with routed(guarded_pages, COMPONENT_BACKENDS=COMPONENTS):
@@ -490,10 +660,14 @@ class TestBoundaryInsideALazyPage:
         assert response.status_code == 500
         assert b"sec error" in response.content
         assert not Group.objects.exists()
+        assert calls == ["refunded"]
 
-    def test_the_same_holds_under_asgi(self, guarded_pages: Path, source: str) -> None:
+    def test_the_same_holds_under_asgi(
+        self, guarded_pages: Path, source: str, calls: list[str]
+    ) -> None:
         write_page(guarded_pages / "sec" / "leaf", source=source, body="{{ value }}")
         with routed(guarded_pages, COMPONENT_BACKENDS=COMPONENTS):
             response = async_to_sync(AsyncClient().get)("/sec/leaf/")
         assert response.status_code == 500
         assert not Group.objects.exists()
+        assert calls == ["refunded"]

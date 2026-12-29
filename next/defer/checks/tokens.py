@@ -3,17 +3,17 @@
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 from django.apps import apps
 from django.conf import settings
 from django.core.cache import DEFAULT_CACHE_ALIAS
-from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, CheckCode, register
-from next.checks.common import raw_scope
+from next.checks.common import CacheFault, CacheUse, cache_fault, raw_scope
 from next.conf.defer import SCOPE, defer_option
 from next.conf.imports import import_backend_class
 from next.defer.codes import (
@@ -22,9 +22,11 @@ from next.defer.codes import (
     E_DEFER_SEAL_PROTECTS_NOTHING,
     E_DEFER_SECRET_KEY_TOO_SHORT,
     E_DEFER_TOKEN_CACHE_LOCMEM,
+    E_DEFER_TOKEN_CACHE_MISSING,
     E_DEFER_TOKEN_CACHE_SHARES_SESSIONS,
     W_DEFER_BINDING_BINDS_NOBODY,
     W_DEFER_MAX_AGE_BELOW_SHELL_CACHE,
+    W_DEFER_TOKEN_CACHE_DUMMY,
     W_DEFER_TOKEN_CACHE_UNPICKLE_RISK,
 )
 from next.defer.connections.settle import AUTHENTICATION
@@ -286,24 +288,47 @@ def check_token_keys(*args: object, **kwargs: object) -> list[CheckMessage]:
     ]
 
 
-def _locmem(alias: str) -> bool:
-    """Whether the cache under `alias` keeps its entries inside one process."""
-    config = settings.CACHES.get(alias)
-    backend = config.get("BACKEND") if isinstance(config, Mapping) else None
-    if not isinstance(backend, str):
-        return False
-    try:
-        klass = import_backend_class(backend)
-    except ImportError:
-        return False
-    return isinstance(klass, type) and issubclass(klass, LocMemCache)
+_TOKENS_LOST: Final[Mapping[CacheFault, str]] = MappingProxyType(
+    {
+        CacheFault.MISSING: (
+            "names no entry of CACHES, so a page that stores a boundary token there "
+            "raises InvalidCacheBackendError."
+        ),
+        CacheFault.DUMMY: (
+            "is a DummyCache, which keeps no token entry, so every reload of a "
+            "boundary whose token lies there is refused."
+        ),
+    }
+)
+
+_UNUSABLE: Final[Mapping[CacheFault, tuple[CheckCode, str]]] = MappingProxyType(
+    {
+        CacheFault.MISSING: (
+            E_DEFER_TOKEN_CACHE_MISSING,
+            "Name a configured cache alias.",
+        ),
+        CacheFault.DUMMY: (
+            W_DEFER_TOKEN_CACHE_DUMMY,
+            "Name a cache every worker shares.",
+        ),
+    }
+)
+
+
+@register(NEXT)
+def check_token_store(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Report a token cache that is missing (`E012`) or keeps nothing (`W019`)."""
+    alias = _cache_storage()
+    if alias is None:
+        return []
+    return CacheUse(where(_ALIAS), alias, _TOKENS_LOST).reports(_UNUSABLE)
 
 
 @register(NEXT, deploy=True)
 def check_token_cache(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Refuse a process-local token cache for a deployment (`next.defer.E003`)."""
     alias = _cache_storage()
-    if alias is None or not _locmem(alias):
+    if alias is None or cache_fault(alias) is not CacheFault.PROCESS_LOCAL:
         return []
     return [
         E_DEFER_TOKEN_CACHE_LOCMEM.emit(
@@ -349,4 +374,5 @@ __all__ = [
     "check_token_binding",
     "check_token_cache",
     "check_token_keys",
+    "check_token_store",
 ]

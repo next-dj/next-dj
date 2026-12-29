@@ -13,12 +13,14 @@ import {
   manualVisibility,
   chunkModules,
   flush,
+  heldFetch,
   landed,
   markingDialog,
   memorySession,
   resolved,
   unloaded,
 } from "./test-doubles";
+import type { HeldRequest } from "./test-doubles";
 import { REQUEST_TIMEOUT_MS } from "./protocol";
 
 // Every surface a test builds, reset after it so no stale listener takes its submit.
@@ -1742,6 +1744,8 @@ describe("Next.partial.submit", () => {
       form,
       submitter: null,
       status: "ok",
+      applied: true,
+      envelope: { version: "v1", ops: [], assets: [], form: null },
     });
     expect(form.hasAttribute("data-next-pending")).toBe(false);
   });
@@ -2196,6 +2200,260 @@ describe("Next.partial.submit", () => {
     expect(s.calls).toHaveLength(2);
     s.replies.shift()!(patchesResponse());
     await expect(queued).resolves.toMatchObject({ status: "ok" });
+  });
+});
+
+describe("the reason a submission failed", () => {
+  type Answer = () => Promise<Response>;
+
+  const FORM =
+    '<form action="/_next/form/u/" data-next-action="u">' +
+    '<input name="title" value="x"><button>Save</button></form>';
+  const MARKS = [
+    "data-next-state",
+    "data-next-error",
+    "data-next-busy",
+    "data-next-pending",
+    "aria-busy",
+  ];
+  const CLEAN = [null, null, null, null, null];
+
+  const reply =
+    (body: string, status: number, type: string): Answer =>
+    () =>
+      Promise.resolve(
+        new Response(body, { status, headers: { "content-type": type } }),
+      );
+  const page = (status: number): Answer =>
+    reply("<h1>broken</h1>", status, "text/html");
+  const patches = (envelope: object = {}, status = 200): Answer =>
+    reply(
+      JSON.stringify({ version: "v1", ops: [], ...envelope }),
+      status,
+      "application/vnd.next.patches+json",
+    );
+  const offline: Answer = () => Promise.reject(new TypeError("offline"));
+
+  function sending(html: string, ...answers: Answer[]) {
+    document.body.innerHTML = html;
+    const made = makeSurface();
+    const navigate = vi.fn();
+    made.partial._configure({
+      document,
+      navigate,
+      fetch: () => answers.shift()!(),
+    });
+    const fired = (name: string) =>
+      made.dispatched.filter((d) => d.event === name).map((d) => d.detail);
+    const press = async (
+      form: Element = document.querySelector("form")!,
+      submitter?: Element | null,
+    ) => {
+      const count = fired("partial:submit-end").length + 1;
+      form.dispatchEvent(
+        new SubmitEvent("submit", {
+          bubbles: true,
+          cancelable: true,
+          submitter: (submitter ?? null) as HTMLElement | null,
+        }),
+      );
+      await vi.waitFor(() => expect(fired("partial:submit-end")).toHaveLength(count));
+      return fired("partial:submit-end").at(-1)!;
+    };
+    return { ...made, navigate, fired, press };
+  }
+
+  const marks = (el: Element = document.querySelector("form")!) =>
+    MARKS.map((name) => el.getAttribute(name));
+
+  it.each<[string, Answer, object, string]>([
+    ["a crash", page(500), { kind: "http", status: 500 }, "error"],
+    ["a refusal", page(403), { kind: "http", status: 403 }, "error"],
+    ["patches of a 409", patches({}, 409), { kind: "http", status: 409 }, "error"],
+    ["patches of a 422", patches({}, 422), { kind: "http", status: 422 }, "error"],
+    ["patches nothing can read", patches({ version: 1 }), { kind: "parse" }, "error"],
+    ["a lost connection", offline, { kind: "network" }, "network"],
+  ])(
+    "is in the event and on the form after %s, until a send succeeds",
+    async (_name, answer, error, mark) => {
+      const s = sending(FORM, answer, patches());
+      const form = document.querySelector("form")!;
+      const failed = await s.press();
+      expect(failed).toMatchObject({ form, submitter: null, status: "error", error });
+      expect(marks()).toEqual(["error", mark, null, null, null]);
+      const sent = await s.press();
+      expect(sent).toMatchObject({ form, status: "ok", applied: true });
+      expect(sent.error).toBeUndefined();
+      expect(marks()).toEqual(CLEAN);
+    },
+  );
+
+  it("is a deadline of its own on the form", async () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = FORM;
+      const made = makeSurface({ $timeout: 1000 });
+      made.partial._configure({ document, fetch: () => new Promise(() => undefined) });
+      const sent = made.partial.submit(document.querySelector("form")!);
+      await vi.advanceTimersByTimeAsync(1000);
+      const outcome = await sent;
+      expect(made.dispatched.at(-1)).toEqual({
+        event: "partial:submit-end",
+        detail: { form: document.querySelector("form"), submitter: null, ...outcome },
+      });
+      expect(marks()).toEqual(["error", "timeout", null, null, null]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is absent from a form sent and answered without one", async () => {
+    const s = sending(FORM, patches());
+    await s.press();
+    expect(marks()).toEqual(CLEAN);
+  });
+
+  it("tells an op that failed inside an ok answer by applied alone", async () => {
+    const s = sending(FORM, patches({ ops: [{ op: "nonsense" }] }));
+    expect(await s.press()).toMatchObject({ status: "ok", applied: false });
+    expect(marks()).toEqual(CLEAN);
+  });
+
+  it("leaves an invalid form to its own errors and applies what a 422 brings", async () => {
+    const errors = { title: ["Too short."] };
+    const invalid = {
+      ops: [{ op: "inner", target: { zone: "z" }, html: "new" }],
+      form: { uid: "u", valid: false, errors },
+    };
+    const s = sending(
+      `<p data-next-zone="z">old</p>${FORM}`,
+      offline,
+      patches(invalid, 422),
+    );
+    await s.press();
+    expect(s.fired("partial:error")).toHaveLength(1);
+    expect(await s.press()).toMatchObject({
+      status: "invalid",
+      applied: true,
+      errors,
+      error: { kind: "http", status: 422 },
+    });
+    expect(document.querySelector("p")!.textContent).toBe("new");
+    expect(s.fired("partial:error")).toHaveLength(1);
+    expect(marks()).toEqual(CLEAN);
+  });
+
+  it("lands on the form the answer of the failure redrew", async () => {
+    const redrawn = FORM.replace("Save", "Again");
+    const s = sending(
+      `<div data-next-zone="z">${FORM}</div>`,
+      patches(
+        {
+          ops: [
+            {
+              op: "morph",
+              target: { zone: "z" },
+              html: `<div data-next-zone="z">${redrawn}</div>`,
+            },
+          ],
+        },
+        409,
+      ),
+    );
+    await s.press();
+    expect(document.querySelector("button")!.textContent).toBe("Again");
+    expect(marks()).toEqual(["error", "error", null, null, null]);
+  });
+
+  it("goes with a later patch that redraws the form", async () => {
+    const zone = `<div data-next-zone="z">${FORM}</div>`;
+    const s = sending(zone, offline);
+    const form = document.querySelector("form")!;
+    await s.press();
+    expect(marks()).toEqual(["error", "network", null, null, null]);
+    s.partial.apply({
+      version: "v1",
+      ops: [{ op: "morph", target: { zone: "z" }, html: zone }],
+    });
+    expect(document.querySelector("form")).toBe(form);
+    expect(marks()).toEqual(CLEAN);
+  });
+
+  it("names the sent form when a patch replaced it, marking no other", async () => {
+    let answer: (r: Response) => void = () => undefined;
+    const s = sending(
+      `<div data-next-zone="z">${FORM}</div>`,
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    const form = document.querySelector("form")!;
+    const ended = s.press();
+    s.partial.apply({
+      version: "v1",
+      ops: [{ op: "inner", target: { zone: "z" }, html: FORM }],
+    });
+    answer(await page(500)());
+    expect((await ended).form).toBe(form);
+    expect(form.isConnected).toBe(false);
+    expect(form.getAttribute("data-next-error")).toBe("error");
+    expect(marks()).toEqual(CLEAN);
+  });
+
+  it("marks the form of a button that stands outside it", async () => {
+    const s = sending(
+      FORM.replace("<form", '<form id="f"') + '<button id="out" form="f">Go</button>',
+      page(500),
+    );
+    const out = document.querySelector("#out")!;
+    expect(await s.press(undefined, out)).toMatchObject({ submitter: out });
+    expect(marks()).toEqual(["error", "error", null, null, null]);
+    expect(marks(out)).toEqual(CLEAN);
+  });
+
+  it("stays on the form it belongs to, a twin in a layer apart", async () => {
+    const s = sending(
+      `${FORM}<dialog data-next-dialog="layer:1">${FORM}</dialog>`,
+      page(500),
+    );
+    const [under, over] = document.querySelectorAll("form");
+    await s.press(over);
+    expect(marks(over)).toEqual(["error", "error", null, null, null]);
+    expect(marks(under)).toEqual(CLEAN);
+  });
+
+  it("marks a form and the zone it targets, each cleared by the next success", async () => {
+    const s = sending(
+      `<div data-next-zone="z">${FORM.replace("<form", '<form data-next-target="z"')}</div>`,
+      offline,
+      patches(),
+    );
+    const zone = document.querySelector("div")!;
+    await s.press();
+    expect(marks().slice(0, 2)).toEqual(["error", "network"]);
+    expect(marks(zone).slice(0, 2)).toEqual(["error", "network"]);
+    await s.press();
+    expect(marks()).toEqual(CLEAN);
+    expect(zone.hasAttribute("data-next-error")).toBe(false);
+  });
+
+  it("goes with an answer that is a whole page", async () => {
+    const s = sending(FORM, offline, () => {
+      const response = new Response("<p>", {
+        headers: { "content-type": "text/html" },
+      });
+      Object.defineProperties(response, {
+        redirected: { value: true },
+        url: { value: `${location.origin}/done/` },
+      });
+      return Promise.resolve(response);
+    });
+    await s.press();
+    expect(await s.press()).toMatchObject({
+      status: "ok",
+      applied: false,
+      location: `${location.origin}/done/`,
+    });
+    expect(marks()).toEqual(CLEAN);
+    expect(s.navigate).toHaveBeenCalledWith(`${location.origin}/done/`);
   });
 });
 
@@ -3120,15 +3378,7 @@ describe("the kernel the chunks install against", () => {
 describe("a request and the page it was sent from", () => {
   const URL_ACTION = "/_next/form/u/";
 
-  interface Sent {
-    get: string;
-    headers: Headers;
-    body: BodyInit | null | undefined;
-    signal: AbortSignal;
-    answer(...ops: unknown[]): Promise<void>;
-  }
-
-  let sent: Sent[];
+  let sent: HeldRequest[];
   let partial: PartialSurface;
   let clock: ReturnType<typeof manualPollClock>;
 
@@ -3181,22 +3431,7 @@ describe("a request and the page it was sent from", () => {
       visibility: manualVisibility(),
       navigate: () => undefined,
       dialog: markingDialog,
-      fetch: (url, init) =>
-        new Promise((resolve) => {
-          const { pathname, search } = new URL(url);
-          const headers = new Headers(init.headers);
-          const zones = headers.get("X-Next-Zone") ?? "";
-          sent.push({
-            get: `${init.method} ${pathname}${search} ${zones}`.trim(),
-            headers,
-            body: init.body,
-            signal: init.signal!,
-            answer: (...ops) => {
-              resolve(patchesResponse(JSON.stringify({ version: "v1", ops })));
-              return flush();
-            },
-          });
-        }),
+      fetch: heldFetch(sent),
     });
     partial.ready();
   });
@@ -3308,8 +3543,6 @@ describe("a request and the page it was sent from", () => {
         null,
         "/feed/",
       ]);
-      const keys = sent.map(({ headers }) => headers.get("X-Next-Idempotency-Key"));
-      expect(new Set(keys).size).toBe(2);
       await sent[0]!.answer(refused("page", "of the page"));
       await sent[1]!.answer(refused("layer", "of the layer"));
       expect(errors()).toEqual(["page: of the page", "layer: of the layer"]);

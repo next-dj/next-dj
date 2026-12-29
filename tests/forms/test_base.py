@@ -1,23 +1,27 @@
 import code
 import importlib
 import importlib.util
+import inspect
 import os
 import sys
 import warnings
 from pathlib import Path
-from types import ModuleType
-from typing import ClassVar
+from types import ModuleType, NoneType
+from typing import ClassVar, get_args
 from unittest.mock import MagicMock, patch
 
 import pytest
 from django import forms as django_forms
 from django.contrib.auth.models import Group
+from django.db.models import Model
 from django.forms.renderers import DjangoTemplates
 from django.http import HttpRequest
+from django.http.response import HttpResponseBase
 from django.test import override_settings
 
 from next.conf import next_framework_settings
 from next.forms import (
+    ActionAnswer,
     ActionRegistration,
     Form,
     FormWizard,
@@ -864,6 +868,16 @@ class TestRecordInvalidMetaScope:
 
 class TestBaseFormOnValid:
     """BaseForm.on_valid and BaseModelForm.on_valid default implementations."""
+
+    @pytest.mark.parametrize(
+        "hook",
+        [Form.on_valid, ModelForm.on_valid, Form.on_invalid],
+        ids=["form", "model-form", "invalid"],
+    )
+    def test_a_hook_is_typed_by_all_the_dispatcher_takes(self, hook) -> None:
+        assert inspect.signature(hook).return_annotation is ActionAnswer
+        taken = {HttpResponseBase, str, Model, NoneType}
+        assert set(get_args(ActionAnswer.__value__)) == taken
 
     def test_base_form_on_valid_redirects_to_the_return_page(self) -> None:
         """BaseForm.on_valid calls redirect_back and returns 302."""

@@ -34,6 +34,7 @@ from .tokens import (
     check_token_binding,
     check_token_cache,
     check_token_keys,
+    check_token_store,
 )
 
 
@@ -60,4 +61,5 @@ __all__ = [
     "check_token_binding",
     "check_token_cache",
     "check_token_keys",
+    "check_token_store",
 ]

@@ -35,8 +35,12 @@ The tag does the following.
 3. Emits ``<form action="..." method="post" data-next-action="...">``, then ``data-next-transport`` for an action that opts in to the WebSocket, then the compiled partial ``data-next-*`` attributes, then an automatic ``enctype="multipart/form-data"`` for a multipart form, then the remaining attributes passed to the tag.
 4. Emits a hidden ``csrfmiddlewaretoken`` input, except on a page whose CSRF token is deferred, where the client runtime sends the token in a header, see :ref:`security-csrf-and-forms`.
 5. Emits a hidden ``_next_form_origin`` input set to the URL the page was rendered under, query string included, resolved through the URLconf on every POST into the form page, which ``redirect_back`` returns to on success unless the form sits inside a layer, see :doc:`/content/ref/forms`.
-6. Publishes ``form`` inside the block body (see `The form variable`_ below).
-7. Publishes ``wizard`` alongside ``form`` when the action is a ``FormWizard``.
+6. Emits a hidden ``_next_form_key`` input with the value of ``key=`` when the tag has the argument, see `Partial attributes`_ below.
+7. Emits a hidden ``_next_form_number`` input with a random number, which lets the server run the action once for this rendering of the form, unless the action is ``repeatable`` or the ``target`` opens another window, see :ref:`topics-forms-actions-repeats`.
+   The input is empty on a page a cache may show again, where the client runtime draws the number, see :ref:`topics-caching-forms`.
+   A step of a ``FormWizard`` carries ``_next_form_pass`` in its place, which names the pass and the answers the page shows, see :ref:`topics-forms-wizard-passes`.
+8. Publishes ``form`` inside the block body (see `The form variable`_ below).
+9. Publishes ``wizard`` alongside ``form`` when the action is a ``FormWizard``.
 
 A render that follows an action runs on a GET visit of the posted origin, so the tag emits that origin again rather than the URL of the dispatch endpoint, see :ref:`topics-forms-validation-rerender-visit`.
 A wizard advance in a partial render runs on a visit of the next step URL, so the forms it renders carry that URL.
@@ -79,6 +83,33 @@ An explicit ``enctype="..."`` argument suppresses the automatic multipart value,
 The ``action`` and ``method`` attributes belong to the tag, as does every attribute starting with ``data-next-``, and passing any of them raises ``TemplateSyntaxError`` at parse time.
 ``data-next-*`` is the single framework namespace in rendered markup, so user attributes never collide with framework ones.
 
+.. _topics-forms-templates-target:
+
+An answer in another window
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``target`` decides whether the form carries a number.
+A form whose answer opens elsewhere, as with ``target="_blank"``, stays on the screen for the next press, so the tag writes no ``_next_form_number`` and each press runs the action.
+``target="_top"`` and ``target="_parent"`` count as such a target too, outside a frame included.
+``target="_self"`` and a form without ``target`` keep the number.
+
+A button with ``formtarget`` opens the answer of a form that carries a number.
+The client runtime leaves the number out of such a submit, and without JavaScript the browser sends it.
+A second press then shows the first answer again, and the main button of the form gets that answer too.
+A button that names the field with an empty value opts out.
+
+.. code-block:: jinja
+   :caption: a preview beside the save
+
+   {% form "note_form" %}
+     {{ form.as_div }}
+     <button type="submit">Save</button>
+     <button type="submit" formtarget="_blank" name="_next_form_number" value="">Preview</button>
+   {% endform %}
+
+The empty value follows the number in the request and wins over it, so the button stands inside the form.
+Every button of the form that opens another window carries the pair.
+
 Partial attributes
 ------------------
 
@@ -106,6 +137,7 @@ The tag compiles each one to a ``data-next-*`` attribute the client runtime read
    * - ``key``
      - ``data-next-key``
      - The match key that names the form instance among repeated forms, so the answer to a submission or an inline validation lands on the copy that sent it.
+       The form carries it in the hidden field ``_next_form_key`` as well, so without JavaScript too only that copy comes back with the typed values and the errors.
        The value stays the same from one render of a form to the next, across the steps of a wizard too, because the client matches an answer to a form by it.
        Without ``zone=`` an answer that renders the form under another key changes nothing and fires ``partial:error``.
 
@@ -140,7 +172,7 @@ Submission state
 
 While the client runtime posts a ``{% form %}`` submission, the ``<form>`` carries ``data-next-pending`` and ``aria-busy="true"``, and the button that submitted it carries ``data-next-pending`` as well.
 The runtime removes the marks once the request settles, whether the answer applied, the form came back invalid, or the request failed, timed out, or was aborted.
-``partial:submit-start`` fires as the marks go on and ``partial:submit-end`` as they come off, the second one with the ``status`` of the ``Outcome``, see :doc:`/content/ref/client`.
+``partial:submit-start`` fires as the marks go on and ``partial:submit-end`` as they come off, the second one with the whole ``Outcome``, see :doc:`/content/ref/client`.
 A submit that ``form.requestSubmit(button)`` fires takes the same path with ``button`` as the submitter, and ``Next.partial.submit(form)`` marks the form with no submitter.
 Submits of one form that overlap keep the form marked until the last of them settles, and a request that still holds the form as a zone keeps its ``aria-busy``.
 
@@ -187,6 +219,70 @@ A pseudo-element renders inside a ``<button>`` and not inside an ``<input type="
    }
 
 ``pointer-events: none`` stops clicks only, and the runtime drops a second submit from the keyboard on its own.
+
+A project that wants a disabled button sets it from the submit events.
+The runtime has read the fields and the name of the button by then, so disabling it changes nothing in the request.
+
+.. code-block:: javascript
+   :caption: notes/pages/layout.js, beside the root layout
+
+   Next.on("partial:submit-start", ({ submitter }) => {
+     if (submitter) submitter.disabled = true;
+   });
+   Next.on("partial:submit-end", ({ submitter }) => {
+     if (!submitter) return;
+     submitter.disabled = false;
+     if (document.activeElement === document.body) submitter.focus();
+   });
+
+Both the marks and the events belong to the runtime, so a form posted without JavaScript shows neither.
+The number of the form guards that case on the server, see :ref:`topics-forms-actions-repeats`.
+
+.. _topics-forms-templates-failed-submission:
+
+A submission that failed
+------------------------
+
+A submission whose ``Outcome`` has the status ``error`` leaves ``data-next-state="error"`` and ``data-next-error`` on the ``<form>``.
+``data-next-error`` is ``network`` when no answer came, ``timeout`` when the request outlived its deadline, and ``error`` for every other failure, a crash, a 403, and patches answered with a status of 400 or above included.
+The next submission that succeeds or comes back invalid takes both attributes off, and one that is dropped leaves them as they are.
+An invalid form is no failure of this kind, since the answer draws its errors in the form, see `Rendering field errors`_.
+A later patch that redraws the form from the server takes the attributes off as well.
+
+The runtime shows no text of its own.
+The template writes the text in the language of the page, and a stylesheet shows it, so the message needs no script and appears without a connection.
+
+.. code-block:: jinja
+   :caption: template.djx
+
+   {% load i18n %}
+
+   {% form "note_form" %}
+     {{ form.as_div }}
+     <p class="send-error" role="alert">
+       {% translate "No confirmation came back. Check your changes before you send them again." %}
+     </p>
+     <button type="submit">Save</button>
+   {% endform %}
+
+.. code-block:: css
+   :caption: static/forms.css
+
+   .send-error {
+     display: none;
+   }
+   form[data-next-error]:not([data-next-pending]) .send-error {
+     display: block;
+   }
+
+A stylesheet alone announces nothing to a screen reader, so the text carries ``role="alert"``.
+``display: none`` keeps the hidden text away from a screen reader, and an alert that becomes visible is announced.
+The second selector hides the text while the form is sent again, so a second failure is announced too.
+The text does not say that nothing was saved, because the server may have run an action whose answer never arrived.
+A selector on one value, such as ``form[data-next-error="network"]``, shows a text of its own for that cause.
+
+``data-next-state`` and ``data-next-error`` also mark zones and component boundaries, so a selector that names no element, such as ``[data-next-state="error"]``, matches a failed form as well.
+A submission writes no ``data-next-busy`` on the form, and a success leaves no ``data-next-state`` there unless the form is the root element of a component boundary, which goes back to ``ready``.
 
 Scope resolution
 ----------------
@@ -301,6 +397,8 @@ It works in a page, a layout, a zone, and a component without the ``csrf`` conte
 A page that defers its token keeps ``{% csrf_token %}`` out of a hand-written form, because the token would then sit in HTML a shared cache keeps.
 A hand-crafted form must also include the ``_next_form_origin`` hidden field, because the dispatcher answers HTTP 400 to an action POST without it.
 Set it to the URL the page was rendered under with its query string, which ``{{ request.get_full_path }}`` produces, the same value the tag emits.
+Such a form carries no ``_next_form_number``, so every press of it runs the action.
+Build the form with ``{% form %}`` when a second press must not run it again.
 
 The ``{% action_url %}`` tag resolves the dispatch URL by action name with the same page scoping as ``{% form %}``, so a hand-crafted form never hard-codes a UID.
 It also supports ``as`` assignment for reuse, see :doc:`/content/ref/template-tags`.

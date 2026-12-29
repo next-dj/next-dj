@@ -1,8 +1,8 @@
 # Audit-trail forms
 
-A three-step access-request workflow whose every dispatch and validation failure is recorded by **two parallel audit channels**: a custom `FormActionBackend` that writes synchronously inside `dispatch`, and signal receivers reacting to `action_dispatched`, `form_validation_failed`, and `form_access_denied`. The admin page interleaves rows from both channels so you can compare them side by side.
+A three-step access-request workflow audited by **two parallel audit channels**: a custom `FormActionBackend` that writes synchronously inside `dispatch`, and signal receivers reacting to `action_dispatched`, `form_validation_failed`, `action_refused`, and `form_access_denied`, which alone tell a validation failure from a refusal. The admin page interleaves rows from both channels so you can compare them side by side.
 
-The example focuses on the form-action subsystem of next-dj: a custom backend wired through `NEXT_FRAMEWORK["FORM_ACTION_BACKENDS"]`, a declarative `FormWizard` that routes all three steps from one class, three composite components (`progress_bar` and `step_section` inside the form, `audit_row` shared between the admin and per-request audit pages), an audit log paged by a keyset cursor through `KeysetPager` and `{% more %}`, step drafts held in a cache alias of their own through `FORM_WIZARD_BACKEND`, a `request_id` correlation column on `AuditEntry`, and full coverage of the `next.testing` `SignalRecorder` API.
+The example focuses on the form-action subsystem of next-dj: a custom backend wired through `NEXT_FRAMEWORK["FORM_ACTION_BACKENDS"]`, a declarative `FormWizard` that routes all three steps from one class, three composite components (`progress_bar` and `step_section` inside the form, `audit_row` shared between the admin and per-request audit pages), an audit log paged by a keyset cursor through `KeysetPager` and `{% more %}`, step drafts held in a cache alias of their own through `FORM_WIZARD_BACKEND` and filed passes in another through `FORM_RUN_BACKEND`, a `request_id` correlation column on `AuditEntry`, and full coverage of the `next.testing` `SignalRecorder` API.
 
 ## What you will see
 
@@ -14,7 +14,7 @@ The example focuses on the form-action subsystem of next-dj: a custom backend wi
 | `/request/approval/` | Step 3: confirmation summary and the approver's email. A requester named as their own approver gets this step back with the error (section 4a). |
 | `/request/<id>/audit/` | Per-request audit trail, opened on submit with a "✅ Submitted" banner. Once the filing is recorded, "View the receipt" opens the receipt as a modal. |
 | `/request/<id>/receipt/` | The receipt of a filed request, a page whose body comes from `render()`. `?format=txt` downloads it as plain text. The page only reads, the `receipt_issued` row is written with the filing (section 13). |
-| `/admin/audit/` | Global audit log, newest first. The table pages by cursor: it grows as you scroll, drops old batches from the top, and a reload restores the window the address names. The per-channel totals load once they scroll into view, behind a skeleton. Filter by `kind` via `?kind=…` (`access_denied` included). Backend rows linked to a request open a summary of that request as a modal over the log. |
+| `/admin/audit/` | Global audit log, newest first. The table pages by cursor: it grows as you scroll, drops old batches from the top, and a reload restores the window the address names. The per-channel totals load once they scroll into view, behind a skeleton. Filter by `kind` via `?kind=…` (`refused` and `access_denied` included). Backend rows linked to a request open a summary of that request as a modal over the log. |
 | `/admin/channels/` | Channel balance: the share of the log each audit channel wrote, one bar per channel. The counts load on a request of their own once the page has painted, and a small co-located script draws the bars (section 14). |
 
 The user flow:
@@ -38,9 +38,9 @@ uv run python manage.py runserver      # http://127.0.0.1:8000/
 uv run pytest
 ```
 
-`seed_demo` fills an empty audit log from [`access/demo.py`](access/demo.py). Eight requesters walk the wizard a minute apart, every third one fails validation once and every fourth one is denied once, which leaves a few dozen rows across both channels, enough to page through, and the command reports how many it wrote. The rows one POST leaves share a stamp. Migrations carry schema only, and the command adds nothing to a log that already has rows.
+`seed_demo` fills an empty audit log from [`access/demo.py`](access/demo.py). Eight requesters walk the wizard a minute apart, every third one fails validation once, every fourth one is denied once and every fifth one is refused once, which leaves a few dozen rows across both channels, enough to page through, and the command reports how many it wrote. The rows one POST leaves share a stamp. Migrations carry schema only, and the command adds nothing to a log that already has rows.
 
-Unlike the other examples, this one does not load Tailwind from the Play CDN. The strict policy of section 14 would refuse the `<style>` the CDN writes, so `npm run build` compiles the stylesheet ahead of time into `access/static/access/dist/tailwind.css`, which is gitignored, and `make build-examples` runs the same build. The pages still render without it, unstyled, and the test suite needs it only for the browser tests. The wizard threads step data across requests through `FORM_WIZARD_BACKEND`, configured in [`config/settings.py`](config/settings.py) as `CacheFormWizardBackend` over a dedicated cache alias (section 7). Keep `SessionMiddleware` in `MIDDLEWARE`: the draft bucket is keyed by session key, and `done` hands the new request id to the audit backend through the session.
+Unlike the other examples, this one does not load Tailwind from the Play CDN. The strict policy of section 14 would refuse the `<style>` the CDN writes, so `npm run build` compiles the stylesheet ahead of time into `access/static/access/dist/tailwind.css`, which is gitignored, and `make build-examples` runs the same build. The pages still render without it, unstyled, and the test suite needs it only for the browser tests. The wizard threads step data across requests through `FORM_WIZARD_BACKEND`, configured in [`config/settings.py`](config/settings.py) as `CacheFormWizardBackend` over a dedicated cache alias (section 7). Keep `SessionMiddleware` in `MIDDLEWARE`, since the draft bucket is keyed by session key.
 
 ## Walking the code
 
@@ -50,13 +50,13 @@ Unlike the other examples, this one does not load Tailwind from the Play CDN. Th
 
 - `source="backend"`: written by `AuditedFormActionBackend.dispatch` in [`access/backends.py`](access/backends.py). It runs synchronously inside the dispatch path so it has direct access to `request.POST` and the resolved `HttpResponse`. It writes two rows per POST: `request_started` (with the captured POST payload) and `dispatched` (with `response_status` and the redirect target). Any other method passes straight through and writes nothing. The action URL is printed in the `action` of every form and answers a `GET` with `405` before any CSRF check, so a backend that logged every dispatch would let an anonymous loop of reads flood the log.
 - `source="service"`: the one `receipt_issued` row `services.create_access_request` writes in the transaction that files the request (section 13).
-- `source="signal"`: written by the receivers in [`access/signals.py`](access/signals.py). They subscribe to `next.forms.signals.action_dispatched`, `form_validation_failed`, and `form_access_denied`, using only the kwargs the framework ships in those signals. They never see the raw request, which is the whole point: the signal channel is decoupled from the backend class. Each receiver is a plain Django `@receiver` that hands the write to `transaction.on_commit`, so its row lands once the transaction the dispatch ran in commits and never for a dispatch that rolled back. A POST action runs inside a transaction by default, so the `dispatched` row of the signal channel lands when that transaction commits. A denial is refused before the transaction opens (section 3a), so its row lands at once. The framework imports `signals.py` at startup, so `AccessConfig` has no `ready()` at all.
+- `source="signal"`: written by the receivers in [`access/signals.py`](access/signals.py). They subscribe to `next.forms.signals.action_dispatched`, `form_validation_failed`, `action_refused`, and `form_access_denied`, using only the kwargs the framework ships in those signals. They never see the raw request, which is the whole point: the signal channel is decoupled from the backend class. Each receiver is a plain Django `@receiver` that hands the write to `transaction.on_commit`, so its row lands when the transaction open at that moment commits, and at once when none is open. A POST action runs inside a transaction by default, and `action_dispatched` is sent once it commits. `action_refused` and `form_access_denied` are sent after the rollback, when no transaction is open, so their rows land at once. The framework imports `signals.py` at startup, so `AccessConfig` has no `ready()` at all.
 
 The two channels intentionally overlap on `kind="dispatched"` so the admin page can show them side by side. Pick whichever fits your project, or run both, like this example does.
 
 The integration suite runs under `django_db(transaction=True)`, so every request commits as it does under `runserver` and the signal rows land where the assertions look for them. `TestSignalChannelWaitsForTheCommit` in the unit suite pins both sides of `on_commit`: inside a transaction the row waits for the commit, and a transaction that rolls back leaves no row at all.
 
-> **PII caveat.** `_safe_form_payload` strips control fields (`csrfmiddlewaretoken`, `_next_form_origin`, and the `policy_acknowledged` gate field) but stores every other POST value verbatim, including emails and free-text reasons. If you adopt this pattern in production, extend `_RESERVED_FORM_KEYS` with any password / secret / personal-data field name your forms collect, or hash sensitive values before persisting. Multi-value fields (checkbox groups, multi-selects) are preserved via `request.POST.lists()`.
+> **PII caveat.** `_safe_form_payload` records `next.forms.posted_fields(request)`, which leaves out `csrfmiddlewaretoken` and every `_next_` field, and drops the `policy_acknowledged` gate field too. It stores every other value verbatim, including emails and free-text reasons. If you adopt this pattern in production, drop every password, secret, or personal-data field your forms collect, or hash sensitive values before persisting. Multi-value fields (checkbox groups, multi-selects) keep every value, since each name maps to a tuple.
 
 ### 2. Wiring a custom backend through settings
 
@@ -116,13 +116,13 @@ class AccessRequestWizard(next.forms.FormWizard):
 
 `check_permissions` is a DI-resolved classmethod the framework runs on **every step POST, before the step form binds**. It declares only what it reads, here the `request` and its POST data. Return `None` or `True` to allow, `False` or `raise PermissionDenied` to deny with a 403, or return an `HttpResponse` to answer in place of the step. A redirect returned there reaches the runtime as a `visit` operation marked `refused`, stays a redirect without the runtime, and any other response goes out as it is. A denied step writes no draft, so the wizard storage stays untouched.
 
-The gate is the retention-policy acknowledgement. Every step form inherits it from `AcknowledgedStep` in [`access/forms.py`](access/forms.py), a `BooleanField(required=False, initial=True)` drawn by `ComponentCheckboxInput("switch")`, which the step template renders as `{{ form.policy_acknowledged }}` inside the `data-policy-notice` block. A normal submission therefore carries the field and passes, while a replayed action URL that never rendered the form omits it and is denied. Making it a real field rather than raw markup is what keeps the tick honest: every zone morph, an invalid step submit and a blur probe alike, re-renders the bound form inside the `access-wizard` zone, so the box comes back exactly as the visitor left it instead of a hardcoded tick. The field verdict also rides in the envelope's `form` meta, so the client has the errors without parsing the markup. The field is a control field, not user data, so `_RESERVED_FORM_KEYS` in `access/backends.py` strips it from the captured payload and `done` drops it before the model create. It is also not owned by any step section, so `step_section` filters it out of the fields it renders per step. That denial is exactly the kind of event an audit example should capture.
+The gate is the retention-policy acknowledgement. Every step form inherits it from `AcknowledgedStep` in [`access/forms.py`](access/forms.py), a `BooleanField(required=False, initial=True)` drawn by `ComponentCheckboxInput("switch")`, which the step template renders as `{{ form.policy_acknowledged }}` inside the `data-policy-notice` block. A normal submission therefore carries the field and passes, while a replayed action URL that never rendered the form omits it and is denied. Making it a real field rather than raw markup is what keeps the tick honest: every zone morph, an invalid step submit and a blur probe alike, re-renders the bound form inside the `access-wizard` zone, so the box comes back exactly as the visitor left it instead of a hardcoded tick. The field verdict also rides in the envelope's `form` meta, so the client has the errors without parsing the markup. The field is a control field, not user data, so `_safe_form_payload` in `access/backends.py` leaves it out of the captured payload and `done` drops it before the model create. It is also not owned by any step section, so `step_section` filters it out of the fields it renders per step. That denial is exactly the kind of event an audit example should capture.
 
 One kind of POST passes ahead of the gate. A blur-validation probe (`validate="blur"` on the `{% form %}` tag, section 10) asks only whether one named field is well formed and saves no step data, so the hook returns early when `partial_intent(request).validate_fields` is set. Denying it would break inline validation on the very first field, long before the user has scrolled to the acknowledgement.
 
 The portal has no accounts, so the wizard page declares `page.public()`, which says anyone may post the steps on purpose and leaves the acknowledgement as the rule on every step. `manage.py check` reports `next.forms.W018` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
 
-The framework fires `next.forms.signals.form_access_denied` **only** on a dynamic-hook denial, never on the static `ActionGuard` fast-path. The sender is `FormActionDispatch` and the kwargs are `action_name`, `uid`, `request`, `layer` (`"view"` for `check_permissions`, `"object"` for `has_object_permission`), and `reason` (`"denied"` when the hook returned `False`, `"raised"` on `PermissionDenied`, `"response"` on an `HttpResponse` short-circuit). The receiver in [`access/signals.py`](access/signals.py) records one signal-sourced `AuditEntry` per denial with `kind="access_denied"`, storing `layer` and `reason` in the dedicated `access_layer` / `access_reason` columns:
+The framework fires `next.forms.signals.form_access_denied` when the page rule, a dynamic hook, a registered permission or the body of the action denies, never on the static `ActionGuard` path. The sender is `FormActionDispatch` and the kwargs are `action_name`, `uid`, `request`, `layer` (`"page"` for the rule or a guard step of the page, `"view"` for `check_permissions`, `"object"` for `has_object_permission` or a registered permission on the bound form, `"handler"` for a `PermissionDenied` raised in `done` or a handler), and `reason` (`"denied"` when the page refused or a hook returned `False`, `"raised"` on `PermissionDenied`, `"response"` on an `HttpResponse` short-circuit). The receiver in [`access/signals.py`](access/signals.py) records one signal-sourced `AuditEntry` per denial with `kind="access_denied"`, storing `layer` and `reason` in the dedicated `access_layer` / `access_reason` columns:
 
 ```python
 # access/signals.py
@@ -209,9 +209,17 @@ if approver_email.casefold() == email.casefold():
     raise ValidationError({"approver_email": SELF_APPROVAL})
 ```
 
-`done` calls the service without a `try`. The dispatcher reads a `ValidationError` from the body of `done` as a refusal. The action transaction rolls back, the message lands on the `approver_email` field of the posted approval form, and the approval step re-renders with the typed address, answering `200` with `X-Next-Form: invalid`. No toast and no success message go out, `form_validation_failed` fires once with `approver_email` in its `field_names`, and `action_dispatched` stays silent. Inside the modal the refusal morphs the `access-wizard` zone like any invalid step, and the dialog stays open.
+`done` calls the service without a `try`. The dispatcher reads a `ValidationError` from the body of `done` as a refusal. The action transaction rolls back, the message lands on the `approver_email` field of the posted approval form, and the approval step re-renders with the typed address, answering `200` with `X-Next-Form: invalid`. No toast and no success message go out. `action_refused` fires once with the `ValidationError` as `error` and `approval` as `step`, while `form_validation_failed`, which reports invalid input alone, and `action_dispatched` stay silent. The receiver writes a row of the `refused` kind with the step and the field names of the error. Inside the modal the refusal morphs the `access-wizard` zone like any invalid step, and the dialog stays open.
 
 The identity and scope drafts survive the refusal, since only the final step was refused and it was never stored. Correcting the approver and submitting the last step again reaches `done` once more and files the request. `TestSelfApprovalRefusal` pins the re-render, the kept drafts, the corrected resubmission and the partial envelope, and the browser suite walks the same flow inside the modal.
+
+### 4b. A page that another tab left behind
+
+The last step shows a summary of the answers, and two tabs share one draft. A page therefore posts what it showed. When another tab changed an earlier answer, the submission files nothing and the step comes back with what was typed, the current answers and a non-field error that says why. The next press sends the answers the page shows now. The step template prints `form.non_field_errors` through the shared `alert` component, since a template that prints field errors alone would hide the reason.
+
+The last step sent twice files one request, and the second press gets the answer of the first. When the earlier answers are gone, because the request is already filed with another approver or the draft left the cache, the current step has nothing to show. The visitor is sent to the first step with a message of `django.contrib.messages`. The page draws it through the shared `flash_messages` component, and a submission the runtime sent reads it as a toast.
+
+Both outcomes reach `action_refused`, and the error carries a `code`: `changed`, `finished`, `expired`, `running` for a second press while `done` still runs, or `unsaved` for a step whose draft could not be saved. The receiver keeps it in the `payload` of the `refused` row, and the log shows it in the summary column. `TestOutdatedPage` walks each case, and [`tests/e2e/test_tabs.py`](tests/e2e/test_tabs.py) changes an answer in a second tab of one browser.
 
 ### 5. Composite components, one job each
 
@@ -233,11 +241,13 @@ The audit log can be read globally at `/admin/audit/` or per-request at `/reques
 
 The page loads the request as `DObject[AccessRequest]` from `next.deps`. The parameter is named after the `[int:access_request]` segment, so it reads the pk out of that URL kwarg and loads the row through `AccessRequest.objects.visible_to(scope)`, and a pk the query does not return answers `404`. `scope` is the named dependency [`access/deps.py`](access/deps.py) registers, the visitor in `request.user`. The portal has no accounts, so `visible_to` in [`access/models.py`](access/models.py) returns every request, and it is the one method a deployment narrows to the requester and the reviewers. The landing's `recent_requests` context reads through it too, taking the visitor as `Depends("scope")`. The `access_request` and `entries` contexts and the `audit_meta` callable of section 11 all declare the same parameter, and `entries` reads the trail off `access_request.audit_entries`. The segment is not `[int:request]` because the resolver reserves `request` for the `HttpRequest` itself.
 
-The correlation column on `AuditEntry.request` is populated on two rows: the `receipt_issued` row the service writes with the request, and the backend's **dispatched** row of the final step. The wizard's `done` calls `note_filing(request, access_request)` right after `create_access_request(...)`, which sets `request.filed_request_id` through the typed `FilingRequest`, and `AuditedFormActionBackend.dispatch` reads that attribute after `super()` returns. The value lives exactly as long as the request object, so nothing can leak it into a later dispatch the way a session key left behind by a failed response would. The backend reads the wizard step the same way, from the public `next.forms.form_origin(request).url_kwargs`, the origin match the dispatcher already resolved and memoised on the request. Signal-channel rows stay unlinked by design, because the signal channel sees only the kwargs the signal ships, and `AccessRequest.id` is not among them.
+The correlation column on `AuditEntry.request` is populated on two rows: the `receipt_issued` row the service writes with the request, and the backend's **dispatched** row of the final step. The wizard's `done` calls `note_filing(request, access_request, pass_id=self.pass_id)` right after `create_access_request(...)`, which sets `filed_request_id` and `filed_pass_id` on the request through the typed `FilingRequest`, and `AuditedFormActionBackend.dispatch` reads both attributes after `super()` returns. The value lives exactly as long as the request object, so nothing can leak it into a later dispatch the way a session key left behind by a failed response would. The backend reads the wizard step the same way, from the public `next.forms.form_origin(request).url_kwargs`, the origin match the dispatcher already resolved and memoised on the request. Signal-channel rows stay unlinked by design, because the signal channel sees only the kwargs the signal ships, and `AccessRequest.id` is not among them.
+
+`self.pass_id` names the pass through the wizard the request was filed from. It stays the same when a refused last step is sent again and changes with the next pass, and `done` completes once under it. Two requests with the same answers therefore show two passes in the log when somebody filled the wizard in twice. The row keeps the id in its `payload`, and the summary column prints the first characters. A second press that gets the first answer runs no `done`, so its `dispatched` row names neither a request nor a pass.
 
 ### 7. Wizard backend, not hidden form fields
 
-Each step posts only its visible fields plus the framework's hidden `_next_form_origin` (emitted by the `{% form %}` tag). The dispatcher resolves that origin URL against the URLconf to recover the typed `step` kwarg, and `_step_from_origin` in the audit backend does the same for the audit rows. The posted data of every step but the last goes to the configured `FORM_WIZARD_BACKEND`. The framework default is the session-backed `SessionFormWizardBackend`, and this example points the setting elsewhere:
+Each step posts only its visible fields plus the framework's hidden `_next_form_origin` (emitted by the `{% form %}` tag). The dispatcher resolves that origin URL against the URLconf to recover the typed `step` kwarg, and `_origin_step` in the audit backend does the same for the audit rows. The posted data of every step but the last goes to the configured `FORM_WIZARD_BACKEND`. The framework default is the session-backed `SessionFormWizardBackend`, and this example points the setting elsewhere:
 
 ```python
 # config/settings.py
@@ -247,9 +257,21 @@ Each step posts only its visible fields plus the framework's hidden `_next_form_
 },
 ```
 
-Two options earn the swap for a flow that carries names, emails, and free-text reasons. `CACHE_ALIAS` sends drafts to `CACHES["wizards"]`, a store of their own rather than the application cache, so clearing one does not clear the other. `TIMEOUT` gives every draft a half-hour lifetime that a session cookie would not enforce on its own. The drafts of a visitor sit in one table under the key `next_wizard:<session key>`, capped by `MAX_DRAFTS` and keyed inside by storage id, so `SessionMiddleware` still names the bucket even though nothing is stored in the session itself.
+Two options earn the swap for a flow that carries names, emails, and free-text reasons. `CACHE_ALIAS` sends drafts to `CACHES["wizards"]`, a store of their own rather than the application cache, so clearing one does not clear the other. `TIMEOUT` gives every draft a half-hour lifetime that a session cookie would not enforce on its own. The drafts of a visitor sit in one table under a key that holds a digest of the session key, capped by `MAX_DRAFTS` and keyed inside by storage id, so `SessionMiddleware` still names the bucket even though nothing is stored in the session itself.
 
 The effect on the page is the same either way: on `GET` of step 2 the team summary already reads "Computing", which is what `tests/test_integration.py::TestSessionResume` asserts. `TestCacheBackedDrafts` adds the storage half. The bucket is stored in the `wizards` alias, stays out of `default`, and is emptied once `done` runs.
+
+A filed pass is remembered in a third store. The framework claims a pass before `done` runs and keeps the answer, which is how the second press of section 4b gets the redirect of the first:
+
+```python
+# config/settings.py
+"FORM_RUN_BACKEND": {
+    "BACKEND": "next.forms.CacheFormRunBackend",
+    "OPTIONS": {"CACHE_ALIAS": "runs"},
+},
+```
+
+The backend is the default one and only its cache differs. In the application cache a `cache.clear()` would forget which passes are filed, and `LocMemCache` drops entries past 300, so `CACHES["runs"]` stands apart with a `MAX_ENTRIES` of its own. The options left out keep their defaults. `TestOutdatedPage` clears the application cache between two presses and still finds one request.
 
 ### 8. The audit log: a GET filter, a list that pages by cursor, totals that load when seen
 
@@ -293,7 +315,7 @@ def entries(active_kind: str, page: Annotated[Paging, log]) -> Window[AuditEntry
 
 A log grows at its newest end, which is exactly where page numbers break. `?page=3` means "skip 40 rows", so every row written while a reader scrolls shifts the pages under them and the next batch repeats rows already shown, and the database still walks the skipped rows on every request. A cursor names a row instead, the `(created_at, pk)` of the last one shown. The next batch is the rows strictly older than it however many arrived on top, and the query is a seek, `WHERE created_at < :stamp OR (created_at = :stamp AND id < :pk)` in the order of the log with `LIMIT 21`, one row past the batch to learn whether another follows. It costs the same on the first batch and on the thousandth.
 
-The ordering ends in `pk` because `created_at` alone is not unique. Both channels can stamp the rows of one POST in the same instant, and `KeysetPager` refuses an ordering whose last column is not unique, since rows tied across a batch boundary would be skipped or repeated. The index `audit_newest_idx` over `(-created_at, -id)` in [`access/models.py`](access/models.py) serves that order, added by the schema-only migration [`0004_audit_newest_index`](access/migrations/0004_audit_newest_index.py). The kind filter rides the same index, the database walks it in order and skips the other kinds, which four kinds keep cheap. The pager counts nothing either, `count=` stays off, because a total over a log is a scan that grows with it.
+The ordering ends in `pk` because `created_at` alone is not unique. Both channels can stamp the rows of one POST in the same instant, and `KeysetPager` refuses an ordering whose last column is not unique, since rows tied across a batch boundary would be skipped or repeated. The index `audit_newest_idx` over `(-created_at, -id)` in [`access/models.py`](access/models.py) serves that order, added by the schema-only migration [`0004_audit_newest_index`](access/migrations/0004_audit_newest_index.py). The kind filter rides the same index, the database walks it in order and skips the other kinds, which a handful of kinds keeps cheap. The pager counts nothing either, `count=` stays off, because a total over a log is a scan that grows with it.
 
 #### Totals that load when seen
 
@@ -318,11 +340,12 @@ Counts should be current after Back, so the declaration also passes `snapshot=Fa
 
 |  | Backend channel | Signal channel |
 | --- | --- | --- |
-| Where written | inside `AuditedFormActionBackend.dispatch` | `@receiver(action_dispatched / form_validation_failed / form_access_denied)` with `transaction.on_commit` |
-| When written | at once, before and after the transaction of the action, so its rollback never takes a row back | after the transaction of the action commits, never on rollback, and at once for an action outside a transaction |
+| Where written | inside `AuditedFormActionBackend.dispatch` | `@receiver(action_dispatched / form_validation_failed / action_refused / form_access_denied)` with `transaction.on_commit` |
+| When written | at once, before and after the transaction of the action, so its rollback never takes a row back | when the open transaction commits, and at once when none is open, as for `action_refused` and `form_access_denied`, which follow the rollback |
 | Sees raw POST? | yes | no, only the signal kwargs |
 | Sees response status? | yes | yes (via signal kwarg) |
 | Records permission denials? | partially, a denial raises before the `dispatched` row, leaving only the `request_started` row with no reason | yes, `form_access_denied` carries `layer` and `reason` |
+| Records refusals? | no, a refusal reads as a `dispatched` row with status `200` or `302` | yes, `action_refused` carries the `error` and the `step` |
 | Correlated to `AccessRequest`? | yes (last step only) | no |
 | Coupled to backend class? | yes, only fires when this backend dispatches | no, fires whatever backend is configured |
 | When to pick | compliance, full request payloads, rows that survive a rollback | metrics, side effects on action lifecycle, decoupled from backend swap |
@@ -371,7 +394,7 @@ The page module did not change for routing or steps. The only Python edit is the
 def done(self, request, cleaned_data):
     fields = {k: v for k, v in cleaned_data.items() if k != POLICY_FIELD}
     access_request = create_access_request(**fields)
-    note_filing(request, access_request)
+    note_filing(request, access_request, pass_id=self.pass_id)
     trail = page_reverse(
         "request/[int:access_request]/audit", access_request=access_request.pk
     )
@@ -383,7 +406,7 @@ def done(self, request, cleaned_data):
     )
 ```
 
-`note_filing` names the filed request on the request object for the backend audit row, so the correlation column stays populated without a session write.
+`note_filing` names the filed request and its pass on the request object for the backend audit row, so the correlation column stays populated without a session write.
 
 Both entry points into the wizard carry the same opener attributes: the landing page's `Start a new request` button and the topbar's `Start request` link. A plain link to `/request/identity/` would run the wizard as its own page, and there the final step's `layer.close` has no modal to close, so the operator would stay on step three with the request already created. The standalone page stays the no-JS path, where the fallback redirect lands the same flow on the result.
 
@@ -392,6 +415,8 @@ Both entry points into the wizard carry the same opener attributes: the landing 
 **Without the runtime.** Every attribute degrades to a plain link or form. The link navigates to the full `/request/identity/` page, each step posts and `302`-redirects to the next step's page, and the final step's `done` falls back to a `303` redirect to `/request/<id>/audit/?just=1`, the same result page the workflow always ends on. The `data-next-*` attributes are inert without a runtime, so the no-JS path is byte-for-byte the original flow with one status code changed from `302` to `303`. The `tests/test_integration.py` suite asserts both paths: `TestModalWizardFlagship` walks the partial envelopes, `TestSuccessRedirect` pins the no-runtime path.
 
 The shared `dialog` component ([`examples/_shared/_components/dialog/`](../_shared/_components/dialog/)) is a styled wrapper around `<dialog>`. The framework's layer runtime owns opening a dialog from a `data-next-layer` link and closing it on accept or dismiss, so the component ships no open trigger of its own. Its `component.mjs` keeps only the document-delegation idiom, a single document listener that survives a morph replacing the dialog markup, for the cases that mount a styled `<dialog>` directly without a layer.
+
+**When a submission fails.** A submission that gets no answer, a timeout or an error status leaves `data-next-error` on the form. The runtime shows no text of its own, so the step template writes one in a paragraph with `role="alert"`, and [`template.css`](access/pages/request/%5Bstep%5D/template.css) beside it shows the paragraph under `form[data-next-error]` and hides it while the form is being sent again. The stylesheet is served from `'self'` and needs no script, so the text appears without a connection. It does not say that nothing was saved, since the server may have filed the request and lost only the answer. The second browser test of [`tests/e2e/test_tabs.py`](tests/e2e/test_tabs.py) aborts a submission and then lets the next one through.
 
 #### Smoke checklist for the modal
 
@@ -636,7 +661,7 @@ The router keeps a snapshot of the page a visitor leaves and puts it back on Bac
 - [`next/forms/wizard.py`](../../next/forms/wizard.py): the declarative `FormWizard` base class, the `FormWizardBackend` contract, the default `SessionFormWizardBackend` this example builds on, and the optional `CacheFormWizardBackend`.
 - [`next/forms/manager.py`](../../next/forms/manager.py): the lazy, settings-driven `FormActionManager` used by every example.
 - [`next/forms/backends.py`](../../next/forms/backends.py): the `FormActionBackend` ABC and `RegistryFormActionBackend` superclass.
-- [`next/forms/dispatch/`](../../next/forms/dispatch/): where `action_dispatched`, `form_validation_failed`, `wizard_step_submitted`, `wizard_completed`, and `form_access_denied` are sent, and where the `check_permissions` / `has_object_permission` hooks run.
+- [`next/forms/dispatch/`](../../next/forms/dispatch/): where `action_dispatched`, `form_validation_failed`, `action_refused`, `wizard_step_submitted`, `wizard_completed`, and `form_access_denied` are sent, and where the `check_permissions` / `has_object_permission` hooks run.
 - [`next/forms/checks/actions.py`](../../next/forms/checks/actions.py): `next.forms.E001` (duplicate handlers).
 - [`next/forms/checks/config.py`](../../next/forms/checks/config.py): `next.forms.E028` (`FORM_ACTION_BACKENDS` is not a list or a tuple), `next.forms.E015` (backend path cannot be imported), `next.forms.E003` (wrong backend type).
 - [`next/forms/checks/wizards.py`](../../next/forms/checks/wizards.py): `next.forms.W005` (a step form registered as an action) and `next.forms.W017` (a field two steps both declare).

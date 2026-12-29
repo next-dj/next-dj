@@ -2,8 +2,11 @@ import re
 
 import pytest
 
+from next.forms.passes import WIZARD_FIELD_NAME
+from next.forms.runs import NUMBER_FIELD_NAME
 from next.pages.layouts import META, SLOT, ZONE, closing, enclosed, opening
 from next.router.digest import (
+    _NUMBER_HINT,
     REGION_STANDIN,
     SLOT_STANDIN,
     body_bounds,
@@ -55,6 +58,22 @@ class TestRegions:
         assert regions(opening(ZONE, RESPONSE_ID) + "open", ZONE, RESPONSE_ID) == []
 
 
+@pytest.mark.parametrize("name", [NUMBER_FIELD_NAME, WIZARD_FIELD_NAME])
+class TestNumberFields:
+    """The numbers of every form are masked by one pass from the first of them."""
+
+    def test_the_hint_opens_the_field(self, name: str) -> None:
+        assert f'name="{name}"'.startswith(_NUMBER_HINT)
+
+    def test_every_form_of_the_chrome_loses_its_number(self, name: str) -> None:
+        form = f'<input type="hidden" name="{name}" value="%s"><input value="kept">'
+        origin = '<input type="hidden" name="_next_form_origin" value="/a/">'
+        text = f"<p>{name}</p>{origin}{form % 'one'}{form % 'two'}"
+        assert normalise(text, RESPONSE_ID) == (
+            f"<p>{name}</p>{origin}{form % ''}{form % ''}"
+        )
+
+
 class TestNormalise:
     """Per-response tokens and re-sent regions never move a digest."""
 
@@ -70,6 +89,16 @@ class TestNormalise:
                 '<input type="hidden" name="csrfmiddlewaretoken" value="one">',
                 '<input type="hidden" name="csrfmiddlewaretoken" value="two">',
                 id="csrf",
+            ),
+            pytest.param(
+                '<input type="hidden" name="_next_form_number" value="one-2">',
+                '<input type="hidden" name="_next_form_number" value="two">',
+                id="form-run",
+            ),
+            pytest.param(
+                '<input type="hidden" name="_next_form_pass" value="one.a">',
+                '<input type="hidden" name="_next_form_pass" value="two.b">',
+                id="wizard-pass",
             ),
             pytest.param(
                 enclosed(ZONE, RESPONSE_ID, "<p>one</p>"),

@@ -34,7 +34,6 @@ from next.ports import (
     page_scan_slot,
     page_scripts,
     page_views_slot,
-    pending_answer,
     render_deferred,
     route_access_slot,
     router_stamp_slot,
@@ -315,19 +314,6 @@ class TestPagePasses:
 
     def test_the_layer_pass_is_registered(self) -> None:
         assert [type(item) for item in page_passes] == [LayerPass]
-
-
-class TestPendingAnswer:
-    """`pending_answer` asks the bound protocol, and an unbound one answers empty."""
-
-    def test_the_bound_protocol_answers(self, rf) -> None:
-        response = pending_answer(rf.post("/"))
-        assert response.content.startswith(b"{")
-
-    def test_unbound_is_empty(self, rf) -> None:
-        slot: PortSlot[object] = PortSlot("pending answer port")
-        with patch("next.ports.pending_answer_slot", slot):
-            assert pending_answer(rf.post("/")).content == b""
 
 
 class TestCurrentClock:

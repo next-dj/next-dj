@@ -2,13 +2,13 @@ from django import forms
 from django.core.exceptions import PermissionDenied
 from django.db.models import QuerySet
 from django.forms.models import ModelChoiceIteratorValue
-from django.http import HttpRequest, HttpResponseRedirect
+from django.http import HttpRequest
 from flags import services
 from flags.deps import WRITE_GATE_FLAG, FlagService
 from flags.models import Flag
 
 from next import Depends, context, page
-from next.forms import ComponentCheckboxSelectMultiple, Form
+from next.forms import ActionAnswer, ComponentCheckboxSelectMultiple, Form
 from next.pages import MetadataDict
 from next.urls import page_reverse_lazy
 
@@ -60,7 +60,7 @@ class BulkToggleForm(Form):
         """Tick the flags that are on."""
         return {"enabled_names": services.flags_in_state(enabled=True)}
 
-    def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+    def on_valid(self, request: HttpRequest) -> ActionAnswer:
         """Toggle each flag to match the submitted set, then follow the contract."""
         chosen = self.cleaned_data["enabled_names"]
         services.set_enabled_flags(enabled_names=[flag.name for flag in chosen])

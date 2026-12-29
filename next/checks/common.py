@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import enum
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
+from django.conf import settings
+from django.core.cache.backends.db import DatabaseCache
+from django.core.cache.backends.dummy import DummyCache
+from django.core.cache.backends.filebased import FileBasedCache
+from django.core.cache.backends.locmem import LocMemCache
+
 from next.caches import IdentityMemo, Source
+from next.conf.imports import import_backend_class
 from next.conf.settings import user_settings
 from next.errors import AsyncCallableError
 from next.introspect import signature_of
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
     from django.core.checks import CheckMessage
@@ -36,6 +45,98 @@ def raw_scope(name: str) -> Mapping[str, object] | None:
         return None
     scope = raw.get(name)
     return scope if isinstance(scope, dict) else None
+
+
+class CacheFault(enum.Enum):
+    """Why a cache cannot hold a claim every process of a deployment respects."""
+
+    MISSING = "missing"
+    DUMMY = "dummy"
+    PROCESS_LOCAL = "process-local"
+    TWO_STEP_ADD = "two-step add"
+
+
+DEFAULT_CEILING: Final = 300
+"""The `MAX_ENTRIES` Django gives a cache that names none."""
+
+
+def cache_fault(alias: str) -> CacheFault | None:
+    """Return what is wrong with the cache under `alias`, `None` when nothing is known.
+
+    A backend that does not import is left to Django, which raises on its first use.
+    """
+    config = settings.CACHES.get(alias)
+    if not isinstance(config, Mapping):
+        return CacheFault.MISSING
+    klass = _cache_class(config)
+    return None if klass is None else _class_fault(klass)
+
+
+def _cache_class(config: Mapping[str, object]) -> type | None:
+    """Return the class a `CACHES` entry names, `None` for one that does not import."""
+    backend = config.get("BACKEND")
+    try:
+        klass = import_backend_class(backend) if isinstance(backend, str) else None
+    except ImportError:
+        return None
+    return klass if isinstance(klass, type) else None
+
+
+_CULLING: Final = (DatabaseCache, FileBasedCache, LocMemCache)
+"""The caches of Django that drop live entries past `MAX_ENTRIES`."""
+
+
+def cache_ceiling(alias: str) -> int | None:
+    """Return how many entries the cache under `alias` keeps before it drops live ones.
+
+    `None` stands for a cache that counts none, or one nothing is known of.
+    """
+    config = settings.CACHES.get(alias)
+    if not isinstance(config, Mapping):
+        return None
+    klass = _cache_class(config)
+    if klass is None or not issubclass(klass, _CULLING):
+        return None
+    options = config.get("OPTIONS")
+    inner = options if isinstance(options, Mapping) else {}
+    # Django takes both names, and any text `int` reads, over its default.
+    named: Any = config.get("max_entries", inner.get("MAX_ENTRIES"))
+    try:
+        return int(named)
+    except (TypeError, ValueError):
+        return DEFAULT_CEILING
+
+
+def _class_fault(klass: type) -> CacheFault | None:
+    """Return the fault the class of a cache backend brings, `None` for none."""
+    if issubclass(klass, DummyCache):
+        return CacheFault.DUMMY
+    if issubclass(klass, LocMemCache):
+        return CacheFault.PROCESS_LOCAL
+    # A subclass that makes the step atomic brings an `add` of its own.
+    if getattr(klass, "add", None) is FileBasedCache.add:
+        return CacheFault.TWO_STEP_ADD
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class CacheUse:
+    """One setting that names a cache, and what each fault of that cache leads to."""
+
+    where: str
+    alias: str
+    consequences: Mapping[CacheFault, str]
+
+    def reports(
+        self, codes: Mapping[CacheFault, tuple[CheckCode, str]]
+    ) -> list[CheckMessage]:
+        """Return the message of the fault of the cache, none for one `codes` lacks."""
+        fault = cache_fault(self.alias)
+        if fault is None or fault not in codes:
+            return []
+        code, hint = codes[fault]
+        message = f"{self.where} {self.alias!r} {self.consequences[fault]}"
+        return [code.emit(message, hint=hint, obj=settings)]
 
 
 def takes_request(func: Callable[..., Any]) -> bool:
@@ -210,12 +311,16 @@ def _by_paths(record: tuple[Path, Path, str]) -> tuple[str, str, str]:
 
 __all__ = [
     "CHECK_RUN",
+    "DEFAULT_CEILING",
     "WALK_HINT",
+    "CacheFault",
     "DeclaringCall",
     "RegistrationSubject",
     "RunMemo",
     "async_callable_error",
     "async_refusal",
+    "cache_ceiling",
+    "cache_fault",
     "forget_run_memos",
     "misplaced_error",
     "misplaced_errors",

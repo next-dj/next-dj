@@ -230,10 +230,14 @@ Logging
 -------
 
 Log every dispatched action through ``action_dispatched``.
-Log every failed validation through ``form_validation_failed``.
+Log every failed validation through ``form_validation_failed`` and every refusal of the action itself through ``action_refused``.
 Log every refused form action through ``form_access_denied`` and every refused boundary token through ``boundary_token_rejected``, see :doc:`/content/ref/signals` for their arguments.
 Logs make it possible to spot mass scraping, credential stuffing, and other automated abuse.
-A resend under a stored ``X-Next-Idempotency-Key`` and the 409 answer to a resend that arrives mid-run send no signal, so these logs record each keyed submission once, see :ref:`topics-forms-actions-idempotency`.
+A repeat of a form that gets the first answer sends no signal, so ``action_dispatched`` records each run of an action once.
+A repeat that is turned away sends ``action_refused`` with the code ``finished`` or ``running``, see :ref:`topics-forms-actions-repeats`.
+
+The number ``form_number(request)`` returns is posted by the client like any other field.
+A key built from it for an outside service names the user and the purchase as well, see :ref:`topics-forms-actions-outside-key`.
 
 See also
 --------

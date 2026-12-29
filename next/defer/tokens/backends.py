@@ -19,7 +19,8 @@ from next.defer.signals import boundary_token_rejected
 from next.defer.state import state_of
 from next.diagnostics import FailureLog
 from next.errors import SettingImportError
-from next.identity import SubjectBinding
+from next.identity import SubjectBinding, session_key
+from next.wire import PLACE_HEADER
 
 from . import codec
 from .carrier import CARRIERS, TokenCarrier
@@ -86,7 +87,7 @@ class BoundaryTokenBackend(ABC):
     @property
     def carrier(self) -> TokenCarrier:
         """Return where the client puts a token, the `X-Next-Boundary` header here."""
-        return CARRIERS["header"]
+        return CARRIERS[PLACE_HEADER]
 
     @abstractmethod
     def issue(
@@ -112,16 +113,14 @@ class BoundaryTokenBackend(ABC):
 
     def validate(self, tokens: Pairs[object]) -> None:
         """Refuse a component's overrides the backend cannot run under, none here."""
-        del tokens
+        return
 
     def prop_limit(self, tokens: Pairs[object] = ()) -> int:
         """Return the longest text one prop value carries under `tokens`."""
-        del tokens
         return DEFAULT_LIMIT
 
     def bound(self, request: HttpRequest, tokens: Pairs[object] = ()) -> bool:
         """Whether the token of `request` ties it to its visitor, a private render."""
-        del request, tokens
         return True
 
     def profile(self, token: str) -> str | None:
@@ -129,7 +128,6 @@ class BoundaryTokenBackend(ABC):
 
         A reload opens a named token under the overrides of that name alone.
         """
-        del token
         return None
 
     def redeem(
@@ -219,8 +217,7 @@ def _issued(binding: SubjectBinding, request: HttpRequest) -> IssuedSubject:
     """
     issued = state_of(request).issued
     user = getattr(request, "user", None)
-    store = getattr(request, "session", None)
-    session = None if store is None else store.session_key
+    session = session_key(request)
     held = issued.get(binding)
     if held is None or held.user is not user or held.session != session:
         held = IssuedSubject(user, session, binding.issue(request))

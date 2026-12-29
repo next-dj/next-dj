@@ -19,33 +19,28 @@ from tests.support.deps import themed_resolver
 
 
 def _handler_simple(request: object, name: str = "default") -> str:
-    del request
     return name
 
 
 def _handler_five(
     request: object, a: int = 1, b: int = 2, c: int = 3, d: int = 4
 ) -> int:
-    del request
     return a + b + c + d
 
 
 def _handler_simple_claimed(request: HttpRequest, name: str = "default") -> str:
-    del request
     return name
 
 
 def _handler_five_claimed(
     request: HttpRequest, a: int = 1, b: int = 2, c: int = 3, d: int = 4
 ) -> int:
-    del request
     return a + b + c + d
 
 
 def _handler_mixed(
     request: object, cached: str = Depends("theme"), value: int = Context("page_value")
 ) -> str:
-    del request
     return f"{cached}:{value}"
 
 
@@ -55,7 +50,6 @@ def _handler_four_markers(
     value: int = Context("page_value"),
     slug: DUrl[str] = "",
 ) -> str:
-    del request
     return f"{theme}:{value}:{slug}"
 
 

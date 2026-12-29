@@ -6,7 +6,7 @@ from typing import ClassVar
 import pytest
 from django import forms
 from django.contrib.sessions.backends.cache import SessionStore
-from django.http import HttpResponseRedirect
+from django.http import HttpRequest, HttpResponseRedirect
 from django.test import RequestFactory
 
 from next.forms.dispatch import FormActionDispatch
@@ -16,6 +16,7 @@ from next.forms.drafts import (
     WizardDraft,
 )
 from next.forms.manager import form_action_manager
+from next.forms.passes import shown_token
 from next.forms.wizard import FormWizard
 
 
@@ -132,12 +133,75 @@ class TestBenchWizardDispatch:
         assert response.url == "/request/two/"
         benchmark(run)
 
+    @staticmethod
+    def _last_step(**posted: str) -> HttpRequest:
+        """Return a POST of the last step with an empty session behind it."""
+        data = {"_next_form_origin": "/request/three/", "note": "x", **posted}
+        request = RequestFactory().post("/form/action/", data)
+        request.session = SessionStore()
+        return request
+
+    @pytest.mark.benchmark(group="forms.wizard")
+    def test_dispatch_wizard_completion(self, benchmark) -> None:
+        """Finish a new run each time, its two stored steps written first."""
+        backend = form_action_manager.default_backend
+        meta = backend.get_meta("bench_dispatch_wizard")
+        assert meta is not None
+
+        def run():
+            request = self._last_step()
+            storage_id = BenchDispatchWizard(request, {"step": "three"}).storage_id
+            draft = WizardDraft.fresh().with_step("one", {"name": ("Ada",)})
+            store = SessionFormWizardBackend({})
+            store.save(request, storage_id, draft)
+            store.save(
+                request, storage_id, draft.with_step("two", {"email": ("a@b.co",)})
+            )
+            return FormActionDispatch.dispatch(
+                backend, request, "bench_dispatch_wizard", meta
+            )
+
+        response = run()
+        assert (response.status_code, response.url) == (302, "/done/")
+        benchmark(run)
+
+    @pytest.mark.benchmark(group="forms.wizard")
+    def test_dispatch_wizard_outdated_page(self, benchmark) -> None:
+        """Turn away a page whose earlier answers are gone."""
+        backend = form_action_manager.default_backend
+        meta = backend.get_meta("bench_dispatch_wizard")
+        assert meta is not None
+        request = self._last_step(_next_form_pass=f"{'0' * 32}.{'0' * 32}")
+
+        def run():
+            return FormActionDispatch.dispatch(
+                backend, request, "bench_dispatch_wizard", meta
+            )
+
+        response = run()
+        assert (response.status_code, response.url) == (302, "/request/one/")
+        benchmark(run)
+
+
+class TestBenchWizardToken:
+    """The token a step page carries, a digest of the answers before it."""
+
+    @pytest.mark.benchmark(group="forms.wizard")
+    def test_shown(self, benchmark) -> None:
+        request = RequestFactory().get("/wizard/")
+        request.session = SessionStore()
+        wizard = _BenchWizard(request, {"step": "three"})
+        for step in ("one", "two"):
+            assert wizard.save_step(step, _STEP)
+        assert shown_token(wizard)
+        benchmark(shown_token, wizard)
+
 
 _STEP = {"name": ("x",), "age": ("30",), "day": ("2026-06-11",), "amount": ("9.50",)}
 
 
 def _draft() -> WizardDraft:
-    return WizardDraft(run="bench").with_step("one", _STEP)
+    return WizardDraft(pass_id="bench").with_step("one", _STEP)
 
 
 class TestBenchCacheWizardBackend:
@@ -145,7 +209,7 @@ class TestBenchCacheWizardBackend:
 
     @staticmethod
     def _request() -> types.SimpleNamespace:
-        return types.SimpleNamespace(session=_FakeSession())
+        return types.SimpleNamespace(session=_FakeSession(), method="POST")
 
     @pytest.mark.benchmark(group="forms.wizard")
     def test_save(self, benchmark) -> None:
@@ -154,7 +218,7 @@ class TestBenchCacheWizardBackend:
         draft = _draft()
 
         def run() -> None:
-            backend.clear(request, "wiz", draft.run)
+            backend.clear(request, "wiz", draft.pass_id)
             backend.save(request, "wiz", draft)
 
         benchmark(run)
@@ -172,7 +236,7 @@ class TestBenchSessionWizardBackend:
 
     @staticmethod
     def _request() -> types.SimpleNamespace:
-        return types.SimpleNamespace(session={})
+        return types.SimpleNamespace(session={}, method="POST")
 
     @pytest.mark.benchmark(group="forms.wizard")
     def test_save(self, benchmark) -> None:

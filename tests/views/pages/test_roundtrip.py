@@ -538,10 +538,10 @@ class TestShell:
             response = _logged(_user("viewer")).get(url)
         assert response["Cache-Control"] == header
 
-    def test_a_query_carrier_is_named_on_the_wrapper(self, pages: Path, client) -> None:
-        with _routed(pages, CARRIER="query"):
+    def test_a_body_carrier_is_named_on_the_wrapper(self, pages: Path, client) -> None:
+        with _routed(pages, CARRIER="body"):
             html = client.get("/home/").content.decode()
-        assert 'data-next-carrier="query:_nb"' in html
+        assert 'data-next-carrier="body:_nb"' in html
 
     def test_a_denied_call_leaves_nothing_and_mints_nothing(
         self, pages: Path, monkeypatch: pytest.MonkeyPatch
@@ -604,7 +604,7 @@ class TestShell:
         assert "data-next-token=" in html
         assert "data-next-boundary-exp" not in html
 
-    @pytest.mark.parametrize("carrier", ["header", "query", "body"])
+    @pytest.mark.parametrize("carrier", ["header", "body"])
     def test_the_chunk_of_a_failed_component_holds_what_its_retry_needs(
         self, pages: Path, carrier: str
     ) -> None:
@@ -1270,12 +1270,14 @@ class TestMethods:
 class TestReflection:
     """A token stays inside the reload that carries it."""
 
-    def test_the_login_redirect_of_a_reload_carries_no_token(self, pages: Path) -> None:
-        headers = {"X-Next-Request": "1", "X-Next-Zone": "b-0a0b0c0d-0"}
-        with _routed(pages, CARRIER="query"):
-            reload = Client().get("/private/?q=1&_nb=SENTINEL", headers=headers)
+    @pytest.mark.parametrize("carrier", ["header", "body"])
+    def test_the_login_redirect_of_a_reload_carries_no_token(
+        self, pages: Path, carrier: str
+    ) -> None:
+        with _routed(pages, CARRIER=carrier):
+            reload = NextClient().reload_boundary("/private/?q=1", "SENTINEL")
         assert reload.status_code == 302
-        assert "SENTINEL" not in reload["Location"]
+        assert reload["Location"].endswith("?next=/private/%3Fq%3D1")
         assert _private_headers(reload) == _PRIVATE_HEADERS
 
     def test_a_body_token_without_the_switch_is_ignored(

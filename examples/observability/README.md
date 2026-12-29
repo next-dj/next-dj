@@ -1,6 +1,6 @@
 # Observability dashboard
 
-A self-hosted dashboard that watches the framework from the inside. Signals from nine framework subsystems land in eighteen receivers, accumulate in an in-process counter store, and surface in a table, a Chart.js bar chart, or a React sparkline. Five more receivers turn the realtime signals into Prometheus series behind a `/metrics/` endpoint. Nothing here monkey-patches the framework, every hook is a documented extension point.
+A self-hosted dashboard that watches the framework from the inside. Signals from nine framework subsystems land in twenty-one receivers, accumulate in an in-process counter store, and surface in a table, a Chart.js bar chart, or a React sparkline. Five more receivers turn the realtime signals into Prometheus series behind a `/metrics/` endpoint. Nothing here monkey-patches the framework, every hook is a documented extension point.
 
 The page tree is `obs/pages/`. The components live next to the pages that use them. The `JSON_SERIALIZER` setting points at a custom class. Two pages declare their CDN dependencies through page-level `scripts = [...]` lists so the framework collects them, dedupes them, and emits them through `{% collect_scripts %}` ahead of every widget's co-located file. One of those lists also holds a staticfiles name beside a vendor URL, and an opt-in profile runs the project on `ManifestStaticFilesStorage` so the name picks up a content hash the hardcoded path never would. Two co-located widgets read `window.Next.context.<key>`, the sparkline through a per-decorator serializer override that wraps the payload in a versioned envelope, the bar chart flat through the global default. The entire frontend arrives from CDNs, so the dashboard runs without `npm`. The asset collector picks up `.css`, `.js`, and `.jsx` files, the last through a custom `BabelJsxBackend` that emits `<script type="text/babel">` tags.
 
@@ -12,7 +12,7 @@ The page tree is `obs/pages/`. The components live next to the pages that use th
 | `/stats/` | Live page with the Chart.js bar chart and the window filter. `?window=1m`, `?window=5m`, and `?window=1h` each re-aggregate over real minute buckets. |
 | `/stats/pages/` | Per-page render counts and mean render times, a page boundary whose table streams in under the stats tabs. |
 | `/stats/components/` | Per-component render counts. |
-| `/stats/forms/` | Action dispatch and validation-failure counts. |
+| `/stats/forms/` | Action dispatch, validation-failure and refusal counts, a refusal being a submission turned down for a reason its form does not check, a `ValidationError` from `on_valid` or a repeat of a spent form, and the commit and rollback hooks that raised. |
 | `/stats/assets/` | Asset, dedup, and HTML-injection totals. |
 | `/realtime/` | Live streams per transport, publications, upstream nudges, and unsubscribes by reason, read back from the Prometheus registry. The page holds its own topic stream, so opening it moves the numbers it shows. |
 | `/realtime/stream/` | The `TopicStream` of the `obs:pulse` topic the realtime page subscribes to, over a WebSocket under ASGI and over SSE otherwise. |
@@ -92,7 +92,7 @@ obs/
 ├── backends.py               <- CountingComponentsBackend, BabelJsxBackend
 ├── asset_policies.py        <- InstrumentedDedup
 ├── serializers.py            <- ObsJsonSerializer + WrappedJsonSerializer
-├── signals.py                <- eighteen counter receivers, four Prometheus receivers
+├── signals.py                <- twenty-one counter receivers, five Prometheus receivers
 ├── exporter.py               <- Prometheus series, topic families, the scrape guard
 ├── realtime.py               <- obs:pulse topic, its authorizer, the `nudge` upstream handler
 ├── management/commands/flush_metrics.py
@@ -261,7 +261,7 @@ A counter is addressed by a `kind` and a `key`. When the interesting part of an 
 | urls | `route_registered` | `urls.route` | URL path |
 | urls | `routes_reloaded` | `urls` | `routes_reloaded` |
 | components | `component_registered`, `components_registered`, `component_rendered` | `components.registered`, `components.rendered` | component name |
-| forms | `action_registered`, `action_dispatched`, `form_validation_failed` | `forms.action_registered`, `forms.action_dispatched`, `forms.validation_failed` | action name |
+| forms | `action_registered`, `action_dispatched`, `form_validation_failed`, `action_refused`, `action_hook_failed` | `forms.action_registered`, `forms.action_dispatched`, `forms.validation_failed`, `forms.action_refused`, `forms.action_hook_failed` | action name |
 | assets | `asset_registered`, `collector_finalized`, `html_injected` | `assets` | `asset_registered`, `collector_finalized`, `html_injected`, `injected_bytes_total` |
 | server | `watch_specs_ready` | `server` | `watch_specs_ready` |
 | boundaries | `boundary_failed` | `boundaries.failed` | boundary name |
@@ -271,6 +271,8 @@ The page signals carry an absolute path, so `page_key` in [obs/signals.py](obs/s
 
 `components_registered` is the bulk twin of `component_registered`, so its receiver loops over the payload and reuses the same kind. The framework imports `obs/signals.py` before it discovers components, so `components.registered` already counts every shared kit component when the process starts. `/stats/components/` reads `components.rendered` instead, so a fresh process shows its empty message there until a page renders. `page_rendered` feeds two counters: one render count and one accumulated `duration_ms_total`, floored to at least 1 so a sub-millisecond render still moves the total. The same receiver labels the render by purpose in Prometheus, as section 13 shows.
 
+`action_hook_failed` is the one signal of the forms group no visitor can report. It fires when an `on_commit` or an `on_rollback` hook of an action raises, and by then the action has its answer, so the page looks fine and `forms.action_dispatched` still moves for a failed commit hook. `/stats/forms/` lists the failures by action beside the other three counts, and the log of `next.transactions.hooks` holds the traceback.
+
 The `backends` group is one receiver for six signals. Every settings-driven backend family (components, form actions, the form wizard, the file router, assets, and partial rendering) announces a built backend through the same `config` and `instance` payload, so `on_backend_loaded` takes the tuple of all six and keys the counter by `type(instance).__name__`. Nothing in the handler knows which family sent it, which is the point: a new backend family joins the dashboard by being added to `BACKEND_LOADED_SIGNALS`.
 
 Every group has at least one receiver. `TestSignalGroupsCovered` proves it by walking the dashboard and asserting that every group in the table but `boundaries` increments at least once, since a healthy walk never fails a boundary and `TestLatencyWidget` provokes that one. Three signals never fire on a plain render, so the test provokes a settings reload, a provider definition, and a watch-spec resolution inside the recorder window. The settings reload is also what re-arms the `backends` group: a manager builds its backends once and caches them until the settings version moves.
@@ -279,7 +281,7 @@ Every group has at least one receiver. `TestSignalGroupsCovered` proves it by wa
 
 `WindowFilterForm` carries one `ChoiceField`. Subclassing `next.forms.Form` in [obs/forms.py](obs/forms.py) auto-registers the action as `window_filter_form`. Its `on_valid` builds one address, `/stats/?window=<window>`, and asks `zone_requested(request, "live-totals")`. A POST that names no such zone gets an `HttpResponseRedirect` to that address, and one that does gets the zones of the same address through `Patches.morph_url`. The `@context("window", inherit_context=True)` callable in `obs/pages/stats/page.py` reads `request.GET` alone, so the numbers, the label and the address bar name one window whichever way the page was rendered, and a reload or a shared link shows it again. An unknown window fails validation, and the page it came from renders again under the window its own address names.
 
-Every form in `obs/forms.py` sits outside every page tree, so each states `Meta.public = True`: the dashboard is open to every visitor and a shared action that declares nothing is refused.
+Every form in `obs/forms.py` sits outside every page tree, so each states `Meta.public = True`: the dashboard is open to every visitor and a shared action that declares nothing is refused. Each also states `Meta.repeatable = True`. The server runs the action of a rendered form once by default, which would refuse a second window picked from a page the visitor went back to, and would swallow the second press of **Publish a pulse** from such a page. The two pickers store nothing and a pulse is meant to go out on every press, so here a repeat is a press of its own.
 
 Behind the form, `metrics.incr` writes both a cumulative counter and a minute-floor bucket key. `metrics.read_window(kind, minutes)` sums every bucket whose timestamp is inside `[now - minutes, now]`. Bucket keys expire after `BUCKET_TTL_SECONDS = 3700`, just past the widest window the dashboard offers, so an hour-long view is always complete while the store stays bounded between flushes. The read path is otherwise side-effect free: it drops index entries whose bucket already expired but never evicts a live bucket, so a `read_window(kind, 5)` call cannot starve the next `read_window(kind, 60)`. The `live_stats` page-level context calls `read_window` so the chosen window narrows the aggregation in real time. The four cumulative sub-pages (`/stats/pages/`, `/stats/components/`, `/stats/forms/`, `/stats/assets/`) keep using `read_kind` for the lifetime totals. The counters and the index of their keys live in `CacheCounters` from the shared kit ([`next_dj_examples_shared/counters.py`](../_shared/next_dj_examples_shared/counters.py)), the store the shortener and the feature flags count through as well. Every index update takes one lock and re-reads the index inside it, so a read that prunes expired buckets subtracts those keys from the current index and never writes back a copy it read earlier, which would erase a counter bumped in between.
 

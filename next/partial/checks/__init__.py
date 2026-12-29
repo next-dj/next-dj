@@ -6,6 +6,7 @@ Importing the package registers every check.
 from .backends import (
     check_asset_version_moves_between_deploys,
     check_manifest_version_has_manifest_storage,
+    check_partial_backend_builds,
     check_partial_backend_implements_stream_data,
     check_partial_backend_names_a_path,
     check_partial_backend_paths,
@@ -54,6 +55,7 @@ __all__ = [
     "check_more_zone_exists",
     "check_no_zone_in_component",
     "check_pager_params_unique",
+    "check_partial_backend_builds",
     "check_partial_backend_implements_stream_data",
     "check_partial_backend_names_a_path",
     "check_partial_backend_paths",

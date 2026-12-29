@@ -148,7 +148,6 @@ def navigated(
     layout_pages: dict[str, Path], tmp_path: Path
 ) -> Iterator[Callable[[str, str], str]]:
     """Answer navigations from `/sec/a/` with a fixed response id, as JSON text."""
-    del layout_pages
     body = '<h1>s</h1><script src="/w.js"></script>'
     write_layout_page(tmp_path / "pages" / "sec" / "scripted", body)
 

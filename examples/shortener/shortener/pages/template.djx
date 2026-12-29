@@ -17,8 +17,10 @@
       {% #component "field" label="Long URL" for_id="id_url" %}
         {% #slot "control" %}{{ form.url }}{% /slot %}
       {% /component %}
-      {% if form.errors %}
+      {% if form.url.errors %}
         {% component "alert" variant="destructive" text=form.url.errors|first %}
+      {% elif form.non_field_errors %}
+        {% component "alert" text=form.non_field_errors|first %}
       {% endif %}
       {% component "button" type="submit" text="Shorten" variant="default" %}
     </div>

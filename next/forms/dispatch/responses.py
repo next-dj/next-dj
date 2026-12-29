@@ -6,13 +6,14 @@ from itertools import chain
 from typing import TYPE_CHECKING, Any, Final
 
 from django.contrib import messages
-from django.core.exceptions import BadRequest, ValidationError
+from django.core.exceptions import BadRequest, PermissionDenied, ValidationError
 from django.db.models import Model
 from django.forms import BaseFormSet
 from django.http import HttpResponse, HttpResponseBase, HttpResponseRedirect
 
 from next.forms.origin import form_origin
 from next.forms.rendering import render_origin_page
+from next.forms.runs import FormRefusal
 from next.introspect import callable_name, code_filename
 from next.pages import page
 from next.pages.responses import frame_page_response
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
 
     from next.forms.backends import FormActionBackend
     from next.forms.wizard import FormWizard
+
+    from . import DispatchState
 
     class SuccessMessageSource(Protocol):
         """A form, a formset or a wizard exposing a get_success_message hook."""
@@ -56,6 +59,8 @@ class ActionOutcomeKind(StrEnum):
     WIZARD_ADVANCE = "wizard_advance"
     DENIED = "denied"
     """A redirect in place of an action that never ran or did not run to its end."""
+    RUNNING = "running"
+    """A repeat whose first press still runs, its form back under the same number."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -75,30 +80,61 @@ class ActionOutcome:
     wizard: "FormWizard | None" = None
     page_path: "Path | None" = None
     origin: str | None = None
+    replayed: bool = False
+    """Whether it repeats the answer of an action that ran for an earlier press."""
 
 
 class RefusalError(Exception):
-    """A `ValidationError` the body of a handler, `on_valid` or `done` raised.
+    """A valid submission the action refuses, from its own body or the run of its form.
 
     It leaves the action block, so the transaction rolls back before the form answers.
     """
 
     def __init__(
         self,
-        form: "BaseForm | BaseFormSet[BaseForm]",
+        form: "BaseForm | BaseFormSet[BaseForm] | None",
         error: ValidationError,
         wizard: "FormWizard | None" = None,
+        redirect_to: str | None = None,
     ) -> None:
-        """Hold the bound form the errors land on and the wizard whose run refused."""
+        """Hold the bound form the errors land on, or the step URL to go to instead."""
         super().__init__(error)
         self.form = form
         self.error = error
         self.wizard = wizard
+        self.redirect_to = redirect_to
+
+
+class RunRefusalError(RefusalError):
+    """A repeat turned away by the run of its form, `running` while that is not over."""
+
+    def __init__(
+        self,
+        reason: FormRefusal,
+        form: "BaseForm | BaseFormSet[BaseForm] | None" = None,
+        wizard: "FormWizard | None" = None,
+        redirect_to: str | None = None,
+    ) -> None:
+        """Hold the words of `reason` for the form, or for the step to go to instead."""
+        super().__init__(form, reason.error(), wizard, redirect_to)
+        self.running = reason is FormRefusal.RUNNING
+
+
+def called(
+    call: "Callable[..., object]", resolved: dict[str, Any], state: "DispatchState"
+) -> object:
+    """Call `call` with `resolved`, a `PermissionDenied` from its body on record."""
+    try:
+        return call(**resolved)
+    except PermissionDenied:
+        state.deny("handler", "raised")
+        raise
 
 
 def refusable(
     call: "Callable[..., object]",
     resolved: dict[str, Any],
+    state: "DispatchState",
     form: "BaseForm | BaseFormSet[BaseForm]",
     wizard: "FormWizard | None" = None,
 ) -> object:
@@ -107,7 +143,7 @@ def refusable(
     Only the call itself is guarded, so its dependencies still fail as they raise.
     """
     try:
-        return call(**resolved)
+        return called(call, resolved, state)
     except ValidationError as error:
         raise RefusalError(form, error, wizard) from error
 

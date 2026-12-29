@@ -15,8 +15,20 @@ SEC_FETCH_SITE: Final = "Sec-Fetch-Site"
 RESPONSE_FORM: Final = "X-Next-Form"
 """The response header naming the outcome of a form submission."""
 
+FORM_RUNNING: Final = "running"
+"""The outcome of a send whose first press still runs, so it was not answered yet."""
+
 RESPONSE_ACTION: Final = "X-Next-Action"
 """The response header naming the form uid an invalid submission belongs to."""
+
+CSRF_FIELD: Final = "csrfmiddlewaretoken"
+"""The form field Django reads the CSRF token of a POST from."""
+
+PLACE_HEADER: Final = "header"
+"""The place of a boundary token that travels in a request header."""
+
+PLACE_BODY: Final = "body"
+"""The place of a boundary token that travels in a field of the form body."""
 
 BOUNDARY_ATTR: Final = "data-next-boundary"
 """The attribute naming a boundary wrapper by its wire id."""

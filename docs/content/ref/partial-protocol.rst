@@ -254,6 +254,9 @@ A handler that returns ``None`` under the runtime also drains the pending :doc:`
 The drained variants are ``info``, ``success``, ``warning``, and ``error``, with ``debug`` mapped to ``info``.
 An action that already sets ``Meta.success_message`` therefore shows a toast without a builder call.
 Draining marks the messages read, so a later full navigation does not replay them.
+A partial answer that moves a wizard to another step drains them the same way, a plain advance included, and so does one that brings a form back invalid or refused.
+In each of these answers a zone that prints the messages itself shows them there, and no toast follows.
+A message the action read itself earlier in the same request is drained with the others, as a template rendered in that request would print it too.
 The opposite direction runs on a request without the runtime, where ``response`` adds every queued ``toast`` to the messages framework before its 303, see :ref:`partial-toasts-without-runtime`.
 
 .. _ref-partial-protocol-target-page:
@@ -453,7 +456,10 @@ Server to client.
      - The current asset version.
    * - ``X-Next-Form: invalid``
      - An invalid form
-     - The marker of an invalid submission, always the literal ``invalid``, stamped alongside ``X-Next-Action``.
+     - The marker of a submission that is not accepted, stamped alongside ``X-Next-Action``.
+   * - ``X-Next-Form: running``
+     - A repeat of a form whose first press is still under way
+     - The marker that tells this 409 envelope from a 409 the action answered itself, stamped without ``X-Next-Action``.
    * - ``X-Next-Action``
      - An invalid form
      - The uid of the failed action.
@@ -550,6 +556,11 @@ Status codes
        A mutation always runs.
        The version mismatch then travels in the envelope version, and the client applies none of the envelope and reloads the page once under the loop guard, as background work.
        An envelope that holds a ``visit`` performs that ``visit`` alone, since the page it opens brings the new version along.
+   * - 409 with an envelope
+     - A repeat of a form whose first press is still under way, with ``X-Next-Form: running`` and ``Retry-After``, see :ref:`topics-forms-actions-repeats`.
+       Its operations redraw the form with the reason and the number it was sent under, and the envelope carries no ``form``.
+       The runtime applies them and ends the submission with the status ``error``.
+       The header has it send the next press under the same number, which a 409 of the action itself does not.
    * - 421
      - A tunneled request to an action that answers over HTTP only, or one that rotated or flushed the session.
        For the first nothing ran, and the client repeats the request over ``fetch``.

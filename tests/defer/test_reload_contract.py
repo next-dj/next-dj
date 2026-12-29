@@ -130,16 +130,15 @@ def _reload(
     return client.get(url, headers=headers)
 
 
-def _carried(client: Client, found: re.Match[str], carrier: str) -> HttpResponse:
+def _carried(
+    client: Client, found: re.Match[str], carrier: str, query: str
+) -> HttpResponse:
     """Reload the boundary of the echo page with its token where `carrier` puts it."""
+    url = f"/echo/{query}"
     headers = {"X-Next-Request": "1", "X-Next-Zone": found["id"]}
     if carrier == "body":
-        return client.post("/echo/?q=1", {"_nb": found["token"]}, headers=headers)
-    if carrier == "query":
-        return client.get(f"/echo/?q=1&_nb={found['token']}", headers=headers)
-    return client.get(
-        "/echo/?q=1", headers={**headers, "X-Next-Boundary": found["token"]}
-    )
+        return client.post(url, {"_nb": found["token"]}, headers=headers)
+    return client.get(url, headers={**headers, "X-Next-Boundary": found["token"]})
 
 
 def _html(response: HttpResponse) -> str:
@@ -410,15 +409,24 @@ class TestPageAdmission:
         assert _html(response) == "<p>card a</p>"
         assert RENDERED == [""]
 
-    @pytest.mark.parametrize("carrier", ["header", "query", "body"])
-    def test_the_component_renders_against_a_visit_without_the_token(
-        self, gated: Path, carrier: str, client
+    @pytest.mark.parametrize("carrier", ["header", "body"])
+    @pytest.mark.parametrize(
+        ("query", "shown"),
+        [
+            pytest.param("", "", id="none"),
+            pytest.param("?q=1", "?q=1", id="one"),
+            pytest.param("?a=%C3%A9&b&a=2", "?a=%C3%A9&amp;b&amp;a=2", id="as-sent"),
+            pytest.param("?q=1&_nb=own", "?q=1&amp;_nb=own", id="named-as-the-field"),
+        ],
+    )
+    def test_the_component_renders_against_a_visit_of_the_url_as_sent(
+        self, gated: Path, carrier: str, query: str, shown: str, client
     ) -> None:
         with _routed(gated, OPTIONS={"CARRIER": carrier}):
-            found = _wrapper(client, "/echo/?q=1")
-            response = _carried(client, found, carrier)
+            found = _wrapper(client, f"/echo/{query}")
+            response = _carried(client, found, carrier, query)
         assert response.status_code == 200
-        assert _html(response) == "<p>GET /echo/?q=1 [] 0</p>"
+        assert _html(response) == f"<p>GET /echo/{shown} [] 0</p>"
 
     def test_unheld_perms_refuse_an_admitted_reload(self, gated: Path, client) -> None:
         with _routed(gated, BACKEND=f"{__name__}.MemoryTokenBackend"):

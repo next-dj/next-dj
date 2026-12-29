@@ -80,26 +80,44 @@ A POST the runtime sends gets it as a ``visit`` operation marked ``refused``, wi
 Any other response of a refusal is the same with and without the runtime.
 An inline validation that is refused this way answers with no operation, so it tells an anonymous caller nothing about the form and moves no page.
 
-Cross-site posts and resends
+Cross-site posts and repeats
 ----------------------------
 
 The dispatch view of the bundled backend is wrapped in :func:`~django.views.decorators.csrf.csrf_protect`, so a post without a valid CSRF token is refused even in a project whose ``MIDDLEWARE`` drops ``CsrfViewMiddleware``.
 ``manage.py check`` reports a form action route that no CSRF check guards as :checkcode:`next.forms.E030`.
-A submission the client runtime resends carries the same ``X-Next-Idempotency-Key``, so a double click or a retry after a lost answer runs the action once and replays its outcome, see :ref:`topics-forms-actions-idempotency`.
+A form that arrives twice runs its action once, see :ref:`topics-forms-actions-repeats`.
+That guard protects a visitor from an accident and is no access control.
+The number in ``_next_form_number`` comes from the client, who sends a new one, or none, to run the action again.
+An action that must not repeat for a hostile client checks for it in the database, and a form that draws floods is throttled, see :doc:`/content/howto/rate-limit-form-actions`.
 
-.. _security-actions-idempotency-store:
+.. _security-actions-run-store:
 
-The idempotency store
-~~~~~~~~~~~~~~~~~~~~~
+What the store of the repeats holds
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The store keeps the status, the body, and the client headers of every answer below 500.
-It writes them to the cache ``NEXT_FRAMEWORK["FORM_IDEMPOTENCY"]["CACHE_ALIAS"]`` names, ``default`` unless set, for ``TIMEOUT`` seconds, 86400 by default.
-For that long the cache holds the page a user saw, a re-rendered form with the values typed into it included.
-Each entry sits under a SHA-256 digest of the session key or the user id, the action UID, and the submission key, so one visitor's key never replays another visitor's answer.
+The store keeps the answer of each action a form ran, for ``TIMEOUT`` seconds, 86400 by default.
+The bundled ``CacheFormRunBackend`` writes it to the cache its ``CACHE_ALIAS`` names, ``default`` unless set.
+
+- A redirect is stored as its address, and an action that returned ``None`` as a note without the page.
+- A string or another response is stored with its body, so the cache holds what the visitor saw.
+- The visitor and the posted fields are stored as digests keyed with ``SECRET_KEY``, so the store does not yield them.
+- The key of a session the action gave the visitor is stored as it is, because a repeat sets its cookie.
+  That is the session of a visitor who came without one or with an expired one, or whose key the action changed.
+  Whoever reads the store can take over that session, which holds no user as the action ends, since a login is never kept.
+  A session of the ``signed_cookies`` engine is never stored.
+
+Each entry sits under a SHA-256 digest of the action UID and the number of the form, or of the storage id of a wizard and its pass.
+The answer goes back only to the session, the user, or the browser with the CSRF cookie that sent the form first.
+Anyone else who posts the number learns that the form was submitted and nothing more.
+A repeat of a redirect or of a stored body of a form answers before the page and the guards are asked again, since the first press may have taken the right away.
+A wizard asks the page rule, the guards, and ``check_permissions`` before any repeat, see :ref:`topics-forms-wizard-once`.
+A repeat of ``None`` renders the page anew and asks them.
+
 Django unpickles a cache entry when it reads it, so whoever can write to that cache can run code in the worker.
+The stored values are plain JSON, so a ``RedisCache`` with a JSON serializer holds them without pickle, see :ref:`deployment-checklist-form-claims`.
 
-Point ``CACHE_ALIAS`` at a cache whose writers are trusted like those of the session cache.
-Lower ``TIMEOUT`` when answers carry data that should not outlive a retry, see :ref:`ref-settings`.
+Point ``CACHE_ALIAS`` at a cache whose readers and writers are trusted like those of the session cache.
+Return a redirect rather than a body that carries data of the visitor, or lower ``TIMEOUT``, see :ref:`ref-settings`.
 
 Over the WebSocket tunnel
 -------------------------

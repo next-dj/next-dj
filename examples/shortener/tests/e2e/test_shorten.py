@@ -1,5 +1,8 @@
+from collections.abc import Iterator
+
 import pytest
 from e2e_support.browser import (
+    CDN_URL_PATTERN,
     PageProbe,
     applied_count,
     assert_same_document,
@@ -12,7 +15,8 @@ from e2e_support.browser import (
     wait_for_prefetch,
     wait_for_runtime,
 )
-from playwright.sync_api import Page, Request, expect
+from e2e_support.settings import CONTEXT_ARGS
+from playwright.sync_api import Browser, Page, Request, Route, expect
 from shortener.models import Link
 
 
@@ -73,6 +77,45 @@ def test_two_submissions_accumulate_two_rows(page: Page, base_url: str) -> None:
         wait_for_apply(page, seen)
 
     expect(page.locator(f"{LATEST_LINKS} li")).to_have_count(2)
+
+
+@pytest.fixture()
+def no_script_page(browser: Browser) -> Iterator[Page]:
+    context = browser.new_context(**CONTEXT_ARGS, java_script_enabled=False)
+
+    def blank(route: Route) -> None:
+        route.fulfill(status=200, content_type="text/css", body="")
+
+    context.route(CDN_URL_PATTERN, blank)
+    yield context.new_page()
+    context.close()
+
+
+def test_a_second_press_over_a_slow_answer_creates_one_link(
+    no_script_page: Page, base_url: str
+) -> None:
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    no_script_page.route("**/_next/form/**", hold)
+    no_script_page.goto(base_url)
+    no_script_page.fill("#id_url", "https://example.com/twice")
+    button = no_script_page.get_by_role("button", name="Shorten").bounding_box()
+    assert button is not None
+    answers = []
+    for _ in range(2):
+        with no_script_page.expect_request("**/_next/form/**"):
+            no_script_page.mouse.click(button["x"] + 5, button["y"] + 5)
+        no_script_page.context.cookies()
+        answers.append(held[-1].fetch(max_redirects=0))
+
+    assert len(held) == 2
+    held[-1].fulfill(response=answers[-1])
+    expect(no_script_page.locator(f"{LATEST_LINKS} li")).to_have_count(1)
+    assert [answer.status for answer in answers] == [302, 302]
+    assert Link.objects.count() == 1
 
 
 def test_a_hover_while_a_link_is_created_keeps_no_list_without_it(

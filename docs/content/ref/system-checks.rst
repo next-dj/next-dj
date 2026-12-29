@@ -74,6 +74,12 @@ The deployment checks carry ``deploy=True``, so ``manage.py check`` alone never 
    * - ``check_token_cache``
      - :checkcode:`next.defer.E003`
      - A development server runs one process, where a ``LocMemCache`` behind the token storage is enough.
+   * - ``check_form_claims``
+     - :checkcode:`next.forms.W024`
+     - A development server runs one process, where a ``LocMemCache`` keeps every claim, and the check stays silent while no action is registered.
+   * - ``check_form_claim_room``
+     - :checkcode:`next.forms.W025`
+     - A development server never fills the cache, and the check stays silent while no action is registered.
    * - ``check_connection_budget``
      - :checkcode:`next.defer.W015`
      - The connection count it states matters against the ``max_connections`` of a production server.
@@ -258,7 +264,7 @@ Components
 Forms
 ~~~~~
 
-The package splits into ``actions`` for the registered form classes and ``@action`` handlers, ``config`` for the ``NEXT_FRAMEWORK`` keys the subsystem reads, ``csrf`` for how a form receives its token on a page a shared cache may hold and for an action route no CSRF check guards (:checkcode:`next.forms.E030`), ``idempotency`` for the cache ``FORM_IDEMPOTENCY`` names (:checkcode:`next.forms.E031`, :checkcode:`next.forms.W020`), ``protocol`` for the actions and forms of a page outside the protocol (:checkcode:`next.forms.E032`), ``tags`` for the action names the ``{% form %}`` tags of a template spell (:checkcode:`next.forms.E027`), ``widgets`` for the component widget a field carries, the component it names (:checkcode:`next.forms.W002`) and the kind of value it binds (:checkcode:`next.forms.W003`), and ``wizards`` for the ``FormWizard`` subclasses.
+The package splits into ``actions`` for the registered form classes and ``@action`` handlers, ``caches`` for the caches that hold form claims and wizard drafts (:checkcode:`next.forms.E031`, :checkcode:`next.forms.W020`, :checkcode:`next.forms.W024`, :checkcode:`next.forms.W025`), ``config`` for the ``NEXT_FRAMEWORK`` keys the subsystem reads, ``FORM_RUN_BACKEND`` among them (:checkcode:`next.forms.E037` to :checkcode:`next.forms.E040`, and :checkcode:`next.forms.E041` for a backend that does not build), ``csrf`` for how a form receives its token on a page a shared cache may hold and for an action route no CSRF check guards (:checkcode:`next.forms.E030`), ``protocol`` for the actions and forms of a page outside the protocol (:checkcode:`next.forms.E032`), ``tags`` for the action names the ``{% form %}`` tags of a template spell (:checkcode:`next.forms.E027`), ``widgets`` for the component widget a field carries, the component it names (:checkcode:`next.forms.W002`) and the kind of value it binds (:checkcode:`next.forms.W003`), and ``wizards`` for the ``FormWizard`` subclasses.
 ``sources`` carries no check and holds the page-tree pass every reader shares, because a page-scoped registration exists only once its ``page.py`` has run.
 It also lists the forms the ``widgets`` checks read, see :ref:`topics-forms-field-components-checks`.
 

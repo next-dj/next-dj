@@ -18,8 +18,16 @@ from next.forms.manager import (
     resolve_component_anchor,
     resolve_page_anchor,
 )
+from next.forms.markers import BoundForm
+from next.forms.passes import WIZARD_FIELD_NAME, shown_token
+from next.forms.runs import NUMBER_FIELD_NAME, shown_number
 from next.forms.transport import TRANSPORT_ATTR
-from next.forms.uid import ORIGIN_FIELD_NAME, current_origin_path, posted_origin_path
+from next.forms.uid import (
+    KEY_FIELD_NAME,
+    ORIGIN_FIELD_NAME,
+    current_origin_path,
+    posted_origin_path,
+)
 from next.forms.widgets import bind_component_widgets
 from next.reads import Reading, Reads, opaque, own_reads
 from next.seeding import (
@@ -33,10 +41,17 @@ from next.seeding import (
     RenderFrame,
     ambient_frame,
 )
-from next.wire import ACTION_ATTR
+from next.wire import ACTION_ATTR, CSRF_FIELD, KEY_ATTR
 
 
-_CSRF_INPUT: Final = '<input type="hidden" name="csrfmiddlewaretoken" value="{}">'
+_CSRF_INPUT: Final = f'<input type="hidden" name="{CSRF_FIELD}" value="{{}}">'
+_HIDDEN_INPUT: Final = '<input type="hidden" name="{}" value="{}">'
+_NUMBER_INPUT: Final = f'<input type="hidden" name="{NUMBER_FIELD_NAME}" value="%s">'
+"""The number of the form, whose letters, digits and hyphens need no escaping."""
+
+_IN_PLACE: Final = frozenset({"", "_self"})
+"""The `target` values that keep the answer in the page, as `inPlace` of the runtime."""
+
 _FORM: Final = "form"
 _WIZARD: Final = "wizard"
 
@@ -47,6 +62,7 @@ if TYPE_CHECKING:
     from django.template.base import FilterExpression
 
     from next.forms.backends import ActionMeta
+    from next.forms.wizard import FormWizard
     from next.interpolation import Interpolation
 
 
@@ -110,6 +126,7 @@ class FormNode(template.Node):
         self.nodelist = nodelist
         self.attrs = attrs
         self.partial_attrs = partial_attrs or {}
+        self._target = dict(attrs).get("target")
 
     def has_partial_attr(self, attr: str) -> bool:
         """Return True when the tag compiled the given `data-next-*` attribute."""
@@ -127,23 +144,47 @@ class FormNode(template.Node):
             raise ImproperlyConfigured(msg)
         return cast("HttpRequest", request)
 
-    @staticmethod
-    def _build_hidden_inputs(request: "HttpRequest") -> str:
-        """Build the CSRF and origin hidden inputs, omitting a deferred CSRF token.
+    def _key(self, context: template.Context) -> str | None:
+        """Return the `key` of this form among repeated ones, `None` for none."""
+        expression = self.partial_attrs.get(KEY_ATTR)
+        return None if expression is None else str(expression.resolve(context))
+
+    def _build_hidden_inputs(
+        self,
+        context: template.Context,
+        request: "HttpRequest",
+        meta: "ActionMeta | None",
+        wizard: "FormWizard | None",
+        key: str | None,
+    ) -> str:
+        """Build the CSRF, origin, key and number inputs, a deferred CSRF token aside.
 
         Without the field Django reads the token from the header the runtime sends.
         """
         inputs: list[str] = []
         if not token_deferred(request):
             inputs.append(format_html(_CSRF_INPUT, get_token(request)))
-        inputs.append(
-            format_html(
-                '<input type="hidden" name="{}" value="{}">',
-                ORIGIN_FIELD_NAME,
-                posted_origin_path(request) or current_origin_path(request),
-            )
-        )
+        origin = posted_origin_path(request) or current_origin_path(request)
+        inputs.append(format_html(_HIDDEN_INPUT, ORIGIN_FIELD_NAME, origin))
+        if key is not None:
+            inputs.append(format_html(_HIDDEN_INPUT, KEY_FIELD_NAME, key))
+        shown = None if wizard is None else shown_token(wizard)
+        if shown is not None:
+            inputs.append(format_html(_HIDDEN_INPUT, WIZARD_FIELD_NAME, shown))
+        elif self._runs_once(context, meta):
+            uid = None if meta is None else meta.uid
+            inputs.append(_NUMBER_INPUT % shown_number(request, uid, key))
         return "\n".join(inputs)
+
+    def _runs_once(self, context: template.Context, meta: "ActionMeta | None") -> bool:
+        """Whether the form carries a number, so a second press repeats the first.
+
+        A form that answers into another window stays on the screen for a new press.
+        """
+        if meta is not None and meta.repeatable:
+            return False
+        target = self._target
+        return target is None or str(target.resolve(context)).lower() in _IN_PLACE
 
     def _opening_tag(
         self,
@@ -202,7 +243,10 @@ class FormNode(template.Node):
                 action_name, page_path=anchor_path
             )
 
+        key = self._key(context)
         form_obj = context.get(action_name)
+        if isinstance(form_obj, BoundForm):
+            form_obj = form_obj.shown_under(key)
         if form_obj and hasattr(form_obj, "form"):
             form_instance = form_obj.form
             wizard_instance = getattr(form_obj, "wizard", None)
@@ -232,7 +276,9 @@ class FormNode(template.Node):
         opening_tag = self._opening_tag(
             context, resolved_action_url, meta, form_instance
         )
-        hidden_inputs = self._build_hidden_inputs(request)
+        hidden_inputs = self._build_hidden_inputs(
+            context, request, meta, wizard_instance, key
+        )
 
         push_kwargs: dict[str, object] = {_FORM: form_instance}
         if wizard_instance is not None:

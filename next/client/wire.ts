@@ -7,14 +7,16 @@ import {
   ATTR_ZONE,
   CONTENT_TYPE,
   EVENT_STREAM,
+  FORM_RUNNING,
   HEADER_ACCEPT,
-  HEADER_IDEMPOTENCY,
+  HEADER_FORM,
   HEADER_MERGE,
   HEADER_ORIGIN,
   HEADER_PROTOCOL,
   HEADER_REQUEST_ID,
   HEADER_VERSION,
   HEADER_ZONE,
+  NUMBER_FIELD,
   PROTOCOL,
   REFUSAL_HTTP_ONLY,
   REQUEST_FLAG,
@@ -23,10 +25,10 @@ import {
   asUrl,
   bare,
   bounded,
+  faultOf,
   holding,
   markBusy,
   mime,
-  newId,
   none,
   now,
   pageKey,
@@ -36,6 +38,7 @@ import {
   screenKey,
   stamp,
   stamped,
+  uid,
 } from "./protocol";
 import type {
   Fire,
@@ -62,7 +65,8 @@ export interface Outcome {
   applied: boolean;
   errors?: Record<string, string[]> | undefined;
   envelope?: Envelope;
-  error?: PartialError;
+  // The failure, also of an envelope with a status from 400, which fires no event.
+  error?: PartialError | undefined;
   // Where the answer sent the visitor, whether or not the page left for it.
   location?: string | undefined;
   boundaries?: string[];
@@ -72,12 +76,6 @@ export interface Settled {
   zones: string[];
   boundaries: string[];
   status: Outcome["status"];
-}
-
-function faultOf({ status, error }: Outcome): string | null | undefined {
-  if (status === "dropped") return undefined;
-  if (status !== "error") return null;
-  return error?.kind === "timeout" || error?.kind === "network" ? error.kind : "error";
 }
 
 const zonesOf = (request: Unsent): string[] => [
@@ -132,7 +130,7 @@ export interface CsrfPayload {
   token?: string;
   url?: string;
   // The CSRF cookie of an endpoint payload, named only while scripts may read it.
-  cookie?: string;
+  cookie?: string | undefined;
 }
 
 /** The token a mutation stamps, ensure fetching a deferred one on first need. */
@@ -167,6 +165,9 @@ export interface WireRequest {
   // The element the request is sent from. Its layer, or the base page outside every one,
   // is the page whose zones, title and close the answer addresses first.
   from?: Element | undefined;
+  // What tells the form a submit posts from every other one, however often its markup is
+  // replaced. A script that posts fields of its own names none.
+  form?: string;
   transport?: WireTransport;
   wait?: boolean | "latest";
   navigate?: boolean;
@@ -269,6 +270,13 @@ export interface WireDeps {
 const lockOf = ({ uid, key, from }: Pick<WireRequest, "uid" | "key" | "from">) =>
   screenKey(from, `${uid} ${key ?? ""}`);
 
+// The merge a request asks for, its header named in any case as the server reads it. Not
+// read through Headers, which throws on a name the send is yet to report.
+const mergeOf = (headers: Record<string, string> = {}): string | undefined =>
+  Object.entries(headers).find(
+    ([name]) => name.toLowerCase() === HEADER_MERGE.toLowerCase(),
+  )?.[1];
+
 // The hold a request has on its queue or on a zone. lose gives up one zone, or the whole
 // request when none is named, and path is where the page of the zone was as it left.
 interface Claim {
@@ -300,6 +308,15 @@ export class Wire {
   // row. Every request reports its answer here and every background or speculative one
   // holds back while it is open.
   readonly #breakers = new Map<string, [until: number, strikes: number]>();
+  // The number of the last send of each form that is over, as a refresh may replace the one
+  // its markup shows. It goes out again without an answer, or while the answered one leaves.
+  readonly #sent = new Map<
+    string | undefined,
+    [number: string, act?: Act | undefined]
+  >();
+  // The numbers with an answer, so a form that still shows one draws the next. One drawn
+  // here goes with its send instead, as no markup shows it and a page left open draws many.
+  readonly #spent = new Set<string | undefined>();
   /** Harness seam, absent from the shipped bundles: abort everything, drop all state. */
   declare _reset: () => void;
 
@@ -317,6 +334,8 @@ export class Wire {
       this.#busy.clear();
       this.#parseHooks.clear();
       this.#breakers.clear();
+      this.#sent.clear();
+      this.#spent.clear();
     };
   }
 
@@ -333,7 +352,7 @@ export class Wire {
     const baseType = contentType.replace(/;.*$/, "").trim();
     const hook = this.#parseHooks.get(baseType);
     const response = new Response(body, { headers: { "content-type": baseType } });
-    return hook === undefined ? JSON.parse(body) : hook(response, body);
+    return hook ? hook(response, body) : JSON.parse(body);
   }
 
   /** Whether a mutation of the same action and form instance is still in flight. */
@@ -371,7 +390,7 @@ export class Wire {
   backoff(url: string, attempt = 0): number {
     const origin = asUrl(url, this.#document.baseURI)?.origin ?? "";
     const open = (this.#breakers.get(origin)?.[0] ?? 0) - this.#clock.now();
-    return Math.max(open, attempt > 0 ? this.#jitter(attempt) : 0, 0);
+    return Math.max(open, attempt && this.#jitter(attempt), 0);
   }
 
   #jitter(attempt: number): number {
@@ -412,9 +431,9 @@ export class Wire {
     { signal, kind, headers, zone, speculative, plain, redirect }: Exchange,
   ): Promise<Response> {
     const target = sameOrigin(url, this.#document);
-    if (target === undefined) throw new TypeError("cross-origin request refused");
-    if (speculative && this.backoff(target) > 0) throw new Error("origin overloaded");
-    this.#before(url, "GET", kind, zone);
+    if (!target) throw new TypeError("cross-origin request refused");
+    if (speculative && this.backoff(target)) throw new Error("origin overloaded");
+    this.#before(url, "GET", kind, { zone });
     const response = await bounded(
       this.#fetch(target, {
         signal,
@@ -432,23 +451,16 @@ export class Wire {
     url: string,
     method: string,
     kind: RequestKind,
-    zone?: string,
-    uid?: string,
-    merge?: string,
+    intent: Record<string, string | undefined>,
+    targets: Element[] = [],
   ): void {
-    this.#deps.fire("partial:before-request", {
-      url,
-      method,
-      kind,
-      intent: { zone, uid, merge },
-    });
+    this.#deps.fire("partial:before-request", { url, method, kind, intent, targets });
   }
 
   /** Shape, queue or lock, send, and classify a single request. */
   async fetch(request: WireRequest): Promise<Outcome> {
     const safe =
-      request.abortable === true ||
-      SAFE_METHODS.has((request.method ?? "GET").toUpperCase());
+      !!request.abortable || SAFE_METHODS.has((request.method ?? "GET").toUpperCase());
     // What no visitor started takes no turn, so it never leads the page.
     const act = (safe ? request.turn : !request.background)
       ? this.#deps.leaves.act()
@@ -503,14 +515,14 @@ export class Wire {
   async #send(request: WireRequest, zones: string[], act?: Act): Promise<Outcome> {
     TEST: if (!this.#active()) return none("dropped");
     const target = sameOrigin(request.url, this.#document);
-    if (target === undefined)
+    if (!target)
       return this.#refuse(zones, request.url, "cross-origin request refused");
     const method = (request.method ?? "GET").toUpperCase();
     const safe = SAFE_METHODS.has(method);
     const lock = lockOf(request);
     const { from } = request;
     const layers = this.#deps.layers();
-    const reads = safe && request.zone !== undefined;
+    const reads = safe && request.zone;
     // Read now, so the reply of a submit closes the layer it came from.
     const page = from ? pageOf(from) : reads ? layers.showing(request.url) : undefined;
     const owner = reads
@@ -537,8 +549,11 @@ export class Wire {
     // which is for whatever is on screen as it leaves.
     if (page) locate();
     // An abortable POST (inline validation) queues like a safe GET, taking no lock.
+    const queued = safe || request.abortable;
     let unlock: (() => void) | undefined;
-    if (!safe && !request.abortable && request.uid !== undefined) {
+    // The number of an earlier send or of the markup, empty for one drawn here.
+    let again: string | false | undefined;
+    if (!queued && request.uid) {
       // A second submit is dropped while busy, so a double click sends one fetch.
       const busy = this.#busy.get(lock);
       if (busy) {
@@ -547,10 +562,12 @@ export class Wire {
           for (const resume of busy.splice(0)) resume(false);
         if (!(await new Promise<boolean>((resume) => busy.push(resume))))
           return none("dropped");
+        // Asked for before the one ahead of it ended, so it repeats no send.
+        if (request.form) again = "";
       }
       TEST: if (!this.#active()) return none("dropped");
       const waiters = busy ?? [];
-      if (!busy) this.#busy.set(lock, waiters);
+      this.#busy.set(lock, waiters);
       unlock = () => {
         const next = waiters.shift();
         if (next) next(true);
@@ -558,22 +575,17 @@ export class Wire {
       };
     }
     if (!page) locate();
-    const { queue } = request;
-    const background = request.background === true;
-    const queued = safe || request.abortable === true;
-    const entry =
-      queued && (queue ?? request.zone) !== undefined
-        ? new AbortController()
-        : undefined;
-    const claiming = queued && queue === undefined;
+    const { queue, background } = request;
+    const entry = queued && (queue ?? request.zone) ? new AbortController() : undefined;
+    const claiming = queued && !queue;
     const held = new Map<string, (fault?: string | null) => void>();
     // Give up one zone, or the whole request when none is named.
     const lose = (zone = ""): void => {
       held.get(zone)?.();
       held.delete(zone);
-      if (!zone || held.size === 0) entry?.abort();
+      if (!zone || !held.size) entry?.abort();
     };
-    if (entry && queue !== undefined) {
+    if (entry && queue) {
       const running = this.#claims.get(queue);
       if (background && running) return none("dropped");
       // Queued before a token wait, so a submit can still abort its own validation.
@@ -595,8 +607,8 @@ export class Wire {
     const isCurrent = (zone?: string): boolean => {
       TEST: if (!this.#active()) return false;
       return (
-        (zone === undefined || held.has(zone)) &&
-        entry?.signal.aborted !== true &&
+        (!zone || held.has(zone)) &&
+        !entry?.signal.aborted &&
         // A queue an element names is its own, so its answer goes with it, as that of an
         // inline validation does with a form a patch replaced or a layer took away.
         !(queue instanceof Element && !queue.isConnected) &&
@@ -604,6 +616,7 @@ export class Wire {
       );
     };
     let fault: string | null | undefined;
+    let number: string | undefined;
     try {
       for (const zone of zones) {
         const at = pages.get(zone) ?? page;
@@ -618,11 +631,11 @@ export class Wire {
         held.set(zone, markBusy([el], background));
         if (claiming) this.#claims.set(key, { lose, path });
       }
-      if (held.size === 0 && zones.length > 0) return none("dropped");
+      if (!held.size && zones.length) return none("dropped");
       // A background GET waits out an overload in its queue, so the poll ticks that find
       // it still waiting are dropped and the poller backs off with the breaker. What a
       // mutation carries is sent at once, as its lock would hold back a submit.
-      if (background && safe && this.backoff(target) > 0)
+      if (background && safe && this.backoff(target))
         try {
           await bounded(
             new Promise<void>((go) => this.#clock.setTimeout(go, this.backoff(target))),
@@ -636,7 +649,7 @@ export class Wire {
       let csrf = this.#deps.csrf.current();
       let outcome: Outcome | undefined;
       // A deferred token is fetched inside the lock, so a double submit fetches once.
-      if (!safe && csrf?.token === undefined && csrf?.url !== undefined) {
+      if (!safe && csrf?.token === undefined && csrf?.url) {
         const ensured = await this.#ensureCsrf();
         // Told apart by the header, as a DOMException is not an Error in every realm.
         if (ensured === null) outcome = none("error");
@@ -649,8 +662,25 @@ export class Wire {
           });
         }
       }
+      // The server runs an action once per number. A form without the field stays so.
+      const { body, form } = request;
+      const shown = body instanceof FormData && body.get(NUMBER_FIELD);
+      if (typeof shown === "string") {
+        const [kept, last] = this.#sent.get(form) ?? [];
+        // While the page leaves for the answer of a send, another press repeats that send.
+        again ??=
+          kept && (last?.going() || !this.#spent.has(kept))
+            ? kept
+            : !this.#spent.has(shown) && shown;
+        // The numbers this send passed over repeat no later one either.
+        if (!again) this.#spent.add(shown).add(kept);
+        (body as FormData).set(NUMBER_FIELD, (number = again || uid()));
+      }
       outcome ??= await this.#run(
-        request,
+        // A zone another request fills is not asked for, as its part would be dropped.
+        held.size < zones.length
+          ? { ...request, zone: [...held.keys()].join() }
+          : request,
         zones,
         target,
         method,
@@ -658,10 +688,23 @@ export class Wire {
         entry,
         isCurrent,
         { page, owner, pages },
+        // A zone may be lost to another request or replaced while this one waited.
+        targets.filter(
+          (el) => el.isConnected && isCurrent(el.getAttribute(ATTR_ZONE) ?? ""),
+        ),
         host,
         act,
       );
       fault = faultOf(outcome);
+      // A failure without a status, as of the network, is below no number.
+      const status = (outcome as { error?: { status?: unknown } }).error
+        ?.status as number;
+      if (number && form) {
+        if (!act?.running && (fault === null || status < 500))
+          if (again || act?.going()) this.#spent.add(number);
+          else number = "";
+        this.#sent.set(form, [number, act]);
+      }
       return outcome;
     } finally {
       unlock?.();
@@ -712,6 +755,7 @@ export class Wire {
     entry: AbortController | undefined,
     isCurrent: (zone?: string) => boolean,
     sender: Sender,
+    targets: Element[],
     host: string | undefined,
     act: Act | undefined,
   ): Promise<Outcome> {
@@ -720,40 +764,34 @@ export class Wire {
     // this point is dirty relative to the response it will receive.
     const snapshot = this.#deps.dirtySnapshot();
     const safe = SAFE_METHODS.has(method);
-    const quiet = safe || request.abortable === true;
+    const quiet = safe || request.abortable;
     this.#before(
       request.url,
       method,
-      safe && request.abortable !== true ? "zone" : "action",
-      request.zone,
-      request.uid,
-      request.headers?.[HEADER_MERGE],
+      safe && !request.abortable ? "zone" : "action",
+      { zone: request.zone, uid: request.uid, merge: mergeOf(request.headers) },
+      targets,
     );
     // One signal ends the request on its deadline or a supersede, armed after a tunnel.
     const deadline = new AbortController();
     let disarm = (): void => undefined;
     // A before-request listener may already have aborted the queue.
-    if (entry?.signal.aborted === true) deadline.abort();
+    if (entry?.signal.aborted) deadline.abort();
     entry?.signal.addEventListener("abort", () => deadline.abort(), { once: true });
     // Inside the try, since a caller's header name can be invalid and an abort or a
     // dropped connection can reject the body read after the headers arrived.
     let own: string | undefined;
     try {
       const headers = this.#headers(request, method, csrf);
-      // What the caller names itself stays.
-      const give = (name: string, value: string | undefined): string | undefined => {
-        if (value === undefined || headers.has(name)) return;
-        headers.set(name, value);
-        return value;
-      };
       if (!quiet) {
-        // A true mutation carries a ring id so the SSE bridge suppresses its own echo.
-        own = give(HEADER_REQUEST_ID, newId());
-        if (own !== undefined) this.#deps.echo.remember(own);
-        // The server runs an action once however often the transport resends its key.
-        if (request.uid !== undefined) give(HEADER_IDEMPOTENCY, newId());
+        // A true mutation carries a ring id so the SSE bridge suppresses its own echo. An
+        // id or an origin the caller names itself stays.
+        if (!headers.has(HEADER_REQUEST_ID)) {
+          headers.set(HEADER_REQUEST_ID, (own = uid()));
+          this.#deps.echo.remember(own);
+        }
         // Fired inside a layer, it names the page the server returns the visitor to.
-        give(HEADER_ORIGIN, host);
+        if (host && !headers.has(HEADER_ORIGIN)) headers.set(HEADER_ORIGIN, host);
       }
       const init: RequestInit = {
         method,
@@ -762,7 +800,7 @@ export class Wire {
         signal: deadline.signal,
         // The page a boundary is redirected to never learns its token.
         ...(request.boundaries && { redirect: "manual" }),
-        ...(request.body !== undefined && { body: request.body }),
+        body: request.body ?? null,
       };
       const tunneled =
         request.transport === "any" && method === "POST"
@@ -771,8 +809,8 @@ export class Wire {
               deadline.signal,
             )
           : undefined;
-      if (typeof tunneled === "string" && request.abortable !== true) {
-        if (own !== undefined) this.#deps.echo.forget(own);
+      if (typeof tunneled === "string" && !request.abortable) {
+        if (own) this.#deps.echo.forget(own);
         const failed = this.#fail(zones, {
           kind: "undelivered",
           url: request.url,
@@ -783,7 +821,7 @@ export class Wire {
       }
       disarm = this.arm(deadline);
       let reply = typeof tunneled === "object" ? tunneled : undefined;
-      if (reply === undefined) {
+      if (!reply) {
         const response = await bounded(
           request.send
             ? request.send(target, init, this.#fetch)
@@ -797,9 +835,10 @@ export class Wire {
       const redirected = opaque || reply.redirected;
       const where = url || target;
       this.#report(target, response);
+      if (act) act.running = response.headers.get(HEADER_FORM) === FORM_RUNNING;
       // A safe-GET response that a newer request superseded is dropped unreported.
       if (!isCurrent()) return none("dropped");
-      const navigates = request.boundaries === undefined && (redirected || safe);
+      const navigates = !request.boundaries && (redirected || safe);
       // A 409 on a safe method means an asset version mismatch with an empty body. The
       // runtime then loads the current URL and nothing else.
       if (response.status === 409 && safe && navigates)
@@ -810,9 +849,7 @@ export class Wire {
       const read = baseType === EVENT_STREAM ? this.#deps.reader() : undefined;
       // A mutation never navigates to its own endpoint, that would answer 405
       const foreign =
-        !crashed &&
-        hook === undefined &&
-        ((baseType !== CONTENT_TYPE && read === undefined) || redirected);
+        !crashed && !hook && ((baseType !== CONTENT_TYPE && !read) || redirected);
       if (foreign && (redirected || (response.status < 400 && navigates))) {
         // An unfollowed redirect hides its target, so the page itself loads again.
         const away = opaque ? undefined : where;
@@ -842,7 +879,7 @@ export class Wire {
               away = href;
               refusal = refused;
               if (request.navigate === false) return;
-              this.#leave(zones, href, act, quiet || refused);
+              this.#leave(zones, href, act, refused || quiet);
             },
             // The page a mutation answers from another release owes the load, so the
             // visit the mutation stopped is asked for first.
@@ -852,7 +889,7 @@ export class Wire {
             isCurrent,
             inspect,
           });
-          if (stale === true) return none("dropped");
+          if (stale) return none("dropped");
           nodes?.forEach(stamp);
           if (
             request.turn === "page" ||
@@ -860,14 +897,15 @@ export class Wire {
           )
             act?.land();
           const invalid = envelope.form?.valid === false;
+          const error: PartialError | undefined =
+            response.status < 400
+              ? undefined
+              : { kind: "http", status: response.status, body, zones };
           return {
-            status: invalid
-              ? "invalid"
-              : response.status < 400 && !refusal
-                ? "ok"
-                : "error",
+            status: invalid ? "invalid" : error || refusal ? "error" : "ok",
             applied: ok,
             envelope,
+            error,
             location: away,
             errors: invalid ? envelope.form.errors : undefined,
           };
@@ -875,7 +913,7 @@ export class Wire {
           return this.#fail(zones, { kind: "parse", body, error });
         }
       };
-      if (read !== undefined && !crashed)
+      if (read && !crashed)
         return await read(response, {
           signal: deadline.signal,
           open: () => {
@@ -895,24 +933,25 @@ export class Wire {
         if (foreign && navigates) this.#leave(zones, where, act, true);
         return failed;
       }
-      return await land(body, () =>
-        hook !== undefined ? hook(response, body) : JSON.parse(body),
-      );
+      return await land(body, () => (hook ? hook(response, body) : JSON.parse(body)));
     } catch (error) {
       // A request past its deadline may have committed, so its echo must refresh too.
       const reason = deadline.signal.reason as Error | undefined;
-      if (reason?.name === "TimeoutError") {
-        if (own !== undefined) this.#deps.echo.forget(own);
-        return this.#fail(zones, { kind: "timeout", url: request.url, error: reason });
-      }
+      const late = reason?.name === "TimeoutError";
       // An AbortError means the request was superseded, so nothing is reported.
       if (
-        (error instanceof Error && error.name === "AbortError") ||
-        entry?.signal.aborted === true
+        !late &&
+        ((error instanceof Error && error.name === "AbortError") ||
+          entry?.signal.aborted)
       )
         return none("dropped");
-      if (own !== undefined) this.#deps.echo.forget(own);
-      return this.#fail(zones, { kind: "network", error });
+      if (own) this.#deps.echo.forget(own);
+      return this.#fail(
+        zones,
+        late
+          ? { kind: "timeout", url: request.url, error: reason }
+          : { kind: "network", error },
+      );
     } finally {
       disarm();
     }
@@ -943,7 +982,7 @@ export class Wire {
         failed = this.#fail(zones, { kind: "network", error });
       },
     ) as boolean | undefined;
-    return failed ?? none(settled === true ? "ok" : "dropped");
+    return failed ?? none(settled ? "ok" : "dropped");
   }
 
   // Headers, not a plain record, so a caller writing a name in another case still
@@ -966,7 +1005,7 @@ export class Wire {
     const version = this.#deps.version();
     if (version) headers.set(HEADER_VERSION, version);
     headers.set(HEADER_PROTOCOL, `${PROTOCOL}`);
-    if (request.zone !== undefined) headers.set(HEADER_ZONE, request.zone);
+    if (request.zone) headers.set(HEADER_ZONE, request.zone);
     if (!SAFE_METHODS.has(method) && csrf?.token !== undefined)
       headers.set(csrf.header, csrf.token);
     return headers;

@@ -287,12 +287,12 @@ Reloading a boundary by its token
 ---------------------------------
 
 A client-trip boundary is not run during the page response.
-``next/defer/trip.py`` mints a token for its wrapper, and the browser sends it back as ``X-Next-Boundary``, in the query, or in a form field, as ``CARRIER`` says.
+``next/defer/trip.py`` mints a token for its wrapper, and the browser sends it back as ``X-Next-Boundary`` or in a form field, as ``CARRIER`` says.
 
 The request is a ``boundary`` kind of the lifecycle, and ``DeferParticipant`` in ``next/defer/lifecycle.py`` claims it.
 The path is short and stops early.
 
-1. The page is asked for its admission, its access rule and its guard steps, against a GET visit of the URL without the token field, and then the gate admits only the methods the reload answers and refuses a request another site sent.
+1. The page is asked for its admission, its access rule and its guard steps, against a GET visit of the URL as sent, and then the gate admits only the methods the reload answers and refuses a request another site sent.
 2. ``reload.answer`` reads the boundary ident from the request.
 3. ``redeem`` opens the token, finds the component the page resolves its claims to, and settles the claims against the URL, the user, and the binding.
 4. ``_authorize`` checks the permissions the token carries and the access rule of the component, and decodes the props with the limits of the token.

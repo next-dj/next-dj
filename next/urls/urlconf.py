@@ -54,7 +54,6 @@ class MountedPatterns(Sequence["URLPattern | URLResolver"]):
 
     def owner(self, entry: URLPattern | URLResolver) -> PageBackend | None:
         """Return the page backend that built `entry`, `None` for any other entry."""
-        del entry
         return None
 
     @override

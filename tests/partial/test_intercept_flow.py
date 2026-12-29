@@ -16,6 +16,7 @@ from next.deps import ContextReads
 from next.deps.objects import SCOPE_DEPENDENCY
 from next.diagnostics import reset_failure_logs
 from next.discovery import discover_page_registrations
+from next.forms.runs import NUMBER_FIELD_NAME, CacheFormRunBackend, RunRecord
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.intercept import Intercept, intercepts
 from next.pages import access as pages_access
@@ -76,14 +77,12 @@ _CONDITIONAL_GET = [
 
 
 def _shared_denial(request, exception=None) -> HttpResponse:
-    del request, exception
     response = HttpResponse("denied", status=403)
     response["Cache-Control"] = "public, max-age=600"
     return response
 
 
 def _shared_missing(request, exception=None) -> HttpResponse:
-    del request, exception
     response = HttpResponse("missing", status=404)
     response["Cache-Control"] = "public, max-age=600"
     return response
@@ -994,6 +993,23 @@ class TestForms:
         assert envelope.zone_targets() == ["peek"]
         assert "required" in envelope.html_for_zone("peek").lower()
         assert envelope.form_meta()["valid"] is False
+
+    def test_a_post_under_way_morphs_the_intercept_zone(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._modal(root, intercept="add")
+        monkeypatch.setattr(CacheFormRunBackend, "claim", lambda *_args: RunRecord())
+
+        with _mounted(root):
+            response = _client("adder").post_action(
+                "peek_note",
+                {"note": "hello", NUMBER_FIELD_NAME: "a" * 16},
+                origin="/photo/3/",
+                partial="peek",
+            )
+
+        assert response.status_code == 409
+        assert envelope_of(response).zone_targets() == ["peek"]
 
     def test_a_valid_post_with_no_result_morphs_the_intercept_zone(
         self, root: Path

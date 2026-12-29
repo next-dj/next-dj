@@ -1,13 +1,20 @@
 import asyncio
+from collections.abc import Iterator
 from datetime import timedelta
+from unittest import mock
 
 import pytest
 from asgiref.sync import sync_to_async
+from django.conf import settings
 from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
+from django.contrib.auth.models import AnonymousUser, User
+from django.contrib.auth.signals import user_logged_in, user_logged_out
 from django.contrib.sessions.backends.base import SessionBase
 from django.contrib.sessions.backends.cache import SessionStore as CacheStore
 from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.backends.signed_cookies import SessionStore as SignedStore
+from django.contrib.sessions.models import Session
+from django.http import HttpRequest
 from django.test import RequestFactory, override_settings
 from django.utils import timezone
 
@@ -19,14 +26,22 @@ from next.identity import (
     account_parts,
     account_subject,
     bind_user,
+    hand_session,
     hold_session,
+    in_cookie,
     live_store,
     request_session,
     request_subject,
     session_account,
-    store_class,
+    session_alive,
+    session_ended,
+    session_key,
+    session_store_class,
+    signings,
+    stored_session,
     subject_digest,
     view_session,
+    visitor_proofs,
 )
 from next.realtime import SessionBinding, SignedCookieBinding
 from next.realtime.binding import SUBJECT_SALT, opaque_subject
@@ -280,20 +295,154 @@ class TestViewSession:
         assert dict(SessionStore(key).items()) == {"seen": True, "more": 1}
 
 
-class TestStoreClass:
-    """The class of a session's store reads through every view over it."""
+@pytest.mark.parametrize(
+    ("session", "expected"),
+    [
+        (SignedStore(), True),
+        (SessionView(SessionView(SignedStore())), True),
+        (SessionView(CacheStore()), False),
+        (None, False),
+    ],
+    ids=["store", "views", "another-store", "none"],
+)
+def test_a_session_in_its_cookie_is_told_through_any_view(
+    session: object, *, expected: bool
+) -> None:
+    assert in_cookie(session) is expected
+
+
+class TestVisitorProofs:
+    """A visitor is told by a stored session or his user, then by his browser."""
+
+    def _request(self, *held: str) -> HttpRequest:
+        request = RequestFactory().post("/")
+        if "csrf" in held:
+            request.META["CSRF_COOKIE"] = "secret"
+        if "stored" in held:
+            request.session = CacheStore("k" * 32)
+        if "signed" in held:
+            request.session = SignedStore("signed-data")
+        if "new" in held:
+            request.session = CacheStore()
+        if "user" in held:
+            request.user = User(pk=7)
+        if "anonymous" in held:
+            request.user = AnonymousUser()
+        return request
 
     @pytest.mark.parametrize(
-        ("session", "expected"),
+        ("held", "proofs"),
         [
-            (SignedStore(), SignedStore),
-            (SessionView(SessionView(SignedStore())), SignedStore),
-            (None, type(None)),
+            ((), ()),
+            (("csrf",), ("csrf:secret",)),
+            (("stored", "user", "csrf"), (f"session:{'k' * 32}", "csrf:secret")),
+            (("signed", "user", "csrf"), ("user:7", "csrf:secret")),
+            (("signed", "anonymous", "csrf"), ("csrf:secret",)),
+            (("new", "user"), ("user:7",)),
         ],
-        ids=["store", "views", "none"],
+        ids=lambda value: "-".join(value) or "nothing",
     )
-    def test_it_names_the_store(self, session: object, expected: type) -> None:
-        assert store_class(session) is expected
+    def test_the_strongest_comes_first(
+        self, held: tuple[str, ...], proofs: tuple[str, ...]
+    ) -> None:
+        assert visitor_proofs(self._request(*held)) == proofs
+
+    def test_a_signed_session_names_its_user_without_loading_him(self) -> None:
+        request = self._request("csrf")
+        request.session = SignedStore()
+        request.session[SESSION_KEY] = "7"
+        request.session.save()
+        assert visitor_proofs(request) == ("user:7", "csrf:secret")
+        assert not hasattr(request, "user")
+
+    def test_a_view_over_the_session_proves_the_same(self) -> None:
+        request = self._request("stored")
+        view_session(request)
+        assert visitor_proofs(request) == (f"session:{'k' * 32}",)
+
+    @pytest.mark.parametrize(
+        ("held", "key"), [((), None), (("new",), None), (("stored",), "k" * 32)]
+    )
+    def test_the_key_is_read_without_a_load(
+        self, held: tuple[str, ...], key: str | None
+    ) -> None:
+        request = self._request(*held)
+        assert session_key(request) == key
+        assert not getattr(getattr(request, "session", None), "accessed", False)
+
+
+@pytest.mark.django_db()
+class TestHandSession:
+    """A repeat without a session gets the one its first press started, no other does."""
+
+    def _request(self, session: SessionStore, sent: str | None) -> HttpRequest:
+        request = RequestFactory().post("/")
+        request.session = session
+        if sent is not None:
+            request.COOKIES[settings.SESSION_COOKIE_NAME] = sent
+        return request
+
+    @pytest.mark.parametrize("sent", [None, "gone" * 8], ids=["no-cookie", "dead"])
+    @pytest.mark.parametrize("kind", [SessionStore, CacheStore])
+    def test_it_goes_over_what_the_request_wrote(
+        self, sent: str | None, kind: type[SessionStore]
+    ) -> None:
+        first = kind()
+        first.update({"order": 1, "visits": 1})
+        first.save()
+        request = self._request(kind(sent), sent)
+        request.session.update({"visits": 5, "started": 2})
+        hand_session(request, first.session_key)
+        assert isinstance(request.session, kind)
+        assert request.session.session_key == first.session_key
+        assert request.session.modified
+        held = {"order": 1, "visits": 1, "started": 2}
+        assert dict(request.session.items()) == held
+
+    @pytest.mark.parametrize("viewed", [False, True])
+    def test_a_live_session_stays_as_it_is(self, *, viewed: bool) -> None:
+        store = _stored(seen=True)
+        request = self._request(store, store.session_key)
+        session = view_session(request) if viewed else store
+        session["mine"] = 1
+        hand_session(request, _stored(order=1).session_key)
+        assert request.session is session
+        assert dict(session.items()) == {"seen": True, "mine": 1}
+        assert request.COOKIES[settings.SESSION_COOKIE_NAME] == store.session_key
+
+    def test_a_session_kept_in_its_cookie_is_left_to_django(self) -> None:
+        store = SignedStore("unsigned")
+        request = self._request(store, "unsigned")
+        hand_session(request, _stored(order=1).session_key)
+        assert request.session is store
+        assert not store.accessed
+        assert request.COOKIES[settings.SESSION_COOKIE_NAME] == "unsigned"
+
+    def test_a_request_without_a_session_keeps_none(self) -> None:
+        request = RequestFactory().post("/")
+        hand_session(request, _stored(seen=True).session_key)
+        assert not hasattr(request, "session")
+
+    @pytest.mark.parametrize("started", ["", "lost" * 8], ids=["none", "ended"])
+    @pytest.mark.parametrize("sent", [None, "gone" * 8], ids=["no-cookie", "dead"])
+    def test_with_none_to_give_the_cookie_is_left_alone(
+        self, sent: str | None, started: str
+    ) -> None:
+        request = self._request(SessionStore(sent), sent)
+        hand_session(request, started)
+        assert request.COOKIES == {}
+        assert session_ended(request) is (sent is not None)
+        assert signings(request) == 0
+        assert request.session.is_empty()
+
+
+def test_only_a_login_or_a_logout_counts_as_signing() -> None:
+    request = RequestFactory().post("/")
+    assert signings(request) == 0
+    assert not hasattr(request, "next")
+    for signal in (user_logged_in, user_logged_out):
+        signal.send(sender=User, request=request, user=mock.Mock(last_login=None))
+    assert signings(request) == 2
 
 
 class TestBindUser:
@@ -328,3 +477,67 @@ class TestLiveStore:
         assert live is not None
         assert live[1] is not None
         assert 0 < live[1] <= 90
+
+    @pytest.mark.django_db()
+    def test_a_stored_row_is_asked_for_its_deadline_alone(
+        self, django_assert_num_queries
+    ) -> None:
+        store = SessionStore()
+        store.create()
+        with django_assert_num_queries(2):
+            live = live_store(store.session_key)
+        assert live is not None
+        assert live[1] is not None
+
+
+@pytest.mark.django_db()
+@pytest.mark.parametrize("engine", ["db", "cached", "hidden"])
+class TestHashedRows:
+    """A store that keeps its rows under a hash of the key answers for them itself."""
+
+    @pytest.fixture(autouse=True)
+    def store(self, engine: str) -> Iterator[SessionBase]:
+        with override_settings(SESSION_ENGINE=f"tests.realtime.hashed.{engine}"):
+            store = session_store_class()()
+            store["note"] = "kept"
+            store.create()
+            yield store
+
+    def test_a_live_session_is_found_with_the_deadline_of_its_row(
+        self, store: SessionBase
+    ) -> None:
+        Session.objects.update(expire_date=timezone.now() + timedelta(seconds=30))
+        key = store.session_key
+        live = live_store(key)
+        assert live is not None
+        assert (live[0].session_key, live[0]["note"]) == (key, "kept")
+        assert 0 < live[1] <= 30
+        assert session_alive(key)
+        user, left = stored_session(key)
+        assert isinstance(user, AnonymousUser)
+        assert 0 < left <= 30
+
+    def test_a_deleted_row_ends_the_session(self, store: SessionBase) -> None:
+        Session.objects.all().delete()
+        assert live_store(store.session_key) is None
+        assert not session_alive(store.session_key)
+
+    def test_a_fixed_expiry_counts_down(self, store: SessionBase) -> None:
+        store.set_expiry(timezone.now() + timedelta(seconds=90))
+        store.save()
+        live = live_store(store.session_key)
+        assert live is not None
+        assert live[1] is not None
+        assert 0 < live[1] <= 90
+
+    def test_an_expired_session_is_gone(self, store: SessionBase) -> None:
+        store.set_expiry(timezone.now() - timedelta(seconds=1))
+        store.save()
+        assert live_store(store.session_key) is None
+        assert not session_alive(store.session_key)
+
+    def test_a_flushed_session_is_gone(self, store: SessionBase) -> None:
+        key = store.session_key
+        store.flush()
+        assert live_store(key) is None
+        assert stored_session(key) is None

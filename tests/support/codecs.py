@@ -29,7 +29,6 @@ class TextStreamCodec(PartialProtocolBackend):
 
     def stream_data(self, envelope: Envelope, meta: StreamMeta) -> str:
         """Carry the topic position as two lines of text."""
-        del envelope
         return f"seq={meta.seq}\n{meta.epoch}"
 
     def deserialize_envelope(self, body: bytes) -> Envelope:
@@ -42,7 +41,6 @@ class TextDataJsonCodec(JsonPartialProtocolBackend):
 
     def stream_data(self, envelope: Envelope, meta: StreamMeta) -> str:
         """Carry the topic position as two lines of text."""
-        del envelope
         return f"seq={meta.seq}\n{meta.epoch}"
 
 

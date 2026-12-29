@@ -164,6 +164,7 @@ See also
 
 .. seealso::
 
+   :doc:`run-a-job-that-must-not-be-lost` for a job, such as mail or a charge, that must run once the change is stored.
    :doc:`fan-out-across-processes-with-redis` for the shared broker the worker publishes to.
    :doc:`stream-live-updates-with-sse` for a page that fetches the current state after an event.
    :doc:`/content/ref/management` for the ``realtime`` command.

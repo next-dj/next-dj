@@ -346,19 +346,6 @@ describe("client-trip triggers", () => {
 });
 
 describe("boundary tokens", () => {
-  it.each(["query:_nb", "query"])(
-    "puts the token in the query string for the %s carrier",
-    async (carrier) => {
-      document.body.innerHTML = wrapper("b-1", `data-next-carrier="${carrier}"`);
-      const h = harness();
-      await h.fetch(byId("b-1"));
-      const [sent] = h.requests;
-      expect(sent!.url).toBe(resolved("/list/?q=1&_nb=tok-b-1"));
-      expect(sent!.headers).toEqual({ "X-Next-Zone": "b-1" });
-      expect(sent!.method).toBeUndefined();
-    },
-  );
-
   it("drops a boundary whose page address parses as no URL", async () => {
     document.body.innerHTML = wrapper("b-1");
     const h = harness();
@@ -367,8 +354,8 @@ describe("boundary tokens", () => {
     expect(h.requests).toEqual([]);
   });
 
-  it("posts the token as a form field for the body carrier", async () => {
-    document.body.innerHTML = wrapper("b-1", 'data-next-carrier="body:_nb"');
+  it.each(["body:_nb", "body"])("posts the token of a %s carrier", async (place) => {
+    document.body.innerHTML = wrapper("b-1", `data-next-carrier="${place}"`);
     const h = harness();
     await h.fetch(byId("b-1"));
     const [sent] = h.requests;
@@ -393,14 +380,14 @@ describe("boundary tokens", () => {
   });
 
   it.each([
-    ["a posted token", "body:_nb", "/list/?q=1"],
-    ["a query token", "query:_nb", "/list/?q=1&_nb=tok-b-1"],
-  ])("reloads the page itself once on a 409 to %s", async (_name, carrier, url) => {
+    ["a posted token", "body:_nb"],
+    ["a header token", "header:X-Next-Boundary"],
+  ])("reloads the page itself once on a 409 to %s", async (_name, carrier) => {
     document.body.innerHTML = wrapper("b-1", `data-next-carrier="${carrier}"`);
     const session = memorySession();
     const h = harness(() => failure(409), undefined, session);
     await h.fetch(byId("b-1"));
-    expect(h.requests[0]!.url).toBe(resolved(url));
+    expect(h.requests[0]!.url).toBe(resolved("/list/?q=1"));
     expect(h.reload).toHaveBeenCalledTimes(1);
     expect(session.get(LEFT)).toBe(`1\n${location.href}`);
     const reloaded = harness(() => failure(409), undefined, session);
@@ -418,6 +405,17 @@ describe("boundary tokens", () => {
     expect(byId("b-1").getAttribute("data-next-error")).toBe("forbidden");
     expect(byId("b-2").hasAttribute("data-next-error")).toBe(false);
     expect(h.reload).not.toHaveBeenCalled();
+  });
+
+  it.each([403, 409])("keeps what the envelope of a %i brought", async (status) => {
+    document.body.innerHTML = wrapper("b-1", LOAD);
+    const envelope = { version: "v1", ops: [], assets: [], form: null };
+    const h = harness(() => ({ ...failure(status), applied: true, envelope }));
+    h.scan();
+    await drain();
+    expect(h.requests).toHaveLength(1);
+    expect(h.reload).not.toHaveBeenCalled();
+    expect(byId("b-1").hasAttribute("data-next-error")).toBe(false);
   });
 
   it("reloads the page once for a refused automatic load, then shows the refusal", async () => {

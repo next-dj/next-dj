@@ -142,6 +142,11 @@ class TestMisfits:
                 ("TOKENS", "OPTIONS", "CARRIER"),
                 "'next.defer.BodyCarrier'",
             ),
+            (
+                {"TOKENS": {"OPTIONS": {"CARRIER": "query"}}},
+                ("TOKENS", "OPTIONS", "CARRIER"),
+                "'query'",
+            ),
             ({"TOKENS": {"BACKEND": ""}}, ("TOKENS", "BACKEND"), "''"),
             (
                 {"TOKENS": {"OPTIONS": {"MAX_AGE": -1}}},
@@ -178,7 +183,7 @@ class TestMisfits:
                 }
             },
             {"SERVER": {"BACKEND": "myapp.Probe", "OPTIONS": {"ANY": 1}}},
-            {"TOKENS": {"OPTIONS": {"CARRIER": "query", "MAX_AGE": 86_400 * 2}}},
+            {"TOKENS": {"OPTIONS": {"CARRIER": "header", "MAX_AGE": 86_400 * 2}}},
             {"TOKENS": {"OPTIONS": {"CARRIER": "body", "MAX_AGE": 1}}},
             {"EXECUTOR": {"PER_REQUEST": 1, "SQLITE": "parallel"}},
             {"EXECUTOR": {"BACKEND": "myapp.Executor", "OPTIONS": {"ANY": 1}}},

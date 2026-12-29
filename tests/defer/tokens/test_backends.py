@@ -799,9 +799,13 @@ class TestBackendContract:
         backend = stacked(CARRIER="body")
         assert isinstance(backend.carrier, BodyCarrier)
 
-    @pytest.mark.parametrize("name", ["next.defer.HeaderCarrier", "cookie", None])
+    @pytest.mark.parametrize(
+        "name", ["next.defer.HeaderCarrier", "cookie", "query", None]
+    )
     def test_a_carrier_the_client_lacks_is_refused(self, name) -> None:
-        with pytest.raises(ImproperlyConfigured, match="must be one of"):
+        with pytest.raises(
+            ImproperlyConfigured, match="must be one of 'header', 'body', got"
+        ):
             stacked(CARRIER=name)
 
     @pytest.mark.parametrize(

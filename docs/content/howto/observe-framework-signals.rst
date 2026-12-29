@@ -36,6 +36,8 @@ The framework emits these signals on hot rendering paths, so receivers stay sync
    from next.components.signals import component_rendered
    from next.forms.signals import (
        action_dispatched,
+       action_hook_failed,
+       action_refused,
        form_access_denied,
        form_validation_failed,
    )
@@ -68,6 +70,19 @@ The framework emits these signals on hot rendering paths, so receivers stay sync
    ) -> None:
        incr("forms.validation_failed", str(action_name))
 
+   @receiver(action_hook_failed)
+   def on_action_hook_failed(
+       action_name: str | None = None, event: str | None = None, **kwargs
+   ) -> None:
+       incr("forms.hook_failed", f"{action_name}:{event}")
+
+   @receiver(action_refused)
+   def on_action_refused(
+       action_name: str | None = None, error: object = None, **kwargs
+   ) -> None:
+       code = getattr(error, "code", None)
+       incr("forms.action_refused", f"{action_name}:{code}")
+
    @receiver(form_access_denied)
    def on_form_access_denied(
        action_name: str | None = None,
@@ -88,8 +103,15 @@ The framework emits these signals on hot rendering paths, so receivers stay sync
 
 The keyword names are fixed by the framework, and :doc:`/content/ref/signals` lists the payload of each signal.
 
+A failed submission reports its cause through a signal of its own, so each counter above measures one thing.
+``form_validation_failed`` counts invalid input alone, and an alert on its rate shows a broken form or a bot.
+``action_refused`` counts submissions the action refused after its form accepted them, repeats of a form that were turned away, wizard pages that were out of date, and wizard steps whose draft could not be saved.
+An audit log of failed submissions connects to both and to ``form_access_denied``.
+See :ref:`topics-forms-signals-action-refused` for the payload.
+``action_hook_failed`` counts a commit hook or a rollback hook that raised, which no response status shows.
+
 ``form_access_denied`` carries ``action_name``, ``uid``, ``request``, ``layer``, and ``reason``.
-It fires when the access rule of the page tree, the origin page, a dynamic permission hook, or a registered permission on the bound form denies a request, never on the static ``ActionGuard`` path, which makes it the signal to audit refused form submissions.
+It fires when the access rule of the page tree, the origin page, a dynamic permission hook, a registered permission on the bound form, or the body of the action denies a request, never on the static ``ActionGuard`` path, which makes it the signal to audit submissions the user may not make.
 See :ref:`topics-forms-signals-form-access-denied` for the full contract.
 
 ``page_access_denied`` carries ``file_path``, ``request``, ``status``, and ``reason``, one of ``"login"``, ``"permission"``, ``"guard"``, ``"not_found"``, and ``"bad_request"``.

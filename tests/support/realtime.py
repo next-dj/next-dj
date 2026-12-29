@@ -57,7 +57,6 @@ manual_schedule: Scheduler = partial(PresenceSchedule, threaded=False)
 
 def silent_schedule(announce: Callable[[str], object]) -> PresenceSchedule:
     """Build a presence schedule that queues windows and never announces them."""
-    del announce
     return PresenceSchedule(_unannounced, threaded=False)
 
 

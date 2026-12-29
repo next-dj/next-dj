@@ -165,9 +165,9 @@ describe("Wire headers", () => {
 
 describe("Wire mutation headers", () => {
   const POST = { url: "/_next/form/u1/", method: "POST", uid: "u1" } as const;
-  const NAMES = ["X-Next-Request-Id", "X-Next-Idempotency-Key", "X-Next-Origin"];
-  const sentWith = (h: Harness, at = 0): (string | null)[] => {
-    const headers = new Headers(h.calls[at]!.init.headers);
+  const NAMES = ["X-Next-Request-Id", "X-Next-Origin"];
+  const sentWith = (h: Harness): (string | null)[] => {
+    const headers = new Headers(h.calls[0]!.init.headers);
     return NAMES.map((name) => headers.get(name));
   };
   const text = expect.any(String) as unknown;
@@ -185,7 +185,7 @@ describe("Wire mutation headers", () => {
   it("names the host of the layer a mutation was sent from as its origin", async () => {
     const { h, from } = layered();
     await h.wire.fetch({ ...POST, from });
-    expect(sentWith(h)).toEqual([text, text, "/requests/"]);
+    expect(sentWith(h)).toEqual([text, "/requests/"]);
   });
 
   it.each([
@@ -194,43 +194,22 @@ describe("Wire mutation headers", () => {
   ])("names no origin on a mutation %s", async (_name, from) => {
     const { h } = layered();
     await h.wire.fetch({ ...POST, from });
-    expect(sentWith(h)).toEqual([text, text, null]);
+    expect(sentWith(h)).toEqual([text, null]);
   });
 
   it.each<[string, PartialRequest]>([
     ["a zone GET", { url: "/list/", zone: "z" }],
     ["a validation", { ...POST, abortable: true }],
-  ])(
-    "gives %s of a layer neither an id, a key nor an origin",
-    async (_name, request) => {
-      const { h, from } = layered();
-      await h.wire.fetch({ ...request, from });
-      expect(sentWith(h)).toEqual([null, null, null]);
-    },
-  );
-
-  it("keys each send of a form once, two submits under two keys", async () => {
+  ])("gives %s of a layer neither an id nor an origin", async (_name, request) => {
     const { h, from } = layered();
-    await Promise.all([
-      h.wire.fetch({ ...POST, from, wait: true }),
-      h.wire.fetch({ ...POST, from, wait: true }),
-    ]);
-    const keys = [0, 1].map((at) => sentWith(h, at)[1]);
-    expect(keys).toEqual([text, text]);
-    expect(keys[0]).not.toBe(keys[1]);
-  });
-
-  it("carries no idempotency key without a uid to run once", async () => {
-    const { h, from } = layered();
-    await h.wire.fetch({ url: "/x/", method: "POST", from });
-    expect(sentWith(h)).toEqual([text, null, "/requests/"]);
+    await h.wire.fetch({ ...request, from });
+    expect(sentWith(h)).toEqual([null, null]);
   });
 
   it.each([
-    ["X-Next-Request-Id", ["mine", text, "/requests/"]],
-    ["x-next-idempotency-key", [text, "mine", "/requests/"]],
-    ["X-Next-Origin", [text, text, "mine"]],
-  ])("keeps the %s of the caller and gives the others", async (name, wanted) => {
+    ["X-Next-Request-Id", ["mine", "/requests/"]],
+    ["x-next-origin", [text, "mine"]],
+  ])("keeps the %s of the caller and gives the other", async (name, wanted) => {
     const { h, from } = layered();
     await h.wire.fetch({ ...POST, from, headers: { [name]: "mine" } });
     expect(sentWith(h)).toEqual(wanted);
@@ -241,7 +220,7 @@ describe("Wire mutation headers", () => {
     const send = vi.fn<SendAdapter>(async () => envelopeResponse(ENVELOPE));
     await h.wire.fetch({ ...POST, from, send });
     const headers = new Headers(send.mock.calls[0]![1].headers);
-    expect(NAMES.map((name) => headers.get(name))).toEqual([text, text, "/requests/"]);
+    expect(NAMES.map((name) => headers.get(name))).toEqual([text, "/requests/"]);
   });
 });
 
@@ -330,18 +309,14 @@ describe("Wire classification", () => {
   });
 
   it.each([409, 403])(
-    "leaves a %i to a boundary reload instead of navigating to its token url",
+    "leaves a %i to a boundary reload instead of navigating to its url",
     async (status) => {
       document.body.innerHTML = '<div data-next-boundary="b1"></div>';
       const h = makeWire(async () =>
-        envelopeResponse("", { status, type: "text/plain", url: "/here/?_nb=t" }),
+        envelopeResponse("", { status, type: "text/plain", url: "/here/" }),
       );
       const boundaries = [document.querySelector("[data-next-boundary]")!];
-      const outcome = await h.wire.fetch({
-        url: "/here/?_nb=t",
-        queue: "b1",
-        boundaries,
-      });
+      const outcome = await h.wire.fetch({ url: "/here/", queue: "b1", boundaries });
       expect(outcome).toMatchObject({
         status: "error",
         error: { kind: "http", status },
@@ -878,10 +853,11 @@ describe("Wire outcomes", () => {
 
   it("resolves an envelope answered with a client error as an error", async () => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE, { status: 422 }));
-    await expect(h.wire.fetch(POST)).resolves.toMatchObject({
+    await expect(h.wire.fetch({ ...POST, zone: "a, b" })).resolves.toMatchObject({
       status: "error",
       applied: true,
       envelope: JSON.parse(ENVELOPE),
+      error: { kind: "http", status: 422, body: ENVELOPE, zones: ["a", "b"] },
     });
     expect(h.dispatched.some((d) => d.event === "partial:error")).toBe(false);
   });
@@ -1649,9 +1625,20 @@ describe("Wire before-request", () => {
     expect(ev!.detail.kind).toBe("zone");
   });
 
-  it("names the merge an answer that adds rows asks for", async () => {
+  it("hands over the zones and boundaries on screen the request fills", async () => {
+    document.body.innerHTML =
+      '<p data-next-zone="a"></p><p data-next-zone="b"></p><p data-next-boundary="c"></p>';
+    const [a, b, c] = document.querySelectorAll("p");
+    const layers = { resolveZone: zoneIn };
+    const h = makeWire(async () => envelopeResponse(ENVELOPE), { layers });
+    await h.wire.fetch({ url: "/list/", zone: "a, b,gone", boundaries: [c!] });
+    const ev = h.dispatched.find((d) => d.event === "partial:before-request");
+    expect(ev!.detail.targets).toEqual([c, a, b]);
+  });
+
+  it.each(["X-Next-Merge", "x-next-merge"])("names the merge of %s", async (name) => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
-    const headers = { "X-Next-Merge": "append" };
+    const headers = { [name]: "append" };
     await h.wire.fetch({ url: "/list/", zone: "z,z-more", headers });
     await h.wire.fetch({ url: "/list/", zone: "z" });
     const intents = h.dispatched
@@ -1767,26 +1754,6 @@ describe("Wire echo request id", () => {
     });
     expect(header(h.calls, HEADER_REQUEST_ID)).toBeNull();
     expect(h.remembered).toEqual([]);
-  });
-
-  it("falls back to a timestamp id when crypto.randomUUID is absent", async () => {
-    const original = globalThis.crypto;
-    Object.defineProperty(globalThis, "crypto", {
-      value: { randomUUID: undefined },
-      configurable: true,
-    });
-    try {
-      const h = withRemember(async () => envelopeResponse(ENVELOPE));
-      await h.wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
-      const stamped = header(h.calls, HEADER_REQUEST_ID);
-      expect(stamped).toMatch(/^\d+-[a-z0-9]+$/);
-      expect(h.remembered).toEqual([stamped]);
-    } finally {
-      Object.defineProperty(globalThis, "crypto", {
-        value: original,
-        configurable: true,
-      });
-    }
   });
 
   it("keeps a caller-supplied request id over a fresh one", async () => {
@@ -1952,7 +1919,7 @@ describe("Wire and the leaves of the page", () => {
     Object.defineProperties(response, {
       type: { value: "opaqueredirect" },
       status: { value: 0 },
-      url: { value: `${location.origin}/p/?_nb=token` },
+      url: { value: `${location.origin}/p/` },
     });
     return response;
   }
@@ -2441,6 +2408,41 @@ describe("Wire WebSocket tunnel", () => {
     const headers = new Headers(init.headers);
     expect(headers.get("X-CSRFToken")).toBe("tok");
     expect(headers.get(HEADER_REQUEST_ID)).toMatch(/.+/);
+  });
+
+  it("sends an action of a script under the number the script names", async () => {
+    const h = makeWire(async () => envelopeResponse(ENVELOPE));
+    const body = new FormData();
+    body.set("_next_form_number", "named-by-the-script");
+    const sent: unknown[] = [];
+    for (let press = 0; press < 2; press++) {
+      await h.wire.fetch({ ...post, body });
+      sent.push(body.get("_next_form_number"));
+    }
+    expect(h.calls).toHaveLength(2);
+    expect(sent).toEqual(["named-by-the-script", "named-by-the-script"]);
+  });
+
+  it("sends a form the socket hands back under the number the socket had", async () => {
+    const runs: unknown[] = [];
+    const take = ({ body }: RequestInit): void =>
+      void runs.push((body as FormData).get("_next_form_number"));
+    const h = makeWire(
+      async (_url, init) => {
+        take(init);
+        return envelopeResponse(ENVELOPE);
+      },
+      {
+        tunnel: async (_target, init) => {
+          take(init);
+          return undefined;
+        },
+      },
+    );
+    const body = new FormData();
+    body.set("_next_form_number", "");
+    await h.wire.fetch({ ...post, body, form: "u1" });
+    expect(runs).toEqual([expect.stringMatching(/^[0-9-]{16,}$/), runs[0]]);
   });
 
   it.each([
@@ -3350,6 +3352,8 @@ describe("Wire background requests", () => {
     const tick = h.wire.fetch({ url: "/p/", zone: "a,b", background: true });
     expect(signals).toHaveLength(2);
     expect(signals[0]!.aborted).toBe(false);
+    expect(new Headers(h.calls[1]!.init.headers).get("X-Next-Zone")).toBe("b");
+    expect(h.dispatched.at(-1)!.detail.intent).toEqual({ zone: "b" });
     replies[1]!(envelopeResponse(ENVELOPE));
     await tick;
     const polled = h.options[0]!.isCurrent;
@@ -3750,7 +3754,8 @@ describe("Wire exchange", () => {
           url: "/m/",
           method: "GET",
           kind: "prefetch",
-          intent: { zone: "sheet", uid: undefined },
+          intent: { zone: "sheet" },
+          targets: [],
         },
       },
     ]);
@@ -3831,6 +3836,24 @@ describe("Wire overload breaker", () => {
     expect(h.wire.backoff("/any/")).toBe(1000);
     vi.advanceTimersByTime(1000);
     expect(h.wire.backoff("/any/")).toBe(0);
+  });
+
+  it("hands over no zone a waiting tick lost or the page replaced", async () => {
+    document.body.innerHTML =
+      '<p data-next-zone="a"></p><p data-next-zone="b"></p><p data-next-zone="c"></p>';
+    const [, b, c] = document.querySelectorAll("p");
+    const replies = [busy(429, { "Retry-After": "5" })];
+    const h = makeWire(async () => replies.pop() ?? envelopeResponse(ENVELOPE), {
+      layers: { resolveZone: zoneIn },
+    });
+    await h.wire.fetch({ url: "/p/", zone: "z" });
+    const tick = h.wire.fetch({ url: "/p/", zone: "a,b,c", background: true });
+    await h.wire.fetch({ url: "/p/?q=1", zone: "a" });
+    b!.replaceWith(b!.cloneNode());
+    await vi.advanceTimersByTimeAsync(5000);
+    await tick;
+    const sent = h.dispatched.filter((d) => d.event === "partial:before-request");
+    expect(sent.at(-1)!.detail).toMatchObject({ url: resolved("/p/"), targets: [c] });
   });
 
   it("reads a Retry-After that names a date", async () => {

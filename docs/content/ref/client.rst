@@ -191,8 +191,10 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        The initial seed counts as one large delta, so it lists every seeded key.
        An island reads ``changed`` to skip a re-render triggered by a foreign key.
    * - ``partial:before-request``
-     - ``{url, method, kind, intent}``, where ``intent`` is ``{zone?, uid?, merge?}``.
+     - ``{url, method, kind, intent, targets}``, where ``intent`` is ``{zone?, uid?, merge?}``.
+       ``zone`` names the zones the request asks for, without the ones a poll left to another request that already fills them.
        ``merge`` is ``"append"`` or ``"prepend"`` when the answer adds rows to the zone, as the link of ``{% more %}`` asks for.
+       ``targets`` lists the zone and boundary elements on screen that the request fills, so a zone of the same name on another page is not among them, and is empty for router traffic.
        ``url`` is the absolute URL the request goes to, resolved against the page when the runtime read it.
        ``kind`` names what the request is, one of ``"zone"`` (a zone read), ``"action"`` (a form or action submit), ``"navigation"`` (a router page request), ``"prefetch"`` (a speculative link request), ``"routes"`` (the route table fetched at boot), and ``"document"`` (a plain document request).
        A listener that cares about interactions filters on ``"zone"`` and ``"action"``, since the other kinds are router traffic.
@@ -228,7 +230,9 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
      - ``{form, submitter}``, as the runtime takes over the submit of a ``data-next-action`` form, or ``Next.partial.submit(form)`` sends one, and marks it pending.
        ``submitter`` is the button that submitted it, or ``null``.
    * - ``partial:submit-end``
-     - ``{form, submitter, status}``, once that request settled and the marks came off, ``status`` being the ``status`` of its ``Outcome``.
+     - The `Outcome`_ of that request with ``form`` and ``submitter`` beside its fields, once the request settled and the pending marks came off.
+       ``error`` holds the failure when the runtime has one, and ``applied`` is ``false`` beside the status ``ok`` when an op of the answer failed.
+       ``form`` is the form that was sent, which a patch may have taken out of the document since.
    * - ``next:stream-state``
      - ``{url, transport, state, code?}``, on every change of a stream connection, see `Connection state events`_.
    * - ``next:stream-gap``
@@ -372,6 +376,9 @@ The partial surface
        Its lock is the page it sits on and its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``.
        A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, background?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
        The body gains ``_next_form_origin`` with the page of ``from``, or the current path and query without it, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.
+       A form goes out under its ``_next_form_number``, and the runtime draws a number for an empty field.
+       A send that got no answer keeps its number for the next press, and so does one whose answer has the page on its way to another address, see :ref:`topics-forms-actions-repeats`.
+       A ``SubmitAction`` carries no number unless its ``data`` names ``_next_form_number``, and an empty value there gets a new one, so an action that must run once names it.
        ``from`` is the element the action is fired from, and it names the page of the sender as in a ``WireRequest``, see `WireRequest fields`_.
        A ``from`` inside a modal layer stamps the ``X-Next-Origin`` host the way a ``<form>`` in that layer does, so a redirect back returns the user to the host, see :doc:`/content/ref/forms`.
        A submit while the lock is held waits for it, and the waiting submits run one by one in the order they were made, so three quick creates send three requests.
@@ -452,7 +459,7 @@ WireRequest fields
        An element also ends its queue as it leaves the document, so a late answer is dropped.
    * - ``headers``
      - Extra request headers.
-       A mutation keeps the ``X-Next-Request-Id``, ``X-Next-Idempotency-Key``, and ``X-Next-Origin`` given here in place of the ones the runtime sets.
+       A mutation keeps the ``X-Next-Request-Id`` and ``X-Next-Origin`` given here in place of the ones the runtime sets.
    * - ``body``
      - The request body, a ``BodyInit``.
    * - ``abortable``
@@ -510,7 +517,7 @@ The promise never rejects, and the usual ``partial:before-request``, ``partial:a
    * - ``"invalid"``
      - The envelope's form meta is invalid, and ``errors`` holds its field errors.
    * - ``"error"``
-     - The request fired ``partial:error``, kept in ``error``, or an envelope came back with a status of 400 or above, or the CSRF chunk failed to load.
+     - The request fired ``partial:error``, kept in ``error``, or an envelope came back with a status of 400 or above, or the CSRF chunk failed to load, which leaves ``error`` unset.
        An action the server refused with a redirect, such as one sent after the session ended, resolves ``error`` too, with the login page in ``location`` and ``error`` unset.
    * - ``"dropped"``
      - The request was never answered for this caller, since the lock dropped it, a newer submit of the same ``key`` replaced it, newer requests took over its queue or all of its zones, a ``background`` request found them taken, every element it filled left the document or sat in a closed layer, or the form of an inline validation left the document.
@@ -520,6 +527,8 @@ The promise never rejects, and the usual ``partial:before-request``, ``partial:a
 ``applied`` is the ``ok`` of the matching ``partial:applied``, true once every op ran, and false when an op failed, the page refused the envelope in ``partial:before-apply``, a version mismatch reloaded the page, or no envelope came back.
 A mount callback or a script that throws after the ops still settles the outcome with ``applied`` false and frees the lock, and the error itself propagates to the page.
 A header name the browser refuses fires ``partial:error`` of kind ``network`` and sends nothing, and a ``SubmitAction`` whose ``data`` cannot be read resolves as ``error`` with that ``network`` error in ``error`` and fires nothing.
+An envelope with a status of 400 or above applies its ops like any other and sets ``error`` to the ``http`` kind, beside the status ``invalid`` too.
+It fires no ``partial:error``, since the server answered with what the page shows.
 ``envelope`` is the parsed envelope whenever one came back, and ``boundaries`` lists the ids of the boundaries a streamed reply filled.
 ``location`` is the absolute URL a redirect or a ``visit`` names, set whether or not the page leaves for it, so a create sent with ``navigate: false`` reads the id of the new row from it.
 It is ``undefined`` for a redirected request that names ``boundaries``, since the browser hides the target of a redirect it does not follow.
@@ -853,6 +862,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
      - The triggers intercept a submit and lock on the uid, and the applier resolves a ``form`` target by it.
        The triggers listen in the bubble phase, so a submit a handler of the form cancelled stays cancelled, and one that a handler stops from propagating posts natively.
        A submitter's ``formaction`` replaces the URL, and a ``formmethod`` other than ``post`` or a ``formtarget`` or form ``target`` naming another browsing context leaves the submit to the browser.
+       A submit into another browsing context goes out without ``_next_form_number``, see :ref:`topics-forms-templates-target`.
    * - ``data-next-transport``
      - ``{% form %}``, from the transport of the action
      - The triggers, which let the submit and the inline validation of the form ride the open WebSocket when the action is declared ``transport="any"``, see :ref:`topics-forms-actions-transport`.
@@ -941,6 +951,11 @@ The remaining names carry both authors, written by a template tag parameter, on 
      - The runtime
      - The fetch layer, which keeps ``aria-busy`` on a form that still carries it once a request releases the form.
        The triggers write it on a ``data-next-action`` form and on the button that submitted it while the submission is in flight, beside ``aria-busy="true"`` on the form, see :ref:`topics-forms-templates-submission-state`.
+   * - ``data-next-state``, ``data-next-error``
+     - The runtime on a form, the server and the runtime on a boundary
+     - A stylesheet, which shows that a submission failed.
+       The triggers write ``error`` and the cause, ``network``, ``timeout``, or ``error``, on a form whose submission ended with the status ``error``, see :ref:`topics-forms-templates-failed-submission`.
+       `Boundary attributes`_ lists the values of a boundary.
    * - ``data-next-dialog``
      - The runtime
      - The fetch layer, which reads the name of the layer a request is sent from for its lock and its zones, and the layer stack, which finds the page of a target and the layer a ``data-next-close`` zone closes.
@@ -1041,6 +1056,7 @@ The build emits no type declarations and the installed package holds no TypeScri
        method: string;
        kind: RequestKind;
        intent: { zone?: string; uid?: string; merge?: string };
+       targets: readonly Element[];
      };
      "partial:before-apply": BeforeApply;
      "partial:applied": {
@@ -1055,10 +1071,9 @@ The build emits no type declarations and the installed package holds no TypeScri
      "partial:layer-accepted": { result: unknown };
      "partial:layer-dismissed": { reason: string };
      "partial:submit-start": { form: HTMLFormElement; submitter: HTMLElement | null };
-     "partial:submit-end": {
+     "partial:submit-end": Outcome & {
        form: HTMLFormElement;
        submitter: HTMLElement | null;
-       status: string;
      };
      "next:stream-gap": { topic: string; from: number; to: number };
      "next:stream-state": {

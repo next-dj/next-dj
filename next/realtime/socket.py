@@ -282,7 +282,6 @@ class TopicSocket:
 
         Later messages wait in the subscription, passed so an override can read it.
         """
-        del subscription
         cursors = {
             topic: cursor
             for topic, cursor in self.cursor.items()

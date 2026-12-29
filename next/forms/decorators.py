@@ -9,16 +9,15 @@ from next.introspect import defining_file
 from next.transactions import AtomicMode, AtomicOverride
 
 from .backends import ActionRegistration
-from .base import Form, compute_scope, is_self_registered, meta_atomic
+from .base import Form, action_options, compute_scope, is_self_registered
 from .guards import ActionGuard, build_action_guard, form_guard, joined_guard
 from .manager import form_action_manager
-from .registration import checked_atomic, registration_diagnostics
-from .transport import Transport, checked_transport
+from .registration import registration_diagnostics
+from .transport import Transport
 from .uid import resolved_path
 
 
 _VALID_SCOPES = ("page", "shared")
-_FROM_FORM: Final = object()
 
 
 class _ActionOptions(TypedDict, total=False):
@@ -30,6 +29,7 @@ class _ActionOptions(TypedDict, total=False):
     permission_required: str | Iterable[str] | None
     public: bool
     requires_runtime: bool
+    repeatable: bool
     transport: Transport
     atomic: AtomicMode | AtomicOverride | None
 
@@ -58,47 +58,35 @@ class _HandlerSpec:
     """Bundle of @action options threaded into one registration."""
 
     name: str
-    scope: str | None = None
-    form_class: "type[Form] | Callable[..., Any] | None" = None
+    options: _ActionOptions
     guard: ActionGuard | None = None
-    public: bool = False
-    requires_runtime: bool = False
-    transport: Transport = "http"
-    atomic: object = _FROM_FORM
-
-
-def _atomic_of(spec: _HandlerSpec, owner: str) -> AtomicOverride | None:
-    """Return the `atomic=` of `spec`, else the `Meta.atomic` of its form class."""
-    if spec.atomic is not _FROM_FORM:
-        return checked_atomic(spec.atomic, owner)
-    if isinstance(spec.form_class, type):
-        return meta_atomic(spec.form_class)
-    return None
 
 
 def _register_handler(
     func: Callable[..., Any], file_path: str, spec: _HandlerSpec
 ) -> None:
     """Validate the scope override and forward one registration to the manager."""
-    if spec.scope is not None and spec.scope not in _VALID_SCOPES:
+    options = spec.options
+    scope, form_class = options.get("scope"), options.get("form_class")
+    if scope is not None and scope not in _VALID_SCOPES:
         registration_diagnostics.invalid_action_scope.append(
-            (func.__qualname__, str(spec.scope))
+            (func.__qualname__, str(scope))
         )
         return
-    owner = f"@action {func.__qualname__!r}"
-    transport = checked_transport(spec.transport, owner)
+    runs = action_options(form_class, options, f"@action {func.__qualname__!r}")
     form_action_manager.register_action(
         ActionRegistration(
             name=spec.name,
             file_path=resolved_path(file_path),
-            scope=spec.scope if spec.scope is not None else compute_scope(file_path),
+            scope=compute_scope(file_path) if scope is None else scope,
             handler=func,
-            form_class=spec.form_class,
+            form_class=form_class,
             guard=spec.guard,
-            public=spec.public,
-            requires_runtime=spec.requires_runtime,
-            transport=transport,
-            atomic=_atomic_of(spec, owner),
+            public=options.get("public", False),
+            requires_runtime=runs.requires_runtime,
+            repeatable=runs.repeatable,
+            transport=runs.transport,
+            atomic=runs.atomic,
         )
     )
 
@@ -115,6 +103,7 @@ def action[C: Callable[..., Any]](
     permission_required: str | Iterable[str] | None = None,
     public: bool = False,
     requires_runtime: bool = False,
+    repeatable: bool = False,
     transport: Transport = "http",
     atomic: AtomicMode | AtomicOverride | None = None,
 ) -> Callable[[C], C]: ...
@@ -130,9 +119,8 @@ def action(
         _record_class_misuse(name)
         return name
     if isinstance(name, types.FunctionType):
-        _register_handler(
-            name, str(defining_file(name)), _HandlerSpec(name=name.__name__)
-        )
+        spec = _HandlerSpec(name.__name__, options)
+        _register_handler(name, str(defining_file(name)), spec)
         return name
     form_class = options.get("form_class")
     if isinstance(form_class, type) and is_self_registered(form_class):
@@ -155,20 +143,9 @@ def action(
         if isinstance(func, type):
             _record_class_misuse(func)
             return func
-        _register_handler(
-            func,
-            str(defining_file(func)),
-            _HandlerSpec(
-                name=action_name if action_name is not None else func.__name__,
-                scope=options.get("scope"),
-                form_class=form_class,
-                guard=guard,
-                public=options.get("public", False),
-                requires_runtime=options.get("requires_runtime", False),
-                transport=options.get("transport", "http"),
-                atomic=options.get("atomic", _FROM_FORM),
-            ),
-        )
+        named = action_name if action_name is not None else func.__name__
+        spec = _HandlerSpec(named, options, guard)
+        _register_handler(func, str(defining_file(func)), spec)
         return func
 
     return decorator

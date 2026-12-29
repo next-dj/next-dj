@@ -9,7 +9,6 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Final, Protocol
-from urllib.parse import unquote_plus
 
 from django.conf import settings
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseNotAllowed
@@ -70,7 +69,6 @@ from .tokens import (
     decode_props,
     url_pairs,
 )
-from .tokens.carrier import FIELD
 from .tokens.claims import Pairs
 from .tokens.settings import override_profile
 from .trip import mint
@@ -388,18 +386,9 @@ def _authorize(
     return props, None
 
 
-def fieldless(raw: str) -> str:
-    """Return a raw query string without the token field, every other pair as sent."""
-    if FIELD not in unquote_plus(raw):
-        return raw
-    return "&".join(
-        pair for pair in raw.split("&") if unquote_plus(pair.partition("=")[0]) != FIELD
-    )
-
-
-def visit_url(request: HttpRequest) -> str:
-    """Return the URL a reload visits, the path of `request` less the token field."""
-    return "?" + fieldless(request.META.get("QUERY_STRING", ""))
+def page_address(request: HttpRequest) -> str:
+    """Return the URL a reload visits, the path of `request` under its query as sent."""
+    return f"?{request.META.get('QUERY_STRING', '')}"
 
 
 def answer(
@@ -407,7 +396,7 @@ def answer(
 ) -> HttpResponseBase:
     """Answer a reload of one boundary, the page admission already passed.
 
-    The component renders against a GET visit of the URL, which carries no token field.
+    The component renders against a bodiless GET visit, which carries no token.
     """
     ident = _addressed(request)
     if ident is None:
@@ -425,7 +414,7 @@ def answer(
     collector = AssetCollector(bundle_url=get_asset_manager().chunk_url)
     trip = TripInput(info, _mode(info), props, claims.perms)
     renderer = isolated_renderer(info, page_path, trip)
-    here = Visit(visit_url(request), request.resolver_match)
+    here = Visit(page_address(request), request.resolver_match)
     with visiting(request, here) as visit:
         context = _context(visit, collector, page_path)
         with streamable(request) as block, wrapping(ident):
@@ -487,12 +476,11 @@ __all__ = [
     "RETRY_WITH",
     "answer",
     "expired",
-    "fieldless",
     "methods",
     "not_allowed",
+    "page_address",
     "page_components",
     "private",
     "redeem",
     "refused",
-    "visit_url",
 ]

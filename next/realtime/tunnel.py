@@ -260,7 +260,6 @@ class DjangoTunnel:
 
         An app still running after a disconnect keeps its slot of `CONCURRENCY`.
         """
-        del connection
         prepared = self.refuse(request) or self._prepare(request)
         if isinstance(prepared, Refusal):
             return prepared

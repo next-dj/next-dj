@@ -62,7 +62,6 @@ class LiteralAssetBackend(AssetBackend):
 
     def register_file(self, source_path: Path, logical_name: str, kind: str) -> str:
         """Return the URL the logical name spells without asking storage."""
-        del source_path
         return f"/literal/{logical_name}{default_kinds.extension(kind)}"
 
 

@@ -48,7 +48,6 @@ class AssetBackend(ABC):
 
         Override it to apply a per-request scheme such as a per-tenant prefix.
         """
-        del request
         return url
 
     def resolve_url(self, reference: str) -> str:
@@ -141,7 +140,6 @@ class StaticFilesBackend(AssetBackend):
 
         The `request` argument holds the contract and the default backend ignores it.
         """
-        del request
         return self._css_tag.format(url=escape(str(url)), nonce_attr=nonce_attr(nonce))
 
     def render_script_tag(
@@ -151,7 +149,6 @@ class StaticFilesBackend(AssetBackend):
 
         The `request` argument holds the contract and the default backend ignores it.
         """
-        del request
         return self._js_tag.format(url=escape(str(url)), nonce_attr=nonce_attr(nonce))
 
     def render_module_tag(
@@ -161,7 +158,6 @@ class StaticFilesBackend(AssetBackend):
 
         The `request` argument holds the contract and the default backend ignores it.
         """
-        del request
         return self._module_tag.format(
             url=escape(str(url)), nonce_attr=nonce_attr(nonce)
         )

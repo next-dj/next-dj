@@ -50,7 +50,7 @@ export function readCsrf(value: unknown): CsrfPayload | undefined {
   if (header === undefined) return undefined;
   if (token !== undefined) return { header, token };
   if (url === undefined) return undefined;
-  return cookie === undefined ? { header, url } : { header, url, cookie };
+  return { header, url, cookie };
 }
 
 /** Fetch a token from a same-origin endpoint, the function the csrf chunk exports. */

@@ -46,6 +46,7 @@ class WindowFilterForm(Form):
 
     class Meta:
         public = True
+        repeatable = True
 
     @classmethod
     def get_initial(cls, request: HttpRequest) -> dict[str, str]:
@@ -79,6 +80,7 @@ class AutoRefreshForm(Form):
 
     class Meta:
         public = True
+        repeatable = True
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
         """Put the choice in the address and morph the totals and the picker for it."""
@@ -99,6 +101,7 @@ class PulseForm(Form):
 
     class Meta:
         public = True
+        repeatable = True
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
         """Publish at once, since the pulse writes nothing a commit would guard."""

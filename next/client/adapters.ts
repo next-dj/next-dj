@@ -26,6 +26,35 @@ export function defaultClock(): Clock {
   };
 }
 
+/**
+ * Append a script or a sheet and call done once, on its load, its error or the timeout.
+ *
+ * The first outcome is the only one, as a browser is free to fire load after the timeout
+ * or load and error both. The teardown it returns calls nothing.
+ */
+export function appendTag(
+  el: HTMLLinkElement | HTMLScriptElement,
+  nonce: string | undefined,
+  ms: number,
+  done: (loaded: boolean) => void,
+  clock = defaultClock(),
+): () => void {
+  const cancel = (): void => {
+    clock.clearTimeout(timer);
+    el.onload = el.onerror = null;
+  };
+  const end = (loaded: boolean): void => {
+    cancel();
+    done(loaded);
+  };
+  el.onload = () => end(true);
+  el.onerror = () => end(false);
+  if (nonce !== undefined) el.nonce = nonce;
+  el.ownerDocument.head.append(el);
+  const timer = clock.setTimeout(() => end(false), ms);
+  return cancel;
+}
+
 /** The document load seam, jsdom does not implement location.assign. */
 export function defaultNavigate(): Navigate {
   return (url) => {

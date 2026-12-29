@@ -63,7 +63,7 @@ def test_blank_title_renders_the_page_again(next_client, admin_user) -> None:
     assert b"This field is required" in response.content
 ```
 
-`post_action` takes the action name, which is the class name in snake case, and finds the URL itself. `origin` is the URL of the page that renders the form. It is required, because the dispatcher reads the URL parameters and the access rule from it and renders that page again for an invalid form. For an edit form pass the real address, such as `origin=f"/notes/{note.pk}/edit/"`.
+`post_action` takes the action name, which is the class name in snake case, and finds the URL itself. `origin` is the URL of the page that renders the form. It is required, because the dispatcher reads the URL parameters and the access rule from it and renders that page again for an invalid form. It sends no hidden field of the page, so a test of two wizard tabs reads them with `hidden_fields` of `next.testing` from the page and adds them to `data`. For an edit form pass the real address, such as `origin=f"/notes/{note.pk}/edit/"`.
 
 ## Pick a helper
 

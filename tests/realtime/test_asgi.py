@@ -359,7 +359,7 @@ def test_topic_socket_builds_the_default_connection() -> None:
 
 
 async def _noop_send(message: object) -> None:
-    del message
+    pass
 
 
 async def test_port_sends_text_and_closes_once() -> None:
@@ -851,7 +851,7 @@ async def test_application_answers_lifespan_for_an_app_that_returns_silently(
     async def silent(
         scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable
     ) -> None:
-        del scope, receive, send
+        pass
 
     assert await _lifespan_run(silent, monkeypatch) == _ANSWERED
 
@@ -944,7 +944,7 @@ class _Deaf:
     """A socket that ignores the request to go away."""
 
     def going_away(self, retry: int) -> None:
-        del retry
+        pass
 
 
 async def _serving(unwound: list[str], *, stubborn: bool) -> None:
@@ -975,7 +975,7 @@ async def test_shutdown_cancels_a_socket_past_its_grace_and_awaits_its_unwinding
 
 class _DeafSocket(TopicSocket):
     def going_away(self, retry: int) -> None:
-        del retry
+        pass
 
 
 class _DeafApp(WebSocketApp):

@@ -1,6 +1,5 @@
-"""Resolution of the origin page, the zone, and the overrides a re-render needs."""
+"""Resolution of the origin page and the zone a re-render needs."""
 
-import types
 from typing import TYPE_CHECKING
 
 from next.forms.origin import form_origin
@@ -13,7 +12,6 @@ from next.partial.registry import standalone_zones
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from django.forms import BaseForm, BaseFormSet
     from django.http import HttpRequest
 
     from next.forms.wizard import FormWizard
@@ -58,26 +56,6 @@ def form_zone(request: "HttpRequest", page_path: "Path | None") -> str | None:
 def _declared_zones(page_path: "Path") -> frozenset[str]:
     """Return the zone names the page declares that render on their own."""
     return frozenset(standalone_zones(page_path))
-
-
-def zone_overrides(
-    form: "BaseForm | BaseFormSet[BaseForm] | None",
-    wizard: "FormWizard | None",
-    action_name: str,
-) -> dict[str, object]:
-    """Return the overrides binding one form into a zone re-render.
-
-    `{% form %}` honours the action key only with a `.form` attribute.
-    """
-    if form is None:
-        return {}
-    overrides: dict[str, object] = {
-        "form": form,
-        action_name: types.SimpleNamespace(form=form, wizard=wizard),
-    }
-    if wizard is not None:
-        overrides["wizard"] = wizard
-    return overrides
 
 
 def should_push_steps(wizard: "FormWizard") -> bool:

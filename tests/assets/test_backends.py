@@ -54,13 +54,11 @@ class _CollectingBackend(AssetBackend):
     def render_link_tag(
         self, url: str, *, request: HttpRequest | None = None, nonce: str | None = None
     ) -> str:
-        del request, nonce
         return f"<link {url}>"
 
     def render_script_tag(
         self, url: str, *, request: HttpRequest | None = None, nonce: str | None = None
     ) -> str:
-        del request, nonce
         return f"<script {url}>"
 
 

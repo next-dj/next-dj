@@ -35,25 +35,20 @@ _SHAPER_ATTR: Final = "shaper"
 
 @register(Tags.templates, NEXT)
 def check_repeated_form_has_key(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when a looped `{% form %}` has no key or zone (`next.partial.W004`)."""
-    messages: list[CheckMessage] = []
-    for page_path, template in protocol_templates():
-        for node in forms_in_loop(template.nodelist):
-            if node.has_partial_attr(TARGET_ATTR):
-                continue
-            if node.has_partial_attr(KEY_ATTR):
-                continue
-            messages.append(
-                W_FORM_IN_FOR_NO_KEY.emit(
-                    f"Form {node.action_expr} in {page_path} renders inside a "
-                    "{% for %} loop without a key= or a zone=. Every iteration "
-                    "shares one action uid, so a partial morph cannot tell the "
-                    "instances apart and re-renders the wrong one. Add key= with "
-                    "a stable per-row value, or a zone= that wraps the list.",
-                    obj=str(page_path),
-                )
-            )
-    return messages
+    """Warn when a looped `{% form %}` has no key (`next.partial.W004`)."""
+    return [
+        W_FORM_IN_FOR_NO_KEY.emit(
+            f"Form {node.action_expr} in {page_path} renders inside a {{% for %}} loop "
+            "without a key=. Every iteration shares one action uid, so a refused row "
+            "shows its values and errors in every other one, and a partial morph "
+            "lands on the first.",
+            hint="Add key= with a stable per-row value, beside a zone= too.",
+            obj=str(page_path),
+        )
+        for page_path, template in protocol_templates()
+        for node in forms_in_loop(template.nodelist)
+        if not node.has_partial_attr(KEY_ATTR)
+    ]
 
 
 def _zoneless(anchor: Path, template: Template) -> Iterator[CheckMessage]:

@@ -15,6 +15,7 @@ from next.conf.settings import NextFrameworkSettings
 from next.forms.checks import (
     check_form_action_backends_configuration,
     check_form_anchor_files,
+    check_form_run_backend,
     check_form_wizard_backend,
 )
 from next.partial.checks import check_partial_backends_is_a_list
@@ -48,7 +49,6 @@ VALID_TYPED_VALUES: dict[str, object] = {
     "DEFER": {},
     "COMPRESSION": {},
     "ROUTER": {},
-    "FORM_IDEMPOTENCY": {},
     "ASSET_VERSION": "2026.9.19",
     "STRICT_CONTEXT": True,
     "STRICT_LOADING": False,
@@ -190,6 +190,7 @@ class TestKeysWithDedicatedRawChecks:
 
     DEDICATED_KEYS = frozenset(
         {
+            "FORM_RUN_BACKEND",
             "FORM_WIZARD_BACKEND",
             "FORM_ANCHOR_FILES",
             "FORM_ACTION_BACKENDS",
@@ -208,6 +209,7 @@ class TestKeysWithDedicatedRawChecks:
     def test_dedicated_checks_still_fire_without_duplicates(self) -> None:
         with written(
             {
+                "FORM_RUN_BACKEND": "oops",
                 "FORM_WIZARD_BACKEND": "oops",
                 "FORM_ANCHOR_FILES": 42,
                 "FORM_ACTION_BACKENDS": "oops",
@@ -215,6 +217,7 @@ class TestKeysWithDedicatedRawChecks:
             }
         ):
             assert check_next_framework_value_types() == []
+            assert [m.id for m in check_form_run_backend()] == ["next.forms.E037"]
             assert [m.id for m in check_form_wizard_backend()] == ["next.forms.E009"]
             assert [m.id for m in check_form_anchor_files()] == ["next.forms.E029"]
             assert [m.id for m in check_form_action_backends_configuration()] == [

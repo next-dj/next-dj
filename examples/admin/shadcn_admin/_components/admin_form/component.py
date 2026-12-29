@@ -10,6 +10,7 @@ from shadcn_admin.forms import (
     InlineErrors,
     ParentScopedRow,
     build_inline_formsets,
+    keep_refusal,
     submitted,
 )
 
@@ -36,6 +37,8 @@ def form_state(
     form = form_cls(
         **submitted(failed), instance=copy.copy(spec.stored), auto_id=spec.auto_id
     )
+    if failed is not None:
+        keep_refusal(form, failed, failed.row_errors)
     fieldsets = spec.model_admin.get_fieldsets(spec.request, spec.stored)
     opts = spec.model._meta
     row_rules = isinstance(spec.model_admin, RowPermissionAdmin)

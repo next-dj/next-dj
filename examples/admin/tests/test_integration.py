@@ -15,12 +15,14 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.staticfiles import finders
 from django.core.checks import run_checks
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import connection
 from django.db.models import UniqueConstraint
 from django.http import HttpResponse
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from library.admin import TagAdmin
 from library.demo import DEMO_BOOKS, seed_demo
 from library.models import Book, Chapter, Tag
 from shadcn_admin.forms import AdminFormSpec, AdminInlineSpec, InlineRights
@@ -518,6 +520,7 @@ OUTLINE = "outline"
 MANUSCRIPT = "manuscript"
 APPEND = "Append chapter"
 READ_ONLY = "data-outline-read-only"
+FINISHED = "This form has already been submitted."
 
 
 def outline_url(book: Book) -> str:
@@ -737,6 +740,26 @@ class TestManuscript:
             "This field is required."
         ]
         assert not draft.chapters.exists()
+
+    @pytest.mark.django_db(transaction=True)
+    def test_a_refused_repeat_says_why_beside_the_form(self, admin_client, book):
+        origin = manuscript_url(book)
+        page = admin_client.get(origin).content.decode()
+        old = hidden_fields(action_form(admin_client, page, "add_chapter_form"))
+
+        appended, refused = [
+            admin_client.post_action(
+                "add_chapter_form",
+                {**old, "title": title, "word_count": "300"},
+                origin=origin,
+            )
+            for title in ("Coda", "Epilogue")
+        ]
+
+        assert appended.status_code == 303
+        form = action_form(admin_client, refused.content.decode(), "add_chapter_form")
+        assert FINISHED in form
+        assert book.chapters.get().title == "Coda"
 
     def test_the_superuser_works_a_published_book(
         self, admin_client, editor, make_book
@@ -1410,6 +1433,31 @@ class TestLiveInlines:
         main = form_fields(action_form(admin_client, body, "admin:change"))
         assert main["title"] == book.title
 
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize("action", _INLINE_ACTIONS)
+    def test_a_refused_repeat_says_why_on_the_row_it_was_sent_from(
+        self, admin_client, action, book_with_two_chapters
+    ):
+        book, first, _second = book_with_two_chapters
+        page = admin_client.get(change_url(book)).content.decode()
+        old = hidden_fields(action_form(admin_client, page, action))
+
+        saved, refused = [
+            admin_client.post_action(
+                action,
+                {**old, **self._payload(action, first.pk, number=number, title=title)},
+                origin=change_url(book),
+            )
+            for number, title in (("9", "Sent"), ("10", "Sent again"))
+        ]
+
+        assert saved.status_code == 302
+        assert refused["X-Next-Form"] == "invalid"
+        body = refused.content.decode()
+        assert FINISHED in find_form(body, contains='value="Sent again"')
+        assert body.count(FINISHED) == 1
+        assert not Chapter.objects.filter(title="Sent again").exists()
+
     def test_a_failed_row_of_a_second_inline_lands_in_its_own_section(
         self, admin_client, book_with_two_chapters, second_inline
     ):
@@ -1922,6 +1970,37 @@ class TestActivityLog:
         entries = list(AdminActivityLog.objects.filter(action="bulk_action"))
         assert len(entries) == 1
         assert entries[0].user == admin_user
+
+    def test_a_refused_save_records_its_reason(
+        self, admin_client, admin_user, monkeypatch
+    ):
+        def refuse(model_admin, request, obj, form, change):
+            msg = "The tag list is frozen."
+            raise ValidationError(msg)
+
+        monkeypatch.setattr(TagAdmin, "save_model", refuse)
+        response = admin_client.post_action(
+            "admin:add",
+            {"name": "Thriller", "slug": "thriller"},
+            origin="/admin/library/tag/add/",
+        )
+
+        assert response.status_code == 200
+        assert "The tag list is frozen." in response.content.decode()
+        assert not Tag.objects.exists()
+        [entry] = AdminActivityLog.objects.all()
+        assert (entry.action, entry.model_name, entry.object_repr) == (
+            "add",
+            "tag",
+            "Thriller",
+        )
+        assert entry.user == admin_user
+        assert entry.refusal == "The tag list is frozen."
+        assert entry.response_status is None
+
+        feed = admin_client.get("/admin/activity/").content.decode()
+        assert "Refused: The tag list is frozen." in feed
+        assert "add refused" in admin_client.get("/admin/").content.decode()
 
     def test_activity_page_renders_rows(self, admin_client):
         AdminActivityLog.objects.create(

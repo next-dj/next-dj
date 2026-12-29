@@ -8,7 +8,6 @@ def serve_tenant_static(request: HttpRequest, slug: str, path: str) -> HttpRespo
 
     Development only, a real deployment points a CDN at `STATIC_URL` instead.
     """
-    del slug
     return serve_static(request, path)
 
 

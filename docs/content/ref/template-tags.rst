@@ -20,6 +20,11 @@ Forms
    Injects the ``csrfmiddlewaretoken`` CSRF field unless the page defers its token, see :doc:`/content/security/csrf-and-forms`.
    It always injects the ``_next_form_origin`` field, which carries the URL of the rendering page, query string included.
    The query string rides along so a redirect back to the origin lands on the same filtered, searched, or paginated view the visitor submitted from.
+   It injects the ``_next_form_key`` field with the value of ``key=`` when the tag has the argument.
+   It injects the ``_next_form_number`` field with a random number, so the server runs the action once for this rendering, see :ref:`topics-forms-actions-repeats`.
+   The number is empty on a page whose CSRF token is deferred and on a page the browser may show again for an age of its ``cache``, where the client runtime fills it, see :ref:`topics-caching-forms`.
+   It is left out for an action declared ``repeatable`` and for a ``target`` other than ``_self``, see :ref:`topics-forms-templates-target`.
+   A step of a ``FormWizard`` carries the ``_next_form_pass`` field in its place, see :ref:`topics-forms-wizard-passes`.
    The block body has access to the bound or unbound form through ``{{ form }}``.
 
    Optional ``attr="value"`` arguments after the action name render as HTML attributes on the ``<form>`` element, for example ``{% form "upload_form" class="stack" %}``.
@@ -49,7 +54,7 @@ Forms
    The ``validate``, ``debounce``, ``zone``, and ``key`` params compile to ``data-next-*`` attributes, the authored seam for partial behaviour.
    Each param maps to the attribute of the same name except ``zone``, which compiles to ``data-next-target``.
    ``trigger=`` raises ``TemplateSyntaxError`` at parse time, since the tag posts an action and a trigger sends a ``GET`` filter, see :ref:`topics-partial-rendering-filter`.
-   ``key`` distinguishes one instance of a repeated form, rendered in a loop, so a partial morph lands on the submitted instance rather than the first.
+   ``key`` distinguishes one instance of a repeated form, rendered in a loop, so a partial morph lands on the submitted instance rather than the first, and a render after a refusal shows its values and errors in that instance alone.
    See :doc:`/content/topics/partial-rendering/scenarios`.
 
    Captured URL parameters travel inside the origin path.

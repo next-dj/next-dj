@@ -24,6 +24,7 @@ import {
   stamp,
   stamped,
   streaming,
+  uid,
   webUrl,
 } from "./protocol";
 
@@ -447,6 +448,14 @@ describe("the page an element sits on", () => {
     expect(pageOf(document.createElement("p"))).toBe(document.body);
     expect(screenKey(document.createElement("p"), "z")).toBe(" z");
     expect(screenKey(undefined, "z")).toBe(" z");
+  });
+});
+
+describe("uid", () => {
+  it("draws a new id of the shape the server takes for the number of a form", () => {
+    const ids = Array.from({ length: 50 }, uid);
+    expect(new Set(ids).size).toBe(50);
+    for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9-]{16,128}$/);
   });
 });
 

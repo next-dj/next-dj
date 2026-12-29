@@ -1,7 +1,8 @@
-"""The uid an action goes by, its dispatch URL, and the origin path a POST carries."""
+"""The uid an action goes by, its dispatch URL, and the origin and form a POST names."""
 
 import hashlib
 import os
+from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Final
 
@@ -11,6 +12,7 @@ from django.urls.exceptions import NoReverseMatch
 from django.utils.encoding import escape_uri_path
 
 from next.caches import DEFAULT_CACHE_SIZE, BoundedCache, pure_cache
+from next.requests import held_next, next_of
 from next.utils import app_holding, resolve_base_dir
 
 
@@ -165,22 +167,67 @@ def posted_origin_path(request: HttpRequest) -> str | None:
     return validated_origin_path(request.POST.get(ORIGIN_FIELD_NAME))
 
 
+KEY_FIELD_NAME: Final = "_next_form_key"
+"""The hidden field with the `key` of one form among the repeated forms of an action."""
+
+
+@dataclass(frozen=True, slots=True)
+class SentForm:
+    """The rendered form a dispatched POST came from, as its renders tell it by."""
+
+    uid: str | None
+    key: str | None
+    number: str | None = None
+    """The number the form shows again, `None` for a new one."""
+
+    def is_form(self, uid: str | None, key: str | None) -> bool:
+        """Whether a form of the action `uid` rendered under `key` is the one sent.
+
+        A POST that names no key could come from any form of its action.
+        """
+        return self.uid == uid and self.key in {None, key}
+
+
+def note_sent_form(
+    request: HttpRequest, uid: str | None, number: str | None = None
+) -> None:
+    """Keep which form the POST of the action `uid` came from, for the renders of it.
+
+    A form that names no key and shows no `number` again is told from none.
+    """
+    posted = request.POST
+    # `POST.get` raises and catches inside for a field that is not there.
+    key = posted.get(KEY_FIELD_NAME) if KEY_FIELD_NAME in posted else None
+    if key is not None or number is not None:
+        next_of(request).sent_form = SentForm(uid, key, number)
+
+
+def sent_form(request: HttpRequest) -> SentForm | None:
+    """Return the form the dispatched POST came from, `None` where none was kept."""
+    held = held_next(request)
+    return None if held is None else held.sent_form
+
+
 __all__ = [
     "FORM_ACTION_REVERSE_NAME",
+    "KEY_FIELD_NAME",
     "MAX_ORIGIN_LENGTH",
     "ORIGIN_FIELD_NAME",
     "ORIGIN_HEADER",
     "SCOPE_DIGEST_LENGTH",
     "URL_NAME_FORM_ACTION",
+    "SentForm",
     "action_keys",
     "current_origin_path",
     "file_to_dotted_module",
     "is_path_only",
     "make_action_uid",
+    "note_sent_form",
     "posted_origin_path",
     "resolved_path",
     "reverse_form_action",
     "scope_digest",
     "scope_key_for",
+    "sent_form",
     "validated_origin_path",
 ]

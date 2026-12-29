@@ -5,11 +5,15 @@ import pytest
 from config.storages import MANIFEST_STORAGES
 from django.core.cache import cache
 from django.core.checks import run_checks
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db import transaction
+from django.http import HttpResponseRedirect
 from django.test import override_settings
 from obs import metrics
 from obs.cdn import BABEL, CHART_JS, REACT, REACT_DOM, SHA384
 from obs.exporter import RENDER_REASONS, RENDERS_BY_PURPOSE, render_labels, seed_series
+from obs.forms import AutoRefreshForm
 from obs.metrics import PREFIX, CounterLostError
 from obs.models import MetricSnapshot
 from prometheus_client import REGISTRY
@@ -34,6 +38,8 @@ from next.deps import RegisteredParameterProvider
 from next.deps.signals import provider_registered
 from next.forms.signals import (
     action_dispatched,
+    action_hook_failed,
+    action_refused,
     action_registered,
     form_backend_loaded,
     form_validation_failed,
@@ -51,6 +57,8 @@ from next.testing import (
     boundary_errors,
     envelope_of,
     find_anchor,
+    find_form,
+    hidden_fields,
     init_payload,
 )
 from next.urls.signals import page_backend_loaded, route_registered, routes_reloaded
@@ -62,7 +70,13 @@ GROUP_SAMPLES: dict[str, list] = {
     "pages": [template_loaded, context_registered, page_rendered],
     "urls": [route_registered, routes_reloaded],
     "components": [component_registered, components_registered, component_rendered],
-    "forms": [action_registered, action_dispatched, form_validation_failed],
+    "forms": [
+        action_registered,
+        action_dispatched,
+        form_validation_failed,
+        action_refused,
+        action_hook_failed,
+    ],
     "assets": [asset_registered, collector_finalized, html_injected],
     "server": [watch_specs_ready],
     "backends": [
@@ -480,6 +494,31 @@ class TestFilterFormDispatch:
         assert envelope.op_verbs() == ["visit"]
         assert envelope.ops[0]["href"] == "/stats/?window=1h"
 
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize(
+        ("action", "origin", "field", "picks"),
+        [
+            pytest.param(
+                "window_filter_form", "/stats/", "window", ("1m", "1h"), id="window"
+            ),
+            pytest.param(
+                "auto_refresh_form", "/", "refresh", ("off", "30s"), id="refresh"
+            ),
+        ],
+    )
+    def test_one_rendered_form_takes_one_pick_after_another(
+        self, next_client, action: str, origin: str, field: str, picks: tuple[str, str]
+    ) -> None:
+        page = next_client.get(origin).content.decode()
+        url = next_client.get_action_url(action)
+        fields = hidden_fields(find_form(page, action=url))
+
+        for pick in picks:
+            response = next_client.post_action(
+                action, {**fields, field: pick}, origin=origin
+            )
+            assert response["Location"] == f"{origin}?{field}={pick}"
+
 
 class TestPollZone:
     """The overview totals zone polls at the interval `?refresh=` names."""
@@ -536,6 +575,45 @@ class TestPollZone:
         response = choose_refresh("off", partial=False)
         assert response.status_code == 303
         assert response["Location"] == "/?window=1h&refresh=off"
+
+    def test_a_refusal_counts_apart_from_the_invalid_forms(
+        self, choose_refresh, monkeypatch
+    ) -> None:
+        def refuse(form) -> None:
+            msg = "Polling is paused."
+            raise ValidationError(msg)
+
+        monkeypatch.setattr(AutoRefreshForm, "on_valid", refuse)
+        response = choose_refresh("off", partial=False)
+
+        assert response["X-Next-Form"] == "invalid"
+        assert metrics.read_kind("forms.action_refused") == {"auto_refresh_form": 1}
+        assert metrics.read_kind("forms.validation_failed") == {}
+
+    def test_a_hook_that_raises_is_counted_behind_an_answer_that_looks_fine(
+        self,
+        next_client,
+        choose_refresh,
+        monkeypatch,
+        django_capture_on_commit_callbacks,
+    ) -> None:
+        def explode() -> None:
+            raise ConnectionError
+
+        def announce(form) -> HttpResponseRedirect:
+            transaction.on_commit(explode)
+            return HttpResponseRedirect("/")
+
+        monkeypatch.setattr(AutoRefreshForm, "on_valid", announce)
+        with django_capture_on_commit_callbacks(execute=True):
+            response = choose_refresh("off", partial=False)
+
+        assert response.status_code == 302
+        assert metrics.read_kind("forms.action_hook_failed") == {"auto_refresh_form": 1}
+        assert metrics.read_kind("forms.action_refused") == {}
+        body = next_client.get("/stats/forms/").content.decode()
+        assert "Hook failed" in body
+        assert "No commit or rollback hook has raised." not in body
 
     def test_an_unknown_interval_is_refused_by_the_form(self, choose_refresh) -> None:
         with SignalRecorder(form_validation_failed) as recorder:

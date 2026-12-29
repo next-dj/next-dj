@@ -373,6 +373,8 @@ The dispatcher resolves that URL on every action POST, for the URL kwargs, the a
        assert response.status_code == 200
 
 A value already present in ``data`` under ``_next_form_origin`` wins over the keyword, so protocol-level tests can drive the raw field directly.
+``post_action`` sends no ``_next_form_number``, so every call runs the action, see :ref:`topics-forms-actions-repeats`.
+A test of a form sent twice reads the fields of the rendered page through ``hidden_fields`` and passes them in ``data``, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
 A test that asserts the HTTP 400 rejection of a POST without the field posts to ``get_action_url`` through the inherited ``post`` instead.
 
 ``NextClient.get_action_url`` returns the dispatch URL without posting, for tests that need the URL itself.

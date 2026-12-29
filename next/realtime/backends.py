@@ -24,7 +24,7 @@ from contextlib import (
 )
 from queue import Empty, SimpleQueue
 from types import MappingProxyType
-from typing import ClassVar, Final, NamedTuple, Protocol, TypeGuard, override
+from typing import ClassVar, Final, NamedTuple, Protocol, override
 
 from django.conf import settings
 from django.core.checks import CheckMessage
@@ -37,12 +37,12 @@ from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.shapes import (
     Section,
     Shape,
+    backend_options,
     count,
     enforce,
     misfit_text,
     misfits,
     pick,
-    require,
 )
 from next.partial.envelope import Envelope
 from next.ports import current_clock
@@ -84,11 +84,6 @@ QUEUE_REPORTS: Final[Reports] = MappingProxyType(
 )
 
 
-def valid_broker_options(value: object) -> TypeGuard[Mapping[str, object] | None]:
-    """Whether a broker `OPTIONS` value is a mapping, or None for no options."""
-    return value is None or isinstance(value, Mapping)
-
-
 class BrokerBackend(ABC):
     """Fans published envelopes out to subscribers of one or more topics.
 
@@ -105,11 +100,9 @@ class BrokerBackend(ABC):
 
     def __init__(self, config: Mapping[str, object] | None = None) -> None:
         """Read the options of a settings entry, refusing any outside its shape."""
-        options = None if config is None else config.get("OPTIONS")
-        held = require(
-            BROKER_OPTIONS, options, valid_broker_options, "a mapping", secret=True
+        self.options: Mapping[str, object] = backend_options(
+            BROKER_OPTIONS, config, secret=True
         )
-        self.options: Mapping[str, object] = {} if held is None else held
         enforce(BROKER_OPTIONS, self.options, self.option_section)
         self.queue_size = pick(self.options, "QUEUE_SIZE", _queue_size, _DEFAULTS)
         self.hubs: PerLoop[Hub] = PerLoop(self._hub)
@@ -138,7 +131,6 @@ class BrokerBackend(ABC):
     @classmethod
     def check_deployment(cls, options: Mapping[str, object]) -> list[CheckMessage]:
         """Return the `check --deploy` messages for the `OPTIONS` this backend reads."""
-        del options
         return []
 
     def validate_publication(self, topic: str, envelope: object) -> Envelope:
@@ -841,7 +833,6 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
     @override
     def open_feed(self, probe: float) -> BrokerFeed:
         """Open the running loop's feed, one subscriber the broker queues for."""
-        del probe
         return _MemoryFeed(self)
 
     def register(self, topics: Iterable[str], subscriber: _Subscriber) -> None:
@@ -890,5 +881,4 @@ __all__ = [
     "BrokerBackend",
     "MemoryBroker",
     "Reports",
-    "valid_broker_options",
 ]

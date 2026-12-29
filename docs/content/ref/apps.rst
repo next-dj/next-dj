@@ -18,6 +18,8 @@ The codes of those checks live in the codes module each manifest names in its ``
 #. ``settings_reloaded`` receiver ``reapply_resolver_setting`` connected
 #. ``setting_changed`` receiver ``forget_render_pipeline`` connected
 #. ``request_started`` receiver ``declare_before_request`` connected
+#. ``user_logged_in`` receiver ``mark_signing`` connected
+#. ``user_logged_out`` receiver ``mark_signing`` connected
 #. ``setting_changed`` receiver ``reload_app_routers`` connected
 #. ``settings_reloaded`` receiver ``reload_router_settings`` connected
 #. ``user_logged_in`` receiver ``clear_on_login`` connected
@@ -31,7 +33,6 @@ The codes of those checks live in the codes module each manifest names in its ``
 #. ``action_owners_slot.set(ActionOwnersImpl())``
 #. ``form_routes_slot.set(form_action_manager)``
 #. ``route_access_slot.set(RouteAccessImpl())``
-#. ``pending_answer_slot.set(unchanged)``
 #. ``served_page_slot.set(InterceptServing())``
 #. ``seo_routes_slot.set(SeoRoutesImpl())``
 #. ``SEO_ROUTES.move()``
@@ -52,7 +53,8 @@ Each receiver is connected with ``dispatch_uid`` set to its module and qualified
   Each memo attaches to the source it follows, so a move drops every one before either signal reaches its receivers, see :ref:`internals-process-state`.
   ``route_manager.reload`` moves ``ROUTES`` before it sends ``routes_reloaded``, so every memo derived from the old routers goes with them, see :doc:`/content/howto/reload-routes-from-code`.
 - ``request_started`` runs ``watch_request`` of ``next.diagnostics``, which starts the request with no contained failure marked on its thread, then ``declare_before_request`` of ``next.forms.autodiscover``, which redoes the form walk a source move dropped before the request reaches any action.
-- ``user_logged_in`` and ``user_logged_out`` run ``clear_on_login`` and ``clear_on_logout`` of ``next.router.navigation``, which mark the request so its response tells the client router to drop what it cached for the previous identity, see :doc:`router`.
+- ``user_logged_in`` and ``user_logged_out`` run ``mark_signing`` of ``next.identity``, which counts the login or the logout on its request, so the forms tell that an action signed its visitor in or out, see :ref:`topics-forms-actions-repeats`.
+- The same signals then run ``clear_on_login`` and ``clear_on_logout`` of ``next.router.navigation``, which mark the request so its response tells the client router to drop what it cached for the previous identity, see :doc:`router`.
 
 ``apply_resolver_setting()`` points the dependency-injection singleton at the class named by ``DEPENDENCY_RESOLVER``, see :doc:`settings`.
 It runs ahead of every install because the discovery steps import user modules, and a ``component.py``, a ``deps.py``, a ``permissions.py``, a ``forms.py``, or a ``signals.py`` that resolves at import time has to see the configured resolver rather than the base one.

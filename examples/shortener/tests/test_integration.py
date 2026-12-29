@@ -4,24 +4,31 @@ import io
 import re
 from dataclasses import dataclass
 from io import StringIO
+from typing import TYPE_CHECKING
 
 import pytest
 from config.hosts import GO_HOST
 from django.core.cache import cache
 from django.core.checks import run_checks
 from django.core.management import call_command
-from django.db import connection
+from django.db import OperationalError, connection
 from shortener.cache import CLICK_PREFIX, increment_clicks, pending_clicks
 from shortener.models import Link, LinkQuerySet
 
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
+from next.partial import Patches
 from next.testing import (
     NextClient,
     assert_metadata,
     envelope_of,
     find_anchor,
     find_form,
+    hidden_fields,
 )
+
+
+if TYPE_CHECKING:
+    from django.http import HttpResponse
 
 
 pytestmark = pytest.mark.django_db
@@ -51,6 +58,8 @@ SUBNAV_CASES: tuple[SubnavCase, ...] = (
 
 
 PEEK_HOST = {"X-Next-Origin": "/admin/"}
+
+FINISHED = "This form has already been submitted."
 
 STAT_VALUE_RE = r"{label}</p>\s*<p[^>]*>\s*([^<\s]+)\s*</p>"
 
@@ -91,6 +100,44 @@ class TestShorten:
         assert response.status_code == 200
         assert b"Enter a valid URL" in response.content
         assert Link.objects.count() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSecondPress:
+    """One rendered page shortens once, whatever the visitor presses again."""
+
+    @staticmethod
+    def _press(next_client, page: str, url: str) -> HttpResponse:
+        data = {**hidden_fields(find_form(page)), "url": url}
+        return next_client.post_action("create_link_form", data, origin="/")
+
+    def test_the_same_link_is_created_once(self, next_client) -> None:
+        page = next_client.get("/").content.decode()
+        answers = [
+            self._press(next_client, page, "https://example.com/a") for _ in range(2)
+        ]
+        assert [(one.status_code, one["Location"]) for one in answers] == [
+            (302, "/"),
+            (302, "/"),
+        ]
+        assert Link.objects.count() == 1
+
+    def test_another_address_from_an_old_page_is_asked_for_again(
+        self, next_client
+    ) -> None:
+        old = next_client.get("/").content.decode()
+        self._press(next_client, old, "https://example.com/a")
+
+        refused = self._press(next_client, old, "https://example.com/b")
+        shown = refused.content.decode()
+        assert refused.status_code == 200
+        assert FINISHED in shown
+        assert 'value="https://example.com/b"' in shown
+        assert Link.objects.count() == 1
+
+        accepted = self._press(next_client, shown, "https://example.com/b")
+        assert (accepted.status_code, accepted["Location"]) == (302, "/")
+        assert Link.objects.count() == 2
 
 
 class TestSlugRedirect:
@@ -163,6 +210,26 @@ class TestGoHost:
         )
         assert response.status_code == 200
         assert b"No short link has this slug." in response.content
+
+    @pytest.mark.django_db(transaction=True)
+    def test_one_rendered_form_looks_up_as_many_slugs_as_asked(
+        self, go_client, make_link
+    ) -> None:
+        slugs = ["abc123", "def456", "abc123"]
+        for slug in sorted(set(slugs)):
+            make_link(slug)
+        fields = hidden_fields(find_form(go_client.get("/").content.decode()))
+
+        answers = [
+            go_client.post_action(
+                "preview_link_form", {**fields, "slug": slug}, origin="/"
+            )
+            for slug in slugs
+        ]
+
+        assert [(one.status_code, one.get("Location")) for one in answers] == [
+            (302, f"/preview/{slug}/") for slug in slugs
+        ]
 
     def test_the_preview_shows_the_destination_and_counts_nothing(
         self, go_client, make_link
@@ -385,6 +452,31 @@ class TestLinkEdit:
         assert b"Enter a valid URL" in response.content
         assert Link.objects.get(slug="alpha").url == alpha.url
 
+    @pytest.mark.django_db(transaction=True)
+    def test_a_refused_repeat_says_why_beside_the_form(
+        self, next_client, make_link
+    ) -> None:
+        make_link("alpha")
+        origin = "/admin/links/alpha/"
+        action = next_client.get_action_url("edit_link_form")
+        old = find_form(next_client.get(origin).content.decode(), action=action)
+
+        saved, refused = [
+            next_client.post_action(
+                "edit_link_form",
+                {**hidden_fields(old), "url": f"https://example.com/{name}"},
+                origin=origin,
+            )
+            for name in ("first", "second")
+        ]
+
+        assert saved.status_code == 302
+        assert refused.status_code == 200
+        shown = find_form(refused.content.decode(), action=action)
+        assert FINISHED in shown
+        assert 'value="https://example.com/second"' in shown
+        assert Link.objects.get(slug="alpha").url == "https://example.com/first"
+
     @pytest.mark.parametrize(
         "origin",
         ["/admin/links/nope/", "/admin/", "/"],
@@ -515,6 +607,21 @@ class TestResetClicksMorphsForeignBadge:
         assert response["Location"] == f"/admin/links/{link.slug}/"
         assert cache.get(f"{CLICK_PREFIX}hot") is None
 
+    def test_a_reset_that_fails_keeps_the_clicks(
+        self, next_client, make_link, monkeypatch
+    ) -> None:
+        def explode(self, zone, page):
+            raise OperationalError
+
+        link = make_link("hot")
+        increment_clicks("hot", by=2)
+        monkeypatch.setattr(Patches, "morph_foreign_zone", explode)
+        with pytest.raises(OperationalError):
+            next_client.post_action(
+                "reset_clicks", {}, origin=f"/admin/links/{link.slug}/"
+            )
+        assert pending_clicks() == {"hot": 2}
+
 
 class TestCompressionOptOut:
     """The link page keeps its CSRF token beside a slug the visitor picks."""
@@ -643,6 +750,32 @@ class TestLinkPeek:
         assert "data-link-peek" in html
         assert "Enter a valid URL" in html
         assert Link.objects.get(slug="peeked").url == "https://example.com/p"
+
+    @pytest.mark.django_db(transaction=True)
+    def test_a_refused_repeat_says_why_inside_the_peek(
+        self, next_client, make_link
+    ) -> None:
+        make_link("peeked")
+        origin = "/admin/links/peeked/"
+        action = next_client.get_action_url("edit_link_form")
+        peek = envelope_of(next_client.get_zones(origin, "link-peek"))
+        old = find_form(peek.html_for_zone("link-peek"), action=action)
+
+        _saved, refused = [
+            next_client.post_action(
+                "edit_link_form",
+                {**hidden_fields(old), "url": f"https://example.com/{name}"},
+                origin=origin,
+                partial="link-peek",
+                headers=PEEK_HOST,
+            )
+            for name in ("first", "second")
+        ]
+
+        assert refused["X-Next-Form"] == "invalid"
+        html = envelope_of(refused).html_for_zone("link-peek")
+        assert FINISHED in find_form(html, action=action)
+        assert Link.objects.get(slug="peeked").url == "https://example.com/first"
 
     def test_the_intercept_is_listed_as_public_under_its_target(self) -> None:
         out = StringIO()

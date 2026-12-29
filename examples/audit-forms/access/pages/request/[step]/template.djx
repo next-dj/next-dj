@@ -1,12 +1,19 @@
+{% load i18n %}
 <div class="space-y-6">
   <a href="{% url 'next:page_' %}" class="inline-block text-xs text-muted-foreground hover:text-foreground">
     ← Back to home
   </a>
 
+  {% component "flash_messages" %}
+
   <div class="space-y-3 rounded-md border border-border bg-card p-6 shadow-sm">
   {% zone "access-wizard" %}
     {% form "access_request_wizard" validate="blur" zone="access-wizard" %}
       {% component "progress_bar" %}
+
+      {% for error in form.non_field_errors %}
+        {% component "alert" variant="destructive" text=error %}
+      {% endfor %}
 
       {% component "step_section" %}
 
@@ -14,6 +21,10 @@
         {{ form.policy_acknowledged }}
         <span>I acknowledge the data-retention policy. Submitted details are stored for the duration of the request.</span>
       </label>
+
+      <p class="send-error text-sm text-destructive" role="alert">
+        {% translate "No confirmation came back. Check your answers before you send them again." %}
+      </p>
 
       <div class="flex items-center justify-end pt-2">
         {% if wizard.is_last %}

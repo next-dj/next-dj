@@ -37,7 +37,6 @@ def declare_before_request(**kwargs: object) -> None:
 
     A process whose walk stands pays one cache hit.
     """
-    del kwargs
     _declare()
 
 

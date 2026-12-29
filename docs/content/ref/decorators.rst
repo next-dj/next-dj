@@ -63,7 +63,7 @@ Decorators
 @action
 ~~~~~~~
 
-.. py:decorator:: action(name=None, *, form_class=None, scope=None, login_required=False, permission_required=None, public=False, requires_runtime=False, transport="http", atomic=None)
+.. py:decorator:: action(name=None, *, form_class=None, scope=None, login_required=False, permission_required=None, public=False, requires_runtime=False, repeatable=False, transport="http", atomic=None)
 
    Registers a plain callable as a named form action.
    The name is optional.
@@ -82,6 +82,7 @@ Decorators
    Pass ``requires_runtime=True`` for an action that posts only through the client runtime, which silences :checkcode:`next.forms.W011` for it, see :ref:`topics-forms-actions-requires-runtime`.
    Pass ``transport="any"`` to let the client send the action through an open WebSocket, see :ref:`topics-forms-actions-transport`.
    Pass ``atomic=`` with ``True``, ``False``, ``"writes"``, or an ``AtomicOverride`` from ``next.transactions`` to choose the transaction the action runs in, see :ref:`topics-forms-actions-transactions`.
+   Pass ``repeatable=True`` for an action whose every press counts, so a form sent twice runs it twice, see :ref:`topics-forms-actions-repeatable`.
    Applying ``@action`` to a class registers no action and returns the class unchanged.
    The misuse is recorded and reported as the :checkcode:`next.forms.E011` system check by ``manage.py check``.
 

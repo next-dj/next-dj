@@ -14,6 +14,7 @@ from django.contrib.auth.models import AbstractBaseUser
 from django.contrib.sessions.backends.base import SessionBase
 from django.contrib.sessions.backends.file import SessionStore as FileStore
 from django.contrib.sessions.middleware import SessionMiddleware
+from django.contrib.sessions.models import Session
 from django.core import signing
 from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
@@ -22,12 +23,20 @@ from django.http.response import HttpResponseBase
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 
-from next.identity import LiveIdentity, TicketBinding, session_user
+from next.identity import (
+    LiveIdentity,
+    TicketBinding,
+    hold_session,
+    session_store_class,
+    session_user,
+)
+from next.partial.envelope import Envelope
 from next.realtime import (
     SessionBinding,
     SignedCookieBinding,
     TopicStream,
     WebSocketApp,
+    publish,
     socket as socket_module,
 )
 from next.realtime.backends import MemoryBroker
@@ -54,6 +63,7 @@ _ENGINES = (
     ),
     _SIGNED_ENGINE,
 )
+_HASHED = ("tests.realtime.hashed.db", "tests.realtime.hashed.cached")
 _TOKEN = "gateway-secret"
 _TOPIC = "room:1"
 
@@ -225,6 +235,7 @@ def user() -> AbstractBaseUser:
 
 
 every_engine = pytest.mark.parametrize("engine", _ENGINES, indirect=True)
+hashed_engine = pytest.mark.parametrize("engine", _HASHED, indirect=True)
 
 
 @every_engine
@@ -447,7 +458,7 @@ async def test_gateway_handshake_refuses_a_credential_that_is_gone(engine: str) 
         assert await Handshake.from_cookies(cookies) is None
 
 
-@pytest.mark.parametrize("engine", _ENGINES[:4], indirect=True)
+@pytest.mark.parametrize("engine", [*_ENGINES[:4], *_HASHED], indirect=True)
 @pytest.mark.usefixtures("realtime")
 def test_session_binding_still_serves_stored_engines(engine: str) -> None:
     browser = Browser()
@@ -456,6 +467,65 @@ def test_session_binding_still_serves_stored_engines(engine: str) -> None:
         ticket = browser.ticket()
         assert set(browser.cookies) == {settings.SESSION_COOKIE_NAME}
         assert _subscribe(browser, ticket) == "hello"
+
+
+@hashed_engine
+@pytest.mark.django_db()
+@pytest.mark.parametrize("viewed", [False, True], ids=["store", "view"])
+def test_issue_keeps_a_live_session_whose_row_key_is_a_hash(
+    engine: str, *, viewed: bool
+) -> None:
+    session = session_store_class()()
+    session["note"] = "kept"
+    session.create()
+    key = session.session_key
+    subjects = []
+    for _ in range(3):
+        request = RequestFactory().get("/")
+        request.session = session_store_class()(key)
+        if viewed:
+            hold_session(request)
+        subjects.append(SessionBinding().issue(request))
+    assert subjects == [key] * 3
+    assert Session.objects.count() == 1
+
+
+@hashed_engine
+@pytest.mark.usefixtures("realtime")
+def test_a_socket_of_a_hashed_session_ends_at_its_logout(
+    engine: str, user: AbstractBaseUser
+) -> None:
+    browser = Browser()
+    browser.sign_in(user)
+    key = browser.cookies[settings.SESSION_COOKIE_NAME]
+    with override_next_settings(
+        REALTIME={
+            "TICKET_BINDING": "next.realtime.SessionBinding",
+            "GATEWAY_TOKEN": _TOKEN,
+        }
+    ):
+        ticket = browser.ticket()
+        assert browser.cookies[settings.SESSION_COOKIE_NAME] == key
+        assert _subscribe(browser, ticket) == "hello"
+        assert _introspect(browser, ticket)[1]["user"] == str(user.pk)
+        browser.sign_out()
+        browser.cookies[settings.SESSION_COOKIE_NAME] = key
+        assert _subscribe(browser, ticket) == Close.SESSION
+
+
+@hashed_engine
+@pytest.mark.usefixtures("realtime")
+def test_sse_of_a_hashed_session_ends_at_its_logout(
+    engine: str, user: AbstractBaseUser
+) -> None:
+    browser = Browser()
+    browser.sign_in(user)
+    with _sse(browser) as events:
+        assert next(events).event == "next-hello"
+        publish(_TOPIC, Envelope(version="v1"))
+        assert json.loads(next(events).data)["version"] == "v1"
+        browser.sign_out()
+        assert list(events) == []
 
 
 @pytest.mark.parametrize("engine", [_SIGNED_ENGINE], indirect=True)

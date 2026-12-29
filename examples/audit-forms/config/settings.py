@@ -79,6 +79,11 @@ CACHES = {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
         "LOCATION": "audit-forms-wizards",
     },
+    "runs": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "audit-forms-runs",
+        "OPTIONS": {"MAX_ENTRIES": 10_000},
+    },
 }
 
 LANGUAGE_CODE = "en-us"
@@ -121,6 +126,10 @@ NEXT_FRAMEWORK = {
     "FORM_WIZARD_BACKEND": {
         "BACKEND": "next.forms.CacheFormWizardBackend",
         "OPTIONS": {"CACHE_ALIAS": "wizards", "TIMEOUT": 1800},
+    },
+    "FORM_RUN_BACKEND": {
+        "BACKEND": "next.forms.CacheFormRunBackend",
+        "OPTIONS": {"CACHE_ALIAS": "runs"},
     },
     "ASSET_VERSION": "v1",
     "SITE": {"URL": SITE_URL, "NAME": "next.dj audit"},

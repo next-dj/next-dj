@@ -24,7 +24,7 @@ Code that sends one of those signals itself has to pass a weak-referenceable sen
 Some signals stay uncached and accept any sender.
 ``provider_registered`` and ``settings_reloaded`` fire rarely enough that the weak-key bookkeeping buys nothing, and ``upstream_received`` keeps no cache.
 
-The dispatch-time form signals (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) share the keyword arguments below.
+The dispatch-time form signals (``action_dispatched``, ``action_hook_failed``, ``action_refused``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) share the keyword arguments below.
 ``uid`` is the registry identity of the action, the value the dispatch URL and the ``data-next-action`` markup attribute carry, or ``None`` when a custom backend stores no uid in its meta.
 ``request`` is the live ``HttpRequest`` being dispatched and must not be retained past the receiver call.
 
@@ -45,13 +45,29 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``action_dispatched``
      - ``FormActionDispatch``
      - ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``duration_ms``, ``response_status``, ``dep_cache``
-     - After an action handler runs and its answer is built, once per stored wizard step, and once for the last step of a completed run.
-       A refusal through ``ValidationError`` sends nothing.
+     - After an action handler runs and its answer is built, once per stored wizard step, and once for the last step of a completed pass.
+       A refusal sends ``action_refused`` instead, and an action whose transaction is rolled back without an exception sends neither.
        ``response_status`` is the status of the answer.
        A render that raises after the action has run sends the signal too, with the status its exception answers with.
        ``form`` is the bound form, or ``None`` for handler-only actions.
        ``duration_ms`` times the handler call and is ``0.0`` on a wizard step advance, which runs no handler.
        ``dep_cache`` is a copy of the dispatch dependency-injection cache.
+   * - ``action_hook_failed``
+     - ``FormActionDispatch``
+     - ``action_name``, ``uid``, ``request``, ``url_kwargs``, ``event``, ``using``, ``hook``, ``error``
+     - Once per commit hook or rollback hook of an action that raises.
+       ``event`` is ``"commit"`` or ``"rollback"``.
+       ``using`` is the database alias whose commit ran the hook, or ``None`` for a rollback hook.
+       ``hook`` is the callable and ``error`` the exception it raised.
+       See :ref:`topics-forms-signals-action-hook-failed`.
+   * - ``action_refused``
+     - ``FormActionDispatch``
+     - ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``error``, ``step``
+     - Once per refusal, after its transaction rolled back, for a ``ValidationError`` from the body of an ``on_valid``, a wizard ``done``, or a handler that takes a form, for a repeat of a form or of a last wizard step that is turned away, for a wizard page whose earlier answers changed, whose draft is gone, or whose pass is completed, and for a wizard step whose draft could not be saved.
+       ``error`` is that ``ValidationError``.
+       ``form`` is the bound form with the errors on it, or ``None`` for an action without a form, for a repeat whose first press used up the row or the right its form asks for, and when a wizard sends the visitor to another step.
+       ``step`` is the wizard step, or ``None`` for an action that is no wizard.
+       See :ref:`topics-forms-signals-action-refused` for the codes.
    * - ``action_registered``
      - Form action backend class
      - ``action_name``, ``uid``, ``form_class``, ``wizard_class``, ``file_path``, ``scope``, ``handler``
@@ -198,10 +214,11 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``form_access_denied``
      - ``FormActionDispatch``
      - ``action_name``, ``uid``, ``request``, ``layer``, ``reason``
-     - When the access rule of the page tree, the origin page, a dynamic permission hook, or a registered permission checked on the bound form denies a request, never on the static guard path.
-       ``layer`` is ``"page"``, ``"view"``, or ``"object"``, and a registered permission refused on the bound form is ``"object"`` with ``"denied"``.
+     - When the access rule of the page tree, the origin page, a dynamic permission hook, a registered permission checked on the bound form, or the body of the action denies a request, never on the static guard path.
+       ``layer`` is ``"page"``, ``"view"``, ``"object"``, or ``"handler"``, and a registered permission refused on the bound form is ``"object"`` with ``"denied"``.
+       A ``PermissionDenied`` from the body of a handler, an ``on_valid``, or a wizard ``done`` is ``"handler"`` with ``"raised"``.
        ``reason`` is ``"raised"``, ``"denied"``, or ``"response"``, and a ``"page"`` denial is always ``"denied"``, for a refused access rule, a guard step that raised a 403, or a POST whose serving page lies outside the directory of an owner page that runs a guard step or loads a ``DObject`` row, a route with no page included.
-       It is sent outside any transaction of the dispatch, once a refusal on the bound row has rolled back, so a receiver's writes and its :func:`~django.db.transaction.on_commit` hooks persist.
+       It is sent outside any transaction of the dispatch, once a denial on the bound row or from the body of the action has rolled back, so a receiver's writes and its :func:`~django.db.transaction.on_commit` hooks persist.
    * - ``form_backend_loaded``
      - The form action backend class
      - ``config``, ``instance``
@@ -209,7 +226,8 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``form_validation_failed``
      - ``FormActionDispatch``
      - ``action_name``, ``uid``, ``request``, ``error_count``, ``field_names``
-     - When the bound form fails validation during dispatch, and once after the rollback of a refusal through ``ValidationError``.
+     - When the bound form fails validation during dispatch.
+       A refusal sends ``action_refused`` instead.
    * - ``html_injected``
      - An ``AssetManager`` instance
      - ``html_before``, ``html_after``, ``collector``, ``placeholders_replaced``, ``injected_bytes``, ``request``
@@ -435,7 +453,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``wizard_step_submitted``
      - The wizard class
      - ``step``, ``cleaned_data``, ``uid``, ``request``
-     - After a ``FormWizard`` step validates and is stored, and for the last step once the run completes.
+     - After a ``FormWizard`` step validates and is stored, and for the last step once the pass completes.
        ``cleaned_data`` is a copy of that step's validated data.
    * - ``zone_registered``
      - The compiled page template class

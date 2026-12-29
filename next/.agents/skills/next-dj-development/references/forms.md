@@ -12,6 +12,7 @@ A form class is its own endpoint. Subclassing `next.forms.Form` or `next.forms.M
 - [Act on one row of a list](#act-on-one-row-of-a-list)
 - [Meta keys](#meta-keys)
 - [Hooks and return values](#hooks-and-return-values)
+- [A form sent twice](#a-form-sent-twice)
 - [The form tag and field components](#the-form-tag-and-field-components)
 - [Formsets](#formsets)
 - [File uploads](#file-uploads)
@@ -132,7 +133,7 @@ class DeleteNoteForm(Form):
 {% endfor %}
 ```
 
-`key` tells the repeated forms apart in the browser. `redirect_back` returns to the page of the form with its query string, so filters survive. A refused submission renders the page with status 200, and this template prints no error, so add `{{ form.errors }}` inside the block when the visitor should see why.
+`key` tells the repeated forms apart, with and without JavaScript. Without it a refused submission shows its values and errors in every row. `redirect_back` returns to the page of the form with its query string, so filters survive. A refused submission renders the page with status 200, and this template prints no error, so add `{{ form.errors }}` inside the block when the visitor should see why.
 
 ## Meta keys
 
@@ -149,6 +150,7 @@ These join the `Meta` keys of Django.
 | `scope` | `"page"` or `"shared"`, overrides the choice the file makes, unrelated to the `scope` dependency |
 | `transport` | `"any"` lets the action travel over an open WebSocket, see [realtime.md](realtime.md) |
 | `requires_runtime` | accepts that a form on a CDN-cached page posts only with JavaScript |
+| `repeatable` | `True` for an action whose every press counts, such as a reaction. Also a keyword of `@action`. Without it a form sent twice from one page runs once, see [A form sent twice](#a-form-sent-twice) |
 
 A subclass with its own `Meta` keeps the access keys of its base. It loses every other key, as in Django, unless it writes `class Meta(Base.Meta)`.
 
@@ -180,9 +182,29 @@ Every hook is a plain `def` and takes any parameter the resolver can fill: `requ
 
 To refuse a form that validated, raise `ValidationError({"title": "Taken."})` from `on_valid`. The transaction of the action rolls back, the message lands on the field, and the page renders with the input kept. A service called from `on_valid` can raise it too.
 
+A database error caught around a bare `save()` rolls the whole action back as it ends, while the visitor still gets the redirect to the success page, and only a warning of the logger `next.forms.dispatch` tells of it. `transaction.set_rollback(True)` does the same. Raise `ValidationError` from the `except` block, or put the save into a `transaction.atomic()` block and catch the error outside of it, which keeps the rest of the work.
+
+A `transaction.on_commit` hook set inside an action that raises is logged and sends `action_hook_failed`, the visitor still gets the answer, and the hook is not retried, so enqueue a job that must run into a database task backend instead. With `atomic` `False`, or `"writes"` before the first write, the hook runs inside the action and takes `robust=True`. To take back an outside call when the action refuses, raises or fails to commit, register `next.transactions.on_rollback(func)` inside it, which does not run when the process is killed.
+
+## A form sent twice
+
+`{% form %}` writes a random number into the hidden field `_next_form_number`, and the server runs the action once per number, with and without JavaScript. A repeat with the same content gets the answer of the first press, or an error in the form while that press still runs. A repeat with other content gets the form back with the typed text, a new number and an error, and the next press runs the action. So write no guard of your own against a second press.
+
+- The error is a non-field error. A template that prints fields by hand prints `{{ form.non_field_errors }}` too, and an `@action` without a form reports through Django messages.
+- The number tells a repeat of one press and nothing else. Two tabs and a page loaded again are two submissions, so a row that must exist once needs a constraint in `Meta.constraints`.
+- Replace the whole `<form>` when a script updates a page, never its fields alone, or the spent number stays and every later press is refused. Keep `{% form %}` out of a `{% cache %}` block too, which keeps the spent number and hides the error.
+- A hand-written `<form>`, a `target` other than `_self`, `Next.partial.submit({ action, data })` without `_next_form_number` in `data` and `post_action` in a test send no number, so each press runs the action.
+- A page with a `cache` that names `max_age`, a stale age, `public` or `s_maxage` renders the number empty, and the client runtime fills it. Without JavaScript such a form is not guarded, so give a page with an important form no `cache`.
+- A "Preview" button with `formtarget="_blank"` carries `name="_next_form_number" value=""` as well. Without JavaScript it would otherwise spend the number, and "Save" would show the preview again.
+- A response with a status of 400 or higher frees the number while the rows stay committed, so refuse with `ValidationError` and not with an error response.
+- The numbers live in the `default` cache. Several worker processes need a shared one, `next.forms.W024` in [production.md](production.md). While the cache is down the action runs without the guard.
+- To refuse every repeat, to refuse while the cache is down or to wait for the first press, subclass `next.forms.CacheFormRunBackend` and name it under `FORM_RUN_BACKEND` ([recipe](https://next-dj.readthedocs.io/en/stable/content/howto/change-what-a-repeated-submission-does.html)).
+
+A call to an outside service can still happen twice when the process is killed before the commit. Pass the service a key made of the user, the purchase and `form_number(request)` from `next.forms`. The browser sends the number, so it is never the whole key, and it is `None` for a form without the field or with an empty one.
+
 ## The form tag and field components
 
-`{% form "name" %}` writes `action`, `method`, the CSRF field, the origin field and `enctype` for uploads, and publishes `form` in its body. HTML attributes go in as `class="stack"`. The arguments `validate`, `debounce`, `zone` and `key` are not HTML attributes and turn on in-place behaviour, see [partial-rendering.md](partial-rendering.md).
+`{% form "name" %}` writes `action`, `method`, the CSRF field, the origin field, the number of the form and `enctype` for uploads, and publishes `form` in its body. HTML attributes go in as `class="stack"`. The arguments `validate`, `debounce`, `zone` and `key` are not HTML attributes and turn on in-place behaviour, see [partial-rendering.md](partial-rendering.md).
 
 A component widget renders a field through a component, so the markup of an input lives in one place. Pick the class by the field, because it decides how the posted value is read:
 
@@ -353,6 +375,8 @@ next.dj adds no size limit and no content check, and the client writes `content_
 - A formset row and a wizard step are not actions, so build them from `django.forms`, or give a `next.forms` row form `Meta.abstract = True`. Without it the row form and the class `modelformset_factory` derives from it in a `page.py` are extra actions that save a single row outside the guard of the formset.
 - `@action` on a class registers nothing, `next.forms.E011`. `@action(form_class=EditNoteForm)` raises `TypeError` for a class that registered itself, so write `on_valid` instead. A ready-made `django.forms` class goes in as it is. When it needs constructor arguments, a factory returns the class with them, as the login page of [access-and-security.md](access-and-security.md) does.
 - The client runtime drops a second click while a submission runs and marks the form and the button with `data-next-pending`. Style that attribute instead of disabling the button from a script.
+- A submission that fails on the network, times out or answers 403 or 500 changes nothing the visitor can see. Put a hidden `<p role="alert">` into the form and show it with the selector `form[data-next-error]:not([data-next-pending])`, which needs no script ([recipe](https://next-dj.readthedocs.io/en/stable/content/topics/forms/templates.html)).
+- An audit log needs more than `action_dispatched` of `next.signals`, which reports a finished action alone. `action_refused` reports a valid form the handler refused with `ValidationError`, a repeat that was turned away and a wizard page that was out of date or a step whose draft was not saved, where `form` can be `None`. `form_access_denied` reports a refusal by a rule or by `PermissionDenied`, and `form_validation_failed` invalid input. A login redirect and the static `permission_required` of an action send no signal. To log the posted data, read it with `next.forms.posted_fields(request)`, which leaves out `csrfmiddlewaretoken` and every `_next_` field, and drop the secrets yourself.
 
 ## Verify
 
@@ -378,7 +402,7 @@ def test_edit_is_scoped(next_client, django_user_model) -> None:
 
 ## Read more
 
-- [Actions](https://next-dj.readthedocs.io/en/stable/content/topics/forms/actions.html), form factories, idempotency and every hook
+- [Actions](https://next-dj.readthedocs.io/en/stable/content/topics/forms/actions.html), form factories, forms sent twice and every hook
 - [Use a ModelForm for CRUD](https://next-dj.readthedocs.io/en/stable/content/howto/use-modelform-for-crud.html)
 - [Field components](https://next-dj.readthedocs.io/en/stable/content/topics/forms/field-components.html)
 - [File upload security](https://next-dj.readthedocs.io/en/stable/content/security/file-uploads.html)

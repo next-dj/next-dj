@@ -34,6 +34,8 @@ from next.testing import (
     aissue_socket_ticket,
     capture_published,
     envelope_of,
+    find_form,
+    hidden_fields,
     memory_broker,
     override_websocket_mount,
 )
@@ -374,6 +376,16 @@ class TestRealtimePage:
         envelope = PartialEnvelope.from_envelope(message.envelope)
         assert envelope.ops == [{"op": "refresh", "zone": REALTIME_TOTALS_ZONE}]
         assert sample("next_realtime_messages_published_total", family="obs") == 1
+
+    @pytest.mark.django_db(transaction=True)
+    def test_every_press_of_one_rendered_button_publishes(self, next_client) -> None:
+        page = next_client.get("/realtime/").content.decode()
+        action = next_client.get_action_url("pulse_form")
+        fields = hidden_fields(find_form(page, action=action))
+        with memory_broker(), capture_published(PULSE_TOPIC) as published:
+            for _ in range(2):
+                next_client.post_action("pulse_form", fields, origin="/realtime/")
+        assert len(published.messages) == 2
 
     def test_the_totals_zone_rerenders_alone(self, next_client) -> None:
         STREAMS_OPEN.labels(transport="ws").inc(3)

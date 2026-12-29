@@ -141,7 +141,7 @@ Raising ``EPOCH`` refuses every token minted before it, which is the way to revo
 Replace another seam
 ~~~~~~~~~~~~~~~~~~~~
 
-The same options name the others, ``SEAL`` and ``BINDING``, while ``CARRIER`` picks one of the places the client runtime knows, ``"header"``, ``"query"``, or ``"body"``.
+The same options name the others, ``SEAL`` and ``BINDING``, while ``CARRIER`` picks one of the places the client runtime knows, ``"header"`` or ``"body"``.
 A seal declares ``available()`` as a classmethod that answers whether the library it needs imports, and ``manage.py check`` reports a configured one that answers ``False`` as :checkcode:`next.defer.E007`, since no token can be minted then.
 ``protects`` is ``False`` for a seal a client can forge, which :checkcode:`next.defer.E001` refuses while ``DEBUG`` is off.
 The salt a seal receives already carries the header of the token and the digest of the bound subject, and a seal derives its keys from ``SECRET_KEY`` and ``SECRET_KEY_FALLBACKS``, so a key rotation keeps older tokens open.

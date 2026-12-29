@@ -6,7 +6,7 @@ from django.http import HttpRequest
 
 from access.forms import POLICY_FIELD
 from access.models import AuditEntry
-from next.forms import RegistryFormActionBackend, form_origin
+from next.forms import RegistryFormActionBackend, form_origin, posted_fields
 
 
 if TYPE_CHECKING:
@@ -15,31 +15,31 @@ if TYPE_CHECKING:
     from access.models import AccessRequest
 
 
-_RESERVED_FORM_KEYS = frozenset(
-    {"csrfmiddlewaretoken", "_next_form_origin", POLICY_FIELD}
-)
-
-
 class FilingRequest(HttpRequest):
     """A request whose handler filed an access request during this dispatch."""
 
     filed_request_id: int
+    filed_pass_id: str
 
 
-def note_filing(request: HttpRequest, access_request: AccessRequest) -> None:
-    """Name the request this dispatch filed, for the `dispatched` row that follows."""
-    cast("FilingRequest", request).filed_request_id = access_request.pk
+def note_filing(
+    request: HttpRequest, access_request: AccessRequest, *, pass_id: str
+) -> None:
+    """Name the filed request and its pass, for the `dispatched` row that follows."""
+    filing = cast("FilingRequest", request)
+    filing.filed_request_id = access_request.pk
+    filing.filed_pass_id = pass_id
 
 
 def _safe_form_payload(request: HttpRequest) -> dict[str, list[str]]:
-    """Capture POST keys for the audit row, dropping framework-internal fields.
+    """Capture the posted answers for the audit row, the policy acknowledgement aside.
 
-    A real project adds its secret field names to `_RESERVED_FORM_KEYS`.
+    A real project leaves its secret fields out the same way.
     """
     return {
-        key: values
-        for key, values in request.POST.lists()
-        if key not in _RESERVED_FORM_KEYS
+        name: list(values)
+        for name, values in posted_fields(request).items()
+        if name != POLICY_FIELD
     }
 
 
@@ -71,6 +71,9 @@ class AuditedFormActionBackend(RegistryFormActionBackend):
             payload=_safe_form_payload(request),
         )
         response = super().dispatch(request, uid)
+        payload = {"redirect": response.get("Location", "")}
+        if pass_id := getattr(request, "filed_pass_id", None):
+            payload["pass"] = pass_id
         AuditEntry.objects.create(
             action_name=action_name,
             kind=AuditEntry.KIND_DISPATCHED,
@@ -78,6 +81,6 @@ class AuditedFormActionBackend(RegistryFormActionBackend):
             request_id=getattr(request, "filed_request_id", None),
             step=step,
             response_status=response.status_code,
-            payload={"redirect": response.get("Location", "")},
+            payload=payload,
         )
         return response

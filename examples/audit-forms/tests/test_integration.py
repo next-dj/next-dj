@@ -12,6 +12,7 @@ from access.models import (
     AuditEntryQuerySet,
 )
 from access.services import SELF_APPROVAL, create_access_request
+from django.contrib.sessions.backends.db import SessionStore
 from django.core.cache import caches
 from django.core.checks import run_checks
 from django.core.management import call_command
@@ -21,13 +22,14 @@ from django.utils.timesince import timesince
 
 from next.forms import FormActionNotFoundError
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
-from next.forms.drafts import decode_draft
 from next.forms.manager import form_action_manager
 from next.forms.signals import (
     action_dispatched,
+    action_refused,
     form_access_denied,
     form_validation_failed,
 )
+from next.forms.wizard import wizard_backend_manager
 from next.partial import Patches
 from next.testing import (
     SignalRecorder,
@@ -324,7 +326,9 @@ class TestSelfApprovalRefusal:
     ) -> None:
         _post_step(next_client, "identity", IDENTITY)
         _post_step(next_client, "scope", SCOPE)
-        with SignalRecorder(action_dispatched, form_validation_failed) as recorder:
+        with SignalRecorder(
+            action_dispatched, action_refused, form_validation_failed
+        ) as recorder:
             response = _post_step(next_client, "approval", OWN_APPROVER)
 
         assert response.status_code == 200
@@ -336,8 +340,16 @@ class TestSelfApprovalRefusal:
         assert not AccessRequest.objects.exists()
         assert not AuditEntry.objects.receipts().exists()
         assert recorder.events_for(action_dispatched) == []
-        [failed] = recorder.events_for(form_validation_failed)
-        assert list(failed.kwargs["field_names"]) == ["approver_email"]
+        assert recorder.events_for(form_validation_failed) == []
+        [refused] = recorder.events_for(action_refused)
+        assert refused.kwargs["step"] == "approval"
+        assert refused.kwargs["error"].message_dict == {
+            "approver_email": [SELF_APPROVAL]
+        }
+        row = AuditEntry.objects.get(kind=AuditEntry.KIND_REFUSED)
+        assert row.source == AuditEntry.SOURCE_SIGNAL
+        assert (row.step, row.field_names) == ("approval", ["approver_email"])
+        assert row.payload == {}
 
     def test_the_refusal_keeps_the_drafts_of_the_earlier_steps(
         self, next_client
@@ -382,6 +394,160 @@ class TestSelfApprovalRefusal:
         html = envelope.html_for_zone("access-wizard")
         assert SELF_APPROVAL in html
         assert "Confirm and submit" in html
+
+
+def _shown_run(next_client, step: str) -> str:
+    """Return the run token the page of `step` posts back with its answers."""
+    body = next_client.get(f"/request/{step}/").content.decode()
+    return hidden_fields(_wizard_form_block(body))["_next_form_pass"]
+
+
+CHANGED = "Your earlier answers have changed since this page was opened."
+FINISHED = "This form has already been submitted."
+EXPIRED = "Your earlier answers are not stored."
+
+
+class TestOutdatedPage:
+    """A page that shows other answers than the stored ones files nothing."""
+
+    def test_a_change_from_another_tab_is_shown_before_it_is_filed(
+        self, next_client
+    ) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        seen = _shown_run(next_client, "approval")
+        _post_step(next_client, "identity", {**IDENTITY, "team": "Analytics"})
+
+        with SignalRecorder(action_refused, form_validation_failed) as recorder:
+            response = _post_step(
+                next_client, "approval", {**APPROVAL, "_next_form_pass": seen}
+            )
+
+        assert response.status_code == 200
+        body = response.content.decode()
+        assert CHANGED in body
+        assert "Analytics" in body
+        assert 'value="grace@example.com"' in body
+        assert not AccessRequest.objects.exists()
+        assert recorder.events_for(form_validation_failed) == []
+        [refused] = recorder.events_for(action_refused)
+        assert refused.kwargs["error"].code == "changed"
+        row = AuditEntry.objects.get(kind=AuditEntry.KIND_REFUSED)
+        assert (row.step, row.field_names, row.payload) == (
+            "approval",
+            [],
+            {"code": "changed"},
+        )
+
+        shown = hidden_fields(_wizard_form_block(body))["_next_form_pass"]
+        filed = _post_step(
+            next_client, "approval", {**APPROVAL, "_next_form_pass": shown}
+        )
+
+        assert filed.status_code == 303
+        assert AccessRequest.objects.get().team == "Analytics"
+
+    @pytest.mark.parametrize(
+        ("outcome", "code", "message"),
+        [("filed", "finished", FINISHED), ("dropped", "expired", EXPIRED)],
+    )
+    def test_a_page_whose_answers_are_gone_returns_to_the_first_step(
+        self, next_client, outcome: str, code: str, message: str
+    ) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        approval = {**APPROVAL, "_next_form_pass": _shown_run(next_client, "approval")}
+        if outcome == "filed":
+            _post_step(next_client, "approval", approval)
+        else:
+            caches["wizards"].clear()
+        filed = AccessRequest.objects.count()
+
+        changed = {**approval, "approver_email": "alan@example.com"}
+        response = _post_step(next_client, "approval", changed)
+
+        assert response.status_code == 302
+        assert response["Location"] == "/request/identity/"
+        assert message in next_client.get(response["Location"]).content.decode()
+        assert AccessRequest.objects.count() == filed
+        row = AuditEntry.objects.get(kind=AuditEntry.KIND_REFUSED)
+        assert row.payload == {"code": code}
+
+    def test_the_same_answers_sent_again_get_the_first_answer(
+        self, next_client
+    ) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        approval = {**APPROVAL, "_next_form_pass": _shown_run(next_client, "approval")}
+
+        first, again = [_post_step(next_client, "approval", approval) for _ in range(2)]
+
+        assert (again.status_code, again["Location"]) == (303, first["Location"])
+        assert AccessRequest.objects.count() == 1
+        assert not AuditEntry.objects.filter(kind=AuditEntry.KIND_REFUSED).exists()
+
+    def test_a_cleared_application_cache_forgets_no_filed_pass(
+        self, next_client
+    ) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        approval = {**APPROVAL, "_next_form_pass": _shown_run(next_client, "approval")}
+        first = _post_step(next_client, "approval", approval)
+
+        caches["default"].clear()
+        again = _post_step(next_client, "approval", approval)
+
+        assert (again.status_code, again["Location"]) == (303, first["Location"])
+        assert AccessRequest.objects.count() == 1
+
+    def test_the_filing_row_names_the_pass_of_the_wizard(self, next_client) -> None:
+        passes = []
+        for _ in range(2):
+            _post_step(next_client, "identity", IDENTITY)
+            _post_step(next_client, "scope", SCOPE)
+            shown = _shown_run(next_client, "approval")
+            _post_step(next_client, "approval", OWN_APPROVER)
+            _post_step(next_client, "approval", {**APPROVAL, "_next_form_pass": shown})
+            passes.append(shown.partition(".")[0])
+
+        rows = AuditEntry.objects.filter(
+            source=AuditEntry.SOURCE_BACKEND, kind=AuditEntry.KIND_DISPATCHED
+        ).order_by("pk")
+        named = [row for row in rows if "pass" in row.payload]
+        assert [row.payload["pass"] for row in named] == passes
+        assert all(row.is_final_dispatch() for row in named)
+        assert len(set(passes)) == 2
+        log = next_client.get("/admin/audit/?kind=dispatched").content.decode()
+        assert all(f"pass={one[:8]}" in log for one in passes)
+
+    def test_the_runtime_reads_why_in_a_toast(self, next_client) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        approval = {**APPROVAL, "_next_form_pass": _shown_run(next_client, "approval")}
+        caches["wizards"].clear()
+
+        response = _post_step_partial(next_client, "approval", approval)
+
+        envelope = envelope_of(response)
+        assert envelope.zone_targets() == ["access-wizard"]
+        [toast] = envelope.toasts()
+        assert toast["text"].startswith(EXPIRED)
+        assert toast["variant"] == "warning"
+
+
+class TestFailedSubmissionText:
+    """The page ships the text of a failed send, which a stylesheet alone shows."""
+
+    def test_the_wizard_form_carries_the_text_and_its_stylesheet(
+        self, next_client
+    ) -> None:
+        body = next_client.get("/request/identity/").content.decode()
+        form = _wizard_form_block(body)
+        text = re.search(r'<p class="send-error[^"]*" role="alert">([^<]+)</p>', form)
+        assert text is not None
+        assert "No confirmation came back." in text.group(1)
+        sheet = re.search(r'href="(/static/[^"]*request[^"]*\.css)[^"]*"', body)
+        assert sheet is not None
 
 
 class TestAccessDenied:
@@ -463,8 +629,9 @@ def _wizard_storage_id() -> str:
 
 
 def _cached_draft(session_key: str) -> dict:
-    table = caches["wizards"].get(f"next_wizard:{session_key}") or {}
-    draft = decode_draft(table.get(_wizard_storage_id()))
+    request = HttpRequest()
+    request.session = SessionStore(session_key)
+    draft = wizard_backend_manager.get().load(request, _wizard_storage_id())
     return {} if draft is None else dict(draft.steps)
 
 
@@ -480,8 +647,8 @@ class TestCacheBackedDrafts:
 
     def test_drafts_stay_out_of_the_default_cache(self, next_client) -> None:
         _post_step(next_client, "identity", IDENTITY)
-        session_key = next_client.session.session_key
-        assert caches["default"].get(f"next_wizard:{session_key}") is None
+        caches["default"].clear()
+        assert set(_cached_draft(next_client.session.session_key)) == {"identity"}
 
     def test_drafts_round_trip_across_steps_through_the_cache(
         self, next_client

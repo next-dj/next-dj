@@ -11,6 +11,7 @@ from django.test import RequestFactory
 from next.forms.dispatch.responses import ActionOutcome, ActionOutcomeKind
 from next.forms.formsets import error_message_count
 from next.forms.manager import form_action_manager
+from next.forms.rendering import bound_overrides
 from next.partial import Patches, shape_partial
 from next.partial.envelope import Envelope
 from next.partial.errors import UnsafeHrefError
@@ -25,12 +26,7 @@ from next.partial.shaping.scrub import (
     scrub_errors,
     validate_targets,
 )
-from next.partial.shaping.targets import (
-    form_zone,
-    origin_target,
-    should_push_steps,
-    zone_overrides,
-)
+from next.partial.shaping.targets import form_zone, origin_target, should_push_steps
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 from tests.support import partial_request
 from tests.support.cases.hrefs import SAFE_HREFS, UNSAFE_HREFS, HrefCase
@@ -318,15 +314,15 @@ class TestOriginTarget:
         assert url_kwargs == {"id": 42}
 
 
-class TestZoneOverrides:
-    """`zone_overrides` hands the form tag the namespace it accepts."""
+class TestBoundOverrides:
+    """`bound_overrides` hands the form tag the namespace it accepts."""
 
     def test_no_form_yields_no_overrides(self) -> None:
-        assert zone_overrides(None, None, "step_form") == {}
+        assert bound_overrides(partial_request(), "step_form", None, None) == {}
 
     def test_the_action_key_carries_a_namespace_not_the_bare_form(self) -> None:
         form = forms.Form()
-        overrides = zone_overrides(form, None, "step_form")
+        overrides = bound_overrides(partial_request(), "step_form", form, None)
         assert overrides["form"] is form
         assert overrides["step_form"].form is form
         assert overrides["step_form"].wizard is None

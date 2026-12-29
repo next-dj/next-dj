@@ -228,8 +228,8 @@ class SingleBackendManager[T]:
         config: Callable[[], object] | None = None,
     ) -> None:
         """Bind the manager to a settings key, or to the `config` reader, unread."""
-        self._setting = setting
-        self._base = base
+        self.setting = setting
+        self.base = base
         self._default = default
         self._signal = signal
         self._config = config
@@ -242,7 +242,7 @@ class SingleBackendManager[T]:
 
     def _select_config(self) -> Mapping[str, Any]:
         if self._config is None:
-            raw = getattr(next_framework_settings, self._setting, None)
+            raw = getattr(next_framework_settings, self.setting, None)
         else:
             raw = self._config()
         if isinstance(raw, Mapping):
@@ -253,9 +253,9 @@ class SingleBackendManager[T]:
 
     def _resolve(self, config: Mapping[str, Any]) -> type[T]:
         try:
-            return resolve_backend_class(config, base=self._base, default=self._default)
+            return resolve_backend_class(config, base=self.base, default=self._default)
         except ImportError as exc:
-            raise BackendImportError(self._setting, exc) from exc
+            raise BackendImportError(self.setting, exc) from exc
 
     def backend_class(self) -> type[T]:
         """Return the class of the configured backend without building one."""
@@ -263,6 +263,21 @@ class SingleBackendManager[T]:
         if held is not None:
             return type(held)
         return self._resolve(self._select_config())
+
+    def _built(self, config: Mapping[str, Any]) -> T:
+        """Return the backend of `config`, naming the key of one that fails to build."""
+        klass = self._resolve(config)
+        try:
+            return instantiate_backend(klass, config)
+        except ImproperlyConfigured:
+            raise
+        except Exception as exc:
+            dotted = config.get("BACKEND", self._default)
+            raise SettingBuildError(self.setting, dotted, exc) from exc
+
+    def build(self) -> T:
+        """Return a new instance as a check asks for it, kept and announced nowhere."""
+        return self._built(self._select_config())
 
     def get(self) -> T:
         """Return the configured backend, built once under a double-checked lock.
@@ -277,7 +292,7 @@ class SingleBackendManager[T]:
             if held is not None:
                 return held
             config = self._select_config()
-            held = self._backend = instantiate_backend(self._resolve(config), config)
+            held = self._backend = self._built(config)
         if self._signal is not None:
             self._signal.send(sender=type(held), config=dict(config), instance=held)
         return held

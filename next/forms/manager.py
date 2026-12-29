@@ -135,8 +135,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
         self._drop_moved_routes()
 
     def _patterns(self) -> "list[URLPattern]":
-        """Return the patterns of every backend, in backend order."""
-        self._ensure_backends()
+        """Return the patterns of the loaded backends, in backend order."""
         return [
             pattern for backend in self._backends for pattern in backend.generate_urls()
         ]
@@ -148,6 +147,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
 
     def __iter__(self) -> "Iterator[URLPattern]":
         """Return the patterns of each backend, kept as the routes a resolver holds."""
+        self._ensure_backends()
         patterns = self._served = self._patterns()
         return iter(patterns)
 

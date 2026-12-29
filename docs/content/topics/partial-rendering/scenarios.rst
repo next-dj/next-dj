@@ -129,7 +129,10 @@ A file field is excluded from a validate request so a multipart upload is not re
 The morph keeps the caret and any value typed in a neighbouring field during the round trip.
 
 A form that repeats in a list takes a ``key=`` beside ``validate=``, as in ``{% form "row_edit_form" key=row.pk validate="blur" %}``, so the message lands in the row the focus left and the checks of two rows run side by side.
-Such a form names no ``zone=``, because the zone renders every row with the failing form and the message shows in all of them.
+With a ``zone=`` around the list the key does the same, since only the row of that key takes the typed text and the message.
+
+A Django message that waits for the visitor stays for the next submission, link, or reload, because the runtime drops the answer to a validation once the visitor submits the form.
+A zone that prints ``messages`` itself shows it at once, and once more with the next submission.
 
 The guard runs before validation, so an anonymous caller on a protected action gets a denial, not an envelope.
 A uniqueness validator never becomes an enumeration oracle for an unauthorized request.

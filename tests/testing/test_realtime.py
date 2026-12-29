@@ -682,7 +682,7 @@ class _BlindBinding(SessionBinding):
     """Issue under the session but read no credential back from the cookies."""
 
     def credential(self, cookies: Mapping[str, str]) -> str | None:
-        del cookies
+        return None
 
 
 _SIGNED = {"REALTIME": {"TICKET_BINDING": "next.realtime.SignedCookieBinding"}}

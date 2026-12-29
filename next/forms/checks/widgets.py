@@ -94,7 +94,6 @@ def _binds_posted_data(widget: ComponentWidget) -> bool:
 
 
 def _binds_nothing(widget: ComponentWidget) -> bool:
-    del widget
     return False
 
 

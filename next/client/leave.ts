@@ -24,8 +24,15 @@ export interface Act {
   left?: boolean;
   /** Whether its answer ended the session, so its leave waits for no other action. */
   over?: boolean;
+  /** Whether the server still runs an earlier send of it, so this one got no answer. */
+  running?: boolean;
   /** Whether no later action has moved the page. */
   leads: () => boolean;
+  /**
+   * Whether the page is on its way for it, the leave waiting or its load begun, or is back
+   * from there out of the browser cache.
+   */
+  going: () => boolean;
   /** Take the page as moved in place, dropping older leaves and the load owed. */
   land(): void;
   /** Leave for href, the page itself without one, after the later actions open now. */
@@ -99,6 +106,9 @@ export function createLeaves({
   let next = 0;
   let last = 0;
   let won = 0;
+  // When the load of the last turn that won began, on its way for good once the browser
+  // cache brought back the page it left, which a later native leave took over.
+  let went = -Infinity;
   // When the leave under way began, a native one included, by a clock no one sets back.
   let began = -Infinity;
   // When the last leave an ended session caused began.
@@ -166,6 +176,7 @@ export function createLeaves({
       hold();
       won = turn;
       load(...due);
+      went = began;
     }
     if (refused && refused[0] < won) refused = undefined;
     const due = refused?.[2] ?? owed;
@@ -195,6 +206,8 @@ export function createLeaves({
     open.add(turn);
     const own: Act = {
       leads: () => turn >= won,
+      going: () =>
+        !!own.left && (held?.[0] === turn || (won === turn && rest(went) > 0)),
       land() {
         won = Math.max(won, turn);
         if (held && held[0] < won) hold();
@@ -238,6 +251,7 @@ export function createLeaves({
   addEventListener("pageshow", ({ persisted }) => {
     if (!persisted) return;
     clearTimeout(timer);
+    went = native > went ? -Infinity : Infinity;
     began = ended = native = -Infinity;
     if (held ?? refused ?? owed) reload();
   });

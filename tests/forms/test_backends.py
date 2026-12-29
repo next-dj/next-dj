@@ -1128,6 +1128,25 @@ class TestFormActionManagerLoadedFlag:
         with pytest.raises(ImproperlyConfigured, match="None of the 1 entries"):
             manager.require_action_meta("vote")
 
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"BACKEND": "next.forms.NoSuchBackend"},
+            {**_REGISTRY_BACKEND, "OPTIONS": ["SHAPER"]},
+        ],
+        ids=["path", "options"],
+    )
+    def test_a_lookup_past_a_read_of_the_routes_names_them_too(
+        self, settings, entry
+    ) -> None:
+        """A resolver that read no route leaves the manager looking no deeper."""
+        settings.NEXT_FRAMEWORK = {"FORM_ACTION_BACKENDS": [entry]}
+        manager = FormActionManager()
+        assert list(manager) == []
+        with pytest.raises(ImproperlyConfigured, match="None of the 1 entries"):
+            manager.get_action_url("vote")
+        assert list(manager) == []
+
     def test_explicit_backends_are_not_replaced_by_settings(self, settings) -> None:
         """A manager built with backends never reads the settings list."""
         settings.NEXT_FRAMEWORK = {"FORM_ACTION_BACKENDS": [_REGISTRY_BACKEND]}
@@ -1620,7 +1639,6 @@ class _AnsweringShaper(DecliningShaper):
     """Shaper that answers every outcome itself."""
 
     def shape(self, backend, request, outcome) -> HttpResponse:
-        del backend, request, outcome
         return HttpResponse("shaped", status=202)
 
 

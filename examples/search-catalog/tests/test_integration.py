@@ -27,6 +27,7 @@ from next.testing import (
     envelope_of,
     find_anchor,
     find_form,
+    hidden_fields,
     init_payload,
     override_next_settings,
     parallel_boundaries,
@@ -705,6 +706,25 @@ class TestPresetFilterPushUrl:
         assert response.status_code == 302
         assert response["Location"] == "/catalog/?sort=newest"
 
+    @pytest.mark.django_db(transaction=True)
+    def test_one_rendered_bar_applies_one_preset_after_another(
+        self, next_client, demo_data
+    ) -> None:
+        page = next_client.get("/catalog/").content.decode()
+        fields = hidden_fields(find_form(page, contains="data-preset-bar"))
+
+        answers = [
+            next_client.post_action(
+                "preset_filter_form", {**fields, "preset": preset}, origin="/catalog/"
+            )
+            for preset in ("newest", "cheapest")
+        ]
+
+        assert [(one.status_code, one.get("Location")) for one in answers] == [
+            (302, "/catalog/?sort=newest"),
+            (302, "/catalog/?sort=price_asc"),
+        ]
+
 
 class TestFilterZoneScope:
     """The live filter only targets zones the current page actually declares."""
@@ -1211,6 +1231,26 @@ class TestLandingSignup:
         response = self._submit(next_client, "not-an-email")
         assert response.status_code == 200
         assert not Lead.objects.exists()
+
+    @pytest.mark.django_db(transaction=True)
+    def test_another_email_under_the_number_of_an_old_send_is_refused_in_place(
+        self, next_client, lamps
+    ) -> None:
+        stored, refused = [
+            next_client.post_action(
+                "launch_code_form",
+                {"email": email, "_next_form_number": "0123456789abcdef"},
+                origin="/shop/lamps/",
+                partial=LEAD_ZONE,
+            )
+            for email in ("ada@example.com", "bob@example.com")
+        ]
+
+        assert "Thanks" in envelope_of(stored).html_for_zone(LEAD_ZONE)
+        assert refused["X-Next-Form"] == "invalid"
+        html = envelope_of(refused).html_for_zone(LEAD_ZONE)
+        assert "This form has already been submitted." in find_form(html)
+        assert Lead.objects.get().email == "ada@example.com"
 
 
 OPEN_ACTIONS = frozenset({"launch_code_form"})

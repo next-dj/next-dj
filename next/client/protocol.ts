@@ -122,9 +122,12 @@ type Hold = [count: number, state: string | null, error: string | null];
 
 const holds = new WeakMap<Element, Hold>();
 
-function put(el: Element, name: string, value: string | null): void {
-  if (value === null) el.removeAttribute(name);
-  else el.setAttribute(name, value);
+/** Write the state and the error of an element, null taking the attribute off. */
+export function put(el: Element, state: string | null, error: string | null): void {
+  if (state === null) el.removeAttribute(ATTR_STATE);
+  else el.setAttribute(ATTR_STATE, state);
+  if (error === null) el.removeAttribute(ATTR_ERROR);
+  else el.setAttribute(ATTR_ERROR, error);
 }
 
 export const isBusy = (el: Element): boolean => holds.has(el);
@@ -139,11 +142,10 @@ export function rested(el: Element): Rest | undefined {
 }
 
 /** Put a resting state on a copy of a busy element, as the end of its request would. */
-export function rest(copy: Element, [state, error]: Rest): void {
+export function rest(copy: Element, resting: Rest): void {
   copy.removeAttribute(ATTR_BUSY);
   copy.removeAttribute("aria-busy");
-  put(copy, ATTR_STATE, state);
-  put(copy, ATTR_ERROR, error);
+  put(copy, ...resting);
 }
 
 export function markBusy(
@@ -172,13 +174,10 @@ export function markBusy(
       el.removeAttribute(ATTR_BUSY);
       // A form whose submit is still pending stays busy to assistive technology.
       if (!el.hasAttribute(ATTR_PENDING)) el.removeAttribute("aria-busy");
-      if (fault === undefined) {
-        put(el, ATTR_STATE, held[1]);
-        put(el, ATTR_ERROR, held[2]);
-      } else {
+      if (fault === undefined) put(el, held[1], held[2]);
+      else {
         const kind = el.getAttribute(ATTR_ERROR) ?? fault;
-        put(el, ATTR_STATE, kind === null ? "ready" : "error");
-        put(el, ATTR_ERROR, kind);
+        put(el, kind === null ? "ready" : "error", kind);
       }
     }
   };
@@ -198,6 +197,13 @@ export const none = (status: Outcome["status"]): Outcome => ({
   status,
   applied: false,
 });
+
+/** The error an outcome leaves on an element, null clears it and undefined keeps it. */
+export function faultOf({ status, error }: Outcome): string | null | undefined {
+  if (status === "dropped") return undefined;
+  if (status !== "error") return null;
+  return error?.kind === "timeout" || error?.kind === "network" ? error.kind : "error";
+}
 
 /** The transport a request may ride, `any` letting a POST go over the open socket. */
 export type WireTransport = "http" | "any";
@@ -348,15 +354,8 @@ export function scriptNonce(doc: Document): string | undefined {
   return value === "" ? undefined : value;
 }
 
-/** A short random key, unique enough to tell entries and marks of one page apart. */
-export const uid = (): string => Math.random().toString(36).slice(2);
-
-// A new request id. crypto.randomUUID is missing on a plain-HTTP origin although the
-// lib type declares it, so a timestamp id is the fallback.
-export function newId(): string {
-  const impl = globalThis.crypto as { randomUUID?: () => string } | undefined;
-  return impl?.randomUUID ? impl.randomUUID() : `${Date.now()}-${uid()}`;
-}
+/** A new id of an entry, a mark, a request or a form, 128 bits on any origin alike. */
+export const uid = (): string => crypto.getRandomValues(new Uint32Array(4)).join("-");
 
 /** The selector of an attribute that holds exactly this value, however it is spelled. */
 export const holding = (attribute: string, value: string): string =>

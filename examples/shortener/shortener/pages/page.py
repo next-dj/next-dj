@@ -1,14 +1,14 @@
 from pathlib import Path
 
 from django import forms
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest
 from next_dj_examples_shared.fragments import render_fragment
 from shortener.cache import pending_clicks
 from shortener.models import Link
 from shortener.services import create_link, latest_links
 
 from next import context, page
-from next.forms import ComponentWidget, Form
+from next.forms import ActionAnswer, ComponentWidget, Form
 from next.pages import MetadataDict
 from next.partial import Patches, is_partial_request
 from next.urls import page_reverse_lazy
@@ -35,7 +35,7 @@ class CreateLinkForm(Form):
         success_url = page_reverse_lazy(namespace="shortener")
         success_message = "Short link created for %(url)s."
 
-    def on_valid(self, request: HttpRequest) -> HttpResponse:
+    def on_valid(self, request: HttpRequest) -> ActionAnswer:
         """Create a shortened link, then follow the declared success contract.
 
         A live runtime dedupes the new row by slug, replacing rather than doubling it.

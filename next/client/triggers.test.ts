@@ -17,7 +17,7 @@ import type { FormsFactory } from "./forms";
 import { createDiagnostics } from "./diagnostics";
 import { markBusy } from "./protocol";
 import type { IntersectionAdapter, TriggerDeps, Triggers } from "./triggers";
-import type { Clock } from "./wire";
+import type { Clock, Outcome } from "./wire";
 
 // The captured request is exactly the shape the triggers hand their fetch seam.
 type Request = Parameters<TriggerDeps["fetch"]>[0];
@@ -845,7 +845,7 @@ describe("reveal retries and margins", () => {
 
   function answering(statuses: string[]): {
     sent: Request[];
-    fetch: TriggerDeps["fetch"];
+    fetch: (request: Request) => Promise<{ status: string }>;
   } {
     const sent: Request[] = [];
     return {
@@ -858,7 +858,7 @@ describe("reveal retries and margins", () => {
   }
 
   function deferred(): {
-    fetch: TriggerDeps["fetch"];
+    fetch: (request: Request) => Promise<{ status: string }>;
     sent: Request[];
     answer: (status: string) => Promise<void>;
   } {
@@ -2231,24 +2231,146 @@ describe("the pending marks of an action form submit", () => {
     expect(draft!.hasAttribute("data-next-pending")).toBe(false);
     expect(bus).toEqual([
       { event: "partial:submit-start", detail: { form, submitter: draft } },
-      { event: "partial:submit-end", detail: { form, submitter: draft, status: "ok" } },
+      {
+        event: "partial:submit-end",
+        detail: { form, submitter: draft, status: "ok", applied: true },
+      },
     ]);
   });
 
-  it.each([
-    [{ status: "error" }, "error"],
-    [{ status: "invalid" }, "invalid"],
-    [undefined, "error"],
-  ])("clears the marks of a submit that settles as %o", async (outcome, status) => {
+  it.each(["error", "invalid", "dropped"])(
+    "clears the pending marks of a submit that settles as %s",
+    async (status) => {
+      const { settles, bus } = held();
+      press(null);
+      const form = document.querySelector("form")!;
+      expect(form.hasAttribute("data-next-pending")).toBe(true);
+      settles[0]!({ status });
+      await vi.waitFor(() => expect(bus).toHaveLength(2));
+      expect(form.hasAttribute("data-next-pending")).toBe(false);
+      expect(form.hasAttribute("aria-busy")).toBe(false);
+      expect(bus[1]!.detail).toMatchObject({ form, submitter: null, status });
+    },
+  );
+
+  it("fires the whole outcome beside the form and its button", async () => {
     const { settles, bus } = held();
-    press(null);
     const form = document.querySelector("form")!;
-    expect(form.hasAttribute("data-next-pending")).toBe(true);
+    const outcome: Outcome = {
+      status: "error",
+      applied: true,
+      error: { kind: "http", status: 409, body: "{}" },
+      envelope: { version: "v1", ops: [], assets: [], form: null },
+      location: "/away/",
+      boundaries: ["b"],
+    };
+    press(null);
     settles[0]!(outcome);
     await vi.waitFor(() => expect(bus).toHaveLength(2));
-    expect(form.hasAttribute("data-next-pending")).toBe(false);
-    expect(form.hasAttribute("aria-busy")).toBe(false);
-    expect(bus[1]!.detail).toEqual({ form, submitter: null, status });
+    expect(bus[1]!.detail).toEqual({ ...outcome, form, submitter: null });
+  });
+
+  describe("the error marks", () => {
+    const { triggers } = makeTriggers();
+    const network: Outcome = {
+      status: "error",
+      applied: false,
+      error: { kind: "network", error: undefined },
+    };
+    const ok: Outcome = { status: "ok", applied: true };
+    const dropped: Outcome = { status: "dropped", applied: false };
+    const marks = (): (string | null)[] =>
+      ["data-next-state", "data-next-error"].map((name) =>
+        document.querySelector("form")!.getAttribute(name),
+      );
+    const send = (outcome: Outcome) =>
+      triggers.pending(document.querySelector("form")!, null, async () => outcome);
+
+    it("outlive a send that was dropped", async () => {
+      await send(network);
+      await send(dropped);
+      expect(marks()).toEqual(["error", "network"]);
+    });
+
+    it("stay away from a form whose only send was dropped", async () => {
+      await send(dropped);
+      expect(marks()).toEqual([null, null]);
+    });
+
+    it("mark a form whose send threw", async () => {
+      const form = document.querySelector("form")!;
+      const thrown = triggers.pending(form, null, () => {
+        throw new Error("broken");
+      });
+      await expect(thrown).rejects.toThrow("broken");
+      expect(marks()).toEqual(["error", "error"]);
+      expect(form.hasAttribute("data-next-pending")).toBe(false);
+    });
+
+    it.each([
+      ["a failure and a success", [network, ok], ["error", "network"], [null, null]],
+      ["a success and a failure", [ok, network], [null, null], ["error", "network"]],
+    ])("follow each of overlapping sends, %s", async (_name, ends, mid, last) => {
+      const form = document.querySelector("form")!;
+      const settles: (() => void)[] = [];
+      const [first, second] = ends.map((outcome) =>
+        triggers.pending(
+          form,
+          null,
+          () => new Promise<Outcome>((go) => settles.push(() => go(outcome))),
+        ),
+      );
+      settles[0]!();
+      await first;
+      expect(marks()).toEqual(mid);
+      expect(form.hasAttribute("data-next-pending")).toBe(true);
+      settles[1]!();
+      await second;
+      expect(marks()).toEqual(last);
+      expect(form.hasAttribute("data-next-pending")).toBe(false);
+    });
+
+    it("belong to one form while another is still sending", async () => {
+      document.body.insertAdjacentHTML("beforeend", '<form id="b"></form>');
+      const one = document.querySelector("form")!;
+      const two = document.querySelector<HTMLFormElement>("#b")!;
+      const settles: (() => void)[] = [];
+      const [first, second] = [one, two].map((form) =>
+        triggers.pending(
+          form,
+          null,
+          () => new Promise<Outcome>((go) => settles.push(() => go(ok))),
+        ),
+      );
+      settles[0]!();
+      await first;
+      expect(one.hasAttribute("data-next-pending")).toBe(false);
+      expect(one.hasAttribute("aria-busy")).toBe(false);
+      expect(two.hasAttribute("data-next-pending")).toBe(true);
+      settles[1]!();
+      await second;
+      expect(two.hasAttribute("data-next-pending")).toBe(false);
+    });
+
+    it("leave the state of a boundary that never failed alone", async () => {
+      const form = document.querySelector("form")!;
+      form.setAttribute("data-next-boundary", "b");
+      form.setAttribute("data-next-state", "pending");
+      await send(ok);
+      expect(marks()).toEqual(["pending", null]);
+    });
+
+    it("give a form that is the root of a boundary its ready state back", async () => {
+      const form = document.querySelector("form")!;
+      form.setAttribute("data-next-boundary", "b");
+      form.setAttribute("data-next-state", "ready");
+      await send(ok);
+      expect(marks()).toEqual(["ready", null]);
+      await send(network);
+      expect(marks()).toEqual(["error", "network"]);
+      await send(ok);
+      expect(marks()).toEqual(["ready", null]);
+    });
   });
 
   it("drops a press while the lock of its request is taken, marking nothing", async () => {
@@ -2288,15 +2410,17 @@ describe("the pending marks of an action form submit", () => {
     const { triggers } = makeTriggers();
     const form = document.querySelector("form")!;
     const ends: (() => void)[] = [];
-    const send = (): Promise<{ status: string }> =>
-      new Promise((resolve) => ends.push(() => resolve({ status: "ok" })));
+    const send = (): Promise<Outcome> =>
+      new Promise((resolve) =>
+        ends.push(() => resolve({ status: "ok", applied: true })),
+      );
     const first = triggers.pending(form, null, send);
     const second = triggers.pending(form, null, send);
     ends[0]!();
     await first;
     expect(form.hasAttribute("data-next-pending")).toBe(true);
     ends[1]!();
-    await expect(second).resolves.toEqual({ status: "ok" });
+    await expect(second).resolves.toEqual({ status: "ok", applied: true });
     expect(form.hasAttribute("data-next-pending")).toBe(false);
   });
 
@@ -2304,7 +2428,7 @@ describe("the pending marks of an action form submit", () => {
     const { triggers } = makeTriggers();
     const form = document.querySelector("form")!;
     const release = markBusy([form]);
-    await triggers.pending(form, null, () => ({ status: "ok" }));
+    await triggers.pending(form, null, async () => ({ status: "ok", applied: true }));
     expect(form.getAttribute("aria-busy")).toBe("true");
     release();
     expect(form.hasAttribute("aria-busy")).toBe(false);
@@ -2317,7 +2441,10 @@ describe("the pending marks of an action form submit", () => {
     const sent = triggers.pending(
       form,
       null,
-      () => new Promise<void>((resolve) => (end = resolve)),
+      () =>
+        new Promise(
+          (resolve) => (end = () => resolve({ status: "ok", applied: true })),
+        ),
     );
     markBusy([form])();
     expect(form.getAttribute("aria-busy")).toBe("true");

@@ -1,10 +1,17 @@
 import threading
 from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 
 import pytest
 from django.contrib.auth.models import Group
-from django.db import DatabaseError, connection, connections, transaction
+from django.db import (
+    DatabaseError,
+    IntegrityError,
+    connection,
+    connections,
+    transaction,
+)
 from django.db.backends.signals import connection_created
 from django.test.utils import CaptureQueriesContext
 
@@ -16,7 +23,7 @@ from next.boundaries.failures import Boundary, BoundaryFailure, ErrorKind
 from next.boundaries.protection import Protection, protect
 from next.boundaries.scope import current, keep_held, render_boundaries
 from next.testing import capture_signals
-from next.transactions import savepoints
+from next.transactions import HookedBlock, on_rollback, savepoints
 from tests.support.boundaries import RecordingErrorUI, raising
 from tests.support.statements import statement_log
 
@@ -446,6 +453,119 @@ class TestProtect:
             Group.objects.create(name="kept")
             protection.keep()
         assert list(Group.objects.values_list("name", flat=True)) == ["kept"]
+
+
+def _hooked(name: str, undone: list[str]) -> None:
+    """Write a row and set the hook that takes back what went with it."""
+    on_rollback(partial(undone.append, name))
+    Group.objects.create(name=name)
+
+
+@pytest.mark.django_db(transaction=True)
+class TestOverlap:
+    """A part drawn around a page level opens after it and closes later.
+
+    Each keeps or loses its own rows, and only the lost ones call for their hooks.
+    """
+
+    @pytest.mark.parametrize("caught", [False, True], ids=["clean", "caught"])
+    @pytest.mark.parametrize("around", [False, True], ids=["nested", "around"])
+    @pytest.mark.parametrize("fails", [False, True], ids=["kept", "failed"])
+    def test_two(self, *, around: bool, fails: bool, caught: bool) -> None:
+        undone: list[str] = []
+        with HookedBlock(transaction.atomic()):
+            level = protect()
+            _hooked("level", undone)
+            part = protect()
+            _hooked("part", undone)
+            if caught:
+                with suppress(IntegrityError):
+                    Group.objects.create(name="level")
+            if around:
+                level.keep()
+                _hooked("late", undone)
+            if fails:
+                assert part.undo()
+            else:
+                part.keep()
+            if not around:
+                level.keep()
+        lost = {"part"} if fails or caught else set()
+        if around and fails:
+            lost.add("late")
+        rows = {"level", "part", "late"} if around else {"level", "part"}
+        assert set(undone) == lost
+        assert set(_names()) == rows - lost
+
+    @pytest.mark.parametrize("ending", ["inner", "level", "none"])
+    def test_three(self, ending: str) -> None:
+        undone: list[str] = []
+        with HookedBlock(transaction.atomic()):
+            before = len(connection.savepoint_ids)
+            first = protect()
+            _hooked("first", undone)
+            level = protect()
+            _hooked("level", undone)
+            outer = protect()
+            _hooked("outer", undone)
+            inner = protect()
+            _hooked("inner", undone)
+            level.keep()
+            if ending == "level":
+                assert first.undo()
+            if ending == "inner":
+                assert inner.undo()
+            else:
+                inner.keep()
+            outer.keep()
+            if ending != "level":
+                first.keep()
+            assert len(connection.savepoint_ids) == before
+        rows = {"first", "level", "outer", "inner"}
+        lost = {"inner": {"inner"}, "level": rows, "none": set()}[ending]
+        assert set(undone) == lost
+        assert set(_names()) == rows - lost
+
+    def test_a_second_error_takes_back_no_part_that_is_kept_already(self) -> None:
+        undone: list[str] = []
+        with HookedBlock(transaction.atomic()):
+            before = len(connection.savepoint_ids)
+            parts = {}
+            for name in ("section", "leaf", "shell"):
+                parts[name] = protect()
+                _hooked(name, undone)
+            parts["leaf"].keep()
+            with suppress(IntegrityError):
+                Group.objects.create(name="leaf")
+            parts["section"].keep()
+            # The save fails ahead of any statement, inside a block without a savepoint.
+            with suppress(ValueError):
+                Group(id="x", name="unsaved").save()
+            parts["shell"].keep()
+            assert len(connection.savepoint_ids) == before
+        assert undone == ["shell"]
+        assert _names() == ["leaf", "section"]
+
+    @pytest.mark.parametrize("fails", [False, True], ids=["kept", "failed"])
+    def test_a_block_of_the_project_open_as_the_level_closes(
+        self, *, fails: bool
+    ) -> None:
+        undone: list[str] = []
+        with HookedBlock(transaction.atomic()):
+            level = protect()
+            _hooked("level", undone)
+            part = protect()
+            _hooked("part", undone)
+            with transaction.atomic():
+                with suppress(IntegrityError):
+                    Group.objects.create(name="level")
+                level.keep()
+            if fails:
+                assert part.undo()
+            else:
+                part.keep()
+        assert undone == (["part"] if fails else [])
+        assert _names() == (["level"] if fails else ["level", "part"])
 
 
 def _names() -> list[str]:

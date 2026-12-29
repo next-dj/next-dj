@@ -12,6 +12,7 @@ _KIND_CLASS = {
     AuditEntry.KIND_REQUEST_STARTED: "bg-slate-100 text-slate-700",
     AuditEntry.KIND_ACCESS_DENIED: "bg-rose-100 text-rose-800",
     AuditEntry.KIND_RECEIPT_ISSUED: "bg-sky-100 text-sky-800",
+    AuditEntry.KIND_REFUSED: "bg-amber-100 text-amber-800",
 }
 _SOURCE_CLASS = {
     AuditEntry.SOURCE_BACKEND: "bg-indigo-100 text-indigo-800",
@@ -46,6 +47,10 @@ def summary(entry: AuditEntry) -> str:
     if entry.access_layer:
         parts.append(f"{entry.access_layer}/{entry.access_reason}")
     payload = entry.payload if isinstance(entry.payload, dict) else {}
+    if code := payload.get("code"):
+        parts.append(f"code={code}")
+    if pass_id := payload.get("pass"):
+        parts.append(f"pass={pass_id[:8]}")
     redirect = payload.get("redirect")
     if redirect:
         parts.append(f"→ {redirect}")
@@ -61,7 +66,7 @@ def status_label(entry: AuditEntry) -> str:
 def payload_keys(entry: AuditEntry) -> list[str]:
     if not isinstance(entry.payload, dict):
         return []
-    return [str(k) for k in entry.payload if k != "redirect"]
+    return [str(k) for k in entry.payload if k not in {"redirect", "code", "pass"}]
 
 
 @component.context("data_attrs")

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Final
 
 from next.lifecycle import Share
 
+from .hooks import HookedBlock
 from .policy import atomic_scope, request_atomic, safe_aliases
 from .savepoints import keep_savepoints
 
@@ -32,9 +33,13 @@ class _Atomic:
     __slots__ = ("_atomic", "_kept")
 
     def __init__(self, override: AtomicOverride | None, call: PageCall) -> None:
-        """Decide the request transaction from the method rule or `page.transaction`."""
+        """Decide the request transaction from the method rule or `page.transaction`.
+
+        A hook of the page that raises is logged, as its work is settled by then.
+        """
         self._kept = keep_savepoints()
-        self._atomic = request_atomic(atomic_scope(call.request, call.kind, override))
+        scope = atomic_scope(call.request, call.kind, override)
+        self._atomic = HookedBlock(request_atomic(scope))
 
     def __enter__(self) -> None:
         """Keep the savepoint guards, then open the transaction."""

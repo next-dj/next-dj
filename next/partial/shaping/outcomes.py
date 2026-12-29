@@ -1,15 +1,15 @@
 """Routing of one action outcome to the patch envelope that answers it."""
 
-from typing import TYPE_CHECKING, cast
+from dataclasses import replace
+from typing import TYPE_CHECKING, Final, cast
 from urllib.parse import urlsplit
 
-from django.contrib.messages import get_messages
 from django.http import HttpResponse, HttpResponseBase, HttpResponseRedirect
 
 from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.responses import ActionOutcome, ActionOutcomeKind
 from next.forms.origin import resolve_url_to_match
-from next.forms.rendering import render_origin_page
+from next.forms.rendering import bound_overrides
 from next.pages import page as page_manager
 from next.pages.access import PageRefusal
 from next.pages.grants import admitted_visit
@@ -19,18 +19,13 @@ from next.partial.intercept import served_page
 from next.partial.patches import Patches, PatchResponse, finished_zone, redirected
 from next.partial.render import render_zone
 from next.utils import redirects
-from next.wire import RESPONSE_ACTION, RESPONSE_FORM
+from next.wire import FORM_RUNNING, RESPONSE_ACTION, RESPONSE_FORM
 
 from .csrf import csrf_rotated
+from .morph import messages_watched, morph_form, toast_messages
 from .responses import envelope_response
 from .scrub import form_meta
-from .targets import (
-    form_zone,
-    origin_target,
-    served_target,
-    should_push_steps,
-    zone_overrides,
-)
+from .targets import form_zone, origin_target, served_target, should_push_steps
 
 
 if TYPE_CHECKING:
@@ -43,16 +38,12 @@ if TYPE_CHECKING:
     from next.forms.wizard import FormWizard
 
 
-_MESSAGE_VARIANTS: dict[str, str] = {
-    "debug": "info",
-    "info": "info",
-    "success": "success",
-    "warning": "warning",
-    "error": "error",
-}
-
 _RESENT = frozenset({307, 308})
 """The redirect statuses that keep the method and the body of the request."""
+
+_CONFLICT: Final = 409
+_RETRY_AFTER: Final = "1"
+"""The seconds after which a repeat of a press under way is worth sending again."""
 
 
 def shape_partial(
@@ -65,22 +56,13 @@ def shape_partial(
     rotated = csrf_rotated(request)
     if outcome.kind == ActionOutcomeKind.INVALID:
         return _shape_invalid(backend, request, outcome, rotated=rotated)
+    if outcome.kind == ActionOutcomeKind.RUNNING:
+        return _shape_running(backend, request, outcome, rotated=rotated)
     if outcome.kind == ActionOutcomeKind.WIZARD_ADVANCE:
         return _shape_advance(backend, request, outcome, rotated=rotated)
     if outcome.kind == ActionOutcomeKind.DENIED:
         return _shape_denied(request, outcome, rotated=rotated)
     return _shape_result(backend, request, outcome, rotated=rotated)
-
-
-def drain_messages(request: "HttpRequest", patches: Patches) -> Patches:
-    """Drain pending contrib.messages into toast patches.
-
-    Iterating `get_messages` marks them read, so a full navigation does not replay.
-    """
-    for message in get_messages(request):
-        variant = _MESSAGE_VARIANTS.get(message.level_tag, "info")
-        patches.toast(str(message), variant=variant)
-    return patches
 
 
 def _shape_invalid(
@@ -90,35 +72,42 @@ def _shape_invalid(
     *,
     rotated: bool,
 ) -> HttpResponse:
-    """Shape an invalid submission as a patch addressing only the failed form.
-
-    A named zone re-renders with the bound form, else `extract: true` trims it by uid.
-    """
+    """Shape an invalid submission as a patch addressing only the failed form."""
     patches = Patches(request)
     form = outcome.form
-    uid = outcome.uid or ""
     page_path = served_target(request, outcome.page_path)
-    zone = form_zone(request, page_path)
-    if zone is not None:
-        overrides = zone_overrides(form, outcome.wizard, outcome.action_name)
-        patches.morph(zone=zone, overrides=overrides)
-    else:
-        html = render_origin_page(
-            backend,
-            request,
-            outcome.action_name,
-            form,
-            page_path,
-            outcome.url_kwargs,
-            uid=outcome.uid,
-        )
-        patches.morph_form(uid, html)
+    morph_form(backend, request, outcome, page_path, patches)
     if form is not None:
-        patches.set_form(form_meta(uid, form))
+        patches.set_form(form_meta(outcome.uid or "", form))
     response = envelope_response(patches, request=request, rotated=rotated)
     response[RESPONSE_FORM] = "invalid"
     if outcome.uid:
         response[RESPONSE_ACTION] = outcome.uid
+    return response
+
+
+def _shape_running(
+    backend: "FormActionBackend",
+    request: "HttpRequest",
+    outcome: ActionOutcome,
+    *,
+    rotated: bool,
+) -> HttpResponse:
+    """Shape a repeat whose first press still runs as a 409 to send again later.
+
+    The form says why under the number it was posted with, and the header tells the send
+    from one an action answered with a 409 of its own.
+    """
+    patches = Patches(request)
+    if outcome.redirect_to is None:
+        page_path = served_target(request, outcome.page_path)
+        morph_form(backend, request, outcome, page_path, patches)
+    else:
+        toast_messages(request, patches, None)
+    response = envelope_response(patches, request=request, rotated=rotated)
+    response.status_code = _CONFLICT
+    response[RESPONSE_FORM] = FORM_RUNNING
+    response["Retry-After"] = _RETRY_AFTER
     return response
 
 
@@ -131,7 +120,8 @@ def _shape_advance(
 ) -> HttpResponse:
     """Shape a wizard step advance as a master-zone morph, never a redirect.
 
-    The next step renders on the page serving the zones, and its denial redirects.
+    The next step renders on the page serving the zones, and its denial redirects. No
+    page load follows to show the pending messages, so they turn into toasts.
     """
     wizard = outcome.wizard
     redirect_to = outcome.redirect_to
@@ -150,10 +140,13 @@ def _shape_advance(
     if _step_denies(request, page_path, step):
         return _step_redirect(redirect_to)
     patches = Patches(request)
-    with admitted_visit(request, step.visit) as visit:
-        _render_step(backend, visit, outcome, patches, page_path, step.url_kwargs)
+    with messages_watched(request), admitted_visit(request, step.visit) as visit:
+        zone = _render_step(
+            backend, visit, outcome, patches, page_path, step.url_kwargs
+        )
     if should_push_steps(wizard):
         patches.push_url(redirect_to)
+    toast_messages(request, patches, zone)
     return envelope_response(patches, request=request, rotated=rotated)
 
 
@@ -184,16 +177,16 @@ def _render_step(
     patches: Patches,
     page_path: "Path",
     url_kwargs: dict[str, object],
-) -> None:
-    """Render the next step on the `visit` of its URL and morph its zone or its form.
+) -> str | None:
+    """Render the next step on the `visit` of its URL and return the zone it morphs.
 
-    The zone renders directly, as the step lives on another URL, its assets forwarded.
+    The zone renders with its assets, as the step lives on another URL, else the form.
     """
     wizard = type(cast("FormWizard", outcome.wizard))(
         request=visit, url_kwargs=url_kwargs
     )
     form = wizard.current_form()
-    overrides = zone_overrides(form, wizard, outcome.action_name)
+    overrides = bound_overrides(visit, outcome.action_name, form, wizard)
     zone = form_zone(visit, page_path)
     if zone is None:
         html = backend.render_invalid_page(
@@ -206,12 +199,13 @@ def _render_step(
             uid=outcome.uid,
         )
         patches.morph_form(outcome.uid or "", html)
-        return
+        return None
     result = render_zone(
         page_path, (zone,), visit, url_kwargs=url_kwargs, overrides=overrides
     )
     patches.morph({keys.ZONE: zone}, finished_zone(result.html[zone]))
     patches.absorb_zone_result(result)
+    return zone
 
 
 def _shape_result(
@@ -290,20 +284,6 @@ def _success_funnel(
     """Morph the form in place on a None result and drain messages to toasts."""
     page_path, url_kwargs = origin_target(request)
     patches = Patches(request)
-    uid = outcome.uid or ""
-    zone = form_zone(request, page_path)
-    if zone is not None:
-        patches.morph(zone=zone)
-    else:
-        html = render_origin_page(
-            backend,
-            request,
-            outcome.action_name,
-            None,
-            page_path,
-            url_kwargs,
-            uid=outcome.uid,
-        )
-        patches.morph_form(uid, html)
-    drain_messages(request, patches)
+    again = replace(outcome, form=None, url_kwargs=url_kwargs)
+    morph_form(backend, request, again, page_path, patches)
     return envelope_response(patches, request=request, rotated=rotated)

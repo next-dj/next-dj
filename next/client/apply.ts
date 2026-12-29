@@ -16,6 +16,7 @@ import {
   ATTR_KEY,
   ATTR_MORPH_EVENTS,
   ATTR_ZONE,
+  CSRF_FIELD,
   LAYER,
   asString,
   holding,
@@ -209,7 +210,7 @@ export interface Envelope {
   readonly assets: readonly Asset[];
   readonly form: FormMeta | null;
   csrf?: { header: string; token: string };
-  request_id?: string;
+  request_id?: string | undefined;
 }
 
 /** A custom-op handler, which pushes the elements it inserts for the mount pass. */
@@ -419,17 +420,14 @@ export function parseEnvelope(raw: unknown, diagnostics?: Diagnostics): Envelope
   const assets = Array.isArray(wire.assets) ? wire.assets.filter(isAsset) : [];
   diagnostics?.dropped(wire);
   const form = parseFormMeta(wire.form);
-  const envelope: Envelope = { version, ops, assets, form };
+  const request_id = asString(raw.request_id);
+  const envelope: Envelope = { version, ops, assets, form, request_id };
   if (isRecord(raw.csrf)) {
     const header = asString(raw.csrf.header);
     const token = asString(raw.csrf.token);
     if (header !== undefined && token !== undefined) {
       envelope.csrf = { header, token };
     }
-  }
-  const requestId = asString(raw.request_id);
-  if (requestId !== undefined) {
-    envelope.request_id = requestId;
   }
   return envelope;
 }
@@ -583,7 +581,7 @@ export class Applier {
     // dropped, so it cannot mark a layer as titled.
     meta(applier, patch, state) {
       const head = readPatch(patch);
-      if (Object.keys(head).length > 0) state.head = { ...state.head, ...head };
+      if (Object.keys(head).length) state.head = { ...state.head, ...head };
     },
   };
   readonly #deps: ApplyDeps;
@@ -623,7 +621,7 @@ export class Applier {
     const stale = assets.stale(parsed.version);
     // Only the visits of another release run, as the document they load brings it.
     const visits = stale ? parsed.ops.filter(({ op }) => op === "visit") : [];
-    const mismatch = stale && visits.length === 0;
+    const mismatch = stale && !visits.length;
     const envelope = stale ? { ...parsed, ops: visits, assets: [] } : parsed;
     // Captured per-apply and threaded through the ops, so two overlapping
     // applies keep their dirty predicate, request key, and touched set apart.
@@ -660,8 +658,7 @@ export class Applier {
         this.#holds.add(token);
         return () => {
           if (this.#holds.delete(token))
-            while (this.#holds.size === 0 && this.#queued.length > 0)
-              this.#queued.shift()?.();
+            while (!this.#holds.size && this.#queued.length) this.#queued.shift()?.();
         };
       },
     } satisfies BeforeApply;
@@ -684,22 +681,35 @@ export class Applier {
         return;
       }
       options.before?.();
+      const lost = (zones ?? [])
+        .filter((zone) => isCurrent?.(zone) === false)
+        .map((zone) => this.#resolve({ zone }, state));
+      // An op inside a zone a newer request took over changes nothing there.
+      const skips = (op: Patch): boolean => {
+        const node = lost.length ? this.#resolve(targetOf(op), state) : null;
+        return lost.some((el) => el?.contains(node));
+      };
       // Resolved once more for the hooks of the ops, right ahead of the first op.
       let targets: Element[] | undefined;
       for (const hook of this.#deps.hooks.ops)
-        hook((targets ??= envelope.ops.flatMap(roots)));
+        hook((targets ??= envelope.ops.flatMap((op) => (skips(op) ? [] : roots(op)))));
       boundaries = undefined;
-      this.#runOps(envelope, state, done);
+      this.#runOps(envelope, state, skips, done);
     };
     const gated = (): void => {
-      if (this.#holds.size > 0) this.#queued.push(runOps);
+      if (this.#holds.size) this.#queued.push(runOps);
       else runOps();
     };
     assets.loadCss(envelope.assets, gated, zones);
     return envelope;
   }
 
-  #runOps(envelope: Envelope, state: ApplyState, done: ApplyOptions["done"]): void {
+  #runOps(
+    envelope: Envelope,
+    state: ApplyState,
+    skips: (op: Patch) => boolean,
+    done: ApplyOptions["done"],
+  ): void {
     // Opened before the ops, so a layer.close writing history folds into this commit.
     const commit = this.#deps.navigation().begin();
     let applied: { envelope: Envelope; ok: boolean; nodes?: Element[] } = {
@@ -709,15 +719,10 @@ export class Applier {
     try {
       // ok becomes false on any caught failure, and partial:applied reports it.
       let ok = true;
-      const lost = (state.zones ?? [])
-        .filter((zone) => state.isCurrent?.(zone) === false)
-        .map((zone) => this.#resolve({ zone }, state));
       for (const op of envelope.ops) {
         // A failing op is contained, the rest apply and it surfaces as partial:error.
         try {
-          const node = lost.length > 0 ? this.#resolve(targetOf(op), state) : null;
-          if (lost.some((el) => el?.contains(node))) continue;
-          if (!this.#timedOp(op, state)) ok = false;
+          if (!skips(op) && !this.#timedOp(op, state)) ok = false;
         } catch (error) {
           ok = false;
           this.#opError(op, error, state.zones);
@@ -731,11 +736,7 @@ export class Applier {
       if (state.head !== undefined)
         this.#deps
           .layers()
-          .head(
-            state.head,
-            state.intents.length > 0 ? undefined : state.owner,
-            state.page,
-          );
+          .head(state.head, state.intents.length ? undefined : state.owner, state.page);
       if (envelope.csrf) this.#rotateCsrf(envelope.csrf);
       // JS after the ops, so the target DOM is in place. Each URL runs once.
       this.#deps.assets().loadJs(envelope.assets);
@@ -854,7 +855,7 @@ export class Applier {
       // same key replaces the row just inserted, not the detached node.
       index.set(key, child);
     }
-    if (fired && missed.length > 0) this.#reconcile(node, missed, mode);
+    if (fired && missed.length) this.#reconcile(node, missed, mode);
     if (patch.op === "append") node.append(fresh);
     else node.prepend(fresh);
     state.touched.push(node, ...incoming);
@@ -977,7 +978,7 @@ export class Applier {
   // with them, so the header of the next mutation never trails the inputs.
   #rotateCsrf(csrf: NonNullable<Envelope["csrf"]>): void {
     const inputs = this.#document.querySelectorAll<HTMLInputElement>(
-      'input[name="csrfmiddlewaretoken"]',
+      `input[name="${CSRF_FIELD}"]`,
     );
     for (const input of inputs) {
       input.value = csrf.token;

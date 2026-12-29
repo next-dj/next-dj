@@ -7,8 +7,10 @@
       {% #component "field" label="Slug" for_id="id_slug" %}
         {% #slot "control" %}{{ form.slug }}{% /slot %}
       {% /component %}
-      {% if form.errors %}
+      {% if form.slug.errors %}
         {% component "alert" variant="destructive" text=form.slug.errors|first %}
+      {% elif form.non_field_errors %}
+        {% component "alert" text=form.non_field_errors|first %}
       {% endif %}
       {% component "button" type="submit" text="Preview" variant="default" %}
     </div>

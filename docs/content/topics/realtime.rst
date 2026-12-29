@@ -343,6 +343,7 @@ Next to one it never rechecks the stored session, so :checkcode:`next.realtime.W
 A project with another source of identity writes a binding of its own, see :doc:`/content/howto/bind-tickets-to-your-own-identity`.
 
 The ``db``, ``cache``, ``cached_db``, and ``file`` engines avoid all of these limits with the default binding.
+A subclass that stores a hash of the session key hashes it in ``create_model_instance``, see :doc:`/content/ref/realtime`.
 
 Sequences and epochs
 --------------------

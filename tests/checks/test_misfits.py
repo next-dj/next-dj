@@ -19,6 +19,7 @@ SHAPE_CODES = frozenset(
         "next.forms.E028",
         "next.forms.E009",
         "next.forms.E029",
+        "next.forms.E037",
         "next.partial.E020",
         "next.conf.E005",
     }

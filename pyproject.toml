@@ -288,8 +288,10 @@ ignore = [
 # `DEFAULTS` is open for third-party keys and every value carries the shape of its own
 # key, so the one accessor over all of them can name no return narrower than `Any`
 "next/conf/settings.py" = ["ANN401"]
+# A method or hook bound by a contract names every argument of it, read or not
+"next/**/*.py" = ["ARG001", "ARG002", "ARG003", "ARG004"]
 "examples/*" = [
-    "ARG002",
+    "ARG001", "ARG002",
     "D100", "D101", "D103", "D104", "D105", "D106",
     "EXE001",
     "INP001",
@@ -298,7 +300,7 @@ ignore = [
 "tests/site_pages/*" = ["INP001"]
 "{tests/**/*,examples/**/test*,examples/**/conftest}.py" = [
     "ANN001", "ANN002", "ANN003", "ANN201", "ANN202",
-    "ARG001", "ARG002", "ARG003",
+    "ARG001", "ARG002", "ARG003", "ARG004",
     "S101", "S105", "S106", "S108",
     "D100", "D101", "D102", "D103", "D104",
     "PLR2004", "PLR0913", "PLR0917",

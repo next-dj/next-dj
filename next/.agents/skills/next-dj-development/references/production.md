@@ -136,6 +136,8 @@ A plain `check` leaves these out:
 | `next.partial.W006` | the asset version never changes | manifest storage or `ASSET_VERSION` |
 | `next.assets.W011` | the client runtime is not in the static storage | run `collectstatic` with the production `STORAGES` |
 | `next.realtime.W007` | the broker lives in one process | `RedisBroker`, or silence it for a single process |
+| `next.forms.W024` | the cache that keeps a form or a wizard sent twice from running twice lives in one process, as the default `CACHES` of Django does | `"FORM_RUN_BACKEND": {"BACKEND": "next.forms.CacheFormRunBackend", "OPTIONS": {"CACHE_ALIAS": "forms"}}` with a shared cache such as Redis under `CACHES["forms"]`, or silence it for a single process |
+| `next.forms.W025` | the same cache drops live entries past 300 | a larger `OPTIONS["MAX_ENTRIES"]` in `CACHES`, or Redis |
 | `next.defer.W015` | the connections one PostgreSQL alias may need | a pooler, `OPTIONS["pool"]` or fewer `MAX_WORKERS` |
 
 `next.defer.W015` states a number for you to compare. List it in `SILENCED_SYSTEM_CHECKS` once the budget fits.

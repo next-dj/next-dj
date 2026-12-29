@@ -39,15 +39,17 @@ Advanced.
       * - Origin helpers
         - ``OriginMatch``, ``form_origin``, ``return_path``, ``resolve_url_to_match``, ``resolve_url_to_page``, ``render_origin_page``
       * - Wizard storage
-        - ``FormWizardBackend``, ``SessionFormWizardBackend``, ``CacheFormWizardBackend``
+        - ``FormWizardBackend``, ``SessionFormWizardBackend``, ``CacheFormWizardBackend``, ``WizardDraft``
+      * - Form runs
+        - ``FormRunBackend``, ``CacheFormRunBackend``, ``RunRecord``, and the helper ``form_number``
       * - Rendering and formsets
         - ``ComponentWidget``, ``ComponentSelect``, ``ComponentRadioSelect``, ``ComponentSelectMultiple``, ``ComponentCheckboxSelectMultiple``, ``ComponentCheckboxInput``, ``ComponentFileInput``, ``cleanup_extra_initial``
       * - Permissions and signals
-        - ``PermissionOutcome`` for the dynamic permission hooks, and the ``signals`` submodule
+        - ``PermissionOutcome`` for the dynamic permission hooks, ``ActionAnswer`` for ``on_valid`` and ``on_invalid``, and the ``signals`` submodule
 
 Framework machinery.
    The wiring lives on the owning submodules and is not re-exported at the package level.
-   ``FormActionDispatch`` lives in ``next.forms.dispatch``, whose ``effects``, ``permissions``, ``responses``, and ``wizard`` submodules carry the pipeline bodies.
+   ``FormActionDispatch`` lives in ``next.forms.dispatch``, whose ``effects``, ``permissions``, ``responses``, ``runs``, and ``wizard`` submodules carry the pipeline bodies.
    ``next.forms.build`` holds the form construction that rendering and dispatch share.
    ``FormActionManager``, the ``form_action_manager`` instance, ``build_form_namespace_for_action``, ``resolve_component_anchor``, and ``resolve_page_anchor`` live in ``next.forms.manager``.
    ``resolve_page_anchor`` answers the anchor a page template looks an action name up under, the page itself, or for an intercepting page the page and then its target, with the meta registered there.
@@ -62,12 +64,13 @@ Framework machinery.
    ``FormNode``, the node ``{% form %}`` compiles to, and ``anchor_lookup_from_context`` live in ``next.forms.nodes``, which is where the partial checks reach the node without importing the tag library.
    ``RegistrationDiagnostics`` and the ``registration_diagnostics`` instance live in ``next.forms.registration``.
    ``next.forms.transport`` holds the ``Transport`` alias, the ``TRANSPORTS`` it admits, the ``data-next-transport`` and ``X-Next-Transport`` names, and the tunnel refusals ``http_only`` and ``rotation_refused`` the dispatch answers with.
-   ``next.forms.idempotency`` holds ``submission_key``, which reads the ``X-Next-Idempotency-Key`` of a submission, and ``run_once``, which runs a keyed submission once and replays its answer to each resend, see :ref:`topics-forms-actions-idempotency`.
-   The forms system checks live in ``next.forms.checks``, a package of one-word submodules, ``actions``, ``config``, ``csrf``, ``idempotency``, ``protocol``, ``tags``, ``widgets``, and ``wizards`` for the checks themselves and ``sources`` for the registration readers they share.
+   ``next.forms.runs`` holds the ``run_backend_manager`` instance, ``NUMBER_FIELD_NAME``, the wire name ``_next_form_number`` of the hidden field with the number of a form, and ``FormRefusal``, whose values are the codes of a submission that is turned away, see :ref:`topics-forms-actions-repeats`.
+   ``next.forms.passes`` holds ``WIZARD_FIELD_NAME``, the wire name ``_next_form_pass`` of the hidden field a wizard step carries, see :ref:`topics-forms-wizard-passes`.
+   The forms system checks live in ``next.forms.checks``, a package of one-word submodules, ``actions``, ``caches``, ``config``, ``csrf``, ``protocol``, ``tags``, ``widgets``, and ``wizards`` for the checks themselves and ``sources`` for the registration readers they share.
    The framework application config imports the package at startup, and the forms package re-exports it, so ``next.forms.checks`` names the same package either way.
    ``next.forms.ports`` holds ``ActionOwnersImpl``, which binds the ``action_owners`` reader of ``sources`` to the ``ActionOwners`` port of :doc:`ports`.
-   ``FormActionNotFoundError``, ``SessionRotationError``, and ``UnregisteredComponentError`` live in ``next.forms.errors`` and are re-exported at the package level.
-   The UID helpers ``FORM_ACTION_REVERSE_NAME``, ``URL_NAME_FORM_ACTION``, ``ORIGIN_FIELD_NAME``, ``MAX_ORIGIN_LENGTH``, ``reverse_form_action``, ``current_origin_path``, ``is_path_only``, ``validated_origin_path``, and ``posted_origin_path`` live in ``next.forms.uid``.
+   ``FormActionNotFoundError``, ``FormStoreError``, ``SessionRotationError``, and ``UnregisteredComponentError`` live in ``next.forms.errors`` and are re-exported at the package level.
+   The UID helpers ``FORM_ACTION_REVERSE_NAME``, ``URL_NAME_FORM_ACTION``, ``ORIGIN_FIELD_NAME``, ``KEY_FIELD_NAME``, ``MAX_ORIGIN_LENGTH``, ``reverse_form_action``, ``current_origin_path``, ``is_path_only``, ``validated_origin_path``, and ``posted_origin_path`` live in ``next.forms.uid``.
 
 Internal hooks.
    Underscore-prefixed helpers inside the submodules, such as the helpers of ``next.forms.build`` that only that module calls, are implementation details.
@@ -147,6 +150,11 @@ The access keys are read along the class hierarchy key by key, so an own ``Meta`
      - ``False``
      - With ``Meta``
      - :ref:`topics-forms-actions-requires-runtime`
+   * - ``repeatable``
+     - ``bool``, refused with a ``TypeError`` on a ``FormWizard``
+     - ``False``
+     - With ``Meta``
+     - :ref:`topics-forms-actions-repeatable`
    * - ``steps``
      - A list of ``(name, form class)`` pairs, on a ``FormWizard``
      - ``[]``
@@ -184,6 +192,16 @@ A ``request_started`` receiver repeats the walk before the first request after t
 ``autodiscover_forms`` imports the ``forms`` module of each app outside Django and next.dj, so re-runs are no-ops while Python caches the imported modules.
 It imports nothing while ``FORM_AUTODISCOVER`` is false, see :doc:`settings`.
 A test that registers an action for one block wraps it in :func:`next.testing.override_form_action`, which restores the registries and the registration diagnostics on exit, see :doc:`/content/ref/testing`.
+
+Posted fields
+~~~~~~~~~~~~~
+
+.. autofunction:: next.forms.posted_fields
+
+``posted_fields(request)`` returns what a submission carries for its form, as a mapping of each name to a tuple of values.
+It leaves out the fields of Django and next.dj, meaning ``csrfmiddlewaretoken`` and every name that starts with ``_next_``.
+A custom backend or a receiver that logs the posted data reads it through this function.
+A secret among the fields of the project stays in the mapping, so the caller drops it before it stores anything.
 
 Decorator
 ~~~~~~~~~
@@ -224,6 +242,12 @@ When ``registry_empty`` is true the message also explains that no actions are re
 ``SessionRotationError`` is raised by ``cycle_key()``, ``flush()``, ``create()``, ``delete()``, their async forms, and an attribute write of the session in an action that runs over the WebSocket tunnel, before the store writes, see :ref:`topics-realtime-tunnel`.
 ``UnregisteredComponentError`` is a ``LookupError`` raised while a ``ComponentWidget`` renders a component name nothing registered, with the closest visible component names rendered into the message on first read.
 
+``FormStoreError`` stands for the failure a cache client hides, as one with ``ignore_exc`` or ``IGNORE_EXCEPTIONS`` does.
+Such a client answers as if another request held the key and then finds nothing under it.
+``unavailable`` of a run backend receives the error, and a wizard step raises it when ``CacheFormWizardBackend`` cannot store the draft.
+
+.. autoexception:: next.forms.FormStoreError
+
 .. autoexception:: next.forms.SessionRotationError
 
 .. autoexception:: next.forms.UnregisteredComponentError
@@ -233,7 +257,9 @@ Form base classes
 ~~~~~~~~~~~~~~~~~
 
 ``get_form_kwargs`` is the opt-in classmethod that returns the constructor kwargs, see :ref:`topics-forms-actions-form-kwargs`.
-``on_invalid`` is the opt-in answer to an invalid or refused submission, called after the action transaction closed, see :ref:`topics-forms-actions-on-invalid`.
+``on_valid``, ``on_invalid``, and ``done`` of a wizard return ``ActionAnswer``, the ``HttpResponseBase | str | Model | None`` alias re-exported from ``next.forms``, and an override may name any one of them.
+An override that hands on ``super().on_valid(request)`` names the alias itself.
+``on_invalid`` is the opt-in answer to an invalid or refused submission, called after the action transaction closed with the parameters the override names, see :ref:`topics-forms-actions-on-invalid`.
 ``check_permissions`` and ``has_object_permission`` are the opt-in dynamic permission hooks.
 Each returns ``PermissionOutcome``, the ``bool | HttpResponse | None`` alias re-exported from ``next.forms``.
 See :ref:`topics-forms-actions-dynamic-guards` for the authoring contract and the ordering against the static guard.
@@ -254,8 +280,8 @@ Form wizard
 ~~~~~~~~~~~
 
 ``FormWizard`` routes a sequence of step forms across requests.
-``FormWizardBackend`` is the draft-persistence contract, ``SessionFormWizardBackend`` is the bundled default, and ``CacheFormWizardBackend`` is the cache-backed alternative.
-``WizardDraft`` is the value they store, the run token, the version, and the posted data of each saved step, every step but the last, and ``encode_draft`` and ``decode_draft`` of ``next.forms.drafts`` are the JSON codec every bundled backend stores it by.
+``FormWizardBackend`` is the draft-persistence contract of ``load``, ``save``, and ``clear``, ``SessionFormWizardBackend`` is the bundled default, and ``CacheFormWizardBackend`` is the cache-backed alternative.
+``WizardDraft`` is the value they store, the id of the pass, the version, and the posted data of each saved step, every step but the last, and ``encode_draft`` and ``decode_draft`` of ``next.forms.drafts`` are the JSON codec every bundled backend stores it by.
 The wizard ``check_permissions`` classmethod is the view-level dynamic permission hook, enforced per step POST.
 See :doc:`/content/topics/forms/wizard` and :doc:`/content/topics/forms/wizard-backend` for the topic guides.
 
@@ -283,6 +309,29 @@ A malformed entry, an unimportable path, or a class outside the ``FormWizardBack
    :no-index:
 
 The canonical entry for the class lives in :doc:`backends`.
+
+Form runs
+~~~~~~~~~
+
+``FormRunBackend`` lets the number of a rendered form run its action once, and ``CacheFormRunBackend`` is the bundled backend over the Django cache.
+``claim``, ``read``, ``finish``, and ``release`` are the store, and ``wait``, ``replays``, and ``unavailable`` are the decisions a project overrides, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
+``claim`` returns the value of the claim it took, or the ``RunRecord`` of the claim that holds the number.
+``run_backend_manager`` of ``next.forms.runs`` holds the instance ``FORM_RUN_BACKEND`` names, see :doc:`settings`.
+
+``form_number(request)`` returns the number a POST carries in ``_next_form_number``, and ``None`` for a form without one or with an empty field.
+A value of another shape than 16 to 128 characters from ``[A-Za-z0-9-]`` raises :exc:`~django.core.exceptions.BadRequest`.
+``FormWizard.pass_id`` names the pass of a wizard, see :ref:`topics-forms-actions-outside-key` for both.
+
+.. autofunction:: next.forms.form_number
+
+.. autoclass:: next.forms.FormRunBackend
+   :members:
+
+.. autoclass:: next.forms.CacheFormRunBackend
+   :members:
+
+.. autoclass:: next.forms.RunRecord
+   :members:
 
 Fields and widgets
 ~~~~~~~~~~~~~~~~~~
@@ -393,12 +442,13 @@ Dispatch
 ~~~~~~~~
 
 ``FormActionDispatch`` is the only public member of ``next.forms.dispatch`` and is imported from that package directly.
-It runs the POST pipeline and is the sender of ``action_dispatched``, ``form_validation_failed``, and ``form_access_denied``, while the pipeline bodies live in the submodules of the package.
+It runs the POST pipeline and is the sender of ``action_dispatched``, ``action_hook_failed``, ``action_refused``, ``form_validation_failed``, and ``form_access_denied``, while the pipeline bodies live in the submodules of the package.
 ``wizard_step_submitted`` and ``wizard_completed`` carry the wizard class instead, which is the identity their receivers filter on.
 ``ActionOutcome`` and ``ActionOutcomeKind`` live in ``next.forms.dispatch.responses`` and are re-exported from ``next.forms``.
 ``ActionOutcome`` is the frozen keyword-only dataclass a backend's ``shape_response`` hook receives, with ``ActionOutcomeKind`` as its ``kind`` discriminator.
 A ``DENIED`` outcome holds in ``raw`` the redirect a permission layer or a guard step sent in place of an action that never ran or did not run to its end.
-On ``INVALID`` outcomes the ``page_path`` and ``origin`` fields carry the resolved identity of the origin page.
+A ``RUNNING`` outcome answers a repeat of a form whose first press is still under way, and ``replayed`` marks a ``RESULT`` that repeats the answer of an earlier press, see :ref:`topics-forms-actions-repeats`.
+On ``INVALID`` and ``RUNNING`` outcomes the ``page_path`` and ``origin`` fields carry the resolved identity of the origin page.
 The ``page_path`` field holds the source location of its ``page.py`` and the ``origin`` field holds the validated origin URL path.
 ``FormActionDispatch.shape_response`` builds the default envelope for one outcome, and the backend hook delegates to it unless overridden.
 ``ensure_http_response`` coerces a handler return value into a response for custom backends that drive the pipeline by hand, and is reachable as ``FormActionDispatch.ensure_http_response``.
@@ -432,7 +482,7 @@ Backends
 ~~~~~~~~
 
 ``ActionRegistration`` is the value object passed to ``register_action``.
-It carries the action ``name``, the ``file_path`` of the file that owns the action, the ``scope``, the optional access ``guard``, the ``public`` statement, the ``requires_runtime`` and ``transport`` flags, the ``atomic`` override stored in the ``atomic`` field of ``ActionMeta``, the ``claims_name_binding`` flag, and the action target.
+It carries the action ``name``, the ``file_path`` of the file that owns the action, the ``scope``, the optional access ``guard``, the ``public`` statement, the ``requires_runtime``, ``repeatable``, and ``transport`` values, the ``atomic`` override stored in the ``atomic`` field of ``ActionMeta``, the ``claims_name_binding`` flag, and the action target.
 The target is one of ``handler``, ``form_class``, or ``wizard_class``, which lets a single ``register_action`` call serve the ``@action`` decorator, a class-bound form, and a ``FormWizard``.
 ``claims_name_binding`` defaults to ``False``, which keeps a bare name bound to the registration that claimed it first.
 Setting it rebinds the name to this registration, which is what a test override needs to displace an action that is already registered.
@@ -457,11 +507,15 @@ It takes the declaring file of each handler as ``old_file`` and ``new_file`` and
 ``file_to_dotted_module`` and ``scope_key_for`` import from ``next.forms.uid``.
 
 A custom backend stores ``transport`` in the same field of ``ActionMeta``, because the dispatch and the ``{% form %}`` tag read the transport from there, ``"http"`` by default.
+It stores ``repeatable`` the same way, because the tag writes no number into such a form and the dispatch claims none.
 ``csrf_enforced(view)`` wraps a dispatch view in :func:`~django.views.decorators.csrf.csrf_protect` and marks it, so :checkcode:`next.forms.E030` sees the route guarded, and the bundled backend wraps its own view in it.
 
 ``ResponseShaper`` is the strategy a backend asks before its default envelope, re-exported from ``next.forms``.
-``shape`` answers one outcome, and ``validate`` answers a submission that asks only to validate some fields, which the pipeline asks after both permission layers pass.
-A ``None`` from either leaves the request to the default pipeline, ``FormActionDispatch.shape_response`` for ``shape`` and the full submission for ``validate``.
+``shape`` answers one outcome, and a ``None`` leaves it to ``FormActionDispatch.shape_response``.
+``partial`` tells whether the answer to a request patches its page rather than replaces it, so a body kept for a repeat goes back only to a request that is answered the same way.
+``validating`` tells whether a request asks only to validate some fields, and the pipeline then leaves the number of the form alone and runs no action.
+``validate`` answers such a request once both permission layers pass, is called for no other, and always returns a response.
+Its ``form`` is ``None`` for an action without a form, whose handler such a request does not run either.
 
 ``FormActionBackend.shaper`` holds the instance of the class the entry's ``OPTIONS["SHAPER"]`` names, resolved once on first use, and the default ``next.partial.FormShaper`` answers partial requests with patch envelopes.
 ``next.forms`` never imports ``next.partial``, the dotted path is the only link between them.
@@ -536,6 +590,7 @@ Action URL helpers
 ``reverse_form_action`` resolves the dispatch URL for an action UID under either URL wiring, the namespaced ``next:form_action`` route or the bare ``form_action`` route.
 It lives in ``next.forms.uid`` and is not re-exported at the package level.
 ``ORIGIN_FIELD_NAME`` is the wire name of the hidden origin field every rendered form carries, ``"_next_form_origin"``.
+``KEY_FIELD_NAME`` is the wire name ``"_next_form_key"`` of the hidden field with the ``key=`` of a repeated form, which only a tag with that argument writes.
 ``current_origin_path`` names the URL a rendering request should return to, its query string included.
 Its path is percent-encoded the way ``request.get_full_path()`` encodes it, so a ``?`` or a non-ASCII character inside a segment survives the round trip, and resolution decodes it back the way Django builds ``request.path``.
 ``validated_origin_path`` answers a posted value only when it is a same-site path of at most ``MAX_ORIGIN_LENGTH`` characters, and ``is_path_only`` is the path test it applies, see :doc:`/content/security/csrf-and-forms` for the rules.
@@ -627,7 +682,7 @@ Frozen specs
 Signals
 -------
 
-See :doc:`signals` and :doc:`/content/topics/forms/signals` for the form signals (``action_registered``, ``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``, ``form_backend_loaded``, ``wizard_backend_loaded``).
+See :doc:`signals` and :doc:`/content/topics/forms/signals` for the form signals (``action_registered``, ``action_dispatched``, ``action_hook_failed``, ``action_refused``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``, ``form_backend_loaded``, ``wizard_backend_loaded``).
 
 See also
 --------

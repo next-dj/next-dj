@@ -38,6 +38,7 @@ class PresetFilterForm(Form):
 
     class Meta:
         public = True
+        repeatable = True
 
     def _target(self) -> str:
         """Return the canonical listing URL the chosen preset maps to."""

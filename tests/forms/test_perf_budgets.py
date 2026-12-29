@@ -12,6 +12,7 @@ from next.forms.manager import form_action_manager
 from next.forms.wizard import FormWizard
 from tests.forms.actions import SimpleForm
 from tests.support import GuardedTenantForm, bound_dependency, build_post_request
+from tests.support.caches import spied_store
 
 
 class BudgetIdentityStep(Form):
@@ -111,7 +112,7 @@ class TestWizardStorageRoundTripBudgets:
     def test_final_step_submit_budget(
         self, client_no_csrf, counting_wizard_backend
     ) -> None:
-        """Finalisation pays one load, one claim and one clear, and stores nothing."""
+        """Finalisation pays one load and one clear, and stores nothing."""
         _post_step(client_no_csrf, "budget_wizard", "identity", {"name": "Ada"})
         counting_wizard_backend.reset_counts()
         resp = _post_step(client_no_csrf, "budget_wizard", "scope", {"scope": "ops"})
@@ -120,8 +121,6 @@ class TestWizardStorageRoundTripBudgets:
         assert counting_wizard_backend.saves == 0
         # The order check and the revalidation share one load.
         assert counting_wizard_backend.loads == 1
-        assert counting_wizard_backend.claims == 1
-        assert counting_wizard_backend.releases == 0
         assert counting_wizard_backend.clears == 1
 
     def test_invalid_step_rerender_budget(
@@ -148,6 +147,25 @@ class TestWizardStorageRoundTripBudgets:
         # Exact count today: the write-through after save keeps get_steps off storage.
         assert counting_wizard_backend.loads == 1
         assert counting_wizard_backend.clears == 0
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("action", "data"),
+    [
+        pytest.param(
+            "simple_form", {"name": "Ada", "_next_form_number": "0" * 32}, id="form"
+        ),
+        pytest.param("budget_wizard", {"scope": "ops"}, id="last-step"),
+    ],
+)
+def test_a_valid_submission_costs_one_claim_and_one_end(
+    client_no_csrf, monkeypatch, action: str, data: dict[str, str]
+) -> None:
+    _post_step(client_no_csrf, "budget_wizard", "identity", {"name": "Ada"})
+    calls = spied_store(monkeypatch, "next.form.run.")
+    assert _post_step(client_no_csrf, action, "scope", data).status_code < 400
+    assert calls == ["add", "set"]
 
 
 class TestErrorRerenderFileReadBudget:

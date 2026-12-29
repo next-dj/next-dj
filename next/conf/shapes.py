@@ -234,6 +234,20 @@ def require[T](
     raise SettingShapeError((f"{where} must be {expected}, got {found}.",))
 
 
+def options_given(value: object) -> TypeGuard[Mapping[str, Any] | None]:
+    """Whether the `OPTIONS` of a backend is a mapping, or `None` for no options."""
+    return value is None or isinstance(value, Mapping)
+
+
+def backend_options(
+    where: str, config: Mapping[str, Any] | None, *, secret: bool = False
+) -> Mapping[str, Any]:
+    """Return the `OPTIONS` of one settings entry, empty for none, refusing a misfit."""
+    raw = None if config is None else config.get("OPTIONS")
+    held = require(where, raw, options_given, "a dict", secret=secret)
+    return EMPTY if held is None else held
+
+
 def pick[T](
     scope: Mapping[str, object],
     key: str,
@@ -332,6 +346,7 @@ __all__ = [
     "Shape",
     "Usable",
     "alternatives",
+    "backend_options",
     "choice",
     "count",
     "enforce",
@@ -345,6 +360,7 @@ __all__ = [
     "non_negative_number",
     "number",
     "optional_text",
+    "options_given",
     "owned",
     "pick",
     "positive_number",

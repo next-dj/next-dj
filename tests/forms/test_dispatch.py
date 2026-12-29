@@ -49,11 +49,7 @@ from next.forms.dispatch.responses import (
     normalize_handler_response,
 )
 from next.forms.manager import build_form_namespace_for_action, form_action_manager
-from next.forms.signals import (
-    action_dispatched,
-    form_validation_failed,
-    wizard_completed,
-)
+from next.forms.signals import action_dispatched, action_refused, wizard_completed
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.forms.wizard import FormWizard
 from next.pages import page
@@ -1835,7 +1831,7 @@ class TestWizardDoneInjection:
         """`cleaned_data` flows through the context, never the URL kwargs."""
 
         def func(cleaned_data: dict, slug: str) -> None:
-            del cleaned_data, slug
+            pass
 
         resolved = current_resolver().resolve_dependencies(
             func, request=None, cleaned_data={"a": 1}, slug="x"
@@ -2280,7 +2276,7 @@ def test_a_refusal_answers_invalid_after_its_transaction(
     meta = _atomic_meta(
         _refusing_handler, form_class=_NameForm, atomic=AtomicOverride(atomic=atomic)
     )
-    with capture_signals(form_validation_failed) as failed:
+    with capture_signals(action_refused) as refused:
         response = FormActionDispatch.dispatch(
             RegistryFormActionBackend(),
             _named_post(http_request, "Ada"),
@@ -2289,7 +2285,8 @@ def test_a_refusal_answers_invalid_after_its_transaction(
         )
     assert response.status_code == 200
     assert response["X-Next-Form"] == "invalid"
-    assert [event.kwargs["field_names"] for event in failed] == [("name",)]
+    [event] = refused
+    assert event.kwargs["error"].message_dict == {"name": ["Taken"]}
     assert Group.objects.filter(name="from-action").exists() is kept
 
 
@@ -2427,5 +2424,5 @@ class TestOnInvalidHook:
     ) -> None:
         assert form_class._has_on_invalid is declared
 
-    def test_the_base_hook_answers_nothing(self, http_request) -> None:
-        assert Form().on_invalid(http_request()) is None
+    def test_the_base_hook_answers_nothing(self) -> None:
+        assert Form().on_invalid() is None

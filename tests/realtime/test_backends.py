@@ -130,7 +130,7 @@ def test_memory_queue_size_not_positive_integer_raises(size: object) -> None:
 
 @pytest.mark.parametrize("options", ["invalid", 3, ["QUEUE_SIZE"]])
 def test_broker_options_of_no_mapping_raise(options: object) -> None:
-    with pytest.raises(ImproperlyConfigured, match=r"\['OPTIONS'\] must be a mapping"):
+    with pytest.raises(ImproperlyConfigured, match=r"\['OPTIONS'\] must be a dict"):
         MemoryBroker({"OPTIONS": options})
 
 

@@ -58,7 +58,6 @@ class ComponentsBackend(ABC):
 
         The walk stops at the first backend answering True, so a folder has one owner.
         """
-        del folder, pages_root, scope_relative
         return False
 
     def iter_components(self) -> Iterable[ComponentInfo]:

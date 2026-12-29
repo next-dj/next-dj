@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Final, Literal, NoReturn, cast
 from django.db import connections
 from django.http import HttpResponse
 
-from next.identity import SessionView, view_session
+from next.identity import SessionView, session_key, view_session
 
 from .errors import SessionRotationError
 from .registration import registration_diagnostics
@@ -96,14 +96,14 @@ class SessionPin:
     def __init__(self, request: "HttpRequest") -> None:
         """Note the session key the request holds before the action runs."""
         self.request = request
-        self.key = _session_key(request)
+        self.key = session_key(request)
         self.refused = False
         self.view: SessionView | None = None
 
     @property
     def rotated(self) -> bool:
         """Whether the action tried a rotation or left the request another key."""
-        return self.refused or _session_key(self.request) != self.key
+        return self.refused or session_key(self.request) != self.key
 
     def refuse(self) -> NoReturn:
         """Record the attempt and raise before the store writes."""
@@ -119,11 +119,6 @@ class SessionPin:
         if view is not None:
             self.request.session = cast("SessionBase", view)
             view.discard()
-
-
-def _session_key(request: "HttpRequest") -> str | None:
-    key = getattr(getattr(request, "session", None), "session_key", None)
-    return key if isinstance(key, str) else None
 
 
 def pin_session(request: "HttpRequest") -> SessionPin:

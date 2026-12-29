@@ -112,11 +112,11 @@ Its ``on_valid`` answers a partial request with a morph of the zone and a plain 
 .. code-block:: python
    :caption: tasks/forms.py
 
-   from django.http import HttpRequest, HttpResponse
+   from django.http import HttpRequest
    from tasks.models import Task
 
    from next import Depends
-   from next.forms import ModelForm
+   from next.forms import ActionAnswer, ModelForm
    from next.partial import Patches, is_partial_request
 
    class CreateTaskForm(ModelForm):
@@ -129,7 +129,7 @@ Its ``on_valid`` answers a partial request with a morph of the zone and a plain 
        def get_form_kwargs(cls, scope=Depends("scope")) -> dict:
            return {"instance": Task(owner=scope)}
 
-       def on_valid(self, request: HttpRequest) -> HttpResponse:
+       def on_valid(self, request: HttpRequest) -> ActionAnswer:
            if is_partial_request(request):
                self.save()
                return Patches(request).morph(zone="task-list").response()

@@ -90,8 +90,8 @@ Review these before each release, and read :doc:`/content/security/overview` for
 - Set ``DEFER["TOKENS"]["OPTIONS"]["SEAL"]`` to ``"next.defer.EncryptedSeal"`` when a client-trip component carries a prop the visitor must not read, leave ``BINDING`` at a value other than ``"none"`` while users sign in, and raise ``EPOCH`` to revoke every outstanding token after an incident, see :ref:`security-boundary-tokens`.
 - Cap upload sizes at the proxy and serve uploaded media from an origin of its own, see :doc:`/content/security/file-uploads`.
 - Point ``DEFER["TOKENS"]["OPTIONS"]["CACHE_ALIAS"]`` at a cache whose writers are trusted like those of the session cache when ``STORAGE`` is ``CacheStorage`` or ``SpillStorage``, since Django unpickles a cache entry before the token MAC is checked, which :checkcode:`next.defer.W012` reports, see :ref:`security-boundary-tokens`.
-- Point ``NEXT_FRAMEWORK["FORM_IDEMPOTENCY"]["CACHE_ALIAS"]`` at a cache with trusted writers too, since Django unpickles its entries on read, see :ref:`security-actions-idempotency-store`.
-  The cache keeps the answers of form actions for ``TIMEOUT`` seconds, 86400 by default, so lower it when those answers should not outlive a retry.
+- Point the ``CACHE_ALIAS`` of ``NEXT_FRAMEWORK["FORM_RUN_BACKEND"]`` at a cache with trusted writers too, since Django unpickles its entries on read, see :ref:`security-actions-run-store` and `Form claims`_.
+  The cache keeps the answers of form actions for ``TIMEOUT`` seconds, 86400 by default, so lower it when those answers should not stay that long.
 - Set ``NEXT_FRAMEWORK["BOUNDARIES"]["KINDS"]`` to ``"opaque"`` where telling ``forbidden`` from ``not_found`` would reveal that an object exists, since the default ``"detailed"`` puts that kind in the page, see :doc:`/content/topics/boundaries/errors`.
 - Rate-limit at the proxy the ``_next/form/`` and ``_next/csrf/`` routes and the requests that carry ``X-Next-Boundary``, since the framework throttles none of them.
 - Pair a proxy rule that fences a section of the site with an access declaration in its ``page.py``, because the actions of those pages post to ``/_next/form/<uid>/`` outside the fenced prefix, see :ref:`deployment-framework-paths` and :ref:`security-actions-path-controls`.
@@ -161,6 +161,80 @@ Review these when the project ships a ``FormWizard``.
 - The default ``SessionFormWizardBackend`` keeps drafts in the session, so ``SESSION_COOKIE_AGE`` and the session engine decide how long they survive.
 
 See :doc:`/content/topics/forms/wizard-backend` for the backend trade-offs.
+
+.. _deployment-checklist-form-claims:
+
+Form claims
+-----------
+
+A submitted form that carries a number and the last step of a wizard take a claim with ``cache.add`` in the cache that the ``CACHE_ALIAS`` of ``FORM_RUN_BACKEND`` names, so a form sent twice runs its action once, see :ref:`topics-forms-actions-repeats`.
+The claim holds only as far as that cache reaches.
+Review these for every project with a form, and first of all when it runs in more than one process.
+
+- The cache is one every process reaches, and its ``add`` is atomic, which holds for Redis, Memcached, and the database cache.
+- :checkcode:`next.forms.W024` stays silent, since the ``default`` alias of a project without ``CACHES`` is a ``LocMemCache`` that each process keeps for itself.
+  A deployment of one process lists the code in ``SILENCED_SYSTEM_CHECKS``.
+- ``LEASE`` stays above the slowest action and the slowest wizard ``done``, since a second press after it runs the action again.
+- The cache has room for the claims, since an evicted claim lets the action run again.
+  :checkcode:`next.forms.W025` reports a cache of Django that keeps no more entries than its default.
+- A page whose form must run once without JavaScript declares no ``max_age`` and no stale age, since the form of a page a cache may show again carries no number, see :ref:`topics-caching-forms`.
+- The project accepts that actions run without the guard while the cache is down, or refuses them, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
+
+A Redis cache holds the claims without pickle, because every value the framework stores there is plain JSON.
+
+.. code-block:: python
+   :caption: config/settings.py, the claims in Redis
+
+   CACHES = {
+       "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+       "forms": {
+           "BACKEND": "django.core.cache.backends.redis.RedisCache",
+           "LOCATION": "redis://127.0.0.1:6379/2",
+           "OPTIONS": {
+               "serializer": "django.contrib.sessions.serializers.JSONSerializer",
+           },
+       },
+   }
+
+   NEXT_FRAMEWORK = {
+       "FORM_RUN_BACKEND": {
+           "BACKEND": "next.forms.CacheFormRunBackend",
+           "OPTIONS": {"CACHE_ALIAS": "forms"},
+       },
+   }
+
+A project without Redis keeps the claims in its database.
+``manage.py createcachetable`` creates the table, see :doc:`django:topics/cache`.
+
+.. code-block:: python
+   :caption: config/settings.py, the claims in the database
+
+   CACHES = {
+       "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+       "forms": {
+           "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+           "LOCATION": "form_claims",
+           "OPTIONS": {"MAX_ENTRIES": 100000},
+       },
+   }
+
+   NEXT_FRAMEWORK = {
+       "FORM_RUN_BACKEND": {
+           "BACKEND": "next.forms.CacheFormRunBackend",
+           "OPTIONS": {"CACHE_ALIAS": "forms"},
+       },
+   }
+
+The database cache has the properties below.
+
+- ``MAX_ENTRIES`` is ``300`` by default.
+  A write past it deletes the expired entries first, and when the rest still exceeds the limit it deletes a share of them too, live claims among them.
+  Raise it above the number of submissions the project receives in ``TIMEOUT`` seconds and of wizard passes it completes in ``SESSION_COOKIE_AGE`` seconds.
+- Django reads each value through ``pickle``, so whoever can write to the table can run code in the worker.
+- A wizard takes its claim inside the transaction of the action when both use one database alias, so a killed process gives the claim back at once instead of after ``LEASE``.
+  A form takes its claim before that transaction, so a process killed inside its action leaves the claim until ``LEASE`` ends.
+- On PostgreSQL a second press of the last step then waits for the transaction of the first one instead of being told at once that the form is being submitted.
+  It holds a worker and a connection for that long.
 
 Static files
 ------------
@@ -238,7 +312,8 @@ Monitoring
 ----------
 
 - Forward ``page_rendered`` and ``action_dispatched`` to your metrics pipeline.
-- Forward ``form_validation_failed`` to alerting when failure rate exceeds the baseline.
+- Forward ``form_validation_failed`` to alerting when failure rate exceeds the baseline, since it counts invalid input alone.
+- Forward ``action_refused`` to a counter of its own by ``action_name``, since a rise shows that a service refuses valid submissions or that visitors work with outdated wizard pages.
 - Forward ``form_access_denied`` and ``boundary_token_rejected`` to the security log, and alert on a spike of ``403`` answers and of WebSocket ``4403`` closes, which show a client trying actions, boundaries, or topics it was never granted.
 - Track ``routes_reloaded`` if the project routes through a dynamic router.
 - Forward ``sse_stream_opened``, ``sse_stream_closed``, and ``zone_rendered`` when the project uses partial rendering.
@@ -273,6 +348,8 @@ A plain ``check`` already reports :checkcode:`next.pages.E007` for a ``page.py``
 ``manage.py check --deploy`` adds these framework messages.
 
 - :checkcode:`next.defer.E003` reports a boundary token storage whose ``CACHE_ALIAS`` names a ``LocMemCache``.
+- :checkcode:`next.forms.W024` reports a cache that can hand one form claim to two requests, or a wizard draft store that one process keeps for itself.
+- :checkcode:`next.forms.W025` reports a cache of the form claims that drops live entries past a small count.
 - :checkcode:`next.partial.W006` reports an asset version that never moves.
 - :checkcode:`next.assets.W011` reports a client runtime bundle or lazy chunk the static files storage cannot serve.
 - :checkcode:`next.site.W001` reports a missing ``SITE["URL"]``.

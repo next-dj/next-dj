@@ -13,12 +13,10 @@ type TagKey = Exclude<HeadKey, "title">;
 
 const TAG_KEYS: readonly TagKey[] = ["description", "canonical", "robots"];
 
-// Per key, the tag name, the attribute identifying the tag, and the value attribute.
-const TAGS: Record<TagKey, readonly [string, string, string]> = {
-  description: ["meta", "name", "content"],
-  canonical: ["link", "rel", "href"],
-  robots: ["meta", "name", "content"],
-};
+// The tag name, the attribute identifying the tag, and the value attribute.
+const META = ["meta", "name", "content"] as const;
+const LINK = ["link", "rel", "href"] as const;
+const tagOf = (key: TagKey) => (key === "canonical" ? LINK : META);
 
 /** Collapse whitespace as document.title does, so two titles compare reliably. */
 export function normTitle(value: string): string {
@@ -26,7 +24,7 @@ export function normTitle(value: string): string {
 }
 
 function find(doc: Document, key: TagKey): Element | null {
-  const [tag, name] = TAGS[key];
+  const [tag, name] = tagOf(key);
   return doc.head.querySelector(`${tag}[${name}="${key}"]`);
 }
 
@@ -35,7 +33,7 @@ export function readHead(doc: Document): Head {
   const title = doc.head.querySelector("title") && normTitle(doc.title);
   const head = { title } as Head;
   for (const key of TAG_KEYS) {
-    head[key] = find(doc, key)?.getAttribute(TAGS[key][2]) ?? null;
+    head[key] = find(doc, key)?.getAttribute(tagOf(key)[2]) ?? null;
   }
   return head;
 }
@@ -48,7 +46,7 @@ export function writeHead(doc: Document, patch: HeadPatch): void {
   for (const key of TAG_KEYS) {
     const value = patch[key];
     if (value === undefined) continue;
-    const [tag, name, attr] = TAGS[key];
+    const [tag, name, attr] = tagOf(key);
     let el = find(doc, key);
     if (value === null) {
       el?.remove();

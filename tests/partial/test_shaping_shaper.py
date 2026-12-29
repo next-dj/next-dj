@@ -25,8 +25,9 @@ def declining_shaper() -> Iterator[None]:
 class TestFormShaperContract:
     """The default shaper keeps the exact call shape the strategy declares."""
 
-    def test_the_strategy_declares_shape_and_validate(self) -> None:
-        assert port_methods(ResponseShaper) == ["shape", "validate"]
+    def test_the_strategy_declares_its_methods(self) -> None:
+        declared = ["partial", "shape", "validate", "validating"]
+        assert port_methods(ResponseShaper) == declared
 
     @pytest.mark.parametrize("name", port_methods(ResponseShaper))
     def test_form_shaper_parameters_match_the_strategy(self, name) -> None:

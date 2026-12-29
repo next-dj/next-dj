@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast, override
 
 from django.apps import apps
 from django.contrib.auth import aget_user, get_user
-from django.http import HttpRequest, QueryDict, StreamingHttpResponse
+from django.http import HttpRequest, StreamingHttpResponse
 from django.test import AsyncClient, Client, RequestFactory
 from django.urls import resolve
 
@@ -44,6 +44,7 @@ from next.router.navigation import DECLARATION_BYTES
 from next.router.render import LAYOUTS_ATTR
 from next.router.signals import navigation_rendered
 from next.serializers import loads
+from next.wire import PLACE_BODY
 
 from .actions import resolve_action_url
 from .boundaries import HeldFailures, RecordedFailure, raise_first
@@ -469,14 +470,8 @@ def _reload(
 ) -> _Flow[HttpResponse]:
     """Send the boundary reload the runtime sends for the wrapper `ident`."""
     sent = {REQUEST_FLAG: "1", ZONE: ident}
-    field_name = name or FIELD
-    if place == "query":
-        path, _, query = url.partition("?")
-        fields = QueryDict(query, mutable=True)
-        fields[field_name] = token
-        send = _Send("get", f"{path}?{fields.urlencode()}", sent)
-    elif place == "body":
-        send = _Send("post", url, sent, {field_name: token})
+    if place == PLACE_BODY:
+        send = _Send("post", url, sent, {name or FIELD: token})
     else:
         sent[BOUNDARY] = token
         send = _Send("get", url, sent)

@@ -93,7 +93,7 @@ class AccessRequestWizard(FormWizard):
         """
         fields = {k: v for k, v in cleaned_data.items() if k != POLICY_FIELD}
         access_request = create_access_request(**fields)
-        note_filing(request, access_request)
+        note_filing(request, access_request, pass_id=self.pass_id)
         trail = page_reverse(
             "request/[int:access_request]/audit", access_request=access_request.pk
         )

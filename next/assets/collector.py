@@ -97,7 +97,6 @@ class IdentityDedup:
 
     def key(self, asset: CollectedAsset) -> Hashable:
         """Return a unique incrementing key so dedup never triggers."""
-        del asset
         self._counter += 1
         return ("unique", self._counter)
 

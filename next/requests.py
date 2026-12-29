@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from next.consent.markers import Consent
     from next.defer.state import RequestState
     from next.forms.origin import OriginMatch
+    from next.forms.passes import PassToken
+    from next.forms.runs import FormNumbers
+    from next.forms.uid import SentForm
     from next.pages.access import PageRefusal
     from next.pages.grants import Grant
     from next.pages.metadata.markers import ResolvedMetadata
@@ -116,6 +119,8 @@ class RequestNext:
         "csrf_payload",
         "defer",
         "dep_cache",
+        "form_numbers",
+        "fresh_render",
         "grants",
         "info",
         "intent",
@@ -126,14 +131,19 @@ class RequestNext:
         "realtime_visitor",
         "refusal",
         "response_id",
+        "reused_render",
         "root",
         "router_clear",
+        "sent_form",
+        "session_ended",
         "shared_offer",
         "shared_render",
+        "signings",
         "site_declared",
         "site_indexable",
         "site_origin",
         "wizard_loads",
+        "wizard_passes",
     )
 
     def __init__(self) -> None:
@@ -150,6 +160,11 @@ class RequestNext:
         self.component_lookups: dict[tuple[str, str], ComponentInfo] | None = None
         self.origin_match: OriginMatch | Unset | None = UNSET
         self.wizard_loads: dict[str, object] | None = None
+        self.wizard_passes: dict[tuple[str, str], PassToken | None] | None = None
+        self.form_numbers: FormNumbers | None = None
+        self.sent_form: SentForm | None = None
+        self.signings = 0
+        self.session_ended = False
         self.dep_cache: dict[str, Any] | None = None
         self.consent: Consent | None = None
         self.site_origin: tuple[str, str] | None = None
@@ -158,6 +173,8 @@ class RequestNext:
         self.shared_render = False
         self.shared_offer: SharedOffer | None = None
         self.personal_render = False
+        self.reused_render = False
+        self.fresh_render = False
         self.cookie_vary = False
         self.response_id: str | None = None
         self.metadata: ResolvedMetadata | None = None
@@ -199,6 +216,8 @@ class RequestNext:
         """Take from `visit` what its render set to keep the live response private."""
         if visit.personal_render:
             self.personal_render = True
+        if visit.fresh_render:
+            self.fresh_render = True
         if visit.cookie_vary:
             self.cookie_vary = True
         if visit.nonce is not UNSET:

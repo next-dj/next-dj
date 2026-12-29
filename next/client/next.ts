@@ -20,7 +20,7 @@ import {
 } from "./protocol";
 import type { Dispatch, PartialError, RequestKind } from "./protocol";
 import type { Router } from "./router";
-import type { Settled } from "./wire";
+import type { Outcome, Settled } from "./wire";
 
 /** The client context store, shared by _init, the context op, and csrf meta. */
 export type NextContext = Readonly<Record<string, unknown>>;
@@ -55,6 +55,8 @@ export interface NextEventMap {
     kind: RequestKind;
     // merge is set when the answer adds rows to the zone instead of replacing it.
     intent: { zone?: string; uid?: string; merge?: string };
+    // The zones and boundaries on screen the request fills, none for router traffic.
+    targets: readonly Element[];
   };
   "partial:before-apply": BeforeApply;
   // ok is false when any op threw or named an unknown verb, and stale when a newer
@@ -71,11 +73,10 @@ export interface NextEventMap {
   "partial:layer-accepted": { result: unknown };
   "partial:layer-dismissed": { reason: string };
   "partial:submit-start": { form: HTMLFormElement; submitter: HTMLElement | null };
-  // status is the Outcome status, error as well when the request threw.
-  "partial:submit-end": {
+  // The Outcome of the request, a bare error one when the request threw.
+  "partial:submit-end": Outcome & {
     form: HTMLFormElement;
     submitter: HTMLElement | null;
-    status: string;
   };
   "next:stream-gap": { topic: string; from: number; to: number };
   "next:stream-state": {

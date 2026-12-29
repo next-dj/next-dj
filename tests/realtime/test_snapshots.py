@@ -66,7 +66,7 @@ def identify(user: object, topic: str) -> dict[str, object]:
 
 
 def skip_everything(message: Message) -> None:
-    del message
+    pass
 
 
 @pytest.fixture()

@@ -168,7 +168,6 @@ def auth_installed() -> bool:
 
 def _no_view(request: HttpRequest) -> HttpResponseBase:
     """Stand in for the view a middleware hook takes, where no URL resolved one."""
-    del request
     raise Http404
 
 

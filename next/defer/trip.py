@@ -21,6 +21,7 @@ from next.diagnostics import FailureLog
 from next.pages.responses import mark_personal_render
 from next.partial.keys import CARRIER_ATTR, TRIP_ATTR
 from next.requests import next_of, root_of
+from next.wire import PLACE_HEADER
 
 from .errors import (
     BoundaryBindingError,
@@ -38,7 +39,7 @@ from .tokens.carrier import CARRIERS
 logger = logging.getLogger("next.defer")
 _failures = FailureLog(logger)
 
-_DEFAULT_PLACE: Final = CARRIERS["header"].describe()
+_DEFAULT_PLACE: Final = CARRIERS[PLACE_HEADER].describe()
 _UNBOUND: Final = (
     "Component %r renders as a stream boundary in this response, as its token binding "
     "refused the visitor: %s"

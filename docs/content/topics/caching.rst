@@ -148,7 +148,7 @@ The response stays private, with a warning naming the file logged at most once e
 - It answers a request that carries an ``Authorization`` header, since a shared copy would reach everyone.
 - Its render minted a CSP nonce, through the framework tags or a template reading ``request.csp_nonce``, since a nonce belongs to one response.
 - Its HTML follows the consent cookie, which ``CONSENT["SERVER_RENDER"] = True`` forces on every page, the shared ones included.
-- Its HTML holds data of one visitor, such as a boundary token bound to that visitor.
+- Its HTML holds data of one visitor, such as a boundary token bound to that visitor or the stored answers of a form wizard, whatever backend keeps them.
 
 The decision is taken on the response object that leaves, so it holds whatever a middleware did on the way out.
 The 304 that ``ConditionalGetMiddleware`` builds copies the ``Cache-Control`` of the page and its cookies, and it is granted or kept private by the same rule as the 200, so ``public`` and ``Set-Cookie`` never leave the server together.
@@ -209,6 +209,36 @@ The guard reads the CSRF state Django keeps on the request, so it refuses to loa
 The settings below make every shared page private at once, and ``manage.py check`` warns about each.
 ``CSRF_USE_SESSIONS = True`` keeps the CSRF token in the session, so every render reads it.
 An active CSP nonce, ``CSP_NONCE`` on beside the CSP middleware of Django or django-csp, stamps every render with a fresh one, and shared pages allow their scripts by hash or by source instead, see :doc:`/content/security/csp-and-nonce`.
+
+.. _topics-caching-forms:
+
+A form in a kept page
+---------------------
+
+``{% form %}`` writes a new number into each rendering, and the number runs the action once, see :ref:`topics-forms-actions-repeats`.
+Markup a cache keeps would show one number to many visits, so the framework and the project each have a part.
+
+- A page a shared cache may store, and a page under ``CSRF_DELIVERY="lazy"``, carries the field empty, so its bytes are the same for every visitor.
+- A page the browser may show again on its own carries the field empty too, or a visit from the browser cache would repeat a spent number.
+  That is a ``cache`` with ``max_age``, ``stale_while_revalidate``, or ``stale_if_error`` above zero and without ``no_cache`` and ``no_store``.
+- A page whose ``render()`` returns HTML with a ``{% form %}`` in it is built before its ``cache`` is read, so the form keeps its number and the page goes out without its ages.
+  A ``render()`` that returns a :class:`~django.template.response.TemplateResponse` renders later and keeps the ages, with the field empty.
+- A page that shows stored answers of a wizard, or a step that carries ``_next_form_pass``, goes out without ``max_age``, the stale ages, and ``immutable``, whatever its ``cache`` declares.
+  The browser then asks for it again, since the next step changes what it shows.
+  A first step without stored answers keeps its age and carries no such field, see :ref:`topics-forms-wizard-once`.
+- Any other page is sent ``private``, and Django's cache middleware does not store it.
+- A hand-written view under :func:`~django.views.decorators.cache.cache_page` keeps a ``{% form %}`` with its number.
+  The first send spends the number, and until the entry expires each later send of the same text by the same visitor gets the first answer.
+  A send with other text, or by another visitor, comes back once with the error ``finished`` and a new number.
+- Django's ``{% cache %}`` tag around a ``{% form %}`` keeps the number too, and the page of a refusal shows the kept form again, with the spent number and without the error.
+  A send without the client runtime is then refused until the entry expires, while the runtime draws a new number in place of one it has had an answer for.
+
+Keep ``{% form %}`` out of an entry of ``cache_page`` or ``{% cache %}``, or declare the action ``repeatable``, see :ref:`topics-forms-actions-repeatable`.
+A CSRF token in the entry already rules it out for more than one visitor.
+
+The client runtime draws the number of an empty field as it sends the form.
+Without JavaScript nothing fills the field, so the form is not guarded and each press runs the action.
+A private page whose form must run once without JavaScript declares no age.
 
 A shared campaign page
 ----------------------

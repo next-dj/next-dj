@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     import types
     from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 
+    from django.dispatch import Signal
     from django.http import HttpRequest, HttpResponse
     from django.http.response import HttpResponseBase
     from django.template.base import Node
@@ -739,6 +740,15 @@ def redirect_or_fallback(
     with suppress(DisallowedRedirect):
         return HttpResponseRedirect(target, status=status)
     return HttpResponseRedirect(fallback, status=status)
+
+
+def announce(signal: Signal, sender: object, **kwargs: object) -> None:
+    """Send `signal` to every receiver, a raising one logged by Django and passed over.
+
+    A signal tells what the framework decided, so no receiver changes the answer.
+    """
+    if signal.has_listeners(sender):
+        signal.send_robust(sender=sender, **kwargs)
 
 
 def redirects(response: HttpResponseBase) -> bool:

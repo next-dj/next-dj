@@ -12,6 +12,7 @@ from next.conf.settings import fail_loudly
 from next.deps.providers import READS_EVERY, ContextReads
 from next.deps.resolver import current_resolver
 from next.diagnostics import degraded_status
+from next.forms.rendering import lay_overrides, replaced_names
 from next.intercept import intercepts
 from next.pages.boundaries import Caught, boundary_scope
 from next.pages.manager import defers, page
@@ -143,7 +144,7 @@ def render_zone(
                 page_path, template, zones, rendered_names, built, request, chain
             )
         if overrides:
-            built.update(overrides)
+            lay_overrides(built, overrides)
         infos = tuple(zones[name] for name in rendered_names)
         built = _guarded(built, page_path, reads, rendered_names)
         return _rendered_zones(
@@ -233,7 +234,7 @@ def _context_reads(
             return READS_EVERY
         keys |= metadata.keys
     if overrides:
-        keys = keys.difference(overrides)
+        keys = keys.difference(replaced_names(overrides))
     return ContextReads(keys=keys)
 
 

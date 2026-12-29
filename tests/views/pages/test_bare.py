@@ -111,9 +111,7 @@ def _sent(
     """Return the answer to a request, its headers left out unless it is `probed`."""
     body = probe.body if method in {"POST", "PUT"} else ""
     headers = probe.headers if probed else {}
-    return _shown(
-        client.generic(method, url + probe.query, body, _FORM, headers=headers)
-    )
+    return _shown(client.generic(method, url, body, _FORM, headers=headers))
 
 
 @pytest.mark.parametrize("site", SITE_CASES, ids=lambda site: site.id)
@@ -180,8 +178,8 @@ async def test_the_answers_are_alike_under_asgi(
     ):
         client = AsyncClient()
         for probe in PROBES:
-            probed = await client.get(url + probe.query, headers=probe.headers)
-            plain = await client.get(compared + probe.query)
+            probed = await client.get(url, headers=probe.headers)
+            plain = await client.get(compared)
             if _shown(probed) != _shown(plain):
                 told.append(probe.id)
     assert told == []

@@ -1257,15 +1257,4 @@ class PatchResponse(HttpResponse):
         vary_on(self, vary)
 
 
-def unchanged(request: HttpRequest) -> PatchResponse:
-    """Return the envelope of no op, the answer of a submission still under way."""
-    patches = Patches(request)
-    backend = partial_backend_manager.get()
-    return PatchResponse(
-        backend.serialize_envelope(patches.envelope()),
-        content_type=backend.content_type,
-        version=patches.version,
-    )
-
-
-__all__ = ["DedupeMode", "HistoryMode", "PatchResponse", "Patches", "unchanged"]
+__all__ = ["DedupeMode", "HistoryMode", "PatchResponse", "Patches"]

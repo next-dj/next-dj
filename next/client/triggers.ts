@@ -14,8 +14,10 @@ import { FORMS } from "./forms";
 import type { Forms, FormsFactory } from "./forms";
 import {
   ATTR_ACTION,
+  ATTR_BOUNDARY,
   ATTR_CONFIRM,
   ATTR_DEFER,
+  ATTR_ERROR,
   ATTR_KEY,
   ATTR_MARGIN,
   ATTR_MERGE,
@@ -24,18 +26,23 @@ import {
   ATTR_TARGET,
   ATTR_TRANSPORT,
   HEADER_MERGE,
+  NUMBER_FIELD,
+  ORIGIN_FIELD,
+  faultOf,
   isBusy,
   matching,
+  none,
   actionUrl,
   linkUrl,
   pageKey,
   pageOf,
+  put,
   resolveUrl,
 } from "./protocol";
 import type { Diagnostics, Fire, WireTransport } from "./protocol";
 import { asked, targetZone } from "./submit";
 import type { VisibilityAdapter } from "./sse";
-import type { Clock, WireRequest } from "./wire";
+import type { Clock, Outcome, WireRequest } from "./wire";
 import type { Zones, ZonesFactory } from "./zones";
 
 const ARMED = 0;
@@ -68,7 +75,7 @@ export type PageRequest = TriggerRequest & { zone: string };
 /** The seams the triggers draw on. */
 export interface TriggerDeps {
   // The partial fetch, named by zone and merge intent, never selectors.
-  fetch: (request: TriggerRequest) => void | Promise<{ status: string }>;
+  fetch: (request: TriggerRequest) => Promise<Outcome>;
   // The send of a pagination link, which a pager may own.
   page: (link: Element, request: PageRequest) => Sent;
   // Whether a mutation is locked, so a press on its form in flight marks nothing.
@@ -114,12 +121,12 @@ export interface Triggers {
    */
   refresh(names: string): Promise<void>;
   submission(form: HTMLFormElement, submitter?: HTMLElement | null): Submission;
-  /** Carry the pending marks of a form through one send, the submit events around it. */
-  pending<T extends { status: string } | void>(
+  /** Carry the marks of a form through one send, the submit events around it. */
+  pending(
     form: HTMLFormElement,
     submitter: HTMLElement | null,
-    send: () => Promise<T> | T,
-  ): Promise<T>;
+    send: () => Promise<Outcome>,
+  ): Promise<Outcome>;
   /** Send once per entry of an element into view, the sentinels' watch. */
   watch: Watch;
   sweep(): void;
@@ -127,7 +134,7 @@ export interface Triggers {
   _reset(): void;
 }
 
-export type Sent = ReturnType<TriggerDeps["fetch"]>;
+export type Sent = void | Promise<{ status: string }>;
 
 export type Watch = (el: Element, send: () => Sent) => void;
 
@@ -144,8 +151,8 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const confirm = deps.confirm ?? defaultConfirm();
   const visibility = deps.visibility ?? defaultVisibility();
   const { diagnostics, pageUrl } = deps;
-  // The sends in flight per form, whose pending marks stay until the last one settles.
-  const submitting = new WeakMap<HTMLFormElement, { count: number }>();
+  // The form of each send in flight, once per send, so the last one ends its marks.
+  const sending: HTMLFormElement[] = [];
   // Sentinels already armed, so a re-inserted element fires no second GET.
   const activated = new WeakSet<Element>();
   // Live observer teardowns by element. A reveal drops its own entry once its request
@@ -186,7 +193,16 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     // A submitter asking for another method or browsing context posts natively.
     const method = submitter?.getAttribute("formmethod") ?? "post";
     if (method.toLowerCase() !== "post") return;
-    if (!inPlace(asked(form, submitter, "target"))) return;
+    if (!inPlace(asked(form, submitter, "target"))) {
+      // The form stays on the screen, so its next press is an action of its own. The
+      // browser reads the fields in this task, as the submit ends.
+      const field = form.querySelector<HTMLInputElement>(`input[name=${NUMBER_FIELD}]`);
+      if (field) {
+        field.disabled = true;
+        clock.setTimeout(() => (field.disabled = false), 0);
+      }
+      return;
+    }
     // Intercept as a partial mutation under the lock of the form instance. Without the
     // runtime the form posts natively, so this is the enhancement, never the only path.
     const submitted = submission(form, submitter);
@@ -196,39 +212,41 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     event.preventDefault();
     const request = { ...submitted, url };
     if (!deps.locked(request))
-      void pending<{ status: string } | void>(form, submitter ?? null, () =>
-        deps.fetch(request),
-      );
+      void pending(form, submitter ?? null, () => deps.fetch(request));
   }
 
   // The form and its pressed button carry the pending marks until the request settles,
   // whatever its outcome, an abort and a network failure included. The form keeps its
-  // marks until its last send settles, and its aria-busy while a request holds it.
-  async function pending<T extends { status: string } | void>(
+  // marks until its last send settles, and its aria-busy while a request holds it. The
+  // form takes no busy mark, as a stream passes over the boundaries in a busy element.
+  async function pending(
     form: HTMLFormElement,
     submitter: HTMLElement | null,
-    send: () => Promise<T> | T,
-  ): Promise<T> {
+    send: () => Promise<Outcome>,
+  ): Promise<Outcome> {
     const detail = { form, submitter };
-    const sends = submitting.get(form) ?? { count: 0 };
-    submitting.set(form, sends);
-    sends.count += 1;
-    for (const el of [form, submitter]) el?.setAttribute(ATTR_PENDING, "");
+    sending.push(form);
+    submitter?.setAttribute(ATTR_PENDING, "");
+    form.setAttribute(ATTR_PENDING, "");
     form.setAttribute("aria-busy", "true");
     deps.fire("partial:submit-start", detail);
-    let status = "error";
+    let outcome = none("error");
     try {
-      const outcome = await send();
-      if (outcome) status = outcome.status;
-      return outcome;
+      return (outcome = await send());
     } finally {
+      sending.splice(sending.indexOf(form), 1);
       submitter?.removeAttribute(ATTR_PENDING);
-      if ((sends.count -= 1) === 0) {
-        submitting.delete(form);
+      if (!sending.includes(form)) {
         form.removeAttribute(ATTR_PENDING);
         if (!isBusy(form)) form.removeAttribute("aria-busy");
       }
-      deps.fire("partial:submit-end", { ...detail, status });
+      const fault = faultOf(outcome);
+      if (fault !== undefined && fault !== form.getAttribute(ATTR_ERROR)) {
+        // The root of a boundary goes back to the state a reload looks for.
+        const rest = form.hasAttribute(ATTR_BOUNDARY) ? "ready" : null;
+        put(form, fault ? "error" : rest, fault);
+      }
+      deps.fire("partial:submit-end", { ...outcome, ...detail });
     }
   }
 
@@ -242,6 +260,9 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const raw = asked(form, submitter, "action");
     // An unparsable action stays as it is spelled, which its sender refuses.
     const url = actionUrl(raw, doc) ?? raw;
+    const key = form.getAttribute(ATTR_KEY);
+    // The pressed button goes with the fields, as on a native submit.
+    const body = new FormData(form, submitter);
     return {
       url,
       method: "POST",
@@ -251,9 +272,10 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       // The declared zone travels as the morph target, without one the server uses uid.
       zone: targetZone(form),
       // The form's own key, so the response morphs this instance.
-      key: form.getAttribute(ATTR_KEY),
-      // The pressed button goes with the fields, as on a native submit.
-      body: new FormData(form, submitter),
+      key,
+      body,
+      // Not the element, as a morph may replace it or hand it to a form of another page.
+      form: [url, key, body.get(ORIGIN_FIELD) as string].join(),
       transport: transportOf(form),
     };
   }
@@ -357,7 +379,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       watch(el, () => paginate(el, zone));
     }
     // A page with no validated form or filter never fetches the forms.
-    if (!forms && deps.forms && matching(root, FORMS).length > 0) {
+    if (!forms && deps.forms && matching(root, FORMS).length) {
       const started = epoch;
       deps.forms.whenLoaded((factory) => {
         TEST: if (started !== epoch) return;
@@ -368,7 +390,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     void zones?.refresh();
     // A subtree with no poll zone fetches no chunk for one.
     const polled = matching(root, `[${ATTR_POLL}]`);
-    if (polled.length > 0)
+    if (polled.length)
       withZones((built) => {
         for (const el of polled) built.start(el);
       });

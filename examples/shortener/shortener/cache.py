@@ -18,11 +18,11 @@ def _key(slug: str) -> str:
     return f"{CLICK_PREFIX}{slug}"
 
 
-def increment_clicks(slug: str) -> int:
-    """Bump the hot click counter for `slug` in LocMemCache and return it."""
+def increment_clicks(slug: str, by: int = 1) -> int:
+    """Add `by` to the hot click counter for `slug` in LocMemCache and return it."""
     key = _key(slug)
     cache.add(key, 0)
-    return cache.incr(key)
+    return cache.incr(key, by)
 
 
 def pending_clicks() -> dict[str, int]:
@@ -32,9 +32,12 @@ def pending_clicks() -> dict[str, int]:
     return {k.removeprefix(CLICK_PREFIX): int(v) for k, v in snapshot.items() if v}
 
 
-def reset_clicks(slug: str) -> None:
-    """Drop the hot click counter for `slug` from LocMemCache."""
-    cache.delete(_key(slug))
+def reset_clicks(slug: str) -> int:
+    """Drop the hot click counter for `slug` and return the clicks it held."""
+    key = _key(slug)
+    held = cache.get(key, 0)
+    cache.delete(key)
+    return held
 
 
 def _settle(pending: dict[str, int]) -> None:

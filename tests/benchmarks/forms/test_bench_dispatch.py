@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import itertools
 from typing import TYPE_CHECKING
 
 import pytest
 from django import forms
+from django.core.cache import caches
 from django.db import connection
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDict
 from django.test import RequestFactory
@@ -16,6 +18,7 @@ from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.permissions import _owners
 from next.forms.dispatch.responses import normalize_handler_response
 from next.forms.origin import OriginMatch, filter_reserved_url_kwargs, form_origin
+from next.forms.runs import NUMBER_FIELD_NAME, read_run, run_slot
 from next.forms.uid import ORIGIN_FIELD_NAME, validated_origin_path
 from next.pages.access import forget_page_access
 from next.requests import next_of
@@ -299,6 +302,59 @@ class TestBenchDispatchEndToEnd:
             FormActionDispatch.dispatch, backend, request, "bench_action", meta
         )
         assert isinstance(response, HttpResponseRedirect)
+
+
+class _TextBenchForm(Form):
+    """A form of one field that takes a text of any length."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
+    text = forms.CharField()
+
+
+@pytest.mark.django_db(transaction=True)
+class TestBenchNumberedDispatch:
+    """A form whose number is claimed, its content read and its answer kept."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [pytest.param("bench", id="short"), pytest.param("a b" * 33_334, id="100-kb")],
+    )
+    @pytest.mark.benchmark(group="forms.dispatch.numbered")
+    def test_dispatch_valid_form(self, benchmark, text: str) -> None:
+        """Each round posts a number of its own, or it would repeat the first."""
+        backend = RegistryFormActionBackend()
+        backend.register_action(
+            ActionRegistration(
+                name="bench_action",
+                file_path=__file__,
+                scope="shared",
+                handler=_ok_handler,
+                form_class=_TextBenchForm,
+                public=True,
+            )
+        )
+        meta = backend.get_meta("bench_action")
+        assert meta is not None
+        serial = itertools.count()
+
+        def numbered() -> tuple[tuple[object, ...], dict[str, object]]:
+            number = {NUMBER_FIELD_NAME: f"{next(serial):032d}"}
+            request = _action_request("/items/42/", text=text, **number)
+            request.META["CSRF_COOKIE"] = "bench"
+            return (backend, request, "bench_action", meta), {}
+
+        response = benchmark.pedantic(
+            FormActionDispatch.dispatch, setup=numbered, rounds=200, iterations=1
+        )
+        assert isinstance(response, HttpResponseRedirect)
+        last = read_run(run_slot(meta.uid, f"{next(serial) - 1:032d}"))
+        assert last is not None
+        assert last.finished
+        caches["default"].clear()
 
 
 _BUILD_KWARGS: dict[str, object] = {"prefix": "bench", "initial": {"name": "bench"}}

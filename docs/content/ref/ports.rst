@@ -107,10 +107,6 @@ Callers go through ``stamp_router``, which leaves the response untouched when no
 ``next.router`` sits above ``next.forms`` here as well, so the action dispatch opens the block through ``zone_marking_slot`` rather than importing the router.
 Callers go through ``marked_zones(request, path=None)``, which opens a block that marks nothing when no marking is bound.
 
-``PendingAnswer`` answers a keyed form submission whose first run under the same key is still under way with the envelope that changes nothing.
-``next.partial`` sits above ``next.forms``, so the idempotency guard of the action dispatch reads ``pending_answer_slot`` rather than importing it.
-Callers go through ``pending_answer``, which answers an empty body when no answer is bound, and the guard then sets the ``409`` status, the ``Retry-After`` header, and ``private, no-store`` on the response.
-
 ``ServedPage`` picks the page that serves the zones a request names over a page and announces the refusal of an intercepting page.
 ``pick(request, page_path)`` returns the intercepting page whose zones the request names over ``page_path``, else ``page_path``, and renders nothing and asks no rule.
 ``refused(request, target, refusal)`` sends ``intercept_access_denied`` for the intercepting page over ``target`` that refused the request.
@@ -183,9 +179,6 @@ Any other is a class, a function, or an object that another module already holds
    * - ``PageViews``
      - ``next.views.page_view``
      - ``page_views_slot``
-   * - ``PendingAnswer``
-     - ``next.partial.patches.unchanged``
-     - ``pending_answer_slot``
    * - ``RouteAccess``
      - ``next.urls.ports.RouteAccessImpl``
      - ``route_access_slot``

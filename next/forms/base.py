@@ -4,7 +4,8 @@ import os
 import re
 import sys
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, cast, override
 
 from django import forms as django_forms
@@ -27,6 +28,7 @@ from django.http import (
 
 from next.caches import pure_cache
 from next.conf import next_framework_settings
+from next.conf.shapes import EMPTY
 from next.deps import render_dep_cache
 from next.deps.objects import (
     SCOPE_DEPENDENCY,
@@ -71,6 +73,12 @@ _PROGRAM_MODULE: Final[str] = "__main__"
 
 # HttpResponseRedirect subclasses HttpResponse, so a login redirect needs no arm.
 type PermissionOutcome = bool | HttpResponse | None
+
+type ActionAnswer = HttpResponseBase | str | Model | None
+"""What an action, `on_valid` and `on_invalid` may return, as the dispatcher reads it.
+
+A string is the body, a model leads to its `get_absolute_url()`, `None` to the page.
+"""
 
 
 _ACRONYM_BOUNDARY_RE: Final[re.Pattern[str]] = re.compile(r"([A-Z]+)([A-Z][a-z])")
@@ -290,26 +298,47 @@ def registration_gate(cls: type, file_path: str) -> tuple[str, str, str] | None:
     return scope, to_snake_case(cls.__name__), resolved_path(file_path)
 
 
-def meta_requires_runtime(cls: type) -> bool:
-    """Return Meta.requires_runtime, inherited like the guard."""
-    return bool(getattr(getattr(cls, "Meta", None), "requires_runtime", False))
+def meta_value(cls: object, name: str, default: object = None) -> object:
+    """Return what the `Meta` of `cls` states under `name`, inherited with the class."""
+    return getattr(getattr(cls, "Meta", None), name, default)
 
 
-def meta_transport(cls: type) -> Transport:
-    """Return Meta.transport, inherited like the guard, HTTP for an unknown value."""
-    value = getattr(getattr(cls, "Meta", None), "transport", "http")
-    return checked_transport(value, f"Form class {cls.__qualname__!r}")
+@dataclass(frozen=True, slots=True)
+class ActionOptions:
+    """How an action runs, as its options or the `Meta` of its form state it."""
+
+    requires_runtime: bool
+    repeatable: bool
+    transport: Transport
+    atomic: AtomicOverride | None
 
 
-def meta_atomic(cls: type) -> AtomicOverride | None:
-    """Return the transaction Meta.atomic declares, inherited like the guard."""
-    value = getattr(getattr(cls, "Meta", None), "atomic", None)
-    return checked_atomic(value, f"Meta.atomic of {cls.__qualname__!r}")
+def action_options(
+    cls: object, options: Mapping[str, object] = EMPTY, owner: str = ""
+) -> ActionOptions:
+    """Return how an action of the form `cls` runs, an option of `owner` over `Meta`.
+
+    A factory in place of `cls` states nothing, as only a request builds its class. A
+    value outside its shape is recorded for the checks and reads as the default.
+    """
+    form = cls if isinstance(cls, type) else None
+
+    def stated(name: str, default: object) -> tuple[object, str]:
+        if form is None or name in options:
+            return options.get(name, default), owner
+        return meta_value(form, name, default), f"Meta.{name} of {form.__qualname__!r}"
+
+    return ActionOptions(
+        requires_runtime=bool(stated("requires_runtime", default=False)[0]),
+        repeatable=bool(stated("repeatable", default=False)[0]),
+        transport=checked_transport(*stated("transport", "http")),
+        atomic=checked_atomic(*stated("atomic", None)),
+    )
 
 
 def _declared_success_url(cls: type) -> str | None:
     """Return the evaluated Meta.success_url, or None when undeclared."""
-    value = getattr(getattr(cls, "Meta", None), "success_url", None)
+    value = meta_value(cls, "success_url")
     if value is None:
         return None
     if callable(value):
@@ -319,10 +348,8 @@ def _declared_success_url(cls: type) -> str | None:
 
 def format_success_message(cls: type, cleaned_data: dict[str, Any]) -> str:
     """Interpolate Meta.success_message over cleaned_data, empty when undeclared."""
-    template = getattr(getattr(cls, "Meta", None), "success_message", "")
-    if not template:
-        return ""
-    return str(template) % cleaned_data
+    template = meta_value(cls, "success_message")
+    return str(template) % cleaned_data if template else ""
 
 
 def is_self_registered(cls: type) -> bool:
@@ -353,6 +380,7 @@ def _register_form_class(cls: type, file_path: str) -> None:
     setattr(cls, _SELF_REGISTERED_ATTR, True)
     scope, name, file_path = gate
     guard, public = meta_policy(cls)
+    runs = action_options(cls)
     form_action_manager.register_action(
         ActionRegistration(
             name=name,
@@ -361,9 +389,10 @@ def _register_form_class(cls: type, file_path: str) -> None:
             form_class=cls,
             guard=guard,
             public=public,
-            requires_runtime=meta_requires_runtime(cls),
-            transport=meta_transport(cls),
-            atomic=meta_atomic(cls),
+            requires_runtime=runs.requires_runtime,
+            repeatable=runs.repeatable,
+            transport=runs.transport,
+            atomic=runs.atomic,
         )
     )
 
@@ -440,13 +469,17 @@ class _InvalidHook:
         super().__init_subclass__(**kwargs)
         cls._has_on_invalid = stamp_hook_flag(_InvalidHook.on_invalid, cls.on_invalid)
 
-    def on_invalid(self, request: HttpRequest) -> HttpResponseBase | str | None:
-        """Answer a submission that failed, `None` leaving it to the response shaper.
+    if TYPE_CHECKING:
+        # An override names what it reads, so a type checker takes any parameters.
+        on_invalid: Callable[..., ActionAnswer]
+    else:
 
-        It runs after the action transaction closed, so its writes stand on their own.
-        """
-        del request
-        return None
+        def on_invalid(self) -> ActionAnswer:
+            """Answer a failed submission, `None` leaving it to the response shaper.
+
+            It runs after the transaction closed, so its writes stand on their own.
+            """
+            return None
 
 
 class _InitialSource(Protocol):
@@ -510,7 +543,7 @@ class BaseForm(FormKwargsHook, _PermissionHooks, _InvalidHook, DjangoBaseForm):
         """Return the flash message for a valid submission, empty string for none."""
         return format_success_message(type(self), cleaned_data)
 
-    def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+    def on_valid(self, request: HttpRequest) -> ActionAnswer:
         """Redirect to Meta.success_url when declared, otherwise to the return page."""
         url = _declared_success_url(type(self))
         if url is not None:
@@ -540,7 +573,7 @@ class BaseModelForm(FormKwargsHook, _PermissionHooks, _InvalidHook, _DjangoModel
 
         A URL that captures no such kwarg is a 404, so the form never runs as a create.
         """
-        spec = getattr(getattr(cls, "Meta", None), "instance_from_url", None)
+        spec = meta_value(cls, "instance_from_url")
         if not spec:
             return {}
         lookup = _instance_lookup_from_spec(spec, url_kwargs)
@@ -564,7 +597,7 @@ class BaseModelForm(FormKwargsHook, _PermissionHooks, _InvalidHook, _DjangoModel
         """Return the flash message for a valid submission, empty string for none."""
         return format_success_message(type(self), cleaned_data)
 
-    def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+    def on_valid(self, request: HttpRequest) -> ActionAnswer:
         """Save this model form, then follow Meta.success_url or the return page."""
         self.save()
         url = _declared_success_url(type(self))

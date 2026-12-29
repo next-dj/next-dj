@@ -265,7 +265,6 @@ The subclass below reaches the primary through Sentinel and names its keys witho
        def create_client(
            self, url: str, options: Mapping[str, object], *, asynchronous: bool
        ) -> object:
-           del url
            sentinels = [tuple(address) for address in self.options["SENTINELS"]]
            service = str(self.options["SERVICE"])
            if asynchronous:

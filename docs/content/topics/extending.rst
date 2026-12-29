@@ -111,6 +111,9 @@ Find the task, and the row names the mechanism and the page that walks through i
    * - Persist wizard drafts elsewhere
      - ``FormWizardBackend`` subclass under ``FORM_WIZARD_BACKEND``
      - `Backends`_
+   * - Change what a form sent twice gets, or where its claims are kept
+     - ``FormRunBackend`` subclass under ``FORM_RUN_BACKEND``
+     - :doc:`/content/howto/change-what-a-repeated-submission-does`
    * - Change the patch wire format, or add a patch verb
      - Partial protocol backend under ``PARTIAL_BACKENDS``, or ``register_patch_op``
      - :doc:`/content/topics/partial-rendering/extending`
@@ -216,6 +219,9 @@ Subclass the base class listed for its family and register the dotted path in ``
    * - Form wizard drafts
      - ``FORM_WIZARD_BACKEND``
      - ``next.forms.FormWizardBackend``
+   * - Form runs
+     - ``FORM_RUN_BACKEND``
+     - ``next.forms.FormRunBackend``
    * - Sitemap sections
      - ``SEO["SITEMAP_BACKENDS"]``
      - ``next.seo.SitemapBackend``

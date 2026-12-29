@@ -121,7 +121,7 @@ The base class also offers the optional override points below.
 ``get_meta(action_name, page_path=None)`` returns the stored ``ActionMeta`` for a name, or ``None`` when this backend does not own it.
 ``ActionMeta`` is a frozen dataclass.
 The fields ``name``, ``uid``, ``file_path``, and ``scope`` are required.
-The fields ``handler``, ``form_class``, ``wizard_class``, ``guard``, ``public``, ``requires_runtime``, ``transport``, and ``atomic`` take defaults.
+The fields ``handler``, ``form_class``, ``wizard_class``, ``guard``, ``public``, ``requires_runtime``, ``repeatable``, ``transport``, and ``atomic`` take defaults.
 The ``guard`` value is the ``ActionGuard`` built from the declared ``login_required`` and ``permission_required`` requirements, ``None`` when the action declares none, so a custom backend can inspect the access rules of any action it stores.
 
 The base implementation returns ``None``.
@@ -175,8 +175,10 @@ Every outcome of the dispatch pipeline leaves through a call to the backend's ``
 A value an ``on_invalid`` hook returns answers in place of the ``INVALID`` outcome, a redirect as a ``RESULT`` outcome and any other value without that call, see :ref:`topics-forms-actions-on-invalid`.
 A denial makes an outcome only when it is a redirect, so a 403 or another response of a guard step or a permission hook skips the call as well.
 The ``outcome`` is an ``ActionOutcome``, a frozen keyword-only dataclass whose ``kind`` field is an ``ActionOutcomeKind`` member.
-``RESULT`` marks a handler return value or the redirect of an ``on_invalid`` hook, ``INVALID`` marks a failed validation or a refusal through ``ValidationError``, and ``WIZARD_ADVANCE`` marks a wizard step that moved forward.
+``RESULT`` marks a handler return value or the redirect of an ``on_invalid`` hook, ``INVALID`` marks a failed validation or a refusal shown on its form, and ``WIZARD_ADVANCE`` marks a wizard that sends the visitor to another step.
 ``DENIED`` marks a redirect sent in place of an action that never ran or did not run to its end, such as the login redirect of a guard, and ``raw`` holds that redirect.
+``RUNNING`` marks a repeat of a form whose first press is still under way, and the page it shows keeps the number of the posted form, see :ref:`topics-forms-actions-repeats`.
+A repeat that gets the first answer is a ``RESULT`` with ``replayed`` set, and its ``form`` is ``None``.
 A successful submission is always a ``RESULT`` outcome, including a handler that returns ``None``, so a backend keying off ``INVALID`` only ever sees a form that carries errors.
 The other fields carry what each kind needs.
 
@@ -186,14 +188,16 @@ The other fields carry what each kind needs.
 - The resolved ``url_kwargs``.
 - The wizard ``redirect_to`` target.
 - The live ``wizard`` instance.
+- The ``replayed`` flag of an answer that repeats an earlier press.
 
-On ``INVALID`` outcomes the ``page_path`` and ``origin`` fields carry the identity of the origin page that the dispatcher resolved from the posted ``_next_form_origin`` field, and a ``page_path`` of ``None`` makes the default envelope answer HTTP 400.
+On ``INVALID`` and ``RUNNING`` outcomes the ``page_path`` and ``origin`` fields carry the identity of the origin page that the dispatcher resolved from the posted ``_next_form_origin`` field, and a ``page_path`` of ``None`` makes the default envelope answer HTTP 400.
 The dataclass may grow fields over time, so construct an ``ActionOutcome`` with keywords only.
 
 The base implementation hands the outcome to ``self.shaper``, the ``ResponseShaper`` the entry's ``OPTIONS["SHAPER"]`` names, and the default ``next.partial.FormShaper`` answers a partial request with a patch envelope.
 Only an outcome the shaper declines with ``None`` reaches ``FormActionDispatch.shape_response``, the default full-page envelope.
 An override that calls neither ``super().shape_response`` nor ``self.shaper.shape`` therefore disables the partial envelopes for every action the backend dispatches, which :checkcode:`next.partial.W002` warns about, see :doc:`/content/topics/partial-rendering/how-it-works`.
 On the default full-page path an invalid submission re-renders the origin page with HTTP 200, the ``X-Next-Form: invalid`` header, and the ``X-Next-Action`` header when the outcome carries a ``uid``.
+A ``RUNNING`` outcome gets the same page and headers there, and the envelope of ``FormShaper`` for it is a 409 with ``X-Next-Form: running`` and ``Retry-After``.
 A wizard advance redirects with HTTP 302, and a denial sends its redirect as it is.
 All of them are behaviour of the default backend, not a guarantee of the endpoint.
 A custom backend may answer with any envelope.
@@ -237,6 +241,8 @@ The one below answers an invalid submission that asks for JSON with the form err
    }
 
 The backend builds the shaper without arguments and shares it across requests, so a shaper keeps no state of its own.
+A shaper written without ``FormShaper`` defines ``shape``, ``partial``, ``validating``, and ``validate``, see :doc:`/content/ref/forms`.
+One that patches the page for a client of its own answers true from ``partial`` for the requests of that client, since a body kept for a repeat goes back only to a request answered the same way.
 :checkcode:`next.forms.E024` reports a path that does not name a ``ResponseShaper`` class.
 
 Customisation splits by what changes.
@@ -284,6 +290,7 @@ Every abstract method must be present.
                scope=registration.scope,
                public=registration.public,
                requires_runtime=registration.requires_runtime,
+               repeatable=registration.repeatable,
                transport=registration.transport,
                atomic=registration.atomic,
            )
@@ -314,7 +321,7 @@ A from-scratch backend owes the security duties below, the ones the bundled back
 - It wraps the view in ``skip_atomic_requests``, because the pipeline opens the transaction itself once the access checks pass.
 - It marks the view ``login_not_required``, because the pipeline applies the page rule and the default login itself.
 - It marks the view with ``next_access_kind = ACTION_KIND`` of ``next.forms.transport``, because the WebSocket tunnel sends a request only to a view with that mark, so an action with ``transport="any"`` stays on HTTP without it.
-- It copies every field of the registration into the ``ActionMeta``, because the pipeline reads ``file_path``, ``scope``, ``public``, ``transport``, and ``atomic`` to choose the owner rule, the transport, and the transaction.
+- It copies every field of the registration into the ``ActionMeta``, because the pipeline reads ``file_path``, ``scope``, ``public``, ``transport``, ``atomic``, and ``repeatable`` to choose the owner rule, the transport, the transaction, and the guard against repeats.
 - It answers an unknown ``uid`` with a 404 and hands a known one to ``FormActionDispatch.dispatch``, which runs the owner rule, the admission of the origin page, and the guards before any handler.
 
 A backend that drives the pipeline by hand instead of delegating answers submissions no page ever approved.
@@ -361,6 +368,8 @@ The most common customisation overrides ``dispatch`` to wrap the standard dispat
 The override calls ``super().dispatch`` to run the standard pipeline and records the dispatch UID against the response status.
 An unknown UID raises ``Http404`` from the parent dispatch, so no audit row is written for a stale URL.
 See :doc:`/content/howto/write-a-form-action-backend` for the guarded pattern that recovers the action name from the UID index.
+
+An override that keeps the posted data in its audit row reads it through :func:`next.forms.posted_fields`, which leaves out ``csrfmiddlewaretoken`` and every ``_next_`` field, see :ref:`ref-forms`.
 
 A ``dispatch`` override that needs to know which page initiated the submission reads the validated origin from the pipeline rather than parsing POST fields.
 On the invalid branch the ``ActionOutcome`` passed to ``shape_response`` carries the resolved ``page_path`` and ``origin``, and a custom redirect target keyed off the origin page is one such use.

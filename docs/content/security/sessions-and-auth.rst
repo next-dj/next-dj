@@ -52,12 +52,13 @@ The last step is never persisted, so what it collects stays inside the request t
 The dispatcher validates every step again from that data before ``done``, so a stored step never reaches ``done`` without passing its form.
 
 The bundled ``SessionFormWizardBackend`` writes one ``_next_wizard`` key into ``request.session``, a table of the visitor's drafts by storage id, capped at ``MAX_DRAFTS`` and pruned of drafts older than ``SESSION_COOKIE_AGE`` on every write.
-The bundled ``CacheFormWizardBackend`` writes the same table to the Django cache under ``next_wizard:<session_key>`` instead and forces a session to exist so the key has something to hang on, which means it depends on the session even though the bytes live elsewhere.
+The bundled ``CacheFormWizardBackend`` writes the same table to the Django cache instead, under ``next.wizard.`` and a digest of the session key, so a reader of the cache learns no session key.
+It creates a session for a visitor without one, so it depends on the session even though the bytes live elsewhere.
 Each needs ``django.contrib.sessions`` installed, and ``manage.py check`` reports :checkcode:`next.forms.W004` when a wizard is registered without it.
 
 Consequences follow for a wizard that collects anything sensitive.
 Partially entered data sits in the store from the first step until the flow finishes, so it outlives the request that entered it and inherits the retention of whatever store holds it, the session cookie or table for one backend and the cache timeout for the other.
-The dispatcher clears the draft once ``done`` returns a successful response and its transaction commits, and a flow the visitor abandons is cleared by session or cache expiry alone, so set ``SESSION_COOKIE_AGE`` or the cache ``TIMEOUT`` to a window the data deserves.
+The dispatcher clears the draft once ``done`` returns and its transaction commits, and a flow the visitor abandons is cleared by session or cache expiry alone, so set ``SESSION_COOKIE_AGE`` or the cache ``TIMEOUT`` to a window the data deserves.
 
 A cookie-backed session engine is the sharpest edge here, because a signed cookie session carries every step's posted data to the browser and back on every request.
 Use a server-side engine for a wizard that gathers data the visitor should not hold, see :doc:`/content/topics/forms/wizard-backend`.
