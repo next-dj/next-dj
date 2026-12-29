@@ -29,7 +29,7 @@ function emit(type: string, detail: unknown): void {
 type Settle = (status?: string) => void;
 
 // Send a request that holds the zones it names busy until the returned call settles it.
-function requested(url: string, zone?: string): Settle {
+function requested(url: string, zone?: string, merge?: string): Settle {
   const zones = (zone ?? "").split(",").map((name) => name.trim());
   const release = markBusy(
     zones.map((name) => document.querySelector(`[data-next-zone="${name}"]`)),
@@ -37,7 +37,7 @@ function requested(url: string, zone?: string): Settle {
   emit("partial:before-request", {
     url,
     method: "GET",
-    intent: zone === undefined ? {} : { zone },
+    intent: zone === undefined ? {} : { zone, merge },
   });
   return (status = "ok") => {
     release();
@@ -556,6 +556,32 @@ describe("a zone reload showing loading content", () => {
     expect(vi.getTimerCount()).toBe(1);
   });
 
+  it.each(["append", "prepend"])("keeps the rows a slow %s adds to", (merge) => {
+    const zone = reloading("<p>row</p>" + ready("b-1"));
+    live("b-1");
+    document.body.insertAdjacentHTML("beforeend", stashed("z", "<i>skeleton</i>"));
+    const before = zone.innerHTML;
+    harness();
+    const settle = requested("/list/?page=2", "z,z-more", merge);
+    vi.advanceTimersByTime(1000);
+    expect(zone.innerHTML).toBe(before);
+    settle();
+    expect(zone.innerHTML).toBe(before);
+    requested("/list/?q=a", "z");
+    vi.advanceTimersByTime(150);
+    expect(zone.innerHTML).toBe("<i>skeleton</i>");
+  });
+
+  it("shows loading content for a filter sent while a batch loads", () => {
+    const zone = reloading("<p>row</p>");
+    document.body.insertAdjacentHTML("beforeend", stashed("z", "<i>skeleton</i>"));
+    harness();
+    requested("/list/?page=2", "z,z-more", "append");
+    requested("/list/?q=a", "z");
+    vi.advanceTimersByTime(150);
+    expect(zone.innerHTML).toBe("<i>skeleton</i>");
+  });
+
   it("stops the pending delays when the runtime resets", () => {
     reloading(ready("b-1"));
     live("b-1");
@@ -737,6 +763,102 @@ describe("an empty layer", () => {
     emit("partial:layer-opened", { opener: null, root: byId("r") });
     vi.advanceTimersByTime(150);
     expect(byId("r").innerHTML).toBe("");
+  });
+});
+
+describe("a zone that a pagination link adds rows to", () => {
+  let runtime: Runtime;
+  // Lets the answer of the batch land. A filter waits until it is aborted.
+  let land: () => void;
+  let aborted: boolean;
+
+  beforeEach(() => {
+    aborted = false;
+    runtime = createPartial({
+      ...chunkModules,
+      dispatch: () => undefined,
+      mergeContext: () => undefined,
+    });
+    runtime.partial._configure({
+      document,
+      navigate: () => undefined,
+      fetch: (url, init) =>
+        new Promise((resolve, reject) => {
+          if (new URL(url).searchParams.has("q")) {
+            init.signal!.addEventListener("abort", () => {
+              aborted = true;
+              reject(new DOMException("superseded", "AbortError"));
+            });
+            return;
+          }
+          const html = '<li data-next-key="2">2</li>';
+          const response = patchesAt(url, [
+            { op: "append", target: { zone: "feed" }, html },
+          ]);
+          land = () => resolve(response);
+        }),
+    });
+    createReload(runtime.kernel, { signal: controller.signal });
+    document.body.innerHTML =
+      stashed("feed", "<li>Loading</li>") +
+      '<ul data-next-zone="feed" data-next-reload="loading">' +
+      '<li data-next-key="1">1</li></ul>' +
+      '<div data-next-zone="feed-more"><a href="/feed/?page=2" ' +
+      'data-next-target="feed,feed-more" data-next-merge="append">More</a></div>';
+    runtime.partial.ready();
+  });
+
+  afterEach(() => {
+    runtime.partial._reset();
+  });
+
+  const rows = () =>
+    [...document.querySelectorAll("ul > li")].map((li) => li.textContent);
+
+  function filter(): void {
+    void runtime.partial.fetch({ url: "/feed/?q=a", zone: "feed" });
+  }
+
+  async function batch(): Promise<void> {
+    document.querySelector("a")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  async function lands(): Promise<void> {
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rows()).toEqual(["1", "2"]);
+  }
+
+  it("keeps its rows on the page until the slow batch lands under them", async () => {
+    await batch();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rows()).toEqual(["1"]);
+    await lands();
+  });
+
+  it("keeps its rows as a batch takes over before the delay of a filter", async () => {
+    filter();
+    await vi.advanceTimersByTimeAsync(100);
+    await batch();
+    expect(aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rows()).toEqual(["1"]);
+    await lands();
+  });
+
+  it("puts its rows back as a batch takes over from a filter that shows", async () => {
+    const [first] = document.querySelectorAll("ul > li");
+    filter();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(rows()).toEqual(["Loading"]);
+    await batch();
+    expect(aborted).toBe(true);
+    expect(rows()).toEqual(["1"]);
+    expect(document.querySelector("ul > li")).toBe(first);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rows()).toEqual(["1"]);
+    await lands();
   });
 });
 

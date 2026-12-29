@@ -1649,6 +1649,17 @@ describe("Wire before-request", () => {
     expect(ev!.detail.kind).toBe("zone");
   });
 
+  it("names the merge an answer that adds rows asks for", async () => {
+    const h = makeWire(async () => envelopeResponse(ENVELOPE));
+    const headers = { "X-Next-Merge": "append" };
+    await h.wire.fetch({ url: "/list/", zone: "z,z-more", headers });
+    await h.wire.fetch({ url: "/list/", zone: "z" });
+    const intents = h.dispatched
+      .filter((d) => d.event === "partial:before-request")
+      .map((d) => d.detail.intent);
+    expect(intents).toEqual([{ zone: "z,z-more", merge: "append" }, { zone: "z" }]);
+  });
+
   it("names a mutation an action", async () => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
     await h.wire.fetch({ url: "/save/", method: "POST", uid: "u" });
