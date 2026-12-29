@@ -75,7 +75,7 @@ Typing sends a GET of the page URL that names the zone. The page access rule run
 | --- | --- |
 | `tag="ul"` | The wrapper element, `div` by default. Use `ul` or `ol` for list items, where a `div` is invalid, and `tbody` for table rows, because the HTML parser moves a `div` out of the table and leaves the zone empty. |
 | `poll="5s"` | Reload interval from one second to one day, a quoted duration in `s` or `ms`, a number of seconds, or a variable. `None` stops the polling. |
-| `reload="loading"` | Show loading content while the zone reloads. The default `"keep"` leaves the current content on screen. |
+| `reload="loading"` | Show loading content while the zone reloads. The default `"keep"` leaves the current content on screen. A batch that `{% more %}` adds shows none, so the rows stay. |
 | `delay="300ms"` | Wait before that loading content shows, 150 ms by default. Only with `reload="loading"`. |
 | `close=job.summary` | Close the modal that holds the zone once the value stops being `None`, `""` or `False`. |
 | `class`, `id`, `aria-*`, `data-*` | Written on the wrapper as quoted literals. |

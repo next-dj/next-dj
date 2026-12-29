@@ -259,6 +259,7 @@ Partial rendering
    ``reload="keep"``, the default, keeps the current content on screen while a request reloads the zone.
    ``reload="loading"`` writes ``data-next-reload="loading"`` and shows loading content once the request outlasts ``delay=``, the zone's ``loading.<zone>.djx`` when the template beside it has one and the ``loading.djx`` of every component boundary inside.
    ``delay="<duration>"`` reads a quoted ``"300ms"`` or ``"1s"`` literal, defaults to 150 milliseconds, is written as ``data-next-delay`` in milliseconds when it differs from the default, and applies to ``reload="loading"`` only.
+   A batch that ``{% more %}`` adds to the zone shows no loading content, so the rows already on the page stay while it loads.
    The loading content holds the measured height of what it replaces as ``min-height``, and ``data-next-reserve="off"`` lets it shrink instead.
    Any other ``reload`` value, a malformed duration, a ``delay=`` without ``reload="loading"``, or a ``data-next-reserve`` other than ``"off"`` raises ``TemplateSyntaxError`` at parse time.
 

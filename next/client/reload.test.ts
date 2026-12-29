@@ -767,9 +767,14 @@ describe("an empty layer", () => {
 });
 
 describe("a zone that a pagination link adds rows to", () => {
-  it("keeps its rows on the page until the slow batch lands under them", async () => {
-    let land!: () => void;
-    const runtime = createPartial({
+  let runtime: Runtime;
+  // Lets the answer of the batch land. A filter waits until it is aborted.
+  let land: () => void;
+  let aborted: boolean;
+
+  beforeEach(() => {
+    aborted = false;
+    runtime = createPartial({
       ...chunkModules,
       dispatch: () => undefined,
       mergeContext: () => undefined,
@@ -777,13 +782,21 @@ describe("a zone that a pagination link adds rows to", () => {
     runtime.partial._configure({
       document,
       navigate: () => undefined,
-      fetch: (url) => {
-        const html = '<li data-next-key="2">2</li>';
-        const response = patchesAt(url, [
-          { op: "append", target: { zone: "feed" }, html },
-        ]);
-        return new Promise((resolve) => (land = () => resolve(response)));
-      },
+      fetch: (url, init) =>
+        new Promise((resolve, reject) => {
+          if (new URL(url).searchParams.has("q")) {
+            init.signal!.addEventListener("abort", () => {
+              aborted = true;
+              reject(new DOMException("superseded", "AbortError"));
+            });
+            return;
+          }
+          const html = '<li data-next-key="2">2</li>';
+          const response = patchesAt(url, [
+            { op: "append", target: { zone: "feed" }, html },
+          ]);
+          land = () => resolve(response);
+        }),
     });
     createReload(runtime.kernel, { signal: controller.signal });
     document.body.innerHTML =
@@ -793,16 +806,59 @@ describe("a zone that a pagination link adds rows to", () => {
       '<div data-next-zone="feed-more"><a href="/feed/?page=2" ' +
       'data-next-target="feed,feed-more" data-next-merge="append">More</a></div>';
     runtime.partial.ready();
-    const rows = () =>
-      [...document.querySelectorAll("ul > li")].map((li) => li.textContent);
+  });
 
+  afterEach(() => {
+    runtime.partial._reset();
+  });
+
+  const rows = () =>
+    [...document.querySelectorAll("ul > li")].map((li) => li.textContent);
+
+  function filter(): void {
+    void runtime.partial.fetch({ url: "/feed/?q=a", zone: "feed" });
+  }
+
+  async function batch(): Promise<void> {
     document.querySelector("a")!.click();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(rows()).toEqual(["1"]);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  async function lands(): Promise<void> {
     land();
     await vi.advanceTimersByTimeAsync(0);
     expect(rows()).toEqual(["1", "2"]);
-    runtime.partial._reset();
+  }
+
+  it("keeps its rows on the page until the slow batch lands under them", async () => {
+    await batch();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rows()).toEqual(["1"]);
+    await lands();
+  });
+
+  it("keeps its rows as a batch takes over before the delay of a filter", async () => {
+    filter();
+    await vi.advanceTimersByTimeAsync(100);
+    await batch();
+    expect(aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rows()).toEqual(["1"]);
+    await lands();
+  });
+
+  it("puts its rows back as a batch takes over from a filter that shows", async () => {
+    const [first] = document.querySelectorAll("ul > li");
+    filter();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(rows()).toEqual(["Loading"]);
+    await batch();
+    expect(aborted).toBe(true);
+    expect(rows()).toEqual(["1"]);
+    expect(document.querySelector("ul > li")).toBe(first);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rows()).toEqual(["1"]);
+    await lands();
   });
 });
 

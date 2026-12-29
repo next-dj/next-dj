@@ -169,14 +169,17 @@ export function createReload(
     swap(swaps, shows);
   }
 
+  function end(entries: Map<Element, Reload>, el: Element): void {
+    const entry = entries.get(el);
+    if (entry === undefined) return;
+    entries.delete(el);
+    clearTimeout(entry.timer);
+    entry.swaps.forEach(restore);
+  }
+
   // A request that settled ends the loading UI of every element none holds any more.
   function finish(entries: Map<Element, Reload>): void {
-    for (const [el, entry] of entries) {
-      if (busy(el)) continue;
-      entries.delete(el);
-      clearTimeout(entry.timer);
-      entry.swaps.forEach(restore);
-    }
+    for (const el of entries.keys()) if (!busy(el)) end(entries, el);
   }
 
   // An answer that lands first leaves the root filled or released, so nothing shows.
@@ -202,14 +205,16 @@ export function createReload(
     const { intent } = (
       event as CustomEvent<{ intent: { zone?: string; merge?: string } }>
     ).detail;
-    // An answer that adds rows keeps those on the page, so nothing stands in for them.
-    if (intent.merge === "append" || intent.merge === "prepend") return;
+    // An answer that adds rows keeps those on the page, so nothing stands in for them,
+    // the loading UI of a reload it took the zone over from included.
+    const adds = intent.merge === "append" || intent.merge === "prepend";
     for (const part of (intent.zone ?? "").split(",")) {
       const name = part.trim();
       const selector = `${holding(ATTR_ZONE, name)}[${ATTR_RELOAD}=loading]`;
       // The request marks the zones it fills busy before the event names them.
       for (const zone of matching(doc, selector)) {
-        if (!busy(zone) || reloads.has(zone)) continue;
+        if (adds) end(reloads, zone);
+        if (adds || !busy(zone) || reloads.has(zone)) continue;
         const entry: Reload = {
           zone,
           timer: setTimeout(() => show(name, entry), delayOf(zone)),
