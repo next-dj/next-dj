@@ -150,8 +150,10 @@ The modes
      - The shell carries the loading UI and a token, and the browser fetches the component once the document is ready.
    * - ``visible``
      - The same, fetched once the wrapper scrolls into view.
+       A fetch that gets no answer, such as one that met a ``503``, goes out again after a growing pause of up to five minutes for as long as the wrapper is in view.
    * - ``manual``
      - The same, fetched when a ``data-next-fetch`` control inside the loading UI is clicked.
+       `When the zone around a component reloads`_ covers a component the visitor has opened.
    * - ``inline``
      - The component renders in place on the first paint, inside the wrapper and the error boundary of a deferred one, so a zone reload can show its loading UI.
        The rendered content stays in the document, hidden beside the loading UI, and returns to its place before the answer morphs it.
@@ -202,6 +204,43 @@ A login redirect of the rule and a response a guard step returns reach the clien
 The client follows no redirect of a boundary request and loads the page again instead, so the token stays with the page and the visitor meets the redirect there.
 Any 403 carries ``X-Next-Reload: refused``, and a 404 or a 400 a guard step raises answers the reload as the page answers a visit.
 The component itself renders against that visit too, so its request is a ``GET`` whose query and body carry no token.
+
+.. _topics-boundaries-loading-zone-reload:
+
+When the zone around a component reloads
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Each reload of a zone, a poll tick and a ``refresh`` included, renders its client-trip components anew, so their content is fetched anew as well.
+
+- A ``load`` component is fetched after every reload.
+- A ``visible`` one is fetched when it is in view.
+- A ``manual`` one the visitor has opened is fetched by itself, one still on its way included, and one never opened stays a button.
+  A 403 to that fetch shows the kind ``forbidden`` and loads no page.
+
+The runtime recognises an opened ``manual`` component by its call in the template and by the elements around it.
+Each of those elements is named by its ``data-next-key``, else its zone, its ``id``, or its tag.
+Give each row of a list a ``data-next-key`` or an ``id``, so the row the visitor opened is found after another row came above it.
+
+.. code-block:: jinja
+   :caption: help/pages/questions/template.djx
+
+   {% zone "questions" tag="ul" %}
+     {% for question in questions %}
+       <li data-next-key="{{ question.pk }}">
+         {{ question.title }}
+         {% component "answer" question=question.pk %}
+       </li>
+     {% endfor %}
+   {% endzone %}
+
+An opened component goes back to its button after a reload when one call renders several components that no name around them tells apart, such as the rows of a list without a ``data-next-key`` or an ``id``.
+
+``data-next-keep`` on an element around a component keeps the component out of the reload.
+Its content stays, a fetch the visitor started inside it lands, and nothing is fetched again.
+
+.. code-block:: jinja
+
+   <div id="hint" data-next-keep>{% component "hint" %}</div>
 
 What reaches the client
 ~~~~~~~~~~~~~~~~~~~~~~~

@@ -4,6 +4,7 @@
 
 import type { Applied, BeforeApply, Target } from "./apply";
 import type { ScriptsChunk, ScriptsFactory } from "./chunks";
+import type { Claims } from "./claims";
 import type { CsrfMint } from "./csrf";
 import type { inPlace, isPlainActivation } from "./events";
 import type { FormsFactory } from "./forms";
@@ -29,8 +30,8 @@ import type { IntentFactory, Router } from "./router";
 import type { SseFactory } from "./sse";
 import type { submitZones } from "./submit";
 import type { Answer, Intent } from "./navigation";
-import type { PageRequest, Watch } from "./triggers";
-import type { Exchange, Outcome, SendAdapter, StreamReader } from "./wire";
+import type { PageRequest, Triggers, Watch } from "./triggers";
+import type { Exchange, Outcome, SendAdapter, StreamReader, Wire } from "./wire";
 import type { WsTransportFactory } from "./ws";
 import type { ZonesFactory } from "./zones";
 
@@ -147,8 +148,16 @@ export interface Kernel {
   arm(controller: AbortController): () => void;
   /** Send a GET whose answer the caller reads itself, through the wire's breaker. */
   exchange(url: string, exchange: Exchange): Promise<Response>;
+  /** The order of the answers, which a page and a stream land by. */
+  claims: () => Pick<Claims, "landed" | "evict">;
+  /** The moment the request of an answer of `exchange` left. */
+  asked: Wire["asked"];
+  /** Whether a zone still waits for the answer a refresh asked for. */
+  owes: Triggers["owes"];
   /** The ms a request to url holds back, the overload window or a retry's backoff. */
   backoff(url: string, attempt?: number): number;
+  /** Wait those ms, and on while an answer opens a longer window, false once aborted. */
+  calm: Wire["calm"];
   /** Parse a response body as the parse hook of its content type does. */
   parse(contentType: string, body: string): unknown;
   /** Stop the requests and observers whose elements left the document. */
@@ -166,7 +175,7 @@ export interface Kernel {
   touched(): number;
   /** Record whether the server speaks this runtime's release, reloading once if not. */
   release(current: boolean): void;
-  /** Watch an element into view, sending once per entry as the sentinels do. */
+  /** Send once an element is in view, and again after a pause while nothing answers. */
   watch: Watch;
   /** The loading content each streamed boundary showed before its first fill. */
   fallbacks: WeakMap<Element, string>;

@@ -12,6 +12,7 @@ import type {
   MountCallback,
   OpHandler,
 } from "./apply";
+import type { Claims } from "./claims";
 import { Wire } from "./wire";
 import type {
   Clock,
@@ -62,6 +63,7 @@ import {
   ATTR_STREAM,
   CONTENT_TYPE,
   ECHO_LIMIT,
+  MAX_DURATION_MS,
   ORIGIN_FIELD,
   asString,
   bounded,
@@ -85,6 +87,17 @@ import {
 import type { Diagnostics, Dispatch, Fire, PageUrl, WireTransport } from "./protocol";
 import type { StreamMeta } from "./stream";
 import type { ZonesFactory } from "./zones";
+
+// The ms of a refresh window. The server takes the same texts, from one ms to a day, and
+// differs in an exact half alone, which it rounds to the even ms.
+function windowMs(within: unknown): number {
+  const exact =
+    typeof within === "string" && /^\d+(\.\d+)?m?s$/.test(within)
+      ? parseFloat(within) * (within.endsWith("ms") ? 1 : 1000)
+      : 0;
+  if (exact >= 1 && exact <= MAX_DURATION_MS) return Math.round(exact);
+  throw new TypeError('within takes text like "1s" or "500ms", 1ms to one day');
+}
 
 /** The core seams the applier and the fetch layer read from. */
 export interface PartialDeps {
@@ -161,6 +174,13 @@ export interface PartialSurface {
   apply(raw: unknown, options?: ApplyOptions): Envelope;
   fetch(request: PartialRequest | Element): Promise<Outcome>;
   submit(target: HTMLFormElement | SubmitAction): Promise<Outcome>;
+  /**
+   * Mark comma-joined zones stale, as the `refresh` op of the server does.
+   *
+   * The calls inside `within`, a text like "1s" or "500ms", share one GET. Any other
+   * window throws a TypeError, as the server refuses it.
+   */
+  refresh(zone: string, options?: { within?: string }): void;
   defineOp(name: string, handler: OpHandler): void;
   parseHook(contentType: string, hook: ParseHook): void;
   setCsrf(csrf: CsrfPayload | undefined): void;
@@ -341,9 +361,23 @@ export function createPartial(deps: PartialDeps): Runtime {
   let detachTriggers = triggers.install(document);
   let detachCsrf = csrf.install(document);
 
-  // Shared by the refresh op, an accepted layer and a stream gap.
-  function refresh(names: string): Promise<void> {
-    return triggers.refresh(names);
+  // Shared by the refresh op, a script, an accepted layer and a stream gap.
+  function refresh(names: string, within?: unknown): void {
+    triggers.refresh(names, within);
+  }
+
+  // The seams of the wire, for the layers, the triggers and the chunks alike.
+  function calm(...wait: Parameters<Wire["calm"]>): Promise<boolean> {
+    return wire.calm(...wait);
+  }
+  function backoff(...asked: Parameters<Wire["backoff"]>): number {
+    return wire.backoff(...asked);
+  }
+  function claims(): Claims {
+    return wire.claims;
+  }
+  function abort(queue: string | Element): void {
+    wire.claims.abort(queue);
   }
 
   function hook<K extends keyof Hooks>(phase: K, order: number, run: Hooks[K]): void {
@@ -432,8 +466,8 @@ export function createPartial(deps: PartialDeps): Runtime {
           navigation,
           fetch: (request: WireRequest) => wire.fetch(request),
           refresh,
-          abort: (key: string) => wire.abort(key),
-          sweep: (root: Element) => wire.sweep(root),
+          abort,
+          sweep: (root: Element) => wire.claims.sweep(root),
           take: (href: PageUrl, zone: string) => handlers.take?.(href, zone),
           mark: markBusy,
         }),
@@ -450,7 +484,10 @@ export function createPartial(deps: PartialDeps): Runtime {
       page: (link: Element, request: PageRequest) =>
         handlers.page ? handlers.page(link, request) : wire.fetch(request),
       locked: (request: WireRequest) => wire.locked(request),
-      abort: (queue: string | Element) => wire.abort(queue),
+      abort,
+      backoff,
+      calm,
+      claims,
       pageUrl,
       rewrite: (el: Element, href: string) => layers.rewrite(el, href),
       // A filter submit updates the URL through the navigation, so it is announced
@@ -510,6 +547,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       tunnel: (target: string, init: RequestInit, header?: string) =>
         wsTransport?.http(target, init, header),
       layers: () => layers,
+      look: (zone?: Element) => triggers.look(zone),
       reader: () => (deps.context().$stream === true ? handlers.read : undefined),
     };
     TEST: {
@@ -567,6 +605,9 @@ export function createPartial(deps: PartialDeps): Runtime {
       } catch (error) {
         return { ...none("error"), error: { kind: "network", error } };
       }
+    },
+    refresh(zone, { within } = {}) {
+      refresh(zone, within === undefined ? within : windowMs(within));
     },
     defineOp(name, handler) {
       applier.defineOp(name, handler);
@@ -644,14 +685,18 @@ export function createPartial(deps: PartialDeps): Runtime {
     version: () => assets.version(),
     arm: (controller) => wire.arm(controller),
     exchange: (url, exchange) => wire.exchange(url, exchange),
-    backoff: (url, attempt) => wire.backoff(url, attempt),
+    claims,
+    asked: (answer) => wire.asked(answer),
+    owes: (zone) => triggers.owes(zone),
+    backoff,
+    calm,
     parse: (contentType, body) => wire.parseStream(contentType, body),
     sweep() {
       triggers.sweep();
-      wire.sweep();
+      wire.claims.sweep();
     },
     amend: (href, action) => navigation.amend(href, action),
-    abort: (key) => wire.abort(key),
+    abort,
     act: () => leaves.act(),
     leave: (href) => leaves.leave(href),
     leaving: () => leaves.leaving(),

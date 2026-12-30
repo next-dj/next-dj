@@ -14,6 +14,7 @@ import { createDirtyTracker } from "./dirty";
 import { createLayers } from "./layers";
 import type { Bounds } from "./morph";
 import { createDiagnostics } from "./diagnostics";
+import { none } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
 import {
@@ -2542,7 +2543,7 @@ describe("Applier layer.close shuts the layer its request came from", () => {
         factory({
           fire,
           ...layerSeams,
-          fetch: async () => undefined,
+          fetch: async () => none("ok"),
           document,
           dialog: { open: () => () => undefined },
           navigation,
@@ -2864,7 +2865,7 @@ describe("Applier keeps overlapping applies apart across the CSS gate", () => {
       },
       loadJs: () => undefined,
       stale: () => false,
-      renew: () => undefined,
+      renew: () => true,
     };
     return {
       bridge,

@@ -12,6 +12,7 @@ import {
   EVENT_END,
   EVENT_HELLO,
   EVENT_PATCH,
+  NEVER,
   PROTOCOL,
 } from "./protocol";
 import type { Outcome } from "./wire";
@@ -70,7 +71,7 @@ export function createReader(
     sweep ??= drain(kernel, () => streams > 0, listening, left);
   });
 
-  kernel.serve("read", async (response, { signal, open, land }) => {
+  kernel.serve("read", async (response, { landed, signal, open, land }) => {
     // A body-less answer reads as a stream that ends at once.
     const body = response.body?.getReader();
     const filled: string[] = [];
@@ -78,7 +79,7 @@ export function createReader(
     const finished = new Promise<void>((resolve) => (idle = resolve));
     let own: BeforeApply | undefined;
     let outcome: Outcome | undefined;
-    let since = 0;
+    let since = NEVER;
     const dead = (): boolean =>
       signal.aborted &&
       (outcome === undefined || (signal.reason as Error).name !== "TimeoutError");
@@ -90,6 +91,7 @@ export function createReader(
     const stale = (el: Element): boolean =>
       dead() || kernel.busy(el) || kernel.stamped(el) > since;
     const take = createDrain(kernel, {
+      landed,
       stale,
       scope: () => mine().filter((el) => !stale(el)),
       live: () => !dead(),
@@ -136,13 +138,13 @@ export function createReader(
         if (outcome !== undefined) take(parsed);
         else {
           // The boundaries of the landed page are the ones the later frames fill.
-          const landed = await land(
+          const first = await land(
             frame,
             () => parsed[CHUNK_ENVELOPE],
             (detail: BeforeApply) => (own ??= detail),
           );
-          outcome = landed;
-          if (landed.status !== "ok") return landed;
+          outcome = first;
+          if (first.status !== "ok") return first;
           since = kernel.now();
         }
       }

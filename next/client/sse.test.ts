@@ -112,7 +112,7 @@ function topicEnvelope(
 it("falls back to the platform seams and resets twice harmlessly", () => {
   const sse = createSse({
     apply: () => undefined,
-    refresh: () => Promise.resolve(),
+    refresh: () => undefined,
     dispatch: () => undefined,
   });
   expect(sse.size()).toBe(0);
@@ -145,10 +145,7 @@ describe("createSse", () => {
   ) {
     return createSse({
       apply: (raw) => applied.push(raw),
-      refresh: (names) => {
-        refreshed.push(names);
-        return Promise.resolve();
-      },
+      refresh: (names) => void refreshed.push(names),
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
       source,
@@ -163,7 +160,7 @@ describe("createSse", () => {
     let passed: unknown;
     const stream = createSse({
       apply: () => undefined,
-      refresh: () => Promise.resolve(),
+      refresh: () => undefined,
       dispatch: () => undefined,
       useWebSocket: true,
       websocket: (deps) => {
@@ -265,7 +262,7 @@ describe("createSse", () => {
     let page = "/inbox/";
     const sse = createSse({
       apply: (_raw, options) => applications.push(options),
-      refresh: () => Promise.resolve(),
+      refresh: () => undefined,
       dispatch: () => undefined,
       document,
       source: adapter,
@@ -756,7 +753,7 @@ describe("createSse", () => {
     const detachedDocument = document.implementation.createHTMLDocument();
     const sse = createSse({
       apply: () => undefined,
-      refresh: () => Promise.resolve(),
+      refresh: () => undefined,
       dispatch: () => undefined,
       document: detachedDocument,
       source: mockSource().adapter,
@@ -1178,7 +1175,7 @@ describe("createSse", () => {
     const detach = vi.fn();
     const sse = createSse({
       apply: (raw) => applied.push(raw),
-      refresh: () => Promise.resolve(),
+      refresh: () => undefined,
       dispatch: () => undefined,
       document,
       source: adapter,
@@ -1235,7 +1232,7 @@ describe("createSse", () => {
     expect(applied).toHaveLength(1);
   });
 
-  it("resets the cursor when a live frame carries a new epoch", () => {
+  it("moves the cursor to a new epoch a live frame starts at seq 1", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
     const { adapter, opened } = mockSource();
@@ -1250,10 +1247,9 @@ describe("createSse", () => {
     opened[0]!.message(topicEnvelope([], "room", 1, 1000, "f"));
     opened[0]!.message(topicEnvelope([], "room", 2, 1000, "f"));
     expect(applied).toHaveLength(2);
-    expect(refreshed).toEqual(["poll"]);
+    expect(refreshed).toEqual([]);
     expect(dispatched.filter((event) => event.event === "next:stream-gap")).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 0, to: 40 } },
-      { event: "next:stream-gap", detail: { topic: "room", from: 40, to: 1 } },
     ]);
   });
 
@@ -1316,10 +1312,9 @@ describe("createSse", () => {
     ]);
   });
 
-  it("adopts a restarted topic again once its resync has settled", async () => {
+  it("adopts a restarted topic right after the resync of a gap", () => {
     const { source } = emptyHello();
     source.message(topicEnvelope([], "room", 2, 1000, "E"));
-    await Promise.resolve();
     source.message(topicEnvelope([], "room", 1, 1000, "G"));
     expect(refreshed).toEqual(["poll"]);
     expect(gaps()).toHaveLength(1);
@@ -1341,9 +1336,13 @@ describe("createSse", () => {
     );
     opened[0]!.control("next-skip", JSON.stringify({ topic: "room", seq: 1 }));
     opened[0]!.control("next-skip", JSON.stringify({ topic: "room", seq: 2 }));
+    opened[0]!.control(
+      "next-skip",
+      JSON.stringify({ topic: "room", epoch: "", seq: 4 }),
+    );
     expect(dispatched.filter((event) => event.event === "next:stream-gap")).toEqual([
       { event: "next:stream-gap", detail: { topic: "room", from: 0, to: 2 } },
-      { event: "next:stream-gap", detail: { topic: "room", from: 2, to: 1 } },
+      { event: "next:stream-gap", detail: { topic: "room", from: 2, to: 4 } },
     ]);
   });
 
@@ -1381,7 +1380,7 @@ describe("createSse", () => {
     let cursor: ReadonlyMap<string, Readonly<Cursor>> | undefined;
     const sse = createSse({
       apply: () => undefined,
-      refresh: () => Promise.resolve(),
+      refresh: () => undefined,
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
       visibility: manualVisibility(),
@@ -1427,7 +1426,7 @@ describe("createSse", () => {
         parsed.push(body);
         return { version: "v1", ops: [], topic: "room", epoch: "e", seq: 2 };
       },
-      refresh: () => Promise.resolve(),
+      refresh: () => undefined,
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
       visibility: manualVisibility(),
@@ -1522,7 +1521,7 @@ describe("createSse", () => {
     const control = { transport: "ws", close: () => undefined };
     const sse = createSse({
       apply: (raw) => applied.push(raw),
-      refresh: () => Promise.resolve(),
+      refresh: () => undefined,
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
       visibility: manualVisibility(),
@@ -1792,7 +1791,7 @@ describe("stream frame boundary", () => {
           throw new TypeError("missing version");
         applied.push(raw);
       },
-      refresh: async () => undefined,
+      refresh: () => undefined,
       fire: fireOf((event, detail) => events.push({ event, detail })),
       transport,
       visibility: manualVisibility(),

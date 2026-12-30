@@ -142,8 +142,28 @@ class TestAnchoredKey:
         assert held.session is not None
         assert [job.key for job in held.session.jobs] == [
             stable_key("part.html", 0),
-            stable_key("part.html", "0.1"),
+            f"{stable_key('part.html', 0)}.1",
         ]
+
+    def test_keyed_rows_of_an_included_loop_carry_the_count_ahead_of_the_row(
+        self, site: ComponentSite
+    ) -> None:
+        site.add("card", "C", loading="L")
+        engine = template_engine(
+            {
+                "page.html": "{% include 'part.html' %}",
+                "part.html": "{% for p in items %}<li data-next-key='{{ p }}'>"
+                "{% component 'card' %}</li>{% endfor %}",
+            },
+            cached=True,
+        )
+        with deferring() as held:
+            engine.get_template("page.html").render(
+                Context(site.context(items=["a", "b"]))
+            )
+        assert held.session is not None
+        key = stable_key("part.html", 0)
+        assert [job.key for job in held.session.jobs] == [f"{key}:a", f"{key}.1:b"]
 
 
 class TestCallSiteValues:

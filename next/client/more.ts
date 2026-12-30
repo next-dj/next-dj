@@ -7,7 +7,6 @@ import {
   ATTR_BACK,
   ATTR_BACKS,
   ATTR_BATCH,
-  ATTR_DEFER,
   ATTR_PARAM,
   ATTR_PRUNE,
   ATTR_TARGET,
@@ -20,19 +19,15 @@ import {
   pageOf,
   screenKey,
 } from "./protocol";
-import type { Outcome } from "./wire";
 
-export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend" | "backoff">;
+export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend">;
 
 // The page token a batch of rows came with, null for the first page.
 type Token = string | null | undefined;
 
-export function createMore(
-  { partial, serve, amend, backoff }: MoreHost,
-  listening: AddEventListenerOptions = {},
-): void {
-  // The latest load of each link target still in flight or waiting to retry, so the
-  // link its answer mounts stamps no row ahead of the batch.
+export function createMore({ partial, serve, amend }: MoreHost): void {
+  // The latest load of each link target still in flight, so the link its answer mounts
+  // stamps no row ahead of the batch.
   const loading = new Map<string, object>();
   // The page token each batch of rows came with, read back when pruning moves the
   // "less" link to the oldest batch still on screen.
@@ -97,23 +92,6 @@ export function createMore(
   const pages = (target: string, suffix: string): boolean =>
     target === `${listOf(target)},${listOf(target)}${suffix}`;
 
-  // Send until an answer lands, a failure loading again after the backoff of the wire,
-  // which outlasts any overload window the origin opened.
-  async function load(
-    url: string,
-    send: () => Promise<Outcome>,
-    retries: number,
-    may: () => boolean,
-  ): Promise<Outcome> {
-    let outcome = await send();
-    for (let failed = 1; outcome.status === "error" && failed <= retries; failed++) {
-      await new Promise((resolve) => setTimeout(resolve, backoff(url, failed)));
-      if (!may()) break;
-      outcome = await send();
-    }
-    return outcome;
-  }
-
   serve("page", async (link, request) => {
     const target = request.zone;
     const list = listOf(target);
@@ -130,15 +108,8 @@ export function createMore(
     const run = {};
     const key = screenKey(link, target);
     loading.set(key, run);
-    const latest = (): boolean => loading.get(key) === run;
-    // A sentinel that failed loads again, unless it left or a newer load took over.
-    const outcome = await load(
-      request.url,
-      () => partial.fetch(request),
-      link.hasAttribute(ATTR_DEFER) ? 3 : 0,
-      () => !listening.signal?.aborted && link.isConnected && latest(),
-    );
-    if (latest()) loading.delete(key);
+    const outcome = await partial.fetch(request);
+    if (loading.get(key) === run) loading.delete(key);
     const zone = zoneOf(list, page);
     if (outcome.status !== "ok" || zone === null) return outcome;
     if (less) {

@@ -12,6 +12,10 @@ MAX_DURATION: Final = 86_400
 
 _DURATION = re.compile(r"(?P<amount>[0-9]+(?:\.[0-9]+)?)(?P<unit>ms|s)")
 _MS_PER_SECOND: Final = 1000
+
+MAX_DURATION_MS: Final = MAX_DURATION * _MS_PER_SECOND
+"""The longest duration an option takes, in the milliseconds of the wire."""
+
 _SHOWN_DIGITS: Final = 18
 
 
@@ -50,4 +54,9 @@ def parse_duration(value: object) -> float:
     return float(seconds)
 
 
-__all__ = ["MAX_DURATION", "parse_duration"]
+def duration_ms(value: object) -> int:
+    """Return a duration in the whole milliseconds the wire and the markup carry."""
+    return round(parse_duration(value) * _MS_PER_SECOND)
+
+
+__all__ = ["MAX_DURATION", "MAX_DURATION_MS", "duration_ms", "parse_duration"]

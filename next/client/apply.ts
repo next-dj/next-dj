@@ -18,6 +18,7 @@ import {
   ATTR_ZONE,
   CSRF_FIELD,
   LAYER,
+  WITHIN,
   asString,
   holding,
   isRecord,
@@ -84,6 +85,8 @@ export interface RemovePatch {
 export interface RefreshPatch {
   op: "refresh";
   zone?: string;
+  // The ms the refreshes of the zone share one GET for, as the wire spells them.
+  [WITHIN]?: unknown;
 }
 
 export interface EventPatch {
@@ -244,7 +247,8 @@ export interface AssetBridge {
   loadCss(manifest: readonly Asset[], done: () => void, zones?: string[]): void;
   loadJs(manifest: readonly Asset[]): void;
   stale(version: string): boolean;
-  renew(version: string, zones?: string[], load?: Act["refuse"]): void;
+  /** Load the page of another release, false where the loop guard keeps this one. */
+  renew(version: string, zones?: string[], load?: Act["refuse"]): boolean;
 }
 
 /** A mount callback run over every inserted subtree, the DOMContentLoaded stand-in. */
@@ -276,7 +280,11 @@ interface ApplyState extends ApplyOptions {
   // ops after them fill that zone there or nowhere, and once it has closed, the page again.
   bare: Map<string, Element | null>;
   late: boolean;
+  // What the ops wrote whole, the rows they added included, then the containers they added
+  // rows to and those they took one from, whose other rows stay as they are.
   touched: Element[];
+  grown: Element[];
+  cut: (Element | null)[];
   // The meta and url ops, held for the commit phase so their order in the envelope
   // cannot decide which history entry receives the title.
   head?: HeadPatch;
@@ -312,6 +320,16 @@ export interface ApplyOptions {
   // public event, so a caller holds or reads it without a document listener.
   inspect?: ((detail: BeforeApply) => void) | undefined;
   before?: (() => void) | undefined;
+  // Told what the ops wrote whole and the containers they added rows to or took one from,
+  // ahead of the mount, whose requests are younger, and whether they show an invalid form.
+  // Absent for a push, which has no order.
+  landed?:
+    | ((
+        nodes: readonly Element[],
+        parts: readonly (Element | null)[],
+        invalid?: boolean,
+      ) => void)
+    | undefined;
   done?: (applied: Applied) => void;
 }
 
@@ -335,6 +353,8 @@ export interface Applied {
   ok: boolean;
   // Set when isCurrent refused the ops, so the caller reports a drop, not a result.
   stale?: boolean;
+  // Set for an envelope of another release, whether the page leaves to load it anew.
+  leaving?: boolean | undefined;
   nodes?: readonly Element[];
 }
 
@@ -362,7 +382,7 @@ export interface ApplyDeps {
   // The mount registry, run over inserted subtrees.
   mount: MountRegistry;
   // Mark a zone name stale, which the zones chunk re-GETs once the ops have run.
-  refresh: (zone: string) => unknown;
+  refresh: (zone: string, within?: unknown) => unknown;
   slot: (target: Target) => Bounds | undefined;
   // The token store a csrf meta rotates with the form inputs.
   rotate: (csrf: NonNullable<Envelope["csrf"]>) => void;
@@ -507,13 +527,14 @@ export class Applier {
     remove(applier, patch, state) {
       const node = applier.#resolve(patch.target, state);
       if (node === null) return;
+      state.cut.push(node.parentElement);
       fireRemoved(node);
       node.remove();
     },
     // The op says that the data under a name is stale. Which pages show the zone is read
     // once every op has run, so the op resolves no element and no URL.
     refresh(applier, patch) {
-      if (patch.zone !== undefined) applier.#deps.refresh(patch.zone);
+      if (patch.zone !== undefined) applier.#deps.refresh(patch.zone, patch[WITHIN]);
     },
     event(applier, patch) {
       if (patch.name === undefined) return;
@@ -634,6 +655,8 @@ export class Applier {
       late: options.leads?.() === false,
       bare: new Map(),
       touched: [],
+      grown: [],
+      cut: [],
       intents: [],
     };
     const roots = (op: Patch): Element[] => {
@@ -663,13 +686,14 @@ export class Applier {
       },
     } satisfies BeforeApply;
     // A version mismatch loads the page instead of an apply, once per version.
-    if (mismatch) assets.renew(envelope.version, zones, options.load);
+    let leaving: boolean | undefined;
+    if (mismatch) leaving = assets.renew(envelope.version, zones, options.load);
     else {
       for (const hook of this.#deps.hooks.before) hook(detail);
       options.inspect?.(detail);
     }
     if (mismatch || !this.#deps.fire("partial:before-apply", detail, true)) {
-      done?.({ envelope, ok: false });
+      done?.({ envelope, ok: false, leaving });
       return envelope;
     }
     const runOps = (): void => {
@@ -740,8 +764,11 @@ export class Applier {
       if (envelope.csrf) this.#rotateCsrf(envelope.csrf);
       // JS after the ops, so the target DOM is in place. Each URL runs once.
       this.#deps.assets().loadJs(envelope.assets);
-      mountNodes(state.touched, this.#deps.mount);
-      applied = { envelope, ok, nodes: state.touched };
+      const { touched, grown, cut } = state;
+      state.landed?.(touched, [...grown, ...cut], envelope.form?.valid === false);
+      const nodes = [...grown, ...touched];
+      mountNodes(nodes, this.#deps.mount);
+      applied = { envelope, ok, nodes };
       for (const hook of this.#deps.hooks.applied) hook(applied);
       this.#deps.fire("partial:applied", applied);
     } finally {
@@ -858,7 +885,8 @@ export class Applier {
     if (fired && missed.length) this.#reconcile(node, missed, mode);
     if (patch.op === "append") node.append(fresh);
     else node.prepend(fresh);
-    state.touched.push(node, ...incoming);
+    state.touched.push(...incoming);
+    state.grown.push(node);
   }
 
   // One rebuild per merge, only when a hook left rows unmatched, so it stays bounded.

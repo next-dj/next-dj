@@ -89,6 +89,7 @@ The table runs roughly in order of how much it assumes.
      - :doc:`/content/topics/assets/asset-kinds`, :doc:`/content/topics/assets/deduplication`, :doc:`/content/topics/partial-rendering/framework-islands`, :doc:`/content/topics/realtime`, :ref:`topics-file-router-intercepts`
    * - :repo:`live-polls <tree/main/examples/live-polls>`
      - Streams poll results to every open browser over SSE by default, with optional WebSocket delivery under ASGI, fanning out from a signal receiver that reads the bound form.
+       Gives the refresh of the votes a one-second ``within`` window, so a burst of votes shares a GET in each tab.
        Publishes to topics, replays the messages a reconnecting browser missed, and shows a presence count of the viewers.
        A staff host opens or closes polls and sets a deadline through Django admin.
        Server-side form validation enforces the deadline, and the live countdown uses the stream's estimated server clock.

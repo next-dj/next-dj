@@ -124,7 +124,18 @@ The file renders over the request alone, since the context of the page it belong
 A page, a zone answer, and an appended page of rows all carry it, and the reload bundle loads with it.
 
 The layer shows the template in its container once ``data-next-delay`` on the link passes, 150 milliseconds when it is absent, so an answer that comes sooner never flashes it.
-The answer replaces it, the container stays busy until then, and an answer that fails leaves the container empty again.
+The answer replaces it, and the container stays busy until then.
+A ``refresh`` of the zone waits for that answer.
+A ``5xx``, a timeout, or a lost connection leaves the layer open with an empty container.
+A refused body, such as a ``403`` or a ``404``, loads the page of the link as a document, where the visitor meets the refusal.
+
+The layer closes with the reason ``refused`` in the cases below, and the page beneath stays as it was.
+
+- The server answers ``429``.
+- The server refuses a layer opened without a link, such as one the server opens, with any other ``4xx`` than the ``409`` of another release.
+- The answer asks for another page, and :ref:`the loop guard <ref-partial-protocol-loop-guard>` or a later action of the visitor keeps this one.
+
+:ref:`ref-partial-protocol-refusals` lists the reaction to each status.
 :checkcode:`next.partial.W007` reports a ``loading.<zone>.djx`` whose zone neither opens in a layer nor reloads to its loading UI.
 
 .. code-block:: jinja
@@ -191,6 +202,8 @@ A browser gesture and a control in the markup dismiss a layer through the same p
      - The ``returnValue`` of the dialog, the value of the pressed button, or ``dialog`` when it is empty.
    * - A click on an element carrying ``data-next-dismiss`` inside the layer
      - The value of the attribute, or ``dialog`` when it is empty.
+
+A layer a refusal leaves without a body closes by itself with the reason ``refused``, see `Before the answer arrives`_.
 
 ``data-next-dismiss`` closes the layer that holds the control without a ``<form>`` around it.
 CSS frameworks that position the close button as a direct child of the modal header break once a ``<form>`` wraps that button, and the attribute keeps the markup as the framework expects it.

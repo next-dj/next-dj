@@ -21,9 +21,11 @@ import {
   ATTR_ZONE,
   DEFAULT_DELAY_MS,
   LAYER,
+  addsRows,
   duration,
   holding,
   matching,
+  nameOf,
 } from "./protocol";
 
 const PENDING = `[${ATTR_STATE}=idle],[${ATTR_STATE}=loading]`;
@@ -155,7 +157,7 @@ export function createReload(
   }
 
   function show({ zone, swaps }: Reload): void {
-    const skeleton = stash(String(zone.getAttribute(ATTR_ZONE)));
+    const skeleton = stash(nameOf(zone));
     if (skeleton !== undefined && !held(zone)) {
       swap(swaps, [[zone, skeleton]]);
       return;
@@ -211,7 +213,7 @@ export function createReload(
     const { intent, targets } = (event as CustomEvent<Requested>).detail;
     // An answer that adds rows keeps those on the page, so nothing stands in for them,
     // the loading UI of a reload it took the zone over from included.
-    const adds = intent.merge === "append" || intent.merge === "prepend";
+    const adds = addsRows(intent.merge);
     for (const zone of targets) {
       if (adds) end(reloads, zone);
       if (adds || !zone.matches(LOADS) || reloads.has(zone)) continue;

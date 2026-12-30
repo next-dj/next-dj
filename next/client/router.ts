@@ -138,9 +138,8 @@ export interface Turn {
   after: (envelope: Envelope, nodes: readonly Element[], ok: boolean) => void;
 }
 
-/** The seams the router hands its history and the intent chunk. */
-export interface HistoryHost extends Pick<
-  Kernel,
+// What the router takes of the kernel for itself and for the chunks it hands seams to.
+type Shared =
   | "version"
   | "parse"
   | "serve"
@@ -152,10 +151,17 @@ export interface HistoryHost extends Pick<
   | "rest"
   | "arm"
   | "exchange"
+  | "claims"
+  | "asked"
+  | "owes"
+  | "stamped"
+  | "now"
   | "backoff"
-  | "move"
-> {
-  partial: Pick<PartialSurface, "apply" | "layers">;
+  | "move";
+
+/** The seams the router hands its history and the intent chunk. */
+export interface HistoryHost extends Pick<Kernel, Shared> {
+  partial: Pick<PartialSurface, "apply" | "layers" | "refresh">;
   settings: () => Settings;
   context: () => Readonly<Record<string, unknown>>;
   region: (target: Target) => Bounds | undefined;
@@ -196,25 +202,14 @@ export interface Router {
 
 export type RouterKernel = Pick<
   Kernel,
+  | Shared
   | "partial"
   | "context"
-  | "nonce"
   | "onReady"
-  | "scripts"
   | "load"
   | "module"
-  | "serve"
-  | "served"
-  | "hook"
   | "fire"
-  | "version"
-  | "arm"
-  | "exchange"
-  | "backoff"
-  | "parse"
   | "sweep"
-  | "rested"
-  | "rest"
   | "activation"
   | "inPlace"
   | "submitZones"
@@ -224,7 +219,6 @@ export type RouterKernel = Pick<
   | "leaving"
   | "once"
   | "touched"
-  | "move"
   | "uid"
   | "webUrl"
 >;
@@ -627,9 +621,12 @@ export function createRouter(
   ): Promise<Outcome> {
     const { trip } = visit;
     const { act, target } = trip;
-    const { pop } = trip.how;
+    const { pop, scroll } = trip.how;
     return new Promise((resolve) => {
       const first = !trip.landed && !visit.came;
+      // Behind a shell, or a snapshot Back has placed, it is the page on screen once more,
+      // which the visitor did not ask for again.
+      const kind = first && !(pop && scroll === false) ? "page" : "get";
       const under = !first && kernel.partial.layers.size() > 0;
       visit.came = true;
       // A later action moved the page this visit was to replace.
@@ -669,6 +666,7 @@ export function createRouter(
             : undefined;
         kernel.partial.apply(raw, {
           response,
+          landed: kernel.claims().landed({ kind, at: kernel.asked(response) }),
           owner: pop || under ? pathOf(target) : undefined,
           snapshot: first ? undefined : trip.touched,
           isCurrent: () => !visit.signal.aborted,
@@ -758,6 +756,9 @@ export function createRouter(
       if (response.status === 409) visitHard(visit);
       else if (reader)
         await reader(response, {
+          landed: kernel
+            .claims()
+            .landed({ kind: "get", at: kernel.asked(response), fill: true }),
           signal,
           open: () => undefined,
           land: (_body, parse, inspect) =>

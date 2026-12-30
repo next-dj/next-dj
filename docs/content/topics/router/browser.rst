@@ -93,7 +93,7 @@ An action is something the visitor asked for.
 - A click on a ``data-next-layer`` link, a pagination link, or a ``data-next-fetch`` or ``data-next-retry`` control.
 - A change or a submit of a filter form.
 
-Everything else is background work, such as a poll, a pagination sentinel, a ``load`` or ``visible`` boundary, a stream, an inline validation, or a layer the server opened.
+Everything else is background work, such as a poll, a ``refresh``, a pagination sentinel, a ``load`` or ``visible`` boundary, a stream, an inline validation, or a layer the server opened.
 Background work waits until the action is over and its page has opened.
 
 .. list-table::
@@ -123,13 +123,14 @@ Background work waits until the action is over and its page has opened.
        The background answer waits until no action is open, and a navigation that lands drops it.
 
 A background answer asks for another page when a poll meets a login redirect, a ``load`` or ``visible`` boundary is refused, the server runs a new release, or a stream sends a ``visit``.
+A poll or a ``refresh`` the server refuses with any other ``4xx`` than the ``409`` of a new release asks for none, see :ref:`ref-partial-protocol-refusals`.
 When a stream sends several ``visit`` operations, the last one leads, and it also takes the place of a page an earlier one is still loading.
 While the redirect of a form waits for a later action, ``<html>`` carries ``data-next-navigating``.
 
 A mutation page code sends with ``background: true`` is background work too, a fit for an autosave, see :doc:`/content/ref/client`.
 
 A form the server refuses instead of running, such as one sent after the session ended, leads to the login page.
-A layer link, a filter, or another click that asks for a part of the page leads there the same way when it meets a login redirect, and reloads the page the same way when another release of the server answers it.
+A layer link, a filter, or another click that asks for a part of the page leads there the same way when it meets a login redirect, and loads its page the same way when the server refuses it with any ``4xx`` but a ``429`` or another release of the server answers it.
 That page opens once no other action is open, and not at all when a newer action has moved the page.
 When a logout in the same tab caused the refusal, the page the logout leads to stays.
 That holds for a logout an action performs, since the runtime reads the end of the session from the answer of that action.
@@ -257,17 +258,28 @@ The router sets ``history.scrollRestoration`` to ``manual`` and places the scrol
      <a href="?tab=activity">Activity</a>
    </nav>
 
+.. _topics-router-browser-snapshots:
+
 Snapshots
 ---------
 
 Before a navigation replaces a slot or the body, the router keeps a detached copy of the nodes it replaces, the title, the layout chain, the page stylesheets in use, and the page keys of ``Next.context`` as the snapshot of the history entry being left.
 Back or Forward to an entry with a snapshot shows it at once and restores the title, the stylesheets, the context, and the scroll.
-A snapshot younger than ``ROUTER["PREFETCH_TTL"]`` seconds is the page, and nothing is fetched.
+A snapshot younger than ``ROUTER["PREFETCH_TTL"]`` seconds is the page, and the page is not fetched again.
 An older one is fetched again, and the fresh render morphs over the snapshot.
 An entry without a snapshot waits for the fetch.
 
+A page restored from a fresh snapshot asks for the zones below again, all of them in one GET.
+
+- A zone the page still waited to refresh as the visitor left it, or one a ``refresh`` named since, see :ref:`topics-partial-rendering-zones-refresh`.
+- A zone of a layout around the slot that a later answer has filled since, such as that of the page the visitor went to.
+  The layout never left the screen, so its zones still show what that page brought.
+
 A snapshot keeps the page at rest.
-The navigation ends every request still in flight on the page it leaves, so an element such a request marked busy comes back from a fresh snapshot in the state it had before the request.
+The answer of a navigation takes every zone it writes from the GETs still in flight.
+The fresh render that follows an older snapshot leaves a filter the visitor has sent since to land over it.
+A GET whose zones and boundaries have all left the page is aborted.
+An element such a request marked busy comes back from a fresh snapshot in the state it had before the request.
 A deferred boundary whose content had not arrived comes back with its loading UI and the token it already held.
 A ``load`` boundary fetches again at once, a ``visible`` one once it scrolls into view, and a ``manual`` one waits for its control again.
 An older snapshot keeps such an element busy, so nothing in it fetches what the fresh render replaces.

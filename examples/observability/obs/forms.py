@@ -9,7 +9,7 @@ from next.realtime import publish
 from next.urls import page_reverse, with_query
 
 from .apps import METRIC_PULSE_OP
-from .realtime import PULSE_TOPIC, REALTIME_TOTALS_ZONE
+from .realtime import PULSE_TOPIC, REALTIME_TOTALS_WINDOW, REALTIME_TOTALS_ZONE
 
 
 WINDOW_CHOICES = (("1m", "Last minute"), ("5m", "Last 5 minutes"), ("1h", "Last hour"))
@@ -107,7 +107,9 @@ class PulseForm(Form):
         """Publish at once, since the pulse writes nothing a commit would guard."""
         publish(
             PULSE_TOPIC,
-            Patches(request).refresh(zone=REALTIME_TOTALS_ZONE),
+            Patches(request).refresh(
+                zone=REALTIME_TOTALS_ZONE, within=REALTIME_TOTALS_WINDOW
+            ),
             on_commit=False,
         )
         return HttpResponseRedirect(page_reverse(REALTIME_PAGE))

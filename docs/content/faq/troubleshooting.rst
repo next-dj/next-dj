@@ -418,6 +418,21 @@ The empty-bodied 409 tells the runtime to load the page of that zone in full, so
 The runtime does so once no form or navigation of the visitor is in flight, see :ref:`topics-router-browser-leads`.
 No action is needed beyond the reload the runtime already performs.
 
+A zone keeps its old content after a refresh
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The wrapper carries ``data-next-error`` when its last request failed or was refused, and ``partial:error`` holds the status.
+A ``400``, a ``403``, or a ``404`` ends the refresh and leaves the page in place, so open the page itself to see the refusal.
+A lost connection, a ``429``, and a ``5xx`` bring another GET after a pause that grows up to five minutes, see :ref:`topics-partial-rendering-zones-refresh`.
+A ``409`` loads the page, see `Zone GET returns HTTP 409`_.
+A tab in the background asks once it is shown.
+
+An opened component turns back into its button
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A zone around a ``manual`` component was rendered again, and the runtime could not tell which of the new buttons the visitor had pressed.
+Give the row or the element around each component a ``data-next-key`` or an ``id``, see :ref:`topics-boundaries-loading-zone-reload` for the cases.
+
 Inline script in a patch does not run
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -14,7 +14,9 @@ import {
   holding,
   isRecord,
   matching,
+  nameOf,
   pageOf,
+  zonesIn,
 } from "./protocol";
 import type { ApplyOptions } from "./apply";
 import type { Fire, PartialError } from "./protocol";
@@ -72,8 +74,8 @@ export interface StreamDeps {
   // A parsed envelope goes through the same apply pipeline as an HTTP response.
   apply: (raw: unknown, options: ApplyOptions) => void;
   parse?: (body: string) => unknown;
-  // Mark comma-joined zone names stale, settled once the GETs they caused are.
-  refresh: (names: string) => Promise<void>;
+  // Mark comma-joined zone names stale, owed until an answer asked for later lands.
+  refresh: (names: string) => void;
   fire: Fire;
   document?: Document;
   transport: Transport;
@@ -170,8 +172,6 @@ export function createStream(deps: StreamDeps): Stream {
   // The clock at the last pause, so resume measures the hidden span.
   let pausedAt = paused ? now() : 0;
   let detachVisibility: (() => void) | null = null;
-  // The resyncs whose GETs have not settled yet.
-  let resyncing = 0;
   const offsets: number[] = [];
   const listeners = new Set<Listener>();
   let currentMeta: StreamMeta | undefined;
@@ -251,14 +251,10 @@ export function createStream(deps: StreamDeps): Stream {
   // The lost messages may have named any zone, so all of them are stale, or those of
   // one page when it is given.
   function resync(gaps: Gap[], page?: Element): void {
-    const names = matching(doc, `[${ATTR_ZONE}]`)
+    const names = zonesIn(doc)
       .filter((el) => page === undefined || pageOf(el) === page)
-      .map((el) => el.getAttribute(ATTR_ZONE));
-    if (names.length > 0) {
-      const settled = (): void => void (resyncing -= 1);
-      resyncing += 1;
-      deps.refresh(names.join()).then(settled, settled);
-    }
+      .map(nameOf);
+    if (names.length > 0) deps.refresh(names.join());
     for (const gap of gaps) deps.fire("next:stream-gap", gap);
   }
 
@@ -275,8 +271,7 @@ export function createStream(deps: StreamDeps): Stream {
     const restarted =
       previous !== undefined && previous[0] !== epoch && previous[0] !== "";
     // A topic idle past the replay TTL restarts at seq 1, all of it seen live.
-    const adopted =
-      restarted && seq === 1 && connection.live === true && resyncing === 0;
+    const adopted = restarted && seq === 1 && connection.live === true;
     if (previous !== undefined && !adopted && (seq > previous[1] + 1 || restarted))
       resync([{ topic, from: previous[1], to: seq }]);
     return true;

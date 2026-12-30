@@ -464,6 +464,11 @@ Terms used throughout the next.dj documentation.
       The tuple of zone names one partial request asks the server to render, carried in the ``X-Next-Zone`` header.
       A full page render carries no batch, which is what tells a page callable that every zone is about to render, see :doc:`/content/topics/context`.
 
+   zone refresh
+      The mark that a zone is stale, set by ``Patches.refresh()``, ``Next.partial.refresh()``, an accepted layer, or a :term:`resync`, after which the browser fetches the zone again with its own cookies.
+      Its ``within`` is the window in which the refreshes of one zone share a GET.
+      See :ref:`topics-partial-rendering-zones-refresh`.
+
 See also
 --------
 

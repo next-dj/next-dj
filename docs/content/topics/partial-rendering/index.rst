@@ -41,7 +41,7 @@ The rest of the section deepens one concern at a time.
    One partial update followed end to end, from the zone in the template to the envelope on the wire to the morph in the browser.
 
 :doc:`zones`
-   What a zone buys over the extract-morph default that updates a page with no zone, zone assets, polling, the wrapper element, row keys, and the placement rules the checks enforce.
+   What a zone buys over the extract-morph default that updates a page with no zone, zone assets, polling, refreshing, the order of answers that cross, the wrapper element, row keys, and the placement rules the checks enforce.
 
 :doc:`layers`
    Modals opened from a link or from a handler, the zone each one loads, and the CSS hooks the runtime leaves behind.

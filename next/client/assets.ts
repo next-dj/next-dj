@@ -34,7 +34,7 @@ export interface AssetsDeps {
   // Absent, the default inserts a real <link>.
   loadLink?: LinkLoader;
   // The owner of every leave, the one the wire and the chunks share.
-  leaves: Pick<Leaves, "once">;
+  leaves: Pick<Leaves, "once" | "keeps">;
   // The bounded CSS wait, so a slow stylesheet does not block ops forever.
   cssTimeoutMs?: number;
 }
@@ -68,9 +68,10 @@ export interface Assets {
   /**
    * Load the page of the release an envelope came from, or report one that stays.
    *
-   * load is the one of the action it answers, absent for a load the page owes.
+   * load is the one of the action it answers, absent for a load the page owes. False where
+   * the loop guard keeps the page.
    */
-  renew(version: string, zones?: string[], load?: Act["refuse"]): void;
+  renew(version: string, zones?: string[], load?: Act["refuse"]): boolean;
   /** Harness seam, absent from the shipped bundles. */
   _reset(): void;
 }
@@ -285,10 +286,10 @@ export function createAssets(deps: AssetsDeps): Assets {
     version: string,
     zones?: string[],
     load: Act["refuse"] = leaves.once,
-  ): void {
-    load(`version ${version}`, undefined, () =>
-      fail("version mismatch after reload", zones),
-    );
+  ): boolean {
+    const cause = `version ${version}`;
+    load(cause, undefined, () => fail("version mismatch after reload", zones));
+    return !leaves.keeps(cause);
   }
 
   function release(current: boolean): void {

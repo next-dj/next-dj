@@ -30,11 +30,17 @@ import {
   SUBMITS,
   SUBMIT_PAGE,
   chunkModules,
+  fill,
   flush,
+  livePage,
+  manualFrames,
   resolved,
   submit,
   unloaded,
+  zoneHtml,
+  zoneOp,
 } from "./test-doubles";
+import type { HeldRequest, LivePage } from "./test-doubles";
 
 interface Host extends RouterHost {
   // Report a change of the page height to whoever waits for the page to grow.
@@ -4397,6 +4403,356 @@ describe("the entry key after a layer closes", () => {
     history.replaceState({ app: 1 }, "", "/");
     close();
     expect(seams.key()).toBe("k2");
+  });
+});
+
+describe("the zones a page brings", () => {
+  const AGES = 600_000;
+  const slot = (body: string): string =>
+    `<!--nx:s L1 S1--><main>${body}</main><!--/nx:s L1 S1-->`;
+  let page: LivePage;
+  let router: Router;
+
+  beforeEach(() => {
+    chained([["L1", "D1", "S1"]]);
+    history.replaceState(null, "", "/a/1/");
+    const context = { $router: SETTINGS, $stream: true };
+    page = livePage({}, { context: () => context });
+    surface = page.partial;
+    createReader(page.kernel, listening);
+    router = createRouter(page.kernel, fakeHost(), listening);
+  });
+
+  // The page at an address, its slot and each zone of the layout named after it.
+  const landing = (href: string, slotted = href, names = ["side"]): Detail => ({
+    version: "",
+    layouts: [["L1", "D1", null]],
+    ops: [
+      { op: "morph", target: { slot: "L1" }, html: `<main>${slotted}</main>` },
+      ...names.map((name) => zoneOp(name, href)),
+      { op: "url", action: "push", href },
+    ],
+  });
+  const land = async (held: HeldRequest, ...of: Parameters<typeof landing>) => {
+    await held.reply(200, landing(...of));
+    await page.clock.advance(1);
+  };
+  // Visit an address and answer it, returning the entry it left on.
+  const visit = async (...of: Parameters<typeof landing>): Promise<unknown> => {
+    void router.visit(of[0]);
+    await flush();
+    await land(page.last(), ...of);
+    return history.state as unknown;
+  };
+  const traverse = async (state: unknown, href: string): Promise<void> => {
+    pop(state, href);
+    await flush();
+    await page.clock.advance(1);
+  };
+  const main = (): string => document.querySelector("main")!.textContent;
+
+  describe("over the layout it keeps", () => {
+    it.each(["/a/2/", "/a/1/?q=2"])("end a tick of the page %s left", async (href) => {
+      const attrs = 'data-next-poll="5000"';
+      page.show(zoneHtml("side", "one", attrs) + slot("1"));
+      await page.clock.advance(5_000);
+      await visit(href);
+      expect(page.gets()).toEqual(["GET /a/1/ side", `GET ${href}`]);
+      expect(page.aborted()[0]).toBe(true);
+      expect(page.text("side")).toBe(href);
+    });
+
+    it("pay a refresh older than the visit, whose GET they end", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      await page.refresh("side");
+      await visit("/a/2/");
+      expect(page.aborted()[0]).toBe(true);
+      await page.clock.advance(AGES);
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it("are asked for at its address by a refresh younger than the visit", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      void router.visit("/a/2/");
+      await flush();
+      await page.refresh("side");
+      await page.answer(page.sent[1]!, zoneOp("side", "newer"));
+      await land(page.sent[0]!, "/a/2/");
+      expect(page.gets().slice(2)).toEqual(["GET /a/2/ side"]);
+    });
+
+    it("end a younger refresh still on its way, which asked the page it left", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      void router.visit("/a/2/");
+      await flush();
+      await page.refresh("side");
+      await land(page.sent[0]!, "/a/2/");
+      expect(page.aborted()).toEqual([false, true, false]);
+      expect(page.gets().slice(2)).toEqual(["GET /a/2/ side"]);
+    });
+
+    it.each([
+      ["whole", zoneOp("side", "saved")],
+      ["in part", { op: "inner", target: { css: "#n" }, html: "saved" }],
+    ])("cost no GET over what a save wrote %s meanwhile", async (_name, op) => {
+      page.show(zoneHtml("side", '<b id="n">one</b>') + slot("1"));
+      void router.visit("/a/2/");
+      await flush();
+      const save = { action: "/save/", zone: "side", background: true };
+      void page.partial.submit(save);
+      await flush();
+      await page.answer(page.sent[1]!, op);
+      expect(page.text("side")).toBe("saved");
+      await land(page.sent[0]!, "/a/2/");
+      await page.clock.advance(AGES);
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it("cost no GET as a visit lands over a filter sent after it", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      void router.visit("/a/2/");
+      await flush();
+      void page.partial.fetch({ url: "/a/1/?q=1", zone: "side", turn: "zone" });
+      await flush();
+      await page.answer(page.sent[1]!, zoneOp("side", "filtered"));
+      await land(page.sent[0]!, "/a/2/");
+      await page.clock.advance(AGES);
+      expect(page.text("side")).toBe("/a/2/");
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it("take nothing a filter of the last page asked for after the visit", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      void router.visit("/a/2/");
+      await flush();
+      void page.partial.fetch({ url: "/a/1/?q=1", zone: "side", turn: "zone" });
+      await flush();
+      await land(page.sent[0]!, "/a/2/");
+      await page.answer(page.sent[1]!, zoneOp("side", "filtered"));
+      expect(page.text("side")).toBe("/a/2/");
+    });
+
+    it("take no rows of a batch the last page asked for", async () => {
+      const more = '<a data-next-key="side-more" href="/a/1/?page=2">More</a>';
+      const layout = zoneHtml("side", "one") + zoneHtml("side-more", more);
+      page.show(layout + slot("1"));
+      void router.visit("/a/2/");
+      await flush();
+      void page.partial.fetch({
+        url: "/a/1/?page=2",
+        zone: "side,side-more",
+        turn: "zone",
+        headers: { "X-Next-Merge": "append" },
+      });
+      await flush();
+      await land(page.sent[0]!, "/a/2/", "two", ["side", "side-more"]);
+      const rows = { op: "append", target: { zone: "side" }, html: "<p>row</p>" };
+      await page.answer(page.sent[1]!, rows);
+      expect(page.text("side")).toBe("/a/2/");
+    });
+
+    it("cost no GET for a reply sent from the page it replaced", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      void page.partial.submit({ action: "/act/", zone: "side", background: true });
+      await flush();
+      await visit("/a/2/");
+      await page.answer(page.sent[0]!, zoneOp("side", "late"));
+      await page.clock.advance(AGES);
+      expect(page.text("side")).toBe("late");
+      expect(page.sent).toHaveLength(2);
+    });
+  });
+
+  it("are asked for again by a refresh a prefetch of them is older than", async () => {
+    page.show(zoneHtml("side", "one") + slot("1"));
+    const kept = page.kernel.exchange(resolved("/a/2/"), {
+      signal: new AbortController().signal,
+      kind: "prefetch",
+    });
+    await flush();
+    await page.refresh("side");
+    await page.answer(page.sent[1]!, zoneOp("side", "newer"));
+    void page.sent[0]!.reply(200, landing("/a/2/"));
+    const at = page.kernel.asked(await kept);
+    const landed = page.kernel.claims().landed({ kind: "page", at });
+    page.partial.apply(landing("/a/2/"), { landed });
+    await page.clock.advance(1);
+    expect(page.gets().slice(2)).toEqual(["GET /a/2/ side"]);
+  });
+
+  it("are asked for again where a component of an older streamed page holds them", async () => {
+    page.show(slot(zoneHtml("cart", "old")));
+    void router.visit("/a/2/");
+    await flush();
+    await page.refresh("cart");
+    await page.answer(page.sent[1]!, zoneOp("cart", "newer"));
+    const body =
+      '<div id="s-1" data-next-boundary="s-1" data-next-state="loading"></div>';
+    const chunks = [
+      { e: landing("/a/2/", body, []) },
+      fill("s-1", zoneHtml("cart", "older")),
+    ];
+    const frames = chunks.map(
+      (data) => `event: patch\ndata: ${JSON.stringify(data)}\n\n`,
+    );
+    const painter = manualFrames();
+    await page.sent[0]!.reply(
+      200,
+      `event: hello\ndata: {"protocol":2}\n\n${frames.join("")}`,
+      { "content-type": "text/event-stream" },
+    );
+    painter.paint();
+    await page.clock.advance(1);
+    expect(page.text("cart")).toBe("older");
+    expect(page.gets().slice(2)).toEqual(["GET /a/2/ cart"]);
+  });
+
+  describe("back from a snapshot", () => {
+    it("are asked for again where the page left owed them", async () => {
+      page.show(slot(zoneHtml("list", "old") + zoneHtml("calm", "x")));
+      await page.refresh("list", 5_000);
+      await page.answer(page.sent[0]!, zoneOp("list", "one"));
+      await page.refresh("list", 5_000);
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      await traverse(home, "/a/1/");
+      expect(page.gets()).toEqual(["GET /a/1/ list", "GET /a/2/", "GET /a/1/ list"]);
+      await page.answer(page.last(), zoneOp("list", "fresh"));
+      // Nothing is owed the second time, so Back asks for nothing.
+      await visit("/a/2/", "two", []);
+      await traverse(home, "/a/1/");
+      await page.clock.advance(AGES);
+      expect(page.gets().slice(3)).toEqual(["GET /a/2/"]);
+      expect(page.text("list")).toBe("fresh");
+    });
+
+    it("are asked for again where a message came since", async () => {
+      page.show(slot(zoneHtml("list", "old")));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      await page.refresh("list");
+      expect(page.sent).toHaveLength(1);
+      await traverse(home, "/a/1/");
+      expect(page.gets().slice(1)).toEqual(["GET /a/1/ list"]);
+    });
+
+    it("leave the page that answers a stale one to bring them", async () => {
+      page.show(slot(zoneHtml("list", "old")) + zoneHtml("side", "one"));
+      const home = history.state as unknown;
+      await visit("/a/2/");
+      await page.refresh("list");
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+      await traverse(home, "/a/1/");
+      expect(page.gets().slice(1)).toEqual(["GET /a/1/"]);
+      await land(page.last(), "/a/1/", zoneHtml("list", "fresh"));
+      await page.clock.advance(AGES);
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it("take nothing a filter of the page left asked for", async () => {
+      page.show(slot(zoneHtml("list", "old")));
+      const home = history.state as unknown;
+      await visit("/a/2/", zoneHtml("list", "two"), []);
+      void page.partial.fetch({ url: "/a/2/?q=1", zone: "list", turn: "zone" });
+      await flush();
+      await traverse(home, "/a/1/");
+      await page.answer(page.sent[1]!, zoneOp("list", "found"));
+      expect(page.text("list")).toBe("old");
+    });
+
+    it.each([
+      ["once", false],
+      ["again after an action", true],
+    ])("are left to a filter beside a page asked for %s", async (_name, acts) => {
+      page.show(slot(zoneHtml("list", "old")));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      await traverse(home, "/a/1/");
+      void page.partial.fetch({ url: "/a/1/?q=1", zone: "list", turn: "zone" });
+      await flush();
+      if (acts) await page.act({ op: "event", name: "liked", detail: {} });
+      const asked = page.sent.filter((_, index) => page.gets()[index] === "GET /a/1/");
+      await land(asked.at(-1)!, "/a/1/", zoneHtml("list", "fresh"), []);
+      expect(page.text("list")).toBe("fresh");
+      await page.answer(page.sent[2]!, zoneOp("list", "found"));
+      expect(page.text("list")).toBe("found");
+    });
+
+    it("are asked for with one GET where a later page wrote them", async () => {
+      page.show(
+        zoneHtml("side", "/a/1/") +
+          zoneHtml("top", "/a/1/") +
+          slot(zoneHtml("list", "1")),
+      );
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", ["side", "top"]);
+      await traverse(home, "/a/1/");
+      expect(main()).toBe("1");
+      expect(page.gets().slice(1)).toEqual(["GET /a/1/ side,top"]);
+    });
+
+    it("are asked for again where a filter of the page left is ended", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      void page.partial.fetch({ url: "/a/2/?q=1", zone: "side", turn: "zone" });
+      await flush();
+      await traverse(home, "/a/1/");
+      expect(page.aborted()).toEqual([false, true, false]);
+      expect(page.gets().slice(2)).toEqual(["GET /a/1/ side"]);
+    });
+
+    it("send nothing where no later page wrote them", async () => {
+      page.show(zoneHtml("side", "one") + slot(zoneHtml("list", "1")));
+      await page.refresh("side,list");
+      await page.answer(page.sent[0]!, zoneOp("side", "1"), zoneOp("list", "1"));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      await traverse(home, "/a/1/");
+      await page.clock.advance(AGES);
+      expect(page.gets().slice(1)).toEqual(["GET /a/2/"]);
+    });
+
+    it("are those of the entry a jump over several lands on, and forth", async () => {
+      page.show(zoneHtml("side", "/a/1/") + slot("1"));
+      const home = history.state as unknown;
+      await visit("/a/2/");
+      const far = await visit("/a/3/");
+      await traverse(home, "/a/1/");
+      expect(main()).toBe("1");
+      expect(page.gets().slice(2)).toEqual(["GET /a/1/ side"]);
+      await page.answer(page.last(), zoneOp("side", "/a/1/"));
+      await traverse(far, "/a/3/");
+      expect(main()).toBe("/a/3/");
+      expect(page.gets().slice(3)).toEqual(["GET /a/3/ side"]);
+    });
+
+    it("let no GET of the page just left land on the next one", async () => {
+      page.show(zoneHtml("side", "/a/1/") + slot("1"));
+      const home = history.state as unknown;
+      const next = await visit("/a/2/");
+      await traverse(home, "/a/1/");
+      await traverse(next, "/a/2/");
+      expect(page.gets().slice(1)).toEqual(["GET /a/1/ side", "GET /a/2/ side"]);
+      expect(page.aborted().slice(1)).toEqual([true, false]);
+    });
+
+    it("are asked for by no pop that closes a layer over the page", async () => {
+      page.show(zoneHtml("side", "/a/1/") + slot("1"));
+      const home = history.state as unknown;
+      const under = await visit("/a/2/");
+      void page.partial.layers.open(null, "/photo/", "photo");
+      await flush();
+      await page.answer(page.last(), zoneOp("photo", "photo"));
+      await traverse(under, "/a/2/");
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(page.text("side")).toBe("/a/2/");
+      await traverse(home, "/a/1/");
+      expect(page.gets().slice(2)).toEqual(["GET /a/1/ side"]);
+      expect(page.loads).toEqual([]);
+    });
   });
 });
 

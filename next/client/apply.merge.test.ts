@@ -739,7 +739,8 @@ describe("refresh verb", () => {
   });
 
   it.each([
-    ["marks the named zone stale", { zone: "feed" }, [["feed"]]],
+    ["marks the named zone stale", { zone: "feed" }, [["feed", undefined]]],
+    ["hands its window over", { zone: "feed", within: 1500 }, [["feed", 1500]]],
     ["does nothing without a zone", {}, []],
     ["reads no zone from a target", { target: { zone: "feed" } }, []],
   ])("refresh %s", (_label, extra, calls) => {
@@ -847,7 +848,7 @@ describe("asset bridge pipeline", () => {
       },
       loadJs: () => order.push("js"),
       stale: () => false,
-      renew: () => undefined,
+      renew: () => true,
     };
     const { applier } = makeApplier({ assets: () => assets });
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]));

@@ -200,7 +200,7 @@ The ``test-js`` job type-checks the TypeScript sources with ``tsc --noEmit``, ch
      - Only when a mutation or the first focus in an action form needs a deferred CSRF token, for the fetch that mints it.
    * - ``next.zones.min.js``
      - ``next/client/entries/zones.ts``
-     - Only for a stream container, a ``data-next-poll`` zone, a ``refresh`` operation, or an accepted layer that names zones, for the zone refresh and the zone poller.
+     - Only for a stream container, a ``data-next-poll`` zone, a ``refresh`` operation or a call of ``Next.partial.refresh()``, an accepted layer that names zones, or two answers that crossed over one zone, for the zone refresh and the zone poller.
    * - ``next.dev.min.js``
      - ``next/client/entries/dev.ts``
      - Only under ``DEBUG``, when the payload carries ``$dev``, for the development diagnostics.
@@ -228,8 +228,11 @@ The ``test-js`` job type-checks the TypeScript sources with ``tsc --noEmit``, ch
 
 The job then enforces a gzip budget on every bundle, each set in the budget step of ``.github/workflows/ci.yml``.
 That budget check runs in continuous integration only.
-Growth of the core file past its budget calls for a lazily loaded chunk rather than a larger core file, and a chunk that is lazy already has no further code to move out, so its own budget is the one a change raises, with the reason in the change.
 The job finishes with the vitest run and its coverage thresholds.
+
+Growth of the core file past its budget calls for a lazily loaded chunk first, and the core budget is raised only for code that a page without any chunk needs.
+A chunk that is lazy already has no further code to move out, so its own budget is the one a change raises.
+Either raise states its reason in the change.
 
 ``next/client/next.ts`` is the entry point that mounts ``window.Next`` and pulls in the morph, apply, wire, layer, trigger, asset, and stream modules, and each chunk entry point hands itself to it when it evaluates.
 ``make build-js`` runs the same single esbuild call locally, minifying each bundle into ``next/static/next/`` with a source map beside it and targeting ES2022.

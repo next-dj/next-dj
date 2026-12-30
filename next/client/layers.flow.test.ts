@@ -3,7 +3,7 @@ import { createPartial } from "./partial";
 import type { PartialSurface } from "./partial";
 import type { Stack } from "./stack";
 import type { DialogAdapter } from "./layers";
-import { chunkModules, manualPollClock } from "./test-doubles";
+import { chunkModules, manualPollClock, memorySession } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -70,11 +70,16 @@ describe("layer flow through the partial surface", () => {
   let partial: PartialSurface;
   let dispatched: Dispatched[];
   let calls: Call[];
+  let loads: string[];
   let dismissers: ((reason: string) => void)[];
   let respond: (call: Call) => Response | Promise<Response>;
+  let session: ReturnType<typeof memorySession>;
+  let configure: () => void;
 
   beforeEach(() => {
+    session = memorySession();
     document.body.innerHTML = "";
+    loads = [];
     dispatched = [];
     calls = [];
     const made = mockDialog();
@@ -82,19 +87,24 @@ describe("layer flow through the partial surface", () => {
     respond = () => envelopeResponse(zoneMorphBody("none", "<div></div>"));
     partial = createPartial({
       ...chunkModules,
+      context: () => ({ $version: "v1" }),
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       mergeContext: () => undefined,
     }).partial;
-    partial._configure({
-      document,
-      dialog: made.adapter,
-      navigate: () => undefined,
-      fetch: async (url, init) => {
-        const call = { url, init };
-        calls.push(call);
-        return respond(call);
-      },
-    });
+    configure = () =>
+      partial._configure({
+        document,
+        dialog: made.adapter,
+        navigate: (href) => void loads.push(href),
+        reload: () => void loads.push("reload"),
+        session,
+        fetch: async (url, init) => {
+          const call = { url, init };
+          calls.push(call);
+          return respond(call);
+        },
+      });
+    configure();
   });
 
   afterEach(() => {
@@ -458,6 +468,92 @@ describe("layer flow through the partial surface", () => {
       status: 403,
       body: "<html>403</html>",
       zones: ["z"],
+    });
+  });
+
+  describe("a refused layer body", () => {
+    const refuse = (status: number): void => {
+      window.history.replaceState(null, "", "/feed/");
+      respond = () =>
+        envelopeResponse("no", { status, type: "text/html", url: "/photo/7/" });
+    };
+    const link = (): HTMLElement => {
+      const opener = document.createElement("a");
+      document.body.append(opener);
+      return opener;
+    };
+    const dismissals = (): unknown[] =>
+      dispatched
+        .filter((d) => d.event === "partial:layer-dismissed")
+        .map((d) => d.detail);
+
+    it.each<[string, number, () => HTMLElement | null]>([
+      ["a 403 to the server", 403, () => null],
+      ["a 404 to the server", 404, () => null],
+      ["a 429 to the server", 429, () => null],
+      ["a 429 to the visitor", 429, link],
+    ])("closes the layer alone after %s", async (_name, status, opener) => {
+      refuse(status);
+      await partial.layers.open(opener(), "/photo/7/", "photo");
+      expect(partial.layers.size()).toBe(0);
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(dismissals()).toEqual([{ reason: "refused" }]);
+      expect(location.pathname).toBe("/feed/");
+      expect(loads).toEqual([]);
+      const errors = dispatched.filter((d) => d.event === "partial:error");
+      expect(errors.map((d) => d.detail.status)).toEqual([status]);
+    });
+
+    it("loads its page for the visitor, the layer open until the browser leaves", async () => {
+      refuse(403);
+      await partial.layers.open(link(), "/photo/7/", "photo");
+      expect(loads).toEqual(["/photo/7/"]);
+      expect(partial.layers.size()).toBe(1);
+      expect(dismissals()).toEqual([]);
+    });
+
+    it.each<[string, () => Response]>([
+      ["a refusal", () => envelopeResponse("no", { status: 403, type: "text/html" })],
+      ["a 409", () => envelopeResponse("", { status: 409, type: "text/html" })],
+      ["a login page", () => envelopeResponse("in", { type: "text/html" })],
+      [
+        "an envelope of another release",
+        () => envelopeResponse(JSON.stringify({ ...envelope([]), version: "v2" })),
+      ],
+    ])("closes after %s on the page that load led to", async (_name, reply) => {
+      window.history.replaceState(null, "", "/feed/");
+      respond = reply;
+      partial.ready();
+      await partial.layers.open(link(), "/photo/7/", "photo");
+      expect(loads).toHaveLength(1);
+      expect(partial.layers.size()).toBe(1);
+      // The next page over the same session, whose loop guard keeps it.
+      partial.layers.close({ dismiss: true });
+      dispatched.length = 0;
+      configure();
+      partial.ready();
+      window.history.replaceState(null, "", "/feed/");
+      await partial.layers.open(link(), "/photo/7/", "photo");
+      expect(loads).toHaveLength(1);
+      expect(partial.layers.size()).toBe(0);
+      expect(dismissals()).toEqual([{ reason: "refused" }]);
+      expect(location.pathname).toBe("/feed/");
+    });
+
+    it.each<[string, () => Response]>([
+      [
+        "a refusal with an envelope, which it shows",
+        () =>
+          envelopeResponse(zoneMorphBody("photo", "<div>no access</div>"), {
+            status: 403,
+          }),
+      ],
+      ["a server error", () => envelopeResponse("boom", { status: 500 })],
+    ])("stays open after %s", async (_name, reply) => {
+      respond = reply;
+      await partial.layers.open(null, "/photo/7/", "photo");
+      expect(partial.layers.size()).toBe(1);
+      expect(dismissals()).toEqual([]);
     });
   });
 

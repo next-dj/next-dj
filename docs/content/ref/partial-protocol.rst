@@ -80,7 +80,7 @@ The client keeps an ``(epoch, seq)`` cursor per topic and ignores duplicates.
 It requests every zone the document holds after a gap in the same epoch, a change between two non-empty epochs, or a changed position on reconnect.
 A tab shown again after three seconds or more also requests them when a hello repeats the empty epoch of a topic, since a message that came and expired meanwhile leaves the same position.
 A nonzero sequence on the first hello requests the zones the page of the stream names.
-A live connection with no resync in flight adopts a new epoch that starts at ``seq`` ``1`` without a request, see :ref:`ref-client-stream`.
+A live connection adopts a new epoch that starts at ``seq`` ``1`` without a request, see :ref:`ref-client-stream`.
 An epoch change means the broker counter started again, so the client resets that topic's cursor to the new position.
 A reconnect replays only what the broker's bounded log still holds, see :doc:`/content/topics/realtime`.
 A zone GET restores current state through the page's guards and the subscriber's cookies.
@@ -166,9 +166,11 @@ Each method settles its arguments at the call, a lazy string in the language act
      - ``refresh()``
      - Tell the client that the zone is stale, so it re-fetches the zone with its own cookies.
        The safe default of an SSE fan-out.
+       The operation carries its ``zone`` beside ``op``, and ``within=`` adds ``within``, the window in whole milliseconds its refreshes share a GET for.
        The client sends the GETs after the last operation of the envelope, one per page, for every zone of that name, a layer and the page under it included.
-       A name with no zone on the page sends nothing and waits, and the GET goes out once the zone appears.
-     - none
+       It ignores a ``within`` that is no positive number and cuts one above a day down to a day.
+       See :ref:`topics-partial-rendering-zones-refresh` for when the client waits, asks again, and stops.
+     - no ``within``
    * - ``context``
      - ``context()``
      - Merge named serialize-provider values into ``Next.context`` and fire ``context-updated``.
@@ -542,13 +544,13 @@ Status codes
      - The runtime does not follow it, so the boundary token stays with the page, and loads the page again under the loop guard.
    * - 400
      - An intent that did not validate, such as a zone no name in the batch declares, a bad origin, or a zone named on a dynamic page body.
+       `What a refusal does`_ states the reaction of the runtime.
    * - 403 without an envelope
      - A guard denial, an access rule of the page, or a CSRF failure served outside the shaping path.
-       On a mutation the runtime stays in place and fires ``partial:error`` with the status and body.
-       On a safe method it fires the same ``partial:error`` and then navigates fully.
+       `What a refusal does`_ states the reaction of the runtime.
    * - 404
      - The request named a form uid the action registry does not hold, or the page answered a zone GET with 404, such as a ``DObject`` row outside the scope.
-       On a safe method the runtime fires ``partial:error`` and then navigates fully, and on a mutation it stays in place after the event.
+       `What a refusal does`_ states the reaction of the runtime.
    * - 409
      - A version mismatch on a safe method, with an empty body.
        The runtime fully visits the URL the request was made against, which is the page that owns the zone rather than whatever the address bar holds.
@@ -565,12 +567,69 @@ Status codes
      - A tunneled request to an action that answers over HTTP only, or one that rotated or flushed the session.
        For the first nothing ran, and the client repeats the request over ``fetch``.
        For the second the runtime reloads the page, see :ref:`topics-forms-actions-transport`.
+   * - 429
+     - An overload, such as a zone read ``ROUTER["SHED"]`` sheds, with ``Retry-After``.
+       The page stays, and every poll, refresh, and prefetch waits for that time, or for a growing pause when the answer names none, five minutes at most.
+       A ``503`` holds them back the same way.
    * - 5xx
      - No envelope.
-       The runtime swaps nothing and fires ``partial:error``.
+       The runtime swaps nothing, fires ``partial:error``, and leaves the page in place.
 
-A page load no action of the visitor asked for runs under the loop guard, so a page never reloads itself without end.
-It covers a zone GET that answers with a non-envelope, a ``visit`` in the answer of a zone GET, an inline validation, or a background mutation, a refused action, a version mismatch, another release, and a refused boundary.
+.. _ref-partial-protocol-refusals:
+
+What a refusal does
+~~~~~~~~~~~~~~~~~~~
+
+A refusal here is a status from 400 whose body is no envelope.
+It fires ``partial:error`` with its status and body, the 409 of a version mismatch aside, and a mutation refused over HTTP leaves the page in place.
+The reaction to a refused GET depends on who asked for it.
+A GET of the visitor is a filter, a click on a pagination link, a layer link, or a ``fetch`` with a ``turn``.
+A background GET is a poll, a ``refresh``, a pagination sentinel, or a ``fetch`` without a ``turn``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 39 39
+
+   * - Status
+     - A GET of the visitor
+     - A background GET
+   * - 400, 403, 404, and any other 4xx
+     - The runtime loads the address of the request.
+       ``navigate: false`` keeps the page.
+     - The page stays.
+       A ``refresh`` and a sentinel stop asking, and a poll goes on with its next tick.
+   * - 409
+     - The runtime loads the address of the request, ``navigate: false`` included.
+     - The same.
+   * - 429, 5xx, a lost connection, and a timeout
+     - The page stays, and nothing asks again.
+     - The page stays.
+       A ``refresh`` and a sentinel in view ask again after a growing pause, and a poll goes on with its next tick.
+       Each of them waits for the ``Retry-After`` of a ``429`` or a ``503`` first, five minutes at most.
+   * - Any 4xx but 409 for the body of a layer
+     - The runtime loads the page of the layer.
+       For a ``429``, and when the loop guard or a later action keeps the page, the layer closes with the reason ``refused`` instead.
+       The page beneath it and its address come back then.
+     - A layer opened without a link, such as one the server opens, closes with the reason ``refused``.
+
+A page that prefers a reload to a stale zone asks for it in a listener.
+
+.. code-block:: javascript
+   :caption: static/site/refused.js
+
+   document.addEventListener("partial:error", ({ detail }) => {
+     if (detail.kind === "http" && detail.status === 403) location.reload();
+   });
+
+The request of a deferred boundary follows the rules of its token instead, see :doc:`/content/topics/boundaries/loading`.
+
+.. _ref-partial-protocol-loop-guard:
+
+The loop guard
+~~~~~~~~~~~~~~
+
+A page load that no action of the visitor asked for or that comes in place of an answer runs under the loop guard, so a page never reloads itself without end.
+It covers a refused GET of the visitor, a zone GET that answers with a non-envelope, a ``visit`` in the answer of a zone GET, an inline validation, or a background mutation, a refused action, a version mismatch, another release, and a refused boundary.
 A ``visit`` a stream sends runs outside the guard, so a server may move an unattended screen from page to page.
 
 The guard records the cause of each load in ``sessionStorage``, the address for a non-envelope or a ``visit`` and the expected version for a mismatch, and the page that load produces reads it as it boots.
@@ -592,6 +651,11 @@ Both carry ``data-next-key="<zone>-more"``, so an ``append`` merge swaps one for
 The ``<zone>-more`` zone is declared like any ``{% zone %}`` of the template, so a zone request names it beside the list zone.
 The runtime counts a zone request as a batch of the list only when its URL is the ``href`` of the link and its zones are exactly the ``data-next-target`` of the link.
 Any other request that names the same zones, a live filter among them, is an ordinary zone request that stamps no row, prunes nothing and writes no ``_restore``, whatever order it lists the zones in.
+
+A batch is never sent while such a request is about to replace the list, and :ref:`topics-partial-rendering-zones-order` states what the visitor sees.
+A sentinel whose batch gets no answer asks again after a growing pause of up to five minutes for as long as it stays in view.
+A refusal or a redirect ends that and leaves the link to a click.
+A clicked link asks once and takes the place of a request its sentinel has under way.
 
 ``{% more zone="<zone>" previous=<expr> %}label{% empty %}start{% endmore %}``, placed above the list, renders the zone ``<zone>-less`` the same way, with a visible link to the batch before the list.
 It defaults to ``merge="prepend"`` and ``mode="manual"``, so the earlier batch lands above the rows on a click and a page opened at the top never fetches on its own.
@@ -1084,6 +1148,7 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
    * - ``data-next-keep``
      - Any element
      - The morph leaves the node untouched, paired by id when present and by position otherwise.
+       A deferred component inside it keeps its content and a request already on its way, see :ref:`topics-boundaries-loading-zone-reload`.
    * - ``data-next-key``
      - List rows, repeated ``<form>``, ``{% more %}`` sentinel
      - The match key for the morph and for ``append`` dedup, falling back to ``id``.
@@ -1099,8 +1164,9 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
      - A container
      - Subscribe to a patch stream at the URL, over WebSocket when the server enables it and over ``EventSource`` otherwise.
    * - ``data-next-busy``
-     - Layer opener, layer zone container
-     - Written during a layer open on the opener link and the layer's zone container, alongside ``aria-busy="true"``.
+     - Zone, boundary wrapper, layer opener, layer zone container
+     - Written by the runtime while a request fills the element, and on the opener link during a layer open.
+       ``aria-busy="true"`` stands beside it except on a zone a poll or a ``refresh`` reloads.
        The submit double-click guard is the mutation lock held per page on screen, action, and ``data-next-key``, not this attribute.
    * - ``data-next-pending``
      - Action ``<form>``, its submit button
@@ -1148,7 +1214,7 @@ An ``AbortError`` never reaches this event.
    * - ``{kind: "timeout", url, error}``
      - An HTTP request that outlived its deadline and was aborted, so a mutation may have committed.
    * - ``{kind: "http", status, body}``
-     - A 5xx, a mutating reply that is not an envelope, or a 4xx a safe GET got without an envelope before the runtime navigates.
+     - A 5xx, a mutating reply that is not an envelope, or a 4xx a GET got without an envelope, see `What a refusal does`_.
    * - ``{kind: "parse", body, error}``
      - A malformed JSON body, a JSON body that is not an envelope, or a body a parse hook rejects.
    * - ``{kind: "op", op, error, target?}``

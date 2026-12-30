@@ -2,16 +2,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createZones } from "./zones";
 import type { ZonesFactory } from "./zones";
 import { CHUNK_ATTEMPTS, CHUNK_TIMEOUT } from "./chunks";
+import { createMore } from "./more";
 import {
+  VISIBLE,
+  batchOps,
   chunkModules,
+  filterHtml,
   flush,
+  listHtml,
+  listOps,
+  livePage,
   manualPollClock,
   manualVisibility,
+  moreHtml,
   resolved,
   submit,
   triggersOf,
   unloaded,
+  virtualClock,
+  zoneHtml,
 } from "./test-doubles";
+import type { LivePage } from "./test-doubles";
 import { createForms } from "./forms";
 import type { FormsFactory } from "./forms";
 import { createDiagnostics } from "./diagnostics";
@@ -21,6 +32,7 @@ import type { Clock, Outcome } from "./wire";
 
 // The captured request is exactly the shape the triggers hand their fetch seam.
 type Request = Parameters<TriggerDeps["fetch"]>[0];
+type End = Pick<Outcome, "status">;
 
 const LATE =
   '<div href="/late/" data-next-merge="append" data-next-target="late" ' +
@@ -843,9 +855,9 @@ describe("reveal retries and margins", () => {
     detach?.();
   });
 
-  function answering(statuses: string[]): {
+  function answering(statuses: End["status"][]): {
     sent: Request[];
-    fetch: (request: Request) => Promise<{ status: string }>;
+    fetch: (request: Request) => Promise<End>;
   } {
     const sent: Request[] = [];
     return {
@@ -858,17 +870,17 @@ describe("reveal retries and margins", () => {
   }
 
   function deferred(): {
-    fetch: (request: Request) => Promise<{ status: string }>;
+    fetch: (request: Request) => Promise<End>;
     sent: Request[];
-    answer: (status: string) => Promise<void>;
+    answer: (status: End["status"]) => Promise<void>;
   } {
     const sent: Request[] = [];
-    let resolve: (outcome: { status: string }) => void = () => undefined;
+    let resolve: (outcome: End) => void = () => undefined;
     return {
       sent,
       fetch: (request) => {
         sent.push(request);
-        return new Promise<{ status: string }>((done) => {
+        return new Promise<End>((done) => {
           resolve = done;
         });
       },
@@ -879,53 +891,43 @@ describe("reveal retries and margins", () => {
     };
   }
 
-  it("fires once while a failing element stays in view", async () => {
+  it.each<[string, () => Promise<End>]>([
+    ["fails", async () => ({ status: "error" })],
+    ["is dropped", async () => ({ status: "dropped" })],
+    ["rejects", () => Promise.reject(new Error("offline"))],
+  ])("goes again over one observer while its request %s", async (_name, end) => {
     const observer = viewObserver();
-    document.body.innerHTML = `${ZONE}></div>`;
-    const { sent, fetch } = answering(["error", "error"]);
-    const { triggers } = makeTriggers({ observer, fetch });
-    detach = triggers.install(document);
-    triggers.scan(document.body);
-    observer.show();
-    await flush();
-    observer.show();
-    observer.show();
-    await flush();
-    expect(sent).toHaveLength(1);
-    expect(observer.margins).toHaveLength(1);
-    expect(observer.live()).toBe(true);
-  });
-
-  it("fires again once a failed element leaves view and enters it again", async () => {
-    const observer = viewObserver();
+    const clock = virtualClock();
     document.body.innerHTML = `${ZONE} data-next-margin="100px 0px"></div>`;
-    const { sent, fetch } = answering(["error", "ok"]);
-    const { triggers } = makeTriggers({ observer, fetch });
+    const sent: Request[] = [];
+    const { triggers } = makeTriggers({
+      observer,
+      clock,
+      backoff: (_url, attempt = 0) => attempt * 1000,
+      fetch: (request) => {
+        sent.push(request);
+        return sent.length < 3 ? end() : Promise.resolve({ status: "ok" });
+      },
+    });
     detach = triggers.install(document);
     triggers.scan(document.body);
     observer.show();
     await flush();
+    await clock.advance(999);
+    observer.show();
+    expect(sent).toHaveLength(1);
+    await clock.advance(1);
+    expect(sent).toHaveLength(2);
     observer.hide();
+    await flush();
+    await clock.advance(5000);
+    expect(sent).toHaveLength(2);
     observer.show();
     await flush();
-    expect(sent).toHaveLength(2);
-    expect(sent[1]!.zone).toBe("late");
+    expect(sent).toHaveLength(3);
+    expect(sent[2]!.zone).toBe("late");
     expect(observer.margins).toEqual(["100px 0px"]);
     expect(observer.live()).toBe(false);
-  });
-
-  it("re-arms an element that left view during its failed request", async () => {
-    const observer = viewObserver();
-    document.body.innerHTML = `${ZONE}></div>`;
-    const { sent, fetch, answer } = deferred();
-    const { triggers } = makeTriggers({ observer, fetch });
-    detach = triggers.install(document);
-    triggers.scan(document.body);
-    observer.show();
-    observer.hide();
-    await answer("error");
-    observer.show();
-    expect(sent).toHaveLength(2);
   });
 
   it("sends nothing on a repeated entry report while a request is in flight", () => {
@@ -940,38 +942,6 @@ describe("reveal retries and margins", () => {
     observer.hide();
     observer.show();
     expect(sent).toHaveLength(1);
-  });
-
-  it("waits out a failure in view until the element leaves and returns", async () => {
-    const observer = viewObserver();
-    document.body.innerHTML = `${ZONE}></div>`;
-    const { sent, fetch, answer } = deferred();
-    const { triggers } = makeTriggers({ observer, fetch });
-    detach = triggers.install(document);
-    triggers.scan(document.body);
-    observer.show();
-    await answer("error");
-    observer.show();
-    expect(sent).toHaveLength(1);
-    observer.hide();
-    observer.show();
-    expect(sent).toHaveLength(2);
-  });
-
-  it("gives an entry made during a failed request its own attempt", async () => {
-    const observer = viewObserver();
-    document.body.innerHTML = `${ZONE}></div>`;
-    const { sent, fetch, answer } = deferred();
-    const { triggers } = makeTriggers({ observer, fetch });
-    detach = triggers.install(document);
-    triggers.scan(document.body);
-    observer.show();
-    observer.hide();
-    observer.show();
-    await answer("error");
-    expect(sent).toHaveLength(2);
-    await answer("ok");
-    expect(observer.live()).toBe(false);
   });
 
   it("stops watching an element removed while idle after a failure", async () => {
@@ -1025,10 +995,10 @@ describe("reveal retries and margins", () => {
     expect(stopped).toBe(1);
   });
 
-  it.each(["dropped", "invalid"])("stops a sentinel answered %s", async (status) => {
+  it("stops a sentinel an envelope answered, whatever it says of a form", async () => {
     const observer = viewObserver();
     document.body.innerHTML = `${SENTINEL}>more</a>`;
-    const { sent, fetch } = answering([status]);
+    const { sent, fetch } = answering(["invalid"]);
     const { triggers } = makeTriggers({ observer, fetch });
     detach = triggers.install(document);
     triggers.scan(document.body);
@@ -1036,27 +1006,6 @@ describe("reveal retries and margins", () => {
     await flush();
     expect(sent[0]!.headers?.["X-Next-Merge"]).toBe("append");
     expect(observer.live()).toBe(false);
-  });
-
-  it("re-arms a sentinel whose request rejects", async () => {
-    const observer = viewObserver();
-    document.body.innerHTML = `${ZONE}></div>`;
-    let sent = 0;
-    const { triggers } = makeTriggers({
-      observer,
-      fetch: async () => {
-        sent += 1;
-        throw new Error("offline");
-      },
-    });
-    detach = triggers.install(document);
-    triggers.scan(document.body);
-    observer.show();
-    await flush();
-    observer.hide();
-    observer.show();
-    await flush();
-    expect(sent).toBe(2);
   });
 
   it("stops watching an element removed while in flight", async () => {
@@ -1098,6 +1047,219 @@ describe("reveal retries and margins", () => {
     detach = triggers.install(document);
     triggers.scan(document.body);
     expect(observer.margins).toEqual(["200px", "50%", ""]);
+  });
+});
+
+describe("a list, its filter and its batches", () => {
+  const HTML = { "content-type": "text/html" };
+  let page: LivePage;
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/feed/");
+    page = livePage();
+  });
+
+  afterEach(() => {
+    page.partial._reset();
+    window.history.replaceState(null, "", "/");
+  });
+
+  const link = (): HTMLAnchorElement => document.querySelector("a")!;
+  const press = async (): Promise<void> => {
+    link().click();
+    await flush();
+  };
+  const reveal = (): Promise<void> => page.reveal(link());
+
+  it("drop a press beside a filter, whose list the next one pages", async () => {
+    page.show(listHtml("<p>all</p>", moreHtml(2)) + filterHtml());
+    await page.filter();
+    await press();
+    expect(page.gets()).toEqual(["GET /feed/?q=pear feed,feed-more"]);
+    expect(page.aborted()).toEqual([false]);
+    const next = moreHtml(2, "", "q=pear&");
+    await page.answer(page.sent[0]!, ...listOps("<p>pears</p>", next));
+    await press();
+    expect(page.gets()[1]).toBe("GET /feed/?q=pear&page=2 feed,feed-more");
+  });
+
+  it.each(["before", "during"])(
+    "page the filtered list by a sentinel met %s the filter",
+    async (when) => {
+      page.show(listHtml("<p>all</p>", moreHtml(2, VISIBLE)) + filterHtml());
+      if (when === "before") await reveal();
+      await page.filter();
+      if (when === "during") await reveal();
+      await page.answer(
+        page.last(),
+        ...listOps("<p>pears</p>", moreHtml(2, VISIBLE, "q=pear&")),
+      );
+      await reveal();
+      expect(page.gets().at(-1)).toBe("GET /feed/?q=pear&page=2 feed,feed-more");
+    },
+  );
+
+  it("go on by a sentinel in view once the filter it met fails", async () => {
+    page.show(listHtml("<p>all</p>", moreHtml(2, VISIBLE)) + filterHtml());
+    await page.filter();
+    await reveal();
+    expect(page.sent).toHaveLength(1);
+    await page.sent[0]!.reply(500, "boom", HTML);
+    await page.clock.advance(1_000);
+    expect(page.gets().slice(1)).toEqual(["GET /feed/?page=2 feed,feed-more"]);
+  });
+
+  it("take the list from a refresh, which follows with the link", async () => {
+    page.show(listHtml("<p>1</p>", moreHtml(2)));
+    await page.refresh("feed");
+    expect(page.gets()).toEqual(["GET /feed/ feed,feed-more"]);
+    await press();
+    expect(page.aborted()).toEqual([true, false]);
+    await page.answer(page.sent[1]!, ...batchOps("<p>2</p>", moreHtml(3)));
+    expect(page.gets()[2]).toBe("GET /feed/ feed,feed-more");
+    await page.answer(page.sent[2]!, ...listOps("<p>1!</p>", moreHtml(2)));
+    expect(page.text("feed")).toBe("1!");
+    expect(link().getAttribute("href")).toBe("/feed/?page=2");
+  });
+
+  it("land a batch whole ahead of the refresh that waits for it", async () => {
+    page.show(listHtml("<p>1</p>", moreHtml(2)));
+    await press();
+    await page.refresh("feed");
+    expect(page.sent).toHaveLength(1);
+    await page.answer(page.sent[0]!, ...batchOps("<p>2</p>", moreHtml(3)));
+    expect(page.text("feed")).toBe("12");
+    expect(page.gets()[1]).toBe("GET /feed/ feed,feed-more");
+  });
+
+  it("lose a batch whole to a filter of the list alone", async () => {
+    page.show(listHtml("<p>1</p>", moreHtml(2)));
+    await press();
+    void page.partial.fetch({ url: "/feed/?q=x", zone: "feed", turn: "zone" });
+    await flush();
+    expect(page.aborted()).toEqual([true, false]);
+  });
+
+  it.each([
+    ["append", "feed"],
+    ["prepend", "feed,feed-more"],
+  ])("drop a press to %s beside a filter of %s", async (merge, zone) => {
+    page.show(listHtml("<p>1</p>", moreHtml(2).replace("append", merge)));
+    void page.partial.fetch({ url: "/feed/?q=x", zone, turn: "zone" });
+    await flush();
+    await press();
+    expect(page.gets()).toEqual([`GET /feed/?q=x ${zone}`]);
+    expect(page.aborted()).toEqual([false]);
+  });
+
+  it("leave a press alone while the sentinel of its link waits to go again", async () => {
+    page.show(listHtml("<p>1</p>", moreHtml(2, VISIBLE)));
+    await reveal();
+    await page.sent[0]!.reply(500, "boom", HTML);
+    await press();
+    await page.clock.advance(5_000);
+    expect(page.sent).toHaveLength(2);
+    expect(page.aborted()).toEqual([false, false]);
+    await page.answer(page.sent[1]!, ...batchOps("<p>2</p>", moreHtml(3, VISIBLE)));
+    await page.clock.advance(5_000);
+    expect(page.sent).toHaveLength(2);
+    expect(page.text("feed")).toBe("12");
+  });
+
+  it("give the visitor who presses the link the place of its sentinel", async () => {
+    page.show(listHtml("<p>1</p>", moreHtml(2, VISIBLE)));
+    await reveal();
+    await press();
+    expect(page.aborted()).toEqual([true, false]);
+  });
+
+  it("are polled with the links of their own page", async () => {
+    page.show(
+      zoneHtml("feed", "<p>1</p>", 'data-next-poll="5000"') +
+        zoneHtml("feed-more", moreHtml(2)) +
+        zoneHtml("other-more", "") +
+        `<dialog data-next-dialog="layer:9">${zoneHtml("feed-less", "")}</dialog>`,
+    );
+    await page.clock.advance(5_000);
+    expect(page.gets()).toEqual(["GET /feed/ feed,feed-more"]);
+  });
+
+  it("give a second press the place of the first", async () => {
+    page.show(listHtml("<p>1</p>", moreHtml(2)));
+    await press();
+    await press();
+    expect(page.aborted()).toEqual([true, false]);
+    await page.answer(page.sent[1]!, ...batchOps("<p>2</p>", moreHtml(3)));
+    expect(page.text("feed")).toBe("12");
+  });
+
+  describe.each<[string, string]>([
+    ["alone", ""],
+    ["that writes the address", 'data-next-url="replace"'],
+    ["that prunes", 'data-next-prune="20"'],
+  ])("a sentinel %s", (_name, attrs) => {
+    beforeEach(() => {
+      if (attrs) createMore(page.kernel);
+      page.show(listHtml("<p>1</p>", moreHtml(2, `${VISIBLE} ${attrs}`)));
+    });
+
+    it("goes again after a growing pause while it fails in view", async () => {
+      await reveal();
+      for (const pause of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+        const { length } = page.sent;
+        await page.last().reply(503, "boom", HTML);
+        await page.clock.advance(pause / 2 - 1);
+        expect(page.sent).toHaveLength(length);
+        await page.clock.advance(pause / 2 + 1);
+        expect(page.sent).toHaveLength(length + 1);
+      }
+      await page.answer(page.last(), ...batchOps("<p>2</p>", moreHtml(3, attrs)));
+      expect(page.text("feed")).toBe("12");
+      await page.clock.advance(600_000);
+      expect(page.sent).toHaveLength(6);
+    });
+
+    it("waits out the pause of its server, also once it comes back", async () => {
+      await reveal();
+      const view = page.views.get(link())!;
+      view(false);
+      await page.sent[0]!.reply(503, "", { ...HTML, "Retry-After": "10" });
+      view(true);
+      await page.clock.advance(9_999);
+      expect(page.sent).toHaveLength(1);
+      await page.clock.advance(1);
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it("sends nothing out of view until it is seen again", async () => {
+      await reveal();
+      const view = page.views.get(link())!;
+      await page.sent[0]!.reply(500, "boom", HTML);
+      view(false);
+      await page.clock.advance(5_000);
+      expect(page.sent).toHaveLength(1);
+      view(true);
+      await flush();
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it("stops at a refusal and leaves the link to a press", async () => {
+      await reveal();
+      await page.sent[0]!.reply(403, "no", HTML);
+      await page.clock.advance(600_000);
+      expect(page.sent).toHaveLength(1);
+      expect(page.loads).toEqual([]);
+      expect(page.views.size).toBe(0);
+      await press();
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it("leaves a failed press to the visitor", async () => {
+      await press();
+      await page.sent[0]!.reply(500, "boom", HTML);
+      await page.clock.advance(600_000);
+      expect(page.sent).toHaveLength(1);
+    });
   });
 });
 
@@ -1426,17 +1588,17 @@ describe("zone polling", () => {
     }
   });
 
-  it("settles a refresh whose chunk fails and sends its GET on a later landing", async () => {
+  it("sends the GET of a refresh whose chunk failed on a later landing", async () => {
     document.body.innerHTML = '<div data-next-zone="t"></div>';
     document.head.innerHTML = "";
     const zones = unloaded<ZonesFactory>("zones");
     const { triggers, requests } = makeTriggers({ zones });
     for (let attempt = 0; attempt < CHUNK_ATTEMPTS; attempt += 1) {
-      const refreshed = triggers.refresh("t");
+      triggers.refresh("t");
       document.head.querySelector("script")!.dispatchEvent(new Event("error"));
-      await refreshed;
+      await flush();
     }
-    await triggers.refresh("t");
+    triggers.refresh("t");
     expect(zones.tags()).toBe(0);
     expect(requests).toEqual([]);
     zones.land(createZones);
@@ -2070,7 +2232,7 @@ describe("the defer chunk", () => {
     const observer = manualObserver();
     const { triggers } = makeTriggers({ observer });
     document.body.innerHTML = `${WRAPPER}data-next-defer="visible"></div>`;
-    const send = vi.fn(() => Promise.resolve({ status: "ok" }));
+    const send = vi.fn(() => Promise.resolve<End>({ status: "ok" }));
     triggers.watch(document.getElementById("b-1")!, send);
     expect(send).not.toHaveBeenCalled();
     observer.reveal();
@@ -2082,14 +2244,30 @@ describe("the defer chunk", () => {
     const { triggers } = makeTriggers({ observer });
     document.body.innerHTML = `${WRAPPER}data-next-defer="visible"></div>`;
     const el = document.getElementById("b-1")!;
-    const first = vi.fn(() => Promise.resolve({ status: "ok" }));
-    const second = vi.fn(() => Promise.resolve({ status: "ok" }));
+    const first = vi.fn(() => Promise.resolve<End>({ status: "ok" }));
+    const second = vi.fn(() => Promise.resolve<End>({ status: "ok" }));
     triggers.watch(el, first);
     triggers.watch(el, second);
     expect(observer.margins).toHaveLength(2);
     observer.show();
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the watch of an element past the end of the one it replaced", async () => {
+    const observer = viewObserver();
+    const { triggers } = makeTriggers({ observer });
+    document.body.innerHTML = `${WRAPPER}data-next-defer="visible"></div>`;
+    const el = document.getElementById("b-1")!;
+    let end: (outcome: End) => void = () => undefined;
+    triggers.watch(el, () => new Promise<End>((resolve) => (end = resolve)));
+    observer.show();
+    triggers.watch(el, () => undefined);
+    end({ status: "ok" });
+    await flush();
+    expect(observer.live()).toBe(true);
+    triggers._reset();
+    expect(observer.live()).toBe(false);
   });
 });
 

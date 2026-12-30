@@ -184,7 +184,11 @@ class TestWebSocket:
             assert sample("next_realtime_streams_open", transport="ws") == 1
             assert await communicator.send_up(PULSE_TOPIC, "nudge") is None
             await communicator.disconnect()
-        assert len(published) == 1
+        (message,) = published.messages
+        envelope = PartialEnvelope.from_envelope(message.envelope)
+        assert envelope.ops == [
+            {"op": "refresh", "zone": REALTIME_TOTALS_ZONE, "within": 1000}
+        ]
         assert sample("next_realtime_upstream_events_total", name="nudge") == 1
         assert sample("next_realtime_messages_published_total", family="obs") == 1
         assert sample("next_realtime_streams_open", transport="ws") == 0
@@ -374,7 +378,9 @@ class TestRealtimePage:
         assert response["Location"] == "/realtime/"
         (message,) = published.messages
         envelope = PartialEnvelope.from_envelope(message.envelope)
-        assert envelope.ops == [{"op": "refresh", "zone": REALTIME_TOTALS_ZONE}]
+        assert envelope.ops == [
+            {"op": "refresh", "zone": REALTIME_TOTALS_ZONE, "within": 1000}
+        ]
         assert sample("next_realtime_messages_published_total", family="obs") == 1
 
     @pytest.mark.django_db(transaction=True)

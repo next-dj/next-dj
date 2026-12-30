@@ -1,7 +1,9 @@
 """The request-bound patch envelope builder and its PatchResponse."""
 
 import logging
+import reprlib
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import (
@@ -25,9 +27,11 @@ from next.assets.assets import default_kinds
 from next.assets.collector import default_placeholders
 from next.assets.manager import get_asset_manager
 from next.assets.runtime import RESERVED_PAYLOAD_KEYS, html_finish
+from next.conf.durations import duration_ms, parse_duration
 from next.conf.router import router_enabled
 from next.deps import render_dep_cache
 from next.diagnostics import FailureLog, type_name
+from next.errors import DurationError
 from next.forms.origin import (
     OriginMatch,
     form_origin,
@@ -47,7 +51,7 @@ from next.pages.visits import Visit, render_visit
 from next.ports import marked_zones
 from next.seeding import JS_CONTEXT_KEY, JS_SERIALIZERS_KEY
 from next.serializers import BUILTIN
-from next.utils import redirect_or_fallback
+from next.utils import redirect_or_fallback, text_of
 
 from . import keys
 from .envelope import Asset, Envelope, FormMeta, Patch
@@ -99,6 +103,7 @@ if TYPE_CHECKING:
 _failures = FailureLog(logging.getLogger(__name__))
 
 _SEE_OTHER = 303
+_SHORTEST_WINDOW = "1ms"
 _SAFE_METHODS = frozenset({"GET", "HEAD"})
 _NO_STORE = "private, no-store"
 _META_SOURCE = "Patches.meta"
@@ -263,6 +268,19 @@ def _added_kwargs(
         )
         raise ValueError(msg)
     return {**given, **added}
+
+
+def _window_ms(within: object) -> int:
+    """Return the window of a refresh in whole milliseconds, from a `"1s"` text."""
+    text = text_of(within)
+    with suppress(DurationError):
+        if parse_duration(text) >= parse_duration(_SHORTEST_WINDOW):
+            return duration_ms(text)
+    msg = (
+        "Patches.refresh(within=...) takes text with a unit, like '1s' or '500ms', "
+        f"from {_SHORTEST_WINDOW} up to one day, got {reprlib.repr(within)}."
+    )
+    raise DurationError(msg)
 
 
 def _is_reserved_event(name: str) -> bool:
@@ -600,10 +618,15 @@ class Patches:
         self._ops.append(Patch(op="remove", target=address))
         return self
 
-    def refresh(self, *, zone: "Text") -> "Patches":
-        """Ask the client to refetch the named zone with its own cookies."""
-        name = as_text("Patches.refresh(zone=...)", zone)
-        self._ops.append(Patch(op="refresh", extras={keys.ZONE: name}))
+    def refresh(self, *, zone: "Text", within: str | None = None) -> "Patches":
+        """Ask the client to refetch the named zone with its own cookies.
+
+        The refreshes of a zone inside one `within` window, as `"1s"`, share a GET.
+        """
+        extras: dict[str, Any] = {keys.ZONE: as_text("Patches.refresh(zone=...)", zone)}
+        if within is not None:
+            extras[keys.WITHIN] = _window_ms(within)
+        self._ops.append(Patch(op="refresh", extras=extras))
         return self
 
     def context(self, **names: object) -> "Patches":

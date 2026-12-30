@@ -71,6 +71,7 @@ A second copy of a bundle installs nothing.
 
 The budget is the reason a feature lands in a chunk rather than in the core.
 The CI step compresses each bundle with gzip and fails when one passes its budget, and raising a budget is a decision for the review, not a fix for a red job.
+The order of answers stays in the core, since a filter, a batch of rows, and a form reply cross on pages that never load the zones chunk.
 
 Adding a protocol constant
 --------------------------
@@ -126,7 +127,7 @@ ESLint refuses ``location.assign``, ``location.replace``, ``location.reload``, a
    The leave of an action marked ``over`` waits for none.
 
 ``act.refuse(cause, href, looped)``
-   Loads what the server answered in place of the action, the target of a refused ``visit``, or the redirect or the other release a GET with a ``turn`` meets.
+   Loads what the server answered in place of the action, the target of a refused ``visit``, or the redirect, the refusal, or the other release a GET with a ``turn`` meets.
    It waits until no action is open and yields, for the deadline of a request, to the leave of a session that ended and to a leave the browser made by itself after the action began.
    Any other leave under way, an earlier download included, does not hold it, and a later action that moved the page drops it.
 
@@ -144,6 +145,11 @@ ESLint refuses ``location.assign``, ``location.replace``, ``location.reload``, a
 
 ``leaving()``
    Tells whether a leave has begun within the deadline of a request, a native one included, so the router sends the next visit as a document.
+
+``keeps(cause)``
+   Tells whether the loop guard would keep the page.
+   The wire reads it into ``leaving`` of the ``Outcome`` for a load no action asked for.
+   For one an action asked for it takes what ``act.leave`` and ``act.refuse`` return, ``false`` when the page is known to stay.
 
 ``heal(cause)``
    Forgets a cause, so the page may load for it again.
@@ -166,6 +172,32 @@ A ``visit`` marked ``refused`` leaves through ``act.refuse``, and through ``once
 
 A safe request opens an action only when it carries a ``turn``, which the trigger of a click or a filter sets and a poll, a sentinel, and a ``refresh`` operation leave out.
 The ``mutation`` handler never hears of it, so it stops no visit.
+A refused GET loads the page only through the action it opened, so one without a ``turn`` ends in ``partial:error`` alone, and so does every ``429``.
+The ``409`` of another release loads the page for any GET, through ``once`` when it opened no action.
+
+.. _internals-client-runtime-claims:
+
+The order of answers
+--------------------
+
+``next/client/claims.ts`` orders everything that writes a zone.
+``step()`` of ``protocol.ts`` is a counter that every request, every write, and every refresh advances, so two moments compare without a clock.
+
+A GET claims its zones before it leaves, and ``open`` decides whether it takes them, yields, or runs beside a stream.
+Every answer then tells ``landed`` which nodes it wrote whole and which containers it changed in part, between the last operation and the mount pass.
+``landed`` takes the zone from the claims that lost and keeps for each zone of each page on screen the moment its answer was asked for.
+For the reply of an action that moment is when the action left, so a zone goes back in the order when an older reply writes it, in whole or in part.
+An invalid form and an inline validation change no order.
+A reply ends the background GETs of a zone it wrote whole, a background GET ends older background GETs and the streams of older GETs whose page already shows, a GET of the visitor or a script ends every older GET, and a page in place of the last one ends them all.
+The whole page behind a prefetched shell and the fresh render behind an older snapshot land as a background GET.
+
+``zones.ts`` keeps the moment of the last refresh per zone name.
+A zone is owed a GET while the answer it shows was asked for before that moment, so nothing has to clear the mark, and any answer that is new enough pays it.
+Only a refresh calls for a GET, and answers that cross without one call for none.
+``pay`` records the moment for an answer that changed nothing, such as a refusal, and ``unanswered`` of ``protocol.ts`` tells such an answer from a failure.
+The sentinels and the ``visible`` boundaries read the same function in ``watch`` of ``triggers.ts``.
+
+:ref:`topics-partial-rendering-zones-order` states the rules as a page meets them.
 
 .. _internals-client-runtime-click-order:
 

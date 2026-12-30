@@ -226,6 +226,8 @@ A streamed partial response that ends that way fires ``partial:error`` of kind `
 A chunk applies through the same pipeline as any envelope, so ``partial:before-apply`` and ``partial:applied`` fire for it.
 ``partial:before-apply`` lists in ``boundaries`` the wrappers the envelope touches, and its ``hold()`` returns a release function, holding the ops of this envelope and every later one until it is called, so an exit animation finishes first.
 ``partial:settled`` fires after each request and each batch of chunks, with the ``zones`` and ``boundaries`` it settled and its ``status``.
+A ``refresh`` of a zone whose answer still streams goes out once the first frame is on the page, and the stream fills the zone until the newer answer lands.
+A poll tick waits for the end of the stream.
 See :doc:`/content/ref/client` for the payloads.
 
 .. code-block:: javascript

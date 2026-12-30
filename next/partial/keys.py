@@ -57,6 +57,9 @@ VALID: Final = "valid"
 ERRORS: Final = "errors"
 
 ZONE: Final = "zone"
+WITHIN: Final = "within"
+"""The field of a `refresh` op, the ms whose refreshes of one zone share a GET."""
+
 BOUNDARY: Final = "boundary"
 SLOT: Final = "slot"
 """The morph target naming the slot of one layout by its id, a range between markers."""
@@ -275,5 +278,6 @@ __all__ = [
     "VALID",
     "VALIDATE_ATTR",
     "VERSION",
+    "WITHIN",
     "ZONE",
 ]

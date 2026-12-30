@@ -297,6 +297,23 @@ def _sse_refresh() -> GoldenCase:
     )
 
 
+def _sse_refresh_within() -> GoldenCase:
+    envelope = (
+        Patches.versioned("9f3c2e1b")
+        .refresh(zone="poll-results", within="1.5s")
+        .envelope()
+    )
+    return GoldenCase(
+        name="sse_refresh_within",
+        envelope=envelope,
+        description=(
+            "An SSE fan-out event of a busy topic: one refresh naming in whole "
+            "milliseconds the window whose messages share a zone GET."
+        ),
+        version="9f3c2e1b",
+    )
+
+
 def _result_form_visit() -> GoldenCase:
     envelope = Envelope(
         version="9f3c2e1b",
@@ -369,6 +386,7 @@ GOLDEN_CASES = [
     _layer_oob_list(),
     _append_page(),
     _sse_refresh(),
+    _sse_refresh_within(),
     _result_form_visit(),
     _context_merge(),
     _meta_head(),
@@ -523,3 +541,9 @@ class TestGoldenFixtureShape:
         assert [op["op"] for op in data["ops"]] == ["refresh"]
         assert data["ops"][0]["zone"] == "poll-results"
         assert data["request_id"] == "r9"
+
+    def test_sse_refresh_within_envelope_carries_the_window_in_ms(self) -> None:
+        data = _envelope_data(_sse_refresh_within())
+        assert data["ops"] == [
+            {"op": "refresh", "zone": "poll-results", "within": 1500}
+        ]

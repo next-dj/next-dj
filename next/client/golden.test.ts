@@ -18,6 +18,7 @@ import {
   PROTOCOL,
   isBusy,
   markBusy,
+  none,
   stamped,
 } from "./protocol";
 import { frames } from "./reader";
@@ -254,7 +255,10 @@ describe("golden fixtures apply to the DOM", () => {
     expect(dispatched.some((d) => d.event === "partial:error")).toBe(false);
   });
 
-  it("sse_refresh re-GETs the named zone over the refresh seam", () => {
+  it.each([
+    ["sse_refresh", "r9", undefined],
+    ["sse_refresh_within", undefined, 1500],
+  ])("%s re-GETs the named zone over the refresh seam", (name, id, within) => {
     const refresh = vi.fn();
     const applier = applierOf({
       dispatch: () => undefined,
@@ -262,12 +266,12 @@ describe("golden fixtures apply to the DOM", () => {
       document,
       refresh,
     });
-    const meta = readMeta("sse_refresh");
+    const meta = readMeta(name);
     const envelope: Envelope = applier.apply(
       JSON.parse(readEnvelopeBytes(meta.envelope_file)),
     );
-    expect(envelope.request_id).toBe("r9");
-    expect(refresh).toHaveBeenCalledWith("poll-results");
+    expect(envelope.request_id).toBe(id);
+    expect(refresh).toHaveBeenCalledWith("poll-results", within);
   });
 
   it("context_merge feeds the serialized values into the client context", () => {
@@ -301,7 +305,7 @@ describe("layer golden fixtures apply through the layer stack", () => {
         factory({
           fire,
           ...layerSeams,
-          fetch: async () => undefined,
+          fetch: async () => none("ok"),
           document,
           dialog: noopDialog(),
           navigation,

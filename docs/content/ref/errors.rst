@@ -12,7 +12,8 @@ An exception that belongs to one subsystem lives in that subsystem's ``errors`` 
 None of those page errors is a configuration error, so they subclass ``Exception``, ``TypeError``, and ``ValueError`` rather than the Django one, and :doc:`pages` documents all of them.
 
 ``InvalidDirsError`` is raised by ``classify_dirs_entries`` for a ``DIRS`` value that is no sequence of trees, which covers a bare string, because iterating a string would split it into one entry per character.
-``DurationError`` is a ``ValueError`` that ``parse_duration`` of ``next.conf.durations`` raises for a duration that is no number of seconds or ``"2s"`` literal from zero up to one day, and each reader of a duration setting or option turns it into its own error.
+``DurationError`` is a ``ValueError`` that ``parse_duration`` of ``next.conf.durations`` raises for a duration that is no number of seconds or ``"2s"`` literal from zero up to one day.
+A reader of a duration setting or of an option of a declaration or a tag turns it into its own error, while ``Patches.refresh(within=...)`` raises it as it is, see :ref:`ref-partial-values`.
 ``AsyncCallableError`` is raised when an action handler, a form hook, or a form factory is ``async def``, and when a ``render``, a context callable, or a metadata callable is an async generator, and carries the ``role``, the described ``subject``, and ``generator``, which is true for an async generator.
 
 Further classes of ``next.errors`` report a backend the shared loader cannot turn into a class.

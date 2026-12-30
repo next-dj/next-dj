@@ -1,3 +1,4 @@
+import reprlib
 from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
@@ -17,6 +18,7 @@ from next.assets.manager import get_asset_manager
 from next.assets.runtime import html_finish
 from next.deps import ContextReads
 from next.diagnostics import degraded, watch_degraded
+from next.errors import DurationError
 from next.pages import ld
 from next.pages.errors import PageMetadataShapeError
 from next.pages.metadata import Metadata, resolve_metadata
@@ -533,6 +535,86 @@ class TestPatchesBuilder:
 
     def test_a_request_free_builder_needs_no_versioned_sugar(self) -> None:
         assert Patches(None, version="9f3c").envelope().version == "9f3c"
+
+
+class TestRefreshWindow:
+    """`refresh` takes its window as text with a unit and sends whole milliseconds."""
+
+    @pytest.mark.parametrize("asked", [{}, {"within": None}], ids=["bare", "none"])
+    def test_a_refresh_without_a_window_carries_the_zone_alone(self, asked) -> None:
+        envelope = Patches(None).refresh(zone="feed", **asked).envelope()
+        assert envelope.ops[0].as_dict() == {"op": "refresh", "zone": "feed"}
+
+    @pytest.mark.parametrize(
+        ("within", "ms"),
+        [
+            pytest.param("1s", 1000, id="seconds"),
+            pytest.param("1.5s", 1500, id="decimal-seconds"),
+            pytest.param("500ms", 500, id="milliseconds"),
+            pytest.param("01s", 1000, id="leading-zero"),
+            pytest.param("1ms", 1, id="one-millisecond"),
+            pytest.param("0.001s", 1, id="one-millisecond-in-seconds"),
+            pytest.param("1.4ms", 1, id="rounded-down-to-one"),
+            pytest.param("1.0004s", 1000, id="rounded-down"),
+            pytest.param("1.0006s", 1001, id="rounded-up"),
+            pytest.param("86400s", 86_400_000, id="one-day"),
+            pytest.param("86400000ms", 86_400_000, id="one-day-in-milliseconds"),
+        ],
+    )
+    def test_a_window_travels_in_whole_milliseconds(self, within: str, ms: int) -> None:
+        envelope = Patches(None).refresh(zone="feed", within=within).envelope()
+        wire = envelope.ops[0].as_dict()
+        assert wire == {"op": "refresh", "zone": "feed", "within": ms}
+        assert type(wire["within"]) is int
+
+    @pytest.mark.parametrize(
+        "within",
+        [
+            pytest.param(1, id="integer"),
+            pytest.param(0.25, id="float"),
+            pytest.param(0, id="zero-integer"),
+            pytest.param(True, id="boolean"),
+            pytest.param(["1s"], id="list"),
+            pytest.param("", id="empty"),
+            pytest.param("1", id="no-unit"),
+            pytest.param("s", id="no-amount"),
+            pytest.param("soon", id="word"),
+            pytest.param("0s", id="zero-seconds"),
+            pytest.param("0ms", id="zero-milliseconds"),
+            pytest.param("0.0s", id="zero-decimal"),
+            pytest.param("0.4ms", id="rounded-down-to-zero"),
+            pytest.param("0.9ms", id="short-of-a-millisecond"),
+            pytest.param("-1s", id="negative"),
+            pytest.param("+1s", id="signed"),
+            pytest.param("1 s", id="inner-space"),
+            pytest.param(" 1s", id="leading-space"),
+            pytest.param("1s ", id="trailing-space"),
+            pytest.param("1s\n", id="trailing-newline"),
+            pytest.param("1S", id="upper-case-seconds"),
+            pytest.param("500MS", id="upper-case-milliseconds"),
+            pytest.param(".5s", id="no-leading-digit"),
+            pytest.param("1.s", id="no-trailing-digit"),
+            pytest.param("1,5s", id="decimal-comma"),
+            pytest.param("1e3ms", id="exponent"),
+            pytest.param("1_000ms", id="digit-separator"),
+            pytest.param("\u0663s", id="non-ascii-digit"),
+            pytest.param("1m", id="minutes"),
+            pytest.param("1h", id="hours"),
+            pytest.param("1s500ms", id="two-units"),
+            pytest.param("86401s", id="above-a-day"),
+            pytest.param("86400.0004s", id="above-a-day-by-a-fraction"),
+            pytest.param("9" * 400 + "s", id="infinite"),
+        ],
+    )
+    def test_any_other_window_is_refused_at_the_call(self, within) -> None:
+        patches = Patches(None)
+        with pytest.raises(DurationError) as caught:
+            patches.refresh(zone="feed", within=within)
+        assert str(caught.value) == (
+            "Patches.refresh(within=...) takes text with a unit, like '1s' or '500ms', "
+            f"from 1ms up to one day, got {reprlib.repr(within)}."
+        )
+        assert patches.envelope().ops == ()
 
 
 def _meta(title: str | None, **rest: str | None) -> dict[str, object]:

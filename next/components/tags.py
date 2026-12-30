@@ -732,8 +732,8 @@ class ComponentNode(ComponentTagNode):
     def _site_key(self, context: template.Context) -> str:
         """Return the key of this call site, an included one counted by its render.
 
-        A template included twice holds one node, so each render past the first adds
-        how many renders of the node came before it in the response.
+        A template included twice holds one node, so each render past the first adds how
+        many came before it. The client knows the call by the part ahead of the count.
         """
         known = self._known()
         if not known.key:
@@ -745,9 +745,7 @@ class ComponentNode(ComponentTagNode):
         slot = (_ORDINAL, self)
         count = seen.get(slot, 0)
         seen[slot] = count + 1
-        if not count:
-            return known.key
-        return stable_key(self._anchor(), f"{self.index}.{count}")
+        return f"{known.key}.{count}" if count else known.key
 
     def _boundary_key(self, context: template.Context) -> str:
         """Return the stable key, with the keyed row around a loop call appended."""

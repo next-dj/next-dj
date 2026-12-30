@@ -395,8 +395,10 @@ describe("the generation guard", () => {
     return new PlainWire({
       fetch,
       dispatch: () => undefined,
-      onEnvelope: (raw) =>
-        Promise.resolve({ envelope: raw as Envelope, ok: true, nodes: touched }),
+      onEnvelope: (raw, { landed }) => {
+        landed!(touched, []);
+        return Promise.resolve({ envelope: raw as Envelope, ok: true });
+      },
       csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
       timeout: () => 0,
       layers: () => basePageOnly({ resolveZone: zoneIn }),
@@ -410,26 +412,26 @@ describe("the generation guard", () => {
       }),
     );
 
-  it("drops a chunk inside a zone a failed reload claimed", async () => {
+  it("applies a chunk inside a zone a failed reload left as it was", async () => {
     document.body.innerHTML = `<div data-next-zone="z">${wrapperHtml("b-1")}</div>`;
-    const { boundaries, events } = harness();
+    const { boundaries } = harness();
     boundaries.drain();
     const failing = wire(() => Promise.reject(new TypeError("offline")));
     await failing.fetch({ url: "/p/", zone: "z" });
-    push(fill("b-1", "stale"));
+    push(fill("b-1", "fresh"));
     frame();
-    expect(text("b-1")).toBe("loading b-1");
-    expect(events("partial:settled")).toEqual([
-      { zones: [], boundaries: ["b-1"], status: "dropped" },
-    ]);
+    expect(text("b-1")).toBe("fresh");
   });
 
-  it("applies a chunk inside a zone whose poll is in flight", () => {
+  it.each([
+    ["poll", true],
+    ["reload", false],
+  ])("applies a chunk inside a zone whose %s is in flight", (_name, background) => {
     document.body.innerHTML = `<div data-next-zone="z">${wrapperHtml("b-1")}</div>`;
     const { boundaries } = harness();
     boundaries.drain();
     const pending = wire(() => new Promise<Response>(() => undefined));
-    void pending.fetch({ url: "/p/", zone: "z", background: true });
+    void pending.fetch({ url: "/p/", zone: "z", background });
     push(fill("b-1", "fresh"));
     frame();
     expect(text("b-1")).toBe("fresh");
@@ -450,7 +452,8 @@ describe("the generation guard", () => {
     document.body.innerHTML = `<div data-next-zone="z">${wrapperHtml("b-1")}</div>`;
     const { boundaries, events } = harness();
     boundaries.drain();
-    await wire(answered).fetch({ url: "/p/", zone: "z" });
+    const zone = document.querySelector("[data-next-zone]")!;
+    await wire(answered, [zone]).fetch({ url: "/p/", zone: "z" });
     const first = document.getElementById("b-1")!;
     first.outerHTML = wrapperHtml("b-1");
     expect(document.getElementById("b-1")).not.toBe(first);
@@ -466,26 +469,12 @@ describe("the generation guard", () => {
     shell("b-1");
     const { boundaries, events } = harness();
     boundaries.drain();
-    const reloaded = wire(answered);
-    await reloaded.fetch({ url: "/p/", boundaries: [document.getElementById("b-1")!] });
+    const boundary = document.getElementById("b-1")!;
+    await wire(answered, [boundary]).fetch({ url: "/p/", boundaries: [boundary] });
     push(fill("b-1", "stale"));
     frame();
     expect(text("b-1")).toBe("loading b-1");
     expect(events("partial:before-apply")).toEqual([]);
-    expect(events("partial:settled")).toEqual([
-      { zones: [], boundaries: ["b-1"], status: "dropped" },
-    ]);
-  });
-
-  it("drops a chunk inside a zone whose reload is in flight", () => {
-    document.body.innerHTML = `<div data-next-zone="z">${wrapperHtml("b-1")}</div>`;
-    const { boundaries, events } = harness();
-    boundaries.drain();
-    const pending = wire(() => new Promise<Response>(() => undefined));
-    void pending.fetch({ url: "/p/", zone: "z" });
-    push(fill("b-1", "stale"));
-    frame();
-    expect(text("b-1")).toBe("loading b-1");
     expect(events("partial:settled")).toEqual([
       { zones: [], boundaries: ["b-1"], status: "dropped" },
     ]);
@@ -589,7 +578,7 @@ describe("frame batching", () => {
       },
       loadJs: () => undefined,
       stale: () => false,
-      renew: () => undefined,
+      renew: () => true,
     };
     const { boundaries, events } = harness({ assets });
     boundaries.drain();
@@ -816,7 +805,7 @@ describe("nested boundaries", () => {
       },
       loadJs: () => undefined,
       stale: () => false,
-      renew: () => undefined,
+      renew: () => true,
     };
     const { boundaries, events } = harness({ assets });
     boundaries.drain();
@@ -853,7 +842,7 @@ describe("nested boundaries", () => {
       },
       loadJs: () => undefined,
       stale: () => false,
-      renew: () => undefined,
+      renew: () => true,
     };
     const { boundaries } = harness({ assets });
     boundaries.drain();
@@ -882,7 +871,7 @@ describe("nested boundaries", () => {
       },
       loadJs: () => undefined,
       stale: () => false,
-      renew: () => undefined,
+      renew: () => true,
     };
     const { boundaries, events } = harness({ assets });
     boundaries.drain();

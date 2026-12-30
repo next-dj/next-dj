@@ -11,15 +11,18 @@ import type {
 import { focusable } from "./events";
 import type { Left } from "./drain";
 import type { Kernel } from "./kernel";
-import { ORDER_ADOPT, ORDER_STAMP } from "./kernel";
+import { ORDER_ADOPT, ORDER_CAPTURE, ORDER_STAMP } from "./kernel";
 import {
   ATTR_ADOPTED,
   ATTR_BOUNDARY,
+  ATTR_BOUNDARY_KEY,
   ATTR_BUSY,
   ATTR_CARRIER,
   ATTR_DEFER,
+  ATTR_DIALOG,
   ATTR_ERROR,
   ATTR_FETCH,
+  ATTR_KEY,
   ATTR_PREFIX,
   ATTR_RETRY,
   ATTR_STATE,
@@ -37,11 +40,17 @@ import {
   streaming,
 } from "./protocol";
 import type { PageUrl } from "./protocol";
+import type { Sent } from "./triggers";
 import type { Outcome, WireRequest } from "./wire";
 
 const WRAPPER = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}]`;
 // What a request can fetch on its own, a wrapper by its token or a zone by its name.
 const ADDRESSED = `${WRAPPER},[${ATTR_ZONE}]`;
+const IDLE = `[${ATTR_STATE}=idle]`;
+const MANUAL = `[${ATTR_BOUNDARY}][${ATTR_DEFER}=manual]`;
+// One the visitor has asked for, ready once filled and loading on its way.
+const PRESSED = `${MANUAL}:not(${IDLE})`;
+const NAMES = [ATTR_KEY, ATTR_ZONE, ATTR_DIALOG];
 
 export type DeferHost = Pick<
   Kernel,
@@ -53,7 +62,7 @@ export type DeferHost = Pick<
   | "abort"
   | "leave"
   | "once"
-  | "backoff"
+  | "calm"
 >;
 
 type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
@@ -66,9 +75,19 @@ type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
 const statusOf = ({ error, envelope }: Outcome): number =>
   !envelope && error?.kind === "http" ? error.status : 0;
 
-const rearm = ({ error }: Outcome): { status: string } => ({
-  status: error !== undefined && error.kind !== "http" ? "error" : "ok",
-});
+// The way down to a boundary, the same over two renders. Each element on it goes by its
+// name, else by its tag, and a wrapper never by its id, which every render draws anew.
+const placeOf = ({ parentElement: up }: Element): string =>
+  up
+    ? placeOf(up) +
+      " " +
+      (NAMES.map((name) => up.getAttribute(name)).find(Boolean) ??
+        ((!up.hasAttribute(ATTR_BOUNDARY) && up.id) || up.tagName))
+    : "";
+// The call a boundary comes from, without the count its key adds for each render of an
+// included template, which moves as rows come and go.
+const callOf = (el: Element): string =>
+  String(el.getAttribute(ATTR_BOUNDARY_KEY)).replace(/^([^.:]*)\.\d+/, "$1");
 
 export function createDefer(
   kernel: DeferHost,
@@ -80,7 +99,8 @@ export function createDefer(
   const trips = new WeakMap<Element, string>();
   const retried = new WeakSet<Element>();
   const queues = new WeakMap<Element, string>();
-  let halted = false;
+  // The boundaries the visitor has asked for, read ahead of the ops that may replace one.
+  let pressed = new Set<string>();
 
   // A 409 or an expired token needs a fresh page, which reloads no second time.
   const reloadOnce = (looped?: () => void): void =>
@@ -139,7 +159,7 @@ export function createDefer(
     if (status === 409) reloadOnce();
     const forbid = (): void => el.setAttribute(ATTR_ERROR, "forbidden");
     if (status === 403) {
-      if (auto) reloadOnce(forbid);
+      if (auto && !el.matches(MANUAL)) reloadOnce(forbid);
       else forbid();
     }
     return outcome;
@@ -174,16 +194,11 @@ export function createDefer(
   // no sooner than the overload breaker of its origin allows, so no stampede follows.
   function incomplete(el: Element): void {
     const target = el.closest(ADDRESSED);
-    if (halted || target === null || retried.has(target)) return;
+    if (target === null || retried.has(target)) return;
     retried.add(target);
-    const url = partial.layers.urlFor(target);
-    const later = (): void => {
-      const wait = kernel.backoff(url);
-      if (halted) return;
-      if (wait > 0) setTimeout(later, wait);
-      else void request(target, true);
-    };
-    setTimeout(later, kernel.backoff(url, 1));
+    void kernel
+      .calm(partial.layers.urlFor(target), 1, listening.signal)
+      .then((over) => void (over && request(target, true)));
   }
 
   // A navigation that lands twice morphs a boundary in place under the id of the new
@@ -195,7 +210,45 @@ export function createDefer(
     trips.set(el, trip);
     requeue(el);
     if (mode === "load") load(el);
-    if (mode === "visible") kernel.watch(el, () => request(el, true).then(rearm));
+    if (mode === "visible") kernel.watch(el, () => see(el));
+  }
+
+  // The watch sends again what nothing answered, unless a press has filled the boundary
+  // meanwhile. An envelope is an answer whatever its status, and a newer request stands
+  // in for the one it dropped.
+  function see(el: Element): Sent {
+    if (el.getAttribute(ATTR_STATE) === "ready") return;
+    return request(el, true).then((outcome) =>
+      outcome.envelope || outcome.status === "dropped" ? none("ok") : outcome,
+    );
+  }
+
+  // The manual boundaries that match by their call and place, without the ones that share
+  // both with any other one, as nothing tells those apart.
+  function manual(selector: string): [name: string, el: Element][] {
+    const all = new Map<string, Element | null>();
+    for (const el of doc.querySelectorAll(MANUAL)) {
+      const name = callOf(el) + placeOf(el);
+      all.set(name, all.has(name) ? null : el);
+    }
+    return [...all].flatMap(([name, el]) =>
+      el?.matches(selector) ? [[name, el]] : [],
+    );
+  }
+
+  // Every name is spelled out over the whole page, so only an op about to change what the
+  // visitor has asked for pays for it.
+  function capture(targets: readonly Element[]): void {
+    const held = targets.some((target) => matching(target, PRESSED).length);
+    pressed = new Set(held ? manual(PRESSED).map(([name]) => name) : []);
+  }
+
+  // Ask again for what the visitor saw, unless the answer brought another page.
+  function askAgain({ envelope }: Applied): void {
+    const ops = envelope.ops as readonly BoundaryOp[];
+    if (!pressed.size || ops.some(({ target }) => target?.slot ?? target?.body)) return;
+    for (const [name, el] of manual(IDLE))
+      if (pressed.has(name)) void request(el, true);
   }
 
   function eachBoundary(
@@ -254,13 +307,16 @@ export function createDefer(
     else void request(wrapper);
   }
 
-  // The harness tears the chunk down between cases, a page keeps it armed.
-  TEST: listening.signal?.addEventListener("abort", () => (halted = true));
   doc.addEventListener("click", onClick, listening);
   kernel.hook("before", ORDER_ADOPT, (detail) => eachBoundary(detail, carry));
-  kernel.hook("applied", ORDER_STAMP, (applied) => eachBoundary(applied, stamp));
+  // Past the hook of a reload, which puts the live nodes back ahead of the ops.
+  kernel.hook("ops", ORDER_CAPTURE, capture);
+  kernel.hook("applied", ORDER_STAMP, (applied) => {
+    eachBoundary(applied, stamp);
+    askAgain(applied);
+  });
   kernel.serve("fetch", (el) => request(el));
-  partial.onMount(`${WRAPPER}[${ATTR_STATE}=idle]`, activate);
+  partial.onMount(WRAPPER + IDLE, activate);
   matching(doc, `[${ATTR_ERROR}=incomplete]`).forEach(incomplete);
   return incomplete;
 }

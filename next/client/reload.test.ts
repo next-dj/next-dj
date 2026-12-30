@@ -813,8 +813,8 @@ describe("a zone that a pagination link adds rows to", () => {
   const rows = () =>
     [...document.querySelectorAll("ul > li")].map((li) => li.textContent);
 
-  function filter(): void {
-    void runtime.partial.fetch({ url: "/feed/?q=a", zone: "feed" });
+  function filter(background = false): void {
+    void runtime.partial.fetch({ url: "/feed/?q=a", zone: "feed", background });
   }
 
   async function batch(): Promise<void> {
@@ -835,8 +835,8 @@ describe("a zone that a pagination link adds rows to", () => {
     await lands();
   });
 
-  it("keeps its rows as a batch takes over before the delay of a filter", async () => {
-    filter();
+  it("keeps its rows as a batch takes over before the delay of a poll", async () => {
+    filter(true);
     await vi.advanceTimersByTimeAsync(100);
     await batch();
     expect(aborted).toBe(true);
@@ -845,9 +845,9 @@ describe("a zone that a pagination link adds rows to", () => {
     await lands();
   });
 
-  it("puts its rows back as a batch takes over from a filter that shows", async () => {
+  it("puts its rows back as a batch takes over from a poll that shows", async () => {
     const [first] = document.querySelectorAll("ul > li");
-    filter();
+    filter(true);
     await vi.advanceTimersByTimeAsync(150);
     expect(rows()).toEqual(["Loading"]);
     await batch();

@@ -241,6 +241,19 @@ describe("stamp", () => {
     expect([stamped(outer), stamped(inner)]).toEqual([first + 1, first + 1]);
     document.body.innerHTML = "";
   });
+
+  it("looks no further up than a kept node, which a morph passes over", () => {
+    document.body.innerHTML =
+      '<div id="outer"><div id="kept" data-next-keep><p id="inner"></p></div></div>';
+    const [outer, kept, inner] = ["outer", "kept", "inner"].map(
+      (id) => document.getElementById(id)!,
+    );
+    stamp(outer!);
+    expect([stamped(kept!), stamped(inner!)]).toEqual([0, 0]);
+    stamp(kept!);
+    expect([stamped(kept!), stamped(inner!)]).toEqual([now(), now()]);
+    document.body.innerHTML = "";
+  });
 });
 
 describe("the router headers", () => {

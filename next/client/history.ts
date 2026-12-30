@@ -16,8 +16,10 @@ import {
   LOADING,
   blank,
   matching,
+  nameOf,
+  zonesIn,
 } from "./protocol";
-import type { Rest } from "./protocol";
+import type { Moment, Rest } from "./protocol";
 import type { HistoryHost, Turn } from "./router";
 import { createSwap, persist, retire, sheets, slice } from "./swap";
 
@@ -64,6 +66,9 @@ interface Snapshot {
   sheets: string[];
   context: Record<string, unknown>;
   at: number;
+  // The last moment of the requests the page answers for, and the zones it still owed.
+  moment: Moment;
+  owed: string[];
 }
 
 // The scroll offsets of one entry, the window first and each scroll region after it.
@@ -221,9 +226,23 @@ export function createHistory(
       sheets: sheets(),
       context: Object.fromEntries(context),
       at: unfilled(host, bounds) ? 0 : Date.now(),
+      moment: host.now(),
+      owed: zonesIn(...between(bounds))
+        .filter((zone) => host.owes(zone))
+        .map(nameOf),
     });
     for (const old of snapshots.keys())
       if (snapshots.size > bound()) snapshots.delete(old);
+  };
+
+  // The zones around a restored slot that a page shown since has written, or has a GET on
+  // its way for, which ends here as it would bring what that page shows.
+  const strays = (bounds: Bounds, since: Moment): string[] => {
+    const inside = zonesIn(...between(bounds));
+    return zonesIn(doc.body)
+      .filter((el) => !inside.includes(el))
+      .filter((el) => host.claims().evict(el) || host.stamped(el) > since)
+      .map(nameOf);
   };
 
   // The boundaries a fresh restore fetches again, read once it lands behind any apply.
@@ -268,7 +287,8 @@ export function createHistory(
       const saved = snapshots.get(to);
       const bounds = saved && host.region(saved.target);
       if (!saved || !bounds) return undefined;
-      const { chain, target, content, rests, title, sheets: kept, context, at } = saved;
+      const { chain, target, content, rests, title, sheets: kept } = saved;
+      const { context, at, moment, owed } = saved;
       const fresh = Date.now() - at < (host.settings().prefetch_ttl ?? 30) * 1000;
       if (keep) store(from, target, bounds);
       const current = host.chain();
@@ -296,12 +316,18 @@ export function createHistory(
           before,
           owner,
           styled: true,
+          // A stale copy owes nothing, as the fresh render on its way brings it all.
+          landed: host
+            .claims()
+            .landed({ kind: "page", at: fresh ? moment : host.now() }),
           // Read before the persisted nodes return, as those never left the page.
           done: ({ ok }) => {
             const again = fresh && ok ? revived(bounds) : [];
             placePersisted();
             const fetch = host.served("fetch");
             for (const el of again) if (el.isConnected) void fetch?.(el);
+            const zones = fresh && ok ? [...owed, ...strays(bounds, moment)] : [];
+            if (zones.length) partial.refresh(zones.join());
           },
         },
       );

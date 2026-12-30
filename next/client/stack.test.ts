@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BeforeApply } from "./apply";
 import { createLayers } from "./layers";
 import type { DialogAdapter, Layers, LayersFactory, PopStateAdapter } from "./layers";
+import { none } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
 import { fireOf, layerSeams, navigationOf, unloaded } from "./test-doubles";
@@ -29,7 +30,7 @@ function build() {
   const fired: string[] = [];
   const popped = vi.fn();
   const navigate = vi.fn<(href: string) => void>();
-  const fetch = vi.fn(() => Promise.resolve());
+  const fetch = vi.fn(() => Promise.resolve(none("ok")));
   const stack = createStack({
     fire: fireOf((event) => fired.push(event)),
     chunk,

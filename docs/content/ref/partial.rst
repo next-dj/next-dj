@@ -207,6 +207,10 @@ A lazy string becomes text in the language active at that moment, and a later ch
    * - URL
      - ``href``, the ``url`` of ``add_asset``, a ``page`` named by its URL, and ``fallback``.
      - A string or a lazy string, such as one from ``page_reverse_lazy``.
+   * - Duration
+     - The ``within`` of ``refresh``.
+     - Text with a unit, such as ``"1s"``, ``"1.5s"``, or ``"500ms"``, from one millisecond up to one day, and ``None`` for no window.
+       A number raises :class:`~next.errors.DurationError` as any other value does, since a script would read it as milliseconds.
    * - Value
      - The ``detail`` of ``event``, the ``result`` of ``layer_close``, the payload of ``op``, and the values of ``context`` and ``morph(zone=, context=)``.
      - What ``JSON_SERIALIZER`` writes, see :ref:`ref-serializers-values`.
@@ -417,10 +421,11 @@ It is a ``PermissionDenied``, so the form and action path answers it with a 403.
 ``meta()`` raises it too when the fold runs an inherited metadata callable of an origin page that denies the request.
 ``LayerHrefWithoutZoneError`` is raised when a layer seeds an ``href`` but names no ``zone=`` to load it into, so the builder refuses the layer instead of opening an empty one on the client.
 ``OriginUnavailableError`` is raised when a builder operation needs a page origin but the request has none, as with ``Patches(None)`` or a GET stream request.
-Use ``refresh`` or ``event`` for stream and background messages.
+Use ``refresh`` or ``event`` for stream and background messages, see :ref:`topics-realtime-window` for the ``within`` of a ``refresh`` that comes in a burst.
 Its subclass ``RelativeHrefError`` in ``next.partial.errors`` is raised when ``push_url``, ``replace_url``, ``morph_url``, ``layer_open``, or ``redirect`` takes a relative href on a request other than GET or HEAD that posts no origin page.
 A POST resolves a relative href against the page the form was rendered on, and a GET resolves it against the request URL.
 ``PatchValueError`` is raised when a ``Patches`` method is given an argument the envelope cannot carry, see :ref:`ref-partial-values`.
+A ``within`` outside its notation raises :class:`~next.errors.DurationError` instead.
 ``UndeclaredReadError`` is raised under ``DEBUG`` or ``NEXT_FRAMEWORK["STRICT_LOADING"]`` when a zone render reads a key whose context callable the render left out, because a node of the zone reads more than its class declares.
 It carries the ``key``, the ``zones`` of the render, and the ``step``, the name of the callable that provides the key, see :ref:`topics-context-zone-render`.
 

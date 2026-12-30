@@ -1,6 +1,7 @@
 // The fill queue of a streamed answer. Each fill settles one boundary, and the fills that
 // wait apply as envelopes sized to a time budget, so one task stays short.
 
+import type { Landed } from "./claims";
 import type { Kernel } from "./kernel";
 import {
   ATTR_DIGEST,
@@ -38,6 +39,7 @@ export type DrainHost = Pick<
 >;
 
 export interface Batching {
+  landed?: Landed | undefined;
   /** Whether a boundary changed under the stream, so its fill must not land. */
   stale: (el: Element) => boolean;
   /** The boundaries still loading that the end of the stream marks incomplete. */
@@ -95,7 +97,7 @@ function unpack(fill: Fill): Fill {
 
 export function createDrain(
   kernel: DrainHost,
-  { stale, scope, live, settled, idle, left }: Batching,
+  { landed: tell, stale, scope, live, settled, idle, left }: Batching,
 ): Take {
   const queue: Fill[] = [];
   // Nested fills whose parent has not landed yet, retried with every batch.
@@ -191,6 +193,7 @@ export function createDrain(
       },
       {
         isCurrent: live,
+        landed: tell,
         done: ({ ok, nodes, stale: lost }) => {
           applying -= 1;
           const kept = lost ? undefined : nodes;

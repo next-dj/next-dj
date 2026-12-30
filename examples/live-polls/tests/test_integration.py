@@ -517,7 +517,10 @@ class TestBroadcastReceiver:
         assert events[0].kwargs["topic"] == f"poll:{poll.pk}"
         message = events[0].kwargs["message"]
         assert [patch.op for patch in message.envelope.ops] == ["refresh"]
-        assert message.envelope.ops[0].extras["zone"] == "poll-results"
+        assert message.envelope.ops[0].extras == {
+            "zone": "poll-results",
+            "within": 1000,
+        }
         event = events[1].kwargs["message"].envelope.ops[0]
         assert event.op == "event"
         assert event.extras["name"] == "poll:votes"

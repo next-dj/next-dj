@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Applier, HistoryAdapter } from "./apply";
 import { createLayers } from "./layers";
 import type { PopStateAdapter } from "./layers";
-import { pageKey, pageOf } from "./protocol";
+import { none, pageKey, pageOf } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
 import type { Navigation } from "./navigation";
@@ -93,8 +93,8 @@ describe("the commit phase", () => {
       build: (factory) =>
         factory({
           fire,
-          fetch: async (request) =>
-            void applier.apply(
+          fetch: async (request) => {
+            applier.apply(
               envelope([
                 {
                   op: "morph",
@@ -107,7 +107,9 @@ describe("the commit phase", () => {
                 owner: new URL(request.url, location.href).pathname,
                 page: pageOf(request.from),
               },
-            ),
+            );
+            return none("ok");
+          },
           ...layerSeams,
           document,
           dialog: { open: () => () => undefined },

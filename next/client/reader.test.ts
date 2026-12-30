@@ -653,7 +653,7 @@ describe("cancelling a stream", () => {
     const sent = h.load();
     source.send(HELLO + opening("b-1") + patch("b-1", "stale"));
     await flush();
-    h.wire.sweep(document.body);
+    h.wire.claims.sweep(document.body);
     await expect(sent).resolves.toEqual({ status: "dropped", applied: false });
     expect(source.cancel).toHaveBeenCalled();
     frame();
@@ -673,7 +673,7 @@ describe("cancelling a stream", () => {
     const sent = h.load();
     source.send(HELLO + opening("b-1") + patch("b-1", "stale") + end("complete"));
     await flush();
-    h.wire.sweep(document.body);
+    h.wire.claims.sweep(document.body);
     await expect(sent).resolves.toMatchObject({ status: "dropped" });
     frame();
     expect(text("b-1")).toBe("loading b-1");
@@ -708,7 +708,7 @@ describe("cancelling a stream", () => {
       },
       loadJs: () => undefined,
       stale: () => false,
-      renew: () => undefined,
+      renew: () => true,
     };
     const h = harness({ assets });
     const source = body();
@@ -728,7 +728,7 @@ describe("cancelling a stream", () => {
     );
     await flush();
     frame();
-    h.wire.sweep(document.body);
+    h.wire.claims.sweep(document.body);
     await expect(sent).resolves.toMatchObject({ status: "dropped" });
     loaded();
     expect(text("b-1")).toBe("loading b-1");

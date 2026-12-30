@@ -206,6 +206,7 @@ Typing ``ban`` debounces for 300 ms, then sends one zone GET.
 The runtime syncs the address bar with ``history.replaceState`` so the URL stays shareable.
 The address is written only while the form sits on the page its action names, so a form kept across a navigation, as one inside ``data-next-persist`` is, leaves the address of the next page alone.
 A new keystroke aborts the in-flight GET, an aborted request does not reach ``partial:error``, and an answer of the older GET that still arrives is discarded.
+A filter that meets a ``429``, a ``5xx``, or a lost connection leaves the list and the page in place, while any other ``4xx`` loads the address of the filter, see :ref:`ref-partial-protocol-refusals`.
 Each ``data-next-key`` on a row keeps the morph stable as the list changes.
 
 .. _topics-partial-rendering-filter:
@@ -330,6 +331,8 @@ The server reads the merge intent and answers with one ``append`` patch per zone
 Dedup by ``data-next-key`` replaces the old link with the new one and guards against duplicate rows under a race.
 The response varies on the partial headers, ``X-Next-Merge`` among them, so a shared cache never hands an append envelope to a client that asked for a morph, see :ref:`topics-partial-rendering-reference-vary`.
 Changing the search query morphs both zones, which resets the accumulated list on its own.
+A batch still on its way is dropped then, and none leaves before the filtered list is there, so no row of the old list reaches the new one.
+A sentinel whose request got no answer asks again after a growing pause for as long as it stays in view.
 The runtime tells the two apart by the link alone, as a request counts as a page of the list only when its URL is the ``href`` of the link and its zones are exactly the ``catalog-results,catalog-results-more`` of its ``data-next-target``.
 The filter form may therefore list the same zones in any order beside others, and its request neither stamps rows nor prunes them nor writes ``_restore`` into the address.
 ``mode="manual"`` drops the ``data-next-defer="visible"`` attribute and leaves the same link click-driven, which gives button pagination from the same code.
@@ -396,7 +399,7 @@ The vote page wraps its results in a zone and connects the negotiated stream end
    <div data-next-stream="/polls/{{ poll.pk }}/stream/"></div>
 
 The ``poll_chart`` component, its Vue island, and the vote signal receiver come from ``examples/live-polls``, see :doc:`/content/misc/examples`.
-The vote signal publishes a ``refresh`` patch through ``next.realtime.publish`` after the transaction commits.
+The vote signal publishes a ``refresh`` patch through ``next.realtime.publish`` after the transaction commits, with ``within="1s"`` since votes come in bursts, see :ref:`topics-realtime-window`.
 The framework adds the originating request id to the envelope, so the initiating tab drops its echo after its POST response already updated the zone.
 Every other subscriber executes ``refresh`` and re-fetches the zone through its own guarded page request and cookies.
 The stream never broadcasts one user's HTML to another.

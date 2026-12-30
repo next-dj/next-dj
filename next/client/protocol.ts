@@ -12,8 +12,11 @@ import {
   ATTR_ERROR,
   ATTR_STATE,
   ATTR_STREAMED,
+  ATTR_ZONE,
   HEADER_ROUTER,
   MAX_POLL_MS,
+  MERGE_APPEND,
+  MERGE_PREPEND,
   MIN_POLL_MS,
 } from "./protocol.gen";
 import type { Outcome } from "./wire";
@@ -103,12 +106,28 @@ export const ATTR_TRANSITION = "data-next-transition";
 /** A boundary still waiting for its content, a literal so a chunk drops ATTR_STATE. */
 export const LOADING = "[data-next-state=loading]";
 
+declare const ORDERED: unique symbol;
+
+/** A place in the order of requests, answers and refreshes, never a time in ms. */
+export type Moment = number & { readonly [ORDERED]: true };
+
+/** The moment ahead of every other, of what was rendered with the document. */
+export const NEVER = 0 as Moment;
+
 let tick = 0;
-const stamps = new WeakMap<Element, number>();
-export const stamp = (el: Element): void => void stamps.set(el, ++tick);
-export const stamped = (el: Element | null): number =>
-  el ? Math.max(stamps.get(el) ?? 0, stamped(el.parentElement)) : 0;
-export const now = (): number => tick;
+const stamps = new WeakMap<Element, Moment>();
+/** The next moment of the clock that orders requests, answers and refreshes. */
+export const step = (): Moment => ++tick as Moment;
+export const now = (): Moment => tick as Moment;
+export const stamp = (el: Element): void => void stamps.set(el, step());
+/** The last change of an element or around it, up to the node a morph passes over. */
+export const stamped = (el: Element | null): Moment =>
+  (el
+    ? Math.max(
+        stamps.get(el) ?? 0,
+        el.hasAttribute(ATTR_KEEP) ? 0 : stamped(el.parentElement),
+      )
+    : 0) as Moment;
 
 export const streaming = (doc: Document): boolean =>
   doc.querySelector(`[${ATTR_STREAMED}]`) !== null;
@@ -204,6 +223,21 @@ export function faultOf({ status, error }: Outcome): string | null | undefined {
   if (status !== "error") return null;
   return error?.kind === "timeout" || error?.kind === "network" ? error.kind : "error";
 }
+
+/**
+ * Whether a request ended with no answer, so what sent it sends it again after a pause.
+ *
+ * A refusal is an answer, and so is one that asks the page to leave, even if it stays.
+ */
+export const unanswered = ({
+  status,
+  error,
+  leaving,
+}: Pick<Outcome, "status" | "error" | "leaving">): boolean =>
+  leaving === undefined &&
+  (status === "dropped" ||
+    (status === "error" &&
+      !(error?.kind === "http" && error.status < 500 && error.status !== 429)));
 
 /** The transport a request may ride, `any` letting a POST go over the open socket. */
 export type WireTransport = "http" | "any";
@@ -367,6 +401,22 @@ export function matching(root: ParentNode, selector: string): Element[] {
   return root instanceof Element && root.matches(selector) ? [root, ...found] : found;
 }
 
+/** The zones among the given nodes and inside them. */
+export const zonesIn = (...roots: ParentNode[]): Element[] =>
+  roots.flatMap((root) => matching(root, `[${ATTR_ZONE}]`));
+
+/** The name of an element known to be a zone. */
+export const nameOf = (zone: Element): string => String(zone.getAttribute(ATTR_ZONE));
+
+/** The names of a comma-joined list, each once. */
+export const listed = (names: string | null | undefined): string[] => [
+  ...new Set((names ?? "").split(",").flatMap((name) => name.trim() || [])),
+];
+
+/** Whether an answer of this merge adds rows, so the list it goes to stays as it is. */
+export const addsRows = (merge: string | undefined): boolean =>
+  merge === MERGE_APPEND || merge === MERGE_PREPEND;
+
 /**
  * The dialog of a layer by the name the stack gives it, no dialog a page marked itself.
  *
@@ -391,9 +441,7 @@ export const mime = (response: Response): string =>
 
 /** Whether the router header of a response lists the given directive. */
 export const says = (response: Response | undefined, word: string): boolean =>
-  (response?.headers.get(HEADER_ROUTER) ?? "")
-    .split(",")
-    .some((token) => token.trim() === word);
+  listed(response?.headers.get(HEADER_ROUTER)).includes(word);
 
 export function blank(
   data: Record<string, unknown>,

@@ -278,7 +278,9 @@ A response with a streamed body has sent its ``200`` before a boundary fails, so
      - ``next.defer`` at ``WARNING``
      - ``boundary_settled``, ``page_stream_closed`` with ``shed``
    * - A router prefetch or a safe zone read while the queue is behind
-     - Nothing for a prefetch, the click loads the page, and a retry after ``Retry-After`` for a zone read
+     - Nothing for a prefetch, and the click loads the page.
+       A zone read leaves the page in place.
+       A ``refresh``, a pagination sentinel in view, and a poll ask again once ``Retry-After`` has passed, five minutes at most, and a filter only when the visitor does.
      - None
      - ``zone_shed``
    * - A stream that outran ``DEADLINE`` plus ``WRITE_GRACE``

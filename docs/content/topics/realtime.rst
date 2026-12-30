@@ -384,7 +384,7 @@ On the first ``hello`` with a nonzero sequence, the client revalidates the page'
 A frame whose ``seq`` skips ahead in the same epoch is a gap, and a frame or hello whose epoch differs from the cursor resets the cursor to the new position.
 A change from the empty epoch of a topic that was never published at ``hello`` is contiguous when the frame's ``seq`` is ``1`` and a gap when it is higher.
 Either case requests every zone the document holds at that moment, an open layer included, in one guarded GET per page with a comma-separated ``X-Next-Zone`` header.
-A newer gap takes the zones over from a GET still in flight.
+A zone another GET is about to fill is asked for once that GET ends, see :ref:`topics-partial-rendering-zones-refresh`.
 The gap check runs before the client drops its own echo, so an echoed frame cannot hide a lost one.
 
 Each page view applies its own guards and cookies.
@@ -403,23 +403,57 @@ Client disconnect also does not roll back a completed mutation or stop a synchro
 What a publication costs
 ------------------------
 
-A ``refresh`` costs one zone GET per open subscriber tab that shows the zone, so the zone traffic of a topic is its subscriber count times its publication rate.
+A ``refresh`` costs at most one zone GET per page on screen that shows the zone, and the retries of a GET that failed.
+A layer counts as a page of its own, so a tab that shows the zone in a layer and beneath it sends one GET for each.
+The zone traffic of a topic is therefore bounded by the pages its subscribers have on screen times its publication rate, the retries aside.
 Several zones of one page refreshed by one publication share a GET.
-A layer and the page beneath it that both show the zone send one GET each.
+
 A tab whose page has no such zone sends nothing.
-It keeps the name, and sends the GET once a layer, a streamed boundary, or a navigation brings the zone.
+It keeps the name, and sends the GET when a layer, a streamed boundary, or a navigation brings a render of the zone older than the message.
 Each GET runs the access rule, the guards, and the context of the page as a visit does, which is the price of never sending one visitor's HTML to another.
 
-The client sends the GET as the frame arrives, with no jitter and no delay.
-A random delay would make every tab show the change late to soften a burst that only a large topic causes.
+The client sends the GET as the frame arrives, with no random delay.
+Such a delay would make every tab show the change late to soften a burst that only a large topic causes.
 The server sheds that burst instead, as the end of this section describes.
-A newer refresh of the same zone in one tab takes the zone over from the GET still in flight.
-That GET is cancelled once it holds no other zone, although the server may already be rendering it.
+
+A message that arrives while the GET of the zone is in flight waits for its answer.
+The messages that wait share the GET that follows, so a page sends one GET per round trip at most, and the last message always brings one.
+A GET that fails goes out again after a growing pause, and :ref:`topics-partial-rendering-zones-refresh` states every rule of a refresh.
 A hidden tab holds no stream and fetches nothing until it shows again, see `Known limitations`_.
+
+.. _topics-realtime-window:
+
+A window for messages that come in a burst
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``within`` on a ``refresh`` is the time in which the messages of one zone share a GET in each tab.
+
+.. code-block:: python
+   :caption: rooms/realtime.py
+
+   from next.partial import Patches
+   from next.realtime import publish
+
+   def announce_visit() -> None:
+       publish("visitors", Patches(None).refresh(zone="visitors", within="1s"))
+
+The first message sends its GET at once, and the window runs from that GET.
+The messages that arrive inside it wait for its end and share one GET, so the last one is never lost.
+A ``refresh`` without ``within`` goes at once, takes the waiting one along, and starts the window anew.
+When the messages of one zone name different windows, the shortest one still waiting counts.
+
+``within`` takes text with a unit, such as ``"1s"``, ``"1.5s"``, or ``"500ms"``, from one millisecond up to one day.
+Any other value, a number included, raises :class:`~next.errors.DurationError` at the call.
+``Next.partial.refresh(zone, { within })`` takes the same text in a script and throws a ``TypeError`` for any other value.
+The window belongs to the tab, so the broker still delivers every message, and a resync takes no window.
+
+Lower the cost
+~~~~~~~~~~~~~~
 
 These choices lower the cost.
 
 - Publish once per change set, after a bulk update rather than once per row.
+- Give the ``refresh`` of a busy topic a ``within`` window.
 - Give a topic the narrowest audience, such as one room rather than every room, so a publication reaches only the pages that show the change.
 - Refresh the smallest zone that shows the change.
 - Return ``None`` from ``transform`` for a subscriber whose page the change does not touch, which costs it a ``next-skip`` frame and no GET.

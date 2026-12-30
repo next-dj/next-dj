@@ -326,6 +326,7 @@ UNRECORDED = {
     ("morph_zone", "context"): "the `context` of `morph()`",
     ("morph_zone", "overrides"): "the `overrides` of `morph()`",
     ("redirect", "external"): "a flag that chooses the check of the URL",
+    ("refresh", "within"): "a duration, recorded as whole milliseconds",
     ("versioned", "request"): "the request the builder is bound to",
 }
 EXEMPT = {
