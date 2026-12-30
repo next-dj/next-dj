@@ -1,8 +1,11 @@
+import time
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import time_machine
 from django.contrib import messages
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.core.exceptions import BadRequest, PermissionDenied, ValidationError
@@ -16,6 +19,7 @@ from next.pages.access import PageRefusal
 from next.pages.visits import Visit
 from next.partial import ZoneRenderResult
 from next.partial.headers import CONTENT_TYPE, VALIDATE
+from next.partial.render import render_zone
 from next.partial.shaping import outcomes as outcomes_module
 from next.partial.shaping.morph import messages_watched
 from next.testing import NextClient, envelope_of
@@ -239,6 +243,20 @@ class TestWizardAdvanceShipsZoneAssetsAndContext:
         context_ops = [op for op in envelope.ops if op["op"] == "context"]
         assert context_ops == [{"op": "context", "data": {"progress": 42}}]
 
+    def test_the_reply_counts_from_the_start_of_its_render(
+        self, next_client: NextClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with time_machine.travel(datetime.now(UTC), tick=False) as clock:
+            began = time.time_ns() // 1_000_000
+
+            def render(*args: object, **kwargs: object) -> ZoneRenderResult:
+                clock.shift(5)
+                return render_zone(*args, **kwargs)
+
+            monkeypatch.setattr(outcomes_module, "render_zone", render)
+            response = _advance_identity(next_client, partial="wizard-zone")
+        assert response.json()["rendered"] == began
+
 
 @pytest.mark.django_db()
 class TestWizardAdvanceWholePage:
@@ -295,6 +313,19 @@ def test_a_visitor_sent_back_reads_why_in_a_toast(tmp_path: Path, partial) -> No
         assert 'value="/order/name/"' in html
         assert 'name="name"' in html
         assert tab.open("/order/name/").messages == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_zone_of_the_next_step_brings_its_links(tmp_path: Path) -> None:
+    with wizard_site(tmp_path):
+        body = tmp_path / "order" / "[step]" / "template.djx"
+        link = '{% more zone="steps" next=2 %}More{% endmore %}'
+        body.write_text(body.read_text() + link)
+        first = Tab("order_wizard").open("/order/name/")
+        answer = first.post(name="a", partial="steps")
+    envelope = envelope_of(answer)
+    assert envelope.zone_targets() == ["steps", "steps-more"]
+    assert 'name="size"' in envelope.html_for_zone("steps")
 
 
 @pytest.mark.django_db(transaction=True)

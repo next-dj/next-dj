@@ -280,7 +280,7 @@ A response with a streamed body has sent its ``200`` before a boundary fails, so
    * - A router prefetch or a safe zone read while the queue is behind
      - Nothing for a prefetch, and the click loads the page.
        A zone read leaves the page in place.
-       A ``refresh``, a pagination sentinel in view, and a poll ask again once ``Retry-After`` has passed, five minutes at most, and a filter only when the visitor does.
+       A ``refresh``, a pagination sentinel in view, and a poll ask again once ``Retry-After``, five minutes at most, and a random extra have passed, and a filter only when the visitor does.
      - None
      - ``zone_shed``
    * - A stream that outran ``DEADLINE`` plus ``WRITE_GRACE``

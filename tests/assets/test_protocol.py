@@ -44,6 +44,7 @@ class TestGeneratedModule:
         assert found["CHUNK_TEMPLATE"] == keys.CHUNK_TEMPLATE
         assert found["CHUNK_END"] == keys.CHUNK_END
         assert found["ATTR_ACTION"] == wire.ACTION_ATTR
+        assert found["ATTR_ASKS"] == keys.ASKS_ATTR
         assert found["ATTR_CONSENTED"] == keys.CONSENTED_ATTR
         assert found["REFUSAL_HTTP_ONLY"] == "http_only"
         assert found["MIN_POLL_MS"] == MIN_POLL_MS

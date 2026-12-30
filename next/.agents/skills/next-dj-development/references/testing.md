@@ -98,7 +98,6 @@ def test_zone_request_returns_the_list(next_client, admin_user) -> None:
     Note.objects.create(title="Groceries", owner=admin_user)
     next_client.force_login(admin_user)
     envelope = envelope_of(next_client.get_zones("/", "note-list"))
-    assert envelope.op_verbs() == ["morph"]
     assert "Groceries" in envelope.html_for_zone("note-list")
 
 def test_partial_create_patches_the_list(next_client, admin_user) -> None:

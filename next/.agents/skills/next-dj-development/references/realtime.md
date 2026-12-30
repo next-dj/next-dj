@@ -129,7 +129,7 @@ def render(request: HttpRequest, note: DObject[Note]) -> TopicStream:
 
 - `authorize` is a synchronous module-level function that returns exactly `True` to grant the topic. A truthy object or a coroutine denies it.
 - A topic name holds ASCII letters, digits, `_`, `.`, `:` and `-`, at most 200 characters, and does not start with `next:`. Build it from a primary key.
-- Choose the narrowest audience. A `refresh` costs up to one zone request per subscribed tab that shows the zone, another one when a modal of that tab shows it too, and a retry after a failure, so one topic per note is cheaper and safer than one topic for all notes.
+- Choose the narrowest audience. A `refresh` costs up to one zone request per subscribed tab that shows the zone, another one when a modal of that tab shows it too or a form of that tab was on its way, one for each deferred component inside it, and a retry after a failure, so one topic per note is cheaper and safer than one topic for all notes.
 
 ## Publish from anywhere
 

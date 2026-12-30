@@ -151,6 +151,8 @@ Second it indexes the zones of that template with ``zones_of(template, page_path
 Third it reduces the requested names to the declared ones that may render on their own, deduplicated in request order.
 A zone whose ``ZoneInfo.standalone`` is ``False``, one under a ``{% has_perm %}``, an ``{% if %}``, or a ``{% for %}``, or in the body of a component whose template reaches a ``{% has_perm %}``, is dropped as if it were undeclared.
 An undeclared name is dropped, so one stale name in a batch never poisons the rest, and only a batch left with nothing declared raises ``UnknownZoneError``, which the view turns into a 400.
+A list among the names then brings its ``ZoneInfo.links``, the zones its ``{% more %}`` tags make, unless the request asks for rows to merge.
+``ZoneRenderResult.links`` maps each of them to its list, and ``Patches.morph_result`` writes that list into the target of the ``morph``.
 
 Fourth it builds the render context for the batch from what the batch reads.
 ``batch_reads`` walks the body of each zone through ``next.reads``, the zones nested in it included, and adds the names the ``poll=`` and ``close=`` expressions of each wrapper read and the names the ``error.djx`` of each page boundary around the zone reads, since a failure in the zone shows that file.

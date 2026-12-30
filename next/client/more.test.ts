@@ -53,12 +53,9 @@ function harness() {
       matching(document, `[data-next-zone="${name}"]`).find(
         (el) => page === undefined || pageOf(el) === page,
       ) ?? null,
+    rewrite: () => true,
   } as unknown as LayerStack;
   const partial = {
-    fetch: async (request: PageRequest) => {
-      fetched.push(request);
-      return (sends.shift() ?? (() => none("ok")))();
-    },
     layers,
     onMount: (selector: string, callback: (el: Element) => void) => {
       mounts.push([selector, callback]);
@@ -82,10 +79,14 @@ function harness() {
     // Press a pagination link as the triggers do, each answer taken from the sends.
     page(link: Element, ...answers: Send[]): Promise<Outcome> {
       sends.push(...answers);
-      return served!(link, {
+      const request = {
         url: resolved(link.getAttribute("href") ?? ""),
         zone: link.getAttribute("data-next-target") ?? "",
         from: link,
+      };
+      return served!(link, request, async () => {
+        fetched.push(request);
+        return (sends.shift() ?? (() => none("ok")))();
       });
     },
   };
@@ -544,8 +545,7 @@ describe("{% more %} extras", () => {
     let served: Handlers["page"] | undefined;
     createMore({
       partial: {
-        fetch: (request: PageRequest) => wire.fetch(request),
-        layers: { resolveZone: zoneIn },
+        layers: { resolveZone: zoneIn, rewrite: () => true },
         onMount: () => () => undefined,
       } as unknown as MoreHost["partial"],
       serve: ((_name: string, handler: Handlers["page"]) => {
@@ -558,8 +558,9 @@ describe("{% more %} extras", () => {
       zone: "list,list-more",
       from: more(),
     };
-    const first = served!(more(), request);
-    const second = served!(more(), request);
+    const send = () => wire.fetch(request);
+    const first = served!(more(), request, send);
+    const second = served!(more(), request, send);
     await vi.advanceTimersByTimeAsync(0);
     answers.at(-1)?.(
       new Response('{"version":"","ops":[]}', {
@@ -677,5 +678,36 @@ describe("a list on the page and one of the same name in a layer", () => {
       true,
     ]);
     expect(document.querySelectorAll("dialog li")).toHaveLength(1);
+  });
+
+  it.each([
+    ["dialog", "replace"],
+    ["main", "push"],
+  ])("records a batch in %s by a %s where the tag says push", async (root, action) => {
+    const pushed = pager(9).replace("<a ", '<a data-next-url="push" ');
+    show(root === "main" ? pushed : "", root === "main" ? "" : pushed);
+    if (root === "dialog") await open();
+    const { length } = history;
+    press(root);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(location.search).toContain("page=2&_restore=page");
+    expect(history.length - length).toBe(action === "push" ? 1 : 0);
+  });
+
+  it("keeps the address of a layer opened while a batch of the page was away", async () => {
+    history.replaceState(null, "", "/list/");
+    const relative = (html: string): string => html.replaceAll("/list/?", "?");
+    const link = pager(1).replace("<a ", '<a data-next-url="replace" ');
+    show(relative(LESS + link), "");
+    let land!: () => void;
+    gate = new Promise((resolve) => (land = resolve));
+    press("main");
+    await open();
+    expect(location.pathname).toBe("/item/1/");
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector("main ul")!.textContent).toBe("2");
+    expect(location.pathname + location.search).toBe("/item/1/");
+    expect(less("main")).toBe(`${location.origin}/list/?page=1`);
   });
 });

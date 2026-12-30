@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -8,12 +9,12 @@ from django.test import RequestFactory, override_settings
 
 from next.assets import AssetCollector
 from next.assets.runtime import BUNDLE_NOTE
-from next.partial import KeysetPager, NumberPager, Window
+from next.partial import KeysetPager, NumberPager, Patches, Window
 from next.partial.more import next_page, page_href, previous_page
 from next.partial.zone import ZoneNode, render_zone_body, render_zone_standalone
 from next.seeding import COLLECTOR_KEY
 from next.testing import NextClient, envelope_of
-from tests.support import routed, write_page
+from tests.support import partial_request, routed, write_page
 from tests.support.access import PAGE_HEAD
 from tests.support.cases.more import COMPILE_ERROR_CASES, CompileErrorCase
 
@@ -532,6 +533,164 @@ class TestMoreBundleNeed:
             response = NextClient().get_zones("/feed/", "rows-more")
         urls = [asset["url"] for asset in envelope_of(response).assets]
         assert (MORE_URL in urls) is listed
+
+
+TOTAL_SOURCE = (
+    PAGE_HEAD
+    + '@page.context("total", serialize=True)\ndef total() -> int:\n    return 7\n'
+)
+ROWS = '{% zone "rows" %}<p>{{ total }}</p>{% endzone %}'
+MORE = '{% more zone="rows" next=2 %}More{% endmore %}'
+LESS = '{% more zone="rows" previous=1 %}Less{% endmore %}'
+NOTE = '{% zone "note" %}n{% endzone %}'
+
+
+@pytest.mark.django_db()
+class TestAListBringsItsLinks:
+    """A list that arrives whole starts over, so the links that page it come along."""
+
+    @pytest.mark.parametrize("bounded", [False, True], ids=["plain", "bounded"])
+    @pytest.mark.parametrize(
+        ("body", "asked", "sent"),
+        [
+            pytest.param(
+                LESS + ROWS + MORE,
+                "rows",
+                ["rows", "rows-less", "rows-more"],
+                id="both",
+            ),
+            pytest.param(
+                LESS + ROWS + MORE,
+                "rows,rows-more",
+                ["rows", "rows-more", "rows-less"],
+                id="named",
+            ),
+            pytest.param(ROWS + MORE, "rows", ["rows", "rows-more"], id="more-alone"),
+            pytest.param(ROWS, "rows", ["rows"], id="none"),
+            pytest.param(
+                f'{ROWS}{{% zone "rows-more" %}}read more{{% endzone %}}',
+                "rows",
+                ["rows"],
+                id="a-name-alone",
+            ),
+            pytest.param(
+                ROWS + MORE + NOTE,
+                "rows,note",
+                ["rows", "note", "rows-more"],
+                id="after-the-names",
+            ),
+            pytest.param(ROWS + MORE, "rows-more", ["rows-more"], id="link-alone"),
+            pytest.param(
+                f'{{% zone "rows" %}}r{MORE}{{% endzone %}}',
+                "rows",
+                ["rows"],
+                id="nested",
+            ),
+            pytest.param(
+                f"{ROWS}{{% if on %}}{MORE}{{% endif %}}", "rows", ["rows"], id="bound"
+            ),
+            pytest.param(
+                f'{{% zone "wall" %}}{ROWS}{{% endzone %}}{MORE}',
+                "wall",
+                ["wall", "rows-more"],
+                id="list-inside",
+            ),
+            pytest.param(
+                f'{{% zone "wall" %}}{ROWS}{{% endzone %}}{MORE}',
+                "wall,rows",
+                ["wall", "rows-more"],
+                id="list-inside-named",
+            ),
+            pytest.param(
+                f'{{% zone "wall" %}}{ROWS}{MORE}{{% endzone %}}',
+                "wall",
+                ["wall"],
+                id="both-inside",
+            ),
+        ],
+    )
+    def test_a_zone_get(
+        self, tmp_path: Path, body: str, asked: str, sent: list[str], *, bounded: bool
+    ) -> None:
+        page_file = write_page(tmp_path, "feed", TOTAL_SOURCE, body=body)
+        if bounded:
+            (page_file.parent / "error.djx").write_text("<p>failed</p>")
+        with routed(tmp_path):
+            envelope = envelope_of(NextClient().get_zones("/feed/", asked))
+        assert envelope.zone_targets() == sent
+        assert set(envelope.op_verbs()) <= {"morph", "context"}
+
+    @pytest.mark.parametrize("asked", ["wall", "wall,rows"])
+    def test_a_link_names_a_list_inside_the_zone_asked_for(
+        self, tmp_path: Path, asked: str
+    ) -> None:
+        body = f'{{% zone "wall" %}}{ROWS}{{% endzone %}}{MORE}'
+        write_page(tmp_path, "feed", TOTAL_SOURCE, body=body)
+        with routed(tmp_path):
+            targets = envelope_of(NextClient().get_zones("/feed/", asked)).targets()
+        assert targets[:2] == [{"zone": "wall"}, {"zone": "rows-more", "list": "rows"}]
+
+    def test_naming_a_link_changes_nothing(self, tmp_path: Path) -> None:
+        write_page(tmp_path, "feed", TOTAL_SOURCE, body=LESS + ROWS + MORE)
+        with routed(tmp_path):
+            first, second = (
+                envelope_of(NextClient().get_zones("/feed/", asked)).data
+                for asked in ("rows", "rows,rows-less,rows-more")
+            )
+        assert first == second
+
+    @pytest.mark.parametrize("bounded", [False, True], ids=["plain", "bounded"])
+    @pytest.mark.parametrize(
+        ("asked", "sent"),
+        [
+            pytest.param("rows", ["rows"], id="list-alone"),
+            pytest.param("rows,rows-more", ["rows", "rows-more"], id="named"),
+        ],
+    )
+    def test_a_batch_of_rows_brings_only_what_it_names(
+        self, tmp_path: Path, asked: str, sent: list[str], *, bounded: bool
+    ) -> None:
+        page_file = write_page(tmp_path, "feed", TOTAL_SOURCE, body=LESS + ROWS + MORE)
+        if bounded:
+            (page_file.parent / "error.djx").write_text("<p>failed</p>")
+        with routed(tmp_path):
+            response = NextClient().get_zones(
+                "/feed/?page=2", asked, HTTP_X_NEXT_MERGE="append"
+            )
+        targets = [target for target in envelope_of(response).targets() if target]
+        assert targets == [{"zone": name} for name in sent]
+
+    @pytest.mark.parametrize(
+        "morph",
+        [
+            pytest.param(lambda patches: patches.morph(zone="rows"), id="own-page"),
+            pytest.param(
+                lambda patches: patches.morph(zone="rows", page="/feed/"),
+                id="named-page",
+            ),
+            pytest.param(lambda patches: patches.morph_url("/feed/", "rows"), id="url"),
+        ],
+    )
+    def test_a_morph_of_an_action(
+        self, tmp_path: Path, morph: Callable[[Patches], Patches]
+    ) -> None:
+        write_page(tmp_path, "feed", TOTAL_SOURCE, body=ROWS + MORE)
+        with routed(tmp_path):
+            ops = morph(Patches(partial_request("/feed/"))).envelope().ops
+        assert [op.target for op in ops if op.op == "morph"] == [
+            {"zone": "rows"},
+            {"zone": "rows-more", "list": "rows"},
+        ]
+
+    def test_a_context_after_a_morph_joins_the_one_past_the_links(
+        self, tmp_path: Path
+    ) -> None:
+        write_page(tmp_path, "feed", TOTAL_SOURCE, body=ROWS + MORE)
+        with routed(tmp_path):
+            patches = Patches(partial_request("/feed/")).morph(zone="rows")
+            ops = patches.context(total=8).envelope().ops
+        assert [op.op for op in ops] == ["morph", "morph", "context"]
+        assert ops[-1].extras == {"data": {"total": 8}}
 
 
 class TestPreviousLink:

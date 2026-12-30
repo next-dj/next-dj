@@ -188,7 +188,7 @@ Refreshing a zone
 -----------------
 
 A refresh tells the browser that a zone is stale, and the browser fetches the zone again with its own cookies.
-It comes from ``Patches.refresh(zone=...)`` in an envelope or a topic message, from ``data-next-accepted`` on a layer link, from the resync of a stream, and from a script.
+It comes from ``Patches.refresh(zone=...)`` in an envelope or a topic message, from ``data-next-accepted`` on a layer link, from the resync of a stream, from a page Back restores, and from a script.
 
 .. code-block:: javascript
    :caption: static/room/visitors.js
@@ -199,19 +199,22 @@ It comes from ``Patches.refresh(zone=...)`` in an envelope or a topic message, f
 
 - A refresh waits for the GET that is about to fill the zone, and one more GET follows, however many refreshes came meanwhile.
   It takes no zone from a filter, and the GET that follows asks for the address the filter left.
-- A refresh of a list asks for the zones of its ``{% more %}`` links as well, so the rows and the links agree.
+- A refresh of a list names the list alone, and the server sends its ``{% more %}`` links along, so the rows and the links agree.
+- A refresh of a zone reaches no zone inside a ``data-next-keep`` node or a custom element in it, which takes a refresh of its own name.
+  A refresh or a poll of both sends a GET for each.
 - A refresh that gets no answer goes out again after a pause.
-  A lost connection, a timeout, a ``429``, a ``5xx``, and an unreadable body count as no answer.
-  The pause grows with each failure in a row and lasts at least the ``Retry-After`` of a ``429`` or a ``503``, five minutes at most.
+  A lost connection, a timeout, a ``5xx``, an unreadable body, and a ``429`` without an envelope count as no answer.
+  The pause is random and grows with each failure in a row up to five minutes.
+  A ``Retry-After`` of a ``429`` or a ``503`` holds it back for that time first, five minutes at most, with a random extra on top, so the tabs come back apart.
   A new refresh does not cut it short.
-- Any other ``4xx`` is an answer.
+- Any other ``4xx`` is an answer, and so is an envelope with a ``4xx``.
   The page stays, and nothing asks again until the next refresh or poll tick.
   Only the ``409`` of another release loads the page, see :ref:`ref-partial-protocol-refusals`.
 - A hidden tab sends nothing and asks for its stale zones once it is shown.
 - A name with no zone on the page waits.
   A zone of that name that appears later is asked for when its render is older than the refresh.
 
-Each failed or refused attempt fires ``partial:error`` and leaves ``data-next-error`` on the zone, which the next request of the zone clears.
+Each failed or refused attempt leaves ``data-next-error`` on the zone, which the next request of the zone clears, and fires ``partial:error`` unless its body is an envelope.
 
 .. _topics-partial-rendering-zones-order:
 
@@ -219,7 +222,7 @@ When answers cross
 ------------------
 
 Several requests may fill one zone at the same time, and their answers arrive in any order.
-Among the GETs of a zone the one that was asked for last wins.
+The runtime judges each answer as it lands, against the answer the zone shows by then.
 
 .. list-table::
    :header-rows: 1
@@ -229,36 +232,64 @@ Among the GETs of a zone the one that was asked for last wins.
      - What happens
    * - A filter and an older GET of the zone
      - The filter takes the zone, and the older GET is aborted once it holds no other zone.
+   * - A filter, and a poll or a refresh that comes while it is on its way
+     - The filter lands.
+       The poll asks on its next tick, and the refresh follows the filter, whether or not the filter brought an answer.
    * - A batch of ``{% more %}`` and a filter of the list
      - The filter wins in both orders, so no row of the old list reaches the filtered one.
        The batch is dropped whole, its rows and its link.
        A click on the link is not repeated, while a sentinel still in view asks again.
    * - A batch of ``{% more %}`` and a refresh or a poll of the list
-     - The batch lands, and the refresh or the next tick follows it.
+     - The batch takes the list, and the refresh or the next tick follows it.
    * - A click on a ``{% more %}`` link and the request of its sentinel
      - The click takes the batch over, and the request of the sentinel is aborted.
    * - A form reply that renders the zone and a GET of it
      - The reply is shown, and the GET of a poll or a refresh gives the zone up.
        The poll asks again on its next tick.
-       A filter, a batch of ``{% more %}``, or a GET of a script without ``background`` goes on and lands.
+       A filter or a GET of a script without ``background`` goes on and lands, and so does a batch of ``{% more %}`` while a link of the list still names its address.
    * - A form reply that writes a part of the zone, such as an ``append`` or a ``remove``, and a GET of it
-     - The part is shown, and every GET of the zone goes on and lands.
+     - The same, and a refresh that gave the zone up is asked for once more by itself.
    * - A form reply and a refresh that came while the action ran
      - The reply is shown, and one more GET follows, since the reply may be older than the change the refresh told of.
+   * - A form sent before a filter, and its reply that lands after the filter
+     - The reply is shown, since no GET holds a reply back.
    * - The replies of two forms that write one zone
-     - Each is shown as it arrives, and no GET follows.
-   * - A navigation, or Back and Forward, and a GET of a zone the page writes
-     - The page takes the zone, see :ref:`topics-router-browser-snapshots`.
-   * - A poll or a refresh of a zone, and a filter or a batch of ``{% more %}`` in a zone inside it
-     - The filter or the batch goes on and lands.
+     - The older render writes nothing into an element the newer one wrote whole, see `Two form replies that cross`_.
+   * - A navigation, or Back and Forward, and a GET of a zone the page replaces
+     - The page ends the GET, except for a zone it keeps inside ``data-next-persist``, see :ref:`topics-router-browser-snapshots`.
+   * - A poll or a refresh of a zone, and a filter in a zone inside it
+     - The filter goes on and lands.
+   * - A poll or a refresh of a zone, and a newer answer the zone inside it already shows
+     - The older answer lands around the inner zone, which keeps the newer one.
 
-The reply of a form with errors leaves the GETs of its zone alone and calls for none.
+The reply of a form with errors is always shown, leaves the GETs of its zone alone, and calls for none.
 
 A refresh renders the whole zone, so a text the visitor typed before its GET left and is no longer editing gives way to the new render.
 Keep a form with a long text outside a zone that refreshes on its own.
 
 Markup a stream pushes carries no such order, since the browser never asked for it.
 Write a zone either from pushed markup or through ``refresh``, not through both.
+
+.. _topics-partial-rendering-zones-replies:
+
+Two form replies that cross
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The reply of an action carries the time the server began to read what it shows, ``rendered`` of :ref:`the envelope <ref-partial-protocol-envelope>`.
+When two replies cross on their way, an operation of the one rendered earlier skips an element the other wrote whole and everything inside it, and a ``morph`` around such an element passes it by.
+Two presses that render one zone therefore end with the later render, whichever reply arrives last.
+
+An older ``inner`` or ``replace`` of an element around it still replaces the contents, and an older ``morph`` of a whole list knows nothing of a row the newer reply added or removed.
+Publish a ``refresh`` of the zone where that matters.
+
+An action sent after the other reply has landed is always the younger one, whatever the clocks say.
+A GET is not compared with a reply by this time.
+
+The time comes from the clock of the server that answers.
+Keep the clocks of several servers in step, with NTP for example.
+A difference between them matters only for two crossed replies rendered closer together than that difference.
+
+A handler that runs slow queries before it builds its markup calls ``Patches(request).reading()`` ahead of them, see :ref:`ref-partial-reading`.
 
 What a zone shows while it reloads
 ----------------------------------

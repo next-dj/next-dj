@@ -7,7 +7,9 @@ import { createDefer } from "./defer";
 import { createHistory } from "./history";
 import type { BeforeApply } from "./apply";
 import type { DialogAdapter } from "./layers";
+import { createMore } from "./more";
 import { ACCEPT, CONTENT_TYPE, MAX_LAYOUTS, STREAM_ACCEPT } from "./protocol";
+import { step } from "./state";
 import { createReader } from "./reader";
 import { PROGRESS, createRouter } from "./router";
 import type { Entry } from "./protocol";
@@ -27,20 +29,26 @@ import type { StreamReader } from "./wire";
 import type { FormsFactory } from "./forms";
 import type { LazyModule } from "./chunks";
 import {
+  HELLO,
   SUBMITS,
   SUBMIT_PAGE,
   chunkModules,
   fill,
   flush,
+  listHtml,
   livePage,
   manualFrames,
+  moreHtml,
   resolved,
+  sse,
   submit,
   unloaded,
   zoneHtml,
   zoneOp,
 } from "./test-doubles";
 import type { HeldRequest, LivePage } from "./test-doubles";
+import { createZones } from "./zones";
+import type { ZonesFactory } from "./zones";
 
 interface Host extends RouterHost {
   // Report a change of the page height to whoever waits for the page to grow.
@@ -4408,6 +4416,19 @@ describe("the entry key after a layer closes", () => {
 
 describe("the zones a page brings", () => {
   const AGES = 600_000;
+  // A component of one question, its id new in every render, and what fills it.
+  const component = (id: string, mode: string, body = ""): string =>
+    `<div id="${id}" data-next-boundary="${id}" data-next-asks="k" ` +
+    `data-next-token="t-${id}" data-next-defer="${mode}" data-next-state="idle">` +
+    `${body}<button data-next-fetch></button></div>`;
+  const filled = (id: string, html = "content") => ({
+    op: "inner",
+    target: { boundary: id },
+    html,
+    s: "ready",
+  });
+  const state = (): string | null =>
+    document.querySelector("[data-next-boundary]")!.getAttribute("data-next-state");
   const slot = (body: string): string =>
     `<!--nx:s L1 S1--><main>${body}</main><!--/nx:s L1 S1-->`;
   let page: LivePage;
@@ -4450,8 +4471,160 @@ describe("the zones a page brings", () => {
     await page.clock.advance(1);
   };
   const main = (): string => document.querySelector("main")!.textContent;
+  // Send a filter of a zone as the forms do, the address bar left alone.
+  const filter = async (url: string, zone: string): Promise<HeldRequest> => {
+    void page.partial.fetch({ url, zone, turn: "zone" });
+    await flush();
+    return page.last();
+  };
+  // Let every snapshot taken so far go stale.
+  const stale = (): void =>
+    void vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+
+  describe("in an element the visitor carries along", () => {
+    const carried = (body: string): string =>
+      `<div data-next-persist="w">${body}</div>`;
+
+    it.each<[string, () => Promise<unknown>]>([
+      ["a refresh", () => page.refresh("cart")],
+      ["a filter", () => filter("/a/1/?q=1", "cart")],
+    ])("take the answer to %s of the page left", async (_name, ask) => {
+      page.show(slot(`1${carried(zoneHtml("cart", "old"))}`));
+      await ask();
+      await visit("/a/2/", `2${carried(zoneHtml("cart", "two"))}`, []);
+      await page.answer(page.sent[0]!, zoneOp("cart", "asked for"));
+      await page.clock.advance(AGES);
+      expect(page.text("cart")).toBe("asked for");
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it("take the answer to a filter of the page left after Back", async () => {
+      page.show(slot(`1${carried(zoneHtml("cart", "old"))}`));
+      const home = history.state as unknown;
+      await visit("/a/2/", `2${carried(zoneHtml("cart", "two"))}`, []);
+      const late = await filter("/a/2/?q=1", "cart");
+      await traverse(home, "/a/1/");
+      await page.answer(late, zoneOp("cart", "found"));
+      expect(page.text("cart")).toBe("found");
+    });
+
+    it("keep the request of a component", async () => {
+      createDefer(page.kernel, listening);
+      page.show(slot(`1${carried(component("s-1", "load"))}`));
+      await flush();
+      await visit("/a/2/", `2${carried(component("s-9", "load"))}`, []);
+      await page.answer(page.sent[0]!, filled("s-1"));
+      expect(state()).toBe("ready");
+      expect(page.gets().slice(2)).toEqual(["GET /a/2/ s-9"]);
+      expect(page.aborted()).toEqual([false, false, true]);
+    });
+  });
+
+  describe("with a component on them", () => {
+    beforeEach(() => {
+      createDefer(page.kernel, listening);
+    });
+
+    const press = async (): Promise<HeldRequest> => {
+      document.querySelector<HTMLElement>("[data-next-fetch]")!.click();
+      await flush();
+      return page.last();
+    };
+
+    it("ask again for one left loading, after Back and Forward", async () => {
+      page.show(slot(component("s-1", "load", "one")));
+      await flush();
+      await page.answer(page.last(), filled("s-1"));
+      const home = history.state as unknown;
+      const there = await visit("/a/2/", component("s-2", "load", "two"), []);
+      await traverse(home, "/a/1/");
+      await traverse(there, "/a/2/");
+      const asked = page.gets().filter((get) => get.endsWith("s-2"));
+      expect(asked).toHaveLength(2);
+      await page.answer(page.last(), filled("s-2", "content"));
+      expect(document.querySelector("main")!.textContent).toBe("content");
+    });
+
+    it("ask again for one opened over a stale snapshot as its page lands", async () => {
+      page.show(slot(zoneHtml("wall", component("s-1", "manual"))));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      const behind = page.last();
+      await page.answer(await press(), filled("s-1"));
+      const { length } = page.sent;
+      const fresh = zoneHtml("wall", component("s-2", "manual"));
+      await land(behind, "/a/1/", fresh, []);
+      expect(page.gets().slice(length)).toEqual(["GET /a/1/ s-2"]);
+    });
+
+    it("ask again for a press still on its way as the page behind it lands", async () => {
+      page.show(slot(zoneHtml("wall", component("s-1", "manual"))));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      const behind = page.last();
+      const pressed = await press();
+      const fresh = zoneHtml("wall", component("s-2", "manual"));
+      await land(behind, "/a/1/", fresh, []);
+      expect(pressed.signal.aborted).toBe(true);
+      expect(page.last().get).toBe("GET /a/1/ s-2");
+      await page.answer(page.last(), filled("s-2"));
+      expect(state()).toBe("ready");
+    });
+  });
+
+  it("are written again by the whole page behind a shell", async () => {
+    page.show(slot("1"));
+    const { now, order } = page.kernel;
+    const [at, later] = [now(), step()];
+    const live = (): boolean => true;
+    const shell = { place: order().place({ kind: "page", at, live }) };
+    page.partial.apply(landing("/a/2/", zoneHtml("list", "shell"), []), shell);
+    const whole = { place: order().place({ kind: "quiet", at: later, live }) };
+    page.partial.apply(landing("/a/2/", zoneHtml("list", "whole"), []), whole);
+    expect(page.text("list")).toBe("whole");
+  });
+
+  it("are owed past a chunk of the zones that comes after a visit", async () => {
+    page.partial._reset();
+    const zones = unloaded<ZonesFactory>("zones");
+    page = livePage({}, { context: () => ({ $router: SETTINGS }), zones });
+    surface = page.partial;
+    router = createRouter(page.kernel, fakeHost(), listening);
+    page.show(slot(zoneHtml("list", "old")));
+    const home = history.state as unknown;
+    await page.refresh("list");
+    await visit("/a/2/", "two", []);
+    zones.land(createZones);
+    await flush();
+    await traverse(home, "/a/1/");
+    expect(page.gets().slice(1)).toEqual(["GET /a/1/ list"]);
+  });
+
+  it("wait for no GET that lost them to the page", async () => {
+    page.show(zoneHtml("slow", "slow") + slot(zoneHtml("list", "one")));
+    void router.visit("/a/1/?p=2");
+    await flush();
+    await page.refresh("slow,list");
+    await land(page.sent[0]!, "/a/1/?p=2", zoneHtml("list", "two"), []);
+    expect(page.aborted()[1]).toBe(false);
+    expect(page.gets().slice(2)).toEqual(["GET /a/1/?p=2 list"]);
+  });
 
   describe("over the layout it keeps", () => {
+    it("end a filter where the visit keeps the scroll", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      void router.visit("/a/2/", { scroll: false });
+      await flush();
+      const late = await filter("/a/1/?q=1", "side");
+      await land(page.sent[0]!, "/a/2/");
+      await page.answer(late, zoneOp("side", "filtered"));
+      expect(page.text("side")).toBe("/a/2/");
+    });
+
     it.each(["/a/2/", "/a/1/?q=2"])("end a tick of the page %s left", async (href) => {
       const attrs = 'data-next-poll="5000"';
       page.show(zoneHtml("side", "one", attrs) + slot("1"));
@@ -4574,8 +4747,8 @@ describe("the zones a page brings", () => {
     await page.answer(page.sent[1]!, zoneOp("side", "newer"));
     void page.sent[0]!.reply(200, landing("/a/2/"));
     const at = page.kernel.asked(await kept);
-    const landed = page.kernel.claims().landed({ kind: "page", at });
-    page.partial.apply(landing("/a/2/"), { landed });
+    const place = page.kernel.order().place({ kind: "page", at, live: () => true });
+    page.partial.apply(landing("/a/2/"), { place });
     await page.clock.advance(1);
     expect(page.gets().slice(2)).toEqual(["GET /a/2/ side"]);
   });
@@ -4592,19 +4765,56 @@ describe("the zones a page brings", () => {
       { e: landing("/a/2/", body, []) },
       fill("s-1", zoneHtml("cart", "older")),
     ];
-    const frames = chunks.map(
-      (data) => `event: patch\ndata: ${JSON.stringify(data)}\n\n`,
-    );
+    const frames = chunks.map((data) => sse("patch", data));
     const painter = manualFrames();
-    await page.sent[0]!.reply(
-      200,
-      `event: hello\ndata: {"protocol":2}\n\n${frames.join("")}`,
-      { "content-type": "text/event-stream" },
-    );
+    await page.sent[0]!.reply(200, [HELLO, ...frames].join(""), {
+      "content-type": "text/event-stream",
+    });
     painter.paint();
     await page.clock.advance(1);
     expect(page.text("cart")).toBe("older");
     expect(page.gets().slice(2)).toEqual(["GET /a/2/ cart"]);
+  });
+
+  describe("with a component that streams", () => {
+    const box = (id: string): string =>
+      `<div id="${id}" data-next-boundary="${id}" data-next-state="loading">wait</div>`;
+
+    it.each([
+      ["in a zone", (body: string) => zoneHtml("list", body)],
+      ["beside every zone", (body: string) => body],
+    ])("show its content %s", async (_name, around) => {
+      page.show(slot("1"));
+      const painter = manualFrames();
+      void router.visit("/a/2/");
+      await flush();
+      const frames = [
+        { e: landing("/a/2/", around(box("s-1")), []) },
+        fill("s-1", "content"),
+      ].map((data) => sse("patch", data));
+      await page.sent[0]!.reply(200, [HELLO, ...frames].join(""), {
+        "content-type": "text/event-stream",
+      });
+      painter.paint();
+      await page.clock.advance(1);
+      expect(main()).toBe("content");
+    });
+
+    it("show that of a layout whose document streams over a visit and Back", async () => {
+      vi.spyOn(document, "readyState", "get").mockReturnValue("interactive");
+      const painter = manualFrames();
+      page.show(zoneHtml("side", box("s-1")) + slot("1"));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      await traverse(home, "/a/1/");
+      expect(main()).toBe("1");
+      window.$nx!.push(fill("s-1", "content"));
+      await flush();
+      painter.paint();
+      await flush();
+      expect(page.text("side")).toBe("content");
+      delete window.$nx;
+    });
   });
 
   describe("back from a snapshot", () => {
@@ -4616,6 +4826,9 @@ describe("the zones a page brings", () => {
       const home = history.state as unknown;
       await visit("/a/2/", "two", []);
       await traverse(home, "/a/1/");
+      // The window the refresh named goes on over the visit and Back.
+      expect(page.sent).toHaveLength(2);
+      await page.clock.advance(5_000);
       expect(page.gets()).toEqual(["GET /a/1/ list", "GET /a/2/", "GET /a/1/ list"]);
       await page.answer(page.last(), zoneOp("list", "fresh"));
       // Nothing is owed the second time, so Back asks for nothing.
@@ -4624,6 +4837,17 @@ describe("the zones a page brings", () => {
       await page.clock.advance(AGES);
       expect(page.gets().slice(3)).toEqual(["GET /a/2/"]);
       expect(page.text("list")).toBe("fresh");
+    });
+
+    it("are asked for again, a list with its link, where Back ends their batch", async () => {
+      page.show(listHtml("<p>1</p>", moreHtml(2)) + slot("1"));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      document.querySelector<HTMLElement>('[data-next-zone="feed-more"] a')!.click();
+      await flush();
+      await traverse(home, "/a/1/");
+      expect(page.last().get).toBe("GET /a/1/ feed,feed-more");
+      expect(page.aborted()).toEqual([false, true, false]);
     });
 
     it("are asked for again where a message came since", async () => {
@@ -4678,6 +4902,262 @@ describe("the zones a page brings", () => {
       expect(page.text("list")).toBe("fresh");
       await page.answer(page.sent[2]!, zoneOp("list", "found"));
       expect(page.text("list")).toBe("found");
+    });
+
+    it("keep what a filter found over a stale one as its page lands", async () => {
+      page.show(slot(zoneHtml("list", "all")));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      const behind = page.last();
+      await filter("/a/1/?q=1", "list");
+      await page.answer(page.last(), zoneOp("list", "found"));
+      await land(behind, "/a/1/", zoneHtml("list", "all"), []);
+      expect(page.text("list")).toBe("found");
+    });
+
+    it.each([
+      ["that filter", "/a/1/", "/a/1/?q=pear"],
+      ["the page it was sent to", "/login/", "/login/"],
+    ])(
+      "are asked for at the address of %s once the page behind a filter lands",
+      async (_name, answered, shown) => {
+        const form =
+          '<form method="get" action="/a/1/" data-next-target="list">' +
+          '<input name="q" value="pear" data-next-trigger="input"></form>';
+        page.show(slot(zoneHtml("list", "all") + form));
+        const home = history.state as unknown;
+        await visit("/a/2/", "two", []);
+        stale();
+        await traverse(home, "/a/1/");
+        const behind = page.last();
+        await page.filter();
+        const filtered = page.last();
+        const brought = landing(answered, zoneHtml("list", "all") + form, []);
+        (brought.ops as unknown[]).push({ op: "meta", title: "Behind" });
+        behind.url = location.origin + answered;
+        await behind.reply(200, brought);
+        await page.clock.advance(1);
+        expect(location.pathname + location.search).toBe(shown);
+        expect(document.title).toBe("Behind");
+        await page.answer(filtered, zoneOp("list", "pears"));
+        await page.refresh("list");
+        expect(page.gets().at(-1)).toBe(`GET ${shown} list`);
+      },
+    );
+
+    // The page behind a stale one, held by its stylesheet until the answer runs it.
+    const held = async (body: string): Promise<() => Promise<void>> => {
+      let ready = (): void => undefined;
+      page.partial._reset();
+      page = livePage(
+        { loadLink: (_url, _nonce, done) => (ready = () => done(true)) },
+        { context: () => ({ $router: SETTINGS }) },
+      );
+      surface = page.partial;
+      router = createRouter(page.kernel, fakeHost(), listening);
+      page.show(slot(body));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      const brought = landing("/a/1/", body, []);
+      (brought.ops as unknown[]).push({ op: "meta", title: "Behind" });
+      const assets = [{ kind: "css", url: "/horse.css", load: "link" }];
+      await page.last().reply(200, { ...brought, assets });
+      return async () => {
+        ready();
+        await flush();
+        await page.clock.advance(1);
+      };
+    };
+
+    it("leave the bar to a filter sent as the page behind them waits", async () => {
+      const land = await held(zoneHtml("list", "all"));
+      history.replaceState(history.state, "", "/a/1/?q=1");
+      await page.answer(await filter("/a/1/?q=1", "list"), zoneOp("list", "found"));
+      await land();
+      expect(location.search).toBe("?q=1");
+      expect(page.text("list")).toBe("found");
+    });
+
+    const layered = async (land: () => Promise<unknown>): Promise<void> => {
+      void page.partial.layers.open(null, "/item/", "sheet");
+      await flush();
+      await page.answer(page.last(), zoneOp("sheet", "body"));
+      await land();
+      expect(location.pathname).toBe("/item/");
+      page.partial.layers.close({ dismiss: true, reason: "x" });
+      await flush();
+    };
+
+    it("leave the bar to a layer opened as the page behind them waits", async () => {
+      await layered(await held(zoneHtml("list", "all")));
+      expect(location.pathname).toBe("/a/1/");
+      expect(document.title).toBe("Behind");
+    });
+
+    it("give the title to a filtered page under a layer", async () => {
+      page.show(slot(zoneHtml("list", "all")));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      const behind = page.last();
+      history.replaceState(history.state, "", "/a/1/?q=1");
+      await page.answer(await filter("/a/1/?q=1", "list"), zoneOp("list", "found"));
+      const brought = landing("/a/1/", zoneHtml("list", "all"), []);
+      (brought.ops as unknown[]).push({ op: "meta", title: "Behind" });
+      await layered(async () => {
+        await behind.reply(200, brought);
+        await page.clock.advance(1);
+      });
+      expect(location.pathname + location.search).toBe("/a/1/?q=1");
+      expect(document.title).toBe("Behind");
+    });
+
+    it("keep the rows a pager loaded, with the address that records them", async () => {
+      const more = (n: number): string =>
+        `<a href="?page=${n}" data-next-key="list-more" data-next-url="replace" ` +
+        'data-next-target="list,list-more" data-next-merge="append">More</a>';
+      const body = zoneHtml("list", "<p>1</p>") + zoneHtml("list-more", more(2));
+      createMore(page.kernel);
+      page.show(slot(body));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      const behind = page.last();
+      document.querySelector<HTMLElement>("[data-next-key=list-more]")!.click();
+      await flush();
+      await page.answer(
+        page.last(),
+        { op: "append", target: { zone: "list" }, html: "<p>2</p>" },
+        { op: "append", dedupe: "key", target: { zone: "list-more" }, html: more(3) },
+      );
+      await land(behind, "/a/1/", body, []);
+      expect(page.text("list")).toBe("12");
+      expect(location.search).toBe("?page=2&_restore=page");
+      expect(document.querySelector("[href='?page=3']")).not.toBeNull();
+    });
+
+    it("bring nothing on a hash move once a layer over a stale one is closed", async () => {
+      page.show(slot(zoneHtml("list", "all")));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      const behind = page.last();
+      void page.partial.layers.open(null, "/item/", "sheet");
+      await flush();
+      await page.answer(page.last(), zoneOp("sheet", "body"));
+      await land(behind, "/a/1/", zoneHtml("list", "fresh"), []);
+      expect(location.pathname).toBe("/item/");
+      page.partial.layers.close({ dismiss: true, reason: "x" });
+      await flush();
+      const { length } = page.sent;
+      await traverse(history.state, "/a/1/#x");
+      expect(page.sent).toHaveLength(length);
+      expect(page.text("list")).toBe("fresh");
+    });
+
+    it("are asked for at the address a filter over a stale one moved it to", async () => {
+      page.show(slot(zoneHtml("list", "all")));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      history.replaceState(history.state, "", "/a/1/?q=1");
+      await filter("/a/1/?q=1", "list");
+      await page.act({ op: "event", name: "liked", detail: {} });
+      expect(page.gets().at(-1)).toBe("GET /a/1/?q=1");
+    });
+
+    it("are asked for anew where the visitor left ahead of a filter", async () => {
+      page.show(slot(zoneHtml("list", "all")));
+      history.replaceState(history.state, "", "/a/1/?q=1");
+      const home = history.state as unknown;
+      await filter("/a/1/?q=1", "list");
+      await visit("/a/2/", "two", []);
+      await traverse(home, "/a/1/?q=1");
+      expect(page.gets().slice(2)).toEqual(["GET /a/1/?q=1"]);
+      await land(page.last(), "/a/1/?q=1", zoneHtml("list", "found"), []);
+      expect(page.text("list")).toBe("found");
+    });
+
+    it("are asked for anew where the visitor left ahead of a fresh render", async () => {
+      page.show(slot(zoneHtml("list", "old")));
+      const home = history.state as unknown;
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      await visit("/a/3/", "three", []);
+      await traverse(home, "/a/1/");
+      expect(page.gets().at(-1)).toBe("GET /a/1/");
+      await land(page.last(), "/a/1/", zoneHtml("list", "fresh"), []);
+      expect(page.text("list")).toBe("fresh");
+    });
+
+    it("end a filter of the page left, also where the snapshot is stale", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      const home = history.state as unknown;
+      await visit("/a/2/");
+      const late = await filter("/a/2/?q=1", "side");
+      stale();
+      await traverse(home, "/a/1/");
+      await land(page.last(), "/a/1/", "1");
+      await page.answer(late, zoneOp("side", "filtered"));
+      expect(page.text("side")).toBe("/a/1/");
+    });
+
+    it("end a filter of the page left where no snapshot stands", async () => {
+      page.show(zoneHtml("side", "one") + slot("1"));
+      await visit("/a/2/");
+      const late = await filter("/a/2/?q=1", "side");
+      await traverse({ next: 1, kind: "nav", key: "gone" }, "/a/1/");
+      await land(page.last(), "/a/1/");
+      await page.answer(late, zoneOp("side", "filtered"));
+      expect(page.text("side")).toBe("/a/1/");
+    });
+
+    it.each([
+      ["no element", (body: string) => body],
+      ["a kept one", (body: string) => `<div id="w" data-next-keep>${body}</div>`],
+    ])("are asked for inside %s where a message came since", async (_name, around) => {
+      page.show(slot(around(zoneHtml("cart", "old"))));
+      const home = history.state as unknown;
+      await visit("/a/2/", `<section>${zoneHtml("cart", "two")}</section>`, []);
+      await page.refresh("cart");
+      await page.answer(page.last(), zoneOp("cart", "newest"));
+      await traverse(home, "/a/1/");
+      expect(page.gets().slice(2)).toEqual(["GET /a/1/ cart"]);
+    });
+
+    it("are owed beside a kept node that grew a zone since", async () => {
+      const kept = (body: string): string =>
+        `<div id="k" data-next-keep>${zoneHtml("kept", body)}</div>`;
+      page.show(slot(kept("k") + zoneHtml("list", "old")));
+      const home = history.state as unknown;
+      await page.refresh("list");
+      await visit("/a/2/", kept("k"), []);
+      const grown = await filter("/a/2/?q=1", "kept");
+      await page.answer(grown, zoneOp("kept", `k${zoneHtml("extra", "")}`));
+      await traverse(home, "/a/1/");
+      expect(page.gets().slice(3)).toEqual(["GET /a/1/ list"]);
+    });
+
+    it("keep no busy mark in a kept node, which no render behind it writes", async () => {
+      const kept = `<div id="k" data-next-keep>${zoneHtml("cart", "old")}</div>`;
+      page.show(slot(kept));
+      const home = history.state as unknown;
+      await page.refresh("cart");
+      await visit("/a/2/", "two", []);
+      stale();
+      await traverse(home, "/a/1/");
+      await land(page.last(), "/a/1/", kept, []);
+      expect(page.text("cart")).toBe("old");
+      expect(document.querySelector("[data-next-busy]")).toBeNull();
     });
 
     it("are asked for with one GET where a later page wrote them", async () => {

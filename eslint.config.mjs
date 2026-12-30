@@ -1,7 +1,4 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import eslint from "@eslint/js";
-import { buildSync } from "esbuild";
 import tseslint from "typescript-eslint";
 import vitest from "@vitest/eslint-plugin";
 import prettier from "eslint-config-prettier";
@@ -36,54 +33,6 @@ const LEAVES = [
 const LEAVE_ADAPTERS = {
   selector: "ImportSpecifier[imported.name=/^default(Navigate|Reload)$/]",
   message: "Only partial.ts hands the leave adapters over, to leave.ts.",
-};
-
-// The modules that run in the runtime bundle, read off the bundles build.mjs makes. One
-// that several of them take a piece of belongs to the one that takes the most.
-function runtimeModules() {
-  const script = readFileSync(
-    join(import.meta.dirname, "next/client/build.mjs"),
-    "utf8",
-  );
-  const named = script.matchAll(/"(next\/client\/[\w/]+\.ts)"/g);
-  const entries = Array.from(named, ([, entry]) => entry);
-  const { metafile } = buildSync({
-    entryPoints: entries,
-    absWorkingDir: import.meta.dirname,
-    bundle: true,
-    minify: true,
-    target: "es2022",
-    outdir: "dist",
-    write: false,
-    metafile: true,
-    dropLabels: ["TEST"],
-    logLevel: "silent",
-  });
-  const most = new Map();
-  for (const { entryPoint, inputs } of Object.values(metafile.outputs))
-    for (const [file, { bytesInOutput }] of Object.entries(inputs))
-      if (bytesInOutput > (most.get(file)?.bytes ?? 0))
-        most.set(file, { bytes: bytesInOutput, entryPoint });
-  return [...most]
-    .filter(([, { entryPoint }]) => entryPoint === "next/client/next.ts")
-    .map(([file]) => file);
-}
-
-// What protocol.ts keeps state behind, which a chunk would import a copy of.
-const STATEFUL = {
-  group: ["**/protocol"],
-  importNames: [
-    "step",
-    "stamp",
-    "stamped",
-    "now",
-    "markBusy",
-    "isBusy",
-    "rested",
-    "rest",
-  ],
-  allowTypeImports: true,
-  message: "A chunk gets a copy of its state. Take it from the kernel or the deps.",
 };
 
 export default tseslint.config(
@@ -141,17 +90,6 @@ export default tseslint.config(
   {
     files: ["next/client/partial.ts"],
     rules: { "no-restricted-syntax": ["error", LABELS, ...LEAVES] },
-  },
-  {
-    files: ["next/client/*.ts", "next/client/entries/*.ts"],
-    ignores: [
-      "next/client/*.test.ts",
-      "next/client/test-doubles.ts",
-      ...runtimeModules(),
-    ],
-    rules: {
-      "@typescript-eslint/no-restricted-imports": ["error", { patterns: [STATEFUL] }],
-    },
   },
   {
     files: ["eslint.config.mjs", "next/client/build.mjs"],

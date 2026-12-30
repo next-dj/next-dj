@@ -103,6 +103,8 @@ The helpers read strict JSON, so a body no browser parses, such as one with a ``
 For a view built from objects, ``data`` serializes once and returns the same mapping on every read.
 ``zone_targets`` lists the zone of every op that addresses one, the ``zone`` a ``refresh`` names on itself included, so a published ``Patches(None).refresh(zone="results")`` reads as ``["results"]``.
 ``html_for_zone`` raises ``AssertionError`` when no op targets the named zone.
+A list with ``{% more %}`` links comes with their zones, so ``get_zones("/feed/", "feed")`` answers one ``morph`` for ``feed`` and one for ``feed-more``.
+The reply of an action that renders a zone or writes markup carries the time of that in ``rendered``, so a test that compares two such envelopes whole freezes the clock around both.
 
 ``NextClient.navigate(path, *, origin=None, layouts=None, prefetch=False, headers=None, **extra)`` sends the request the client router sends for a link from ``origin`` to ``path``, with ``X-Next-Request``, ``X-Next-Navigate``, ``X-Next-Layouts``, ``X-Next-Origin``, and ``Sec-Fetch-Site: same-origin``, and ``X-Next-Prefetch`` when ``prefetch`` is set.
 Without ``layouts`` it loads ``origin`` as a document first and declares the layouts that document shows, and without ``origin`` either it declares none.

@@ -9,6 +9,7 @@ import type { HeadPatch } from "./head";
 import type { LayerStack } from "./layers";
 import type { Act } from "./leave";
 import type { Intent, Navigation } from "./navigation";
+import type { Place } from "./order";
 import {
   ATTR_ACTION,
   ATTR_ADOPTED,
@@ -23,6 +24,7 @@ import {
   holding,
   isRecord,
   matching,
+  pageOf,
   resolveUrl,
   webUrl,
 } from "./protocol";
@@ -30,6 +32,8 @@ import type { Diagnostics, Dispatch, Fire, PageUrl, PartialError } from "./proto
 
 export interface Target {
   zone?: string;
+  // The list the zone holds the link of, which goes with it.
+  list?: string;
   boundary?: string;
   slot?: string;
   body?: boolean;
@@ -85,8 +89,8 @@ export interface RemovePatch {
 export interface RefreshPatch {
   op: "refresh";
   zone?: string;
-  // The ms the refreshes of the zone share one GET for, as the wire spells them.
-  [WITHIN]?: unknown;
+  // The ms the refreshes of the zone share one GET for.
+  [WITHIN]?: number;
 }
 
 export interface EventPatch {
@@ -214,6 +218,8 @@ export interface Envelope {
   readonly form: FormMeta | null;
   csrf?: { header: string; token: string };
   request_id?: string | undefined;
+  // When the server began to render the reply of an action, in epoch milliseconds.
+  rendered?: number | undefined;
 }
 
 /** A custom-op handler, which pushes the elements it inserts for the mount pass. */
@@ -280,6 +286,8 @@ interface ApplyState extends ApplyOptions {
   // ops after them fill that zone there or nowhere, and once it has closed, the page again.
   bare: Map<string, Element | null>;
   late: boolean;
+  // The node of the op under way, looked up once for the judgement and for the verb.
+  node: Element | null;
   // What the ops wrote whole, the rows they added included, then the containers they added
   // rows to and those they took one from, whose other rows stay as they are.
   touched: Element[];
@@ -295,8 +303,10 @@ interface ApplyState extends ApplyOptions {
 export interface ApplyOptions {
   snapshot?: number | undefined;
   key?: string | null | undefined;
-  // A safe GET may be superseded while its CSS loads, before its ops run.
-  isCurrent?: ((zone?: string) => boolean) | undefined;
+  // The place of the answer among the others, which says what it may still write and is
+  // told what it wrote ahead of the mount, whose requests are younger. Absent for a push,
+  // which has no order.
+  place?: Place | undefined;
   // The address the envelope answers for. Its commit announces the push held for it, and
   // the base page takes the title only while it is still there.
   owner?: string | undefined;
@@ -320,23 +330,21 @@ export interface ApplyOptions {
   // public event, so a caller holds or reads it without a document listener.
   inspect?: ((detail: BeforeApply) => void) | undefined;
   before?: (() => void) | undefined;
-  // Told what the ops wrote whole and the containers they added rows to or took one from,
-  // ahead of the mount, whose requests are younger, and whether they show an invalid form.
-  // Absent for a push, which has no order.
-  landed?:
-    | ((
-        nodes: readonly Element[],
-        parts: readonly (Element | null)[],
-        invalid?: boolean,
-      ) => void)
-    | undefined;
   done?: (applied: Applied) => void;
 }
+
+/**
+ * What an ops hook runs once its own apply has landed, ahead of the applied hooks.
+ *
+ * A mount callback may apply an envelope of its own, so an applied hook would hear of the
+ * inner apply first and could not tell which one its ops hook belongs to.
+ */
+export type Landed = (applied: Applied) => void;
 
 /** The apply hooks of the chunks, each list in the order the runtime runs it. */
 export interface ApplyHooks {
   before: readonly ((detail: BeforeApply) => void)[];
-  ops: readonly ((targets: readonly Element[]) => void)[];
+  ops: readonly ((targets: readonly Element[], page: boolean) => Landed | void)[];
   applied: readonly ((applied: Applied) => void)[];
 }
 
@@ -351,7 +359,7 @@ export interface BeforeApply {
 export interface Applied {
   envelope: Envelope;
   ok: boolean;
-  // Set when isCurrent refused the ops, so the caller reports a drop, not a result.
+  // Set when the place refused the ops, so the caller reports a drop, not a result.
   stale?: boolean;
   // Set for an envelope of another release, whether the page leaves to load it anew.
   leaving?: boolean | undefined;
@@ -382,7 +390,7 @@ export interface ApplyDeps {
   // The mount registry, run over inserted subtrees.
   mount: MountRegistry;
   // Mark a zone name stale, which the zones chunk re-GETs once the ops have run.
-  refresh: (zone: string, within?: unknown) => unknown;
+  refresh: (zone: string, within?: number) => void;
   slot: (target: Target) => Bounds | undefined;
   // The token store a csrf meta rotates with the form inputs.
   rotate: (csrf: NonNullable<Envelope["csrf"]>) => void;
@@ -441,7 +449,8 @@ export function parseEnvelope(raw: unknown, diagnostics?: Diagnostics): Envelope
   diagnostics?.dropped(wire);
   const form = parseFormMeta(wire.form);
   const request_id = asString(raw.request_id);
-  const envelope: Envelope = { version, ops, assets, form, request_id };
+  const rendered = Number(raw.rendered) || undefined;
+  const envelope: Envelope = { version, ops, assets, form, request_id, rendered };
   if (isRecord(raw.csrf)) {
     const header = asString(raw.csrf.header);
     const token = asString(raw.csrf.token);
@@ -475,17 +484,18 @@ export class Applier {
         keyed: applier.#deps.diagnostics()?.keyed,
         styled: state.styled,
       };
+      if (state.place) options.beforeNode = state.place.pair;
       const html = patch.html ?? "";
       const bounds = applier.#bounds(patch.target);
       if (bounds) {
-        options.events = bounds[0].closest(MORPH_EVENTS) !== null;
+        options.events = !!bounds[0].closest(MORPH_EVENTS);
         morphRange(bounds, applier.#fragment(patch), options);
         state.touched.push(...between(bounds));
         return;
       }
-      const node = applier.#resolve(patch.target, state);
-      if (node === null) return;
-      options.events = node.closest(MORPH_EVENTS) !== null;
+      const { node } = state;
+      if (!node) return;
+      options.events = !!node.closest(MORPH_EVENTS);
       const content =
         patch.extract === true
           ? applier.#extract(html, patch.target, state)
@@ -502,8 +512,8 @@ export class Applier {
       state.touched.push(result);
     },
     replace(applier, patch, state) {
-      const node = applier.#resolve(patch.target, state);
-      if (node === null) return;
+      const { node } = state;
+      if (!node) return;
       const fragment = applier.#fragment(patch);
       // Every root element captured before the fragment empties into the
       // document, so the mount pass revives each replacement, not only the first.
@@ -513,8 +523,8 @@ export class Applier {
       state.touched.push(...inserted);
     },
     inner(applier, patch, state) {
-      const node = applier.#resolve(patch.target, state);
-      if (node === null) return;
+      const { node } = state;
+      if (!node) return;
       const fragment = applier.#fragment(patch);
       // Each old child detaches when the contents swap, so each child element
       // gets its own next:removed while it is still connected.
@@ -524,9 +534,9 @@ export class Applier {
     },
     append: (applier, patch, state) => applier.#merge(patch, state),
     prepend: (applier, patch, state) => applier.#merge(patch, state),
-    remove(applier, patch, state) {
-      const node = applier.#resolve(patch.target, state);
-      if (node === null) return;
+    remove(_applier, _patch, state) {
+      const { node } = state;
+      if (!node) return;
       state.cut.push(node.parentElement);
       fireRemoved(node);
       node.remove();
@@ -592,7 +602,7 @@ export class Applier {
     visit(applier, patch, state) {
       if (patch.href === undefined) return;
       const target = webUrl(patch.href, applier.#document);
-      if (target !== undefined) state.visit(target, patch.refused === true);
+      if (target) state.visit(target, patch.refused === true);
     },
     // Merging into the client context fires context-updated, so islands react.
     context(applier, patch) {
@@ -636,7 +646,7 @@ export class Applier {
    * rest runs in a continuation.
    */
   apply(raw: unknown, options: ApplyOptions = {}): Envelope {
-    const { zones, isCurrent, done } = options;
+    const { zones, place, done } = options;
     const parsed = parseEnvelope(raw, this.#deps.diagnostics());
     const assets = this.#deps.assets();
     const stale = assets.stale(parsed.version);
@@ -654,17 +664,36 @@ export class Applier {
       closes: envelope.ops.some(({ op }) => op === "layer.close"),
       late: options.leads?.() === false,
       bare: new Map(),
+      node: null,
       touched: [],
       grown: [],
       cut: [],
       intents: [],
     };
-    const roots = (op: Patch): Element[] => {
-      const bounds = this.#bounds(targetOf(op));
-      if (bounds) return between(bounds);
-      const node = this.#resolve(targetOf(op), state);
-      return node ? [node] : [];
+    // Find the node an op writes, kept for its verb, and answer the list it goes with. The
+    // link of a list belongs to the page the list is on, and to no other one.
+    const aim = (op: Patch): Element | null => {
+      const target = targetOf(op);
+      const list = target?.list ? this.#resolve({ zone: target.list }, state) : null;
+      state.node =
+        list && target?.zone
+          ? this.#deps.layers().resolveZone(target.zone, pageOf(list), true)
+          : this.#resolve(target, state);
+      return list;
     };
+    // The nodes of the ops that write, each aimed by the test. A target that throws names
+    // none and is reported as its op runs.
+    const targeted = (writes: (op: Patch) => boolean): Element[] =>
+      envelope.ops.flatMap((op) => {
+        try {
+          if (!writes(op)) return [];
+          const bounds = this.#bounds(targetOf(op));
+          if (bounds) return between(bounds);
+          return state.node ? [state.node] : [];
+        } catch {
+          return [];
+        }
+      });
     // Resolved once for the before-apply listeners and once more after the ops, which
     // put in place the boundaries a reader of the applied page goes on to fill.
     let boundaries: Element[] | undefined;
@@ -672,9 +701,10 @@ export class Applier {
       envelope,
       response: options.response,
       get boundaries() {
-        return (boundaries ??= envelope.ops.flatMap((op) =>
-          roots(op).flatMap((node) => matching(node, `[${ATTR_BOUNDARY}]`)),
-        ));
+        return (boundaries ??= targeted((op) => {
+          aim(op);
+          return true;
+        }).flatMap((node) => matching(node, `[${ATTR_BOUNDARY}]`)));
       },
       hold: () => {
         const token = {};
@@ -697,7 +727,7 @@ export class Applier {
       return envelope;
     }
     const runOps = (): void => {
-      if (isCurrent?.() === false) {
+      if (place?.live() === false) {
         // partial:before-apply has fired, so a partial:applied still closes the pair.
         const stale = { envelope, ok: false, nodes: [], stale: true };
         this.#deps.fire("partial:applied", stale);
@@ -705,20 +735,20 @@ export class Applier {
         return;
       }
       options.before?.();
-      const lost = (zones ?? [])
-        .filter((zone) => isCurrent?.(zone) === false)
-        .map((zone) => this.#resolve({ zone }, state));
-      // An op inside a zone a newer request took over changes nothing there.
-      const skips = (op: Patch): boolean => {
-        const node = lost.length ? this.#resolve(targetOf(op), state) : null;
-        return lost.some((el) => el?.contains(node));
+      place?.read(envelope);
+      // An op inside a zone that shows a newer answer changes nothing there, and neither
+      // does one for a link whose list does.
+      const writes = (op: Patch): boolean => {
+        const list = aim(op);
+        return !place || (place.admits(state.node) && place.admits(list));
       };
       // Resolved once more for the hooks of the ops, right ahead of the first op.
       let targets: Element[] | undefined;
-      for (const hook of this.#deps.hooks.ops)
-        hook((targets ??= envelope.ops.flatMap((op) => (skips(op) ? [] : roots(op)))));
+      const landed = this.#deps.hooks.ops.map((hook) =>
+        hook((targets ??= targeted(writes)), place?.page === true),
+      );
       boundaries = undefined;
-      this.#runOps(envelope, state, skips, done);
+      this.#runOps(envelope, state, writes, landed, done);
     };
     const gated = (): void => {
       if (this.#holds.size) this.#queued.push(runOps);
@@ -731,7 +761,8 @@ export class Applier {
   #runOps(
     envelope: Envelope,
     state: ApplyState,
-    skips: (op: Patch) => boolean,
+    writes: (op: Patch) => boolean,
+    landed: readonly (Landed | void)[],
     done: ApplyOptions["done"],
   ): void {
     // Opened before the ops, so a layer.close writing history folds into this commit.
@@ -746,7 +777,7 @@ export class Applier {
       for (const op of envelope.ops) {
         // A failing op is contained, the rest apply and it surfaces as partial:error.
         try {
-          if (!skips(op) && !this.#timedOp(op, state)) ok = false;
+          if (writes(op) && !this.#timedOp(op, state)) ok = false;
         } catch (error) {
           ok = false;
           this.#opError(op, error, state.zones);
@@ -757,7 +788,7 @@ export class Applier {
       for (const intent of state.intents) commit.write(intent);
       // Applied to the stack as the ops left it. An envelope that changes the URL sets the
       // head of the page it moves to, the top of the stack, not of the page it fetched.
-      if (state.head !== undefined)
+      if (state.head)
         this.#deps
           .layers()
           .head(state.head, state.intents.length ? undefined : state.owner, state.page);
@@ -765,10 +796,15 @@ export class Applier {
       // JS after the ops, so the target DOM is in place. Each URL runs once.
       this.#deps.assets().loadJs(envelope.assets);
       const { touched, grown, cut } = state;
-      state.landed?.(touched, [...grown, ...cut], envelope.form?.valid === false);
+      state.place?.landed(touched, [...grown, ...cut]);
       const nodes = [...grown, ...touched];
-      mountNodes(nodes, this.#deps.mount);
-      applied = { envelope, ok, nodes };
+      const all = { envelope, ok, nodes };
+      try {
+        mountNodes(nodes, this.#deps.mount);
+      } finally {
+        for (const run of landed) run?.(all);
+      }
+      applied = all;
       for (const hook of this.#deps.hooks.applied) hook(applied);
       this.#deps.fire("partial:applied", applied);
     } finally {
@@ -781,7 +817,7 @@ export class Applier {
   #timedOp(patch: Patch, state: ApplyState): boolean {
     const diagnostics = this.#deps.diagnostics();
     const run = (): boolean => this.#applyOp(patch, state);
-    return diagnostics === undefined ? run() : diagnostics.timed(patch, run);
+    return diagnostics ? diagnostics.timed(patch, run) : run();
   }
 
   // Returns false for an unknown verb, a thrown op is caught by the caller.
@@ -793,7 +829,7 @@ export class Applier {
     }
     // A custom op shares this apply path and ApplyContext with the built-ins.
     const handler = this.#ops.get(patch.op);
-    if (handler !== undefined) {
+    if (handler) {
       handler(patch as CustomPatch, this.#context(), state.touched);
       return true;
     }
@@ -828,7 +864,7 @@ export class Applier {
   #extract(html: string, target: Target | undefined, state: ApplyState): Element {
     const parsed = new DOMParser().parseFromString(html, "text/html");
     const found = this.#resolveIn(parsed, target, state);
-    if (found === null) throw new Error("no node at the target");
+    if (!found) throw new Error("no node at the target");
     this.#neutraliseScripts(found, target);
     return found;
   }
@@ -836,11 +872,9 @@ export class Applier {
   // append and prepend dedupe rows under the patch's mode, replacing a matching
   // node in place so a re-fetched list cannot double its rows.
   #merge(patch: MergePatch, state: ApplyState): void {
-    const node = this.#resolve(patch.target, state);
-    if (node === null) return;
-    // Any spelling but "id" keys the default way, so a malformed wire value degrades to
-    // the documented default rather than losing every match.
-    const mode: DedupeMode = patch.dedupe === "id" ? "id" : "key";
+    const { node } = state;
+    if (!node) return;
+    const mode = patch.dedupe;
     const fragment = this.#fragment(patch);
     const incoming = Array.from(fragment.children);
     // New rows collect into a fragment so prepend inserts them all in their
@@ -862,17 +896,14 @@ export class Applier {
       }
       index ??= keyIndex(node, mode);
       const existing = index.get(key);
-      // The index is a snapshot, and replaceWith on a detached node is a no-op
-      // that would swallow this row. A hit that left the container reads as a miss.
-      if (existing?.parentNode !== node) {
-        fresh.append(child);
-        missed.push([key, child]);
-        continue;
+      if (existing?.parentNode === node) {
+        fireRemoved(existing);
+        fired = true;
       }
-      fireRemoved(existing);
-      fired = true;
-      // The hook may detach the row it fired on, so the match is re-checked.
-      if (existing.parentNode !== node) {
+      // The index is a snapshot, and the hook may detach the row it fired on, while
+      // replaceWith on a detached node is a no-op that would swallow this row. A hit that
+      // left the container reads as a miss.
+      if (existing?.parentNode !== node) {
         fresh.append(child);
         missed.push([key, child]);
         continue;
@@ -890,11 +921,11 @@ export class Applier {
   }
 
   // One rebuild per merge, only when a hook left rows unmatched, so it stays bounded.
-  #reconcile(node: Element, missed: [string, Element][], mode: DedupeMode): void {
+  #reconcile(node: Element, missed: [string, Element][], mode?: DedupeMode): void {
     const live = keyIndex(node, mode);
     for (const [key, child] of missed) {
       const existing = live.get(key);
-      if (existing === undefined) continue;
+      if (!existing) continue;
       fireRemoved(existing);
       // A hook here can still detach its own row, and the fresh fragment holds the
       // replacement, so a row that replaced nothing is inserted at the edge.
@@ -909,7 +940,7 @@ export class Applier {
   // chunk already parsed is neutralised the same way.
   #fragment(patch: Content & { html?: string; target?: Target }): DocumentFragment {
     let content = patch.content;
-    if (content === undefined) {
+    if (!content) {
       const template = this.#document.createElement("template");
       template.innerHTML = patch.html ?? "";
       content = template.content;
@@ -935,7 +966,7 @@ export class Applier {
   // Resolved as the op runs, before the commit writes its history, else the op fails.
   #url(href: string): PageUrl {
     const url = resolveUrl(href, this.#document);
-    if (url === undefined) throw new TypeError(`invalid URL ${href}`);
+    if (!url) throw new TypeError(`invalid URL ${href}`);
     return url;
   }
 
@@ -1019,7 +1050,9 @@ export class Applier {
 // reads only id, so a row with a key but no id has no identity and always inserts.
 // The id is read from the attribute, as morph reads it. The property is subject to DOM
 // clobbering, where an <input name="id"> shadows form.id with the field itself.
-function keyOf(el: Element, mode: DedupeMode): string | null {
+// Any spelling but "id" keys the default way, so a malformed wire value degrades to the
+// documented default rather than losing every match.
+function keyOf(el: Element, mode?: DedupeMode): string | null {
   const raw = el.getAttribute("id") ?? "";
   const id = raw === "" ? null : raw;
   if (mode === "id") return id;
@@ -1028,7 +1061,7 @@ function keyOf(el: Element, mode: DedupeMode): string | null {
 
 // Index the keyed children of a merge container under the keying rule the incoming rows
 // use, first holder of a key wins. A keyless child never matches.
-function keyIndex(container: Element, mode: DedupeMode): Map<string, Element> {
+function keyIndex(container: Element, mode?: DedupeMode): Map<string, Element> {
   const index = new Map<string, Element>();
   for (const child of container.children) {
     const key = keyOf(child, mode);

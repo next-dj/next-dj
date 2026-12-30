@@ -31,6 +31,7 @@ from next.stamps import all_fresh, snapshot
 from next.utils import template_edits_watched
 
 from .errors import UndeclaredReadError, UnknownZoneError
+from .headers import partial_intent
 from .layers import stash_layers
 from .registry import zones_of
 from .signals import zone_rendered
@@ -61,6 +62,7 @@ class ZoneRenderResult:
 
     `html` holds the wrapped element for morph or replace, `bodies` the bare body.
     A `failed` result holds the error UI of a page boundary, which only a morph places.
+    `links` maps each paging link of the lists it renders to its list.
     """
 
     html: dict[str, str]
@@ -68,6 +70,7 @@ class ZoneRenderResult:
     collector: "AssetCollector"
     context: dict[str, object] = field(default_factory=dict)
     failed: bool = False
+    links: dict[str, str] = field(default_factory=dict)
 
     def url_assets(self) -> "Iterator[tuple[str, str]]":
         """Yield the (kind, url) pair of each collected asset that has a URL."""
@@ -108,13 +111,14 @@ def render_zone(
 ) -> ZoneRenderResult:
     """Render the named zones of a page over the context their batch asks for.
 
-    A batch of unknown names raises, and each zone of an intercept carries its skeleton.
+    A list brings its paging links along, unless `request` asks for rows to merge. A
+    batch of unknown names raises, and a zone of an intercept carries its skeleton.
     """
     template = page.composed_template_for(page_path)
     chain = page.composed_chain(page_path)
     zones = zones_of(template, page_path)
     try:
-        rendered_names = _renderable_zone_names(zone_names, zones)
+        rendered_names = _renderable_zone_names(zone_names, zones, request)
     except UnknownZoneError:
         if caught is None:
             raise
@@ -145,10 +149,9 @@ def render_zone(
             )
         if overrides:
             lay_overrides(built, overrides)
-        infos = tuple(zones[name] for name in rendered_names)
         built = _guarded(built, page_path, reads, rendered_names)
         return _rendered_zones(
-            page_path, template, infos, built, request, chain, stashed=stashed
+            page_path, template, rendered_names, built, request, chain, stashed=stashed
         )
 
 
@@ -165,15 +168,14 @@ def render_plain_zones(
     `template` is its compiled template, which the caller already holds.
     """
     zones = zones_of(template, page_path)
-    rendered_names = _renderable_zone_names(zone_names, zones)
+    rendered_names = _renderable_zone_names(zone_names, zones, request)
     reads = _context_reads(template, page_path, rendered_names, zones, None)
     built = page.build_render_context(
         page_path, request, url_kwargs, dep_cache=dep_cache, reads=reads
     )
-    infos = tuple(zones[name] for name in rendered_names)
     built = _guarded(built, page_path, reads, rendered_names)
     return _rendered_zones(
-        page_path, template, infos, built, request, None, stashed=False
+        page_path, template, rendered_names, built, request, None, stashed=False
     )
 
 
@@ -283,7 +285,7 @@ class _Guarded(dict[str, object]):
 def _rendered_zones(
     page_path: "Path",
     template: "Template",
-    infos: tuple["ZoneInfo", ...],
+    names: tuple[str, ...],
     context_data: dict[str, object],
     request: "HttpRequest",
     chain: "BoundaryChain | None",
@@ -295,20 +297,21 @@ def _rendered_zones(
     No `chain` stands for a plain page, which has no boundary and defers nothing. The
     zones of a batch share the callables, so none of them undoes what those wrote.
     """
+    zones = zones_of(template, page_path)
     collector = seed_collector(page_path, context_data)
     django_context = RenderContext(context_data, request)
 
     listening = zone_rendered.has_listeners(ZoneRenderResult)
     deferred = chain is not None and defers(chain)
     errors = chain is not None and bool(chain.errors)
-    if errors and len(infos) > 1:
+    if errors and len(names) > 1:
         keep_held()
     html: dict[str, str] = {}
     bodies: dict[str, str] = {}
     durations: dict[str, float] = {}
     shown: set[str] = set()
-    for info in infos:
-        name = info.name
+    for name in names:
+        info = zones[name]
         start = perf_counter() if listening else 0.0
         nodes = _enclosing(template, info) if errors else ()
         around = (
@@ -339,7 +342,23 @@ def _rendered_zones(
         collector=collector,
         context=context_data,
         failed=errors and degraded_status() is not None,
+        links=_links_among(names, zones),
     )
+
+
+def _links_among(
+    names: tuple[str, ...], zones: "Mapping[str, ZoneInfo]"
+) -> dict[str, str]:
+    """Return the list of each paging link of the lists a batch of `names` renders.
+
+    A list inside a named zone starts over with it, so its links count as well.
+    """
+    return {
+        link: name
+        for outer in names
+        for name in (outer, *sorted(zones[outer].nested))
+        for link in zones[name].links
+    }
 
 
 def _assembled(
@@ -364,13 +383,19 @@ def _failed_zones(
 ) -> ZoneRenderResult:
     """Render the error UI of the boundary that caught into every zone of the batch.
 
-    A zone outside that boundary has no error UI for it, so the failure goes to Django.
+    A zone outside that boundary has no error UI for it, so the failure goes to Django,
+    while a paging link outside it stays as it is on the page.
     """
     source = caught.boundary.source
+    links = _links_among(rendered_names, zones)
     outward: tuple[PageBoundaryNode, ...] = ()
+    caught_names: list[str] = []
     for name in rendered_names:
-        outward = _outward(_enclosing(template, zones[name]), source)
-        if not outward:
+        around = _outward(_enclosing(template, zones[name]), source)
+        if around:
+            outward = around
+            caught_names.append(name)
+        elif name not in links:
             raise caught.error
     context_data = page.caught_context(
         page_path, caught, request, {}, dep_cache=None, chain=chain
@@ -380,7 +405,7 @@ def _failed_zones(
     shown = failed_by(outward, django_context, caught.error)
     html: dict[str, str] = {}
     bodies: dict[str, str] = {}
-    for name in rendered_names:
+    for name in caught_names:
         info = zones[name]
         body, wrapped = render_zone_body(
             info.partial,
@@ -392,7 +417,12 @@ def _failed_zones(
         html[name] = wrapped
         bodies[name] = body
     return ZoneRenderResult(
-        html=html, bodies=bodies, collector=collector, context=context_data, failed=True
+        html=html,
+        bodies=bodies,
+        collector=collector,
+        context=context_data,
+        failed=True,
+        links=links,
     )
 
 
@@ -422,11 +452,12 @@ def _constant(shown: str, _render: "Callable[[], str]") -> str:
 
 
 def _renderable_zone_names(
-    zone_names: tuple[str, ...], zones: "Mapping[str, ZoneInfo]"
+    zone_names: tuple[str, ...], zones: "Mapping[str, ZoneInfo]", request: "HttpRequest"
 ) -> tuple[str, ...]:
-    """Return the declared names of a batch, deduplicated in request order.
+    """Return the declared names of a batch in request order, then its paging links.
 
-    An undeclared, bound or nested name drops out, and a batch left empty raises.
+    An undeclared, bound or nested name drops out, and a batch left empty raises. Rows
+    that join a list name the one link they bring, so they get no other.
     """
     declared = tuple(
         name
@@ -436,6 +467,10 @@ def _renderable_zone_names(
     if zone_names and not declared:
         open_names = sorted(name for name, info in zones.items() if info.standalone)
         raise UnknownZoneError(zone_names[0], tuple(open_names))
+    links = _links_among(declared, zones)
+    if links and partial_intent(request).merge is None:
+        open_links = (link for link in links if zones[link].standalone)
+        declared = tuple(dict.fromkeys((*declared, *open_links)))
     if len(declared) < _NESTABLE_BATCH:
         return declared
     covered = frozenset[str]().union(*(zones[name].nested for name in declared))

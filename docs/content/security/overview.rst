@@ -338,6 +338,7 @@ Lifetime.
 Props.
    The token names the component, its props, the URL, and the permissions of the call site.
    The props travel signed and readable, so keep a secret out of a prop of a client-trip component, or set ``SEAL`` to ``EncryptedSeal``, which hides them.
+   The ``data-next-asks`` fingerprint beside the token is keyed with ``SECRET_KEY`` and shows under either seal that two calls ask the same question, not what they ask.
    The props are a snapshot of the call, so a ``{% if %}`` or a ``{% for %}`` around the call holds only when the token is minted.
 
 Keys.

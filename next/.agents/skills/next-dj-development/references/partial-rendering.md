@@ -254,7 +254,7 @@ def notes(
 {% more zone="note-list" next=notes %}Show more{% empty %}No more notes.{% endmore %}
 ```
 
-The tag renders a real link in a zone of its own named `note-list-more`, so paging works without JavaScript. The filter form then targets both, `data-next-target="note-list,note-list-more"`, or the link keeps the old query. A `refresh`, a poll and `data-next-accepted` name the list alone. They render the window that the address of the page names, the first one unless `url="replace"` on the tag records the loaded rows there, and bring the link along. A `morph` does not, so an action morphs both zones, or the link still points behind the last window and the rows between them disappear.
+The tag renders a real link in a zone of its own named `note-list-more`, so paging works without JavaScript. Every render of the list brings the link along, so a filter form, a `refresh`, a poll, `data-next-accepted` and a `morph` of an action name `note-list` alone. A `refresh`, a poll and a `morph` render the window that the address of the page names, the first one unless `url="replace"` or `url="push"` on the tag records the loaded rows there.
 
 The last column of the ordering is unique and no column is nullable. The pager orders the rows itself and ignores `order_by()`. Use `NumberPager(per_page=20)` for `?page=N` links, at the price of repeated or skipped rows when the list changes while it is read. `mode="manual"` loads on a click only.
 

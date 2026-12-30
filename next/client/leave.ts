@@ -135,10 +135,14 @@ export function createLeaves({
     session.set(LEFT, state);
     return session.get(LEFT) === state;
   };
-  // A store that keeps nothing could stop no loop, so nothing leaves over it.
-  const holds = write("");
-  const keeps = (cause: string): boolean =>
-    !holds || hops >= MAX_HOPS || landed.has(cause);
+  write("");
+  // A store that takes no cause could stop no loop, so nothing leaves over it. It may fill
+  // up at any time, so it is tried as the answer is asked for.
+  const keeps = (cause: string): boolean => {
+    const fits = write([next, ...fired, cause].join("\n"));
+    write();
+    return !fits || hops >= MAX_HOPS || landed.has(cause);
+  };
 
   // Note the start of a leave, a native one included.
   const start = (): void => {
@@ -153,10 +157,10 @@ export function createLeaves({
 
   const load = (...[cause, href, looped, over]: Debt): void => {
     if (cause) {
+      const stays = keeps(cause);
       fired.add(cause);
-      if (!keeps(cause)) next = hops + 1;
-      // A store may also have filled up since the page booted.
-      if (!write() || keeps(cause)) return looped?.();
+      if (!stays) next = hops + 1;
+      if (!write() || stays) return looped?.();
     }
     start();
     if (over) ended = began;

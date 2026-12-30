@@ -4,6 +4,7 @@ import type { PartialSurface } from "./partial";
 import { REQUEST_TIMEOUT_MS } from "./protocol";
 import type { Stack } from "./stack";
 import {
+  HTML,
   chunkModules,
   flush,
   heldFetch,
@@ -18,7 +19,6 @@ const RUN = "_next_form_number";
 const PASS = "_next_form_pass";
 const ORIGIN = "_next_form_origin";
 const ACTION = "/_next/form/u/";
-const HTML = { "content-type": "text/html" };
 const RUNNING = { "X-Next-Form": "running" };
 const SHOWN = "shown-by-the-server-1";
 const FRESH = "shown-by-the-server-2";

@@ -19,6 +19,7 @@ import {
   pageOf,
   screenKey,
 } from "./protocol";
+import type { PageUrl } from "./protocol";
 
 export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend">;
 
@@ -54,8 +55,15 @@ export function createMore({ partial, serve, amend }: MoreHost): void {
     });
   }
 
-  // Drop whole batches off the top past the limit, keeping the scroll where it was.
-  function prune(zone: Element, list: string, param: string, limit: number): void {
+  // Drop whole batches off the top past the limit, keeping the scroll where it was. The
+  // link to them reads as the pressed one did, whose address stands on the same page.
+  function prune(
+    zone: Element,
+    list: string,
+    param: string,
+    limit: number,
+    pressed: PageUrl,
+  ): void {
     const rows = Array.from(zone.children);
     const stamps = rows.map((row) => row.getAttribute(ATTR_BATCH));
     let cut = 0;
@@ -76,7 +84,7 @@ export function createMore({ partial, serve, amend }: MoreHost): void {
       pageOf(zone),
     )?.querySelector<HTMLAnchorElement>("a[href]");
     if (!less || !back) return;
-    const href = asUrl(less.href);
+    const href = asUrl(String(less.getAttribute("href")), pressed);
     if (href === undefined) return;
     href.searchParams.set(param, back);
     href.searchParams.delete(RESTORE_PARAM);
@@ -92,14 +100,14 @@ export function createMore({ partial, serve, amend }: MoreHost): void {
   const pages = (target: string, suffix: string): boolean =>
     target === `${listOf(target)},${listOf(target)}${suffix}`;
 
-  serve("page", async (link, request) => {
+  serve("page", async (link, request, send) => {
     const target = request.zone;
     const list = listOf(target);
     const less = pages(target, LESS_SUFFIX);
     const param = link.getAttribute(ATTR_PARAM) ?? "page";
     const token = new URL(request.url).searchParams.get(param);
     if ((!less && !pages(target, MORE_SUFFIX)) || typeof token !== "string")
-      return partial.fetch(request);
+      return send();
     // Read before the send, as the answer may morph this link into the next one.
     const back = link.getAttribute(ATTR_BACK);
     const mode = link.getAttribute(ATTR_URL);
@@ -108,7 +116,7 @@ export function createMore({ partial, serve, amend }: MoreHost): void {
     const run = {};
     const key = screenKey(link, target);
     loading.set(key, run);
-    const outcome = await partial.fetch(request);
+    const outcome = await send();
     if (loading.get(key) === run) loading.delete(key);
     const zone = zoneOf(list, page);
     if (outcome.status !== "ok" || zone === null) return outcome;
@@ -124,9 +132,13 @@ export function createMore({ partial, serve, amend }: MoreHost): void {
       url.searchParams.set(param, token);
       // The value names the pager, so the server reads back that pager alone.
       url.searchParams.set(RESTORE_PARAM, param);
-      amend(absolute(url), mode === "replace" ? mode : "push");
+      const href = absolute(url);
+      // A layer over the list holds the address bar, which says nothing of the list then.
+      // One in a layer adds no entry, as Back closes the layer.
+      if (partial.layers.rewrite(zone, href))
+        amend(href, mode === "push" && page === document.body ? mode : "replace");
     }
-    if (limit > 0) prune(zone, list, param, limit);
+    if (limit > 0) prune(zone, list, param, limit, request.url);
     return outcome;
   });
 

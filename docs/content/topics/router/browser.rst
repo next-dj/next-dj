@@ -131,6 +131,7 @@ A mutation page code sends with ``background: true`` is background work too, a f
 
 A form the server refuses instead of running, such as one sent after the session ended, leads to the login page.
 A layer link, a filter, or another click that asks for a part of the page leads there the same way when it meets a login redirect, and loads its page the same way when the server refuses it with any ``4xx`` but a ``429`` or another release of the server answers it.
+A ``data-next-fetch`` or ``data-next-retry`` control that fetches a component by its token loads no page for a ``4xx``, the ``409`` of the token aside, see :doc:`/content/topics/boundaries/loading`.
 That page opens once no other action is open, and not at all when a newer action has moved the page.
 When a logout in the same tab caused the refusal, the page the logout leads to stays.
 That holds for a logout an action performs, since the runtime reads the end of the session from the answer of that action.
@@ -269,21 +270,21 @@ A snapshot younger than ``ROUTER["PREFETCH_TTL"]`` seconds is the page, and the 
 An older one is fetched again, and the fresh render morphs over the snapshot.
 An entry without a snapshot waits for the fetch.
 
-A page restored from a fresh snapshot asks for the zones below again, all of them in one GET.
+Each zone of a fresh snapshot comes back with its own state, so the page asks again only for the zones below.
 
 - A zone the page still waited to refresh as the visitor left it, or one a ``refresh`` named since, see :ref:`topics-partial-rendering-zones-refresh`.
-- A zone of a layout around the slot that a later answer has filled since, such as that of the page the visitor went to.
+- A zone of a layout around the slot that a later answer has filled since or was about to fill, such as that of the page the visitor went to.
   The layout never left the screen, so its zones still show what that page brought.
 
 A snapshot keeps the page at rest.
-The answer of a navigation takes every zone it writes from the GETs still in flight.
-The fresh render that follows an older snapshot leaves a filter the visitor has sent since to land over it.
-A GET whose zones and boundaries have all left the page is aborted.
+The answer of a navigation ends every GET of a zone it replaces, and a GET whose zones and boundaries have all left the page is aborted.
+A zone inside an element the navigation keeps by ``data-next-persist`` goes on with its requests.
+The fresh render that follows an older snapshot leaves a newer filter of the visitor and its address in place, one still on its way included, and so it does with the rows a ``{% more %}`` link has loaded since.
 An element such a request marked busy comes back from a fresh snapshot in the state it had before the request.
 A deferred boundary whose content had not arrived comes back with its loading UI and the token it already held.
 A ``load`` boundary fetches again at once, a ``visible`` one once it scrolls into view, and a ``manual`` one waits for its control again.
 An older snapshot keeps such an element busy, so nothing in it fetches what the fresh render replaces.
-A boundary a streamed answer left loading, or a ``reload="loading"`` zone that shows its loading UI in place of its content, has nothing to fill it once its request ends, so the snapshot holding it counts as older than ``ROUTER["PREFETCH_TTL"]`` and the page is fetched again.
+A boundary a streamed answer left loading, a zone a filter was about to fill, or a ``reload="loading"`` zone still being reloaded has nothing to fill it once its request ends, so the snapshot holding it counts as older than ``ROUTER["PREFETCH_TTL"]`` and the page is fetched again.
 
 The restore puts back copies of the nodes, never markup parsed again.
 Each copy keeps the style the page applied, so a style a script set through the CSSOM, the way chart libraries size what they draw, comes back as it was, a style the policy refused stays refused, and a policy without ``'unsafe-inline'`` in ``style-src`` reports nothing, see :doc:`/content/security/csp-and-nonce`.

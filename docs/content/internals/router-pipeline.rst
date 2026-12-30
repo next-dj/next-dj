@@ -221,16 +221,17 @@ A layer does the same through ``race``.
 
 While a mutation is in flight ``writing`` holds every send.
 ``drop`` then clears the cache, the press, the hover timer, and the urgent wishes, and keeps the wishes of links in view, which ``sendWishes`` picks up when the mutation left the page in place.
-A 429 or a 503 opens the overload breaker of the origin in ``wire.ts`` for the ``Retry-After`` time or a doubling pause, five minutes at most, which holds every prefetch, poll, and refresh back.
+A 429 or a 503 opens the overload breaker of the origin in ``wire.ts`` for the ``Retry-After`` time, five minutes at most, and a doubling random pause on top, which holds every prefetch, poll, and refresh back.
 A 204 refuses the one page for good.
 
 Snapshots and history
 ~~~~~~~~~~~~~~~~~~~~~
 
 ``history.ts`` keeps, for each history entry, the snapshot of the slot the page showed and the scroll position, and the paths the server refused to answer as an envelope.
-A snapshot also holds the moment it was taken at and the zones the page still owed a refresh, see :ref:`internals-client-runtime-claims`.
+A snapshot also holds the moment it was taken at and, for each zone, the moment its answer was asked for, see :ref:`internals-client-runtime-order`.
 Back restores the snapshot of an entry it holds, a bounded number of them, and fetches the page otherwise.
-A fresh restore marks the owed zones stale, and with them each zone around the slot that was written after that moment or has a GET on its way, which ends there.
+A fresh restore gives each zone its moment back, so what a refresh still owes follows from it.
+Every restore ends the GETs of the zones around the slot, and a fresh one marks stale each of them that lost a GET or was written after the snapshot was taken.
 ``navigation.ts`` writes the history and fires ``next:navigated`` once per commit, and a layer pushes its own URL as it opens.
 The router clear, which login and logout send, drops the snapshots that may show what the session held before it changed.
 

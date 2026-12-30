@@ -19,29 +19,33 @@ import { createLeaves } from "./leave";
 import type { Leaves, LeavesDeps, SessionStore } from "./leave";
 import { createNavigation } from "./navigation";
 import type { Navigation, NavigationDeps } from "./navigation";
+import { createOrder } from "./order";
+import type { Order, OrderDeps, Place } from "./order";
 import { createPartial } from "./partial";
 import type { PartialAdapters, PartialDeps, PartialRequest } from "./partial";
 import {
   CONTENT_TYPE,
   HEADER_ZONE,
   NEVER,
+  PROTOCOL,
   REQUEST_TIMEOUT_MS,
   absolute,
   currentUrl,
   fire,
   holding,
-  markBusy,
+  verdictOf,
 } from "./protocol";
 import type { Dispatch, Fire, PageUrl } from "./protocol";
 import type { HistoryHost } from "./router";
 import { createSse } from "./sse";
+import { markBusy } from "./state";
 import { createTriggers } from "./triggers";
 import type { Sent, TriggerDeps, TriggerRequest, Triggers } from "./triggers";
 import { Wire, waitOut } from "./wire";
 import { createWebSocketTransport } from "./ws";
 import { createZones } from "./zones";
 import type { VisibilityAdapter } from "./sse";
-import type { Clock, FetchAdapter, Outcome, WireDeps } from "./wire";
+import type { Clock, Errand, FetchAdapter, Outcome, WireDeps } from "./wire";
 
 // A URL as a producer resolves it on the page now, a leading `/` a path on its origin.
 export const resolved = (url: string): PageUrl =>
@@ -63,8 +67,24 @@ export function memorySession(): SessionStore {
   };
 }
 
+// The same store, which takes nothing more once a suite fills it up.
+export function fillingSession(): SessionStore & { fill(): void } {
+  const store = memorySession();
+  let full = false;
+  return {
+    get: (key) => store.get(key),
+    set(key, value) {
+      if (!full) store.set(key, value);
+    },
+    fill() {
+      full = true;
+    },
+  };
+}
+
 const nothing = (): undefined => undefined;
 const no = (): boolean => false;
+const yes = (): boolean => true;
 
 // The fire a module takes, over the recorder a suite reads as the bus.
 export const fireOf =
@@ -125,8 +145,8 @@ export class PlainWire extends Wire {
     });
   }
 
-  override fetch(request: PartialRequest): Promise<Outcome> {
-    return super.fetch({ ...request, url: resolved(request.url) });
+  override fetch(request: PartialRequest, errand?: Errand): Promise<Outcome> {
+    return super.fetch({ ...request, url: resolved(request.url) }, errand);
   }
 }
 
@@ -205,6 +225,21 @@ export function stubBridge(overrides: Partial<LayerBridge> = {}): LayerBridge {
   };
 }
 
+// The marks of a page with no layer, whose zones no refresh asks about by default.
+export const orderOf = (look: OrderDeps["look"] = nothing): Order =>
+  createOrder({ layers: () => ({ resolveZone: zoneIn }), look });
+
+// The place of an answer that may write everything.
+export const placeOf = (over: Partial<Place> = {}): Place => ({
+  page: false,
+  live: yes,
+  read: nothing,
+  admits: yes,
+  pair: yes,
+  landed: nothing,
+  ...over,
+});
+
 // The applier of a page with no layer, asset, address bar or chunk behind it.
 export function applierOf({
   dev = false,
@@ -277,6 +312,7 @@ export const layerSeams = {
   abort: nothing,
   sweep: nothing,
   mark: markBusy,
+  verdict: verdictOf,
 } satisfies Partial<LayerDeps>;
 
 // A modality that only sets and drops the open mark, as the native one does.
@@ -297,18 +333,28 @@ export function patchesAt(url: string, ops: unknown[]): Response {
   return response;
 }
 
+// The header of an answer that is a document and no envelope.
+export const HTML = { "content-type": "text/html" };
+
+// The frames of a streamed answer, the first one naming the protocol it speaks.
+export const sse = (event: string, data: unknown): string =>
+  `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+export const HELLO = sse("hello", { protocol: PROTOCOL, streamed: true });
+
 /** A request a suite answers by hand, each answer settled once its page has taken it. */
 export interface HeldRequest {
   get: string;
+  // The address it is answered from, another one where a redirect led it.
+  url: string;
   headers: Headers;
   body: BodyInit | null | undefined;
   signal: AbortSignal;
   /** Answer an envelope of the ops. */
   answer(...ops: unknown[]): Promise<void>;
-  /** Answer a status with an envelope of the parts, or with a body as it is spelled. */
+  /** Answer a status with an envelope of the parts, or with a body as it is given. */
   reply(
     status: number,
-    wire?: Record<string, unknown> | string,
+    wire?: Record<string, unknown> | string | ReadableStream,
     headers?: Record<string, string>,
   ): Promise<void>;
   fail(error: Error): Promise<void>;
@@ -323,20 +369,21 @@ export function heldFetch(sent: HeldRequest[]): FetchAdapter {
       const headers = new Headers(init.headers);
       const zones = headers.get(HEADER_ZONE) ?? "";
       const reply: HeldRequest["reply"] = (status, wire = {}, extra = {}) => {
-        const text =
-          typeof wire === "string"
+        const body =
+          typeof wire === "string" || wire instanceof ReadableStream
             ? wire
             : JSON.stringify({ version: "v1", ops: [], form: null, ...wire });
-        resolve(
-          new Response(status === 204 ? null : text, {
-            status,
-            headers: { "content-type": CONTENT_TYPE, ...extra },
-          }),
-        );
+        const response = new Response(status === 204 ? null : body, {
+          status,
+          headers: { "content-type": CONTENT_TYPE, ...extra },
+        });
+        Object.defineProperty(response, "url", { value: held.url });
+        resolve(response);
         return flush();
       };
-      sent.push({
+      const held: HeldRequest = {
         get: `${init.method} ${pathname}${search} ${zones}`.trim(),
+        url,
         headers,
         body: init.body,
         signal,
@@ -346,7 +393,8 @@ export function heldFetch(sent: HeldRequest[]): FetchAdapter {
           reject(error);
           return flush();
         },
-      });
+      };
+      sent.push(held);
     });
 }
 
@@ -400,9 +448,9 @@ export const moreHtml = (number: number, attrs = "", query = ""): string =>
 // A list with its link, the ops that write both anew, and those of a batch it loads.
 export const listHtml = (rows: string, link = ""): string =>
   zoneHtml("feed", rows) + zoneHtml("feed-more", link);
-export const listOps = (rows: string, link = "") => [
-  zoneOp("feed", rows),
-  zoneOp("feed-more", link),
+export const listOps = (rows: string, link = "", attrs = "") => [
+  zoneOp("feed", rows, attrs),
+  { ...zoneOp("feed-more", link), target: { zone: "feed-more", list: "feed" } },
 ];
 export const batchOps = (rows: string, link: string) => [
   { op: "append", target: { zone: "feed" }, html: rows },
@@ -509,6 +557,16 @@ export function livePage(
 
 export type LivePage = ReturnType<typeof livePage>;
 
+// The live page at /feed/, and its end, which puts the address back.
+export function feedPage(...seams: Parameters<typeof livePage>): LivePage {
+  history.replaceState(null, "", "/feed/");
+  return livePage(...seams);
+}
+export function closePage(page: LivePage): void {
+  page.partial._reset();
+  history.replaceState(null, "", "/");
+}
+
 // The triggers of a page with no layer, pager or dev channel. A fetch names as much of
 // its outcome as the case reads, and one that only records its request ends ok.
 export function triggersOf({
@@ -531,8 +589,8 @@ export function triggersOf({
     page: (_link, request) => fetch(request),
     locked: no,
     backoff,
-    calm: (url, ...wait) => waitOut(clock, (next) => backoff(url, next), ...wait),
-    claims: () => ({ taken: no, shows: () => NEVER }),
+    calm: (...wait) => waitOut(clock, backoff, ...wait),
+    order: () => ({ taken: no, shows: () => NEVER, pay: nothing }),
     history: defaultHistory(),
     rewrite: () => true,
     pageUrl: () => currentUrl(doc),
@@ -584,10 +642,8 @@ export function historyHost(over: Partial<HistoryHost> = {}): HistoryHost {
     exchange: vi.fn<HistoryHost["exchange"]>().mockRejectedValue(new Error("offline")),
     arm: vi.fn<HistoryHost["arm"]>(),
     backoff: vi.fn<HistoryHost["backoff"]>().mockReturnValue(0),
-    claims: vi.fn<HistoryHost["claims"]>(),
+    order: vi.fn<HistoryHost["order"]>(),
     asked: vi.fn<HistoryHost["asked"]>().mockReturnValue(NEVER),
-    owes: vi.fn<HistoryHost["owes"]>().mockReturnValue(false),
-    stamped: vi.fn<HistoryHost["stamped"]>().mockReturnValue(NEVER),
     now: vi.fn<HistoryHost["now"]>().mockReturnValue(NEVER),
     move: defaultMove,
     version: vi.fn<HistoryHost["version"]>().mockReturnValue(""),

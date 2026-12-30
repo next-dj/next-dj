@@ -8,6 +8,7 @@ import type { Bounds } from "./morph";
 import {
   ATTR_BOUNDARY,
   ATTR_BUSY,
+  ATTR_KEEP,
   ATTR_RELOAD,
   ATTR_SCROLL_REGION,
   ATTR_SNAPSHOT,
@@ -66,9 +67,9 @@ interface Snapshot {
   sheets: string[];
   context: Record<string, unknown>;
   at: number;
-  // The last moment of the requests the page answers for, and the zones it still owed.
+  // The last moment of the page, and when the answer each of its zones shows was asked for.
   moment: Moment;
-  owed: string[];
+  shows: (Moment | undefined)[];
 }
 
 // The scroll offsets of one entry, the window first and each scroll region after it.
@@ -80,6 +81,7 @@ const FIELDS = "input:not([type=file]),textarea,select";
 const TOGGLES = /^(checkbox|radio)$/;
 
 const BUSY = `[${ATTR_BUSY}]`;
+const KEPT = `[${ATTR_KEEP}]`;
 const STYLED = "[style]";
 const RELOADING = `[${ATTR_RELOAD}=loading][${ATTR_BUSY}]`;
 const REVIVED = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}][${ATTR_SNAPSHOT}=off][${ATTR_STATE}=ready]`;
@@ -125,10 +127,12 @@ function pairs<T extends Element>(
     .map((live, index) => [live, copies.item(index)]);
 }
 
-// A stream boundary or a zone reload still loading waits for an answer the visit ends.
+// A stream boundary, a zone reload still loading and a filter whose address is in the bar
+// already wait for an answer the visit ends.
 function unfilled(host: HistoryHost, bounds: Bounds): boolean {
   return between(bounds).some(
     (node) =>
+      zonesIn(node).some((zone) => host.order().taken(zone, "ask")) ||
       matching(node, RELOADING).length > 0 ||
       matching(node, LOADING).some(
         (el) => (host.rested(el)?.[0] ?? "loading") === "loading",
@@ -227,21 +231,21 @@ export function createHistory(
       context: Object.fromEntries(context),
       at: unfilled(host, bounds) ? 0 : Date.now(),
       moment: host.now(),
-      owed: zonesIn(...between(bounds))
-        .filter((zone) => host.owes(zone))
-        .map(nameOf),
+      shows: zonesIn(...between(bounds)).map((el) => host.order().shows(el)),
     });
     for (const old of snapshots.keys())
       if (snapshots.size > bound()) snapshots.delete(old);
   };
 
-  // The zones around a restored slot that a page shown since has written, or has a GET on
-  // its way for, which ends here as it would bring what that page shows.
+  // Close the zones around a restored slot to what the page left has on its way, and name
+  // the ones it has written since or was about to.
   const strays = (bounds: Bounds, since: Moment): string[] => {
     const inside = zonesIn(...between(bounds));
-    return zonesIn(doc.body)
-      .filter((el) => !inside.includes(el))
-      .filter((el) => host.claims().evict(el) || host.stamped(el) > since)
+    const outside = zonesIn(doc.body).filter((el) => !inside.includes(el));
+    const { close, written } = host.order();
+    const ended = close(outside);
+    return outside
+      .filter((el) => ended.includes(el) || written(el) > since)
       .map(nameOf);
   };
 
@@ -288,7 +292,7 @@ export function createHistory(
       const bounds = saved && host.region(saved.target);
       if (!saved || !bounds) return undefined;
       const { chain, target, content, rests, title, sheets: kept } = saved;
-      const { context, at, moment, owed } = saved;
+      const { context, at, moment, shows } = saved;
       const fresh = Date.now() - at < (host.settings().prefetch_ttl ?? 30) * 1000;
       if (keep) store(from, target, bounds);
       const current = host.chain();
@@ -297,11 +301,11 @@ export function createHistory(
       const [before, placePersisted] = persist(bounds, host.move);
       // A stale copy stays busy, so it fetches nothing the fresh render replaces.
       const nodes = content.content.cloneNode(true) as DocumentFragment;
-      if (fresh)
-        nodes.querySelectorAll(BUSY).forEach((copy, index) => {
-          const resting = rests[index];
-          if (resting) host.rest(copy, resting);
-        });
+      // One in a kept node gets no fresh render, so no answer would take its mark off.
+      nodes.querySelectorAll(BUSY).forEach((copy, index) => {
+        const resting = rests[index];
+        if (resting && (fresh || copy.closest(KEPT))) host.rest(copy, resting);
+      });
       doc.title = title;
       partial.apply(
         {
@@ -317,17 +321,23 @@ export function createHistory(
           owner,
           styled: true,
           // A stale copy owes nothing, as the fresh render on its way brings it all.
-          landed: host
-            .claims()
-            .landed({ kind: "page", at: fresh ? moment : host.now() }),
+          place: host.order().place({
+            kind: "page",
+            at: fresh ? moment : host.now(),
+            live: () => true,
+            // By the copies themselves, as a kept node on the page may hold other zones.
+            shows: fresh
+              ? new Map(zonesIn(nodes).map((el, index) => [el, shows[index]]))
+              : undefined,
+          }),
           // Read before the persisted nodes return, as those never left the page.
           done: ({ ok }) => {
             const again = fresh && ok ? revived(bounds) : [];
             placePersisted();
             const fetch = host.served("fetch");
             for (const el of again) if (el.isConnected) void fetch?.(el);
-            const zones = fresh && ok ? [...owed, ...strays(bounds, moment)] : [];
-            if (zones.length) partial.refresh(zones.join());
+            const zones = strays(bounds, moment);
+            if (fresh && ok && zones.length) partial.refresh(zones.join());
           },
         },
       );

@@ -29,7 +29,7 @@ The core bundle loads on every page, and the lazy chunks below load only for a p
      - The fetch of a deferred CSRF token, fetched on the first need of a page that shipped only the endpoint.
    * - ``zones``
      - The zone refresh and the zone poller, fetched once a scan finds a ``data-next-stream`` container or a ``data-next-poll`` zone.
-       A ``refresh`` op, ``Next.partial.refresh()``, and an accepted layer whose link carries ``data-next-accepted`` fetch it too.
+       A ``refresh`` op, ``Next.partial.refresh()``, an accepted layer whose link carries ``data-next-accepted``, and a page Back restores that has to ask for a zone around it again fetch it too.
        A refresh asked for before it lands is sent once it does.
    * - ``forms``
      - Inline validation and filter forms, fetched once a scan finds a ``form[data-next-validate]``, or a ``data-next-target`` on anything but a link or the form of an action.
@@ -196,7 +196,7 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        ``merge`` is ``"append"`` or ``"prepend"`` when the answer adds rows to the zone, as the link of ``{% more %}`` asks for.
        ``targets`` lists the zone and boundary elements on screen that the request fills, so a zone of the same name on another page is not among them, and is empty for router traffic.
        ``url`` is the absolute URL the request goes to, resolved against the page when the runtime read it.
-       ``kind`` names what the request is, one of ``"zone"`` (a zone read), ``"action"`` (a form or action submit), ``"navigation"`` (a router page request), ``"prefetch"`` (a speculative link request), ``"routes"`` (the route table fetched at boot), and ``"document"`` (a plain document request).
+       ``kind`` names what the request is, one of ``"zone"`` (a zone read, the fetch of a component by its token over ``GET`` or ``POST``, or an ``abortable`` POST with a ``zone`` and no ``queue``), ``"action"`` (a form or action submit, or an inline validation), ``"navigation"`` (a router page request), ``"prefetch"`` (a speculative link request), ``"routes"`` (the route table fetched at boot), and ``"document"`` (a plain document request).
        A listener that cares about interactions filters on ``"zone"`` and ``"action"``, since the other kinds are router traffic.
        The event is not cancelable, so a listener observes rather than vetoes.
    * - ``partial:before-apply``
@@ -364,7 +364,7 @@ The partial surface
        ``navigate: false`` keeps the page in place then, and on a ``visit`` in the envelope as well, and ``location`` holds the address.
        A request that names ``boundaries`` follows no redirect, and the runtime loads the page again instead.
        A GET refused with a ``4xx`` publishes ``partial:error`` of kind ``http`` with the status and the body.
-       The page stays then, unless the request carries a ``turn`` and the status is no ``429``, which has the runtime load the address of the request.
+       The page stays then for a request without a ``turn``, one that names ``boundaries``, one with ``navigate: false``, and a ``429``, and any other one has the runtime load its address.
        The ``409`` of another release publishes nothing and loads that address for every GET, see :ref:`ref-partial-protocol-refusals`.
        A redirect to the login page navigates without the event.
        A page load a safe request asks for waits for the open actions of the visitor, and one a mutation asks for takes its turn among them, see :ref:`topics-router-browser-leads`.
@@ -465,14 +465,17 @@ WireRequest fields
    * - ``zone``
      - The value of ``X-Next-Zone``, absent when the answer addresses the whole page.
        A GET takes a zone of one page on screen over from an older one, which is aborted once it holds no other zone.
-       A GET with ``X-Next-Merge: append`` or ``prepend`` is a batch of rows, which is dropped while a GET that replaces the zone or another batch is in flight, a ``background`` one aside.
-       With a ``turn`` it takes the place of the other batch.
-       The reply of an action takes no zone from a GET that replaces it, so the GET lands and the promise resolves with its own answer.
-       A ``background`` GET takes no zone from any request and gives its zone up to the reply of an action that renders it whole.
+       It lands after the reply of an action that wrote the zone meanwhile, and its promise resolves with its own answer.
+       A ``background`` GET takes no zone from any request and gives its zone up to the reply of an action that writes it, in whole or in part.
+       A GET with ``X-Next-Merge: append`` or ``prepend`` is a batch of rows, which takes the zone from a ``background`` GET alone and is dropped while any other GET holds it.
+       With a ``turn`` it takes the place of another batch as well.
+       A zone that is a list needs no link zones beside it, since the answer brings them.
        :ref:`topics-partial-rendering-zones-order` lists what happens when answers cross.
    * - ``queue``
      - A string or an element that names a GET or an ``abortable`` POST, and a newer request of the same queue aborts the older one.
-       A GET takes part in the order of its zones as well, while the answer of an ``abortable`` POST changes no order.
+       A ``background`` GET that finds the queue taken aborts nothing and is dropped.
+       An action joins no queue, so a GET of the same name leaves it alone.
+       A GET takes part in the order of its zones as well, while an ``abortable`` POST with a ``queue`` counts as a validation and changes no order, unless it names ``boundaries``.
        An element also ends its queue as it leaves the document, so a late answer is dropped.
    * - ``headers``
      - Extra request headers.
@@ -481,7 +484,7 @@ WireRequest fields
      - The request body, a ``BodyInit``.
    * - ``abortable``
      - Marks a POST that mutates nothing, such as an inline validation.
-       It is superseded like a GET, by its ``queue`` or its zones, and skips the mutation lock.
+       It skips the mutation lock and is superseded by its ``queue``, or without one by its zones as a GET is.
    * - ``key``
      - The ``data-next-key`` of the initiating form, of a submission and of an inline validation alike, which picks the form the answer lands on.
    * - ``from``
@@ -507,7 +510,7 @@ WireRequest fields
        A mutation sent this way is no action of the visitor, so it stops no navigation and its redirect waits for theirs.
        It sets no ``aria-busy`` and is dropped while its ``queue`` holds another request.
        It leaves out a zone another GET is filling, and is dropped when no zone is left.
-       After a ``429`` or a ``503`` from its origin a background GET waits out the ``Retry-After``, or a growing delay when the answer names none, five minutes at most.
+       After a ``429`` or a ``503`` from its origin a background GET waits out the ``Retry-After``, five minutes at most, and a random extra that grows with each overload in a row, which is the whole wait when the answer names no time.
        Another such answer that comes meanwhile and asks for longer extends the wait.
        A background mutation is sent at once.
    * - ``turn``
@@ -541,7 +544,12 @@ The promise never rejects, and the usual ``partial:before-request``, ``partial:a
      - The request fired ``partial:error``, kept in ``error``, or an envelope came back with a ``4xx``, or the CSRF chunk failed to load, which leaves ``error`` unset.
        An action the server refused with a redirect, such as one sent after the session ended, resolves ``error`` too, with the login page in ``location`` and ``error`` unset.
    * - ``"dropped"``
-     - The request was never answered for this caller, since the lock dropped it, a newer submit of the same ``key`` replaced it, newer requests took over its queue or all of its zones, the reply of an action rendered the zones of a ``background`` GET whole, a page that landed took its zones, a ``background`` request found them taken, a batch found its list about to be replaced or another batch on its way, every element it filled left the document or sat in a closed layer, or the form of an inline validation left the document.
+     - The request was never answered for this caller.
+       A mutation is dropped by its lock or by a newer submit of the same ``key``.
+       A GET is dropped once newer requests took over its queue or all of its zones, a page that landed replaced them, or every element it filled left the document or sat in a closed layer.
+       A ``background`` GET is dropped as well when it finds its zones or its queue taken, or when the replies of actions write into all of its zones.
+       A batch of rows is dropped when its list is about to be replaced, another batch is on its way, or no link of the list names its address any more.
+       An inline validation is dropped with its form.
        A safe request that was redirected or met the ``409`` of another release resolves ``dropped`` as well, with the address in ``location``, when the page the runtime opens for it has to wait.
        For a request with a ``turn`` that page always waits, since it opens only after the request has ended.
 
@@ -561,8 +569,8 @@ It leaves out a zone another request took, and it is absent for a mutation and f
 It names an address alone, whether or not the page leaves for it, so a create sent with ``navigate: false`` reads the id of the new row from it.
 It is ``undefined`` for a redirected request that names ``boundaries``, since the browser hides the target of a redirect it does not follow.
 
-``leaving`` is ``true`` while the page is on its way out for the answer.
-It is ``false`` when the answer asked for that and the page stays, because of ``navigate: false``, the :ref:`loop guard <ref-partial-protocol-loop-guard>`, or a later action that leads the page.
+``leaving`` is ``true`` only when the page leaves for the answer.
+It is ``false`` when the answer asked for that and the page stays, because of ``navigate: false``, the :ref:`loop guard <ref-partial-protocol-loop-guard>`, a blocked or full ``sessionStorage`` included, or a later action that leads the page.
 It is absent when the answer did not ask.
 An answer that has the page load itself again, such as an envelope of another release, sets ``leaving`` without a ``location``.
 
@@ -710,7 +718,7 @@ Router attributes
      - The element that takes focus after a navigation, ahead of the first ``<h1>``.
    * - ``data-next-persist``
      - Hand-written
-     - An element a navigation moves into the place of the element with the same value in the new content, so its state survives the swap.
+     - An element a navigation moves into the place of the element with the same value in the new content, so its state survives the swap, the requests of the zones inside it included.
    * - ``data-next-prefetch``
      - Hand-written
      - Overrides ``ROUTER["PREFETCH"]`` for the links inside it, ``viewport`` prefetching them as they scroll into view, ``intent`` only on intent, and ``off`` never, which also keeps them out of the Speculation Rules.
@@ -881,7 +889,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
    * - ``data-next-poll``
      - ``{% zone poll= %}``
      - The triggers, which group every zone on one interval into a single timer chain and one batched GET.
-       The GET of a list names the zones of its ``{% more %}`` links as well.
+       The GET names a list alone, and the answer brings its ``{% more %}`` links.
    * - ``data-next-close``
      - ``{% zone close= %}``
      - The layer stack, which accepts the layer whose dialog holds the element with the parsed JSON result once the attribute appears on an element of an open layer that did not carry it.
@@ -893,7 +901,8 @@ The remaining names carry both authors, written by a template tag parameter, on 
        A ``data-next-reload`` outside a zone and a boundary wrapper also keeps the links inside it out of the client router.
    * - ``data-next-delay``
      - ``{% zone delay= %}``, or hand-written on a ``data-next-layer`` link
-     - The reload bundle, which waits that many milliseconds, 150 when it is absent, before it shows the loading content of the zone or of the layer the link opens.
+     - The reload bundle, which waits that long, 150 milliseconds when it is absent, before it shows the loading content of the zone or of the layer the link opens.
+       A bare number is milliseconds, and ``300ms``, ``1s``, and a fraction such as ``0.3s`` work too.
    * - ``data-next-action``
      - ``{% form %}``
      - The triggers intercept a submit and lock on the uid, and the applier resolves a ``form`` target by it.
@@ -1037,7 +1046,12 @@ A page reads ``data-next-state`` and ``data-next-error`` from a stylesheet, and 
        The runtime also writes ``data-next-error-detail``, with the reason the server refused a token.
    * - ``data-next-boundary-key``
      - The server
-     - The key of the call site, the same across responses, which a zone reload matches a stashed loading UI and an opened ``manual`` boundary by.
+     - The key of the call site, the same across responses, which a zone reload matches a stashed loading UI by.
+   * - ``data-next-asks``
+     - The server, on a wrapper that carries a token
+     - The fingerprint of the question the component answers, by which the ``boundaries`` bundle finds an opened ``manual`` boundary in a new render of the zone, see :ref:`topics-boundaries-loading-zone-reload`.
+       A wrapper without it is matched by ``data-next-boundary-key``.
+       It is keyed with ``SECRET_KEY`` and shows that two renders ask the same, not what they ask.
    * - ``data-next-token``, ``data-next-carrier``
      - The server, on a wrapper that can be fetched
      - The boundary token, and the place the token travels in when the carrier is not the header.
@@ -1168,8 +1182,8 @@ None of these modules is reachable from application code, so the names serve rea
      - Envelope parsing, the built-in patch verbs, the custom-verb registry, and script neutralisation before insertion.
    * - ``wire.ts``
      - Request shaping, intent and CSRF headers, response classification, and the mutation lock held per page, uid, and key.
-   * - ``claims.ts``
-     - The order of the requests and answers that fill one zone, the GET each zone of a page on screen waits for, and the moment the answer it shows was asked for.
+   * - ``order.ts``
+     - The order of the requests and answers that fill a zone or a boundary, a mark on each element for the answer it shows and a ticket for each request in flight, see :ref:`internals-client-runtime-order`.
    * - ``morph.ts``
      - The morph engine that reuses live nodes so focus, caret, typed values, choices, and scroll survive a patch.
        See :doc:`/content/topics/partial-rendering/zones` for the state a choice keeps.

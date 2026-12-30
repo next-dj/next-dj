@@ -1,6 +1,9 @@
 import logging
+import re
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from django.contrib.auth.models import AnonymousUser, User
@@ -18,7 +21,7 @@ from next.defer.tokens.props import DEFAULT_LIMIT
 from next.diagnostics import reset_failure_logs
 from next.pages.responses import personal_render
 from next.pages.visits import visit_request
-from next.testing import override_next_settings
+from next.testing import freeze_token_clock, override_next_settings
 from tests.support.boundaries import make_call, make_site
 from tests.support.logs import logged
 from tests.support.tokens import fail_cache
@@ -288,6 +291,95 @@ class TestShellToken:
     def test_a_prop_no_token_carries_still_raises(self, rf) -> None:
         with pytest.raises(BoundaryPropsError, match="a mapping"):
             trip.shell_token(rf.get("/"), _input(sku={"a": 1}))
+
+
+_ASKED = TripInput(_INFO, DeferMode.LOAD, {"sku": "1"}, ("x.y",), "site")
+_ASKS = re.compile(r' data-next-asks="([0-9a-f]{16})"')
+
+
+def _asks(
+    rf, trip_input: TripInput = _ASKED, url: str = "/shop/?q=a", pk: int = 5
+) -> str:
+    request = rf.get(url)
+    trip.note_route(request, {"id": pk})
+    text = trip.shell_token(request, trip_input)
+    assert text is not None
+    (value,) = _ASKS.findall(text)
+    return value
+
+
+class TestAsks:
+    """A wrapper names the question its component answers, whoever asks it and when."""
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            pytest.param({"url": "/shelf/?q=a"}, id="path"),
+            pytest.param({"url": "/shop/?q=b"}, id="query"),
+            pytest.param({"url": "/shop/?q=a&page=2"}, id="longer-query"),
+            pytest.param({"url": "/shop/"}, id="no-query"),
+            pytest.param({"pk": 6}, id="kwargs"),
+            pytest.param(
+                {"trip_input": replace(_ASKED, props={"sku": "2"})}, id="prop"
+            ),
+            pytest.param(
+                {"trip_input": replace(_ASKED, props={"sku": 1})}, id="prop-type"
+            ),
+            pytest.param(
+                {"trip_input": replace(_ASKED, props={"name": "1"})}, id="prop-name"
+            ),
+            pytest.param({"trip_input": replace(_ASKED, perms=())}, id="perms"),
+            pytest.param({"trip_input": replace(_ASKED, site="other")}, id="site"),
+            pytest.param(
+                {"trip_input": replace(_ASKED, info=replace(_INFO, name="panel"))},
+                id="component",
+            ),
+            pytest.param(
+                {
+                    "trip_input": replace(
+                        _ASKED, info=replace(_INFO, scope_relative="shop")
+                    )
+                },
+                id="directory",
+            ),
+        ],
+    )
+    def test_another_question_has_another_value(
+        self, rf, changed: dict[str, Any]
+    ) -> None:
+        assert _asks(rf, **changed) != _asks(rf)
+
+    @pytest.mark.parametrize("signed_in", [False, True], ids=["anonymous", "signed-in"])
+    def test_the_token_the_time_and_the_user_stay_out(
+        self, rf, *, signed_in: bool
+    ) -> None:
+        request = rf.get("/shop/?q=a")
+        trip.note_route(request, {"id": 5})
+        if signed_in:
+            request.user = User(pk=4, username="ada", password="x")
+        texts = []
+        for at in (1_000, 2_000):
+            with freeze_token_clock(at):
+                texts.append(trip.shell_token(request, _ASKED))
+        assert texts[0] != texts[1]
+        assert [_ASKS.findall(text) for text in texts] == [[_asks(rf)], [_asks(rf)]]
+
+    def test_the_mode_stays_out(self, rf) -> None:
+        manual = replace(_ASKED, mode=DeferMode.MANUAL)
+        assert _asks(rf, manual) == _asks(rf)
+
+    def test_a_retry_asks_the_same(self, rf) -> None:
+        request = rf.get("/shop/?q=a")
+        trip.note_route(request, {"id": 5})
+        text = trip.retry_token(request, _call(_Renderer(_ASKED)), _FAILURE)
+        assert _ASKS.findall(text) == [_asks(rf)]
+
+    def test_a_visit_of_the_page_asks_the_same_as_a_get_of_it(self, rf) -> None:
+        match = SimpleNamespace(kwargs={"id": 5})
+        visit = visit_request(rf.post("/_next/form/x/"), "/shop/?q=a", match)
+        text = trip.shell_token(visit, _ASKED)
+        assert text is not None
+        assert _ASKS.findall(text) == [_asks(rf)]
 
 
 class TestRetryToken:

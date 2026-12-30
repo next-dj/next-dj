@@ -97,6 +97,7 @@ def _sources() -> list[Path]:
         if found.name != _GENERATED
         and not found.name.endswith(".test.ts")
         and found.name != "test-doubles.ts"
+        and found.parent.name != "testing"
     )
 
 

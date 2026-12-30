@@ -21,13 +21,12 @@ from .headers import (
     vary_on,
 )
 from .manager import asset_version, partial_backend_manager
-from .patches import Patches, PatchResponse
+from .patches import Patches, PatchResponse, finished_zone
 from .render import render_plain_zones, render_zone
 from .stream import PROTOCOL, streamable
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
     from django.http import HttpRequest
@@ -166,40 +165,20 @@ def _build_envelope(
     """Assemble one envelope patching every rendered zone with its assets.
 
     The verb is server-authored from the intent, and a serving intercept adds its head.
+    A merge grafts the bare bodies to avoid nesting a second wrapper, but a failed zone
+    morphs, since its error UI stands for the whole body.
     """
     patches = Patches.versioned(version, request=request)
-    marks = html_finish.get()
-    for name in result.html:
-        _patch_zone(patches, name, result, intent.merge, marks)
+    if intent.merge is None or result.failed:
+        patches.morph_result(result)
+    else:
+        merge = patches.append if intent.merge is MergeMode.APPEND else patches.prepend
+        for name, body in result.bodies.items():
+            merge({keys.ZONE: name}, finished_zone(body))
     patches.absorb_zone_result(result)
     if served is not None:
         patches.page_meta(served, url_kwargs, result.context)
     return patches.envelope()
-
-
-def _patch_zone(
-    patches: Patches,
-    name: str,
-    result: "ZoneRenderResult",
-    merge: "MergeMode | None",
-    marks: "Callable[[str], str] | None" = None,
-) -> None:
-    """Patch one zone in place, morphing it or merging deduplicated children.
-
-    Append and prepend graft the bare inner body to avoid nesting a second wrapper.
-    A failed zone morphs, since its error UI stands for the whole body.
-    """
-    target = {keys.ZONE: name}
-    grafted = None if result.failed else merge
-    html = (result.html if grafted is None else result.bodies)[name]
-    if marks is not None:
-        html = marks(html)
-    if grafted is MergeMode.APPEND:
-        patches.append(target, html)
-    elif grafted is MergeMode.PREPEND:
-        patches.prepend(target, html)
-    else:
-        patches.morph(target, html)
 
 
 def _bad_request(reason: str, vary: tuple[str, ...] = VARY_HEADERS) -> HttpResponse:

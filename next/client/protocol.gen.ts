@@ -112,6 +112,7 @@ export const ATTR_ADOPTED = "data-next-adopted";
 export const ATTR_SNAPSHOT = "data-next-snapshot";
 export const ATTR_ACTION = "data-next-action";
 export const ATTR_BOUNDARY_KEY = "data-next-boundary-key";
+export const ATTR_ASKS = "data-next-asks";
 export const ATTR_DETAIL = "data-next-error-detail";
 export const ATTR_CURRENT = "data-next-current";
 export const ATTR_MATCH = "data-next-match";

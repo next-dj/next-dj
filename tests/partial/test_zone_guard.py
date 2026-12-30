@@ -358,6 +358,13 @@ class TestRenderZone:
         assert caught.value.zone_name == name
         assert caught.value.declared == ()
 
+    def test_a_bound_list_brings_none_of_its_links(self, tmp_path: Path) -> None:
+        held = f'{_GUARD}{{% zone "rows" %}}x{{% endzone %}}{_END}'
+        link = '{% more zone="rows" next=2 %}More{% endmore %}'
+        leaf = _page(tmp_path, held + link)
+        with pytest.raises(UnknownZoneError):
+            render_zone(leaf, ("rows",), HttpRequest())
+
 
 class TestFormReRenderTarget:
     """A form re-render never targets a zone a block holds."""

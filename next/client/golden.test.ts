@@ -16,14 +16,20 @@ import {
   EVENT_HELLO,
   EVENT_PATCH,
   PROTOCOL,
-  isBusy,
-  markBusy,
   none,
-  stamped,
 } from "./protocol";
+import { isBusy, markBusy } from "./state";
 import { frames } from "./reader";
 import { createStack } from "./stack";
-import { applierOf, fireOf, landed, layerSeams, navigationOf } from "./test-doubles";
+import {
+  applierOf,
+  fireOf,
+  landed,
+  layerSeams,
+  navigationOf,
+  orderOf,
+  placeOf,
+} from "./test-doubles";
 import type { DialogAdapter } from "./layers";
 
 const GOLDEN_DIR = join(
@@ -420,7 +426,7 @@ function drainHost(): DrainHost {
     },
     mark: markBusy,
     busy: isBusy,
-    stamped,
+    order: orderOf,
     fire: () => undefined,
     fallbacks: new WeakMap(),
   } as unknown as DrainHost;
@@ -503,7 +509,11 @@ describe("the golden partial stream reads as the reader reads it", () => {
     const { applier } = makeApplier();
     applier.apply((read[1]![1] as Fill).e);
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    const take = createDrain(drainHost(), { stale: () => false, scope: () => [] });
+    const take = createDrain(drainHost(), {
+      place: placeOf(),
+      stale: () => false,
+      scope: () => [],
+    });
     take(read[2]![1] as Fill, 0);
     await settle();
     const filled = document.getElementById("b-5ea1c0de-0")!;

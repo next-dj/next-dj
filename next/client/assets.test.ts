@@ -992,6 +992,16 @@ describe("version safeguard and reload-once", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("answers %s as the action that asks does", (leaves) => {
+    const reload = vi.fn();
+    const refuse = vi.fn(() => leaves);
+    const { assets } = makeAssets({ reload });
+    expect(assets.renew("v2", undefined, refuse)).toBe(leaves);
+    const looped = expect.any(Function) as unknown;
+    expect(refuse).toHaveBeenCalledWith("version v2", undefined, looped);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it("names the zones of the envelope on a version error, none when it named none", () => {
     const session = memorySession();
     makeAssets({ session }).assets.renew("v2");

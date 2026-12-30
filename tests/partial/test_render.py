@@ -143,6 +143,60 @@ def test_a_body_failing_inside_a_boundary_never_closes_the_layer(
     assert CLOSE_ATTR not in result.html["z"]
 
 
+def test_the_error_ui_of_a_boundary_stands_in_the_links_of_a_list(
+    bounded_zone_dir: Path,
+) -> None:
+    page_file = write_page(
+        bounded_zone_dir,
+        source=_FAILING_RESULT,
+        body=(
+            '{% zone "z" %}{{ result }}{% endzone %}'
+            '{% more zone="z" next=result %}More{% endmore %}'
+        ),
+    )
+
+    result = render_zone(page_file, ("z",), _request())
+
+    assert result.failed
+    assert list(result.html) == ["z", "z-more"]
+    assert all("<p>failed</p>" in html for html in result.html.values())
+    assert result.links == {"z-more": "z"}
+
+
+def test_a_zone_outside_the_boundary_that_caught_another_raises(
+    bounded_zone_dir: Path,
+) -> None:
+    (bounded_zone_dir.parent / "layout.djx").write_text(
+        '{% zone "top" %}t{% endzone %}{% template %}'
+    )
+    page_file = write_page(
+        bounded_zone_dir,
+        source=_FAILING_RESULT,
+        body='{% zone "z" %}{{ result }}{% endzone %}',
+    )
+
+    with pytest.raises(ValueError, match="context"):
+        render_zone(page_file, ("z", "top"), _request())
+
+
+def test_a_link_outside_the_boundary_of_its_list_stays_as_it_is(
+    bounded_zone_dir: Path,
+) -> None:
+    (bounded_zone_dir.parent / "layout.djx").write_text(
+        '{% template %}{% more zone="z" next=2 %}More{% endmore %}'
+    )
+    page_file = write_page(
+        bounded_zone_dir,
+        source=_FAILING_RESULT,
+        body='{% zone "z" %}{{ result }}{% endzone %}',
+    )
+
+    result = render_zone(page_file, ("z",), _request())
+
+    assert result.failed
+    assert list(result.html) == ["z"]
+
+
 def _template_card(tmp_path: Path) -> tuple[ComponentInfo, Path]:
     info = component_info(tmp_path, name="card", template="{{ title }}", is_simple=True)
     return info, info.template_path

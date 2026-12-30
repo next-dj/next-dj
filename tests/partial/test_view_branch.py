@@ -1,10 +1,12 @@
 import pytest
+from django.test import RequestFactory
 
 from next.assets.manager import get_asset_manager
-from next.partial import Patches, ZoneRenderResult
-from next.partial.headers import CONTENT_TYPE, VARY_HEADERS, MergeMode
+from next.assets.runtime import html_finish
+from next.partial import ZoneRenderResult
+from next.partial.headers import CONTENT_TYPE, VARY_HEADERS, MergeMode, PartialIntent
 from next.partial.stream import PROTOCOL
-from next.partial.view import _patch_zone
+from next.partial.view import _build_envelope
 from next.testing import NextClient, envelope_of, override_next_settings
 
 
@@ -305,7 +307,17 @@ class TestZonePatchMarks:
             collector=get_asset_manager().create_collector(),
             failed=failed,
         )
-        patches = Patches.versioned("v1")
-        _patch_zone(patches, "nav", result, merge, lambda text: f"[{text}]")
-        [patch] = patches.envelope().ops
+        token = html_finish.set(lambda text: f"[{text}]")
+        try:
+            envelope = _build_envelope(
+                result,
+                PartialIntent(merge=merge),
+                "v1",
+                RequestFactory().get("/"),
+                served=None,
+                url_kwargs={},
+            )
+        finally:
+            html_finish.reset(token)
+        [patch] = envelope.ops
         assert (patch.op, patch.html) == (op, f"[{html}]")

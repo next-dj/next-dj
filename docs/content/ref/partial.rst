@@ -185,6 +185,34 @@ A request without the ``MessageMiddleware`` gets the 303 alone, see :ref:`partia
 .. autoclass:: next.partial.FormMeta
    :members:
 
+.. _ref-partial-reading:
+
+The time of a reply
+~~~~~~~~~~~~~~~~~~~
+
+``Patches.reading()`` notes the time the reply of an action begins to read what it shows.
+The envelope carries it as ``rendered``, and the runtime orders two crossed replies by it, see :ref:`topics-partial-rendering-zones-replies`.
+The builder calls it as a zone render starts and with the first operation that writes markup, and only the first call counts.
+A handler that runs slow queries before it builds the markup calls it ahead of them, so the time is not younger than the data.
+On a ``GET`` or a ``HEAD`` and without a request it does nothing.
+
+.. code-block:: python
+   :caption: notes/pages/notes/page.py
+
+   from django.http import HttpRequest, HttpResponse
+   from django.utils.html import format_html
+   from notes.models import Note
+
+   from next import action
+   from next.partial import Patches
+
+   @action("recount")
+   def recount(request: HttpRequest) -> HttpResponse:
+       patches = Patches(request).reading()
+       total = Note.objects.count()
+       badge = format_html('<b id="total">{}</b>', total)
+       return patches.replace({"css": "#total"}, badge).response()
+
 .. _ref-partial-values:
 
 Accepted arguments
@@ -248,6 +276,9 @@ A ``page_path`` the intercept table names as an intercepting page renders over t
 ``zones_of(template, page_path)`` returns the compiled zones of the composed template of a page as a mapping of ``ZoneInfo``, both reached through ``next.partial.registry``.
 ``ZoneInfo.standalone`` is ``True`` when the zone may render on its own and ``False`` for a zone under a ``{% has_perm %}``, an ``{% if %}``, or a ``{% for %}`` of the page, or in the body of a component that decides whether that part shows, and for a zone under a block tag from a module outside ``django.`` and ``next.``, whose body the analysis cannot read.
 A zone that is not standalone counts as undeclared for every request, see :ref:`topics-permissions-zones`.
+``ZoneInfo.links`` names the zones the ``{% more %}`` tags of the page make for the zone, and a zone written by hand under such a name is no link.
+``render_zone`` adds these links to a list it renders, unless the request asks for rows to merge, and ``ZoneRenderResult.links`` maps each link of the result to its list.
+When a page boundary caught the failure of the list, a link outside that boundary is left out and stays on the page as it is.
 The page path anchors the component lookups, and with ``DEBUG`` on an edit to a template the analysis read makes the next read analyse it again.
 
 .. autofunction:: next.partial.render_zone

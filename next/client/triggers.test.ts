@@ -4,14 +4,16 @@ import type { ZonesFactory } from "./zones";
 import { CHUNK_ATTEMPTS, CHUNK_TIMEOUT } from "./chunks";
 import { createMore } from "./more";
 import {
+  HTML,
   VISIBLE,
   batchOps,
   chunkModules,
+  closePage,
+  feedPage,
   filterHtml,
   flush,
   listHtml,
   listOps,
-  livePage,
   manualPollClock,
   manualVisibility,
   moreHtml,
@@ -21,12 +23,13 @@ import {
   unloaded,
   virtualClock,
   zoneHtml,
+  zoneOp,
 } from "./test-doubles";
 import type { LivePage } from "./test-doubles";
 import { createForms } from "./forms";
 import type { FormsFactory } from "./forms";
 import { createDiagnostics } from "./diagnostics";
-import { markBusy } from "./protocol";
+import { markBusy } from "./state";
 import type { IntersectionAdapter, TriggerDeps, Triggers } from "./triggers";
 import type { Clock, Outcome } from "./wire";
 
@@ -219,13 +222,38 @@ describe("trigger delegation", () => {
     const link = document.querySelector("a")!;
     link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(requests).toHaveLength(0);
-    expect(page).toHaveBeenCalledWith(link, {
+    const request = {
       url: resolved("/p2/"),
       zone: "list",
       from: link,
       headers: { "X-Next-Merge": "prepend" },
       turn: "zone",
+    };
+    const errand = { still: expect.any(Function) as unknown };
+    expect(page).toHaveBeenCalledWith(link, request, errand);
+  });
+
+  it("tells whether the page still asks for the rows of a pagination link", () => {
+    const more = (href: string, target = "list"): string =>
+      `<a href="${href}" data-next-merge="append" data-next-target="${target}">more</a>`;
+    document.body.innerHTML = `<div data-next-zone="list-more">${more("/p2/")}</div>`;
+    const page = vi.fn<TriggerDeps["page"]>();
+    const { triggers } = makeTriggers({ page });
+    detach = triggers.install(document);
+    document
+      .querySelector("a")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    const { still } = page.mock.calls[0]![2];
+    const links = document.querySelector("div")!;
+    const asked = ["/p2/", "/p3/"].map((href) => {
+      links.innerHTML = more(href);
+      return still!();
     });
+    expect(asked).toEqual([true, false]);
+    links.innerHTML = more("/p2/", "other");
+    expect(still!()).toBe(false);
+    links.innerHTML = `<dialog data-next-dialog="layer:1">${more("/p2/")}</dialog>`;
+    expect(still!()).toBe(false);
   });
 
   it("validates on blur with a field header and no file fields", () => {
@@ -903,7 +931,7 @@ describe("reveal retries and margins", () => {
     const { triggers } = makeTriggers({
       observer,
       clock,
-      backoff: (_url, attempt = 0) => attempt * 1000,
+      backoff: (attempt) => (attempt ?? 0) * 1000,
       fetch: (request) => {
         sent.push(request);
         return sent.length < 3 ? end() : Promise.resolve({ status: "ok" });
@@ -1051,18 +1079,13 @@ describe("reveal retries and margins", () => {
 });
 
 describe("a list, its filter and its batches", () => {
-  const HTML = { "content-type": "text/html" };
   let page: LivePage;
 
   beforeEach(() => {
-    window.history.replaceState(null, "", "/feed/");
-    page = livePage();
+    page = feedPage();
   });
 
-  afterEach(() => {
-    page.partial._reset();
-    window.history.replaceState(null, "", "/");
-  });
+  afterEach(() => closePage(page));
 
   const link = (): HTMLAnchorElement => document.querySelector("a")!;
   const press = async (): Promise<void> => {
@@ -1109,14 +1132,14 @@ describe("a list, its filter and its batches", () => {
     expect(page.gets().slice(1)).toEqual(["GET /feed/?page=2 feed,feed-more"]);
   });
 
-  it("take the list from a refresh, which follows with the link", async () => {
+  it("take the list from a refresh, whose answer brings the link along", async () => {
     page.show(listHtml("<p>1</p>", moreHtml(2)));
     await page.refresh("feed");
-    expect(page.gets()).toEqual(["GET /feed/ feed,feed-more"]);
+    expect(page.gets()).toEqual(["GET /feed/ feed"]);
     await press();
     expect(page.aborted()).toEqual([true, false]);
     await page.answer(page.sent[1]!, ...batchOps("<p>2</p>", moreHtml(3)));
-    expect(page.gets()[2]).toBe("GET /feed/ feed,feed-more");
+    expect(page.gets()[2]).toBe("GET /feed/ feed");
     await page.answer(page.sent[2]!, ...listOps("<p>1!</p>", moreHtml(2)));
     expect(page.text("feed")).toBe("1!");
     expect(link().getAttribute("href")).toBe("/feed/?page=2");
@@ -1129,7 +1152,18 @@ describe("a list, its filter and its batches", () => {
     expect(page.sent).toHaveLength(1);
     await page.answer(page.sent[0]!, ...batchOps("<p>2</p>", moreHtml(3)));
     expect(page.text("feed")).toBe("12");
-    expect(page.gets()[1]).toBe("GET /feed/ feed,feed-more");
+    expect(page.gets()[1]).toBe("GET /feed/ feed");
+  });
+
+  it("drop a batch as the list goes back to its first page", async () => {
+    page.show(zoneHtml("wall", listHtml("<p>1</p><p>2</p>", moreHtml(3))));
+    await press();
+    void page.partial.fetch({ url: "/feed/", zone: "wall", background: true });
+    await flush();
+    await page.answer(page.sent[1]!, zoneOp("wall", listHtml("<p>1</p>", moreHtml(2))));
+    await page.answer(page.sent[0]!, ...batchOps("<p>3</p>", moreHtml(4)));
+    expect(page.text("feed")).toBe("1");
+    expect(link().getAttribute("href")).toBe("/feed/?page=2");
   });
 
   it("lose a batch whole to a filter of the list alone", async () => {
@@ -1173,15 +1207,81 @@ describe("a list, its filter and its batches", () => {
     expect(page.aborted()).toEqual([true, false]);
   });
 
-  it("are polled with the links of their own page", async () => {
+  it("are polled by the name of the list alone, whose answer brings its links", async () => {
+    const attrs = 'data-next-poll="5000"';
+    page.show(zoneHtml("feed", "<p>1</p>", attrs) + zoneHtml("feed-more", moreHtml(4)));
+    await page.clock.advance(5_000);
+    expect(page.gets()).toEqual(["GET /feed/ feed"]);
+    await page.answer(page.sent[0]!, ...listOps("<p>1!</p>", moreHtml(2), attrs));
+    expect(link().getAttribute("href")).toBe("/feed/?page=2");
+  });
+
+  it("keep the link of a batch as an older tick of two zones lands", async () => {
+    const attrs = 'data-next-poll="5000"';
     page.show(
-      zoneHtml("feed", "<p>1</p>", 'data-next-poll="5000"') +
-        zoneHtml("feed-more", moreHtml(2)) +
-        zoneHtml("other-more", "") +
-        `<dialog data-next-dialog="layer:9">${zoneHtml("feed-less", "")}</dialog>`,
+      zoneHtml("side", "old", attrs) +
+        zoneHtml("feed", "<p>1</p>", attrs) +
+        zoneHtml("feed-more", moreHtml(2)),
     );
     await page.clock.advance(5_000);
-    expect(page.gets()).toEqual(["GET /feed/ feed,feed-more"]);
+    expect(page.gets()).toEqual(["GET /feed/ side,feed"]);
+    await press();
+    await page.answer(page.sent[1]!, ...batchOps("<p>2</p>", moreHtml(3)));
+    const side = zoneOp("side", "new", attrs);
+    await page.answer(page.sent[0]!, side, ...listOps("<p>1</p>", moreHtml(2), attrs));
+    expect([page.text("side"), page.text("feed")]).toEqual(["new", "12"]);
+    expect(link().getAttribute("href")).toBe("/feed/?page=3");
+  });
+
+  describe("with a relative link", () => {
+    const relative = (number: number, attrs = ""): string =>
+      moreHtml(number, attrs).replace("/feed/", "");
+    // Open a layer that puts its own address in the bar.
+    const over = async (): Promise<void> => {
+      void page.partial.layers.open(null, "/item/5/", "item");
+      await flush();
+      expect(location.pathname).toBe("/item/5/");
+    };
+    const rows = [...batchOps("<p>2</p>", relative(3))];
+
+    it.each([
+      ["a press", ""],
+      ["a sentinel", VISIBLE],
+    ])("land a batch of %s under a layer opened meanwhile", async (_name, attrs) => {
+      page.show(listHtml("<p>1</p>", relative(2, attrs)));
+      await (attrs ? reveal() : press());
+      await over();
+      await page.answer(page.sent[0]!, ...rows);
+      expect(page.text("feed")).toBe("12");
+    });
+
+    it("ask again at the address of their page under a layer", async () => {
+      page.show(listHtml("<p>1</p>", relative(2, VISIBLE)));
+      await reveal();
+      await page.sent[0]!.reply(500, "boom", HTML);
+      await over();
+      await page.clock.advance(5_000);
+      expect(page.gets().at(-1)).toBe("GET /feed/?page=2 feed,feed-more");
+    });
+
+    it("ask at the base of the document where it names one", async () => {
+      document.head.innerHTML = '<base href="/books/">';
+      page.show(listHtml("<p>1</p>", relative(2)));
+      await press();
+      document.head.innerHTML = "";
+      expect(page.gets()).toEqual(["GET /books/?page=2 feed,feed-more"]);
+    });
+  });
+
+  it("leave the page under a layer its link as the list of the layer lands", async () => {
+    page.show(listHtml("<p>1</p>", moreHtml(4)));
+    const open = { op: "layer.open", zone: "feed", href: "/other/" };
+    page.partial.apply({ version: "", ops: [open] });
+    await flush();
+    await page.answer(page.sent[0]!, ...listOps("<p>other</p>", moreHtml(2)));
+    expect(page.gets()).toEqual(["GET /other/ feed"]);
+    const under = document.querySelector('body > [data-next-zone="feed-more"] a')!;
+    expect(under.getAttribute("href")).toBe("/feed/?page=4");
   });
 
   it("give a second press the place of the first", async () => {
@@ -1223,9 +1323,10 @@ describe("a list, its filter and its batches", () => {
       await reveal();
       const view = page.views.get(link())!;
       view(false);
+      vi.spyOn(Math, "random").mockReturnValue(0);
       await page.sent[0]!.reply(503, "", { ...HTML, "Retry-After": "10" });
       view(true);
-      await page.clock.advance(9_999);
+      await page.clock.advance(10_499);
       expect(page.sent).toHaveLength(1);
       await page.clock.advance(1);
       expect(page.sent).toHaveLength(2);

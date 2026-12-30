@@ -1,12 +1,16 @@
+import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import pytest
+import time_machine
 from django import forms
 from django.core.exceptions import ValidationError
 from django.http import HttpRequest, HttpResponse
 
 from next.forms import ActionRegistration
 from next.forms.manager import form_action_manager
+from next.forms.rendering import render_origin_page
 from next.partial.headers import CONTENT_TYPE
 from next.testing import NextClient, envelope_of
 from tests.support import action_uid
@@ -358,3 +362,19 @@ class TestSuccessFunnelExtractMorphWithoutZone:
         assert envelope.op_verbs() == ["morph"]
         assert envelope.form_targets() == [action_uid("regression_form")]
         assert envelope.ops[0].get("extract") is True
+
+    def test_the_reply_counts_from_the_start_of_its_render(
+        self, next_client: NextClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with time_machine.travel(datetime.now(UTC), tick=False) as clock:
+            began = time.time_ns() // 1_000_000
+
+            def render(*args: object, **kwargs: object) -> str:
+                clock.shift(5)
+                return render_origin_page(*args, **kwargs)
+
+            monkeypatch.setattr("next.partial.shaping.morph.render_origin_page", render)
+            response = next_client.post_action(
+                "regression_form", {"name": "ok"}, origin="/", partial=True
+            )
+        assert response.json()["rendered"] == began

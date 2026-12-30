@@ -71,7 +71,7 @@ export function createReader(
     sweep ??= drain(kernel, () => streams > 0, listening, left);
   });
 
-  kernel.serve("read", async (response, { landed, signal, open, land }) => {
+  kernel.serve("read", async (response, { place, signal, open, land }) => {
     // A body-less answer reads as a stream that ends at once.
     const body = response.body?.getReader();
     const filled: string[] = [];
@@ -89,12 +89,11 @@ export function createReader(
     };
     const mine = (): Element[] => own?.boundaries ?? [];
     const stale = (el: Element): boolean =>
-      dead() || kernel.busy(el) || kernel.stamped(el) > since;
+      dead() || kernel.busy(el) || kernel.order().written(el) > since;
     const take = createDrain(kernel, {
-      landed,
+      place: place(() => !dead()),
       stale,
       scope: () => mine().filter((el) => !stale(el)),
-      live: () => !dead(),
       settled: (boundaries, status) => {
         if (status !== "dropped") filled.push(...boundaries);
       },

@@ -3,12 +3,14 @@ import logging
 import pickle
 import threading
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 import pytest
+import time_machine
 from asgiref.sync import async_to_sync
 from asgiref.typing import ASGI3Application, WebSocketScope
 from django import forms as django_forms
@@ -312,10 +314,11 @@ def test_form_answers_the_same_envelope_over_http_and_the_tunnel(
     secret, token = csrf
     path = _url("tunnel_signup_form")
     headers = {"X-Next-Request": "1", "X-CSRFToken": token}
-    plain = _http(ticket, path, {"email": email}, secret=secret, headers=headers)
-    tunneled = async_to_sync(_tunnel)(
-        app, ticket, _frame(path, {"email": email}, headers), secret=secret
-    )
+    with time_machine.travel(datetime.now(UTC), tick=False):
+        plain = _http(ticket, path, {"email": email}, secret=secret, headers=headers)
+        tunneled = async_to_sync(_tunnel)(
+            app, ticket, _frame(path, {"email": email}, headers), secret=secret
+        )
     assert plain["Content-Type"] == "application/vnd.next.patches+json"
     assert tunneled == _comparable(plain)
 

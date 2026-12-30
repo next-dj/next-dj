@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCsrf } from "./csrf";
 import type { CsrfMint } from "./csrf";
 import { lazyChunk } from "./chunks";
+import { kindOf } from "./wire";
 import type {
   CsrfPayload,
   CsrfSource,
   EnvelopeOptions,
+  Errand,
   Reply,
   SendAdapter,
   WireDeps,
+  WireRequest,
 } from "./wire";
 import type { PartialRequest } from "./partial";
 import type { Envelope } from "./apply";
@@ -19,7 +22,6 @@ import {
   HEADER_REQUEST_ID,
   REQUEST_FLAG,
   currentUrl,
-  stamped,
 } from "./protocol";
 import {
   PlainWire,
@@ -108,7 +110,7 @@ function makeWire(
       envelopes.push(raw);
       owners.push(seen.owner);
       options.push(seen);
-      seen.landed!(opts.nodes ?? [], []);
+      seen.place!.landed(opts.nodes ?? [], []);
       return { envelope: raw as Envelope, ok: opts.applied ?? true };
     },
     ...(opts.tunnel === undefined ? {} : { tunnel: opts.tunnel }),
@@ -126,6 +128,11 @@ function makeWire(
 }
 
 const ENVELOPE = '{"version":"v1","ops":[],"assets":[],"form":null}';
+
+const PAIR = '<div data-next-zone="a"></div><div data-next-zone="b"></div>';
+// Which of the zones on the page an answer may still write, as its ops ask.
+const admitted = ({ place }: EnvelopeOptions): string[] =>
+  ["a", "b"].filter((name) => place!.admits(zoneIn(name)));
 
 describe("Wire headers", () => {
   it("sends the intent headers on a GET", async () => {
@@ -1238,11 +1245,11 @@ describe("Wire sweep", () => {
     const second = h.wire.fetch({ url: "/p/", queue: "c", boundaries: [kept] });
     await vi.waitFor(() => expect(signals).toHaveLength(2));
     gone.remove();
-    h.wire.claims.sweep();
+    h.wire.order.sweep();
     await expect(first).resolves.toMatchObject({ status: "dropped" });
     expect(signals[1]!.aborted).toBe(false);
     kept.remove();
-    h.wire.claims.sweep();
+    h.wire.order.sweep();
     await expect(second).resolves.toMatchObject({ status: "dropped" });
     document.body.innerHTML = "";
   });
@@ -1253,7 +1260,7 @@ describe("Wire sweep", () => {
     const h = makeWire(hanging(signals), { layers: { resolveZone: zoneIn } });
     const pending = h.wire.fetch({ url: "/p/", zone: "a", from: document.body });
     document.body.innerHTML = '<i data-next-zone="a"></i>';
-    h.wire.claims.sweep();
+    h.wire.order.sweep();
     expect(signals[0]!.aborted).toBe(true);
     await expect(pending).resolves.toMatchObject({ status: "dropped" });
     document.body.innerHTML = "";
@@ -1285,12 +1292,12 @@ describe("Wire sweep", () => {
     });
     await vi.waitFor(() => expect(signals).toHaveLength(2));
     await vi.waitFor(() => expect(answer).toBeDefined());
-    h.wire.claims.sweep(document.getElementById("d")!);
+    h.wire.order.sweep(document.getElementById("d")!);
     await expect(filling).resolves.toMatchObject({ status: "dropped" });
     expect(signals[1]!.aborted).toBe(false);
     answer(envelopeResponse(ENVELOPE));
     await expect(mutation).resolves.toMatchObject({ status: "ok" });
-    h.wire.claims.abort("c");
+    h.wire.order.abort("c");
     await outside;
     document.body.innerHTML = "";
   });
@@ -1300,8 +1307,8 @@ describe("Wire sweep", () => {
     const h = makeWire(hanging(signals));
     const pending = h.wire.fetch({ url: "/p/", zone: "missing" });
     await vi.waitFor(() => expect(signals).toHaveLength(1));
-    h.wire.claims.sweep();
-    h.wire.claims.sweep(document.body);
+    h.wire.order.sweep();
+    h.wire.order.sweep(document.body);
     expect(signals[0]!.aborted).toBe(false);
     h.wire._reset();
     await expect(pending).resolves.toMatchObject({ status: "dropped" });
@@ -1323,7 +1330,7 @@ describe("Wire sweep", () => {
       next.setAttribute("data-next-zone", "b");
       document.querySelector('[data-next-zone="b"]')!.replaceWith(next);
     }
-    h.wire.claims.sweep(dialog);
+    h.wire.order.sweep(dialog);
     expect(signals[0]!.aborted).toBe(inside);
     h.wire._reset();
     await expect(batch).resolves.toMatchObject({ status: "dropped" });
@@ -1467,7 +1474,7 @@ describe("Wire abortable validation", () => {
         queue,
         abortable: true,
       });
-      h.wire.claims.abort(queue);
+      h.wire.order.abort(queue);
       expect(h.calls[0]!.init.signal!.aborted).toBe(true);
       resolveFirst(envelopeResponse(ENVELOPE));
       await inflight;
@@ -1510,7 +1517,7 @@ describe("Wire abortable validation", () => {
       return new Promise<Response>(() => undefined);
     });
     void h.wire.fetch({ url: "/photos/1/", zone: "photo", queue: "layer:1" });
-    h.wire.claims.abort("layer:1");
+    h.wire.order.abort("layer:1");
     expect(signal?.aborted).toBe(true);
   });
 
@@ -1519,7 +1526,7 @@ describe("Wire abortable validation", () => {
     const h = makeWire(() => new Promise<Response>((resolve) => (release = resolve)));
     const sent = h.wire.fetch({ url: "/f/", method: "POST", uid: "u", queue: "q" });
     await vi.waitFor(() => expect(h.calls).toHaveLength(1));
-    h.wire.claims.abort("q");
+    h.wire.order.abort("q");
     expect(h.calls[0]!.init.signal?.aborted).toBe(false);
     release(envelopeResponse(ENVELOPE));
     await expect(sent).resolves.toMatchObject({ status: "ok" });
@@ -1601,7 +1608,7 @@ describe("Wire abortable validation", () => {
       queue: "validate:u",
       abortable: true,
     });
-    h.wire.claims.abort("validate:u");
+    h.wire.order.abort("validate:u");
     resolveFirst(envelopeResponse(ENVELOPE));
     await first;
     expect(signals[0]!.aborted).toBe(true);
@@ -1610,7 +1617,7 @@ describe("Wire abortable validation", () => {
 
   it("abort on an idle zone is a no-op", () => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
-    expect(() => h.wire.claims.abort("nothing")).not.toThrow();
+    expect(() => h.wire.order.abort("nothing")).not.toThrow();
   });
 });
 
@@ -1631,7 +1638,7 @@ describe("Wire queue pruning", () => {
   it("drops the queue abort cancels", () => {
     const h = makeWire(() => new Promise<Response>(() => undefined));
     void h.wire.fetch({ url: "/photos/1/", zone: "photo", queue: "layer:1" });
-    h.wire.claims.abort("layer:1");
+    h.wire.order.abort("layer:1");
     const abort = vi.spyOn(AbortController.prototype, "abort");
     h.wire._reset();
     expect(abort).not.toHaveBeenCalled();
@@ -1652,7 +1659,7 @@ describe("Wire queue pruning", () => {
     const pending: ((r: Response) => void)[] = [];
     const h = makeWire(() => new Promise<Response>((r) => pending.push(r)));
     const first = h.wire.fetch({ url: "/f/", zone: "z", queue: "q" });
-    h.wire.claims.abort("q");
+    h.wire.order.abort("q");
     const second = h.wire.fetch({ url: "/f/", zone: "z", queue: "q" });
     pending[0]!(envelopeResponse('{"version":"v1","ops":[{"op":"stale"}]}'));
     await first;
@@ -1672,7 +1679,7 @@ describe("Wire queue pruning", () => {
     void h.wire.fetch({ url: "/f/", zone: "z", queue: "q" });
     pending[0]!(envelopeResponse(ENVELOPE));
     await first;
-    h.wire.claims.abort("q");
+    h.wire.order.abort("q");
     expect(signals[1]!.aborted).toBe(true);
   });
 });
@@ -1709,11 +1716,92 @@ describe("Wire before-request", () => {
     expect(intents).toEqual([{ zone: "z,z-more", merge: "append" }, { zone: "z" }]);
   });
 
-  it("names a mutation an action", async () => {
+  const POST = { url: "/p/", method: "POST" };
+  it.each<[string, string, PartialRequest]>([
+    ["a mutation", "action", { ...POST, uid: "u" }],
+    ["a validation", "action", { ...POST, abortable: true, queue: "u", zone: "z" }],
+    ["a GET of a zone", "zone", { url: "/p/", zone: "z" }],
+    ["a component whose token travels in a body", "zone", part("POST")],
+    ["a component whose token travels in a header", "zone", part("GET")],
+  ])("names %s as %s", async (_name, kind, request) => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
-    await h.wire.fetch({ url: "/save/", method: "POST", uid: "u" });
+    await h.wire.fetch(request);
     const ev = h.dispatched.find((d) => d.event === "partial:before-request");
-    expect(ev!.detail.kind).toBe("action");
+    expect(ev!.detail.kind).toBe(kind);
+  });
+});
+
+// The request of a component by either carrier of its token.
+function part(method: string): PartialRequest {
+  const el = document.createElement("div");
+  return { url: "/p/", method, abortable: true, queue: "b", boundaries: [el] };
+}
+
+describe("kindOf", () => {
+  const APPEND = { headers: { "x-next-merge": "append" } };
+  it.each<[string, string, Omit<WireRequest, "url">]>([
+    ["ask", "GET", { zone: "z" }],
+    ["ask", "GET", {}],
+    ["ask", "POST", { zone: "z", abortable: true }],
+    ["quiet", "GET", { zone: "z", background: true }],
+    ["rows", "GET", { zone: "z,z-more", ...APPEND }],
+    ["rows", "GET", { zone: "z,z-more", background: true, ...APPEND }],
+    ["part", "GET", { boundaries: [] }],
+    ["part", "POST", { boundaries: [], abortable: true, queue: "b" }],
+    ["check", "POST", { zone: "z", abortable: true, queue: "u" }],
+    ["check", "POST", { abortable: true }],
+    ["act", "POST", { zone: "z", queue: "q" }],
+    ["act", "DELETE", { background: true }],
+  ])("reads as %s a %s of %j", (kind, method, request) => {
+    expect(kindOf(request, method)).toBe(kind);
+  });
+});
+
+describe("Wire errands", () => {
+  const DROPPED = { status: "dropped", applied: false };
+
+  it("tells how a request ended while it still holds its zones", async () => {
+    const h = makeWire(async () => envelopeResponse(ENVELOPE));
+    const heard: unknown[] = [];
+    const url = resolved("/p/");
+    const done: Errand["done"] = (verdict, at, zones) => {
+      // One asked for by a listener yields, as the zones are not free yet.
+      void h.wire.fetch({ url, zone: "a", background: true });
+      heard.push([verdict, at > 0, zones]);
+    };
+    await h.wire.fetch({ url, zone: "a,b" }, { done });
+    expect(heard).toEqual([["answer", true, ["a", "b"]]]);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("tells of one taken while it waited out an overload", async () => {
+    const answers = [envelopeResponse("", { status: 503, type: "text/html" })];
+    const h = makeWire(async () => answers.pop() ?? envelopeResponse(ENVELOPE));
+    await h.wire.fetch({ url: "/p/", zone: "b" });
+    const done = vi.fn();
+    const request = { url: resolved("/p/"), zone: "a", background: true };
+    const waiting = h.wire.fetch(request, { done });
+    await h.wire.fetch({ url: "/p/?q=1", zone: "a" });
+    await expect(waiting).resolves.toEqual(DROPPED);
+    expect(done.mock.calls).toEqual([["silence", 0, []]]);
+  });
+
+  it("tells nothing of a request that yields", async () => {
+    const h = makeWire(() => new Promise<Response>(() => undefined));
+    void h.wire.fetch({ url: "/p/", zone: "a" });
+    const done = vi.fn();
+    const request = { url: resolved("/p/"), zone: "a", background: true };
+    await expect(h.wire.fetch(request, { done })).resolves.toEqual(DROPPED);
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it("drops the rows the page asks for no more", async () => {
+    const h = makeWire(async () => envelopeResponse(ENVELOPE));
+    const still = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const request = { url: resolved("/p/?page=2"), zone: "a" };
+    await expect(h.wire.fetch(request, { still })).resolves.toMatchObject(DROPPED);
+    expect(h.calls).toHaveLength(1);
+    expect(h.envelopes).toEqual([]);
   });
 });
 
@@ -2746,7 +2834,7 @@ describe("Wire WebSocket tunnel", () => {
     };
     const first = h.wire.fetch(validation);
     await Promise.resolve();
-    h.wire.claims.abort("v");
+    h.wire.order.abort("v");
     refuse(new Error("tunnel refused the request: http_only"));
     await first;
     expect(h.dispatched.filter((d) => d.event === "partial:error")).toEqual([]);
@@ -2990,7 +3078,7 @@ describe("Wire request deadline", () => {
       transport: "any",
     });
     await vi.advanceTimersByTimeAsync(0);
-    h.wire.claims.abort("v");
+    h.wire.order.abort("v");
     grant({ header: "X-CSRFToken", token: "tok" });
     await expect(sent).resolves.toMatchObject({ status: "dropped" });
     expect(tunnels).toBe(0);
@@ -3073,7 +3161,7 @@ describe("Wire race guards", () => {
       ),
       {
         dispatch: (event) =>
-          event === "partial:before-request" && ref.wire?.claims.abort("q"),
+          event === "partial:before-request" && ref.wire?.order.abort("q"),
       },
     );
     ref.wire = g.wire;
@@ -3102,7 +3190,7 @@ describe("Wire race guards", () => {
     const g = guarded(async () => slow.response);
     const sent = g.wire.fetch({ url: "/f/", zone: "z", queue: "q" });
     for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    g.wire.claims.abort("q");
+    g.wire.order.abort("q");
     slow.finish(ENVELOPE);
     await expect(sent).resolves.toEqual({ status: "dropped", applied: false });
     expect(g.dispatched).not.toContain("partial:error");
@@ -3157,7 +3245,7 @@ describe("Wire settled", () => {
   it("closes an aborted request as dropped", async () => {
     const h = makeWire(() => new Promise<Response>(() => undefined));
     const sent = h.wire.fetch({ url: "/p/", zone: "a", queue: "q" });
-    h.wire.claims.abort("q");
+    h.wire.order.abort("q");
     await sent;
     expect(settled(h)).toEqual([{ zones: ["a"], boundaries: [], status: "dropped" }]);
   });
@@ -3336,7 +3424,7 @@ describe("Wire busy zones", () => {
     const { h } = pendingWire();
     const sent = h.wire.fetch({ url: "/p/", zone: "a", queue: "q" });
     expect(busy("a")).toBe(true);
-    h.wire.claims.abort("q");
+    h.wire.order.abort("q");
     await sent;
     expect(busy("a")).toBe(false);
   });
@@ -3366,7 +3454,7 @@ describe("Wire busy zones", () => {
     expect(busy("b")).toBe(false);
   });
 
-  it("frees the claim and the queue when a zone fails to resolve", async () => {
+  it("takes no ticket when a zone fails to resolve", async () => {
     let broken = true;
     const h = makeWire(async () => envelopeResponse(ENVELOPE), {
       layers: {
@@ -3385,7 +3473,7 @@ describe("Wire busy zones", () => {
     expect(busy("a")).toBe(false);
     await h.wire.fetch({ url: "/p/", zone: "a,b", background: true });
     expect(h.calls).toHaveLength(1);
-    expect(h.options[0]!.isCurrent("a")).toBe(true);
+    expect(admitted(h.options[0]!)).toEqual(["a", "b"]);
   });
 
   it("marks nothing for a zone absent from the page", async () => {
@@ -3412,19 +3500,18 @@ describe("Wire batch members", () => {
   }
 
   it("takes one zone out of an in-flight batch without aborting the rest", async () => {
+    document.body.innerHTML = PAIR;
     const { h, replies, signals } = pendingWire();
     const batch = h.wire.fetch({ url: "/p/", zone: "a,b" });
     const single = h.wire.fetch({ url: "/p/?q=1", zone: "a" });
     expect(signals[0]!.aborted).toBe(false);
     replies[0]!(envelopeResponse(ENVELOPE));
     await expect(batch).resolves.toMatchObject({ status: "ok", applied: true });
-    const current = h.options[0]!.isCurrent;
-    expect(current()).toBe(true);
-    expect(current("a")).toBe(false);
-    expect(current("b")).toBe(true);
+    expect(h.options[0]!.place!.live()).toBe(true);
+    expect(admitted(h.options[0]!)).toEqual(["b"]);
     replies[1]!(envelopeResponse(ENVELOPE));
     await single;
-    expect(h.options[1]!.isCurrent("a")).toBe(true);
+    expect(admitted(h.options[1]!)).toContain("a");
   });
 
   it("aborts a batch once newer requests took every zone of it", async () => {
@@ -3461,7 +3548,7 @@ describe("Wire batch members", () => {
     replies[0]!(envelopeResponse(ENVELOPE));
     await batch;
     expect(signals[0]!.aborted).toBe(false);
-    expect(h.options[0]!.isCurrent("a")).toBe(true);
+    await expect(batch).resolves.toMatchObject({ zones: ["a", "b"] });
   });
 
   it("aborts a batch whose zones were taken one before the other settled", async () => {
@@ -3492,7 +3579,7 @@ describe("Wire batch members", () => {
     expect(signals[0]!.aborted).toBe(true);
     void h.wire.fetch({ url: "/p/", zone: "a", queue: "layer:2" });
     expect(signals[1]!.aborted).toBe(true);
-    h.wire.claims.abort("layer:2");
+    h.wire.order.abort("layer:2");
     expect(signals[2]!.aborted).toBe(true);
   });
 
@@ -3526,6 +3613,7 @@ describe("Wire batch members", () => {
   });
 
   it("keeps the rest of a batch another path takes one zone from", async () => {
+    document.body.innerHTML = PAIR;
     const { h, replies, signals } = pendingWire();
     const batch = h.wire.fetch({ url: "/x/", zone: "a,b" });
     const single = h.wire.fetch({ url: "/y/", zone: "a" });
@@ -3534,8 +3622,7 @@ describe("Wire batch members", () => {
     await single;
     replies[0]!(envelopeResponse(ENVELOPE));
     await expect(batch).resolves.toMatchObject({ status: "ok" });
-    const current = h.options[1]!.isCurrent;
-    expect([current("a"), current("b")]).toEqual([false, true]);
+    expect(admitted(h.options[1]!)).toEqual(["b"]);
   });
 });
 
@@ -3554,6 +3641,7 @@ describe("Wire background requests", () => {
   }
 
   it("lets a poll tick claim only the zones no user request holds", async () => {
+    document.body.innerHTML = PAIR;
     const { h, replies, signals } = pendingWire();
     const user = h.wire.fetch({ url: "/p/?q=1", zone: "a" });
     const tick = h.wire.fetch({ url: "/p/", zone: "a,b", background: true });
@@ -3562,13 +3650,9 @@ describe("Wire background requests", () => {
     expect(new Headers(h.calls[1]!.init.headers).get("X-Next-Zone")).toBe("b");
     expect(h.dispatched.at(-1)!.detail.intent).toEqual({ zone: "b" });
     replies[1]!(envelopeResponse(ENVELOPE));
-    await tick;
-    const polled = h.options[0]!.isCurrent;
-    expect(polled("a")).toBe(false);
-    expect(polled("b")).toBe(true);
+    await expect(tick).resolves.toMatchObject({ zones: ["b"] });
     replies[0]!(envelopeResponse(ENVELOPE));
-    await expect(user).resolves.toMatchObject({ status: "ok" });
-    expect(h.options[1]!.isCurrent("a")).toBe(true);
+    await expect(user).resolves.toMatchObject({ status: "ok", zones: ["a"] });
   });
 
   it("drops a poll tick whose zones are all held without fetching", async () => {
@@ -3604,7 +3688,7 @@ describe("Wire background requests", () => {
       '<div data-next-zone="a"></div><div data-next-zone="b"></div>';
     const { h, signals } = pendingWire({ resolveZone: zoneIn });
     void h.wire.fetch({ url: "/p/", zone: "a,b" });
-    h.wire.claims.sweep(document.body);
+    h.wire.order.sweep(document.body);
     expect(signals[0]!.aborted).toBe(true);
     void h.wire.fetch({ url: "/p/", zone: "a,b", background: true });
     expect(signals).toHaveLength(2);
@@ -3613,8 +3697,8 @@ describe("Wire background requests", () => {
 
   it("drops a background request on a named queue already running", async () => {
     const { h, signals } = pendingWire();
-    void h.wire.fetch({ url: "/p/", zone: "a", queue: "q" });
-    const request = { url: "/p/", zone: "a", queue: "q", background: true };
+    void h.wire.fetch({ url: "/p/", queue: "q" });
+    const request = { url: "/p/", queue: "q", background: true };
     await expect(h.wire.fetch(request)).resolves.toEqual({
       status: "dropped",
       applied: false,
@@ -3776,8 +3860,9 @@ describe("Wire state marking", () => {
     expect(zone().hasAttribute("data-next-busy")).toBe(false);
   });
 
-  it("stamps what a reply touched and nothing as its request leaves", async () => {
-    document.body.innerHTML = '<div data-next-zone="a"></div><p id="touched"></p>';
+  it("dates what a reply wrote and nothing as its request leaves", async () => {
+    document.body.innerHTML =
+      '<div data-next-zone="a"></div><p id="touched" data-next-boundary="touched"></p>';
     const touched = document.getElementById("touched")!;
     const replies: ((r: Response) => void)[] = [];
     const h = makeWire(() => new Promise<Response>((r) => replies.push(r)), {
@@ -3786,11 +3871,12 @@ describe("Wire state marking", () => {
       nodes: [touched],
     });
     const sent = h.wire.fetch({ url: "/p/", zone: "a" });
-    expect([stamped(zone()), stamped(touched)]).toEqual([0, 0]);
+    const written = (el: Element): number => h.wire.order.written(el);
+    expect([written(zone()), written(touched)]).toEqual([0, 0]);
     replies[0]!(envelopeResponse(ENVELOPE));
     await sent;
-    expect(stamped(zone())).toBe(0);
-    expect(stamped(touched)).toBeGreaterThan(0);
+    expect(written(zone())).toBe(0);
+    expect(written(touched)).toBeGreaterThan(0);
   });
 
   it("drops the reply of a boundary request once a newer one landed on it", async () => {
@@ -3845,7 +3931,7 @@ describe("Wire state marking", () => {
     });
     const sent = h.wire.fetch({ url: "/p/", zone: "a", queue: "q" });
     expect(marks(zone())).toEqual(["loading", null, "true"]);
-    h.wire.claims.abort("q");
+    h.wire.order.abort("q");
     await sent;
     expect(marks(zone())).toEqual(["error", "network", null]);
   });
@@ -4004,6 +4090,9 @@ describe("Wire exchange", () => {
 });
 
 describe("Wire overload breaker", () => {
+  // What the first overload adds to its Retry-After where the random share is zero.
+  const JITTER_MS = 500;
+
   beforeEach(() => {
     vi.useFakeTimers({ now: 1_000_000 });
   });
@@ -4018,14 +4107,38 @@ describe("Wire overload breaker", () => {
     return { ...h, send };
   }
 
-  it("opens for the seconds of a Retry-After and closes once they pass", async () => {
+  it("opens for a Retry-After and the jitter past it, and closes once they pass", async () => {
     const h = await answered(busy(429, { "Retry-After": "5" }));
     await h.send();
-    expect(h.wire.backoff("/any/")).toBe(5000);
+    expect(h.wire.backoff()).toBe(5000 + JITTER_MS);
     vi.advanceTimersByTime(4000);
-    expect(h.wire.backoff("/any/")).toBe(1000);
-    vi.advanceTimersByTime(1000);
-    expect(h.wire.backoff("/any/")).toBe(0);
+    expect(h.wire.backoff()).toBe(1000 + JITTER_MS);
+    vi.advanceTimersByTime(1000 + JITTER_MS);
+    expect(h.wire.backoff()).toBe(0);
+  });
+
+  it.each([
+    ["a short", "2"],
+    ["the longest", "86400"],
+  ])("sends the tabs of %s Retry-After back apart", async (_name, after) => {
+    const waits = await Promise.all(
+      [0, 0.5, 1].map(async (share) => {
+        const h = makeWire(async () => busy(503, { "Retry-After": after }), {
+          random: () => share,
+        });
+        await h.wire.fetch({ url: "/p/", zone: "z" });
+        return h.wire.backoff();
+      }),
+    );
+    expect(waits.map((ms) => ms - waits[0]!)).toEqual([0, 250, 500]);
+  });
+
+  it("holds under a base of another origin, where no request of the page goes", async () => {
+    document.head.innerHTML = '<base href="https://cdn.example/">';
+    const h = await answered(busy(503, { "Retry-After": "10" }));
+    await h.send();
+    document.head.innerHTML = "";
+    expect(h.wire.backoff()).toBe(10_000 + JITTER_MS);
   });
 
   it("hands over no zone a waiting tick lost or the page replaced", async () => {
@@ -4035,12 +4148,13 @@ describe("Wire overload breaker", () => {
     const replies = [busy(429, { "Retry-After": "5" })];
     const h = makeWire(async () => replies.pop() ?? envelopeResponse(ENVELOPE), {
       layers: { resolveZone: zoneIn },
+      random: () => 0,
     });
     await h.wire.fetch({ url: "/p/", zone: "z" });
     const tick = h.wire.fetch({ url: "/p/", zone: "a,b,c", background: true });
     await h.wire.fetch({ url: "/p/?q=1", zone: "a" });
     b!.replaceWith(b!.cloneNode());
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(5000 + JITTER_MS);
     await tick;
     const sent = h.dispatched.filter((d) => d.event === "partial:before-request");
     expect(sent.at(-1)!.detail).toMatchObject({ url: resolved("/p/"), targets: [c] });
@@ -4050,7 +4164,7 @@ describe("Wire overload breaker", () => {
     const at = new Date(Date.now() + 7000).toUTCString();
     const h = await answered(busy(503, { "Retry-After": at }));
     await h.send();
-    expect(h.wire.backoff("/p/")).toBe(7000);
+    expect(h.wire.backoff()).toBe(7000 + JITTER_MS);
   });
 
   it.each([
@@ -4061,13 +4175,13 @@ describe("Wire overload breaker", () => {
   ])("backs off on its own for %s", async (_name, after) => {
     const h = await answered(busy(503, { "Retry-After": after }));
     await h.send();
-    expect(h.wire.backoff("/p/")).toBe(500);
+    expect(h.wire.backoff()).toBe(500);
   });
 
-  it("never holds past its ceiling, a Retry-After included", async () => {
+  it("holds for no more of a Retry-After than its ceiling", async () => {
     const h = await answered(busy(429, { "Retry-After": "86400" }));
     await h.send();
-    expect(h.wire.backoff("/p/")).toBe(300_000);
+    expect(h.wire.backoff()).toBe(300_000 + JITTER_MS);
   });
 
   it("doubles its jittered backoff on each overload in a row up to the ceiling", async () => {
@@ -4075,7 +4189,7 @@ describe("Wire overload breaker", () => {
     const holds: number[] = [];
     for (let strike = 0; strike < 11; strike += 1) {
       await h.send();
-      holds.push(h.wire.backoff("/p/"));
+      holds.push(h.wire.backoff());
     }
     expect(holds).toEqual([
       500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 150000, 150000,
@@ -4092,36 +4206,35 @@ describe("Wire overload breaker", () => {
     );
     await h.send();
     await h.send();
-    expect(h.wire.backoff("/p/")).toBe(500);
+    expect(h.wire.backoff()).toBe(500);
     vi.advanceTimersByTime(500);
     await h.send();
     await h.send();
-    expect(h.wire.backoff("/p/")).toBe(0);
+    expect(h.wire.backoff()).toBe(0);
     await h.send();
-    expect(h.wire.backoff("/p/")).toBe(500);
+    expect(h.wire.backoff()).toBe(500);
   });
 
   it("answers the jittered backoff of a retry attempt while closed", () => {
     const h = makeWire(() => Promise.resolve(envelopeResponse(ENVELOPE)), {
       random: () => 1,
     });
-    expect(h.wire.backoff("/p/")).toBe(0);
-    expect(h.wire.backoff("http://[::1")).toBe(0);
-    expect(h.wire.backoff("/p/", 3)).toBe(4000);
+    expect(h.wire.backoff()).toBe(0);
+    expect(h.wire.backoff(3)).toBe(4000);
   });
 
   it("answers the longer of the open window and a retry's backoff", async () => {
     const h = await answered(busy(429, { "Retry-After": "3" }));
     await h.send();
-    expect(h.wire.backoff("/p/", 1)).toBe(3000);
-    expect(h.wire.backoff("/p/", 5)).toBe(8000);
+    expect(h.wire.backoff(1)).toBe(3000 + JITTER_MS);
+    expect(h.wire.backoff(5)).toBe(8000);
   });
 
   it("reads the default jitter source per hold", async () => {
     const random = vi.spyOn(Math, "random").mockReturnValue(1);
     const h = makeWire(() => Promise.resolve(busy()));
     await h.wire.fetch({ url: "/p/", zone: "z" });
-    expect(h.wire.backoff("/p/")).toBe(1000);
+    expect(h.wire.backoff()).toBe(1000);
     expect(random).toHaveBeenCalled();
   });
 
@@ -4134,7 +4247,7 @@ describe("Wire overload breaker", () => {
     const tick = h.wire.fetch({ url: "/p/", zone: "z", background: true });
     const dropped = await h.wire.fetch({ url: "/p/", zone: "z", background: true });
     expect(dropped.status).toBe("dropped");
-    await vi.advanceTimersByTimeAsync(1999);
+    await vi.advanceTimersByTimeAsync(2000 + JITTER_MS - 1);
     expect(h.calls).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect((await tick).status).toBe("ok");
@@ -4151,7 +4264,8 @@ describe("Wire overload breaker", () => {
     const tick = h.wire.fetch({ url: "/p/", zone: "z", background: true });
     await vi.advanceTimersByTimeAsync(1000);
     await h.wire.fetch({ url: "/p/", method: "POST", uid: "u" });
-    await vi.advanceTimersByTimeAsync(4999);
+    // The second overload in a row doubles the jitter.
+    await vi.advanceTimersByTimeAsync(5000 + 2 * JITTER_MS - 1);
     expect(h.calls).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1);
     expect((await tick).status).toBe("ok");
@@ -4164,11 +4278,11 @@ describe("Wire overload breaker", () => {
     const timers = vi.getTimerCount();
     const tick = h.wire.fetch({ url: "/p/", queue: "q", background: true });
     expect(vi.getTimerCount()).toBe(timers + 1);
-    h.wire.claims.abort("q");
+    h.wire.order.abort("q");
     expect((await tick).status).toBe("dropped");
     expect(vi.getTimerCount()).toBe(timers);
     const ended = AbortSignal.abort();
-    await expect(h.wire.calm("/p/", 0, ended)).resolves.toBe(false);
+    await expect(h.wire.calm(0, ended)).resolves.toBe(false);
     expect(vi.getTimerCount()).toBe(timers);
   });
 
@@ -4197,9 +4311,9 @@ describe("Wire overload breaker", () => {
       boundaries: [document.getElementById("b")!],
       background: true,
     });
-    h.wire.claims.sweep(document.getElementById("d")!);
+    h.wire.order.sweep(document.getElementById("d")!);
     expect((await tick).status).toBe("dropped");
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(2000 + JITTER_MS);
     expect(h.calls).toHaveLength(1);
     document.body.innerHTML = "";
   });
@@ -4211,7 +4325,7 @@ describe("Wire overload breaker", () => {
     );
     await h.send();
     const tick = h.wire.fetch({ url: "/p/", background: true });
-    await vi.advanceTimersByTimeAsync(1999);
+    await vi.advanceTimersByTimeAsync(2000 + JITTER_MS - 1);
     expect(h.calls).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect((await tick).status).toBe("ok");

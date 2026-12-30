@@ -11,6 +11,8 @@ For the narrative behind any entry, read the scenario that uses it in :doc:`/con
    :local:
    :depth: 1
 
+.. _ref-partial-protocol-envelope:
+
 Envelope fields
 ---------------
 
@@ -47,6 +49,11 @@ A streamed response carries the envelope in its first ``patch`` frame, see :ref:
    * - ``request_id``
      - A stream envelope
      - The id of the mutation the envelope echoes, which a subscriber matches against its echo ring to drop its own write, see :doc:`/content/topics/partial-rendering/sse`.
+   * - ``rendered``
+     - The reply of an action that renders a zone or writes markup
+     - The time the server began to read what the reply shows, in whole milliseconds since the epoch.
+       The client orders two replies that crossed on their way by it, see :ref:`topics-partial-rendering-zones-replies`.
+       The answer to a ``GET`` and a stream envelope built without a request carry none.
 
 Stream frames add transport metadata beside the envelope.
 ``server_time`` is an epoch timestamp in milliseconds on every ``next-patches`` frame.
@@ -141,6 +148,7 @@ Each method settles its arguments at the call, a lazy string in the language act
        ``morph(zone=, overrides=)`` merges a mapping into the zone's render context, so a handler can bind a value the zone body reads without registering a provider for it.
        ``morph(zone=)`` follows the morph with the ``context`` op a zone GET sends, ``context=`` merges a mapping of serialize-provider values over it, and ``context=False`` leaves the client context alone.
        ``morph_url(href, *zones, history="push")`` renders the named zones of the page a same-site ``href`` routes to for a GET visit of that URL, its path and its query, see `Morphing zones under a URL`_.
+       A render of a list brings a morph of each zone that holds a ``{% more %}`` link of it, see :ref:`topics-partial-rendering-reference-more`.
      - ``extract: false``
    * - ``replace``
      - ``replace()``
@@ -235,6 +243,7 @@ A failed one adds ``k`` with the kind, and ``token`` with a fresh retry token wh
 
 A target carries exactly one address key, and the client resolves ``zone``, then ``boundary``, then ``form``, then ``field``, then ``css``.
 ``zone`` names a ``data-next-zone`` wrapper and ``form`` names an action uid.
+The ``morph`` of a paging link that comes with its list carries ``list`` beside ``zone``, the name of that list.
 ``boundary`` names the wrapper of a deferred boundary by its id, the target of a settled or reloaded boundary.
 ``field`` is a ``[uid, name]`` pair addressing one named input of a form by its uid.
 ``css`` is a raw selector, the escape hatch a bare layer shell relies on.
@@ -270,6 +279,7 @@ A page on screen is the base page or one open layer, whatever address it shows.
 The page of the sender is the one that holds the submitted form, the element a script names in ``from``, or the container of a stream, see :doc:`client`.
 A ``form`` or a ``field`` is looked up on the page of the sender alone, and a zone the request named only on the page where it was found before the request left.
 Any other zone is looked up on the page of the sender first, then in the layers from the top down, then on the base page.
+A zone whose target carries ``list`` is looked up on the page that holds that list alone.
 An answer that carries a ``layer.close`` looks up every zone, form, and field in that second order, so an operation after the ``layer.close`` reaches the page beneath the closed layer.
 A stream with containers on several pages changes a zone on the page of the last subscribed container that holds it, and everything else on the page of the first one.
 
@@ -308,7 +318,7 @@ A cross-site ``href`` raises ``CrossSiteHrefError``, as for ``push_url()``.
 A URL no page routes raises ``LookupError``, and a page whose body comes from ``render()`` raises ``DynamicForeignPageError``.
 The page then admits the visit, its access rule and its guard steps asked against the visit, and the guard steps are not asked again by the render.
 A refusal raises ``ForeignPageNotAuthorizedError``, which an action answers with a 403, the login redirect of a rule included, and a 404 or a 400 of the page propagates as the page raises it.
-The envelope then carries the ``url`` op first, ``action: "push"`` or ``action: "replace"`` as ``history`` names it, one ``morph`` per zone, and the ``context`` op a zone GET of that URL sends.
+The envelope then carries the ``url`` op first, ``action: "push"`` or ``action: "replace"`` as ``history`` names it, one ``morph`` per zone and per link zone of a list among them, and the ``context`` op a zone GET of that URL sends.
 Their active links are marked for ``href``, not for the posted origin, so a navigation inside a zone highlights the address the browser moves to, see :doc:`/content/topics/router/active-links`.
 A ``meta()`` chained after it folds the head for the same URL, since ``meta()`` reads the last queued address.
 
@@ -397,6 +407,7 @@ A target off that origin is refused before any request leaves, with a ``partial:
    * - ``X-Next-Zone``
      - Zone GET, poll, refresh, filter, and a zoned form submission
      - The zones to render, comma-joined for a batch.
+       Without ``X-Next-Merge`` the answer to a list also holds the zones of its ``{% more %}`` links.
        On a GET or a HEAD the zone names also select an intercepting route of the page, see :ref:`topics-file-router-intercepts`.
    * - ``X-Next-Validate``
      - Inline validation
@@ -569,7 +580,8 @@ Status codes
        For the second the runtime reloads the page, see :ref:`topics-forms-actions-transport`.
    * - 429
      - An overload, such as a zone read ``ROUTER["SHED"]`` sheds, with ``Retry-After``.
-       The page stays, and every poll, refresh, and prefetch waits for that time, or for a growing pause when the answer names none, five minutes at most.
+       The page stays, and every poll, refresh, and prefetch waits for that time, five minutes at most, and a random extra on top.
+       An answer that names no time brings a random pause that grows with each overload in a row up to five minutes.
        A ``503`` holds them back the same way.
    * - 5xx
      - No envelope.
@@ -593,7 +605,7 @@ A background GET is a poll, a ``refresh``, a pagination sentinel, or a ``fetch``
    * - Status
      - A GET of the visitor
      - A background GET
-   * - 400, 403, 404, and any other 4xx
+   * - 400, 403, 404, and any other 4xx but 409 and 429
      - The runtime loads the address of the request.
        ``navigate: false`` keeps the page.
      - The page stays.
@@ -605,21 +617,24 @@ A background GET is a poll, a ``refresh``, a pagination sentinel, or a ``fetch``
      - The page stays, and nothing asks again.
      - The page stays.
        A ``refresh`` and a sentinel in view ask again after a growing pause, and a poll goes on with its next tick.
-       Each of them waits for the ``Retry-After`` of a ``429`` or a ``503`` first, five minutes at most.
+       Each of them waits for the ``Retry-After`` of a ``429`` or a ``503`` first, five minutes at most, and a random extra on top.
    * - Any 4xx but 409 for the body of a layer
      - The runtime loads the page of the layer.
        For a ``429``, and when the loop guard or a later action keeps the page, the layer closes with the reason ``refused`` instead.
        The page beneath it and its address come back then.
      - A layer opened without a link, such as one the server opens, closes with the reason ``refused``.
 
-A page that prefers a reload to a stale zone asks for it in a listener.
+A page that has to say that a zone went stale shows a notice in a listener and leaves the reload to the visitor.
 
 .. code-block:: javascript
    :caption: static/site/refused.js
 
    document.addEventListener("partial:error", ({ detail }) => {
-     if (detail.kind === "http" && detail.status === 403) location.reload();
+     if (detail.kind === "http" && detail.status === 403)
+       document.getElementById("refused").hidden = false;
    });
+
+The loop guard covers no load a listener starts, so one that reloads the page by itself does it without end over a request that every load of the page sends.
 
 The request of a deferred boundary follows the rules of its token instead, see :doc:`/content/topics/boundaries/loading`.
 
@@ -637,7 +652,7 @@ A component deferred with ``load`` asks again on the freshly loaded page, so an 
 The same cause on the page its load produced degrades to a ``partial:error`` of kind ``network`` for a non-envelope or a ``visit`` and of kind ``asset`` for a version, and leaves the page in place.
 A refused cause is handed to the next page as well, so a fault that lasts costs one navigation, while a page the cause spares hands on nothing.
 An unrelated cause navigates unless two forced loads in a row produced the page, so a chain between pages, or to an address that changes on every answer, stops after two hops.
-An address that answers a correct envelope again may be left for once more, and a browser whose ``sessionStorage`` keeps nothing makes none of the guarded loads.
+An address that answers a correct envelope again may be left for once more, and a browser whose ``sessionStorage`` is blocked or full makes none of the guarded loads.
 
 .. _topics-partial-rendering-reference-more:
 
@@ -648,12 +663,19 @@ Infinite lists
 The zone holds a real ``<a>`` whose ``href`` is the query string of the request with the paging parameter set to the token of the next batch and ``_restore`` removed, so the link works without the runtime.
 When the list has no next batch, the zone holds the ``{% empty %}`` branch in a ``<div>`` instead.
 Both carry ``data-next-key="<zone>-more"``, so an ``append`` merge swaps one for the other.
-The ``<zone>-more`` zone is declared like any ``{% zone %}`` of the template, so a zone request names it beside the list zone.
+The ``<zone>-more`` zone is declared like any ``{% zone %}`` of the template, and a request for the next batch names it beside the list zone.
+A list that is rendered whole starts over, so the server sends the zones of its links along with it, and those of a list inside a zone it renders as well.
+That holds for a zone request without ``X-Next-Merge``, for ``Patches.morph(zone=)`` and ``Patches.morph_url()``, and for a step of a wizard.
+A poll, a ``refresh``, ``data-next-accepted``, a filter, and an action therefore name the list alone.
+Only the zones the ``{% more %}`` tags make come along, and a zone written by hand as ``<zone>-more`` is an ordinary zone.
+A link zone that may not render on its own, such as one inside an ``{% if %}``, does not come along either, and one outside the page boundary that caught a failure of the list stays as it is.
+The runtime resolves the ``href`` against the address of the page the list is on, so a layer that moves the address bar changes nothing.
 The runtime counts a zone request as a batch of the list only when its URL is the ``href`` of the link and its zones are exactly the ``data-next-target`` of the link.
 Any other request that names the same zones, a live filter among them, is an ordinary zone request that stamps no row, prunes nothing and writes no ``_restore``, whatever order it lists the zones in.
 
-A batch is never sent while such a request is about to replace the list, and :ref:`topics-partial-rendering-zones-order` states what the visitor sees.
-A sentinel whose batch gets no answer asks again after a growing pause of up to five minutes for as long as it stays in view.
+A batch is not sent while such a request is about to replace the list, but it takes the list over from a poll or a ``refresh``.
+It lands only while a link of the list still names its address, and :ref:`topics-partial-rendering-zones-order` states what the visitor sees.
+A sentinel whose batch gets no answer asks again for as long as it stays in view, after the ``Retry-After`` of the answer and a growing random pause.
 A refusal or a redirect ends that and leaves the link to a click.
 A clicked link asks once and takes the place of a request its sentinel has under way.
 
@@ -714,6 +736,8 @@ Any other value is a template bug, so the tag raises ``TemplateSyntaxError`` at 
      - ``replace`` or ``push``, written as ``data-next-url``.
        After each fetched batch the runtime writes ``?<param>=<token>&_restore=<param>`` into the address bar with ``replaceState`` or ``pushState``, so a reload or a shared link restores the window.
        The write does not count as a page view.
+       A list in a layer writes it with ``replaceState`` in both modes, so Back closes the layer.
+       A batch that lands while a layer at an address of its own is open over the list leaves the address bar as it is.
        Only a ``next=`` tag takes it.
 
 Option values are quoted literals, and ``margin`` and ``prune`` also take a bare integer.
@@ -1070,6 +1094,7 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
      - Zone wrapper, or a ``data-next-layer`` link
      - The milliseconds a ``reload="loading"`` zone waits before it shows loading content, written from ``delay=`` when it differs from the default of 150.
        Written by hand on a layer link, it is the wait before the layer shows the loading UI of its zone.
+       A hand-written value is a number of milliseconds or a duration such as ``300ms``, ``1s``, or ``0.3s``, and any other one falls back to the default.
    * - ``data-next-loading``
      - ``<template>``
      - The zone name or the boundary key whose loading content the template holds, written once per name and response on a page whose zone uses ``reload="loading"``.
@@ -1148,6 +1173,7 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
    * - ``data-next-keep``
      - Any element
      - The morph leaves the node untouched, paired by id when present and by position otherwise.
+       A ``refresh`` of the zone around it reaches no zone inside it, which takes a ``refresh`` of its own name.
        A deferred component inside it keeps its content and a request already on its way, see :ref:`topics-boundaries-loading-zone-reload`.
    * - ``data-next-key``
      - List rows, repeated ``<form>``, ``{% more %}`` sentinel

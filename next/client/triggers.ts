@@ -9,10 +9,10 @@ import {
 } from "./adapters";
 import type { HistoryAdapter } from "./apply";
 import type { LazyModule } from "./chunks";
-import type { Claims } from "./claims";
 import { inPlace, isPlainActivation } from "./events";
 import { FORMS } from "./forms";
 import type { Forms, FormsFactory } from "./forms";
+import type { Order } from "./order";
 import {
   ATTR_ACTION,
   ATTR_BOUNDARY,
@@ -30,22 +30,31 @@ import {
   NUMBER_FIELD,
   ORIGIN_FIELD,
   faultOf,
-  isBusy,
+  holding,
   matching,
   none,
   actionUrl,
+  absolute,
+  asUrl,
   linkUrl,
   pageKey,
   pageOf,
   put,
   resolveUrl,
-  step,
-  unanswered,
+  verdictOf,
 } from "./protocol";
-import type { Diagnostics, Fire, WireTransport } from "./protocol";
+import type {
+  Diagnostics,
+  Fire,
+  Judged,
+  PageUrl,
+  Verdict,
+  WireTransport,
+} from "./protocol";
+import { isBusy, step } from "./state";
 import { asked, targetZone } from "./submit";
 import type { VisibilityAdapter } from "./sse";
-import type { Clock, Outcome, Wire, WireRequest } from "./wire";
+import type { Clock, Errand, Outcome, Wire, WireRequest } from "./wire";
 import type { Zones, ZonesFactory } from "./zones";
 
 /** The geometry seam over IntersectionObserver, which jsdom does not model. */
@@ -71,19 +80,19 @@ export type PageRequest = TriggerRequest & { zone: string };
 /** The seams the triggers draw on. */
 export interface TriggerDeps {
   // The partial fetch, named by zone and merge intent, never selectors.
-  fetch: (request: TriggerRequest) => Promise<Outcome>;
+  fetch: (request: TriggerRequest, errand?: Errand) => Promise<Outcome>;
   // The send of a pagination link, which a pager may own.
-  page: (link: Element, request: PageRequest) => Sent;
+  page: (link: Element, request: PageRequest, errand: Errand) => Sent;
   // Whether a mutation is locked, so a press on its form in flight marks nothing.
   locked: (request: TriggerRequest) => boolean;
   // Abort the in-flight request on a queue, so a submit cancels its own validation.
   abort: (queue: string | Element) => void;
   // The ms a request holds back, the overload window or the backoff of a retry.
-  backoff: (url: string, attempt?: number) => number;
+  backoff: Wire["backoff"];
   // Wait those ms, and on while another answer opens a longer window meanwhile.
   calm: Wire["calm"];
   // What is in flight for the zones of a page and when what they show was asked for.
-  claims: () => Pick<Claims, "taken" | "shows">;
+  order: () => Pick<Order, "taken" | "shows" | "pay">;
   document?: Document;
   clock?: Clock;
   observer?: IntersectionAdapter;
@@ -117,11 +126,9 @@ export interface Triggers {
   // for the zones a refresh waits for.
   scan(root: ParentNode): void;
   /** Mark comma-joined zone names stale, the calls inside within ms sharing one GET. */
-  refresh(names: string, within?: unknown): void;
+  refresh(names: string, within?: number): void;
   /** Look again at the zones a refresh still owes, one that shows an older answer too. */
   look(zone?: Element): void;
-  /** Whether a zone still waits for the answer a refresh asked for. */
-  owes(zone: Element): boolean;
   submission(form: HTMLFormElement, submitter?: HTMLElement | null): Submission;
   /** Carry the marks of a form through one send, the submit events around it. */
   pending(
@@ -136,7 +143,7 @@ export interface Triggers {
   _reset(): void;
 }
 
-export type Sent = void | Promise<Pick<Outcome, "status" | "error" | "leaving">>;
+export type Sent = void | Promise<Judged>;
 
 export type Watch = (el: Element, send: () => Sent) => void;
 
@@ -174,16 +181,32 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const landed = deps.forms?.get();
   if (landed) adopt(landed);
 
+  // The address a link of a list names, read against the page the link is on, as a layer
+  // over it holds the address bar, unless the document names a base of its own.
+  function linkOf(el: Element): PageUrl | undefined {
+    const href = el.getAttribute("href");
+    if (!href) return undefined;
+    const base = doc.querySelector("base[href]")
+      ? doc.baseURI
+      : resolveUrl(pageUrl(el), doc);
+    return absolute(asUrl(href, base));
+  }
+
   // A pagination link or sentinel GETs the next page with a merge intent.
   function paginate(el: Element, zone: string, turn?: "zone"): Sent {
-    const href = el.getAttribute("href");
-    if (href === null || href === "") return;
     // Resolved as the link is read, since a pager may push before a retry sends it.
-    const url = linkUrl(href, doc);
-    if (url === undefined) return;
+    const url = linkOf(el);
+    if (!url) return;
     const merge = String(el.getAttribute(ATTR_MERGE));
     const request = { url, zone, from: el, headers: { [HEADER_MERGE]: merge }, turn };
-    return deps.page(el, request);
+    // The rows go to the list that still asks for them, by this link or its successor.
+    const page = pageOf(el);
+    const links = `[${ATTR_MERGE}]${holding(ATTR_TARGET, zone)}`;
+    const still = (): boolean =>
+      matching(page, links).some(
+        (link) => pageOf(link) === page && linkOf(link) === url,
+      );
+    return deps.page(el, request, { still });
   }
 
   // Bound in the bubble phase, so a submit the form's own handlers cancelled stays so.
@@ -210,7 +233,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const submitted = submission(form, submitter);
     // An unparsable action is left to the browser, which sends nothing.
     const url = linkUrl(submitted.url, doc);
-    if (url === undefined) return;
+    if (!url) return;
     event.preventDefault();
     const request = { ...submitted, url };
     if (!deps.locked(request))
@@ -287,7 +310,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const el = event.target;
     if (!(el instanceof Element)) return;
     const confirmer = el.closest(`[${ATTR_CONFIRM}]`);
-    if (confirmer === null) return;
+    if (!confirmer) return;
     if (!confirm(String(confirmer.getAttribute(ATTR_CONFIRM)))) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -299,9 +322,9 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const el = event.target;
     if (!(el instanceof Element)) return;
     const link = el.closest(`a[${ATTR_MERGE}][${ATTR_TARGET}]`);
-    if (link === null || !isPlainActivation(event, link)) return;
+    if (!link || !isPlainActivation(event, link)) return;
     const zone = link.getAttribute(ATTR_TARGET);
-    if (zone !== null && zone !== "") {
+    if (zone) {
       event.preventDefault();
       void paginate(link, zone, "zone");
     }
@@ -329,12 +352,12 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       if (done || !seen || !idle) return;
       idle = false;
       const sent = send();
-      if (sent) void sent.then(unanswered, () => true).then(settle);
+      if (sent) void sent.then(verdictOf, () => "silence" as const).then(settle);
       else finish();
     };
-    const settle = async (failed: boolean): Promise<void> => {
-      if (!failed || !el.isConnected) return finish();
-      await deps.calm(doc.URL, (attempts += 1));
+    const settle = async (verdict: Verdict): Promise<void> => {
+      if (verdict !== "silence" || !el.isConnected) return finish();
+      await deps.calm((attempts += 1));
       idle = true;
       fire();
     };
@@ -364,13 +387,12 @@ export function createTriggers(deps: TriggerDeps): Triggers {
         visibility,
         document: doc,
         pageOf,
-        fetch: (from, zone, past) => {
+        fetch: (from, zone, errand) => {
           const url = resolveUrl(pageUrl(from), doc);
-          return url && deps.fetch({ url, zone, from, background: true, past });
+          if (url) void deps.fetch({ url, zone, from, background: true }, errand);
         },
-        claims: deps.claims,
-        backoff: (attempt) => deps.backoff(doc.URL, attempt),
-        step,
+        order: deps.order,
+        backoff: deps.backoff,
         diagnostics,
       });
       run(zones);
@@ -406,7 +428,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   }
 
   function install(target: Document): () => void {
-    if (detach !== null) detach();
+    detach?.();
     // One controller owns every listener of this install, so no teardown can drift
     // from the capture flag its addEventListener used.
     const controller = new AbortController();
@@ -438,7 +460,6 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     },
     // Where nobody has refreshed a zone nothing is owed, so no chunk is fetched to look.
     look: (zone) => zones?.look(zone),
-    owes: (zone) => zones?.owes(zone) === true,
     submission,
     pending,
     watch,

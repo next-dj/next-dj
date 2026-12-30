@@ -143,8 +143,8 @@ export function createPrefetch(
       : host.ask(url, signal, { [HEADER_PREFETCH]: depth }, redirect);
   };
 
-  // Whether the overload breaker of the origin holds every prefetch back.
-  const overloaded = (id: string): boolean => host.backoff(id.replace(/ .*/, "")) > 0;
+  // Whether the overload breaker holds every prefetch back.
+  const overloaded = (): boolean => host.backoff() > 0;
 
   // A layer body stays unread for the layer to apply, so its record holds the facts
   // the cache reads. A navigation body is the envelope, kept when it lists layouts.
@@ -233,7 +233,7 @@ export function createPrefetch(
   // drops the wishes still queued, the breaker holding back every prefetch after them.
   const obeyServer = (url: string, response: Response): void => {
     if (response.status === 204) remember(refused, url);
-    if (overloaded(url)) forget();
+    if (overloaded()) forget();
   };
 
   const store = (
@@ -300,7 +300,7 @@ export function createPrefetch(
       refused.has(url) ||
       url === bare(location.href) ||
       writing() ||
-      overloaded(url)
+      overloaded()
     )
       return;
     if (queued && !queued.controller) {
@@ -319,7 +319,7 @@ export function createPrefetch(
         answer: request(url, controller.signal, PREFETCH_FULL).then(
           (response) => {
             obeyServer(url, response);
-            if (response.status === 204 || overloaded(url)) return undefined;
+            if (response.status === 204 || overloaded()) return undefined;
             held.response = response;
             return response;
           },
@@ -410,7 +410,7 @@ export function createPrefetch(
       !host.owned(new URL(url.split(" ")[0] ?? "")) ||
       freshEntry(cache.get(cacheKey(url))) ||
       refused.has(url) ||
-      overloaded(url)
+      overloaded()
     )
       return Promise.resolve();
     let settle!: () => void;

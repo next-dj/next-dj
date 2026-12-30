@@ -6,7 +6,7 @@ import pytest
 from django.core.exceptions import PermissionDenied
 
 from next.pages.loaders import load_page_module
-from next.partial import ForeignPageNotAuthorizedError, Patches
+from next.partial import ForeignPageNotAuthorizedError, Patches, UnknownZoneError
 from next.partial.errors import CrossSiteHrefError, DynamicForeignPageError
 from next.testing import NextClient, envelope_of
 from tests.support import partial_request, routed, write_page
@@ -226,6 +226,12 @@ class TestMorphUrl:
     def test_a_dynamic_page_raises(self) -> None:
         with pytest.raises(DynamicForeignPageError):
             Patches(partial_request("/list/")).morph_url("/dynamic/", "results")
+
+    def test_an_unknown_zone_beside_a_known_one_raises(self) -> None:
+        patches = Patches(partial_request("/list/"))
+        with pytest.raises(UnknownZoneError, match='Unknown zone "counts"'):
+            patches.morph_url("/list/", "results", "counts")
+        assert patches.envelope().ops == ()
 
     def test_no_zone_raises(self) -> None:
         with pytest.raises(TypeError, match="at least one zone"):

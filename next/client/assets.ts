@@ -282,13 +282,12 @@ export function createAssets(deps: AssetsDeps): Assets {
     version !== "" && knownVersion !== "" && version !== knownVersion;
 
   // The page this load produces still mismatches when a stale CDN serves the old one.
-  function renew(
-    version: string,
-    zones?: string[],
-    load: Act["refuse"] = leaves.once,
-  ): boolean {
+  function renew(version: string, zones?: string[], refuse?: Act["refuse"]): boolean {
     const cause = `version ${version}`;
-    load(cause, undefined, () => fail("version mismatch after reload", zones));
+    const looped = (): void => fail("version mismatch after reload", zones);
+    // An action knows whether a later one keeps the page, a load the page owes waits.
+    if (refuse) return refuse(cause, undefined, looped);
+    leaves.once(cause, undefined, looped);
     return !leaves.keeps(cause);
   }
 

@@ -114,32 +114,14 @@ export type Moment = number & { readonly [ORDERED]: true };
 /** The moment ahead of every other, of what was rendered with the document. */
 export const NEVER = 0 as Moment;
 
-let tick = 0;
-const stamps = new WeakMap<Element, Moment>();
-/** The next moment of the clock that orders requests, answers and refreshes. */
-export const step = (): Moment => ++tick as Moment;
-export const now = (): Moment => tick as Moment;
-export const stamp = (el: Element): void => void stamps.set(el, step());
-/** The last change of an element or around it, up to the node a morph passes over. */
-export const stamped = (el: Element | null): Moment =>
-  (el
-    ? Math.max(
-        stamps.get(el) ?? 0,
-        el.hasAttribute(ATTR_KEEP) ? 0 : stamped(el.parentElement),
-      )
-    : 0) as Moment;
-
 export const streaming = (doc: Document): boolean =>
   doc.querySelector(`[${ATTR_STREAMED}]`) !== null;
 
+/** The ms of a text like "1s", "0.3s", "500ms" or "500", undefined for any other one. */
 export function duration(raw: string | null | undefined): number | undefined {
-  const match = /^(\d+)(m?s)?$/.exec(raw ?? "");
+  const match = /^(\d+(?:\.\d+)?)(m?s)?$/.exec(raw ?? "");
   return match ? Number(match[1]) * (match[2] === "s" ? 1000 : 1) : undefined;
 }
-
-type Hold = [count: number, state: string | null, error: string | null];
-
-const holds = new WeakMap<Element, Hold>();
 
 /** Write the state and the error of an element, null taking the attribute off. */
 export function put(el: Element, state: string | null, error: string | null): void {
@@ -149,57 +131,14 @@ export function put(el: Element, state: string | null, error: string | null): vo
   else el.setAttribute(ATTR_ERROR, error);
 }
 
-export const isBusy = (el: Element): boolean => holds.has(el);
-
 /** The state and error of an element before a request marked it busy. */
 export type Rest = readonly [state: string | null, error: string | null];
-
-/** The resting state of a busy element, none while no request holds it. */
-export function rested(el: Element): Rest | undefined {
-  const held = holds.get(el);
-  return held && [held[1], held[2]];
-}
 
 /** Put a resting state on a copy of a busy element, as the end of its request would. */
 export function rest(copy: Element, resting: Rest): void {
   copy.removeAttribute(ATTR_BUSY);
   copy.removeAttribute("aria-busy");
   put(copy, ...resting);
-}
-
-export function markBusy(
-  elements: readonly (Element | null)[],
-  quiet?: boolean,
-): (fault?: string | null) => void {
-  const marked = elements.flatMap((el): [Element, Hold][] => {
-    if (el === null) return [];
-    let held = holds.get(el);
-    if (held === undefined) {
-      held = [0, el.getAttribute(ATTR_STATE), el.getAttribute(ATTR_ERROR)];
-      holds.set(el, held);
-      el.removeAttribute(ATTR_ERROR);
-      if (held[1] !== null && held[1] !== "ready")
-        el.setAttribute(ATTR_STATE, "loading");
-    }
-    held[0] += 1;
-    el.setAttribute(ATTR_BUSY, "");
-    if (!quiet) el.setAttribute("aria-busy", "true");
-    return [[el, held]];
-  });
-  return (fault) => {
-    for (const [el, held] of marked.splice(0)) {
-      if ((held[0] -= 1) > 0) continue;
-      holds.delete(el);
-      el.removeAttribute(ATTR_BUSY);
-      // A form whose submit is still pending stays busy to assistive technology.
-      if (!el.hasAttribute(ATTR_PENDING)) el.removeAttribute("aria-busy");
-      if (fault === undefined) put(el, held[1], held[2]);
-      else {
-        const kind = el.getAttribute(ATTR_ERROR) ?? fault;
-        put(el, kind === null ? "ready" : "error", kind);
-      }
-    }
-  };
 }
 
 /** What a partial:before-request names, so a listener tells an interaction from plumbing. */
@@ -224,20 +163,27 @@ export function faultOf({ status, error }: Outcome): string | null | undefined {
   return error?.kind === "timeout" || error?.kind === "network" ? error.kind : "error";
 }
 
+/** What the server said to a request, the one reading of an outcome every sender goes by. */
+export type Verdict = "answer" | "refusal" | "silence";
+
+/** The part of an outcome a verdict is read from. */
+export type Judged = Pick<Outcome, "status" | "error" | "envelope" | "leaving">;
+
 /**
- * Whether a request ended with no answer, so what sent it sends it again after a pause.
+ * Tell an answer from a refusal and from silence, after which a sender asks again.
  *
- * A refusal is an answer, and so is one that asks the page to leave, even if it stays.
+ * An envelope is an answer whatever its status, and a bare 4xx is a refusal, but for a 429,
+ * which only asks for a pause. So is an answer that asks the page to leave and leaves it in
+ * place, as nothing more is to come.
  */
-export const unanswered = ({
-  status,
-  error,
-  leaving,
-}: Pick<Outcome, "status" | "error" | "leaving">): boolean =>
-  leaving === undefined &&
-  (status === "dropped" ||
-    (status === "error" &&
-      !(error?.kind === "http" && error.status < 500 && error.status !== 429)));
+export function verdictOf({ status, error, envelope, leaving }: Judged): Verdict {
+  if (leaving !== undefined) return leaving ? "answer" : "refusal";
+  if (status === "dropped") return "silence";
+  if (envelope || status !== "error") return "answer";
+  return error?.kind === "http" && error.status < 500 && error.status !== 429
+    ? "refusal"
+    : "silence";
+}
 
 /** The transport a request may ride, `any` letting a POST go over the open socket. */
 export type WireTransport = "http" | "any";

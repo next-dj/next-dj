@@ -284,7 +284,7 @@ Measure it on the install that serves the traffic.
 Watch these signals during a run and in production.
 
 - Delivery latency from publish to the client and the count of lost or replayed messages.
-- Zone GETs per publication, since a ``refresh`` brings up to one from every page a subscriber tab has on screen, an open layer included, and a retry for each one that failed, counted by ``zone_rendered`` beside ``message_published`` and shed reads by ``zone_shed``, see :ref:`topics-realtime-cost`.
+- Zone GETs per publication, since a ``refresh`` brings one from every page on screen that shows the zone, an open layer included, counted by ``zone_rendered`` beside ``message_published`` and shed reads by ``zone_shed``, while retries and the deferred components of the zone add requests, see :ref:`topics-realtime-cost`.
 - Server CPU of every ASGI process, since the event loop is single threaded.
 - The Redis subscription pool, which holds one connection per event loop for its shared feed and one per blocking WSGI stream, and a full pool refuses the next stream and makes the browser reconnect, while publishing runs on a separate command pool.
 - The Redis ``maxclients`` limit, which all processes share.

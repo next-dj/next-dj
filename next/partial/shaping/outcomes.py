@@ -13,10 +13,9 @@ from next.forms.rendering import bound_overrides
 from next.pages import page as page_manager
 from next.pages.access import PageRefusal
 from next.pages.grants import admitted_visit
-from next.partial import keys
 from next.partial.headers import carried_redirect, partial_intent, set_partial_vary
 from next.partial.intercept import served_page
-from next.partial.patches import Patches, PatchResponse, finished_zone, redirected
+from next.partial.patches import Patches, PatchResponse, redirected
 from next.partial.render import render_zone
 from next.utils import redirects
 from next.wire import FORM_RUNNING, RESPONSE_ACTION, RESPONSE_FORM
@@ -182,6 +181,7 @@ def _render_step(
 
     The zone renders with its assets, as the step lives on another URL, else the form.
     """
+    patches.reading()
     wizard = type(cast("FormWizard", outcome.wizard))(
         request=visit, url_kwargs=url_kwargs
     )
@@ -203,8 +203,7 @@ def _render_step(
     result = render_zone(
         page_path, (zone,), visit, url_kwargs=url_kwargs, overrides=overrides
     )
-    patches.morph({keys.ZONE: zone}, finished_zone(result.html[zone]))
-    patches.absorb_zone_result(result)
+    patches.morph_result(result).absorb_zone_result(result)
     return zone
 
 

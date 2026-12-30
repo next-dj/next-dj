@@ -5,7 +5,11 @@ import { createPartial } from "./partial";
 import type { PartialDeps, Runtime } from "./partial";
 import { createReader } from "./reader";
 import {
+  HELLO,
+  HTML,
   chunkModules,
+  closePage,
+  feedPage,
   fill,
   filterHtml,
   flush,
@@ -15,6 +19,7 @@ import {
   manualPollClock,
   manualVisibility,
   memorySession,
+  sse,
   unloaded,
   zoneHtml,
   zoneOp,
@@ -487,19 +492,14 @@ describe("zone refresh", () => {
 });
 
 describe("the zones a refresh owes", () => {
-  const HTML = { "content-type": "text/html" };
   const AGES = 600_000;
   let page: LivePage;
 
   beforeEach(() => {
-    window.history.replaceState(null, "", "/feed/");
-    page = livePage();
+    page = feedPage();
   });
 
-  afterEach(() => {
-    page.partial._reset();
-    window.history.replaceState(null, "", "/");
-  });
+  afterEach(() => closePage(page));
 
   // Fail the GET on its way and wait for the one that follows, `times` in a row.
   const failing = async (times: number, between = async () => {}): Promise<void> => {
@@ -527,20 +527,113 @@ describe("the zones a refresh owes", () => {
     expect(page.aborted()).toEqual([false, false, false]);
   });
 
-  it.each<[string, (held: HeldRequest) => unknown]>([
-    ["a 500", (held) => held.reply(500, "boom", HTML)],
-    ["the network", (held) => held.fail(new TypeError("offline"))],
-    ["a body no parser reads", (held) => held.reply(200, "{")],
-    ["a 429", (held) => held.reply(429, "", { ...HTML, "Retry-After": "1" })],
-    ["a 503", (held) => held.reply(503, "", { ...HTML, "Retry-After": "1" })],
-    ["an abort of nobody", (held) => held.fail(new DOMException("", "AbortError"))],
-  ])("go out again after a pause once %s lost their GET", async (_name, end) => {
+  it("reach a zone their GET passes by for a part an action wrote in it", async () => {
+    const wall = (outer: string, inner: string): string =>
+      outer + zoneHtml("inner", inner);
+    page.show(zoneHtml("wall", wall("w0", "<p>i0</p>")));
+    await page.refresh("wall");
+    const row = "<b>row</b>";
+    await page.act({ op: "append", target: { zone: "inner" }, html: row });
+    await page.answer(page.sent[0]!, zoneOp("wall", wall("w1", "<p>i1</p>")));
+    expect(page.text("wall")).toBe("w1i0row");
+    expect(page.gets().slice(2)).toEqual(["GET /feed/ inner"]);
+    await page.answer(page.last(), zoneOp("inner", `<p>i1</p>${row}`));
+    expect(page.text("wall")).toBe("w1i1row");
+    await page.clock.advance(AGES);
+    expect(page.sent).toHaveLength(3);
+  });
+
+  it.each<[string, (body: string) => string]>([
+    ["right inside theirs", (body) => body],
+    ["two levels in", (body) => zoneHtml("mid", body)],
+  ])("reach a zone %s that an older reply wrote", async (_name, wrap) => {
+    const outer = (html: string): string => wrap(zoneHtml("inner", html));
+    page.show(zoneHtml("outer", outer("0")));
+    page.send(null);
+    await page.refresh("outer");
+    await page.answer(page.sent[0]!, zoneOp("inner", "saved"));
+    await page.answer(page.sent[1]!, zoneOp("outer", outer("1")));
+    expect(page.gets().slice(2)).toEqual(["GET /feed/ inner"]);
+  });
+
+  it("outlive an answer around that is asked for ahead of the last of them", async () => {
+    const outer = (html: string): string => zoneHtml("inner", html);
+    page.show(zoneHtml("outer", outer("0")));
+    page.send(null);
+    await page.refresh("outer");
+    await page.answer(page.sent[0]!, zoneOp("inner", "saved"));
+    void page.partial.fetch({ url: "/feed/?q=1", zone: "inner", turn: "zone" });
+    await flush();
+    await page.refresh("inner");
+    await page.answer(page.sent[1]!, zoneOp("outer", outer("1")));
+    await page.answer(page.sent[2]!, zoneOp("inner", "found"));
+    expect(page.gets().slice(3)).toEqual(["GET /feed/ inner"]);
+  });
+
+  it("are paid inside a zone whose GET the server refuses", async () => {
+    page.show(zoneHtml("outer", zoneHtml("inner", "0")));
+    void page.partial.fetch({ url: "/feed/?q=1", zone: "inner", turn: "zone" });
+    await flush();
+    await page.refresh("inner");
+    await page.refresh("outer");
+    await page.sent[1]!.reply(404, "no", HTML);
+    await page.sent[0]!.reply(500, "boom", HTML);
+    await page.clock.advance(AGES);
+    expect(page.gets()).toEqual(["GET /feed/?q=1 inner", "GET /feed/ outer"]);
+  });
+
+  it("name a zone once however many elements show it", async () => {
+    page.show(zoneHtml("feed", "0") + zoneHtml("feed", "0"));
+    await page.refresh("feed");
+    expect(page.gets()).toEqual(["GET /feed/ feed"]);
+  });
+
+  it("share a GET among the zones no other one of it holds back", async () => {
+    const box = (body: string): string => `<x-box>${body}</x-box>`;
+    const mid = zoneHtml("mid", zoneHtml("in", ""));
+    page.show(zoneHtml("wall", box(mid) + box(zoneHtml("a", "")) + zoneHtml("b", "")));
+    await page.refresh("wall,mid,in,a,b");
+    expect(page.gets()).toEqual(["GET /feed/ wall,b", "GET /feed/ mid,in,a"]);
+  });
+
+  // The server answers a zone inside another one it was asked for with that one alone.
+  it.each<[string, string, string[]]>([
+    ["a kept node", "<p data-next-keep>", ["GET /feed/ wall", "GET /feed/ inner"]],
+    ["a custom element", "<x-box>", ["GET /feed/ wall", "GET /feed/ inner"]],
+    ["any other", "<p>", ["GET /feed/ wall,inner"]],
+  ])("write a zone in %s of another one", async (_name, tag, gets) => {
+    const poll = 'data-next-poll="5000"';
+    const host = document.createElement("template");
+    host.innerHTML = tag;
+    host.content.firstElementChild!.innerHTML = `<i data-next-zone="inner" ${poll}></i>`;
+    page.show(zoneHtml("wall", host.innerHTML, poll));
+    await page.refresh("wall,inner");
+    expect(page.gets().sort()).toEqual([...gets].sort());
+    for (const held of [...page.sent]) await held.answer();
+    await page.clock.advance(5_000);
+    expect(page.gets().slice(gets.length).sort()).toEqual([...gets].sort());
+  });
+
+  const LATER = { ...HTML, "Retry-After": "1" };
+  it.each<[string, number, (held: HeldRequest) => unknown]>([
+    ["a 500", 500, (held) => held.reply(500, "boom", HTML)],
+    ["the network", 500, (held) => held.fail(new TypeError("offline"))],
+    ["a body no parser reads", 500, (held) => held.reply(200, "{")],
+    ["a 429", 1_500, (held) => held.reply(429, "", LATER)],
+    ["a 503", 1_500, (held) => held.reply(503, "", LATER)],
+    [
+      "an abort of nobody",
+      500,
+      (held) => held.fail(new DOMException("", "AbortError")),
+    ],
+  ])("go out again after a pause once %s lost their GET", async (_name, pause, end) => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
     page.show(zoneHtml("feed", "old"));
     await page.refresh("feed");
     await end(page.sent[0]!);
-    await page.clock.advance(499);
+    await page.clock.advance(pause - 1);
     expect(page.sent).toHaveLength(1);
-    await page.clock.advance(1_000);
+    await page.clock.advance(1);
     expect(page.sent).toHaveLength(2);
     await page.answer(page.sent[1]!, zoneOp("feed", "new"));
     expect(page.text("feed")).toBe("new");
@@ -611,7 +704,7 @@ describe("the zones a refresh owes", () => {
   it("wait out no pause of a tick that failed before them", async () => {
     page.show(zoneHtml("feed", "0", 'data-next-poll="5000"'));
     await page.clock.advance(5_000);
-    await page.sent[0]!.reply(500, "boom", { "content-type": "text/html" });
+    await page.sent[0]!.reply(500, "boom", HTML);
     await page.refresh("feed");
     expect(page.gets()).toEqual(["GET /feed/ feed", "GET /feed/ feed"]);
   });
@@ -653,8 +746,9 @@ describe("the zones a refresh owes", () => {
 
   it("keep the latest names of zones the page lacks and no endless list", async () => {
     page.show(zoneHtml("feed", "0"));
-    for (let order = 0; order < 150; order += 1) await page.refresh(`order-${order}`);
+    for (let order = 0; order < 100; order += 1) await page.refresh(`order-${order}`);
     await page.refresh("order-0");
+    await page.refresh("order-100");
     const html = zoneHtml("order-0", "") + zoneHtml("order-1", "");
     const op = { op: "append", target: { zone: "feed" }, html };
     page.partial.apply({ version: "", ops: [op] });
@@ -774,16 +868,144 @@ describe("the zones a refresh owes", () => {
     expect(page.gets().slice(2)).toEqual(["GET /feed/?q=pear feed"]);
   });
 
-  it.each<[string, (held: HeldRequest) => unknown]>([
-    ["that lands", (held) => held.answer(zoneOp("feed", "pears"))],
-    ["the server refuses", (held) => held.reply(403, "no", HTML)],
-  ])("are paid by a filter %s", async (_name, end) => {
+  it("are paid by a filter that lands", async () => {
     page.show(zoneHtml("feed", "old") + filterHtml("feed"));
     await page.refresh("feed");
     await page.filter();
-    await end(page.sent[1]!);
+    await page.answer(page.sent[1]!, zoneOp("feed", "pears"));
     await page.clock.advance(AGES);
     expect(page.sent).toHaveLength(2);
+  });
+
+  it("stay owed past a filter the server refuses, which asked another address", async () => {
+    page.show(zoneHtml("feed", "old"));
+    await page.refresh("feed");
+    const url = "/feed/?q=bad";
+    void page.partial.fetch({ url, zone: "feed", turn: "zone", navigate: false });
+    await flush();
+    await page.sent[1]!.reply(400, "no", HTML);
+    await page.clock.advance(1);
+    expect(page.gets().slice(2)).toEqual(["GET /feed/ feed"]);
+    await page.answer(page.last(), zoneOp("feed", "new"));
+    await page.clock.advance(AGES);
+    expect(page.sent).toHaveLength(3);
+  });
+
+  it("stay owed past a reply that names their zone and leaves it out", async () => {
+    page.show(zoneHtml("feed", "0"));
+    await page.refresh("feed");
+    page.send("feed");
+    await flush();
+    await page.answer(page.sent[1]!, { op: "event", name: "saved", detail: {} });
+    await page.sent[0]!.reply(500, "boom", HTML);
+    await page.clock.advance(1_000);
+    expect(page.gets().slice(2)).toEqual(["GET /feed/ feed"]);
+  });
+
+  it("end the older poll of a zone inside the one they write", async () => {
+    const inner = (body: string): string =>
+      `x${zoneHtml("inner", body, 'data-next-poll="5000"')}`;
+    page.show(zoneHtml("outer", inner("0")));
+    await page.clock.advance(5_000);
+    await page.refresh("outer");
+    expect(page.gets()).toEqual(["GET /feed/ inner", "GET /feed/ outer"]);
+    await page.answer(page.sent[1]!, zoneOp("outer", inner("new")));
+    expect(page.aborted()).toEqual([true, false]);
+    expect(page.text("inner")).toBe("new");
+  });
+
+  it("follow a filter inside them that was asked for before the refresh", async () => {
+    page.show(zoneHtml("outer", `x${zoneHtml("inner", "0")}`));
+    void page.partial.fetch({ url: "/feed/?q=1", zone: "inner", turn: "zone" });
+    await flush();
+    await page.refresh("outer");
+    await page.answer(page.sent[1]!, zoneOp("outer", `x${zoneHtml("inner", "1")}`));
+    await page.answer(page.sent[0]!, zoneOp("inner", "older"));
+    expect(page.gets().slice(2)).toEqual(["GET /feed/ inner"]);
+  });
+
+  it("ask again for a zone their GET lost, though the one around it was kept", async () => {
+    page.show(zoneHtml("outer", `x${zoneHtml("inner", "0")}`));
+    page.send("inner");
+    await flush();
+    await page.refresh("outer,inner");
+    page.visibility.setHidden(true);
+    await page.answer(page.sent[0]!, zoneOp("inner", "older"));
+    await page.answer(page.sent[1]!, zoneOp("outer", `x${zoneHtml("inner", "1")}`));
+    page.visibility.setHidden(false);
+    await flush();
+    expect(page.gets().slice(2)).toEqual(["GET /feed/ inner"]);
+  });
+
+  it.each([
+    ["a custom element", (body: string) => `<x-tabs>${body}</x-tabs>`],
+    ["a kept node", (body: string) => `<div id="k" data-next-keep>${body}</div>`],
+  ])("go on for a zone in %s, which no render around it reaches", async (_n, host) => {
+    const outer = (n: number): string => `${n}${host(zoneHtml("inner", `i${n}`))}`;
+    page.show(zoneHtml("outer", outer(0)));
+    await page.refresh("inner");
+    void page.partial.fetch({ url: "/feed/", zone: "outer", background: true });
+    await flush();
+    await page.answer(page.sent[1]!, zoneOp("outer", outer(1)));
+    expect(page.aborted()).toEqual([false, false]);
+    expect(page.text("outer")).toBe("1i0");
+    await page.answer(page.sent[0]!, zoneOp("inner", "i1"));
+    expect(page.text("inner")).toBe("i1");
+    await page.refresh("outer");
+    await page.answer(page.sent[2]!, zoneOp("outer", outer(2)));
+    await page.clock.advance(AGES);
+    expect(page.sent).toHaveLength(3);
+  });
+
+  it("ask for no zone in a kept node of the one refreshed", async () => {
+    const wall = (rows: string): string =>
+      `<p>${rows}</p><div id="k" data-next-keep>${zoneHtml("kept", "all")}</div>`;
+    page.show(zoneHtml("wall", wall("0")));
+    void page.partial.fetch({ url: "/feed/?q=1", zone: "kept", turn: "zone" });
+    await flush();
+    await page.answer(page.sent[0]!, zoneOp("kept", "found"));
+    for (const rows of ["1", "2"]) {
+      await page.refresh("wall");
+      await page.answer(page.last(), zoneOp("wall", wall(rows)));
+    }
+    await page.clock.advance(AGES);
+    expect(page.gets().slice(1)).toEqual(["GET /feed/ wall", "GET /feed/ wall"]);
+    expect(page.text("kept")).toBe("found");
+  });
+
+  it("wait out an overload past whatever lands meanwhile", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    page.show(zoneHtml("a", "a") + zoneHtml("b", "b"));
+    await page.refresh("b");
+    await page.answer(page.sent[0]!, zoneOp("b", "b1"));
+    void page.partial.fetch({ url: "/feed/", zone: "a" });
+    await flush();
+    await page.last().reply(503, "", { ...HTML, "Retry-After": "5" });
+    // A tick waits in its queue, and a refresh of the same zone waits for the tick.
+    void page.partial.fetch({ url: "/feed/", zone: "b", background: true });
+    await page.refresh("b");
+    void page.partial.fetch({ url: "/feed/?q=1", zone: "a" });
+    await flush();
+    await page.answer(page.last(), zoneOp("a", "a1"));
+    expect(page.sent).toHaveLength(3);
+    await page.clock.advance(5_500);
+    expect(page.gets().slice(3)).toEqual(["GET /feed/ b"]);
+    // It left past the refresh, so its answer pays it.
+    await page.answer(page.last(), zoneOp("b", "b2"));
+    await page.clock.advance(AGES);
+    expect(page.sent).toHaveLength(4);
+  });
+
+  it("are paid by the content a layer was opened with", async () => {
+    page.show(zoneHtml("note", "old"));
+    await page.refresh("note");
+    await page.answer(page.sent[0]!, zoneOp("note", "new"));
+    const ops = [{ op: "layer.open", zone: "note" }, zoneOp("note", "pushed")];
+    page.partial.apply({ version: "", ops });
+    await flush();
+    await page.clock.advance(AGES);
+    expect(document.querySelector("dialog")!.textContent).toBe("pushed");
+    expect(page.sent).toHaveLength(1);
   });
 
   it("go without the one another request holds, which follows alone", async () => {
@@ -915,9 +1137,7 @@ describe("the zones a refresh owes", () => {
   );
 
   describe("beside a stream", () => {
-    const HELLO = 'event: hello\ndata: {"protocol":2}\n\n';
-    const patch = (data: unknown): string =>
-      `event: patch\ndata: ${JSON.stringify(data)}\n\n`;
+    const patch = (data: unknown): string => sse("patch", data);
     const component = (id: string): string =>
       `<div id="${id}" data-next-boundary="${id}" data-next-state="loading">Loading</div>`;
     let push: (text: string) => Promise<void>;
@@ -1033,7 +1253,7 @@ describe("the zones a refresh owes", () => {
         target: { css: "#n" },
         html: "old",
       });
-      await push("event: end\ndata: {}\n\n");
+      await push(sse("end", {}));
       await page.clock.advance(1);
       expect(page.gets().slice(1)).toEqual(["GET /feed/ feed"]);
     });
@@ -1047,7 +1267,7 @@ describe("the zones a refresh owes", () => {
       await flush();
       await push(HELLO + patch({ e: { version: "", ops: [zoneOp("feed", "new")] } }));
       await page.answer(page.sent[0]!, zoneOp("feed", "old"));
-      await push("event: end\ndata: {}\n\n");
+      await push(sse("end", {}));
       page.visibility.setHidden(false);
       await page.clock.advance(1);
       expect(page.gets().slice(1)).toEqual(["GET /feed/ feed"]);
@@ -1141,6 +1361,34 @@ describe("the zones a refresh owes", () => {
       await page.answer(page.sent[0]!, zoneOp("feed", "2", attrs));
       await page.clock.advance(5_000);
       expect(page.gets().slice(1)).toEqual(["GET /feed/ feed"]);
+      expect(streamed[0]!.aborted).toBe(false);
+      await push(patch(fill("s-1", "done")));
+      expect(page.text("side")).toBe("done");
+    });
+
+    it("leave a filter the rest of its fills beside a zone an action wrote", async () => {
+      page.show(zoneHtml("feed", `0${zoneHtml("inner", "0")}`));
+      void page.partial.fetch({ url: "/feed/?q=a", zone: "feed", turn: "zone" });
+      const body = `1${zoneHtml("inner", component("s-1"))}${component("s-2")}`;
+      const ops = [zoneOp("feed", body)];
+      await push(HELLO + patch({ e: { version: "", ops } }));
+      await page.act(zoneOp("inner", "saved"));
+      await push(patch(fill("s-1", "older")));
+      await push(patch(fill("s-2", "rest")));
+      expect(page.text("feed")).toBe("1savedrest");
+    });
+
+    it("lets a refresh land over the fills an action streams after it", async () => {
+      streams = "POST";
+      page.show(zoneHtml("feed", "0"));
+      page.send(null);
+      const ops = [zoneOp("feed", component("s-1"))];
+      await push(HELLO + patch({ e: { version: "", ops } }));
+      await page.refresh("feed");
+      await page.answer(page.sent[0]!, zoneOp("feed", "newest"));
+      await push(patch(fill("s-1", "older")));
+      expect(page.text("feed")).toBe("newest");
+      expect(document.querySelector("[data-next-busy]")).toBeNull();
     });
 
     it("wait for the first envelope of one", async () => {

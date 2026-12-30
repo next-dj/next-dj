@@ -10,16 +10,10 @@ import type { ConsentChange } from "./consent";
 import { readCsrf } from "./csrf";
 import type { Kernel, Modules } from "./kernel";
 import type { NavigatedDetail, NavigationState } from "./navigation";
-import {
-  ATTR_STREAMED,
-  LOADING,
-  PROTOCOL,
-  fire,
-  markBusy,
-  scriptNonce,
-} from "./protocol";
+import { ATTR_STREAMED, LOADING, PROTOCOL, fire, scriptNonce } from "./protocol";
 import type { Dispatch, PartialError, RequestKind } from "./protocol";
 import type { Router } from "./router";
+import { markBusy } from "./state";
 import type { Outcome, Settled } from "./wire";
 
 /** The client context store, shared by _init, the context op, and csrf meta. */

@@ -1,8 +1,8 @@
 // The fill queue of a streamed answer. Each fill settles one boundary, and the fills that
 // wait apply as envelopes sized to a time budget, so one task stays short.
 
-import type { Landed } from "./claims";
 import type { Kernel } from "./kernel";
+import type { Place } from "./order";
 import {
   ATTR_DIGEST,
   CHUNK_BOUNDARY,
@@ -14,6 +14,7 @@ import {
   CHUNK_STATE,
   CHUNK_TEMPLATE,
   LOADING,
+  NEVER,
 } from "./protocol";
 
 /** One settled boundary as the server streams it. The keys stay short on the wire. */
@@ -35,16 +36,16 @@ export interface Fill {
 
 export type DrainHost = Pick<
   Kernel,
-  "partial" | "mark" | "busy" | "stamped" | "fire" | "fallbacks"
+  "partial" | "mark" | "busy" | "order" | "fire" | "fallbacks"
 >;
 
 export interface Batching {
-  landed?: Landed | undefined;
+  /** The place of the answer the fills belong to. */
+  place: Place;
   /** Whether a boundary changed under the stream, so its fill must not land. */
   stale: (el: Element) => boolean;
   /** The boundaries still loading that the end of the stream marks incomplete. */
   scope: () => Iterable<Element>;
-  live?: () => boolean;
   settled?: (boundaries: string[], status: string) => void;
   idle?: () => void;
   /** Told each boundary the end of the stream marked incomplete. */
@@ -97,7 +98,7 @@ function unpack(fill: Fill): Fill {
 
 export function createDrain(
   kernel: DrainHost,
-  { landed: tell, stale, scope, live, settled, idle, left }: Batching,
+  { place, stale, scope, settled, idle, left }: Batching,
 ): Take {
   const queue: Fill[] = [];
   // Nested fills whose parent has not landed yet, retried with every batch.
@@ -192,8 +193,7 @@ export function createDrain(
         assets: hits.flatMap(({ fill }) => fill[CHUNK_ENVELOPE].assets),
       },
       {
-        isCurrent: live,
-        landed: tell,
+        place,
         done: ({ ok, nodes, stale: lost }) => {
           applying -= 1;
           const kept = lost ? undefined : nodes;
@@ -240,7 +240,10 @@ export function drain(
   const loose = (el: Element | null): boolean =>
     el === null || (!kernel.busy(el) && loose(el.parentElement));
   const take = createDrain(kernel, {
-    stale: (el) => kernel.busy(el) || kernel.stamped(el) > 0,
+    place: kernel
+      .order()
+      .place({ kind: "quiet", at: NEVER, live: () => true, fill: true }),
+    stale: (el) => kernel.busy(el) || kernel.order().written(el) > 0,
     scope: () => (quiet() ? [] : [...document.querySelectorAll(LOADING)].filter(loose)),
     settled: (boundaries, status) =>
       kernel.fire("partial:settled", { zones: [], boundaries, status }),

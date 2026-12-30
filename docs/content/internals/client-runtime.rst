@@ -148,6 +148,7 @@ ESLint refuses ``location.assign``, ``location.replace``, ``location.reload``, a
 
 ``keeps(cause)``
    Tells whether the loop guard would keep the page.
+   It tries ``sessionStorage`` with the cause at each call, since a store that takes no cause could stop no loop.
    The wire reads it into ``leaving`` of the ``Outcome`` for a load no action asked for.
    For one an action asked for it takes what ``act.leave`` and ``act.refuse`` return, ``false`` when the page is known to stay.
 
@@ -175,27 +176,74 @@ The ``mutation`` handler never hears of it, so it stops no visit.
 A refused GET loads the page only through the action it opened, so one without a ``turn`` ends in ``partial:error`` alone, and so does every ``429``.
 The ``409`` of another release loads the page for any GET, through ``once`` when it opened no action.
 
-.. _internals-client-runtime-claims:
+.. _internals-client-runtime-order:
 
 The order of answers
 --------------------
 
-``next/client/claims.ts`` orders everything that writes a zone.
-``step()`` of ``protocol.ts`` is a counter that every request, every write, and every refresh advances, so two moments compare without a clock.
+``next/client/order.ts`` decides which answer may write what.
+Each zone and boundary element carries a mark of the last answer it shows, when that answer landed, when its request left, and which older requests may no longer write there.
+The mark belongs to the element, so a node a navigation carries over keeps its place in the order.
+``step()`` of ``state.ts`` is a counter that every request, every write, and every refresh advances, so two moments compare without a clock.
 
-A GET claims its zones before it leaves, and ``open`` decides whether it takes them, yields, or runs beside a stream.
-Every answer then tells ``landed`` which nodes it wrote whole and which containers it changed in part, between the last operation and the mount pass.
-``landed`` takes the zone from the claims that lost and keeps for each zone of each page on screen the moment its answer was asked for.
-For the reply of an action that moment is when the action left, so a zone goes back in the order when an older reply writes it, in whole or in part.
-An invalid form and an inline validation change no order.
-A reply ends the background GETs of a zone it wrote whole, a background GET ends older background GETs and the streams of older GETs whose page already shows, a GET of the visitor or a script ends every older GET, and a page in place of the last one ends them all.
-The whole page behind a prefetched shell and the fresh render behind an older snapshot land as a background GET.
+``open`` gives a request a ticket, or none when it yields to one in flight.
+It takes the zones from older tickets and ends only a ticket left with none.
+``kindOf`` of ``wire.ts`` reads the kind of a request from its shape, and the kind decides how it leaves and lands.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 26 32 32
+
+   * - Kind
+     - Requests
+     - As it leaves
+     - As it lands
+   * - ``quiet``
+     - A poll, a refresh, a ``background`` GET.
+     - It yields to every GET of the zone, and all but a refresh wait for a stream that still fills it.
+     - It closes the zone to older ``quiet`` GETs.
+   * - ``rows``
+     - A batch of ``{% more %}``.
+     - It takes the list from a ``quiet`` GET and yields to an ``ask``, and a sentinel yields to another batch too.
+     - It closes its list to older ``quiet`` GETs, the page behind a stale snapshot among them.
+   * - ``ask``
+     - A filter, a layer body, a GET of a script, an ``abortable`` POST with a zone and no ``queue``.
+     - It takes the zone from every other GET, a stream included.
+     - It closes the zone to every older GET.
+   * - ``part``
+     - A deferred component.
+     - It ends the request before it for the same boundary.
+     - As an ``ask``, for the zones inside its content.
+   * - ``check``
+     - An inline validation.
+     - It ends the one before it of the same form.
+     - It changes no order.
+   * - ``act``
+     - A mutation.
+     - It joins no queue, and nothing aborts it.
+     - It closes each zone it wrote whole, and the nearest zone around each part it wrote, to the ``quiet`` GETs in flight.
+   * - ``page``
+     - A navigation, a snapshot.
+     - The router decides.
+     - It closes the zones it wrote to every GET made before it.
+
+The applier asks the ``Place`` of an answer as the ops run.
+``admits`` tells whether an operation may write into its zone, ``pair`` has a morph pass over a zone inside that shows a newer answer, and ``landed`` writes the marks between the last operation and the mount pass.
+A zone the reply of an action wrote whole counts as asked for when the action left, so a refresh told meanwhile is still owed.
+A part it wrote never makes the zone younger, so a refresh whose GET it closed the zone to stays owed as well.
+An invalid form changes no order.
+The whole page behind a prefetched shell and the fresh render behind an older snapshot land as a ``quiet`` GET.
+Two replies of actions that crossed are ordered by the ``rendered`` time of their envelopes.
 
 ``zones.ts`` keeps the moment of the last refresh per zone name.
-A zone is owed a GET while the answer it shows was asked for before that moment, so nothing has to clear the mark, and any answer that is new enough pays it.
+A zone is owed a GET while the answer it shows was asked for before that moment, so any answer that is new enough pays it and nothing has to clear a mark.
 Only a refresh calls for a GET, and answers that cross without one call for none.
-``pay`` records the moment for an answer that changed nothing, such as a refusal, and ``unanswered`` of ``protocol.ts`` tells such an answer from a failure.
-The sentinels and the ``visible`` boundaries read the same function in ``watch`` of ``triggers.ts``.
+``pay`` records the moment for an answer to the refresh that wrote nothing, such as a refusal.
+``verdictOf`` of ``protocol.ts`` tells an answer and a refusal from silence, after which the sender asks again, and ``watch`` of ``triggers.ts`` reads it for the sentinels and the ``visible`` boundaries.
+
+``defer.ts`` aborts the request of a component once no element of the page carries the id it was sent under, as each render draws another one.
+It notes the place of every opened ``manual`` wrapper ahead of the ops and asks for the wrapper that mounts at that place.
+A place is the zone, the ``data-next-asks`` or else the ``data-next-boundary-key`` of the wrapper, and its order among the equal ones of that zone.
 
 :ref:`topics-partial-rendering-zones-order` states the rules as a page meets them.
 

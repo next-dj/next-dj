@@ -6,7 +6,7 @@
 
 import { defaultMove } from "./adapters";
 import type { Kernel } from "./kernel";
-import { ORDER_CAPTURE } from "./kernel";
+import { ORDER_CAPTURE, ORDER_YIELD } from "./kernel";
 import { fireRemoved } from "./morph";
 import {
   ATTR_ADOPTED,
@@ -219,7 +219,8 @@ export function createReload(
       if (adds || !zone.matches(LOADS) || reloads.has(zone)) continue;
       const entry: Reload = {
         zone,
-        timer: setTimeout(() => show(entry), delayOf(zone)),
+        // An answer to another request may have filled the zone while the delay ran.
+        timer: setTimeout(() => busy(zone) && show(entry), delayOf(zone)),
         swaps: [],
       };
       reloads.set(zone, entry);
@@ -234,7 +235,7 @@ export function createReload(
   doc.addEventListener("partial:layer-opened", onOpened, listening);
   doc.addEventListener("partial:before-request", onRequest, listening);
   hook("before", ORDER_CAPTURE, ({ boundaries }) => boundaries.forEach(capture));
-  hook("ops", 0, yieldTo);
+  hook("ops", ORDER_YIELD, yieldTo);
   doc.addEventListener(
     "partial:settled",
     () => {

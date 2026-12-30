@@ -64,7 +64,7 @@ Count submissions in the backend
 The key joins the UID of the action with the client, so every action keeps a budget of its own, and ``self.action_name(uid)`` names the action for a budget per name.
 A signed-in user counts by account and an anonymous one by address.
 The ``ValueError`` branch starts a new window when the key expired between ``add`` and ``incr``.
-The 429 carries ``Retry-After``, and the client runtime holds its polls, zone refreshes, and prefetches back for that time, five minutes at most.
+The 429 carries ``Retry-After``, and the client runtime holds its polls, zone refreshes, and prefetches back for that time, five minutes at most, and a random extra on top.
 
 Register the backend in place of the default one.
 

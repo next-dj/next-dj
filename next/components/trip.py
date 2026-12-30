@@ -138,13 +138,15 @@ def prop_types(info: ComponentInfo) -> Mapping[str, object]:
 class TripInput:
     """One component call a token is minted for, after its access rule passed.
 
-    `props` holds the declared props alone, `perms` the enclosing `has_perm` names.
+    `props` holds the declared props alone, `perms` the enclosing `has_perm` names and
+    `site` the key of the call in its template, empty for a component with no call site.
     """
 
     info: ComponentInfo
     mode: DeferMode
     props: Mapping[str, object]
     perms: tuple[str, ...] = ()
+    site: str = ""
 
 
 @runtime_checkable

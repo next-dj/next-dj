@@ -133,6 +133,7 @@ EXPORTS: tuple[tuple[str, str, str], ...] = (
     ("ATTR_SNAPSHOT", _KEYS, "SNAPSHOT_ATTR"),
     ("ATTR_ACTION", _WIRE, "ACTION_ATTR"),
     ("ATTR_BOUNDARY_KEY", _WIRE, "BOUNDARY_KEY_ATTR"),
+    ("ATTR_ASKS", _WIRE, "ASKS_ATTR"),
     ("ATTR_DETAIL", _WIRE, "DETAIL_ATTR"),
     ("ATTR_CURRENT", _WIRE, "CURRENT_ATTR"),
     ("ATTR_MATCH", _KEYS, "MATCH_ATTR"),

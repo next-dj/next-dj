@@ -128,6 +128,8 @@ The morph still syncs their attributes, then stops at the boundary and never ent
 The attribute sync is the point.
 A server re-render that ships a stale attribute on a custom element overwrites the live one the framework was managing.
 
+A zone inside a ``data-next-keep`` node or a custom element is out of reach of the zone around it, so a ``refresh`` has to name the inner zone to bring it up to date.
+
 Use ``data-next-keep`` for an island whose attributes the framework drives after mount.
 Lean on the built-in custom-element atomicity only when the server attributes and the framework attributes never disagree, for example a web component the server seeds once and never re-authors.
 

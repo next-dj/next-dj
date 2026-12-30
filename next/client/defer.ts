@@ -5,24 +5,24 @@ import type {
   Applied,
   BeforeApply,
   InnerPatch,
+  Landed,
   MorphPatch,
   ReplacePatch,
 } from "./apply";
 import { focusable } from "./events";
 import type { Left } from "./drain";
 import type { Kernel } from "./kernel";
-import { ORDER_ADOPT, ORDER_CAPTURE, ORDER_STAMP } from "./kernel";
+import { ORDER_ADOPT, ORDER_HOLD } from "./kernel";
 import {
   ATTR_ADOPTED,
+  ATTR_ASKS,
   ATTR_BOUNDARY,
   ATTR_BOUNDARY_KEY,
   ATTR_BUSY,
   ATTR_CARRIER,
   ATTR_DEFER,
-  ATTR_DIALOG,
   ATTR_ERROR,
   ATTR_FETCH,
-  ATTR_KEY,
   ATTR_PREFIX,
   ATTR_RETRY,
   ATTR_STATE,
@@ -32,25 +32,27 @@ import {
   CHUNK_STATE,
   HEADER_BOUNDARY,
   HEADER_ZONE,
+  NEVER,
   PLACE_BODY,
   TOKEN_FIELD,
   matching,
   none,
   resolveUrl,
+  screenKey,
   streaming,
 } from "./protocol";
-import type { PageUrl } from "./protocol";
+import type { Moment, PageUrl } from "./protocol";
 import type { Sent } from "./triggers";
 import type { Outcome, WireRequest } from "./wire";
 
 const WRAPPER = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}]`;
 // What a request can fetch on its own, a wrapper by its token or a zone by its name.
 const ADDRESSED = `${WRAPPER},[${ATTR_ZONE}]`;
+const INCOMPLETE = `[${ATTR_ERROR}=incomplete]`;
 const IDLE = `[${ATTR_STATE}=idle]`;
 const MANUAL = `[${ATTR_BOUNDARY}][${ATTR_DEFER}=manual]`;
-// One the visitor has asked for, ready once filled and loading on its way.
-const PRESSED = `${MANUAL}:not(${IDLE})`;
-const NAMES = [ATTR_KEY, ATTR_ZONE, ATTR_DIALOG];
+// One the visitor has opened, ready or failed once answered and loading on its way.
+const OPENED = `${MANUAL}:not(${IDLE})`;
 
 export type DeferHost = Pick<
   Kernel,
@@ -63,6 +65,9 @@ export type DeferHost = Pick<
   | "leave"
   | "once"
   | "calm"
+  | "now"
+  | "order"
+  | "verdict"
 >;
 
 type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
@@ -71,23 +76,13 @@ type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
   token?: string;
 };
 
-// The status of a bare refusal, as an envelope brings what its boundary shows.
-const statusOf = ({ error, envelope }: Outcome): number =>
-  !envelope && error?.kind === "http" ? error.status : 0;
+// What a boundary asks for, the same over the renders of one question. The boundary of a
+// stream carries no digest of it and goes by its key.
+const questionOf = (el: Element): string | null =>
+  el.getAttribute(ATTR_ASKS) ?? el.getAttribute(ATTR_BOUNDARY_KEY);
 
-// The way down to a boundary, the same over two renders. Each element on it goes by its
-// name, else by its tag, and a wrapper never by its id, which every render draws anew.
-const placeOf = ({ parentElement: up }: Element): string =>
-  up
-    ? placeOf(up) +
-      " " +
-      (NAMES.map((name) => up.getAttribute(name)).find(Boolean) ??
-        ((!up.hasAttribute(ATTR_BOUNDARY) && up.id) || up.tagName))
-    : "";
-// The call a boundary comes from, without the count its key adds for each render of an
-// included template, which moves as rows come and go.
-const callOf = (el: Element): string =>
-  String(el.getAttribute(ATTR_BOUNDARY_KEY)).replace(/^([^.:]*)\.\d+/, "$1");
+// The id and the token of a boundary, which each render draws anew.
+const renderOf = (el: Element): string => `${el.id} ${el.getAttribute(ATTR_TOKEN)}`;
 
 export function createDefer(
   kernel: DeferHost,
@@ -96,33 +91,44 @@ export function createDefer(
   const doc = document;
   const { partial } = kernel;
   const send = (request: WireRequest): Promise<Outcome> => partial.fetch(request);
-  const trips = new WeakMap<Element, string>();
+  // The render of each boundary that was asked for, and when.
+  const asked = new WeakMap<Element, [render: string, at: Moment]>();
   const retried = new WeakSet<Element>();
-  const queues = new WeakMap<Element, string>();
-  // The boundaries the visitor has asked for, read ahead of the ops that may replace one.
-  let pressed = new Set<string>();
+  // The requests on their way, by the id of the boundary each was sent for.
+  const going = new Map<string, Promise<Outcome>>();
+  // The places of what the visitor had opened where the ops of now write, those of an
+  // apply around this one included, and the place each `manual` boundary has past them.
+  let opened: ReadonlySet<string | undefined> = new Set();
+  let places: Map<Element, string> | undefined;
 
   // A 409 or an expired token needs a fresh page, which reloads no second time.
   const reloadOnce = (looped?: () => void): void =>
     void kernel.once(location.href, undefined, looped);
 
-  // Focus inside a boundary its content replaced goes back to the new boundary.
+  // Focus inside a boundary its content replaced goes back to the new boundary, unless the
+  // visitor has moved it elsewhere meanwhile.
   async function settled(el: Element, sent: WireRequest): Promise<Outcome> {
+    const { id } = el;
     const active = doc.activeElement;
     const inside = el.contains(active) && active !== el ? active : null;
-    const outcome = await send(sent);
-    const target = doc.getElementById(el.id) ?? (el as HTMLElement);
-    if (inside !== null && !inside.isConnected) focusable(target).focus();
+    const done = send(sent);
+    if (sent.boundaries) going.set(id, done);
+    const outcome = await done;
+    if (going.get(id) === done) going.delete(id);
+    const target = doc.getElementById(id) ?? (el as HTMLElement);
+    if (inside?.isConnected === false && doc.activeElement === doc.body)
+      focusable(target).focus();
     return outcome;
   }
 
-  // A morph that reuses an element under the id of a new render leaves the trip of the
-  // old id on a queue of its own, whose release would put back a stale state, so the
-  // activation drops it even while a visible boundary waits out of view.
-  function requeue(el: Element): void {
-    const last = queues.get(el);
-    if (last !== undefined && last !== el.id) kernel.abort(last);
-    queues.set(el, el.id);
+  // Stop each request whose boundary has left the page or was drawn anew, as a render
+  // gives it another id and asks by itself.
+  function stop(): void {
+    for (const id of going.keys())
+      if (!doc.getElementById(id)) {
+        going.delete(id);
+        kernel.abort(id);
+      }
   }
 
   // The token travels where the boundary's carrier says, in a header or a form body.
@@ -151,11 +157,13 @@ export function createDefer(
       sent.body = new URLSearchParams({ [field]: token });
     } else headers[HEADER_BOUNDARY] = token;
     const outcome = await settled(el, sent);
-    const status = statusOf(outcome);
-    // Only a DEBUG server explains a refused token, and only to the dev diagnostics.
     const { error } = outcome;
-    if ((status === 403 || status === 409) && error?.kind === "http" && error.body)
-      kernel.diagnostics()?.rejected(el, error.body.trim());
+    // An envelope brings what its boundary shows, so only a bare refusal is acted on.
+    if (kernel.verdict(outcome) !== "refusal" || error?.kind !== "http") return outcome;
+    const { status, body } = error;
+    // Only a DEBUG server explains a refused token, and only to the dev diagnostics.
+    if ((status === 403 || status === 409) && body)
+      kernel.diagnostics()?.rejected(el, body.trim());
     if (status === 409) reloadOnce();
     const forbid = (): void => el.setAttribute(ATTR_ERROR, "forbidden");
     if (status === 403) {
@@ -172,7 +180,8 @@ export function createDefer(
     if (url === undefined) return Promise.resolve(none("dropped"));
     if (token !== null) return boundary(el, url, token, auto);
     if (zone === null) return Promise.resolve(none("dropped"));
-    return settled(el, { url, zone, from: el, turn: auto ? undefined : "zone" });
+    const sent = { url, zone, from: el, turn: auto ? undefined : "zone" } as const;
+    return settled(el, sent);
   }
 
   function retry(control: Element): void {
@@ -191,64 +200,78 @@ export function createDefer(
   }
 
   // Each boundary a stream left incomplete is retried once after a jittered backoff and
-  // no sooner than the overload breaker of its origin allows, so no stampede follows.
+  // no sooner than the overload breaker allows, so no stampede follows. One that a newer
+  // answer has filled in the meantime is left to that answer.
   function incomplete(el: Element): void {
     const target = el.closest(ADDRESSED);
     if (target === null || retried.has(target)) return;
     retried.add(target);
-    void kernel
-      .calm(partial.layers.urlFor(target), 1, listening.signal)
-      .then((over) => void (over && request(target, true)));
+    void kernel.calm(1, listening.signal).then((over) => {
+      if (over && target.isConnected && matching(target, INCOMPLETE)[0])
+        void request(target, true);
+    });
   }
 
-  // A navigation that lands twice morphs a boundary in place under the id of the new
-  // render, so the id and the token together name one trip of the element.
   function activate(el: Element): void {
+    stop();
     const mode = el.getAttribute(ATTR_DEFER);
-    const trip = [el.id, el.getAttribute(ATTR_TOKEN)].join(" ");
-    if (trips.get(el) === trip) return;
-    trips.set(el, trip);
-    requeue(el);
+    // Asked for once a render, told by the last answer that wrote the boundary as well.
+    const render = renderOf(el);
+    const [last, at = NEVER] = asked.get(el) ?? [];
+    const same = last === render && at >= kernel.order().written(el);
+    if (same || !el.isConnected) return;
+    asked.set(el, [render, kernel.now()]);
     if (mode === "load") load(el);
     if (mode === "visible") kernel.watch(el, () => see(el));
+    if (opened.size && opened.has((places ??= placesOf()).get(el)))
+      void request(el, true);
   }
 
   // The watch sends again what nothing answered, unless a press has filled the boundary
-  // meanwhile. An envelope is an answer whatever its status, and a newer request stands
-  // in for the one it dropped.
+  // meanwhile or a render has put another thing in its element. A newer request stands in
+  // for the one it dropped.
   function see(el: Element): Sent {
+    if (el.getAttribute(ATTR_DEFER) !== "visible") return;
     if (el.getAttribute(ATTR_STATE) === "ready") return;
-    return request(el, true).then((outcome) =>
-      outcome.envelope || outcome.status === "dropped" ? none("ok") : outcome,
+    const sent = going.get(el.id) ?? request(el, true);
+    return sent.then((outcome) =>
+      outcome.status === "dropped" ? none("ok") : outcome,
     );
   }
 
-  // The manual boundaries that match by their call and place, without the ones that share
-  // both with any other one, as nothing tells those apart.
-  function manual(selector: string): [name: string, el: Element][] {
-    const all = new Map<string, Element | null>();
-    for (const el of doc.querySelectorAll(MANUAL)) {
-      const name = callOf(el) + placeOf(el);
-      all.set(name, all.has(name) ? null : el);
+  // The place of each `manual` boundary, by the zone it is in, its question and its turn
+  // among the equal ones there, which nothing but their order tells apart.
+  function placesOf(): Map<Element, string> {
+    const turns = new Map<string, number>();
+    return new Map(
+      matching(doc, MANUAL).map((el) => {
+        const zone = el.closest(`[${ATTR_ZONE}]`)?.getAttribute(ATTR_ZONE);
+        const asks = screenKey(el, `${zone} ${questionOf(el)}`);
+        const turn = turns.get(asks) ?? 0;
+        turns.set(asks, turn + 1);
+        return [el, `${turn} ${asks}`];
+      }),
+    );
+  }
+
+  // Note what the visitor had opened where the ops are about to write, so its next render
+  // is asked for as it mounts. Another page opens none of it.
+  function capture(targets: readonly Element[], page: boolean): Landed {
+    const outer = opened;
+    places = undefined;
+    // A boundary that is a target itself takes its own content.
+    const own = targets.flatMap((el) => Array.from(el.querySelectorAll(OPENED)));
+    if (page) opened = new Set();
+    else if (own.length) {
+      const stood = placesOf();
+      opened = new Set([...outer, ...own.map((el) => stood.get(el))]);
     }
-    return [...all].flatMap(([name, el]) =>
-      el?.matches(selector) ? [[name, el]] : [],
-    );
-  }
-
-  // Every name is spelled out over the whole page, so only an op about to change what the
-  // visitor has asked for pays for it.
-  function capture(targets: readonly Element[]): void {
-    const held = targets.some((target) => matching(target, PRESSED).length);
-    pressed = new Set(held ? manual(PRESSED).map(([name]) => name) : []);
-  }
-
-  // Ask again for what the visitor saw, unless the answer brought another page.
-  function askAgain({ envelope }: Applied): void {
-    const ops = envelope.ops as readonly BoundaryOp[];
-    if (!pressed.size || ops.some(({ target }) => target?.slot ?? target?.body)) return;
-    for (const [name, el] of manual(IDLE))
-      if (pressed.has(name)) void request(el, true);
+    return (applied) => {
+      eachBoundary(applied, stamp);
+      stop();
+      opened = outer;
+      places = undefined;
+    };
   }
 
   function eachBoundary(
@@ -310,13 +333,9 @@ export function createDefer(
   doc.addEventListener("click", onClick, listening);
   kernel.hook("before", ORDER_ADOPT, (detail) => eachBoundary(detail, carry));
   // Past the hook of a reload, which puts the live nodes back ahead of the ops.
-  kernel.hook("ops", ORDER_CAPTURE, capture);
-  kernel.hook("applied", ORDER_STAMP, (applied) => {
-    eachBoundary(applied, stamp);
-    askAgain(applied);
-  });
+  kernel.hook("ops", ORDER_HOLD, capture);
   kernel.serve("fetch", (el) => request(el));
   partial.onMount(WRAPPER + IDLE, activate);
-  matching(doc, `[${ATTR_ERROR}=incomplete]`).forEach(incomplete);
+  matching(doc, INCOMPLETE).forEach(incomplete);
   return incomplete;
 }

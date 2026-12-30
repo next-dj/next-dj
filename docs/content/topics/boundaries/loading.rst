@@ -150,7 +150,7 @@ The modes
      - The shell carries the loading UI and a token, and the browser fetches the component once the document is ready.
    * - ``visible``
      - The same, fetched once the wrapper scrolls into view.
-       A fetch that gets no answer, such as one that met a ``503``, goes out again after a growing pause of up to five minutes for as long as the wrapper is in view.
+       A fetch that gets no answer, such as one that met a ``503``, goes out again for as long as the wrapper is in view, after the ``Retry-After`` of the answer and a growing random pause.
    * - ``manual``
      - The same, fetched when a ``data-next-fetch`` control inside the loading UI is clicked.
        `When the zone around a component reloads`_ covers a component the visitor has opened.
@@ -214,31 +214,24 @@ Each reload of a zone, a poll tick and a ``refresh`` included, renders its clien
 
 - A ``load`` component is fetched after every reload.
 - A ``visible`` one is fetched when it is in view.
-- A ``manual`` one the visitor has opened is fetched by itself, one still on its way included, and one never opened stays a button.
+- A ``manual`` one the visitor has opened is fetched by itself while it asks the same question, and one never opened stays a button.
   A 403 to that fetch shows the kind ``forbidden`` and loads no page.
 
-The runtime recognises an opened ``manual`` component by its call in the template and by the elements around it.
-Each of those elements is named by its ``data-next-key``, else its zone, its ``id``, or its tag.
-Give each row of a list a ``data-next-key`` or an ``id``, so the row the visitor opened is found after another row came above it.
+The question of a component is its call in the template, its name and props, the path of the page with its URL kwargs and the whole query, and the permissions around the call.
+The wrapper carries a fingerprint of it in ``data-next-asks``.
+A poll, a ``refresh``, and the reply of an action keep the question while the address keeps its query, so what the visitor opened opens again.
+A filter changes the query, and so does a batch of ``{% more %}`` with ``url=``, so an opened component comes back as its button at the next render of its zone.
+Components of one zone that ask the same question are told apart by their order in it.
 
-.. code-block:: jinja
-   :caption: help/pages/questions/template.djx
-
-   {% zone "questions" tag="ul" %}
-     {% for question in questions %}
-       <li data-next-key="{{ question.pk }}">
-         {{ question.title }}
-         {% component "answer" question=question.pk %}
-       </li>
-     {% endfor %}
-   {% endzone %}
-
-An opened component goes back to its button after a reload when one call renders several components that no name around them tells apart, such as the rows of a list without a ``data-next-key`` or an ``id``.
+A request still on its way as its zone is rendered anew is aborted, and the new wrapper fetches the component anew.
+A component that takes longer than the pause between two renders of its zone therefore stays on its loading UI until the renders pause.
+Give such a ``refresh`` a ``within`` longer than the slowest component, see :ref:`topics-realtime-window`, or poll the zone less often.
 
 ``data-next-keep`` on an element around a component keeps the component out of the reload.
 Its content stays, a fetch the visitor started inside it lands, and nothing is fetched again.
 
 .. code-block:: jinja
+   :caption: help/pages/questions/template.djx
 
    <div id="hint" data-next-keep>{% component "hint" %}</div>
 
@@ -246,7 +239,8 @@ What reaches the client
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 The props in the token are a snapshot of the call, taken when the page rendered, and anyone who holds the token holds them too.
-The rules below keep that safe.
+The fingerprint in ``data-next-asks`` is keyed with ``SECRET_KEY``, so it shows that two renders ask the same question and not what they ask, under ``EncryptedSeal`` as well.
+The rules below keep the props safe.
 
 - No secret goes into a prop under the default ``SignedSeal``, which signs the props but leaves them readable in the page, while ``EncryptedSeal`` or ``CacheStorage`` keeps them out of sight.
 - A prop that names an object of an anonymous session, such as a cart or a draft, needs ``tokens={"binding": "session"}``, since under ``"auto"`` every anonymous visitor proves the same subject and one such token opens the boundary for whoever holds it.
@@ -325,7 +319,7 @@ A reader without scripts never sends the fetch, so each idle wrapper carries a `
    :caption: an idle wrapper on ``/shop/?q=lamp``
 
    <div id="b-…" data-next-boundary="b-…" data-next-boundary-key="…" data-next-defer="visible"
-     data-next-token="…" data-next-state="idle"><i>Loading…</i><noscript><a href="?q=lamp&amp;_nojs=1"
+     data-next-token="…" data-next-asks="…" data-next-state="idle"><i>Loading…</i><noscript><a href="?q=lamp&amp;_nojs=1"
      rel="nofollow" data-next-noscript>Show this content</a></noscript></div>
 
 The page answers that request with every client-trip call of the render in place, as an ``inline`` call renders, under the same page guards and access rules.

@@ -330,11 +330,11 @@ The server reads the merge intent and answers with one ``append`` patch per zone
 
 Dedup by ``data-next-key`` replaces the old link with the new one and guards against duplicate rows under a race.
 The response varies on the partial headers, ``X-Next-Merge`` among them, so a shared cache never hands an append envelope to a client that asked for a morph, see :ref:`topics-partial-rendering-reference-vary`.
-Changing the search query morphs both zones, which resets the accumulated list on its own.
+A zone request without the merge intent brings the list together with its links, so the filter form names ``catalog-results`` alone and a new query resets the accumulated list on its own.
 A batch still on its way is dropped then, and none leaves before the filtered list is there, so no row of the old list reaches the new one.
 A sentinel whose request got no answer asks again after a growing pause for as long as it stays in view.
 The runtime tells the two apart by the link alone, as a request counts as a page of the list only when its URL is the ``href`` of the link and its zones are exactly the ``catalog-results,catalog-results-more`` of its ``data-next-target``.
-The filter form may therefore list the same zones in any order beside others, and its request neither stamps rows nor prunes them nor writes ``_restore`` into the address.
+A filter form that names the link zones too gets the same answer, and its request neither stamps rows nor prunes them nor writes ``_restore`` into the address.
 ``mode="manual"`` drops the ``data-next-defer="visible"`` attribute and leaves the same link click-driven, which gives button pagination from the same code.
 
 ``prune=`` and ``url=`` on the tag keep a long scroll bounded and its address shareable.

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseEnvelope } from "./apply";
 import type {
+  Applied,
   ApplyOptions,
   Asset,
   AssetBridge,
@@ -14,6 +15,7 @@ import { createDirtyTracker } from "./dirty";
 import { createLayers } from "./layers";
 import type { Bounds } from "./morph";
 import { createDiagnostics } from "./diagnostics";
+import type { Place } from "./order";
 import { none } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
@@ -23,6 +25,7 @@ import {
   landed,
   layerSeams,
   navigationOf,
+  placeOf,
   resolved,
   stubBridge,
   zoneIn,
@@ -1354,7 +1357,7 @@ describe("Applier lifecycle events", () => {
     const { applier, dispatched } = makeApplier();
     const done = vi.fn();
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]), {
-      isCurrent: () => false,
+      place: placeOf({ live: () => false }),
       done,
     });
     expect(dispatched.map((d) => d.event)).toEqual([
@@ -1367,11 +1370,14 @@ describe("Applier lifecycle events", () => {
     expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe("old");
   });
 
-  it("drops the ops aimed at a zone a newer request took and applies the rest", () => {
+  // The place of an answer one zone shows a newer one than.
+  const past = (zone: string): Place =>
+    placeOf({ admits: (el) => !el?.closest(`[data-next-zone="${zone}"]`) });
+
+  it("drops the ops aimed at a zone that shows a newer answer and applies the rest", () => {
     document.body.innerHTML =
       '<div data-next-zone="a">a0</div><div data-next-zone="b">b0</div>';
     const { applier, dispatched } = makeApplier();
-    const asked: (string | undefined)[] = [];
     const noted: unknown[] = [];
     applier.defineOp("note", (patch) => noted.push(patch.text));
     applier.apply(
@@ -1380,12 +1386,11 @@ describe("Applier lifecycle events", () => {
         { op: "inner", target: { zone: "b" }, html: "b1" },
         { op: "note", text: "saved" },
       ]),
-      { zones: ["a", "b"], isCurrent: (zone) => (asked.push(zone), zone !== "a") },
+      { place: past("a") },
     );
     expect(document.querySelector('[data-next-zone="a"]')!.textContent).toBe("a0");
     expect(document.querySelector('[data-next-zone="b"]')!.textContent).toBe("b1");
     expect(noted).toEqual(["saved"]);
-    expect(asked).toEqual([undefined, "a", "b"]);
     const applied = dispatched.find((d) => d.event === "partial:applied");
     expect(applied!.detail).toMatchObject({
       ok: true,
@@ -1393,7 +1398,25 @@ describe("Applier lifecycle events", () => {
     });
   });
 
-  it("drops the ops whose target sits inside a lost zone and keeps page-level ops", () => {
+  it.each([
+    [1798647747907, 1798647747907],
+    ["soon", undefined],
+    [undefined, undefined],
+  ])("reads the time %s of a reply ahead of its ops", (rendered, time) => {
+    document.body.innerHTML = '<div data-next-zone="a">a0</div>';
+    const { applier } = makeApplier();
+    const seen: unknown[] = [];
+    const place = placeOf({
+      read: (read) => void seen.push(read.rendered),
+      admits: () => seen.length > 0,
+    });
+    const ops = [{ op: "inner", target: { zone: "a" }, html: "a1" }];
+    applier.apply(envelope(ops, { rendered }), { place });
+    expect(seen).toEqual([time]);
+    expect(document.body.textContent).toBe("a1");
+  });
+
+  it("drops the ops whose target sits inside such a zone and keeps page-level ops", () => {
     document.body.innerHTML =
       '<div data-next-zone="a"><p id="inside">i0</p></div><p id="outside">o0</p>';
     const { applier, merged } = makeApplier();
@@ -1403,31 +1426,118 @@ describe("Applier lifecycle events", () => {
         { op: "inner", target: { css: "#outside" }, html: "o1" },
         { op: "context", data: { saved: true } },
       ]),
-      { zones: ["a", "gone"], isCurrent: (zone) => zone === undefined },
+      { place: past("a") },
     );
     expect(document.getElementById("inside")!.textContent).toBe("i0");
     expect(document.getElementById("outside")!.textContent).toBe("o1");
     expect(merged).toEqual([{ saved: true }]);
   });
 
-  it("tells the ops hooks of no target in a zone a newer request took", () => {
+  it("tells the ops hooks of no target in a zone that shows a newer answer", () => {
     document.body.innerHTML =
       '<div data-next-zone="a">a0</div><div data-next-zone="b">b0</div>';
-    const seen: Element[] = [];
+    const seen: unknown[] = [];
     const applier = applierOf({
       dispatch: () => undefined,
       mergeContext: () => undefined,
       document,
-      hooks: { before: [], ops: [(targets) => seen.push(...targets)], applied: [] },
+      hooks: { before: [], ops: [(...told) => void seen.push(told)], applied: [] },
     });
     applier.apply(
       envelope([
         { op: "inner", target: { zone: "a" }, html: "a1" },
         { op: "inner", target: { zone: "b" }, html: "b1" },
       ]),
-      { zones: ["a", "b"], isCurrent: (zone) => zone !== "a" },
+      { place: past("a") },
     );
-    expect(seen).toEqual([document.querySelector('[data-next-zone="b"]')]);
+    expect(seen).toEqual([[[document.querySelector('[data-next-zone="b"]')], false]]);
+  });
+
+  it("applies the ops beside one whose selector no browser reads", () => {
+    document.body.innerHTML =
+      '<div data-next-zone="a">a0</div><div data-next-zone="b">b0</div>';
+    const seen: unknown[] = [];
+    const { applier, dispatched } = makeApplier();
+    const told = applierOf({
+      hooks: {
+        before: [({ boundaries }) => void seen.push(boundaries)],
+        ops: [(targets) => void seen.push(targets)],
+        applied: [],
+      },
+    });
+    const ops = [
+      { op: "inner", target: { zone: "a" }, html: "a1" },
+      { op: "remove", target: { css: "[[" } },
+      { op: "inner", target: { zone: "b" }, html: "b1" },
+    ];
+    applier.apply(envelope(ops));
+    expect(document.body.textContent).toBe("a1b1");
+    expect(dispatched.map(({ event }) => event)).toContain("partial:error");
+    told.apply(envelope(ops));
+    expect(seen).toEqual([[], [...document.querySelectorAll("[data-next-zone]")]]);
+  });
+
+  it("tells the ops hooks that a page takes the place of the one on screen", () => {
+    const seen: boolean[] = [];
+    const applier = applierOf({
+      hooks: {
+        before: [],
+        ops: [(_targets, page) => void seen.push(page)],
+        applied: [],
+      },
+    });
+    applier.apply(envelope([]), { place: placeOf({ page: true }) });
+    applier.apply(envelope([]));
+    expect(seen).toEqual([true, false]);
+  });
+
+  it("runs what an ops hook returned as its own apply lands, a nested one first", () => {
+    document.body.innerHTML = '<div data-next-zone="a">a0</div>';
+    const seen: string[] = [];
+    const name = ({ envelope: { ops } }: Applied): string =>
+      String((ops[0] as { target?: { zone?: string } }).target?.zone);
+    let nested = false;
+    const applier = applierOf({
+      hooks: {
+        before: [],
+        ops: [() => (applied) => void seen.push(`landed ${name(applied)}`)],
+        applied: [(applied) => void seen.push(`applied ${name(applied)}`)],
+      },
+      mount: {
+        run() {
+          if (nested) return;
+          nested = true;
+          applier.apply(envelope([{ op: "remove", target: { zone: "in" } }]));
+        },
+      },
+    });
+    applier.apply(envelope([{ op: "inner", target: { zone: "a" }, html: "a1" }]));
+    expect(seen).toEqual(["landed in", "applied in", "landed a", "applied a"]);
+  });
+
+  it("runs what an ops hook returned past an op that failed", () => {
+    const landed = vi.fn();
+    const applier = applierOf({
+      hooks: { before: [], ops: [() => landed], applied: [] },
+    });
+    applier.apply(envelope([{ op: "unheard" }]));
+    expect(landed).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  });
+
+  it("runs what an ops hook returned past a mount callback that throws", () => {
+    document.body.innerHTML = '<div data-next-zone="a">a0</div>';
+    const landed = vi.fn();
+    const applier = applierOf({
+      hooks: { before: [], ops: [() => landed], applied: [] },
+      mount: {
+        run() {
+          throw new Error("mount blew up");
+        },
+      },
+    });
+    const ops = [{ op: "inner", target: { zone: "a" }, html: "a1" }];
+    expect(() => applier.apply(envelope(ops))).toThrow("mount blew up");
+    expect(landed).toHaveBeenCalledOnce();
   });
 
   it("names the zones of the request on an op error, none when it named none", () => {
@@ -1580,7 +1690,7 @@ describe("Applier before-apply hold", () => {
     const taken = holdNext();
     let current = true;
     applier.apply(note("first"));
-    applier.apply(note("stale"), { isCurrent: () => current });
+    applier.apply(note("stale"), { place: placeOf({ live: () => current }) });
     applier.apply(note("third"));
     current = false;
     taken.resume();
@@ -1603,7 +1713,7 @@ describe("Applier before-apply hold", () => {
   it("skips the before hook of a batch a newer request superseded", () => {
     const { applier, noted } = heldApplier();
     const before = vi.fn();
-    applier.apply(note("stale"), { isCurrent: () => false, before });
+    applier.apply(note("stale"), { place: placeOf({ live: () => false }), before });
     expect(before).not.toHaveBeenCalled();
     expect(noted).toEqual([]);
   });
@@ -2514,6 +2624,26 @@ describe("Applier layer, toast, and url verbs", () => {
     applier.apply(envelope([{ op: "inner", target: { form: "u1" }, html: "patched" }]));
     expect(document.getElementById("modal-form")!.innerHTML).toBe("patched");
     expect(document.getElementById("page-form")!.innerHTML).toBe("");
+  });
+});
+
+describe("Applier target lookup", () => {
+  it.each([
+    ["morph", '<div data-next-zone="a">x</div>'],
+    ["replace", '<div data-next-zone="a">x</div>'],
+    ["inner", "<b>x</b>"],
+    ["append", "<b>x</b>"],
+    ["prepend", "<b>x</b>"],
+    ["remove", ""],
+  ])("finds the node of a %s once, to judge it and to write it", (op, html) => {
+    document.body.innerHTML = '<div data-next-zone="a"></div>';
+    const resolveZone = vi.fn(zoneIn);
+    const layers = stubBridge({ resolveZone });
+    const applier = applierOf({ layers: () => layers });
+    const place = placeOf();
+    applier.apply(envelope([{ op, target: { zone: "a" }, html }]), { place });
+    expect(document.body.textContent).toBe(html && "x");
+    expect(resolveZone).toHaveBeenCalledTimes(1);
   });
 });
 

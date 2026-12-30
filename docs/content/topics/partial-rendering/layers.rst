@@ -131,7 +131,7 @@ A refused body, such as a ``403`` or a ``404``, loads the page of the link as a 
 
 The layer closes with the reason ``refused`` in the cases below, and the page beneath stays as it was.
 
-- The server answers ``429``.
+- The server answers ``429`` without an envelope.
 - The server refuses a layer opened without a link, such as one the server opens, with any other ``4xx`` than the ``409`` of another release.
 - The answer asks for another page, and :ref:`the loop guard <ref-partial-protocol-loop-guard>` or a later action of the visitor keeps this one.
 

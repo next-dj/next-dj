@@ -227,6 +227,7 @@ A chunk applies through the same pipeline as any envelope, so ``partial:before-a
 ``partial:before-apply`` lists in ``boundaries`` the wrappers the envelope touches, and its ``hold()`` returns a release function, holding the ops of this envelope and every later one until it is called, so an exit animation finishes first.
 ``partial:settled`` fires after each request and each batch of chunks, with the ``zones`` and ``boundaries`` it settled and its ``status``.
 A ``refresh`` of a zone whose answer still streams goes out once the first frame is on the page, and the stream fills the zone until the newer answer lands.
+A component that takes longer than the pause between two refreshes of its zone therefore never fills, so give such a ``refresh`` a ``within`` longer than the slowest component, see :ref:`topics-realtime-window`.
 A poll tick waits for the end of the stream.
 See :doc:`/content/ref/client` for the payloads.
 

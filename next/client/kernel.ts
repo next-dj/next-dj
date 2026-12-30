@@ -2,35 +2,32 @@
 // Next._extend with a function of the Kernel, serves the handlers the runtime calls and
 // hooks the apply phases, so no chunk writes a field of the runtime or of another chunk.
 
-import type { Applied, BeforeApply, Target } from "./apply";
+import type { Applied, BeforeApply, Landed, Target } from "./apply";
 import type { ScriptsChunk, ScriptsFactory } from "./chunks";
-import type { Claims } from "./claims";
 import type { CsrfMint } from "./csrf";
 import type { inPlace, isPlainActivation } from "./events";
 import type { FormsFactory } from "./forms";
 import type { LayersFactory } from "./layers";
 import type { Act, Leaves } from "./leave";
 import type { Bounds, Move } from "./morph";
+import type { Order } from "./order";
 import type { PartialSurface } from "./partial";
 import type {
   Diagnostics,
   Fire,
   PageUrl,
   bounded,
-  isBusy,
-  markBusy,
-  now,
   rest,
-  rested,
-  stamped,
   uid,
+  verdictOf,
   webUrl,
 } from "./protocol";
 import type { IntentFactory, Router } from "./router";
 import type { SseFactory } from "./sse";
+import type { isBusy, markBusy, now, rested } from "./state";
 import type { submitZones } from "./submit";
 import type { Answer, Intent } from "./navigation";
-import type { PageRequest, Triggers, Watch } from "./triggers";
+import type { PageRequest, Watch } from "./triggers";
 import type { Exchange, Outcome, SendAdapter, StreamReader, Wire } from "./wire";
 import type { WsTransportFactory } from "./ws";
 import type { ZonesFactory } from "./zones";
@@ -64,8 +61,12 @@ export interface Handlers {
   pop: () => Answer | undefined;
   /** Hand a layer the answer prefetched for its link, served by the intent chunk. */
   take: (href: PageUrl, zone: string) => SendAdapter | undefined;
-  /** Send the request of a pagination link and settle its list, served by more. */
-  page: (link: Element, request: PageRequest) => Promise<Outcome>;
+  /** Settle the list of a pagination link around the send of its request, served by more. */
+  page: (
+    link: Element,
+    request: PageRequest,
+    send: () => Promise<Outcome>,
+  ) => Promise<Outcome>;
   /**
    * Hear of a mutation as it starts, and of its outcome through the returned function.
    *
@@ -82,8 +83,12 @@ export interface Handlers {
  */
 export interface Hooks {
   before: (detail: BeforeApply) => void;
-  /** Right ahead of the first op, with the elements the ops are about to change. */
-  ops: (targets: readonly Element[]) => void;
+  /**
+   * Right ahead of the first op, with the elements the ops are about to change and whether
+   * they bring a page in place of the one on screen. What it returns runs once the same
+   * apply has landed.
+   */
+  ops: (targets: readonly Element[], page: boolean) => Landed | void;
   applied: (applied: Applied) => void;
 }
 
@@ -94,12 +99,12 @@ export const ORDER_LAYERS = 0;
 export const ORDER_ADOPT = 1;
 export const ORDER_CAPTURE = 2;
 export const ORDER_CLEAR = 3;
-// The state of a filled boundary is stamped before the active links and the viewport
-// prefetch read the applied nodes.
-export const ORDER_STAMP = 0;
-export const ORDER_CURRENT = 1;
-export const ORDER_VIEWPORT = 2;
-export const ORDER_SETTLE = 3;
+// A loading UI yields to the live nodes before the boundaries about to change are read.
+export const ORDER_YIELD = 0;
+export const ORDER_HOLD = 1;
+export const ORDER_CURRENT = 0;
+export const ORDER_VIEWPORT = 1;
+export const ORDER_SETTLE = 2;
 
 /** What the runtime hands a chunk as it installs. */
 export interface Kernel {
@@ -130,7 +135,6 @@ export interface Kernel {
   busy: typeof isBusy;
   rested: typeof rested;
   rest: typeof rest;
-  stamped: typeof stamped;
   now: typeof now;
   /** The activation checks of the runtime, so no chunk ships a copy of its own. */
   activation: typeof isPlainActivation;
@@ -141,6 +145,7 @@ export interface Kernel {
   bounded: typeof bounded;
   move: Move;
   uid: typeof uid;
+  verdict: typeof verdictOf;
   webUrl: typeof webUrl;
   /** The asset version the page was rendered with, the one every request asserts. */
   version(): string;
@@ -148,14 +153,12 @@ export interface Kernel {
   arm(controller: AbortController): () => void;
   /** Send a GET whose answer the caller reads itself, through the wire's breaker. */
   exchange(url: string, exchange: Exchange): Promise<Response>;
-  /** The order of the answers, which a page and a stream land by. */
-  claims: () => Pick<Claims, "landed" | "evict">;
+  /** The marks of the zones on screen and what is in flight for them. */
+  order: () => Pick<Order, "place" | "close" | "shows" | "taken" | "written">;
   /** The moment the request of an answer of `exchange` left. */
   asked: Wire["asked"];
-  /** Whether a zone still waits for the answer a refresh asked for. */
-  owes: Triggers["owes"];
-  /** The ms a request to url holds back, the overload window or a retry's backoff. */
-  backoff(url: string, attempt?: number): number;
+  /** The ms a request holds back, the overload window or a retry's backoff. */
+  backoff: Wire["backoff"];
   /** Wait those ms, and on while an answer opens a longer window, false once aborted. */
   calm: Wire["calm"];
   /** Parse a response body as the parse hook of its content type does. */

@@ -1,10 +1,12 @@
 """Mint the token a client-trip boundary or the retry of an error wrapper carries."""
 
+import json
 import logging
 from collections.abc import Mapping
 from typing import Final
 
 from django.http import HttpRequest
+from django.utils.crypto import salted_hmac
 from django.utils.html import escape
 
 from next.boundaries.calls import DeferredCall
@@ -19,7 +21,7 @@ from next.components.trip import (
 )
 from next.diagnostics import FailureLog
 from next.pages.responses import mark_personal_render
-from next.partial.keys import CARRIER_ATTR, TRIP_ATTR
+from next.partial.keys import ASKS_ATTR, CARRIER_ATTR, TRIP_ATTR
 from next.requests import next_of, root_of
 from next.wire import PLACE_HEADER
 
@@ -57,6 +59,8 @@ _UNSTORED: Final = (
     "failed: %s"
 )
 _NO_RETRY: Final = "The error wrapper of %r offers no retry token: %s"
+_ASKS_SALT: Final = "next.defer.asks"
+_ASKS_LENGTH: Final = 16
 
 
 def note_route(request: HttpRequest, kwargs: Mapping[str, object]) -> None:
@@ -97,15 +101,40 @@ def claims_for(request: HttpRequest, trip: TripInput, limit: int) -> BoundaryCla
     )
 
 
-def mint(request: HttpRequest, trip: TripInput) -> str:
-    """Mint the token of one call, a bound one keeping its response private."""
+def _issued(request: HttpRequest, trip: TripInput) -> tuple[str, BoundaryClaims]:
+    """Return the token of one call with its claims, a bound one marking the render."""
     backend = defer_manager.tokens()
     overrides = token_overrides(trip.info)
     claims = claims_for(request, trip, backend.prop_limit(overrides))
     token = backend.issue(request, claims, tokens=overrides)
     if backend.bound(request, overrides):
         mark_personal_render(request)
-    return token
+    return token, claims
+
+
+def mint(request: HttpRequest, trip: TripInput) -> str:
+    """Mint the token of one call, a bound one keeping its response private."""
+    return _issued(request, trip)[0]
+
+
+def asks(request: HttpRequest, site: str, claims: BoundaryClaims) -> str:
+    """Return the fingerprint of the question the call at `site` answers.
+
+    A component may read `request.GET`, so the whole query counts. The key of a row and
+    the number of a repeat do not, so two rows with equal props ask the same.
+    """
+    question = (
+        site,
+        claims.component,
+        claims.scope,
+        claims.props,
+        claims.url_path,
+        claims.url_kwargs,
+        claims.perms,
+        request.META.get("QUERY_STRING", ""),
+    )
+    text = json.dumps(question, separators=(",", ":"))
+    return salted_hmac(_ASKS_SALT, text, algorithm="sha256").hexdigest()[:_ASKS_LENGTH]
 
 
 def token_attributes(token: str) -> str:
@@ -115,6 +144,13 @@ def token_attributes(token: str) -> str:
     if place != _DEFAULT_PLACE:
         text += f' {CARRIER_ATTR}="{escape(place.attribute)}"'
     return text
+
+
+def _attributes(request: HttpRequest, trip: TripInput) -> str:
+    """Return the token attributes of a wrapper, then the question its call asks."""
+    token, claims = _issued(request, trip)
+    asked = asks(request, trip.site, claims)
+    return f'{token_attributes(token)} {ASKS_ATTR}="{asked}"'
 
 
 def trip_input(call: DeferredCall) -> TripInput | None:
@@ -133,7 +169,7 @@ def shell_token(request: object, trip: TripInput) -> str | None:
     if not isinstance(request, HttpRequest):
         return None
     try:
-        token = mint(request, trip)
+        attributes = _attributes(request, trip)
     except BoundaryBindingError as exc:
         _failures.emit(
             logging.DEBUG, ("unbound", trip.info.name), _UNBOUND, (trip.info.name, exc)
@@ -165,7 +201,7 @@ def shell_token(request: object, trip: TripInput) -> str | None:
         )
         return None
     state_of(request).tripped = True
-    return token_attributes(token)
+    return attributes
 
 
 def retry_attributes(request: object, trip: TripInput) -> str:
@@ -176,13 +212,12 @@ def retry_attributes(request: object, trip: TripInput) -> str:
     if not isinstance(request, HttpRequest):
         return ""
     try:
-        token = mint(request, trip)
+        return _attributes(request, trip)
     except BoundaryMintError as exc:
         _failures.emit(
             logging.WARNING, ("retry", trip.info.name), _NO_RETRY, (trip.info.name, exc)
         )
         return ""
-    return token_attributes(token)
 
 
 def retry_token(request: object, call: DeferredCall, failure: BoundaryFailure) -> str:
@@ -198,6 +233,7 @@ def retry_token(request: object, call: DeferredCall, failure: BoundaryFailure) -
 
 
 __all__ = [
+    "asks",
     "claims_for",
     "mint",
     "note_route",

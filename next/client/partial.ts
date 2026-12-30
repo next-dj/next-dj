@@ -12,12 +12,12 @@ import type {
   MountCallback,
   OpHandler,
 } from "./apply";
-import type { Claims } from "./claims";
 import { Wire } from "./wire";
 import type {
   Clock,
   CsrfPayload,
   EnvelopeOptions,
+  Errand,
   FetchAdapter,
   Navigate,
   Outcome,
@@ -59,6 +59,7 @@ import {
 } from "./adapters";
 import type { Handlers, Hooks, Kernel } from "./kernel";
 import { ORDER_LAYERS, ORDER_SETTLE } from "./kernel";
+import type { Order } from "./order";
 import {
   ATTR_STREAM,
   CONTENT_TYPE,
@@ -68,33 +69,29 @@ import {
   asString,
   bounded,
   currentUrl,
+  duration,
   fire,
-  isBusy,
   linkUrl,
-  markBusy,
   matching,
   none,
-  now,
   pageKey,
   requestTimeout,
   resolveUrl,
   rest,
-  rested,
-  stamped,
   uid,
+  verdictOf,
   webUrl,
 } from "./protocol";
 import type { Diagnostics, Dispatch, Fire, PageUrl, WireTransport } from "./protocol";
+import { isBusy, markBusy, now, rested } from "./state";
 import type { StreamMeta } from "./stream";
 import type { ZonesFactory } from "./zones";
 
-// The ms of a refresh window. The server takes the same texts, from one ms to a day, and
-// differs in an exact half alone, which it rounds to the even ms.
+// The ms of a refresh window. The server takes the same texts, each with a unit, from one
+// ms to a day, and differs in an exact half alone, which it rounds to the even ms.
 function windowMs(within: unknown): number {
   const exact =
-    typeof within === "string" && /^\d+(\.\d+)?m?s$/.test(within)
-      ? parseFloat(within) * (within.endsWith("ms") ? 1 : 1000)
-      : 0;
+    typeof within === "string" && within.endsWith("s") ? (duration(within) ?? 0) : 0;
   if (exact >= 1 && exact <= MAX_DURATION_MS) return Math.round(exact);
   throw new TypeError('within takes text like "1s" or "500ms", 1ms to one day');
 }
@@ -282,7 +279,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   // Bumped on every reset of the bridge, so a chunk landing late scans no stale root.
   let epoch = 0;
   const live = (factory: SseFactory): Sse => {
-    if (bridge === undefined) {
+    if (!bridge) {
       bridge = factory(sseDeps(configured));
       for (const id of unbridged) bridge.remember(id);
       unbridged = [];
@@ -298,7 +295,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   const withBridge = (callback: (factory: SseFactory) => void): void => {
     const ws = socketFirst() ? deps.ws?.load() : undefined;
     deps.stream.whenLoaded((factory) =>
-      ws === undefined ? callback(factory) : void ws.then(() => callback(factory)),
+      ws ? void ws.then(() => callback(factory)) : callback(factory),
     );
   };
   const tag = <T extends StreamMeta | undefined>(meta: T): T =>
@@ -306,8 +303,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   // A page with no stream never fetches the bridge.
   const stream = {
     scan(root) {
-      if (matching(root, `[${ATTR_STREAM}]:not([${ATTR_STREAM}=""])`).length === 0)
-        return;
+      if (!matching(root, `[${ATTR_STREAM}]:not([${ATTR_STREAM}=""])`).length) return;
       // Fetched beside the bridge, so the first live refresh waits for no chunk.
       void deps.zones.load();
       const started = epoch;
@@ -317,7 +313,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       });
     },
     remember(id) {
-      if (bridge !== undefined) bridge.remember(id);
+      if (bridge) bridge.remember(id);
       else unbridged = [...unbridged, id].slice(-ECHO_LIMIT);
     },
     forget(id) {
@@ -362,7 +358,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   let detachCsrf = csrf.install(document);
 
   // Shared by the refresh op, a script, an accepted layer and a stream gap.
-  function refresh(names: string, within?: unknown): void {
+  function refresh(names: string, within?: number): void {
     triggers.refresh(names, within);
   }
 
@@ -373,11 +369,11 @@ export function createPartial(deps: PartialDeps): Runtime {
   function backoff(...asked: Parameters<Wire["backoff"]>): number {
     return wire.backoff(...asked);
   }
-  function claims(): Claims {
-    return wire.claims;
+  function order(): Order {
+    return wire.order;
   }
   function abort(queue: string | Element): void {
-    wire.claims.abort(queue);
+    wire.order.abort(queue);
   }
 
   function hook<K extends keyof Hooks>(phase: K, order: number, run: Hooks[K]): void {
@@ -467,9 +463,10 @@ export function createPartial(deps: PartialDeps): Runtime {
           fetch: (request: WireRequest) => wire.fetch(request),
           refresh,
           abort,
-          sweep: (root: Element) => wire.claims.sweep(root),
+          sweep: (root: Element) => wire.order.sweep(root),
           take: (href: PageUrl, zone: string) => handlers.take?.(href, zone),
           mark: markBusy,
+          verdict: verdictOf,
         }),
       navigation,
       navigate: (href: string) => leaves.leave(href),
@@ -479,15 +476,17 @@ export function createPartial(deps: PartialDeps): Runtime {
   function triggerDeps(adapters?: PartialAdapters) {
     return {
       ...adapters,
-      fetch: (request: WireRequest) => wire.fetch(request),
+      fetch: (request: WireRequest, errand?: Errand) => wire.fetch(request, errand),
       // A pagination link sends through the pager once its chunk serves one.
-      page: (link: Element, request: PageRequest) =>
-        handlers.page ? handlers.page(link, request) : wire.fetch(request),
+      page(link: Element, request: PageRequest, errand: Errand) {
+        const send = () => wire.fetch(request, errand);
+        return handlers.page ? handlers.page(link, request, send) : send();
+      },
       locked: (request: WireRequest) => wire.locked(request),
       abort,
       backoff,
       calm,
-      claims,
+      order,
       pageUrl,
       rewrite: (el: Element, href: string) => layers.rewrite(el, href),
       // A filter submit updates the URL through the navigation, so it is announced
@@ -561,7 +560,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   // Resolves a url as it is read, a form's as markup, refusing one that parses as none.
   function send(request: PartialRequest, resolve = resolveUrl): Promise<Outcome> {
     const url = resolve(request.url, shown);
-    return url === undefined ? wire.refuse(request) : wire.fetch({ ...request, url });
+    return url ? wire.fetch({ ...request, url }) : wire.refuse(request);
   }
 
   function fields(data: SubmitAction["data"], origin: string): FormData {
@@ -673,7 +672,6 @@ export function createPartial(deps: PartialDeps): Runtime {
     busy: isBusy,
     rested,
     rest,
-    stamped,
     now,
     activation: isPlainActivation,
     inPlace,
@@ -681,19 +679,19 @@ export function createPartial(deps: PartialDeps): Runtime {
     bounded,
     move: defaultMove,
     uid,
+    verdict: verdictOf,
     webUrl,
     version: () => assets.version(),
     arm: (controller) => wire.arm(controller),
     exchange: (url, exchange) => wire.exchange(url, exchange),
-    claims,
+    order,
     asked: (answer) => wire.asked(answer),
-    owes: (zone) => triggers.owes(zone),
     backoff,
     calm,
     parse: (contentType, body) => wire.parseStream(contentType, body),
     sweep() {
       triggers.sweep();
-      wire.claims.sweep();
+      wire.order.sweep();
     },
     amend: (href, action) => navigation.amend(href, action),
     abort,

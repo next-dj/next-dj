@@ -3,7 +3,7 @@ import { createPartial } from "./partial";
 import type { PartialSurface } from "./partial";
 import type { Stack } from "./stack";
 import type { DialogAdapter } from "./layers";
-import { chunkModules, manualPollClock, memorySession } from "./test-doubles";
+import { chunkModules, fillingSession, manualPollClock } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -73,11 +73,11 @@ describe("layer flow through the partial surface", () => {
   let loads: string[];
   let dismissers: ((reason: string) => void)[];
   let respond: (call: Call) => Response | Promise<Response>;
-  let session: ReturnType<typeof memorySession>;
+  let session: ReturnType<typeof fillingSession>;
   let configure: () => void;
 
   beforeEach(() => {
-    session = memorySession();
+    session = fillingSession();
     document.body.innerHTML = "";
     loads = [];
     dispatched = [];
@@ -510,6 +510,15 @@ describe("layer flow through the partial surface", () => {
       expect(loads).toEqual(["/photo/7/"]);
       expect(partial.layers.size()).toBe(1);
       expect(dismissals()).toEqual([]);
+    });
+
+    it("closes where the store of the loop guard filled up", async () => {
+      session.fill();
+      refuse(403);
+      await partial.layers.open(link(), "/photo/7/", "photo");
+      expect(loads).toEqual([]);
+      expect(partial.layers.size()).toBe(0);
+      expect(dismissals()).toEqual([{ reason: "refused" }]);
     });
 
     it.each<[string, () => Response]>([

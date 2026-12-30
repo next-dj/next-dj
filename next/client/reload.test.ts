@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BeforeApply } from "./apply";
 import { createPartial } from "./partial";
 import type { Runtime } from "./partial";
-import { isBusy, markBusy } from "./protocol";
+import { isBusy, markBusy } from "./state";
 import { createReload } from "./reload";
 import { applierOf, chunkModules, patchesAt } from "./test-doubles";
 
@@ -580,6 +580,19 @@ describe("a zone reload showing loading content", () => {
     expect(zone.innerHTML).toBe("<i>skeleton</i>");
   });
 
+  it("shows nothing over what another answer filled while the delay ran", () => {
+    const zone = reloading("<p>old</p>");
+    document.body.insertAdjacentHTML("beforeend", stashed("z", "<i>skeleton</i>"));
+    harness();
+    const release = markBusy([zone]);
+    const intent = { zone: "z,slow" };
+    emit("partial:before-request", { url: "/list/", intent, targets: [zone] });
+    zone.innerHTML = "<p>new</p>";
+    release();
+    vi.advanceTimersByTime(150);
+    expect(zone.innerHTML).toBe("<p>new</p>");
+  });
+
   it("stops the pending delays when the runtime resets", () => {
     reloading(ready("b-1"));
     live("b-1");
@@ -656,9 +669,9 @@ describe("a layer waiting for its answer", () => {
     expect(root.getAttribute("aria-busy")).toBe("true");
   });
 
-  it("waits the delay the opener names", () => {
+  it.each(["400ms", "0.4s"])("waits the delay of %s the opener names", (delay) => {
     const { opener, root } = page();
-    opener.setAttribute("data-next-delay", "400ms");
+    opener.setAttribute("data-next-delay", delay);
     opened(opener, root);
     vi.advanceTimersByTime(399);
     expect(root.innerHTML).toBe("");

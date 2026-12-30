@@ -403,10 +403,15 @@ Client disconnect also does not roll back a completed mutation or stop a synchro
 What a publication costs
 ------------------------
 
-A ``refresh`` costs at most one zone GET per page on screen that shows the zone, and the retries of a GET that failed.
+A ``refresh`` costs one zone GET per page on screen that shows the zone, so the zone traffic of a topic grows with the pages its subscribers have on screen and with its publication rate.
 A layer counts as a page of its own, so a tab that shows the zone in a layer and beneath it sends one GET for each.
-The zone traffic of a topic is therefore bounded by the pages its subscribers have on screen times its publication rate, the retries aside.
 Several zones of one page refreshed by one publication share a GET.
+
+The cases below cost more requests.
+
+- A GET that gets no answer goes out again.
+- A form reply that writes into the zone ends a GET on its way, and another one follows unless the reply renders the whole zone and its form was sent after the message came.
+- Each ``load`` component of the zone, each ``visible`` one in view, and each ``manual`` one the visitor has opened is fetched on a request of its own after the zone, see :ref:`topics-boundaries-loading-zone-reload`.
 
 A tab whose page has no such zone sends nothing.
 It keeps the name, and sends the GET when a layer, a streamed boundary, or a navigation brings a render of the zone older than the message.
@@ -417,7 +422,7 @@ Such a delay would make every tab show the change late to soften a burst that on
 The server sheds that burst instead, as the end of this section describes.
 
 A message that arrives while the GET of the zone is in flight waits for its answer.
-The messages that wait share the GET that follows, so a page sends one GET per round trip at most, and the last message always brings one.
+The messages that wait share the GET that follows, so the last one is never lost.
 A GET that fails goes out again after a growing pause, and :ref:`topics-partial-rendering-zones-refresh` states every rule of a refresh.
 A hidden tab holds no stream and fetches nothing until it shows again, see `Known limitations`_.
 
@@ -441,6 +446,7 @@ The first message sends its GET at once, and the window runs from that GET.
 The messages that arrive inside it wait for its end and share one GET, so the last one is never lost.
 A ``refresh`` without ``within`` goes at once, takes the waiting one along, and starts the window anew.
 When the messages of one zone name different windows, the shortest one still waiting counts.
+A window longer than the slowest streamed component of the zone lets that component fill before the next GET replaces it.
 
 ``within`` takes text with a unit, such as ``"1s"``, ``"1.5s"``, or ``"500ms"``, from one millisecond up to one day.
 Any other value, a number included, raises :class:`~next.errors.DurationError` at the call.

@@ -135,13 +135,12 @@ export function createNavigation(deps: NavigationDeps): Navigation {
 
   // A push or a pop anywhere in the commit names it, even when a replace follows.
   function moved(move: Move, action: NavigationAction): void {
-    move.action =
-      move.action === "push" || move.action === "pop" ? move.action : action;
+    if (!move.action || move.action === "replace") move.action = action;
   }
 
   function frame(preset: Move): Commit {
-    const nested = open !== undefined;
-    const move = open ?? preset;
+    const nested = open;
+    const move = nested ?? preset;
     open = move;
     return {
       claim(owner) {
@@ -153,7 +152,7 @@ export function createNavigation(deps: NavigationDeps): Navigation {
           return;
         }
         const entry = held.get(owner);
-        if (entry === undefined) return;
+        if (!entry) return;
         held.delete(owner);
         // The URL changed with the held push, so start from the state saved before it.
         move.from = entry.from;
@@ -205,7 +204,7 @@ export function createNavigation(deps: NavigationDeps): Navigation {
         if (currentUrl(doc) !== owner) return;
         record({ href: entry.back, action: "replace" });
         // The push and its revert are both unannounced, so an open commit starts here.
-        if (open !== undefined) open.from = current();
+        if (open) open.from = current();
       };
     },
     begin: () => frame({ from: current() }),
@@ -215,8 +214,8 @@ export function createNavigation(deps: NavigationDeps): Navigation {
     }),
     amend(href, action) {
       if (!record({ href, action })) return;
-      if (open === undefined) known = here;
-      else if (open.action === undefined) open.from = current();
+      if (!open) known = here;
+      else if (!open.action) open.from = current();
     },
     popped(during) {
       const move: Move = { action: "pop", from: { ...current(), path: known } };

@@ -203,7 +203,7 @@ A retry fetches the failed block alone when the block carries a token. A `load`,
 
 A zone keeps its content while it reloads. `{% zone "note-list" tag="ul" reload="loading" delay="300ms" %}` shows loading content after the delay: `loading.note-list.djx` beside the page template, and the `loading.djx` of each component boundary inside. A batch that `{% more %}` adds to the zone shows none, so the rows stay. Use `defer="inline"` for a component that should render in place at first and show its loading state only on such a reload.
 
-Every reload, a poll tick included, also fetches each `load` component of the zone again, each `visible` one in view and each `manual` one the visitor has opened. An element with `data-next-keep` around a component keeps its content instead. Give the rows a `data-next-key`, or an opened `manual` component turns back into its button.
+Every reload, a poll tick included, also fetches each `load` component of the zone again, each `visible` one in view and each `manual` one the visitor has opened. An opened `manual` component turns back into its button once its props or the query of the address change, as they do under a filter. An element with `data-next-keep` around a component keeps its content instead. A component slower than the pause between two renders of its zone never fills, so give `refresh` a `within` longer than the slowest one, or poll the zone less often.
 
 ## When the server does not stream
 

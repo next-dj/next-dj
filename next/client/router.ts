@@ -151,10 +151,8 @@ type Shared =
   | "rest"
   | "arm"
   | "exchange"
-  | "claims"
+  | "order"
   | "asked"
-  | "owes"
-  | "stamped"
   | "now"
   | "backoff"
   | "move";
@@ -239,6 +237,7 @@ interface Slotted {
 
 interface Plan {
   slotted?: Slotted;
+  url?: Partial<UrlPatch>;
   away?: string;
   broken: boolean;
   layer: boolean;
@@ -356,12 +355,7 @@ export function createRouter(
   const emitRouter = (name: string, detail: Record<string, unknown>): void =>
     void kernel.fire(`router:${name}`, detail);
 
-  function plan(
-    ops: readonly Steered[],
-    replace: boolean,
-    hash: string,
-    under: boolean,
-  ): Plan {
+  function plan(ops: readonly Steered[], replace: boolean, hash: string): Plan {
     const found: Plan = { broken: false, layer: false };
     for (const op of ops) {
       if (!isRecord(op)) continue;
@@ -383,9 +377,8 @@ export function createRouter(
         }
         case "url":
           if (replace) op.action = "replace";
-          // The address bar belongs to the layer over the page.
-          if (under) delete op.href;
           if (typeof op.href === "string") op.href += hash;
+          found.url = op;
           break;
         case "context":
           if (op.replace === true && isRecord(op.data))
@@ -550,7 +543,7 @@ export function createRouter(
     record: Record<string, unknown>,
     layouts: Sent[],
     keepable: boolean,
-    under: boolean,
+    under: unknown,
   ): void {
     chain = layouts.map(([id, digest, responseId], index) => [
       id,
@@ -626,8 +619,8 @@ export function createRouter(
       const first = !trip.landed && !visit.came;
       // Behind a shell, or a snapshot Back has placed, it is the page on screen once more,
       // which the visitor did not ask for again.
-      const kind = first && !(pop && scroll === false) ? "page" : "get";
-      const under = !first && kernel.partial.layers.size() > 0;
+      const behind = !first || (pop && scroll === false);
+      const under = (): unknown => behind && kernel.partial.layers.size();
       visit.came = true;
       // A later action moved the page this visit was to replace.
       if (first && !act.leads()) visit.controller.abort();
@@ -636,17 +629,16 @@ export function createRouter(
       const record: Record<string, unknown> = isRecord(raw) ? raw : {};
       const layouts = readChain(record.layouts);
       const keepable = !says(response, ROUTER_NO_SNAPSHOT);
-      const { slotted, away, broken, layer } = plan(
+      const { slotted, away, broken, layer, url } = plan(
         Array.isArray(record.ops) ? (record.ops as Steered[]) : [],
         trip.replace || !first,
         target.hash,
-        under,
       );
       // A new body would drop the dialogs of the layers, which hang off it.
       const shaped =
         (layouts ?? (layer && cfg.intercept === "links")) &&
-        !(under && slotted?.target.body);
-      if (visit.signal.aborted || broken || !isRecord(raw) || !shaped) {
+        !(slotted?.target.body && under());
+      if (visit.signal.aborted || broken || !shaped) {
         if (says(response, ROUTER_CLEAR)) clear();
         // Only a DEBUG server names the script that made it send the page to load.
         if (isRecord(record.dropped))
@@ -664,12 +656,17 @@ export function createRouter(
           first && slotted
             ? history.swap(record, slotted.op, slotted.bounds, motion)
             : undefined;
-        kernel.partial.apply(raw, {
+        kernel.partial.apply(record, {
           response,
-          landed: kernel.claims().landed({ kind, at: kernel.asked(response) }),
-          owner: pop || under ? pathOf(target) : undefined,
+          place: kernel.order().place({
+            kind: behind ? "quiet" : "page",
+            at: kernel.asked(response),
+            live: () => !visit.signal.aborted,
+          }),
+          // The address the page has by now, which its title goes to.
+          owner:
+            pop || behind ? kernel.partial.layers.urlFor(document.body) : undefined,
           snapshot: first ? undefined : trip.touched,
-          isCurrent: () => !visit.signal.aborted,
           // The slot is saved and the transition held before the ops replace it.
           inspect: (detail) => {
             const { hold } = detail;
@@ -680,7 +677,14 @@ export function createRouter(
             emitRouter("before-swap", { url: visit.url.href, layouts, hold, nodes });
             inspect?.(detail);
           },
-          before: turn?.before,
+          // The bar belongs to the layer over the page, or to a filter of it sent since,
+          // which is told right ahead of the ops, as they may wait for a stylesheet.
+          before: () => {
+            turn?.before();
+            const moved = pathOf(location) !== shown;
+            const stays = moved && visit.url.pathname === location.pathname;
+            if (url && behind && (stays || under())) delete url.href;
+          },
           done: ({ envelope, ok, nodes = [] }) => {
             turn?.after(envelope, nodes, ok);
             if (!ok) {
@@ -697,7 +701,7 @@ export function createRouter(
             if (layouts) {
               if (envelope.csrf) flush();
               const kept = keepable && response.ok && visit.asked === epoch();
-              commit(record, layouts, kept, under);
+              commit(record, layouts, kept, under());
               if (whole) trip.shown = true;
               if (first) arrive(visit, nodes);
             }
@@ -756,9 +760,10 @@ export function createRouter(
       if (response.status === 409) visitHard(visit);
       else if (reader)
         await reader(response, {
-          landed: kernel
-            .claims()
-            .landed({ kind: "get", at: kernel.asked(response), fill: true }),
+          place: (live) =>
+            kernel
+              .order()
+              .place({ kind: "quiet", at: kernel.asked(response), live, fill: true }),
           signal,
           open: () => undefined,
           land: (_body, parse, inspect) =>
@@ -955,7 +960,8 @@ export function createRouter(
     if (left && landed) kernel.once("");
     const failed = !how.pop && ended.some((status) => status !== "ok");
     if (left || (!landed && (failed || !act.leads()))) return close(trip);
-    if (landed) {
+    // A pop moved the address at once, and a filter over its snapshot may have since.
+    if (landed || how.pop) {
       trip.target = new URL(location.href);
       if (layers.size() > 0)
         trip.target = new URL(layers.urlFor(doc.body), location.href);
@@ -1033,11 +1039,12 @@ export function createRouter(
       const fresh = history.pop(from, key, snap, path);
       const how = { pop: true, scroll: fresh === undefined };
       const trip = setOut(new URL(location.href), how);
-      if (fresh !== true) return void navigate(trip);
+      // Until its page lands the screen shows a stale copy or the page of another entry.
+      snap = fresh === true;
+      if (!snap) return void navigate(trip);
       attempt(trip);
       trip.act.land();
       close(trip);
-      snap = true;
     };
     return [path, land];
   }

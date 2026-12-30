@@ -226,7 +226,7 @@ The browser reacts to each.
    The browser asks for the URL no more for the life of the page.
 
 ``429`` or ``503``
-   The browser pauses every prefetch for the time ``Retry-After`` names, five minutes at most, and drops the links waiting in the queue, which come back the next time they scroll into view.
+   The browser pauses every prefetch for the time ``Retry-After`` names, five minutes at most, and a random extra on top, and drops the links waiting in the queue, which come back the next time they scroll into view.
 
 A ``429`` or a ``503`` without a usable ``Retry-After`` pauses prefetches for a random time of up to one second, and the limit doubles with each further overload up to five minutes.
 Every request the runtime sends to the same origin counts, a poll included, and an answer below ``500`` that comes after the pause resets the limit.
