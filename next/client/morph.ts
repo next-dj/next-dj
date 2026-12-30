@@ -4,7 +4,8 @@
 
 import { defaultMove } from "./adapters";
 import type { Handover } from "./dirty";
-import { ATTR_BUSY, ATTR_KEEP, ATTR_KEY, isBusy, matching } from "./protocol";
+import { ATTR_BUSY, ATTR_KEEP, ATTR_KEY, ATTR_ZONE, matching } from "./protocol";
+import { isBusy } from "./state";
 
 /** Whether a morph replaces the target itself or only its children. */
 export type MorphMode = "node" | "children";
@@ -57,7 +58,10 @@ function readId(el: Element, keyed: Keyed): string | null {
     if (keyed !== undefined && el.getAttribute("id") !== null) keyed(el);
     return key;
   }
-  return el.getAttribute("id");
+  // A zone is known by its name, however many nodes come and go ahead of it. The space
+  // keeps the name apart from every id.
+  const zone = el.getAttribute(ATTR_ZONE);
+  return el.getAttribute("id") ?? (zone === null ? null : ` ${zone}`);
 }
 
 // Build id-sets for one tree in a single pass. Each element's id bubbles into
@@ -70,7 +74,7 @@ function collectIds(
   keyed: Keyed,
 ): void {
   consume(root, root, into, universe, keyed);
-  const tagged = root.querySelectorAll(`[id],[${ATTR_KEY}]`);
+  const tagged = root.querySelectorAll(`[id],[${ATTR_KEY}],[${ATTR_ZONE}]`);
   for (const el of tagged) {
     consume(el, root, into, universe, keyed);
   }
@@ -87,9 +91,9 @@ function consume(
   if (id === null) return;
   universe.add(id);
   let node: Element | null = el;
-  while (node !== null) {
+  while (node) {
     let set = into.get(node);
-    if (set === undefined) {
+    if (!set) {
       set = new Set();
       into.set(node, set);
     }
@@ -101,7 +105,7 @@ function consume(
 
 // Persistent ids live in both trees, an id on one side owns no match and cannot vote.
 function intersects(ids: Set<string> | undefined, others: Set<string>): boolean {
-  if (ids === undefined) return false;
+  if (!ids) return false;
   for (const id of ids) {
     if (others.has(id)) return true;
   }
@@ -110,6 +114,18 @@ function intersects(ids: Set<string> | undefined, others: Set<string>): boolean 
 
 function isElement(node: Node): node is Element {
   return node.nodeType === 1;
+}
+
+/** Whether a morph leaves the content of an element alone, as page code owns it. */
+export const sealed = (el: Element): boolean =>
+  el.hasAttribute(ATTR_KEEP) || el.tagName.includes("-") || el.shadowRoot !== null;
+
+/** The zones whose render reaches an element, the closest one first. */
+export function zonesOver(el: Element | null): Element[] {
+  const zones: Element[] = [];
+  for (let up = el; up && !sealed(up); up = up.parentElement)
+    if (up.hasAttribute(ATTR_ZONE)) zones.push(up);
+  return zones;
 }
 
 // Find a match for one new child. A hard match is searched along the whole scan, a
@@ -124,7 +140,7 @@ function findMatch(
   // A child with no persistent id can only soft match, so a list of id-less rows
   // costs one step per row instead of a scan of every sibling left.
   const ids = ctx.ids.get(newChild);
-  if (ids !== undefined && intersects(ids, persistent)) {
+  if (ids && intersects(ids, persistent)) {
     for (let scan = pointer; scan && scan !== end; scan = scan.nextSibling) {
       // A hard match is two elements of one tag sharing an id.
       if (scan.nodeName === newChild.nodeName && intersects(ctx.ids.get(scan), ids))
@@ -275,14 +291,15 @@ function morphNode(
   // A keep node is left untouched so a foreign root mounted into it survives, hard
   // matched by id or paired by position when the server gives it no stable id.
   if (!oldEl.hasAttribute(ATTR_KEEP)) {
+    // Read ahead of the sync, as one that becomes a kept node takes its first content.
+    const atomic = sealed(oldEl);
     // A checked radio that takes a new name would uncheck the group it enters.
     if (oldEl instanceof HTMLInputElement) oldEl.checked = false;
     syncAttributes(ctx, oldEl, newEl);
     syncLive(ctx, oldEl, newEl);
     // A hyphenated tag or a shadow root is atomic. Only its attributes sync, and the
     // engine never morphs its children or enters the shadow root.
-    if (!oldEl.tagName.includes("-") && !oldEl.shadowRoot)
-      morphChildren(ctx, oldEl, newEl, persistent);
+    if (!atomic) morphChildren(ctx, oldEl, newEl, persistent);
   }
   ctx.afterNode(oldEl, newEl);
 }
@@ -299,7 +316,7 @@ function morphChildren(
 ): void {
   let pointer = first;
   let newChild = newParent.firstChild;
-  while (newChild !== null) {
+  while (newChild) {
     const next = newChild.nextSibling;
     const match = findMatch(ctx, pointer, newChild, persistent, end);
     if (match) {
@@ -461,7 +478,7 @@ function snapshotFocus(doc: Document): FocusSnapshot {
 // Restore focus only on a real loss, a stray focus() is itself visible. A reused
 // active node keeps focus natively since it never left the document.
 function restoreFocus(doc: Document, { el, range }: FocusSnapshot): void {
-  if (el === null || el === doc.body) return;
+  if (!el || el === doc.body) return;
   if (doc.activeElement === el || !el.isConnected) return;
   (el as HTMLElement).focus();
   // The morph may have turned the field into a type without a selection.
@@ -532,7 +549,7 @@ export function morph(
   }
   const root =
     content instanceof DocumentFragment ? content.firstElementChild : content;
-  if (root === null) return target;
+  if (!root) return target;
   let result: Element = target;
   prepare(target.ownerDocument, [target], [root], options, (ctx, persistent) => {
     if (target.tagName === root.tagName) {
@@ -541,7 +558,7 @@ export function morph(
     }
     // A changed root tag recreates the node in the target's position.
     const parent = target.parentNode;
-    if (parent !== null) {
+    if (parent) {
       parent.insertBefore(root, target);
       fireRemoved(target);
       target.remove();

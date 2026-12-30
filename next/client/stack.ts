@@ -78,7 +78,7 @@ export function createStack(deps: StackDeps): Stack {
   // A tray of the page wins top layer down, so the runtime builds one only as a fallback.
   function tray(): Element {
     const found = resolveSelector(`[${ATTR_TOASTS}]`);
-    if (found !== null) return found;
+    if (found) return found;
     built = doc.createElement("div");
     built.setAttribute(ATTR_TOASTS, "");
     built.setAttribute("aria-live", "polite");
@@ -96,7 +96,7 @@ export function createStack(deps: StackDeps): Stack {
     if (!zone || !raw || !isPlainActivation(event, opener)) return;
     // Resolved as the browser would follow it, so a link off this origin stays native.
     const href = linkUrl(raw, doc);
-    if (href === undefined || sameOrigin(href, doc) === undefined) return;
+    if (!href || !sameOrigin(href, doc)) return;
     event.preventDefault();
     // A second click while the first is in flight is dropped, no double dialog.
     if (!opener.hasAttribute(ATTR_BUSY)) void open(opener, href, zone);
@@ -111,7 +111,7 @@ export function createStack(deps: StackDeps): Stack {
   ): Promise<void> {
     // Resolved before the chunk loads, an href naming no page of this origin refused.
     const url = href === undefined ? undefined : sameOrigin(href, doc);
-    if (href !== undefined && url === undefined) {
+    if (href !== undefined && !url) {
       deps.fire("partial:error", {
         kind: "op",
         op: "layer.open",
@@ -121,7 +121,7 @@ export function createStack(deps: StackDeps): Stack {
     }
     const loaded = layers ?? (await load());
     if (loaded) await loaded.open(opener, url, zone);
-    else if (url !== undefined) deps.navigate(url);
+    else if (url) deps.navigate(url);
   }
 
   const stack: Omit<Stack, "_reset"> = {
@@ -156,7 +156,7 @@ export function createStack(deps: StackDeps): Stack {
     // No layer is open before the chunk loads, so only a loaded one has any to close.
     scan(root) {
       if (layers) layers.scan(root);
-      else if (matching(root, `[${ATTR_LAYER}]`).length > 0) void load();
+      else if (matching(root, `[${ATTR_LAYER}]`).length) void load();
     },
     install(target, popstate = defaultPopState()) {
       detach?.();

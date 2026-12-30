@@ -69,7 +69,7 @@ The proxy sheds them by that header.
        proxy_pass http://app;
    }
 
-The client stops its retries of incomplete boundaries on a ``429`` or a ``5xx``, so the answer does not start a stampede.
+A ``load`` boundary asks once per render and keeps its loading UI in the state ``error``, and a ``visible`` one asks again for as long as it is in view, after the ``Retry-After`` the proxy names and a growing random pause, so the answer does not start a stampede.
 A token the server already issued keeps working until ``MAX_AGE`` ends.
 Raising ``DEFER["TOKENS"]["OPTIONS"]["EPOCH"]`` refuses every token issued so far, and each page that holds one reloads once.
 

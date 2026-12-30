@@ -12,6 +12,7 @@ from next.pages import page
 from next.pages.loaders import LayoutTemplateLoader
 from next.partial.guards import Components, Stamps, bound_zones
 from next.partial.headers import partial_intent
+from next.partial.more import MoreNode
 from next.partial.signals import zone_registered
 from next.partial.zone import ZoneNode
 from next.stamps import all_fresh
@@ -31,13 +32,15 @@ if TYPE_CHECKING:
 class ZoneInfo:
     """One compiled zone of a composed page template.
 
-    Properties delegate to `options`, and `nested` and `standalone` are read once.
+    Properties delegate to `options`, and `nested`, `links` and `standalone` are read
+    once. `links` names the `{% more %}` zones that page this one, a bound one included.
     """
 
     name: str
     partial: "ZonePartial"
     options: "ZoneOptions"
     nested: frozenset[str]
+    links: tuple[str, ...] = ()
     standalone: bool = True
 
     @property
@@ -67,15 +70,25 @@ def _zones_from_template(template: "Template", page_path: "Path") -> _Entry:
     zones: dict[str, ZoneInfo] = {}
     nodes = cast("list[ZoneNode]", template.nodelist.get_nodes_by_type(ZoneNode))
     bound, stamps = _bound(template, page_path) if nodes else (frozenset(), frozenset())
+    links = _links_of(template)
     for node in nodes:
         zones[node.name] = ZoneInfo(
             name=node.name,
             partial=node.partial,
             options=node.options,
             nested=_nested_names(node.partial),
+            links=tuple(links.get(node.name, ())),
             standalone=node.name not in bound,
         )
     return _Entry(zones, stamps)
+
+
+def _links_of(template: "Template") -> dict[str, list[str]]:
+    """Return the link zones the `{% more %}` tags of `template` make, by their list."""
+    links: dict[str, list[str]] = {}
+    for node in cast("list[MoreNode]", template.nodelist.get_nodes_by_type(MoreNode)):
+        links.setdefault(node.options.zone, []).append(node.options.sentinel)
+    return links
 
 
 def _nested_names(partial: "ZonePartial") -> frozenset[str]:

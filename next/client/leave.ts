@@ -35,15 +35,20 @@ export interface Act {
   going: () => boolean;
   /** Take the page as moved in place, dropping older leaves and the load owed. */
   land(): void;
-  /** Leave for href, the page itself without one, after the later actions open now. */
-  leave(href?: string): void;
+  /**
+   * Leave for href, the page itself without one, after the later actions open now.
+   *
+   * False where a later action leads the page already.
+   */
+  leave(href?: string): boolean;
   /**
    * Load what the server answered in place of the action, once per cause as in once.
    *
    * It yields to what may have caused it, the actions open and the leave of a session
    * that ended, and to what came later, an action that moved the page or a native leave.
+   * False where the page is known to stay, for a later action or by the loop guard.
    */
-  refuse: (...load: Load) => void;
+  refuse: (...load: Load) => boolean;
   /** Close it, the page loading again if its answer ended the session and lost. */
   end(): void;
 }
@@ -62,6 +67,8 @@ export interface Leaves {
    * the last of several with an address leads, as a stream moves its screen at will.
    */
   once(...load: Load): boolean;
+  /** Whether the loop guard keeps the page where a load for this cause comes due. */
+  keeps(cause: string): boolean;
   /** Take a cause as over, so the page may load for it again. */
   heal(cause: string): void;
   /** Harness seam, absent from the shipped bundles: forget every leave that waits. */
@@ -124,12 +131,18 @@ export function createLeaves({
   let refused: [turn: number, since: number, due: Debt] | undefined;
   let owed: Debt | undefined;
 
-  const write = (): string => {
-    const state = [next, ...fired].join("\n");
+  const write = (state = [next, ...fired].join("\n")): boolean => {
     session.set(LEFT, state);
-    return state;
+    return session.get(LEFT) === state;
   };
-  session.set(LEFT, "");
+  write("");
+  // A store that takes no cause could stop no loop, so nothing leaves over it. It may fill
+  // up at any time, so it is tried as the answer is asked for.
+  const keeps = (cause: string): boolean => {
+    const fits = write([next, ...fired, cause].join("\n"));
+    write();
+    return !fits || hops >= MAX_HOPS || landed.has(cause);
+  };
 
   // Note the start of a leave, a native one included.
   const start = (): void => {
@@ -144,12 +157,10 @@ export function createLeaves({
 
   const load = (...[cause, href, looped, over]: Debt): void => {
     if (cause) {
+      const stays = keeps(cause);
       fired.add(cause);
-      const ends = hops >= MAX_HOPS || landed.has(cause);
-      if (!ends) next = hops + 1;
-      const state = write();
-      // A store that keeps nothing could stop no loop, so nothing leaves over it.
-      if (ends || session.get(LEFT) !== state) return looped?.();
+      if (!stays) next = hops + 1;
+      if (!write() || stays) return looped?.();
     }
     start();
     if (over) ended = began;
@@ -215,15 +226,17 @@ export function createLeaves({
       },
       leave(href) {
         own.left = true;
-        if (turn < lead()) return;
+        if (turn < lead()) return false;
         hold([turn, own.over ? turn : last, ["", href, undefined, own.over]]);
         settle();
+        return true;
       },
       refuse(...due) {
         own.left = true;
-        if (turn < Math.max(won, refused?.[0] ?? 0)) return;
+        if (turn < Math.max(won, refused?.[0] ?? 0)) return false;
         refused = [turn, since, due];
         settle();
+        return !keeps(due[0]);
       },
       end() {
         open.delete(turn);
@@ -264,6 +277,7 @@ export function createLeaves({
       own.end();
     },
     leaving: () => rest(began) > 0,
+    keeps,
     once(...load) {
       if (!owed?.[3]) owed = load;
       settle();

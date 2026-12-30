@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLeaves } from "./leave";
 import type { Act, Leaves, SessionStore } from "./leave";
 import { ATTR_NAVIGATING, REQUEST_TIMEOUT_MS } from "./protocol";
-import { leavesOf, memorySession } from "./test-doubles";
+import { fillingSession, leavesOf, memorySession } from "./test-doubles";
 
 const LEFT = "next:left";
 const RELOAD = "reload";
@@ -694,6 +694,29 @@ describe("the loop guard", () => {
     expect(page.leaves("release")).toBe(false);
     expect(page.once("release")).toBe(true);
     expect(go).not.toHaveBeenCalled();
+  });
+
+  it("leaves nothing over a store that filled up since the page booted", () => {
+    const { go, open } = pages();
+    const store = fillingSession();
+    const page = open(store);
+    expect(page.keeps("release")).toBe(false);
+    store.fill();
+    expect(page.keeps("release")).toBe(true);
+    const act = page.act();
+    expect(act.refuse("release", undefined, vi.fn())).toBe(false);
+    act.end();
+    expect(page.leaves("release")).toBe(false);
+    expect(go).not.toHaveBeenCalled();
+  });
+
+  it("leaves no trace of a cause it only asked about", () => {
+    const { session, open } = pages();
+    const page = open();
+    expect(page.leaves("a")).toBe(true);
+    const kept = session.get(LEFT);
+    expect(page.keeps("b")).toBe(false);
+    expect(session.get(LEFT)).toBe(kept);
   });
 
   it("hands every cause of a page on, each refused on the page it produced", () => {

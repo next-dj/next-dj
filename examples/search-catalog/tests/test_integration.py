@@ -461,12 +461,18 @@ class TestResultsZone:
         assert 'data-next-debounce="300"' in form_tag
         assert 'data-next-trigger="change"' in body
 
-    def test_zone_request_morphs_only_the_results(self, next_client, demo_data) -> None:
+    def test_zone_request_morphs_only_the_results_and_their_links(
+        self, next_client, demo_data
+    ) -> None:
         response = next_client.get_zones("/catalog/", "catalog-results")
         assert response.status_code == 200
         envelope = envelope_of(response)
-        assert envelope.op_verbs() == ["morph"]
-        assert envelope.zone_targets() == ["catalog-results"]
+        assert envelope.op_verbs() == ["morph", "morph", "morph"]
+        assert envelope.zone_targets() == [
+            "catalog-results",
+            "catalog-results-less",
+            "catalog-results-more",
+        ]
         html = envelope.html_for_zone("catalog-results")
         assert html.startswith('<ul data-next-zone="catalog-results">')
         assert "All products" not in html
@@ -597,7 +603,7 @@ class TestInfiniteScrollAppend:
         body = next_client.get("/catalog/").content.decode()
         assert 'data-next-zone="catalog-pager"' not in body
 
-    def test_changing_the_query_re_morphs_both_zones(
+    def test_changing_the_query_re_morphs_the_list_and_its_links(
         self, next_client, demo_data
     ) -> None:
         envelope = envelope_of(
@@ -605,7 +611,11 @@ class TestInfiniteScrollAppend:
                 "/catalog/?q=novel", "catalog-results,catalog-results-more"
             )
         )
-        assert envelope.op_verbs() == ["morph", "morph"]
+        assert envelope.zone_targets() == [
+            "catalog-results",
+            "catalog-results-more",
+            "catalog-results-less",
+        ]
 
 
 class TestPresetFilterPushUrl:

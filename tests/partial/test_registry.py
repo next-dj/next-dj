@@ -251,6 +251,36 @@ class TestZoneInfoNested:
         assert zones["second"].nested == frozenset()
 
 
+_ROWS = '{% zone "rows" %}<p>r</p>{% endzone %}'
+_MORE = '{% more zone="rows" next=2 %}More{% endmore %}'
+_LESS = '{% more zone="rows" previous=1 %}Less{% endmore %}'
+
+
+class TestZoneInfoLinks:
+    """`ZoneInfo.links` names the `{% more %}` zones that page a list, as declared."""
+
+    @pytest.mark.parametrize(
+        ("source", "links"),
+        [
+            pytest.param(_ROWS, (), id="none"),
+            pytest.param(_ROWS + _MORE, ("rows-more",), id="below"),
+            pytest.param(_LESS + _ROWS, ("rows-less",), id="above"),
+            pytest.param(
+                _LESS + _ROWS + _MORE, ("rows-less", "rows-more"), id="around"
+            ),
+            pytest.param(
+                _ROWS + '{% zone "rows-more" %}x{% endzone %}', (), id="a-name-alone"
+            ),
+        ],
+    )
+    def test_a_list_names_the_links_its_template_declares(
+        self, source: str, links: tuple[str, ...]
+    ) -> None:
+        zones = zones_of(Template(source), _PAGE)
+        assert zones["rows"].links == links
+        assert all(zones[link].links == () for link in links)
+
+
 class TestZoneRegisteredSignal:
     """`zone_registered` fires once per source on the first read."""
 

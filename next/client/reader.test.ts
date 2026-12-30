@@ -3,19 +3,12 @@ import type { Applied, AssetBridge } from "./apply";
 import type { Fill } from "./drain";
 import { createPartial } from "./partial";
 import type { PartialRequest } from "./partial";
-import {
-  ACCEPT,
-  CONTENT_TYPE,
-  STREAM_ACCEPT,
-  fire,
-  isBusy,
-  markBusy,
-  now,
-  stamped,
-} from "./protocol";
+import { ACCEPT, CONTENT_TYPE, STREAM_ACCEPT, fire } from "./protocol";
+import { isBusy, markBusy, now } from "./state";
 import { createReader, frames } from "./reader";
 import type { ReaderHost } from "./reader";
 import {
+  HELLO,
   PlainWire,
   applierOf,
   basePageOnly,
@@ -25,6 +18,7 @@ import {
   leavesOf,
   manualFrames,
   manualPollClock,
+  sse,
   zoneIn,
 } from "./test-doubles";
 import type { Outcome, StreamReader } from "./wire";
@@ -96,11 +90,6 @@ function streamed(source: Body, status = 200): Response {
   });
 }
 
-const HELLO = 'event: hello\ndata: {"protocol":2,"streamed":true}\n\n';
-
-const sse = (event: string, data: unknown): string =>
-  `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-
 const wrapper = (id: string, inner = `<p>loading ${id}</p>`): string =>
   `<div id="${id}" data-next-boundary="${id}" data-next-state="loading">${inner}</div>`;
 
@@ -166,7 +155,7 @@ function harness(
     partial: { apply: (raw, applying) => applier.apply(raw, applying) },
     mark: markBusy,
     busy: isBusy,
-    stamped,
+    order: (): ReturnType<ReaderHost["order"]> => wire.order,
     now,
     fire: record,
     fallbacks: new WeakMap(),
@@ -287,14 +276,14 @@ describe("a streamed partial answer", () => {
   });
 
   it.each([
-    ["another protocol", '{"protocol":1,"streamed":true}'],
-    ["no protocol", '{"streamed":true}'],
+    ["another protocol", { protocol: 1, streamed: true }],
+    ["no protocol", { streamed: true }],
   ])("refuses a stream whose hello names %s and reloads once", async (_name, data) => {
     const h = harness();
     const source = body();
     h.respond(streamed(source));
     const sent = h.load();
-    source.send(`event: hello\ndata: ${data}\n\n` + opening("b-1") + end("complete"));
+    source.send(sse("hello", data) + opening("b-1") + end("complete"));
     await flush();
     await expect(sent).resolves.toMatchObject({ status: "error", applied: false });
     expect(h.releases).toEqual([false]);
@@ -653,7 +642,7 @@ describe("cancelling a stream", () => {
     const sent = h.load();
     source.send(HELLO + opening("b-1") + patch("b-1", "stale"));
     await flush();
-    h.wire.sweep(document.body);
+    h.wire.order.sweep(document.body);
     await expect(sent).resolves.toEqual({ status: "dropped", applied: false });
     expect(source.cancel).toHaveBeenCalled();
     frame();
@@ -673,7 +662,7 @@ describe("cancelling a stream", () => {
     const sent = h.load();
     source.send(HELLO + opening("b-1") + patch("b-1", "stale") + end("complete"));
     await flush();
-    h.wire.sweep(document.body);
+    h.wire.order.sweep(document.body);
     await expect(sent).resolves.toMatchObject({ status: "dropped" });
     frame();
     expect(text("b-1")).toBe("loading b-1");
@@ -708,7 +697,7 @@ describe("cancelling a stream", () => {
       },
       loadJs: () => undefined,
       stale: () => false,
-      renew: () => undefined,
+      renew: () => true,
     };
     const h = harness({ assets });
     const source = body();
@@ -728,7 +717,7 @@ describe("cancelling a stream", () => {
     );
     await flush();
     frame();
-    h.wire.sweep(document.body);
+    h.wire.order.sweep(document.body);
     await expect(sent).resolves.toMatchObject({ status: "dropped" });
     loaded();
     expect(text("b-1")).toBe("loading b-1");

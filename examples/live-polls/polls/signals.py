@@ -28,7 +28,7 @@ def broadcast_vote(
     poll = form.cleaned_data["poll"]
     snapshot = build_snapshot(poll)
     topic = f"poll:{poll.pk}"
-    publish(topic, Patches(request).refresh(zone="poll-results"))
+    publish(topic, Patches(request).refresh(zone="poll-results", within="1s"))
     publish(
         topic,
         Patches(request).event("poll:votes", {"total_votes": snapshot.total_votes}),

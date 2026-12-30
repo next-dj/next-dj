@@ -1,7 +1,10 @@
 """The request-bound patch envelope builder and its PatchResponse."""
 
 import logging
+import reprlib
+import time
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import (
@@ -25,9 +28,11 @@ from next.assets.assets import default_kinds
 from next.assets.collector import default_placeholders
 from next.assets.manager import get_asset_manager
 from next.assets.runtime import RESERVED_PAYLOAD_KEYS, html_finish
+from next.conf.durations import duration_ms, parse_duration
 from next.conf.router import router_enabled
 from next.deps import render_dep_cache
 from next.diagnostics import FailureLog, type_name
+from next.errors import DurationError
 from next.forms.origin import (
     OriginMatch,
     form_origin,
@@ -47,7 +52,7 @@ from next.pages.visits import Visit, render_visit
 from next.ports import marked_zones
 from next.seeding import JS_CONTEXT_KEY, JS_SERIALIZERS_KEY
 from next.serializers import BUILTIN
-from next.utils import redirect_or_fallback
+from next.utils import redirect_or_fallback, text_of
 
 from . import keys
 from .envelope import Asset, Envelope, FormMeta, Patch
@@ -64,6 +69,7 @@ from .errors import (
     UnknownContextNameError,
     UnknownDedupeError,
     UnknownPatchOpError,
+    UnknownZoneError,
     UnsafeHrefError,
 )
 from .headers import (
@@ -77,7 +83,7 @@ from .headers import (
 from .hrefs import same_site, web
 from .intercept import pick_intercept
 from .manager import asset_version, partial_backend_manager
-from .registry import BUILTIN_OPS, patch_op_registry, zones_served
+from .registry import BUILTIN_OPS, patch_op_registry, standalone_zones, zones_served
 from .render import render_zone
 from .values import as_detail, as_target, as_text, as_value, unescaped
 
@@ -99,6 +105,7 @@ if TYPE_CHECKING:
 _failures = FailureLog(logging.getLogger(__name__))
 
 _SEE_OTHER = 303
+_SHORTEST_WINDOW = "1ms"
 _SAFE_METHODS = frozenset({"GET", "HEAD"})
 _NO_STORE = "private, no-store"
 _META_SOURCE = "Patches.meta"
@@ -265,6 +272,19 @@ def _added_kwargs(
     return {**given, **added}
 
 
+def _window_ms(within: object) -> int:
+    """Return the window of a refresh in whole milliseconds, from a `"1s"` text."""
+    text = text_of(within)
+    with suppress(DurationError):
+        if parse_duration(text) >= parse_duration(_SHORTEST_WINDOW):
+            return duration_ms(text)
+    msg = (
+        "Patches.refresh(within=...) takes text with a unit, like '1s' or '500ms', "
+        f"from {_SHORTEST_WINDOW} up to one day, got {reprlib.repr(within)}."
+    )
+    raise DurationError(msg)
+
+
 def _is_reserved_event(name: str) -> bool:
     """Return True when the name belongs to the framework client-bus channel."""
     return name in _RESERVED_EVENT_NAMES or name.startswith(_RESERVED_EVENT_PREFIXES)
@@ -307,6 +327,7 @@ class Patches:
         self._spread: Mapping[str, JsonSerializer | None] | None = None
         self._zone_context_index: int | None = None
         self._navigation: dict[str, Any] | None = None
+        self._rendered: int | None = None
 
     @classmethod
     def versioned(
@@ -331,6 +352,20 @@ class Patches:
     def request(self) -> HttpRequest | None:
         """Return the request the builder is bound to, or None for a detached one."""
         return self._request
+
+    def reading(self) -> "Patches":
+        """Note that the reply of an action begins to read what it shows, once.
+
+        The runtime orders two replies that crossed by it, so a render notes it first.
+        """
+        request = self._request
+        if (
+            self._rendered is None
+            and request is not None
+            and request.method not in _SAFE_METHODS
+        ):
+            self._rendered = time.time_ns() // 1_000_000
+        return self
 
     @overload
     def morph(self, target: "Mapping[str, Any]", html: "Text" = "") -> "Patches": ...
@@ -420,7 +455,20 @@ class Patches:
     ) -> "Patches":
         """Record one morph op of plain data with an optional extract flag."""
         extras = {"extract": True} if extract else {}
-        self._ops.append(Patch(op="morph", target=target, html=html, extras=extras))
+        return self._write(Patch(op="morph", target=target, html=html, extras=extras))
+
+    def _write(self, patch: Patch) -> "Patches":
+        """Record an op that changes the page, read by now at the latest."""
+        self._ops.append(patch)
+        return self.reading()
+
+    def morph_result(self, result: "ZoneRenderResult") -> "Patches":
+        """Morph every zone of a render in place, a paging link beside its own list."""
+        for name, html in result.html.items():
+            target = {keys.ZONE: name}
+            if name in result.links:
+                target[keys.LIST] = result.links[name]
+            self._append_morph(target, finished_zone(html), extract=False)
         return self
 
     def morph_zone(
@@ -435,6 +483,7 @@ class Patches:
         Its client context follows as a zone GET's does, a mapping merged over it.
         """
         zone = as_text("Patches.morph(zone=...)", zone)
+        self.reading()
         self._authorize_origin()
         served = self._served_page(zone)
         if served is not None:
@@ -450,8 +499,7 @@ class Patches:
                 overrides=dict(overrides) if overrides else None,
             )
         self._collect_zone_assets(result)
-        html = finished_zone(result.html[zone])
-        self._append_morph({keys.ZONE: zone}, html, extract=False)
+        self.morph_result(result)
         if context is False:
             return self
         data = self._zone_context(result)
@@ -477,6 +525,7 @@ class Patches:
         zone = as_text("Patches.morph(zone=...)", zone)
         if not isinstance(page, Path):
             page = as_text("Patches.morph(page=...)", page)
+        self.reading()
         request = self._require_request()
         foreign_path, match = self._foreign_page(page)
         kwargs = _added_kwargs(match, url_kwargs or {})
@@ -488,9 +537,7 @@ class Patches:
         with admitted_visit(request, visited) as visit:
             result = render_zone(foreign_path, (zone,), visit, url_kwargs=kwargs)
         self._collect_zone_assets(result)
-        html = finished_zone(result.html[zone])
-        self._append_morph({keys.ZONE: zone}, html, extract=False)
-        return self
+        return self.morph_result(result)
 
     def _foreign_page(self, page: "Path | str") -> "tuple[Path, OriginMatch | None]":
         """Return the file of a foreign page and the match of the URL that names it."""
@@ -519,6 +566,7 @@ class Patches:
         if action not in _HISTORY_MODES:
             msg = f"morph_url() got history={action!r}, expected 'push' or 'replace'."
             raise ValueError(msg)
+        self.reading()
         request = self._require_request()
         target = self._local_href(href)
         address = _page_address(target)
@@ -535,11 +583,12 @@ class Patches:
             marked_zones(request, address),
         ):
             _admit(page_path, visit, url_kwargs)
+            served = standalone_zones(page_path)
+            unknown = next((name for name in names if name not in served), None)
+            if unknown is not None:
+                raise UnknownZoneError(unknown, served)
             result = render_zone(page_path, names, visit, url_kwargs=url_kwargs)
-            bodies = [finished_zone(result.html[name]) for name in names]
-        self._history(action, target)
-        for name, body in zip(names, bodies, strict=True):
-            self._append_morph({keys.ZONE: name}, body, extract=False)
+            self._history(action, target).morph_result(result)
         return self.absorb_zone_result(result)
 
     def morph_form(self, uid: "Text", html: "Text") -> "Patches":
@@ -554,15 +603,13 @@ class Patches:
         """Replace the target node wholesale with the given HTML."""
         address = as_target("Patches.replace(target=...)", target)
         markup = as_text("Patches.replace(html=...)", html)
-        self._ops.append(Patch(op="replace", target=address, html=markup))
-        return self
+        return self._write(Patch(op="replace", target=address, html=markup))
 
     def inner(self, target: "Mapping[str, Any]", html: "Text") -> "Patches":
         """Replace only the contents of the target with the given HTML."""
         address = as_target("Patches.inner(target=...)", target)
         markup = as_text("Patches.inner(html=...)", html)
-        self._ops.append(Patch(op="inner", target=address, html=markup))
-        return self
+        return self._write(Patch(op="inner", target=address, html=markup))
 
     def append(
         self, target: "Mapping[str, Any]", html: "Text", *, dedupe: DedupeMode = "key"
@@ -589,21 +636,23 @@ class Patches:
         mode = as_text(f"Patches.{op}(dedupe=...)", dedupe)
         if mode not in _DEDUPE_MODES:
             raise UnknownDedupeError(mode)
-        self._ops.append(
-            Patch(op=op, target=target, html=html, extras={"dedupe": mode})
-        )
-        return self
+        extras = {"dedupe": mode}
+        return self._write(Patch(op=op, target=target, html=html, extras=extras))
 
     def remove(self, target: "Mapping[str, Any]") -> "Patches":
         """Remove the target node."""
         address = as_target("Patches.remove(target=...)", target)
-        self._ops.append(Patch(op="remove", target=address))
-        return self
+        return self._write(Patch(op="remove", target=address))
 
-    def refresh(self, *, zone: "Text") -> "Patches":
-        """Ask the client to refetch the named zone with its own cookies."""
-        name = as_text("Patches.refresh(zone=...)", zone)
-        self._ops.append(Patch(op="refresh", extras={keys.ZONE: name}))
+    def refresh(self, *, zone: "Text", within: str | None = None) -> "Patches":
+        """Ask the client to refetch the named zone with its own cookies.
+
+        The refreshes of a zone inside one `within` window, as `"1s"`, share a GET.
+        """
+        extras: dict[str, Any] = {keys.ZONE: as_text("Patches.refresh(zone=...)", zone)}
+        if within is not None:
+            extras[keys.WITHIN] = _window_ms(within)
+        self._ops.append(Patch(op="refresh", extras=extras))
         return self
 
     def context(self, **names: object) -> "Patches":
@@ -894,8 +943,7 @@ class Patches:
             )
             for key, value in payload.items()
         }
-        self._ops.append(Patch(op=name, extras=extras))
-        return self
+        return self._write(Patch(op=name, extras=extras))
 
     def add_asset(
         self, kind: "Text", url: "Url", *, inline: "Text | None" = None
@@ -958,6 +1006,7 @@ class Patches:
             csrf=self._csrf,
             request_id=self._request_id,
             navigation=self._navigation,
+            rendered=self._rendered,
         )
 
     def response(self, fallback: "Url | None" = None) -> "PatchResponse | HttpResponse":

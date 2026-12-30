@@ -300,6 +300,7 @@ Read :doc:`boundaries` for the topologies, the connection formula, the proxy set
 - Configure the worker count based on the expected concurrency and a load run, see :ref:`deployment-capacity`.
 - Set ``DEFER["REQUEST_CONCURRENCY"]`` to the threads of a threaded WSGI worker, since the stream limit and the connection budget start from it, see :ref:`deployment-topologies`.
 - Share ``SECRET_KEY`` and ``DEFER["TOKENS"]["OPTIONS"]["EPOCH"]`` between every process of a rolling release, and rotate the key through ``SECRET_KEY_FALLBACKS`` in two releases, see :doc:`boundaries`.
+- Keep the clocks of the servers in step, with NTP for example, since the runtime orders two crossed action replies by the time the servers stamp, see :ref:`topics-partial-rendering-zones-replies`.
 - Set the worker timeout above the slowest expected handler.
 - Let one layer compress responses, the application through ``CompressionMiddleware`` or the proxy with ``COMPRESSION["ENABLED"]`` set to ``False``, see :ref:`deployment-compression`.
 - Keep ``next.middleware.CompressionMiddleware`` listed while ``COMPRESSION["STREAMS"]`` is ``"middleware"``, which :checkcode:`next.compression.W003` checks.

@@ -88,7 +88,7 @@ function host(): HistoryHost {
     partial: surface,
     exchange: (url, exchange) => kernel.exchange(url, exchange),
     arm: (controller) => kernel.arm(controller),
-    backoff: (url, attempt) => kernel.backoff(url, attempt),
+    backoff: (attempt) => kernel.backoff(attempt),
     version: () => kernel.version(),
     parse: (type, body) => kernel.parse(type, body),
     serve: (name, handler) => kernel.serve(name, handler),
@@ -550,7 +550,7 @@ describe("back-off and refusals", () => {
       await prefetch.prefetch(at(path));
     };
     await step("/a/");
-    await step("/b/", 4_999);
+    await step("/b/", 5_499);
     await step("/b/", 2);
     await step("/c/", 999);
     await step("/c/", 2);
@@ -1531,7 +1531,7 @@ describe("the press", () => {
     [
       "a busy answer with Retry-After",
       { status: 429, headers: { "Retry-After": "5" } },
-      5_000,
+      5_500,
     ],
     ["a busy answer", { status: 429 }, 30_000],
     ["a server error", { status: 503 }, 30_000],
@@ -1539,6 +1539,7 @@ describe("the press", () => {
     "pauses prefetches and drops the waiting ones on %s to a press",
     async (_name, init, pause) => {
       vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+      vi.spyOn(Math, "random").mockReturnValue(0);
       const answers = [held(), held(), held()];
       replies.push(new Response(null, init));
       const el = link();

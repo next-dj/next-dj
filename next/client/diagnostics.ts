@@ -13,7 +13,10 @@ import {
   ATTR_POLL,
   ATTR_ZONE,
   MAX_POLL_MS,
+  MERGE_APPEND,
+  MERGE_PREPEND,
   MIN_POLL_MS,
+  addsRows,
   asString,
   isRecord,
   matching,
@@ -22,9 +25,8 @@ import {
 import type { Diagnostics } from "./protocol";
 
 // The accepted values of the checked attributes, so a typo is reported during
-// development instead of being ignored. The merge values match the server.
-const DEFER_VALUES = new Set(["load", "visible", "manual"]);
-const MERGE_VALUES = new Set(["append", "prepend"]);
+// development instead of being ignored.
+const DEFER_VALUES = ["load", "visible", "manual"];
 
 // A non-list field is dropped whole, so the per-entry counters cannot report it.
 // An absent field is the normal terse envelope and says nothing.
@@ -117,10 +119,9 @@ function attrOf(el: Element, name: string): string {
   return String(el.getAttribute(name));
 }
 
-function warnAttr(attr: string, value: string, allowed: Set<string>): void {
-  const set = Array.from(allowed).join(", ");
+function warnAttr(attr: string, value: string, allowed: readonly string[]): void {
   console.warn(
-    `[next.partial] ${attr}="${value}" is not a recognised value and is ignored. Use one of: ${set}.`,
+    `[next.partial] ${attr}="${value}" is not a recognised value and is ignored. Use one of: ${allowed.join(", ")}.`,
   );
 }
 
@@ -152,11 +153,11 @@ function warnClose(value: string): void {
 function validateAttrs(root: ParentNode): void {
   for (const el of matching(root, `[${ATTR_DEFER}]`)) {
     const value = attrOf(el, ATTR_DEFER);
-    if (!DEFER_VALUES.has(value)) warnAttr(ATTR_DEFER, value, DEFER_VALUES);
+    if (!DEFER_VALUES.includes(value)) warnAttr(ATTR_DEFER, value, DEFER_VALUES);
   }
   for (const el of matching(root, `[${ATTR_MERGE}]`)) {
     const value = attrOf(el, ATTR_MERGE);
-    if (!MERGE_VALUES.has(value)) warnAttr(ATTR_MERGE, value, MERGE_VALUES);
+    if (!addsRows(value)) warnAttr(ATTR_MERGE, value, [MERGE_APPEND, MERGE_PREPEND]);
   }
   for (const el of matching(root, `[${ATTR_POLL}]`)) {
     const value = attrOf(el, ATTR_POLL);

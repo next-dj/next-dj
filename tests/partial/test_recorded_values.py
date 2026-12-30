@@ -326,6 +326,7 @@ UNRECORDED = {
     ("morph_zone", "context"): "the `context` of `morph()`",
     ("morph_zone", "overrides"): "the `overrides` of `morph()`",
     ("redirect", "external"): "a flag that chooses the check of the URL",
+    ("refresh", "within"): "a duration, recorded as whole milliseconds",
     ("versioned", "request"): "the request the builder is bound to",
 }
 EXEMPT = {
@@ -333,6 +334,7 @@ EXEMPT = {
     "envelope": "it takes no argument",
     "head": "the metadata of a page render is resolved to text",
     "meta": "the metadata contract refuses a value that is no text",
+    "morph_result": "a zone render already wrote its markup",
     "page_assets": "the collector of a render holds resolved URLs",
     "page_meta": "the metadata of a page render is resolved to text",
     "replace_context": "the collector of a render already wrote it through JSON",

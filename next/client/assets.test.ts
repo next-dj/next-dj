@@ -981,15 +981,25 @@ describe("version safeguard and reload-once", () => {
     const reload = vi.fn();
     const session = memorySession();
     const made = makeAssets({ reload, session });
-    made.assets.renew("v2");
+    expect(made.assets.renew("v2")).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
     expect(made.dispatched).toEqual([]);
 
     const second = makeAssets({ reload, session });
-    second.assets.renew("v2");
+    expect(second.assets.renew("v2")).toBe(false);
     const err = second.dispatched.find((d) => d.event === "partial:error");
     expect(err!.detail.kind).toBe("asset");
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("answers %s as the action that asks does", (leaves) => {
+    const reload = vi.fn();
+    const refuse = vi.fn(() => leaves);
+    const { assets } = makeAssets({ reload });
+    expect(assets.renew("v2", undefined, refuse)).toBe(leaves);
+    const looped = expect.any(Function) as unknown;
+    expect(refuse).toHaveBeenCalledWith("version v2", undefined, looped);
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("names the zones of the envelope on a version error, none when it named none", () => {

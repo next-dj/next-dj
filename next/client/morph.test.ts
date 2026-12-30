@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { between, fireRemoved, morph, morphRange } from "./morph";
+import { between, fireRemoved, morph, morphRange, zonesOver } from "./morph";
 import type { Bounds } from "./morph";
 import { createDiagnostics } from "./diagnostics";
-import { markBusy } from "./protocol";
+import { markBusy } from "./state";
 
 function mount(html: string): Element {
   document.body.innerHTML = html;
@@ -43,6 +43,25 @@ describe("morph pairing cost", () => {
     expect(list.firstElementChild).toBe(c);
     expect(c!.textContent).toBe("c2");
     expect(list.children).toHaveLength(3);
+  });
+
+  it("finds a zone by its name past nodes that come and a neighbour that goes", () => {
+    const zone = (name: string, body: string): string =>
+      `<div data-next-zone="${name}">${body}</div>`;
+    const wall = mount(`<div><p>1</p>${zone("x", "x")}${zone("y", "y")}</div>`);
+    const y = wall.querySelector("[data-next-zone=y]");
+    morph(wall, `<div><p>0</p><p>1</p>${zone("y", "newer")}</div>`);
+    expect(wall.querySelector("[data-next-zone]")).toBe(y);
+    expect(y!.textContent).toBe("newer");
+  });
+
+  it("takes the id of a zone over its name", () => {
+    const zone = (id: string, name: string): string =>
+      `<div id="${id}" data-next-zone="${name}"></div>`;
+    const wall = mount(`<div>${zone("a", "x")}${zone("b", "y")}</div>`);
+    const [a] = wall.children;
+    morph(wall, `<div>${zone("b", "x")}${zone("a", "y")}</div>`);
+    expect(wall.children.item(1)).toBe(a);
   });
 });
 
@@ -288,6 +307,18 @@ describe("morph attribute sync", () => {
   });
 });
 
+describe("morph zone names", () => {
+  it("keeps the name of a zone apart from an id of the same text", () => {
+    const target = mount(
+      '<div><p id="cart"></p><p data-next-zone="cart">old</p><i></i></div>',
+    );
+    const cart = target.children[1];
+    morph(target, '<div><p data-next-zone="cart">new</p></div>');
+    expect([...target.children]).toEqual([cart]);
+    expect(target.textContent).toBe("new");
+  });
+});
+
 describe("morph atomicity and keep", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
@@ -307,6 +338,16 @@ describe("morph atomicity and keep", () => {
     expect(keep.hasAttribute("class")).toBe(false);
   });
 
+  it("gives a node that becomes a kept one its first content, and no other after", () => {
+    const target = mount('<div><div class="ads">banner</div></div>');
+    const render = (text: string): string =>
+      `<div><div id="map" data-next-keep>${text}</div></div>`;
+    morph(target, render("the map"));
+    expect(target.textContent).toBe("the map");
+    morph(target, render("another"));
+    expect(target.textContent).toBe("the map");
+  });
+
   it("syncs only attributes on a matched custom element", () => {
     const target = mount(
       '<div id="r"><my-widget id="w" v="1"><b>old</b></my-widget></div>',
@@ -324,6 +365,30 @@ describe("morph atomicity and keep", () => {
     morph(target, '<div id="r"><section id="w"></section></div>');
     expect(target.querySelector("my-widget")).toBeNull();
     expect(target.querySelector("section")).not.toBe(widget);
+  });
+});
+
+describe("the zones over an element", () => {
+  const over = (start: string, end: string): (string | null)[] => {
+    const inside = `${start}<div data-next-zone="in"><i></i></div>${end}`;
+    mount(`<div data-next-zone="out">${inside}</div>`);
+    const at = document.querySelector("i");
+    return zonesOver(at).map((el) => el.getAttribute("data-next-zone"));
+  };
+
+  it.each<[string, string, string, string[]]>([
+    ["none but elements", "<section>", "</section>", ["in", "out"]],
+    ["a kept node", "<section data-next-keep>", "</section>", ["in"]],
+    ["a custom element", "<x-box>", "</x-box>", ["in"]],
+  ])("are the ones whose render reaches it past %s", (_name, start, end, zones) => {
+    expect(over(start, end)).toEqual(zones);
+  });
+
+  it("end at a shadow root, and are none for no element", () => {
+    const host = mount('<div data-next-zone="a"><i></i></div>');
+    expect(zonesOver(host.firstElementChild)).toEqual([host]);
+    host.attachShadow({ mode: "open" });
+    expect([zonesOver(host.firstElementChild), zonesOver(null)]).toEqual([[], []]);
   });
 });
 

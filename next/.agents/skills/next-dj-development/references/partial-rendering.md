@@ -141,7 +141,7 @@ Import from `next.partial`. Every method except `response` returns the builder, 
 | `morph(zone="x", overrides=None)` | Render a zone of the current page and merge it into the DOM. `overrides` adds values to its template context. |
 | `morph(zone="x", page="/notes/7/?tab=log")` | Do the same for a zone of another page, as a GET of that URL would render it, after that page admits the user. A zone of an intercept is unknown here. |
 | `morph_url(href, "x", "y", history="push")` | Render zones as a GET of `href` would and move the address bar there, `"push"` or `"replace"`. |
-| `refresh(zone="x")` | Let the browser fetch the zone with its own URL and cookies. |
+| `refresh(zone="x", within=None)` | Let the browser fetch the zone with its own URL and cookies. `within="1s"` makes a burst of them share requests. `Next.partial.refresh("x")` asks for the same from a script. |
 | `append(target, html, dedupe="key")`, `prepend(...)` | Add children. A row whose `data-next-key` exists replaces the old one. |
 | `replace(target, html)`, `inner(target, html)`, `remove(target)` | Swap a node, swap its contents, remove it. |
 | `toast(text, variant="info")` | Show a message in the `data-next-toasts` element, or a Django message without the runtime. |
@@ -254,7 +254,7 @@ def notes(
 {% more zone="note-list" next=notes %}Show more{% empty %}No more notes.{% endmore %}
 ```
 
-The tag renders a real link in a zone of its own named `note-list-more`, so paging works without JavaScript. The filter form then targets both, `data-next-target="note-list,note-list-more"`, or the link keeps the old query. A modal link names both in `data-next-accepted`, and an action refreshes both with two `refresh` calls. A refresh of the list alone returns it to the first window while the link still points behind the last one, and the rows between them disappear.
+The tag renders a real link in a zone of its own named `note-list-more`, so paging works without JavaScript. Every render of the list brings the link along, so a filter form, a `refresh`, a poll, `data-next-accepted` and a `morph` of an action name `note-list` alone. A `refresh`, a poll and a `morph` render the window that the address of the page names, the first one unless `url="replace"` or `url="push"` on the tag records the loaded rows there.
 
 The last column of the ordering is unique and no column is nullable. The pager orders the rows itself and ignores `order_by()`. Use `NumberPager(per_page=20)` for `?page=N` links, at the price of repeated or skipped rows when the list changes while it is read. `mode="manual"` loads on a click only.
 

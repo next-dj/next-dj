@@ -2,6 +2,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import pytest
+import time_machine
 from django.contrib import messages
 from django.contrib.messages.storage.cookie import CookieStorage
 from django.http import HttpRequest, HttpResponse
@@ -26,6 +27,7 @@ from next.partial.errors import (
 )
 from next.partial.headers import CONTENT_TYPE
 from next.partial.patches import redirected
+from next.partial.render import render_zone
 from tests.support import partial_request, plain_request
 from tests.support.cases.hrefs import (
     HOSTED_HREFS,
@@ -769,6 +771,77 @@ class TestToastFlash:
         request._messages = storage
         Patches(request).layer_close().response()
         assert list(storage) == []
+
+
+def _slow_render(clock: time_machine.Traveller) -> Callable[..., object]:
+    """Return a zone render that takes five seconds of `clock`."""
+
+    def render(*args: object, **kwargs: object) -> object:
+        clock.shift(5)
+        return render_zone(*args, **kwargs)
+
+    return render
+
+
+class TestRendered:
+    """The reply of an action says when it began to read what it shows."""
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda patches: patches.morph({"css": "#x"}, "<i></i>"),
+            lambda patches: patches.morph(form="ab12", html="<form></form>"),
+            lambda patches: patches.replace({"css": "#x"}, "<i></i>"),
+            lambda patches: patches.inner({"css": "#x"}, "1"),
+            lambda patches: patches.append({"css": "#x"}, "<i></i>"),
+            lambda patches: patches.prepend({"css": "#x"}, "<i></i>"),
+            lambda patches: patches.remove({"css": "#x"}),
+        ],
+        ids=["morph", "form", "replace", "inner", "append", "prepend", "remove"],
+    )
+    def test_the_first_write_sets_the_time(
+        self, write: Callable[[Patches], Patches]
+    ) -> None:
+        with time_machine.travel(1000, tick=False) as clock:
+            patches = Patches(partial_request()).toast("early")
+            clock.shift(1)
+            write(patches)
+            clock.shift(1)
+            assert write(patches).envelope().rendered == 1_001_000
+
+    def test_a_custom_op_sets_the_time(self, custom_op: str) -> None:
+        with time_machine.travel(1000, tick=False):
+            patches = Patches(partial_request()).op(custom_op, origin="button")
+        assert patches.envelope().rendered == 1_000_000
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda patches: patches.morph(zone="alpha"),
+            lambda patches: patches.morph(zone="alpha", page="/zoned/"),
+            lambda patches: patches.morph_url("/zoned/", "alpha"),
+        ],
+        ids=["zone", "foreign", "url"],
+    )
+    def test_a_zone_render_counts_from_its_start(
+        self, write: Callable[[Patches], Patches], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with time_machine.travel(1000, tick=False) as clock:
+            monkeypatch.setattr("next.partial.patches.render_zone", _slow_render(clock))
+            patches = write(Patches(partial_request()))
+        assert patches.envelope().rendered == 1_000_000
+
+    @pytest.mark.parametrize(
+        "patches",
+        [
+            Patches(RequestFactory().get("/")).inner({"css": "#x"}, "1"),
+            Patches.versioned("9f3c").inner({"css": "#x"}, "1"),
+            Patches(RequestFactory().post("/"), version="9f3c").toast("saved"),
+        ],
+        ids=["get", "no-request", "no-write"],
+    )
+    def test_any_other_envelope_has_no_time(self, patches: Patches) -> None:
+        assert patches.envelope().rendered is None
 
 
 class TestVersionBuilder:

@@ -123,10 +123,7 @@ let gaps: Record<string, unknown>[];
 function start(harness: Harness, visibility = manualVisibility()) {
   return createSse({
     apply: (raw) => applied.push((raw as { seq: unknown }).seq),
-    refresh: (names) => {
-      refreshed.push(names);
-      return Promise.resolve();
-    },
+    refresh: (names) => void refreshed.push(names),
     fire: fireOf((event, detail) => {
       if (event === "next:stream-gap") gaps.push(detail);
     }),
@@ -277,16 +274,13 @@ describe.each([
     sse._reset();
   });
 
-  it("resyncs a new epoch at seq 1 while a gap is pending", async () => {
+  it("adopts a new epoch at seq 1 while a gap is pending", async () => {
     const harness = make();
     const sse = await opened(harness);
     harness.send(frame(5));
     harness.send(frame(1, "f"));
-    expect(refreshed).toEqual(["results", "results"]);
-    expect(gaps).toEqual([
-      { topic: "room", from: 3, to: 5 },
-      { topic: "room", from: 5, to: 1 },
-    ]);
+    expect(refreshed).toEqual(["results"]);
+    expect(gaps).toEqual([{ topic: "room", from: 3, to: 5 }]);
     sse._reset();
   });
 

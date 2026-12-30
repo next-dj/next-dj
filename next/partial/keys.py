@@ -7,6 +7,7 @@ from typing import Final
 
 from next.wire import (
     ADOPTED_ATTR,
+    ASKS_ATTR,
     ASSET_ATTR,
     BOUNDARY_ATTR,
     BOUNDARY_KEY_ATTR,
@@ -27,6 +28,7 @@ ASSETS: Final = "assets"
 FORM: Final = "form"
 CSRF: Final = "csrf"
 REQUEST_ID: Final = "request_id"
+RENDERED: Final = "rendered"
 TOPIC: Final = "topic"
 SEQ: Final = "seq"
 EPOCH: Final = "epoch"
@@ -57,6 +59,12 @@ VALID: Final = "valid"
 ERRORS: Final = "errors"
 
 ZONE: Final = "zone"
+WITHIN: Final = "within"
+"""The field of a `refresh` op, the ms whose refreshes of one zone share a GET."""
+
+LIST: Final = "list"
+"""The list of a target zone that holds its paging link, morphed along with it."""
+
 BOUNDARY: Final = "boundary"
 SLOT: Final = "slot"
 """The morph target naming the slot of one layout by its id, a range between markers."""
@@ -190,6 +198,7 @@ NOSCRIPT_PARAM: Final = "_nojs"
 
 __all__ = [
     "ADOPTED_ATTR",
+    "ASKS_ATTR",
     "ASSETS",
     "ASSET_ATTR",
     "BODY",
@@ -229,6 +238,7 @@ __all__ = [
     "KEY_ATTR",
     "KIND",
     "LAYOUTS",
+    "LIST",
     "LOAD",
     "MATCH_ATTR",
     "NAVIGATION_KEYS",
@@ -242,6 +252,7 @@ __all__ = [
     "PERSIST_ATTR",
     "PREFETCH_ATTR",
     "PRESS_ATTR",
+    "RENDERED",
     "REPLACE",
     "REQUEST_ID",
     "RESERVED_PATCH_KEYS",
@@ -275,5 +286,6 @@ __all__ = [
     "VALID",
     "VALIDATE_ATTR",
     "VERSION",
+    "WITHIN",
     "ZONE",
 ]

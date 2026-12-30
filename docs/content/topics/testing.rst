@@ -429,6 +429,7 @@ Pass ``partial=True`` to ``post_action`` to turn the POST into a patch request, 
 
 ``NextClient.get_zones(url, zones)`` GETs a URL as a partial request for the named zones.
 ``zones`` is one name or a tuple of names.
+The answer to a list also holds the zones of its ``{% more %}`` links, so ``zone_targets()`` reads them after the list.
 Both ``post_action`` and ``get_zones`` accept a ``version=`` keyword that stamps the ``X-Next-Version`` header so tests can drive the version-sync branch.
 
 .. code-block:: python

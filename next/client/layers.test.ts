@@ -6,7 +6,7 @@ import { createStack } from "./stack";
 import type { Stack } from "./stack";
 import { fireOf, landed, layerSeams, navigationOf, resolved } from "./test-doubles";
 import type { Navigation } from "./navigation";
-import { HEADER_ORIGIN, pageKey } from "./protocol";
+import { HEADER_ORIGIN, none, pageKey } from "./protocol";
 import type { Dispatch } from "./protocol";
 
 interface Dispatched {
@@ -30,17 +30,21 @@ function mockDialog() {
 // Every stack registers here so the afterEach resets them all, leaking no dialogs.
 const madeStacks: Stack[] = [];
 
+type LayerFetch = (request: Parameters<LayerDeps["fetch"]>[0]) => Promise<void>;
+
 // The runtime shares one navigation with the applier. A case that brings none gets
-// one over its history seam, or over window.history.
+// one over its history seam, or over window.history. Its fetch lands each body.
 function createTrackedLayers(
-  deps: Pick<LayerDeps, "fetch"> & {
+  deps: {
+    fetch: LayerFetch;
     dispatch: Dispatch;
     navigation?: Navigation;
     history?: HistoryAdapter;
     popstate?: PopStateAdapter;
-  } & Partial<Omit<LayerDeps, "fire" | "mark">>,
+  } & Partial<Omit<LayerDeps, "fetch" | "fire" | "mark">>,
 ): Stack {
-  const { dispatch, history, popstate, ...rest } = deps;
+  const { dispatch, history, popstate, fetch: body, ...rest } = deps;
+  const fetch: LayerDeps["fetch"] = (request) => body(request).then(() => none("ok"));
   const fire = fireOf(dispatch, deps.document);
   const navigation =
     deps.navigation ??
@@ -53,7 +57,7 @@ function createTrackedLayers(
     fire,
     ...(deps.document !== undefined ? { document: deps.document } : {}),
     chunk: landed(createLayers),
-    build: (factory) => factory({ ...layerSeams, ...rest, fire, navigation }),
+    build: (factory) => factory({ ...layerSeams, ...rest, fetch, fire, navigation }),
     navigation,
     navigate: () => undefined,
   });
@@ -1509,8 +1513,8 @@ describe("layer open is single-flight and pushes as it opens", () => {
       queue: string | Element | undefined;
       settle: (error?: Error) => void;
     }[] = [];
-    const fetch: LayerDeps["fetch"] = (request) =>
-      new Promise<void>((resolve, reject) => {
+    const fetch: LayerFetch = (request) =>
+      new Promise((resolve, reject) => {
         pending.push({
           url: request.url,
           queue: request.queue,

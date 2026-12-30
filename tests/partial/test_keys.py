@@ -8,7 +8,6 @@ from next.partial import (
     ZoneRenderResult,
     keys,
 )
-from next.partial.view import _patch_zone
 from next.testing.client import PartialEnvelope
 
 
@@ -88,17 +87,21 @@ class TestSerializerEnvelopeShareKeys:
 class TestProducersWriteTargetSelectorKeys:
     """Every target/extras producer writes the wire keys from keys.py."""
 
-    def test_view_zone_patch_targets_zone_key(self) -> None:
-        patches = Patches.versioned("v1")
+    def test_zone_render_targets_zone_and_list_keys(self) -> None:
+        html = {"feed": "<ul></ul>", "feed-more": "<a></a>"}
         result = ZoneRenderResult(
-            html={"list": '<div data-next-zone="list"><ul></ul></div>'},
-            bodies={"list": "<ul></ul>"},
+            html=html,
+            bodies=html,
             collector=get_asset_manager().create_collector(),
+            links={"feed-more": "feed"},
         )
-        _patch_zone(patches, "list", result, None)
+        patches = Patches.versioned("v1").morph_result(result)
         view = PartialEnvelope.from_envelope(patches.envelope())
-        assert view.zone_targets() == ["list"]
-        assert view.targets() == [{keys.ZONE: "list"}]
+        assert view.zone_targets() == ["feed", "feed-more"]
+        assert view.targets() == [
+            {keys.ZONE: "feed"},
+            {keys.ZONE: "feed-more", keys.LIST: "feed"},
+        ]
 
     def test_morph_form_targets_form_selector_key(self) -> None:
         patches = Patches.versioned("v1").morph_form("ab12", "<form></form>")

@@ -129,7 +129,7 @@ def render(request: HttpRequest, note: DObject[Note]) -> TopicStream:
 
 - `authorize` is a synchronous module-level function that returns exactly `True` to grant the topic. A truthy object or a coroutine denies it.
 - A topic name holds ASCII letters, digits, `_`, `.`, `:` and `-`, at most 200 characters, and does not start with `next:`. Build it from a primary key.
-- Choose the narrowest audience. A `refresh` costs one zone request per subscribed tab that shows the zone, so one topic per note is cheaper and safer than one topic for all notes.
+- Choose the narrowest audience. A `refresh` costs up to one zone request per subscribed tab that shows the zone, another one when a modal of that tab shows it too or a form of that tab was on its way, one for each deferred component inside it, and a retry after a failure, so one topic per note is cheaper and safer than one topic for all notes.
 
 ## Publish from anywhere
 
@@ -138,7 +138,7 @@ def render(request: HttpRequest, note: DObject[Note]) -> TopicStream:
 - A broker error after the commit is logged and does not reach the caller, because the row is already saved. `publish(..., on_commit=False)` sends at once and raises the error. `await apublish(topic, patches)` does the same in async code.
 - `publish(..., using="analytics")` waits for the commit of another database.
 - A topic accepts `refresh`, `event`, `toast` and `remove`. A `morph` raises `TopicPayloadError`, because its HTML was rendered for one user.
-- After a bulk change publish once, not once per row.
+- After a bulk change publish once, not once per row. For a topic that many people write to, publish `refresh(zone="note-list", within="1s")`. Each tab then fetches at once, and once a second while the burst lasts.
 
 Use `refresh` for anything private. `Patches(None).event("note:archived", {"id": 7})` sends the data itself to every subscriber, and a page listens with `Next.partial.stream.on(topic, "note:archived", callback)`. A translated text goes out in the language of the publishing code, so use `refresh` when subscribers read different languages.
 

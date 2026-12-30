@@ -1,14 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Applied, BeforeApply } from "./apply";
+import { defaultClock } from "./adapters";
+import type { BeforeApply, Landed } from "./apply";
 import { createDefer } from "./defer";
 import type { DeferHost } from "./defer";
 import type { Handlers } from "./kernel";
 import type { LayerStack } from "./layers";
 import type { SessionStore } from "./leave";
 import type { Diagnostics } from "./protocol";
-import { matching } from "./protocol";
-import { applierOf, leavesOf, memorySession, resolved } from "./test-doubles";
-import type { Sent } from "./triggers";
+import { matching, put, verdictOf } from "./protocol";
+import { now } from "./state";
+import { createReload } from "./reload";
+import { createRouter } from "./router";
+import type { Router } from "./router";
+import {
+  HTML,
+  applierOf,
+  chunkModules,
+  flush,
+  leavesOf,
+  livePage,
+  memorySession,
+  orderOf,
+  resolved,
+  triggersOf,
+  zoneHtml,
+  zoneOp,
+} from "./test-doubles";
+import type { HeldRequest, LivePage } from "./test-doubles";
+import type { Sent, Triggers, Watch } from "./triggers";
+import { waitOut } from "./wire";
 import type { Outcome, WireRequest } from "./wire";
 
 const OK: Outcome = { status: "ok", applied: true };
@@ -33,6 +53,7 @@ let controller: AbortController;
 // The overload window the wire reports open, in ms, and the backoff of a retry.
 let overload: number;
 const RETRY_MS = 1000;
+const heldBack = (attempt = 0): number => Math.max(overload, attempt * RETRY_MS);
 
 beforeEach(() => {
   controller = new AbortController();
@@ -95,6 +116,7 @@ function harness(
   answer: (request: WireRequest) => Outcome = () => OK,
   diagnostics?: Diagnostics,
   session: SessionStore = memorySession(),
+  watch?: Watch,
 ) {
   const requests: WireRequest[] = [];
   const aborted: string[] = [];
@@ -104,8 +126,8 @@ function harness(
   const served: Partial<Handlers> = {};
   const hooks = {
     before: [] as ((detail: BeforeApply) => void)[],
-    ops: [] as ((targets: readonly Element[]) => void)[],
-    applied: [] as ((applied: Applied) => void)[],
+    ops: [] as ((targets: readonly Element[], page: boolean) => Landed | void)[],
+    applied: [],
   };
   const layers = {
     urlFor: () => "/list/?q=1",
@@ -124,17 +146,21 @@ function harness(
     },
   } as unknown as DeferHost["partial"];
   const leaves = leavesOf({ reload, session });
+  const order = orderOf();
   const left = createDefer(
     {
       partial,
       serve: (name, handler) => void Object.assign(served, { [name]: handler }),
       hook: (phase, _order, run) => void (hooks[phase] as unknown[]).push(run),
-      watch: (target, send) => void watched.push([target, send]),
+      watch: watch ?? ((target, send) => void watched.push([target, send])),
       diagnostics: () => diagnostics,
       abort: (key) => void aborted.push(key),
       leave: (href) => leaves.leave(href),
       once: (...load) => leaves.once(...load),
-      backoff: (_url, attempt = 0) => Math.max(overload, attempt > 0 ? RETRY_MS : 0),
+      calm: (...wait) => waitOut(defaultClock(), heldBack, ...wait),
+      now,
+      order: () => order,
+      verdict: verdictOf,
     },
     { signal: controller.signal },
   );
@@ -149,9 +175,6 @@ function harness(
     applier,
     fetch: (target: Element | WireRequest) =>
       target instanceof Element ? served.fetch!(target) : partial.fetch(target),
-    applied: (detail: Applied) => {
-      for (const hook of hooks.applied) hook(detail);
-    },
     scan: (root: ParentNode = document) => {
       for (const [selector, callback] of mounts)
         for (const el of matching(root, selector)) callback(el);
@@ -218,18 +241,102 @@ describe("client-trip triggers", () => {
     expect(h.requests).toEqual([]);
   });
 
-  it("hands a visible wrapper to the observer and re-arms it only after a lost connection", async () => {
+  it("hands a visible wrapper to the observer, one request per send", async () => {
     document.body.innerHTML = wrapper("b-1", 'data-next-defer="visible"');
-    const outcomes = [NETWORK, failure(404), OK];
-    const h = harness(() => outcomes.shift()!);
+    const h = harness();
     h.scan();
     expect(h.requests).toEqual([]);
     const [target, send] = h.watched[0]!;
     expect(target).toBe(byId("b-1"));
-    await expect(send()).resolves.toEqual({ status: "error" });
-    await expect(send()).resolves.toEqual({ status: "ok" });
-    await expect(send()).resolves.toEqual({ status: "ok" });
-    expect(h.requests).toHaveLength(3);
+    await expect(send()).resolves.toEqual(OK);
+    expect(h.requests).toHaveLength(1);
+  });
+
+  describe("a visible wrapper in view", () => {
+    let view: (visible: boolean) => void;
+    let triggers: Triggers;
+
+    // The page of one wrapper over the watch of the triggers, each answer as given.
+    async function show(answer: () => Outcome): Promise<WireRequest[]> {
+      document.body.innerHTML = wrapper("b-1", 'data-next-defer="visible"');
+      triggers = triggersOf({
+        fetch: () => undefined,
+        abort: () => undefined,
+        backoff: (attempt) => heldBack(attempt),
+        zones: chunkModules.zones,
+        observer: {
+          observe(_el, onView) {
+            view = onView;
+            return () => undefined;
+          },
+        },
+      });
+      const fail = (): Outcome => {
+        put(byId("b-1"), "error", "error");
+        return answer();
+      };
+      const h = harness(fail, undefined, undefined, triggers.watch);
+      h.scan();
+      view(true);
+      await drain();
+      return h.requests;
+    }
+
+    const pass = async (ms: number): Promise<void> => {
+      vi.advanceTimersByTime(ms);
+      await drain();
+    };
+
+    it.each<[string, Outcome]>([
+      ["a 429", failure(429)],
+      ["a 500", failure(500)],
+      ["a lost connection", NETWORK],
+    ])("is fetched again after %s, later each time", async (_name, outcome) => {
+      const requests = await show(() => outcome);
+      await pass(RETRY_MS - 1);
+      view(false);
+      view(true);
+      expect(requests).toHaveLength(1);
+      await pass(1);
+      expect(requests).toHaveLength(2);
+      await pass(2 * RETRY_MS - 1);
+      expect(requests).toHaveLength(2);
+      await pass(1);
+      expect(requests).toHaveLength(3);
+    });
+
+    it("waits out an overload window another answer opened meanwhile", async () => {
+      const requests = await show(() => failure(503));
+      overload = 3000;
+      await pass(RETRY_MS);
+      overload = 0;
+      await pass(2999);
+      expect(requests).toHaveLength(1);
+      await pass(1);
+      expect(requests).toHaveLength(2);
+    });
+
+    it.each([
+      ["another request filled it", () => put(byId("b-1"), "ready", null)],
+      ["it left the page", () => byId("b-1").remove()],
+      ["the runtime reset", () => triggers._reset()],
+    ])("is let go once %s", async (_name, end) => {
+      const requests = await show(() => failure(503));
+      end();
+      await pass(100 * RETRY_MS);
+      expect(requests).toHaveLength(1);
+    });
+
+    const envelope = { version: "", ops: [], assets: [], form: null };
+    it.each<[string, Outcome]>([
+      ["a refusal", failure(404)],
+      ["an envelope of an overload", { ...failure(429), envelope }],
+      ["a newer request in its place", DROPPED],
+    ])("is let go after %s", async (_name, outcome) => {
+      const requests = await show(() => outcome);
+      await pass(100 * RETRY_MS);
+      expect(requests).toHaveLength(1);
+    });
   });
 
   it("activates a wrapper again once a morph reuses its element for a new token", async () => {
@@ -257,13 +364,15 @@ describe("client-trip triggers", () => {
     ]);
   });
 
-  it("loads a reused wrapper again, aborting the trip of its previous id", async () => {
+  it.each<[string, string[]]>([
+    ["once it was answered", []],
+    ["over the request of its previous id", ["b-1"]],
+  ])("loads a reused wrapper again %s", async (_name, aborted) => {
     document.body.innerHTML = wrapper("b-1", LOAD);
     const h = harness();
     h.scan();
-    await drain();
-    const reused = byId("b-1");
-    reused.id = "b-2";
+    if (!aborted.length) await drain();
+    byId("b-1").id = "b-2";
     h.scan();
     await drain();
     h.scan();
@@ -272,17 +381,18 @@ describe("client-trip triggers", () => {
       [{ "X-Next-Zone": "b-1", "X-Next-Boundary": "tok-b-1" }, "b-1"],
       [{ "X-Next-Zone": "b-2", "X-Next-Boundary": "tok-b-1" }, "b-2"],
     ]);
-    expect(h.aborted).toEqual(["b-1"]);
+    expect(h.aborted).toEqual(aborted);
   });
 
-  it("aborts the trip of a reused visible wrapper before it comes into view", () => {
+  it("watches a reused visible wrapper anew under its new id", () => {
     document.body.innerHTML = wrapper("b-1", 'data-next-defer="visible"');
     const h = harness();
     h.scan();
+    h.scan();
+    expect(h.watched).toHaveLength(1);
     byId("b-1").id = "b-2";
     h.scan();
     expect(h.watched).toHaveLength(2);
-    expect(h.aborted).toEqual(["b-1"]);
   });
 
   it("loads a manual wrapper from a fetch control inside its loading content", async () => {
@@ -465,28 +575,17 @@ describe("boundary tokens", () => {
   it("stores the kind and the retry token an applied op carries on its wrapper", () => {
     document.body.innerHTML = wrapper("b-1") + wrapper("b-2") + wrapper("b-3");
     const h = harness();
-    h.applied({
-      envelope: {
-        version: "",
-        assets: [],
-        form: null,
-        ops: [
-          {
-            op: "morph",
-            target: { boundary: "b-1" },
-            s: "error",
-            k: "timeout",
-            token: "n1",
-          },
-          { op: "morph", target: { boundary: "b-2" }, s: "error", token: "n2" },
-          { op: "morph", target: { boundary: "b-3" }, s: "ready" },
-          { op: "morph", target: { zone: "z" } },
-          { op: "morph", target: { boundary: "gone" }, token: "x" },
-          { op: "url", href: "/" },
-        ],
-      },
-      ok: true,
-      nodes: [],
+    const b1 = { boundary: "b-1" };
+    h.applier.apply({
+      version: "",
+      ops: [
+        { op: "morph", target: b1, s: "error", k: "timeout", token: "n1" },
+        { op: "morph", target: { boundary: "b-2" }, s: "error", token: "n2" },
+        { op: "morph", target: { boundary: "b-3" }, s: "ready" },
+        { op: "morph", target: { zone: "z" } },
+        { op: "morph", target: { boundary: "gone" }, token: "x" },
+        { op: "event", name: "told" },
+      ],
     });
     const read = (id: string) =>
       ["data-next-error", "data-next-token"].map((name) => byId(id).getAttribute(name));
@@ -807,10 +906,24 @@ describe("incomplete boundaries", () => {
     h.scan();
     await drain();
     expect(h.requests).toHaveLength(1);
+    byId("b-1").setAttribute("data-next-error", "incomplete");
     h.left(byId("b-1"));
     vi.advanceTimersByTime(RETRY_MS);
     await drain();
     expect(h.requests.map((request) => request.queue)).toEqual(["b-1", "b-1"]);
+  });
+
+  it.each([
+    ["an answer has filled", () => byId("b-1").removeAttribute("data-next-error")],
+    ["left the page", () => byId("b-1").remove()],
+  ])("retries none that %s in the meantime", async (_name, change) => {
+    const h = harness();
+    document.body.innerHTML = zoneHtml("a", incomplete("b-1"));
+    h.left(byId("b-1"));
+    change();
+    vi.advanceTimersByTime(RETRY_MS);
+    await drain();
+    expect(h.requests).toEqual([]);
   });
 
   it("starts no retry for a node outside every boundary and zone", () => {
@@ -846,13 +959,824 @@ describe("incomplete boundaries", () => {
   it.each([
     [0, 0],
     [3000, RETRY_MS],
-  ])("sends no pending re-request once the runtime resets", (open, before) => {
+  ])("sends no pending re-request once the runtime resets", async (open, before) => {
     overload = open;
     document.body.innerHTML = incomplete("b-1", "t1");
     const h = harness();
-    vi.advanceTimersByTime(before);
+    await vi.advanceTimersByTimeAsync(before);
     controller.abort();
-    vi.advanceTimersByTime(5000);
+    await vi.advanceTimersByTimeAsync(5000);
+    await drain();
     expect(h.requests).toEqual([]);
+  });
+});
+
+describe("a boundary over the live runtime", () => {
+  let page: LivePage;
+  let hello: (data: string) => void;
+
+  beforeEach(() => {
+    vi.useRealTimers();
+    vi.stubGlobal("scrollTo", () => undefined);
+    history.replaceState(null, "", "/feed/");
+    page = livePage({
+      source: {
+        open(_url, _message, _error, control) {
+          hello = (data) => control!("next-hello", data);
+          return { close: () => undefined };
+        },
+      },
+    });
+    createDefer(page.kernel, { signal: controller.signal });
+  });
+
+  afterEach(() => {
+    page.partial._reset();
+    vi.unstubAllGlobals();
+    document.head.innerHTML = "";
+    history.replaceState(null, "", "/");
+  });
+
+  const zone = (body: string, attrs = ""): string => zoneHtml("feed", body, attrs);
+  const morph = (body: string, attrs = "") => zoneOp("feed", body, attrs);
+  const fill = (id: string, html: string) => ({
+    op: "morph",
+    target: { boundary: id },
+    html,
+    s: "ready",
+  });
+  // The wrapper of a manual call, its id new in every render, its key that of the call and
+  // its question the digest of the call with the props and the URL.
+  const manual = (id: string, key = "k", asks = key): string =>
+    `<div id="${id}" data-next-boundary="${id}" data-next-boundary-key="${key}" ` +
+    `data-next-asks="${asks}" data-next-token="tok-${id}" data-next-state="idle" ` +
+    `${MANUAL}>${FETCH}</div>`;
+  const show = async (html: string): Promise<void> => {
+    page.show(html);
+    await flush();
+  };
+  const refresh = async (): Promise<HeldRequest> => {
+    await page.refresh("feed");
+    return page.last();
+  };
+  const press = async (id: string): Promise<HeldRequest> => {
+    byId(id).querySelector("button")!.click();
+    await flush();
+    return page.last();
+  };
+  const text = (): string => document.querySelector("[data-next-zone]")!.textContent;
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["a poll", () => page.clock.advance(5_000)],
+    ["a refresh", refresh],
+    ["the reply of a form", async () => page.send()],
+    [
+      "the first hello of a topic with a history",
+      async () =>
+        hello('{"protocol":2,"topics":{"room":{"epoch":"e","seq":5}},"replay":null}'),
+    ],
+  ])("fills a load boundary that %s brought into its zone", async (_name, ask) => {
+    await show(
+      zone("old", 'data-next-poll="5000"') + '<i data-next-stream="/stream/"></i>',
+    );
+    await ask();
+    await flush();
+    await page.sent[0]!.answer(morph(wrapper("b-1", LOAD), 'data-next-poll="5000"'));
+    expect(page.gets().slice(1)).toEqual(["GET /feed/ b-1"]);
+    await page.sent[1]!.answer(fill("b-1", "42 books"));
+    expect(text()).toBe("42 books");
+  });
+
+  it.each([
+    ["it lands ahead of the zone", [0, 1]],
+    ["the zone lands first", [1, 0]],
+  ])("keeps a press inside a kept node when %s", async (_name, order) => {
+    const kept = (id: string): string =>
+      `<div id="hint" data-next-keep>${manual(id)}</div>`;
+    await show(zone(`<p>0</p>${kept("b-1")}`));
+    await press("b-1");
+    await refresh();
+    const ops = [fill("b-1", "a horse"), morph(`<p>1</p>${kept("b-2")}`)];
+    for (const index of order) await page.sent[index]!.answer(ops[index]);
+    expect(text()).toBe("1a horse");
+    expect(page.sent).toHaveLength(2);
+  });
+
+  it("keeps a press inside a kept node made while the zone is on its way", async () => {
+    const kept = (id: string): string =>
+      `<div id="hint" data-next-keep>${manual(id)}</div>`;
+    await show(zone(`<p>0</p>${kept("b-1")}`));
+    const asked = await refresh();
+    const pressed = await press("b-1");
+    await asked.answer(morph(`<p>1</p>${kept("b-2")}`));
+    await pressed.answer(fill("b-1", "a horse"));
+    expect(text()).toBe("1a horse");
+    expect(page.sent).toHaveLength(2);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["a refresh", refresh],
+    ["a form", async () => page.send()],
+  ])("keeps a press beside %s that fails", async (_name, ask) => {
+    await show(zone(manual("b-1")));
+    const pressed = await press("b-1");
+    await ask();
+    await flush();
+    await page.sent[1]!.reply(500, "boom", HTML);
+    await pressed.answer(fill("b-1", "a horse"));
+    expect(text()).toBe("a horse");
+  });
+
+  it.each<[string, "leaves" | "stays", string[]]>([
+    ["leaves for", "leaves", ["reload"]],
+    ["stays on, as that load led to it", "stays", []],
+  ])("asks once for a page its redirect %s", async (_name, guard, loads) => {
+    page.partial._reset();
+    const session = memorySession();
+    if (guard === "stays") session.set(LEFT, `1\n${document.URL}`);
+    let asked = 0;
+    page = livePage({
+      session,
+      fetch: () => {
+        asked += 1;
+        const away = new Response(null);
+        Object.defineProperties(away, {
+          type: { value: "opaqueredirect" },
+          status: { value: 0 },
+        });
+        return Promise.resolve(away);
+      },
+    });
+    createDefer(page.kernel, { signal: controller.signal });
+    await show(wrapper("b-1", 'data-next-defer="visible"'));
+    await page.reveal(byId("b-1"));
+    await page.clock.advance(1_200_000);
+    expect(asked).toBe(1);
+    expect(page.loads).toEqual(loads);
+  });
+
+  // A component of one question, its id and its token new in every render.
+  const box = (id: string, mode: string, attrs = ""): string =>
+    `<div id="${id}" data-next-boundary="${id}" data-next-asks="k" ${attrs} ` +
+    `data-next-token="tok-${id}" data-next-defer="${mode}" data-next-state="idle">` +
+    `${FETCH}</div>`;
+  const POLL = 'data-next-poll="5000"';
+  const getOf = (name: string): string => `GET /feed/ ${name}`;
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["load", flush],
+    ["manual", () => press("b-1")],
+    ["visible", () => page.reveal(byId("b-1"))],
+  ])("asks for each render of a %s one in a polled zone", async (mode, start) => {
+    await show(zone(box("b-1", mode), POLL));
+    await start();
+    for (const id of ["b-2", "b-3"]) {
+      await page.clock.advance(5_000);
+      await page.answer(page.last(), morph(box(id, mode), POLL));
+      if (mode === "visible") await page.reveal(byId(id));
+    }
+    const names = ["b-1", "feed", "b-2", "feed", "b-3"];
+    expect(page.gets()).toEqual(names.map(getOf));
+    expect(page.aborted()).toEqual([true, false, true, false, false]);
+    expect(byId("b-3").getAttribute("data-next-state")).toBe("loading");
+    await page.answer(page.last(), fill("b-3", "content"));
+    expect(text()).toBe("content");
+  });
+
+  it.each(["load", "manual"])(
+    "asks for a %s one each push puts in a new element",
+    async (mode) => {
+      await show(zone(box("b-1", mode)));
+      if (mode === "manual") await press("b-1");
+      for (const id of ["b-2", "b-3"]) {
+        const op = { ...zoneOp("feed", box(id, mode)), op: "replace" };
+        page.partial.apply({ version: "", ops: [op] });
+      }
+      await flush();
+      const ids = ["b-1", "b-2", "b-3"];
+      expect(page.gets()).toEqual(ids.map(getOf));
+      expect(page.aborted()).toEqual([true, true, false]);
+      await page.answer(page.last(), fill("b-3", "content"));
+      expect(text()).toBe("content");
+    },
+  );
+
+  it("leaves the request of one in a custom element to it", async () => {
+    const tabs = (id: string): string => `<x-tabs>${box(id, "load")}</x-tabs>`;
+    await show(zone(tabs("b-1")));
+    void page.partial.fetch({ url: "/feed/", zone: "feed" });
+    await flush();
+    await page.answer(page.last(), morph(tabs("b-2")));
+    expect(page.aborted()).toEqual([false, false]);
+    await page.answer(page.sent[0]!, fill("b-1", "content"));
+    expect(text()).toBe("content");
+    expect(page.sent).toHaveLength(2);
+  });
+
+  it("asks again for an opened one past an apply a mount callback makes", async () => {
+    await show(zone(box("b-1", "manual")) + zoneHtml("note", ""));
+    await (await press("b-1")).answer(fill("b-1", "content"));
+    const mounted = (): void =>
+      void page.partial.apply({ version: "", ops: [zoneOp("note", "seen")] });
+    const stop = page.partial.onMount("[data-next-zone=feed]", mounted);
+    await (await refresh()).answer(morph(box("b-2", "manual")));
+    stop();
+    expect(page.text("note")).toBe("seen");
+    expect(page.gets().slice(2)).toEqual(["GET /feed/ b-2"]);
+  });
+
+  it("leaves one drawn with its content past the answer to its press", async () => {
+    await show(zone(box("b-1", "manual")));
+    const pressed = await press("b-1");
+    const drawn = box("b-1", "manual").replace("idle", "ready");
+    await (await refresh()).answer(morph(drawn.replace("Load", "drawn")));
+    await page.answer(pressed, fill("b-1", "older"));
+    expect(text()).toBe("drawn");
+  });
+
+  it.each(["load", "manual", "visible"])(
+    "asks for a %s one drawn by ops whose event applies another push",
+    async (mode) => {
+      const note = (): void =>
+        void page.partial.apply({ version: "", ops: [zoneOp("note", "seen")] });
+      const at = { signal: controller.signal, once: true };
+      const event = { op: "event", name: "saved" };
+      for (const order of [1, -1]) {
+        page.partial._reset();
+        page = livePage();
+        createDefer(page.kernel, { signal: controller.signal });
+        await show(zone(box("b-1", mode)) + zoneHtml("note", ""));
+        if (mode === "manual") await press("b-1");
+        if (mode === "visible") await page.reveal(byId("b-1"));
+        document.addEventListener("saved", note, at);
+        const ops = [morph(box("b-2", mode)), event];
+        await (await refresh()).answer(...(order > 0 ? ops : ops.reverse()));
+        if (mode === "visible") await page.reveal(byId("b-2"));
+        expect(page.text("note")).toBe("seen");
+        expect(page.gets().at(-1)).toBe("GET /feed/ b-2");
+        await page.answer(page.last(), fill("b-2", "content"));
+        expect(text()).toBe("content");
+      }
+    },
+  );
+
+  it.each(["manual", "load"])(
+    "asks anew for a %s one drawn while its answer waits for a stylesheet",
+    async (mode) => {
+      let ready = (): void => undefined;
+      page.partial._reset();
+      page = livePage({
+        loadLink: (_url, _nonce, done) => (ready = () => done(true)),
+      });
+      createDefer(page.kernel, { signal: controller.signal });
+      await show(zone(box("b-1", mode)));
+      const older = await refresh();
+      const trip = mode === "manual" ? await press("b-1") : page.sent[0]!;
+      const css = { kind: "css", url: "/horse.css", load: "link" };
+      await trip.reply(200, { ops: [fill("b-1", "horse")], assets: [css] });
+      await page.answer(older, morph(box("b-2", mode)));
+      expect(page.gets().slice(2)).toEqual(["GET /feed/ b-2"]);
+      ready();
+      await flush();
+      expect(byId("b-2").getAttribute("data-next-state")).toBe("loading");
+      await page.answer(page.last(), fill("b-2", "horse"));
+      expect(text()).toBe("horse");
+      expect(page.sent).toHaveLength(3);
+    },
+  );
+
+  it.each([
+    ["opened", true],
+    ["asked for", false],
+  ])("opens no twin elsewhere for one %s its zone dropped", async (_name, answers) => {
+    await show(zone(box("b-1", "manual")) + zoneHtml("side", box("s-1", "manual")));
+    const trip = await press("b-1");
+    if (answers) await trip.answer(fill("b-1", "content"));
+    await (await refresh()).answer(morph("gone"));
+    expect(byId("s-1").getAttribute("data-next-state")).toBe("idle");
+    expect(page.gets()).toEqual(["GET /feed/ b-1", "GET /feed/ feed"]);
+    expect(page.aborted()).toEqual([!answers, false]);
+  });
+
+  it.each(
+    ["manual", "load"].flatMap((mode) =>
+      ["morph", "replace"].flatMap((op) => [
+        [mode, op, 0],
+        [mode, op, 1],
+      ]),
+    ) as [string, string, number][],
+  )("fills a %s one drawn again by a %s, %d late", async (mode, op, late) => {
+    page.partial._reset();
+    page = livePage();
+    const again = { ...zoneOp("feed", box("b-3", mode)), op };
+    const redraw = (): void =>
+      void page.partial.onMount("#b-2", () => {
+        page.partial.apply({ version: "", ops: [again] });
+      });
+    if (!late) redraw();
+    createDefer(page.kernel, { signal: controller.signal });
+    if (late) redraw();
+    await show(zone(box("b-1", mode)));
+    if (mode === "manual") await press("b-1");
+    await (await refresh()).answer(morph(box("b-2", mode)));
+    const asked = page.sent.filter(({ get }) => get.endsWith("b-3"));
+    expect(asked).toHaveLength(1);
+    await page.answer(asked[0]!, fill("b-3", "content"));
+    expect(text()).toBe("content");
+    // A callback past its activation finds the request it has sent and stops it.
+    expect(page.gets().filter((get) => get.endsWith("b-2"))).toHaveLength(late);
+  });
+
+  it("opens again one a mount callback draws anew around a kept one", async () => {
+    page.partial._reset();
+    page = livePage();
+    const wall = (id: string): string =>
+      box(id, "manual") + `<div data-next-keep>${manual("k-1", "kept")}</div>`;
+    page.partial.onMount("#b-2", () => {
+      page.partial.apply({ version: "", ops: [morph(wall("b-3"))] });
+    });
+    createDefer(page.kernel, { signal: controller.signal });
+    await show(zone(wall("b-1")));
+    for (const id of ["b-1", "k-1"]) await (await press(id)).answer(fill(id, `${id} `));
+    await (await refresh()).answer(morph(wall("b-2")));
+    expect(page.gets().slice(3)).toEqual([getOf("b-3")]);
+    await page.answer(page.last(), fill("b-3", "content "));
+    expect(text()).toBe("content k-1 ");
+  });
+
+  it("asks in view for a visible one a push draws past its answer", async () => {
+    let ready = (): void => undefined;
+    page.partial._reset();
+    page = livePage({ loadLink: (_url, _nonce, done) => (ready = () => done(true)) });
+    createDefer(page.kernel, { signal: controller.signal });
+    await show(zone(box("b-1", "visible")));
+    await page.reveal(byId("b-1"));
+    const css = { kind: "css", url: "/horse.css", load: "link" };
+    await page.last().reply(200, { ops: [fill("b-1", "horse")], assets: [css] });
+    page.partial.apply({ version: "", ops: [morph(box("b-2", "visible"))] });
+    ready();
+    await flush();
+    expect(byId("b-2").getAttribute("data-next-state")).toBe("idle");
+    await page.reveal(byId("b-2"));
+    expect(page.gets()).toEqual(["GET /feed/ b-1", "GET /feed/ b-2"]);
+  });
+
+  it("asks once for a visible one pressed ahead of its view", async () => {
+    let ready = (): void => undefined;
+    page.partial._reset();
+    page = livePage({ loadLink: (_url, _nonce, done) => (ready = () => done(true)) });
+    createDefer(page.kernel, { signal: controller.signal });
+    await show(zone(box("b-1", "visible")));
+    const css = { kind: "css", url: "/horse.css", load: "link" };
+    const trip = await press("b-1");
+    await trip.reply(200, { ops: [fill("b-1", "horse")], assets: [css] });
+    await page.reveal(byId("b-1"));
+    ready();
+    await flush();
+    expect(text()).toBe("horse");
+    expect(page.sent).toHaveLength(1);
+  });
+
+  it("shows one asked for again as loading once a push drew it anew", async () => {
+    await show(zone(box("b-1", "manual")));
+    await (await press("b-1")).answer(fill("b-1", `${FETCH}content`));
+    await press("b-1");
+    page.partial.apply({ version: "", ops: [morph(box("b-2", "manual"))] });
+    expect(byId("b-2").getAttribute("data-next-state")).toBe("loading");
+  });
+
+  it("fills each one of a list that comes back in another order", async () => {
+    const card = (id: string, asks: string): string =>
+      box(id, "load").replace('asks="k"', `asks="${asks}"`);
+    await show(zone(card("b-1", "ann") + card("b-2", "bob")));
+    await (await refresh()).answer(morph(card("b-3", "bob") + card("b-4", "ann")));
+    const [bob, ann] = page.sent.slice(3);
+    await page.answer(ann!, fill("b-4", "ann "));
+    await page.answer(bob!, fill("b-3", "bob "));
+    expect(text()).toBe("bob ann ");
+    expect(page.sent).toHaveLength(5);
+  });
+
+  it("leaves an element to what a push draws in it as its last request ends", async () => {
+    await show(zone(box("b-1", "visible")));
+    await page.reveal(byId("b-1"));
+    await page.last().answer(fill("b-1", `${FETCH}content`));
+    await press("b-1");
+    const other = box("b-2", "visible").replace('asks="k"', 'asks="other"');
+    page.partial.apply({ version: "", ops: [morph(other)] });
+    await flush();
+    expect(byId("b-2").getAttribute("data-next-state")).toBe("idle");
+    await page.reveal(byId("b-2"));
+    expect(page.gets().at(-1)).toBe("GET /feed/ b-2");
+  });
+
+  it("leaves one drawn in place of a zone past the end of the GET of that zone", async () => {
+    await show(zone(zoneHtml("in", "0")));
+    await page.refresh("in");
+    page.partial.apply({ version: "", ops: [morph(box("b-1", "visible"))] });
+    await page.answer(page.sent[0]!, zoneOp("in", "1"));
+    expect(byId("b-1").getAttribute("data-next-state")).toBe("idle");
+    await page.reveal(byId("b-1"));
+    expect(page.gets().at(-1)).toBe("GET /feed/ b-1");
+  });
+
+  it("leaves the focus where the visitor has moved it past a press", async () => {
+    await show(zone(box("b-1", "manual")) + OTHER);
+    byId("b-1").querySelector("button")!.focus();
+    const pressed = await press("b-1");
+    byId("other").focus();
+    await page.answer(pressed, fill("b-1", "<input>"));
+    expect(document.activeElement).toBe(byId("other"));
+  });
+
+  it("shows one drawn in place of a zone on its way as loading", async () => {
+    await show(zone(zoneHtml("in", "0")));
+    await page.refresh("in");
+    page.partial.apply({ version: "", ops: [morph(box("b-1", "load"))] });
+    expect(byId("b-1").getAttribute("data-next-state")).toBe("loading");
+    await page.answer(page.sent[0]!, zoneOp("in", "1"));
+    expect(byId("b-1").getAttribute("data-next-state")).toBe("loading");
+    await page.answer(page.last(), fill("b-1", "content"));
+    expect(byId("b-1").getAttribute("data-next-state")).toBe("ready");
+  });
+
+  it("asks for no `manual` one that took the element of one never seen", async () => {
+    await show(zone(box("b-1", "visible")));
+    const el = byId("b-1");
+    page.partial.apply({ version: "", ops: [morph(box("b-2", "manual"))] });
+    await page.reveal(el);
+    expect(byId("b-2")).toBe(el);
+    expect(page.sent).toHaveLength(0);
+  });
+
+  it.each([
+    ["s-1", ["side", "feed"], "s-2"],
+    ["b-1", ["feed", "side"], "b-2"],
+  ])("opens %s again, not its twin of another zone", async (id, names, again) => {
+    const drawn = { feed: box("b-2", "manual"), side: box("s-2", "manual") };
+    await show(zone(box("b-1", "manual")) + zoneHtml("side", box("s-1", "manual")));
+    await (await press(id)).answer(fill(id, "content"));
+    await page.refresh(names.join());
+    const ops = names.map((name) => zoneOp(name, drawn[name as "feed" | "side"]));
+    await page.answer(page.last(), ...ops);
+    expect(page.gets().slice(2)).toEqual([`GET /feed/ ${again}`]);
+  });
+
+  it("opens no twin as the zone of an opened one drops it beside", async () => {
+    await show(zone(box("b-1", "manual")) + zoneHtml("side", box("s-1", "manual")));
+    await (await press("b-1")).answer(fill("b-1", "content"));
+    await page.refresh("feed,side");
+    await page.answer(page.last(), morph("gone"), zoneOp("side", box("s-2", "manual")));
+    expect(page.sent).toHaveLength(2);
+  });
+
+  it("opens no other call in the place of an opened one without a digest", async () => {
+    const keyed = (id: string, key: string): string =>
+      manual(id, key).replace(`data-next-asks="${key}" `, "");
+    await show(zone(keyed("b-1", "history")));
+    await (await press("b-1")).answer(fill("b-1", "opened"));
+    await (await refresh()).answer(morph(keyed("b-2", "notes")));
+    expect(page.gets()).toEqual(["GET /feed/ b-1", "GET /feed/ feed"]);
+  });
+
+  it("stops a press once another question takes the place of its own", async () => {
+    await show(zone(manual("b-1", "k", "ann")));
+    await press("b-1");
+    const op = { ...zoneOp("feed", manual("b-2", "k", "bob")), op: "replace" };
+    page.partial.apply({ version: "", ops: [op] });
+    await flush();
+    expect(page.aborted()).toEqual([true]);
+  });
+
+  it("stops the later of two presses as its zone is rendered anew", async () => {
+    await show(zone(box("b-1", "manual")));
+    await press("b-1");
+    await press("b-1");
+    await (await refresh()).answer(morph(box("b-2", "manual")));
+    expect(page.aborted()).toEqual([true, true, false, false]);
+    expect(page.gets().at(-1)).toBe("GET /feed/ b-2");
+  });
+
+  it.each([
+    ["a header", ""],
+    ["a body", 'data-next-carrier="body"'],
+  ])("lets no older refresh over its zones, the token in %s", async (_name, by) => {
+    await show(box("b-1", "manual", by).replace("</div>", `${zone("0")}</div>`));
+    const older = await refresh();
+    const content = await press("b-1");
+    await page.answer(content, {
+      op: "inner",
+      target: { boundary: "b-1" },
+      html: zone("newer"),
+      s: "ready",
+    });
+    await page.answer(older, morph("older"));
+    expect(text()).toBe("newer");
+  });
+
+  it.each<[string, () => unknown[], unknown[]]>([
+    [
+      "wrote over",
+      () => [{ op: "inner", target: { css: "#b-1" }, html: "closed" }],
+      ["idle", "closed"],
+    ],
+    ["brought ready", () => [morph(ready("b-1", "", "content"))], ["ready", "content"]],
+  ])("keeps the state of one a reply %s meanwhile", async (_name, ops, is) => {
+    await show(zone(box("b-1", "manual")));
+    const pressed = await press("b-1");
+    await page.act(...ops());
+    await page.answer(pressed, fill("b-1", "late"));
+    const el = byId("b-1");
+    expect([el.getAttribute("data-next-state"), el.textContent]).toEqual(is);
+    expect(el.hasAttribute("data-next-busy")).toBe(false);
+  });
+
+  it("retries an incomplete one by the clock and the window of the wire", async () => {
+    await show(zone("old") + wrapper("b-1", "", "", "loading"));
+    void page.partial.fetch({ url: "/feed/", zone: "feed" });
+    await flush();
+    controller.abort();
+    controller = new AbortController();
+    byId("b-1").setAttribute("data-next-error", "incomplete");
+    createDefer(page.kernel, { signal: controller.signal });
+    // The least jitter of a first overload, half a second past its Retry-After.
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    await page.sent[0]!.reply(503, "", { ...HTML, "Retry-After": "10" });
+    await page.clock.advance(10_499);
+    expect(page.sent).toHaveLength(1);
+    await page.clock.advance(1);
+    expect(page.gets().slice(1)).toEqual(["GET /feed/ b-1"]);
+  });
+
+  describe("that waits for a press", () => {
+    const HINT = (id: string): string => `<p>${manual(id)}</p>`;
+    // The rows of one loop, whose key counts them while each asks for its own record.
+    const list = (rows: string[], render: number): string =>
+      rows
+        .map((name, index) => {
+          const key = index ? `k.${index}` : "k";
+          return `<li>${name}${manual(`b-${render}-${index}`, key, name)}</li>`;
+        })
+        .join("");
+
+    it("asks again for the content the visitor saw once its zone is rendered anew", async () => {
+      await show(zone(HINT("b-1")));
+      await (await press("b-1")).answer(fill("b-1", "a horse"));
+      expect(text()).toBe("a horse");
+      await (await refresh()).answer(morph(HINT("b-2")));
+      expect(page.gets().slice(2)).toEqual(["GET /feed/ b-2"]);
+      await page.sent[2]!.answer(fill("b-2", "two horses"));
+      expect(text()).toBe("two horses");
+    });
+
+    it("asks for the new render of one whose press is still on its way", async () => {
+      await show(zone(HINT("b-1")));
+      const pressed = await press("b-1");
+      await (await refresh()).answer(morph(HINT("b-2")));
+      expect(pressed.signal.aborted).toBe(true);
+      expect(byId("b-2").getAttribute("data-next-state")).toBe("loading");
+      expect(page.gets().slice(2)).toEqual(["GET /feed/ b-2"]);
+      await page.sent[2]!.answer(fill("b-2", "two horses"));
+      expect(text()).toBe("two horses");
+      expect(page.sent).toHaveLength(3);
+    });
+
+    it("stays a button while nobody pressed it", async () => {
+      await show(zone(HINT("b-1")));
+      await (await refresh()).answer(morph(HINT("b-2")));
+      expect(page.gets()).toEqual(["GET /feed/ feed"]);
+      expect(byId("b-2").getAttribute("data-next-state")).toBe("idle");
+    });
+
+    it("asks once inside a kept node, which the zone passes over", async () => {
+      const kept = (id: string): string =>
+        `<div id="hint" data-next-keep>${manual(id)}</div>`;
+      await show(zone(kept("b-1")));
+      await (await press("b-1")).answer(fill("b-1", "a horse"));
+      await (await refresh()).answer(morph(kept("b-2")));
+      expect(page.gets()).toEqual(["GET /feed/ b-1", "GET /feed/ feed"]);
+      expect(text()).toBe("a horse");
+    });
+
+    it.each<[string, string[], string[]]>([
+      ["a row was inserted above", ["b", "c"], ["a", "b", "c"]],
+      ["a row above was removed", ["a", "b", "c"], ["b", "c"]],
+    ])("finds the pressed row again once %s", async (_name, before, after) => {
+      await show(zone(list(before, 1)));
+      const id = `b-1-${before.indexOf("b")}`;
+      await (await press(id)).answer(fill(id, "opened"));
+      await (await refresh()).answer(morph(list(after, 2)));
+      expect(page.gets().slice(2)).toEqual([`GET /feed/ b-2-${after.indexOf("b")}`]);
+    });
+
+    it("leaves the row in the place of a pressed one that went a button", async () => {
+      await show(zone(list(["a", "b"], 1)));
+      await (await press("b-1-0")).answer(fill("b-1-0", "opened"));
+      await (await refresh()).answer(morph(list(["new", "b"], 2)));
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it.each([0, 1])("tells rows of one question by their order, row %i", async (at) => {
+      await show(zone(list(["a", "a"], 1)));
+      await (await press(`b-1-${at}`)).answer(fill(`b-1-${at}`, "opened"));
+      await (await refresh()).answer(morph(list(["a", "a", "a"], 2)));
+      expect(page.gets().slice(2)).toEqual([`GET /feed/ b-2-${at}`]);
+    });
+
+    it("asks again for one whose request failed", async () => {
+      await show(zone(HINT("b-1")));
+      await (await press("b-1")).reply(500, "boom", HTML);
+      await (await refresh()).answer(morph(HINT("b-2")));
+      expect(page.gets().slice(2)).toEqual(["GET /feed/ b-2"]);
+    });
+
+    it("asks again as background work, which takes no turn of the visitor", async () => {
+      await show(zone(HINT("b-1")));
+      await (await press("b-1")).answer(fill("b-1", "a horse"));
+      const asked = await refresh();
+      const repeated = vi.spyOn(page.partial, "fetch");
+      await asked.answer(morph(HINT("b-2")));
+      expect(repeated.mock.calls.map(([request]) => request)).toMatchObject([
+        { queue: "b-2", turn: undefined },
+      ]);
+    });
+
+    it("costs an answer that changes nothing it holds no walk of the page", async () => {
+      await show(`<p id="t">0</p>${zone(HINT("b-1"))}`);
+      await (await press("b-1")).answer(fill("b-1", "a horse"));
+      const read = vi.spyOn(Element.prototype, "getAttribute");
+      const op = { op: "morph", target: { css: "#t" }, html: '<p id="t">1</p>' };
+      page.partial.apply({ version: "", ops: [op] });
+      expect(read).not.toHaveBeenCalledWith("data-next-boundary-key");
+      page.partial.apply({ version: "", ops: [morph(HINT("b-2"))] });
+      expect(read).toHaveBeenCalledWith("data-next-boundary-key");
+    });
+
+    it("tells two calls in one element apart", async () => {
+      const both = (render: number): string =>
+        manual(`b-${render}-0`, "hint") + manual(`b-${render}-1`, "notes");
+      await show(zone(both(1)));
+      await (await press("b-1-1")).answer(fill("b-1-1", "opened"));
+      await (await refresh()).answer(morph(both(2)));
+      expect(page.gets().slice(2)).toEqual(["GET /feed/ b-2-1"]);
+    });
+
+    it("finds it inside a wrapper, whose id is new in every render", async () => {
+      const outer = (id: string, inner: string): string => ready(id, "", manual(inner));
+      await show(zone(outer("b-1", "b-2")) + manual("b-3"));
+      await (await press("b-2")).answer(fill("b-2", "opened"));
+      await (await refresh()).answer(morph(outer("b-4", "b-5")));
+      expect(page.gets().slice(2)).toEqual(["GET /feed/ b-5"]);
+    });
+
+    it("finds it behind the skeleton its zone showed while it reloaded", async () => {
+      createReload(page.kernel, { signal: controller.signal });
+      const attrs = 'data-next-reload="loading" data-next-delay="0"';
+      const skeleton = '<template data-next-loading="feed">wait</template>';
+      await show(zone(HINT("b-1"), attrs) + skeleton);
+      await (await press("b-1")).answer(fill("b-1", "a horse"));
+      const asked = await refresh();
+      await flush();
+      expect(text()).toBe("wait");
+      await asked.answer(morph(HINT("b-2"), attrs));
+      expect(page.gets().slice(2)).toEqual(["GET /feed/ b-2"]);
+    });
+
+    it.each<[string, Parameters<typeof manual>, Parameters<typeof manual>]>([
+      ["another call", ["b-1", "history"], ["b-2", "notes"]],
+      ["another record", ["b-1", "k", "ann"], ["b-2", "k", "bob"]],
+    ])("leaves a boundary of %s at the same place a button", async (_name, was, is) => {
+      await show(zone(`<p>${manual(...was)}</p>`));
+      await (await press("b-1")).answer(fill("b-1", "opened"));
+      await (await refresh()).answer(morph(`<p>${manual(...is)}</p>`));
+      expect(page.gets()).toHaveLength(2);
+    });
+
+    it("stops a press on its way once its zone shows another record", async () => {
+      await show(zone(manual("b-1", "k", "ann")));
+      const pressed = await press("b-1");
+      await (await refresh()).answer(morph(manual("b-2", "k", "bob")));
+      expect(pressed.signal.aborted).toBe(true);
+      expect(byId("b-2").getAttribute("data-next-state")).toBe("idle");
+      expect(page.sent).toHaveLength(2);
+    });
+
+    it("tells the boundary of a layer from the same one of the layer above", async () => {
+      await show("");
+      for (let layer = 0; layer < 2; layer += 1) {
+        void page.partial.layers.open(null, undefined, "feed");
+        await flush();
+      }
+      const zones = [...document.querySelectorAll("dialog [data-next-zone]")];
+      zones.forEach((el, index) => (el.innerHTML = manual(`b-${index}`)));
+      await (await press("b-1")).answer(fill("b-1", "opened"));
+      void page.partial.fetch({ url: "/feed/", zone: "feed", from: zones[1]! });
+      await flush();
+      await page.last().answer(morph(manual("b-9")));
+      expect(page.gets().slice(2)).toEqual(["GET /feed/ b-9"]);
+    });
+
+    it("tells the boundaries of two zones and of a layer over them apart", async () => {
+      const other = (id: string): string =>
+        `<div data-next-zone="other">${manual(id)}</div>`;
+      await show(zone(manual("b-1")) + other("b-2"));
+      await (await press("b-1")).answer(fill("b-1", "opened"));
+      void page.partial.layers.open(null, undefined, "feed");
+      await flush();
+      document.querySelector("dialog [data-next-zone]")!.innerHTML = manual("b-3");
+      const asked = await refresh();
+      expect(page.gets().slice(1)).toEqual(["GET /feed/ feed", "GET /feed/ feed"]);
+      await page.sent[1]!.answer(morph(manual("b-4")));
+      await asked.answer(morph(manual("b-5")));
+      expect(page.gets().slice(3)).toEqual(["GET /feed/ b-4"]);
+    });
+
+    it("shows a refusal of the repeated request without loading the page", async () => {
+      await show(zone(HINT("b-1")));
+      await (await press("b-1")).answer(fill("b-1", "a horse"));
+      await (await refresh()).answer(morph(HINT("b-2")));
+      await page.sent[2]!.reply(403, "no", HTML);
+      expect(byId("b-2").getAttribute("data-next-error")).toBe("forbidden");
+      expect(page.loads).toEqual([]);
+    });
+
+    describe("on a page the router shows", () => {
+      let router: Router;
+      const slot = (body: string): string =>
+        `<!--nx:s L1 S1--><main>${body}</main><!--/nx:s L1 S1-->`;
+
+      beforeEach(() => {
+        document.head.innerHTML =
+          '<script type="application/json" data-next-layouts>[["L1","D1","S1"]]</script>';
+        router = createRouter(
+          page.kernel,
+          {
+            listen: () => () => undefined,
+            grown: () => undefined,
+            state: () => history.state as unknown,
+            replace: (state, href) => history.replaceState(state, "", href),
+            jump: () => undefined,
+          },
+          { signal: controller.signal },
+        );
+      });
+
+      const visit = async (href: string, body: string): Promise<void> => {
+        void router.visit(href);
+        await flush();
+        await page.last().reply(200, {
+          version: "",
+          layouts: [["L1", "D1", null]],
+          ops: [
+            { op: "morph", target: { slot: "L1" }, html: `<main>${body}</main>` },
+            { op: "url", action: "push", href },
+          ],
+        });
+        await flush();
+      };
+
+      it("presses no button of the next page", async () => {
+        await show(slot(zone(manual("b-1"))));
+        await (await press("b-1")).answer(fill("b-1", "opened"));
+        await visit("/feed/2/", zone(manual("b-2")));
+        expect(byId("b-2").getAttribute("data-next-state")).toBe("idle");
+        expect(page.gets()).toEqual(["GET /feed/ b-1", "GET /feed/2/"]);
+        await (await refresh()).answer(morph(manual("b-3")));
+        expect(page.gets().slice(2)).toEqual(["GET /feed/2/ feed"]);
+      });
+
+      it("presses no button of a page that replaces the body", async () => {
+        await show(zone(manual("b-1")));
+        await (await press("b-1")).answer(fill("b-1", "opened"));
+        void router.visit("/feed/2/");
+        await flush();
+        const html = zone(manual("b-2"));
+        await page.last().reply(200, {
+          version: "",
+          layouts: [["L2", "D2", "S2"]],
+          ops: [
+            { op: "morph", target: { body: true }, html },
+            { op: "url", action: "push", href: "/feed/2/" },
+          ],
+        });
+        await flush();
+        expect(byId("b-2").getAttribute("data-next-state")).toBe("idle");
+        expect(page.gets()).toEqual(["GET /feed/ b-1", "GET /feed/2/"]);
+      });
+
+      it("asks for the content Back brought once its zone is rendered anew", async () => {
+        await show(slot(zone(manual("b-1"))));
+        const home = history.state as unknown;
+        await (await press("b-1")).answer(fill("b-1", "opened"));
+        await visit("/feed/2/", "two");
+        history.replaceState(home, "", "/feed/");
+        dispatchEvent(new PopStateEvent("popstate", { state: home }));
+        await flush();
+        expect(text()).toBe("opened");
+        expect(page.gets()).toEqual(["GET /feed/ b-1", "GET /feed/2/"]);
+        await (await refresh()).answer(morph(manual("b-3")));
+        expect(page.gets().slice(2)).toEqual(["GET /feed/ feed", "GET /feed/ b-3"]);
+      });
+    });
   });
 });

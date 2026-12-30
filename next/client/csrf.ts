@@ -95,12 +95,11 @@ export function createCsrf(deps: CsrfDeps): Csrf {
     const { signal } = (controller = new AbortController());
     const mintWith = deps.mint.get() ?? (await deps.mint.load());
     // A chunk that cannot load answers null, since its loader reported it as an asset.
-    const minted =
-      mintWith === undefined
-        ? null
-        : started === epoch
-          ? await mintWith(url, fetch, doc, signal)
-          : undefined;
+    const minted = !mintWith
+      ? null
+      : started === epoch
+        ? await mintWith(url, fetch, doc, signal)
+        : undefined;
     // A token an envelope set while this fetch was in flight is newer and is kept.
     if (started !== epoch) return payload;
     // Cleared, so the next mutation fetches again and a late abort cancels nothing.
@@ -128,14 +127,14 @@ export function createCsrf(deps: CsrfDeps): Csrf {
     const token = readCookie(cookie);
     if (token) return Promise.resolve({ header, token });
     // An aborted caller starts no mint.
-    if (signal?.aborted === true) return bounded(Promise.resolve(payload), signal);
-    if (pending === undefined) {
+    if (signal?.aborted) return bounded(Promise.resolve(payload), signal);
+    if (!pending) {
       waiters = [];
       // mint awaits before it touches pending, so the promise is in place by then.
       pending = mint(url);
     }
     const active = pending;
-    if (signal === undefined) return active;
+    if (!signal) return active;
     waiters.push(signal);
     signal.addEventListener(
       "abort",

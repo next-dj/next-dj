@@ -29,6 +29,7 @@ pytestmark = pytest.mark.django_db
 
 _SEEN = "[GET / q=gro post=0] [gro]"
 _TOKEN = re.compile(r'data-next-token="([^"]+)"')
+_ASKS = re.compile(r'data-next-asks="([^"]+)"')
 _CSRF = re.compile(r'name="csrfmiddlewaretoken" value="([^"]+)"')
 _GATE = "GET /gated/ q=gro post=0"
 
@@ -481,6 +482,20 @@ class TestUrlKwargsOfARenderedPage:
         assert response.status_code == 200
         assert b"late" in response.content
         assert 'value="shelf-7"' in html
+
+    def test_the_boundary_asks_the_same_after_a_get_a_poll_and_an_action(self) -> None:
+        client = NextClient()
+        origin = "/shelf/7/?q=a"
+        answers = (
+            client.get(origin),
+            client.get_zones(origin, "shelf"),
+            client.post_action("mark", {"text": ""}, origin=origin, partial="shelf"),
+            client.get_zones("/shelf/7/?q=b", "shelf"),
+        )
+        asked = [_ASKS.findall(shown(answer)) for answer in answers]
+        assert len(asked[0]) == 1
+        assert asked[:3] == [asked[0]] * 3
+        assert asked[3] != asked[0]
 
 
 class TestAWizardStep:

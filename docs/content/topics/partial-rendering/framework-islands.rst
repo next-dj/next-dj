@@ -109,6 +109,8 @@ With an id the child walk pairs it by hard match, without one it pairs by positi
 
    <div data-chart data-next-keep></div>
 
+A deferred component inside the kept node stays as it is as well, see :ref:`topics-boundaries-loading-zone-reload`.
+
 For a node the runtime should reconcile in some cases and not others, the per-node ``next:morph-element`` event carries a veto.
 The morph fires it only under a target or an ancestor marked ``data-next-morph-events``, as an event per node costs a large patch dearly, so the island root or its zone carries the attribute.
 A listener that calls ``preventDefault`` on it skips the morph of that node and its subtree, which lets a framework apply its own diff while the runtime stays out of the way.
@@ -125,6 +127,8 @@ A custom element, a tag with a hyphen, and any node carrying a shadow root are a
 The morph still syncs their attributes, then stops at the boundary and never enters the children or the shadow tree.
 The attribute sync is the point.
 A server re-render that ships a stale attribute on a custom element overwrites the live one the framework was managing.
+
+A zone inside a ``data-next-keep`` node or a custom element is out of reach of the zone around it, so a ``refresh`` has to name the inner zone to bring it up to date.
 
 Use ``data-next-keep`` for an island whose attributes the framework drives after mount.
 Lean on the built-in custom-element atomicity only when the server attributes and the framework attributes never disagree, for example a web component the server seeds once and never re-authors.

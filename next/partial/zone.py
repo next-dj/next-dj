@@ -17,7 +17,7 @@ from next import djx
 from next.assets.collector import require_bundle
 from next.assets.runtime import RELOAD_CHUNK_KEY
 from next.boundaries.stash import stash_markup, stashing
-from next.conf.durations import MAX_DURATION, parse_duration
+from next.conf.durations import MAX_DURATION_MS, duration_ms
 from next.conf.settings import fail_loudly
 from next.diagnostics import FailureLog
 from next.errors import DurationError
@@ -75,10 +75,9 @@ _RELOAD_KWARG = "reload"
 _DELAY_KWARG = "delay"
 _STASHED: Final = "next.zone.stashed"
 _KWARGS: Final = (_TAG_KWARG, _RELOAD_KWARG, _DELAY_KWARG)
-_MS_PER_SECOND: Final = 1000
 MIN_POLL_MS: Final = 1000
 """The shortest poll interval of a zone in milliseconds."""
-MAX_POLL_MS: Final = MAX_DURATION * _MS_PER_SECOND
+MAX_POLL_MS: Final = MAX_DURATION_MS
 """The longest poll interval of a zone in milliseconds, the longest duration."""
 
 _failures = FailureLog(logging.getLogger(__name__))
@@ -248,7 +247,7 @@ def _resolved_poll(
 
 def _poll_ms(value: object) -> int:
     """Return a poll interval in whole milliseconds, from seconds or a `"5s"` text."""
-    ms = round(parse_duration(value) * _MS_PER_SECOND)
+    ms = duration_ms(value)
     if ms < MIN_POLL_MS:
         msg = f"a poll interval is at least {MIN_POLL_MS}ms, got {ms}ms"
         raise DurationError(msg)
@@ -594,11 +593,10 @@ def _validate_reload(value: str) -> str:
 def _validate_delay(value: str) -> int | None:
     """Return the delay in ms, `None` for the default one, from a duration literal."""
     try:
-        seconds = parse_duration(value)
+        ms = duration_ms(value)
     except DurationError as error:
         msg = f"{{% zone %}} delay= refuses its value, {error}."
         raise TemplateSyntaxError(msg) from error
-    ms = round(seconds * _MS_PER_SECOND)
     return None if ms == DEFAULT_DELAY_MS else ms
 
 

@@ -288,6 +288,8 @@ Reloading a boundary by its token
 
 A client-trip boundary is not run during the page response.
 ``next/defer/trip.py`` mints a token for its wrapper, and the browser sends it back as ``X-Next-Boundary`` or in a form field, as ``CARRIER`` says.
+``asks`` of the same module writes ``data-next-asks`` beside it, a keyed digest of the call site, the component, the props, the path with its kwargs, the permissions, and the whole query.
+The time of issue, the user, and the mode stay out of the digest, so every render of one question carries the same value, see :ref:`topics-boundaries-loading-zone-reload`.
 
 The request is a ``boundary`` kind of the lifecycle, and ``DeferParticipant`` in ``next/defer/lifecycle.py`` claims it.
 The path is short and stops early.

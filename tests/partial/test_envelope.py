@@ -81,16 +81,18 @@ class TestEnvelopeAsDict:
             "errors": {"name": ["required"]},
         }
 
-    def test_csrf_and_request_id_present_only_when_set(self) -> None:
-        envelope = Envelope(version="v1", csrf={"token": "t"}, request_id="r1")
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [("csrf", {"token": "t"}), ("request_id", "r1"), ("rendered", 1798647747907)],
+    )
+    def test_optional_field_travels_only_when_set(
+        self, name: str, value: object
+    ) -> None:
+        envelope = Envelope(version="v1", **{name: value})
         data = envelope.as_dict()
-        assert data["csrf"] == {"token": "t"}
-        assert data["request_id"] == "r1"
-
-    def test_csrf_and_request_id_omitted_by_default(self) -> None:
-        data = Envelope(version="v1").as_dict()
-        assert "csrf" not in data
-        assert "request_id" not in data
+        assert data[name] == value
+        assert Envelope.from_dict(data) == envelope
+        assert name not in Envelope(version="v1").as_dict()
 
 
 class TestPatchReservedKeys:

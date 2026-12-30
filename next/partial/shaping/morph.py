@@ -94,6 +94,7 @@ def morph_form(
     as the runtime drops its answer once the visitor submits the form.
     """
     zone, form = form_zone(request, page_path), outcome.form
+    patches.reading()
     with messages_watched(request, left=checking):
         if zone is not None:
             overrides = bound_overrides(

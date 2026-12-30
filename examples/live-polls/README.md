@@ -12,7 +12,7 @@ A polling app where the results on every open tab refresh the moment someone vot
 | `/polls/<id>/embed/` | The same live chart in a widget with its own bare document shell, linked as "Embed" from the vote page, where the link first opens the snippet to copy as a modal. |
 | `/admin/polls/poll/` | Staff host console for opening or closing a poll and setting its deadline. |
 | `/polls/<id>/stream/` | The topic stream with presence on. Each poll change emits a `next-patches` refresh of `poll-results` and a `poll:votes` event with the updated total, and every change in attendance emits a `next:presence` snapshot. |
-| `POST vote_form` | Atomically increments a choice via `F("votes") + 1`, then morphs the `poll-results` zone and pushes the fresh counts to `window.Next.context.live_results`. A signal receiver publishes the zone refresh and vote-count event after commit. |
+| `POST vote_form` | Atomically increments a choice via `F("votes") + 1`, then morphs the `poll-results` zone and pushes the fresh counts to `window.Next.context.live_results`. A signal receiver publishes the zone refresh, with a one-second window, and the vote-count event after commit. |
 
 Two demo polls live in [`polls/demo.py`](polls/demo.py) and load through `manage.py seed_demo` ("Tabs or spaces?" and "Vim or Emacs?", two choices each) so the index page is never empty once seeded.
 
@@ -36,6 +36,8 @@ A bad choice or a closed poll never reaches the handler. `VoteForm.on_invalid` a
 One rendered page casts one vote. `{% form %}` gives the form a number, so a second click over a slow answer gets the answer of the first and adds nothing. A visitor who goes back and picks another choice from the old page is refused through the same `on_invalid`, and votes again from the page that comes back. A press that arrives while the first one still runs is the one refusal `on_invalid` is not asked about. The page renders the form again for it, and `form.non_field_errors` above the buttons says why. `TestSecondVote` walks each case. This is no limit of votes per person, since every fresh page carries a new number.
 
 Every subscriber receives the refresh and vote-count event. The voter's own tab finds the request id in its echo ring buffer and drops both messages, because its POST already brought the fresh zone. Every other tab executes the `refresh` and re-fetches `poll-results` with its own cookies through the poll page view, so authorization is re-checked per subscriber and the server-rendered bars come back current. The vote-count event updates a screen-reader announcement and carries no chart state.
+
+Votes come in bursts, so the vote refresh is published with `within="1s"`. The first vote makes a watching tab re-fetch at once. The votes that follow inside that second share one GET sent at its end, and the last of them is never dropped. The voter's own tab does not wait, since its POST answer carries the zone. The admin save publishes its refresh without a window, because it is one action of one person. It is fetched at once and covers a vote refresh still waiting.
 
 The fan-out uses `refresh` because each subscriber must load its own authorized HTML and state. The vote response can still pair a zone morph with a `context` patch because it belongs to the submitting request.
 
@@ -200,7 +202,10 @@ def broadcast_vote(action_name="", form=None, request=None, **kwargs):
     if poll is None:
         return
     if request is not None:
-        publish(f"poll:{poll.pk}", Patches(request).refresh(zone="poll-results"))
+        publish(
+            f"poll:{poll.pk}",
+            Patches(request).refresh(zone="poll-results", within="1s"),
+        )
 ```
 
 The `action_dispatched` signal carries the bound form and request. `publish` waits for the transaction to commit, and the builder supplies the echo id automatically. The app does not read request headers or implement broker queues.

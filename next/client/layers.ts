@@ -23,7 +23,8 @@ import {
   pageKey,
   pageOf,
 } from "./protocol";
-import type { Fire, PageUrl, markBusy } from "./protocol";
+import type { Fire, Judged, PageUrl, verdictOf } from "./protocol";
+import type { markBusy } from "./state";
 import type { SendAdapter, WireRequest } from "./wire";
 
 const HEADING = "h1,h2,h3,h4,h5,h6,[role=heading]";
@@ -42,7 +43,7 @@ export function focusIn(dialog: HTMLDialogElement): void {
 export interface LayerCloseEvent {
   // The accept result, absent on a dismiss.
   result?: unknown;
-  // The dismiss reason ("escape", "backdrop", "dialog", server text), absent on accept.
+  // "escape", "backdrop", "dialog", "refused" or a text of the server, absent on accept.
   reason?: string;
   dismiss?: boolean;
 }
@@ -85,7 +86,7 @@ interface Layer {
   // Set once the body has mounted, a close mark before that shows the finished result.
   landed?: boolean;
   // The mark of the dialog, which names the layer in the keys of the wire. The body rides
-  // a queue of that name, so a refresh meanwhile never takes the first paint away.
+  // a queue of that name, so a layer that closes ends it.
   key: string;
   // Drops the held push, so a layer closed before its body reverts it unannounced.
   // Absent when the layer has no history entry of its own.
@@ -101,9 +102,9 @@ export interface LayerDeps {
       zone: string;
       from: Element;
     },
-  ) => Promise<unknown>;
+  ) => Promise<Judged>;
   // Mark comma-joined zone names stale, the zones an accepted layer changed.
-  refresh: (names: string) => unknown;
+  refresh: (names: string) => void;
   // The hand-over of a prefetched layer body, undefined until the prefetch serves it.
   take: (href: PageUrl, zone: string) => SendAdapter | undefined;
   // Abort a queued fetch, so a closed layer drops its body in flight.
@@ -116,6 +117,8 @@ export interface LayerDeps {
   navigation: Navigation;
   // The busy marks of the runtime, whose state a chunk copy of protocol would not share.
   mark: typeof markBusy;
+  // The reading of an outcome, which the runtime holds for every chunk.
+  verdict: typeof verdictOf;
 }
 
 /** The `Next.partial.layers` surface, the runtime's stack over the layers chunk. */
@@ -349,7 +352,7 @@ export function createLayers(deps: LayerDeps): Layers {
       deps.fire("partial:layer-opened", { opener, root });
       if (seed === undefined) settling.push(land);
       else {
-        await deps.fetch({
+        const outcome = await deps.fetch({
           url: seed.url,
           zone: seed.zone,
           from: root,
@@ -359,6 +362,11 @@ export function createLayers(deps: LayerDeps): Layers {
           turn: opener ? "page" : undefined,
           send,
         });
+        const { envelope, error } = outcome;
+        // Nothing asks for the body again, so an overload is as final here as a refusal.
+        const overload = !envelope && error?.kind === "http" && error.status === 429;
+        if (overload || deps.verdict(outcome) === "refusal")
+          return dismissFrom(dialog, "refused");
         if (sharesOwner) layer.committed = true;
         land();
       }

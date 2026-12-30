@@ -24,7 +24,10 @@ The names most pages use
    * - ``Patches(request).morph_zone("name").response()``
      - In an action handler, re-renders a zone and answers with the envelope, or with a ``303`` redirect when the request came without the runtime.
    * - ``Patches(request).refresh(zone="name")``
-     - Asks the browser to fetch the zone again with its own cookies, the operation a realtime ``publish`` carries, see :doc:`sse`.
+     - Asks the browser to fetch the zone again with its own cookies, the operation a realtime ``publish`` carries, see :ref:`topics-partial-rendering-zones-refresh`.
+       ``within="1s"`` lets the refreshes of one zone inside a second share a GET.
+   * - ``Next.partial.refresh("name")``
+     - Asks for the same from a script, with ``{ within: "1s" }`` as the window.
    * - ``is_partial_request(request)``
      - Tells a handler whether the runtime sent the request, so it can answer with a patch or with the page cycle.
 

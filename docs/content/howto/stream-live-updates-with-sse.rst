@@ -75,6 +75,7 @@ After the increment, ``on_valid`` publishes a ``refresh`` of the results zone to
 ``publish`` defers the broker call to ``transaction.on_commit`` by default.
 A subscriber therefore never learns of a change that rolls back.
 Pass ``on_commit=False`` to publish at once, as a worker does that runs its own transaction.
+For votes that come in bursts, ``refresh(zone="poll-results", within="1s")`` lets the votes of one second share a GET in each tab, see :ref:`topics-realtime-window`.
 A project that keeps the publish point out of the form connects a receiver to ``next.forms.signals.action_dispatched`` instead, as :repo:`live-polls <tree/main/examples/live-polls>` does.
 
 The framework validates published envelopes and rejects HTML-bearing operations, form state, assets, and CSRF data.

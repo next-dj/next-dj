@@ -7,7 +7,6 @@ import {
   ATTR_BACK,
   ATTR_BACKS,
   ATTR_BATCH,
-  ATTR_DEFER,
   ATTR_PARAM,
   ATTR_PRUNE,
   ATTR_TARGET,
@@ -20,19 +19,16 @@ import {
   pageOf,
   screenKey,
 } from "./protocol";
-import type { Outcome } from "./wire";
+import type { PageUrl } from "./protocol";
 
-export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend" | "backoff">;
+export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend">;
 
 // The page token a batch of rows came with, null for the first page.
 type Token = string | null | undefined;
 
-export function createMore(
-  { partial, serve, amend, backoff }: MoreHost,
-  listening: AddEventListenerOptions = {},
-): void {
-  // The latest load of each link target still in flight or waiting to retry, so the
-  // link its answer mounts stamps no row ahead of the batch.
+export function createMore({ partial, serve, amend }: MoreHost): void {
+  // The latest load of each link target still in flight, so the link its answer mounts
+  // stamps no row ahead of the batch.
   const loading = new Map<string, object>();
   // The page token each batch of rows came with, read back when pruning moves the
   // "less" link to the oldest batch still on screen.
@@ -59,8 +55,15 @@ export function createMore(
     });
   }
 
-  // Drop whole batches off the top past the limit, keeping the scroll where it was.
-  function prune(zone: Element, list: string, param: string, limit: number): void {
+  // Drop whole batches off the top past the limit, keeping the scroll where it was. The
+  // link to them reads as the pressed one did, whose address stands on the same page.
+  function prune(
+    zone: Element,
+    list: string,
+    param: string,
+    limit: number,
+    pressed: PageUrl,
+  ): void {
     const rows = Array.from(zone.children);
     const stamps = rows.map((row) => row.getAttribute(ATTR_BATCH));
     let cut = 0;
@@ -81,7 +84,7 @@ export function createMore(
       pageOf(zone),
     )?.querySelector<HTMLAnchorElement>("a[href]");
     if (!less || !back) return;
-    const href = asUrl(less.href);
+    const href = asUrl(String(less.getAttribute("href")), pressed);
     if (href === undefined) return;
     href.searchParams.set(param, back);
     href.searchParams.delete(RESTORE_PARAM);
@@ -97,31 +100,14 @@ export function createMore(
   const pages = (target: string, suffix: string): boolean =>
     target === `${listOf(target)},${listOf(target)}${suffix}`;
 
-  // Send until an answer lands, a failure loading again after the backoff of the wire,
-  // which outlasts any overload window the origin opened.
-  async function load(
-    url: string,
-    send: () => Promise<Outcome>,
-    retries: number,
-    may: () => boolean,
-  ): Promise<Outcome> {
-    let outcome = await send();
-    for (let failed = 1; outcome.status === "error" && failed <= retries; failed++) {
-      await new Promise((resolve) => setTimeout(resolve, backoff(url, failed)));
-      if (!may()) break;
-      outcome = await send();
-    }
-    return outcome;
-  }
-
-  serve("page", async (link, request) => {
+  serve("page", async (link, request, send) => {
     const target = request.zone;
     const list = listOf(target);
     const less = pages(target, LESS_SUFFIX);
     const param = link.getAttribute(ATTR_PARAM) ?? "page";
     const token = new URL(request.url).searchParams.get(param);
     if ((!less && !pages(target, MORE_SUFFIX)) || typeof token !== "string")
-      return partial.fetch(request);
+      return send();
     // Read before the send, as the answer may morph this link into the next one.
     const back = link.getAttribute(ATTR_BACK);
     const mode = link.getAttribute(ATTR_URL);
@@ -130,15 +116,8 @@ export function createMore(
     const run = {};
     const key = screenKey(link, target);
     loading.set(key, run);
-    const latest = (): boolean => loading.get(key) === run;
-    // A sentinel that failed loads again, unless it left or a newer load took over.
-    const outcome = await load(
-      request.url,
-      () => partial.fetch(request),
-      link.hasAttribute(ATTR_DEFER) ? 3 : 0,
-      () => !listening.signal?.aborted && link.isConnected && latest(),
-    );
-    if (latest()) loading.delete(key);
+    const outcome = await send();
+    if (loading.get(key) === run) loading.delete(key);
     const zone = zoneOf(list, page);
     if (outcome.status !== "ok" || zone === null) return outcome;
     if (less) {
@@ -153,9 +132,13 @@ export function createMore(
       url.searchParams.set(param, token);
       // The value names the pager, so the server reads back that pager alone.
       url.searchParams.set(RESTORE_PARAM, param);
-      amend(absolute(url), mode === "replace" ? mode : "push");
+      const href = absolute(url);
+      // A layer over the list holds the address bar, which says nothing of the list then.
+      // One in a layer adds no entry, as Back closes the layer.
+      if (partial.layers.rewrite(zone, href))
+        amend(href, mode === "push" && page === document.body ? mode : "replace");
     }
-    if (limit > 0) prune(zone, list, param, limit);
+    if (limit > 0) prune(zone, list, param, limit, request.url);
     return outcome;
   });
 

@@ -112,8 +112,9 @@ class FormMeta:
 class Envelope:
     """A patch envelope carrying ordered ops and protocol meta.
 
-    `csrf`, `request_id` and the `navigation` fields stamp only when set, so the wire
-    shape of every other envelope stays stable.
+    `csrf`, `request_id`, `rendered` and the `navigation` fields stamp only when set, so
+    the wire shape of every other envelope stays stable. `rendered` is the epoch
+    millisecond the reply of an action began to read what it shows.
     """
 
     version: str
@@ -123,6 +124,7 @@ class Envelope:
     csrf: "Mapping[str, Any] | None" = None
     request_id: str | None = None
     navigation: "Mapping[str, Any] | None" = None
+    rendered: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Return the wire form of the envelope as an ordered mapping."""
@@ -136,6 +138,8 @@ class Envelope:
             data[keys.CSRF] = dict(self.csrf)
         if self.request_id is not None:
             data[keys.REQUEST_ID] = self.request_id
+        if self.rendered is not None:
+            data[keys.RENDERED] = self.rendered
         if self.navigation is not None:
             data.update(
                 (key, self.navigation[key])
@@ -160,6 +164,7 @@ class Envelope:
             csrf=data.get(keys.CSRF),
             request_id=data.get(keys.REQUEST_ID),
             navigation=navigation or None,
+            rendered=data.get(keys.RENDERED),
         )
 
 

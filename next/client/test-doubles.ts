@@ -19,27 +19,33 @@ import { createLeaves } from "./leave";
 import type { Leaves, LeavesDeps, SessionStore } from "./leave";
 import { createNavigation } from "./navigation";
 import type { Navigation, NavigationDeps } from "./navigation";
-import type { PartialRequest } from "./partial";
+import { createOrder } from "./order";
+import type { Order, OrderDeps, Place } from "./order";
+import { createPartial } from "./partial";
+import type { PartialAdapters, PartialDeps, PartialRequest } from "./partial";
 import {
   CONTENT_TYPE,
   HEADER_ZONE,
+  NEVER,
+  PROTOCOL,
   REQUEST_TIMEOUT_MS,
   absolute,
   currentUrl,
   fire,
   holding,
-  markBusy,
+  verdictOf,
 } from "./protocol";
 import type { Dispatch, Fire, PageUrl } from "./protocol";
 import type { HistoryHost } from "./router";
 import { createSse } from "./sse";
+import { markBusy } from "./state";
 import { createTriggers } from "./triggers";
 import type { Sent, TriggerDeps, TriggerRequest, Triggers } from "./triggers";
-import { Wire } from "./wire";
+import { Wire, waitOut } from "./wire";
 import { createWebSocketTransport } from "./ws";
 import { createZones } from "./zones";
 import type { VisibilityAdapter } from "./sse";
-import type { Clock, FetchAdapter, Outcome, WireDeps } from "./wire";
+import type { Clock, Errand, FetchAdapter, Outcome, WireDeps } from "./wire";
 
 // A URL as a producer resolves it on the page now, a leading `/` a path on its origin.
 export const resolved = (url: string): PageUrl =>
@@ -61,8 +67,24 @@ export function memorySession(): SessionStore {
   };
 }
 
+// The same store, which takes nothing more once a suite fills it up.
+export function fillingSession(): SessionStore & { fill(): void } {
+  const store = memorySession();
+  let full = false;
+  return {
+    get: (key) => store.get(key),
+    set(key, value) {
+      if (!full) store.set(key, value);
+    },
+    fill() {
+      full = true;
+    },
+  };
+}
+
 const nothing = (): undefined => undefined;
 const no = (): boolean => false;
+const yes = (): boolean => true;
 
 // The fire a module takes, over the recorder a suite reads as the bus.
 export const fireOf =
@@ -117,13 +139,14 @@ export class PlainWire extends Wire {
       echo: { remember: nothing, forget: nothing },
       tunnel: nothing,
       layers: () => basePageOnly(),
+      look: nothing,
       reader: nothing,
       ...over,
     });
   }
 
-  override fetch(request: PartialRequest): Promise<Outcome> {
-    return super.fetch({ ...request, url: resolved(request.url) });
+  override fetch(request: PartialRequest, errand?: Errand): Promise<Outcome> {
+    return super.fetch({ ...request, url: resolved(request.url) }, errand);
   }
 }
 
@@ -202,6 +225,21 @@ export function stubBridge(overrides: Partial<LayerBridge> = {}): LayerBridge {
   };
 }
 
+// The marks of a page with no layer, whose zones no refresh asks about by default.
+export const orderOf = (look: OrderDeps["look"] = nothing): Order =>
+  createOrder({ layers: () => ({ resolveZone: zoneIn }), look });
+
+// The place of an answer that may write everything.
+export const placeOf = (over: Partial<Place> = {}): Place => ({
+  page: false,
+  live: yes,
+  read: nothing,
+  admits: yes,
+  pair: yes,
+  landed: nothing,
+  ...over,
+});
+
 // The applier of a page with no layer, asset, address bar or chunk behind it.
 export function applierOf({
   dev = false,
@@ -228,7 +266,7 @@ export function applierOf({
       loadCss: (_manifest, done) => done(),
       loadJs: nothing,
       stale: no,
-      renew: nothing,
+      renew: no,
     }),
     visit: nothing,
     mount: { run: nothing },
@@ -274,6 +312,7 @@ export const layerSeams = {
   abort: nothing,
   sweep: nothing,
   mark: markBusy,
+  verdict: verdictOf,
 } satisfies Partial<LayerDeps>;
 
 // A modality that only sets and drops the open mark, as the native one does.
@@ -294,18 +333,28 @@ export function patchesAt(url: string, ops: unknown[]): Response {
   return response;
 }
 
+// The header of an answer that is a document and no envelope.
+export const HTML = { "content-type": "text/html" };
+
+// The frames of a streamed answer, the first one naming the protocol it speaks.
+export const sse = (event: string, data: unknown): string =>
+  `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+export const HELLO = sse("hello", { protocol: PROTOCOL, streamed: true });
+
 /** A request a suite answers by hand, each answer settled once its page has taken it. */
 export interface HeldRequest {
   get: string;
+  // The address it is answered from, another one where a redirect led it.
+  url: string;
   headers: Headers;
   body: BodyInit | null | undefined;
   signal: AbortSignal;
   /** Answer an envelope of the ops. */
   answer(...ops: unknown[]): Promise<void>;
-  /** Answer a status with an envelope of the parts, or with a body as it is spelled. */
+  /** Answer a status with an envelope of the parts, or with a body as it is given. */
   reply(
     status: number,
-    wire?: Record<string, unknown> | string,
+    wire?: Record<string, unknown> | string | ReadableStream,
     headers?: Record<string, string>,
   ): Promise<void>;
   fail(error: Error): Promise<void>;
@@ -320,20 +369,21 @@ export function heldFetch(sent: HeldRequest[]): FetchAdapter {
       const headers = new Headers(init.headers);
       const zones = headers.get(HEADER_ZONE) ?? "";
       const reply: HeldRequest["reply"] = (status, wire = {}, extra = {}) => {
-        const text =
-          typeof wire === "string"
+        const body =
+          typeof wire === "string" || wire instanceof ReadableStream
             ? wire
             : JSON.stringify({ version: "v1", ops: [], form: null, ...wire });
-        resolve(
-          new Response(status === 204 ? null : text, {
-            status,
-            headers: { "content-type": CONTENT_TYPE, ...extra },
-          }),
-        );
+        const response = new Response(status === 204 ? null : body, {
+          status,
+          headers: { "content-type": CONTENT_TYPE, ...extra },
+        });
+        Object.defineProperty(response, "url", { value: held.url });
+        resolve(response);
         return flush();
       };
-      sent.push({
+      const held: HeldRequest = {
         get: `${init.method} ${pathname}${search} ${zones}`.trim(),
+        url,
         headers,
         body: init.body,
         signal,
@@ -343,8 +393,178 @@ export function heldFetch(sent: HeldRequest[]): FetchAdapter {
           reject(error);
           return flush();
         },
-      });
+      };
+      sent.push(held);
     });
+}
+
+// A clock that runs its timers in the order of their time as a suite moves it on.
+export function virtualClock(): Clock & {
+  advance(ms: number): Promise<void>;
+  pending(): number;
+} {
+  let time = 0;
+  let handles = 0;
+  const timers = new Map<number, [at: number, run: () => void]>();
+  return {
+    now: () => time,
+    setTimeout(run, ms) {
+      timers.set(++handles, [time + ms, run]);
+      return handles;
+    },
+    clearTimeout: (handle) => void timers.delete(handle),
+    pending: () => timers.size,
+    async advance(ms) {
+      const end = time + ms;
+      for (;;) {
+        const [next] = [...timers].sort((a, b) => a[1][0] - b[1][0]);
+        if (!next || next[1][0] > end) break;
+        timers.delete(next[0]);
+        time = next[1][0];
+        next[1][1]();
+        await flush();
+      }
+      time = end;
+      await flush();
+    },
+  };
+}
+
+// The markup of a zone, and the op that morphs it.
+export const zoneHtml = (name: string, body: string, attrs = ""): string =>
+  `<div data-next-zone="${name}" ${attrs}>${body}</div>`;
+export const zoneOp = (name: string, body: string, attrs = "") => ({
+  op: "morph",
+  target: { zone: name },
+  html: zoneHtml(name, body, attrs),
+});
+
+// The mark that makes the link of a list a sentinel.
+export const VISIBLE = 'data-next-defer="visible"';
+// The link that pages the feed to a number, past the query of a filter when given.
+export const moreHtml = (number: number, attrs = "", query = ""): string =>
+  `<a href="/feed/?${query}page=${number}" data-next-key="feed-more" ${attrs} ` +
+  `data-next-target="feed,feed-more" data-next-merge="append">More</a>`;
+// A list with its link, the ops that write both anew, and those of a batch it loads.
+export const listHtml = (rows: string, link = ""): string =>
+  zoneHtml("feed", rows) + zoneHtml("feed-more", link);
+export const listOps = (rows: string, link = "", attrs = "") => [
+  zoneOp("feed", rows, attrs),
+  { ...zoneOp("feed-more", link), target: { zone: "feed-more", list: "feed" } },
+];
+export const batchOps = (rows: string, link: string) => [
+  { op: "append", target: { zone: "feed" }, html: rows },
+  { op: "append", target: { zone: "feed-more" }, html: link },
+];
+// The form that filters the zones to q=pear, at the address of the page or another one.
+export const filterHtml = (zones = "feed,feed-more", action = "/feed/"): string =>
+  `<form method="get" action="${action}" data-next-target="${zones}">` +
+  '<input name="q" value="pear" data-next-trigger="input"></form>';
+
+/**
+ * The whole runtime over the page on screen, each of its requests held in `sent`.
+ *
+ * Every chunk has loaded but those a suite installs itself over `kernel`.
+ */
+export function livePage(
+  adapters: Partial<PartialAdapters> = {},
+  deps: Partial<PartialDeps> = {},
+) {
+  const sent: HeldRequest[] = [];
+  const loads: string[] = [];
+  const events: { event: string; detail: Record<string, unknown> }[] = [];
+  const views = new Map<Element, (visible: boolean) => void>();
+  const clock = virtualClock();
+  const visibility = manualVisibility();
+  const { partial, kernel } = createPartial({
+    ...chunkModules,
+    dispatch: (event, detail) => void events.push({ event, detail }),
+    mergeContext: nothing,
+    ...deps,
+  });
+  partial._configure({
+    document,
+    clock,
+    visibility,
+    navigate: (href) => void loads.push(href),
+    reload: () => void loads.push("reload"),
+    session: memorySession(),
+    dialog: markingDialog,
+    observer: {
+      observe(el, onView) {
+        views.set(el, onView);
+        return () => void views.delete(el);
+      },
+    },
+    fetch: heldFetch(sent),
+    ...adapters,
+  });
+  const last = (): HeldRequest => sent.reduce((_older, held) => held);
+  // Post an action that names the feed as its zone, or the one given, null for none.
+  const send = (zone: string | null = "feed", url = "/act/"): void =>
+    void partial.fetch({ url, method: "POST", uid: url, zone: zone ?? undefined });
+  return {
+    partial,
+    kernel,
+    sent,
+    loads,
+    views,
+    clock,
+    visibility,
+    show(html: string): void {
+      document.body.innerHTML = html;
+      partial.ready();
+    },
+    text: (name: string) =>
+      document.querySelector(holding("data-next-zone", name))?.textContent,
+    details: (event: string) =>
+      events.filter((fired) => fired.event === event).map(({ detail }) => detail),
+    // A navigation names no method, which the browser reads as a GET.
+    gets: () => sent.map(({ get }) => get.replace("undefined", "GET")),
+    aborted: () => sent.map(({ signal }) => signal.aborted),
+    last,
+    send,
+    // Submit the filter on the page as the Enter key does.
+    async filter(): Promise<void> {
+      for (const form of document.querySelectorAll("form")) submit(form);
+      await flush();
+    },
+    // Show an element to the observer that watches it.
+    async reveal(el: Element): Promise<void> {
+      (views.get(el) as (visible: boolean) => void)(true);
+      await flush();
+    },
+    // Mark zones stale as a frame of a stream does.
+    async refresh(names: string, within?: unknown): Promise<void> {
+      const ops = names.split(",").map((zone) => ({ op: "refresh", zone, within }));
+      partial.apply({ version: "", ops });
+      await flush();
+    },
+    // Answer a request and let what waited for its end go on.
+    async answer(held: HeldRequest, ...ops: unknown[]): Promise<void> {
+      await held.answer(...ops);
+      await clock.advance(1);
+    },
+    // Post an action that names no zone and answer it.
+    async act(...ops: unknown[]): Promise<void> {
+      send(null);
+      await flush();
+      await last().answer(...ops);
+      await clock.advance(1);
+    },
+  };
+}
+
+export type LivePage = ReturnType<typeof livePage>;
+
+// The live page at /feed/, and its end, which puts the address back.
+export function feedPage(...seams: Parameters<typeof livePage>): LivePage {
+  history.replaceState(null, "", "/feed/");
+  return livePage(...seams);
+}
+export function closePage(page: LivePage): void {
+  page.partial._reset();
+  history.replaceState(null, "", "/");
 }
 
 // The triggers of a page with no layer, pager or dev channel. A fetch names as much of
@@ -359,11 +579,18 @@ export function triggersOf({
     dispatch?: Dispatch;
   }): Triggers {
   const doc = over.document ?? document;
+  const { clock = defaultClock(), backoff = () => 0 } = over;
   return createTriggers({
-    fetch: async (request) =>
-      ({ status: "ok", applied: true, ...(await fetch(request)) }) as Outcome,
+    fetch: async (request) => ({
+      status: "ok",
+      applied: true,
+      ...(await fetch(request)),
+    }),
     page: (_link, request) => fetch(request),
     locked: no,
+    backoff,
+    calm: (...wait) => waitOut(clock, backoff, ...wait),
+    order: () => ({ taken: no, shows: () => NEVER, pay: nothing }),
     history: defaultHistory(),
     rewrite: () => true,
     pageUrl: () => currentUrl(doc),
@@ -415,6 +642,9 @@ export function historyHost(over: Partial<HistoryHost> = {}): HistoryHost {
     exchange: vi.fn<HistoryHost["exchange"]>().mockRejectedValue(new Error("offline")),
     arm: vi.fn<HistoryHost["arm"]>(),
     backoff: vi.fn<HistoryHost["backoff"]>().mockReturnValue(0),
+    order: vi.fn<HistoryHost["order"]>(),
+    asked: vi.fn<HistoryHost["asked"]>().mockReturnValue(NEVER),
+    now: vi.fn<HistoryHost["now"]>().mockReturnValue(NEVER),
     move: defaultMove,
     version: vi.fn<HistoryHost["version"]>().mockReturnValue(""),
     parse: vi.fn<HistoryHost["parse"]>(),

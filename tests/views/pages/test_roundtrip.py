@@ -507,7 +507,9 @@ class TestShell:
     ) -> None:
         with _routed(pages):
             html, (card, _boom) = _shell(client, "/home/")
-        assert card["rest"] == ' data-next-state="idle"'
+        assert re.fullmatch(
+            r' data-next-asks="[0-9a-f]{16}" data-next-state="idle"', card["rest"]
+        )
         assert "aria-busy" not in html
         assert "data-next-carrier" not in html
         assert "<i>loading a</i>" in html

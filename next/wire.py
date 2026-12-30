@@ -36,6 +36,9 @@ BOUNDARY_ATTR: Final = "data-next-boundary"
 BOUNDARY_KEY_ATTR: Final = "data-next-boundary-key"
 """The key of the loader call a streamed boundary wrapper stands for."""
 
+ASKS_ATTR: Final = "data-next-asks"
+"""The fingerprint of the question the component of a token wrapper answers."""
+
 SOURCE_ATTR: Final = "data-next-boundary-source"
 """The component or page a failed boundary wrapper was declared in."""
 

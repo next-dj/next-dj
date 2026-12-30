@@ -6,7 +6,7 @@
 
 import { defaultMove } from "./adapters";
 import type { Kernel } from "./kernel";
-import { ORDER_CAPTURE } from "./kernel";
+import { ORDER_CAPTURE, ORDER_YIELD } from "./kernel";
 import { fireRemoved } from "./morph";
 import {
   ATTR_ADOPTED,
@@ -21,9 +21,11 @@ import {
   ATTR_ZONE,
   DEFAULT_DELAY_MS,
   LAYER,
+  addsRows,
   duration,
   holding,
   matching,
+  nameOf,
 } from "./protocol";
 
 const PENDING = `[${ATTR_STATE}=idle],[${ATTR_STATE}=loading]`;
@@ -155,7 +157,7 @@ export function createReload(
   }
 
   function show({ zone, swaps }: Reload): void {
-    const skeleton = stash(String(zone.getAttribute(ATTR_ZONE)));
+    const skeleton = stash(nameOf(zone));
     if (skeleton !== undefined && !held(zone)) {
       swap(swaps, [[zone, skeleton]]);
       return;
@@ -211,13 +213,14 @@ export function createReload(
     const { intent, targets } = (event as CustomEvent<Requested>).detail;
     // An answer that adds rows keeps those on the page, so nothing stands in for them,
     // the loading UI of a reload it took the zone over from included.
-    const adds = intent.merge === "append" || intent.merge === "prepend";
+    const adds = addsRows(intent.merge);
     for (const zone of targets) {
       if (adds) end(reloads, zone);
       if (adds || !zone.matches(LOADS) || reloads.has(zone)) continue;
       const entry: Reload = {
         zone,
-        timer: setTimeout(() => show(entry), delayOf(zone)),
+        // An answer to another request may have filled the zone while the delay ran.
+        timer: setTimeout(() => busy(zone) && show(entry), delayOf(zone)),
         swaps: [],
       };
       reloads.set(zone, entry);
@@ -232,7 +235,7 @@ export function createReload(
   doc.addEventListener("partial:layer-opened", onOpened, listening);
   doc.addEventListener("partial:before-request", onRequest, listening);
   hook("before", ORDER_CAPTURE, ({ boundaries }) => boundaries.forEach(capture));
-  hook("ops", 0, yieldTo);
+  hook("ops", ORDER_YIELD, yieldTo);
   doc.addEventListener(
     "partial:settled",
     () => {

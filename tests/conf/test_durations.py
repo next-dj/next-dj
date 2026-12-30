@@ -1,6 +1,11 @@
 import pytest
 
-from next.conf.durations import MAX_DURATION, parse_duration
+from next.conf.durations import (
+    MAX_DURATION,
+    MAX_DURATION_MS,
+    duration_ms,
+    parse_duration,
+)
 from next.errors import DurationError
 
 
@@ -48,3 +53,13 @@ class TestParseDuration:
 
     def test_the_cap_is_one_day(self) -> None:
         assert MAX_DURATION == 86_400
+        assert MAX_DURATION_MS == duration_ms(MAX_DURATION) == 86_400_000
+
+
+@pytest.mark.parametrize(
+    ("value", "ms"),
+    [(0, 0), (0.25, 250), ("2s", 2000), ("570ms", 570), ("1.0004s", 1000)],
+)
+def test_a_duration_travels_in_whole_milliseconds(value, ms: int) -> None:
+    assert duration_ms(value) == ms
+    assert type(duration_ms(value)) is int

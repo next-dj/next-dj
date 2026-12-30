@@ -27,4 +27,7 @@ function escape(value: string): string {
   return escaped;
 }
 
-Object.assign(globalThis, { CSS: { escape } });
+// A browser reads any value as a string, one off the wire that is none included.
+Object.assign(globalThis, {
+  CSS: { escape: (value: unknown) => escape(String(value)) },
+});

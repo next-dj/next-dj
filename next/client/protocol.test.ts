@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  ATTR_BUSY,
   MAX_TIMEOUT_MS,
   REQUEST_TIMEOUT_MS,
   absolute,
@@ -9,11 +8,8 @@ import {
   asUrl,
   bare,
   duration,
-  isBusy,
   linkUrl,
-  markBusy,
   mime,
-  now,
   pageOf,
   pollInterval,
   requestTimeout,
@@ -21,12 +17,12 @@ import {
   sameOrigin,
   says,
   screenKey,
-  stamp,
-  stamped,
   streaming,
   uid,
+  verdictOf,
   webUrl,
 } from "./protocol";
+import type { Judged } from "./protocol";
 
 describe("requestTimeout", () => {
   it("keeps a timer-range value and zero, which turns the deadline off", () => {
@@ -43,146 +39,50 @@ describe("requestTimeout", () => {
   );
 });
 
-describe("markBusy", () => {
-  const busy = (el: Element): boolean =>
-    el.hasAttribute(ATTR_BUSY) && el.getAttribute("aria-busy") === "true";
-
-  it("marks each element and skips an unresolved one", () => {
-    const zone = document.createElement("div");
-    const release = markBusy([zone, null]);
-    expect(busy(zone)).toBe(true);
-    release();
-    expect(zone.hasAttribute(ATTR_BUSY)).toBe(false);
-    expect(zone.hasAttribute("aria-busy")).toBe(false);
+describe("verdictOf", () => {
+  const applied = false;
+  const http = (status: number): Judged["error"] => ({
+    kind: "http",
+    status,
+    body: "",
   });
+  const envelope = { version: "", ops: [], assets: [], form: null };
 
-  it("keeps the mark until the last overlapping hold is released", () => {
-    const zone = document.createElement("div");
-    const first = markBusy([zone]);
-    const second = markBusy([zone]);
-    first();
-    expect(busy(zone)).toBe(true);
-    second();
-    expect(busy(zone)).toBe(false);
-  });
-
-  it("leaves aria-busy alone for a quiet hold", () => {
-    const zone = document.createElement("div");
-    const release = markBusy([zone], true);
-    expect(zone.hasAttribute(ATTR_BUSY)).toBe(true);
-    expect(zone.hasAttribute("aria-busy")).toBe(false);
-    release();
-    expect(zone.hasAttribute(ATTR_BUSY)).toBe(false);
-  });
-
-  it("releases a hold once however often its releaser runs", () => {
-    const zone = document.createElement("div");
-    const first = markBusy([zone]);
-    const second = markBusy([zone]);
-    first();
-    first();
-    expect(busy(zone)).toBe(true);
-    expect(isBusy(zone)).toBe(true);
-    second();
-    expect(busy(zone)).toBe(false);
-    expect(isBusy(zone)).toBe(false);
-  });
-});
-
-describe("markBusy state", () => {
-  const marks = (el: Element): (string | null)[] => [
-    el.getAttribute("data-next-state"),
-    el.getAttribute("data-next-error"),
-  ];
-
-  function element([state, error]: (string | null)[]): Element {
-    const el = document.createElement("div");
-    if (state) el.setAttribute("data-next-state", state);
-    if (error) el.setAttribute("data-next-error", error);
-    return el;
-  }
-
-  it.each([
-    {
-      found: ["idle", null],
-      during: ["loading", null],
-      fault: null,
-      after: ["ready", null],
-    },
-    {
-      found: [null, null],
-      during: [null, null],
-      fault: null,
-      after: ["ready", null],
-    },
-    {
-      found: ["ready", null],
-      during: ["ready", null],
-      fault: null,
-      after: ["ready", null],
-    },
-    {
-      found: ["ready", null],
-      during: ["ready", null],
-      fault: "network",
-      after: ["error", "network"],
-    },
-    {
-      found: ["error", "timeout"],
-      during: ["loading", null],
-      fault: null,
-      after: ["ready", null],
-    },
-    {
-      found: ["error", "timeout"],
-      during: ["loading", null],
-      fault: undefined,
-      after: ["error", "timeout"],
-    },
-    {
-      found: ["idle", null],
-      during: ["loading", null],
-      fault: undefined,
-      after: ["idle", null],
-    },
-    {
-      found: [null, null],
-      during: [null, null],
-      fault: undefined,
-      after: [null, null],
-    },
-  ])("walks $found to $after on $fault", ({ found, during, fault, after }) => {
-    const el = element(found);
-    const release = markBusy([el]);
-    expect(marks(el)).toEqual(during);
-    release(fault);
-    expect(marks(el)).toEqual(after);
-  });
-
-  it("keeps an error kind the reply wrote while the hold was open", () => {
-    const el = element(["idle", null]);
-    const release = markBusy([el]);
-    el.setAttribute("data-next-error", "forbidden");
-    release(null);
-    expect(marks(el)).toEqual(["error", "forbidden"]);
-  });
-
-  it("writes on the last release, against the state the first hold found", () => {
-    const el = element(["idle", null]);
-    const first = markBusy([el]);
-    const second = markBusy([el]);
-    first("network");
-    expect(marks(el)).toEqual(["loading", null]);
-    second();
-    expect(marks(el)).toEqual(["idle", null]);
-  });
-
-  it("clears a server-sent aria-busy once its loading element settles", () => {
-    const el = element(["loading", null]);
-    el.setAttribute("aria-busy", "true");
-    markBusy([el])(null);
-    expect(el.hasAttribute("aria-busy")).toBe(false);
-    expect(marks(el)).toEqual(["ready", null]);
+  it.each<[verdict: string, name: string, outcome: Judged & { applied: boolean }]>([
+    ["answer", "an envelope", { status: "ok", applied, envelope }],
+    ["answer", "an invalid form", { status: "invalid", applied, envelope }],
+    [
+      "answer",
+      "an envelope of a refusal",
+      { status: "error", applied, envelope, error: http(403) },
+    ],
+    [
+      "answer",
+      "an envelope of an overload",
+      { status: "error", applied, envelope, error: http(429) },
+    ],
+    [
+      "answer",
+      "one the page leaves for",
+      { status: "dropped", applied, leaving: true },
+    ],
+    [
+      "refusal",
+      "one that asks to leave a page that stays",
+      { status: "ok", applied, leaving: false },
+    ],
+    ["refusal", "a bare 403", { status: "error", applied, error: http(403) }],
+    ["silence", "a bare 429", { status: "error", applied, error: http(429) }],
+    ["silence", "a bare 500", { status: "error", applied, error: http(500) }],
+    [
+      "silence",
+      "a lost connection",
+      { status: "error", applied, error: { kind: "network", error: undefined } },
+    ],
+    ["silence", "a chunk that failed", { status: "error", applied }],
+    ["silence", "a request another one replaced", { status: "dropped", applied }],
+  ])("reads as %s %s", (verdict, _name, outcome) => {
+    expect(verdictOf(outcome)).toBe(verdict);
   });
 });
 
@@ -192,12 +92,14 @@ describe("duration", () => {
     ["250ms", 250],
     ["2s", 2000],
     ["15s", 15000],
+    ["0.3s", 300],
+    ["1.5ms", 1.5],
     ["0", 0],
-  ])("reads %s as %i milliseconds", (raw, ms) => {
+  ])("reads %s as %d milliseconds", (raw, ms) => {
     expect(duration(raw)).toBe(ms);
   });
 
-  it.each([[null], [undefined], [""], ["soon"], ["-5"], ["5 s"], ["1.5s"]])(
+  it.each([[null], [undefined], [""], ["soon"], ["-5"], ["5 s"], [".5s"], ["1.s"]])(
     "reads %s as no duration",
     (raw) => {
       expect(duration(raw)).toBeUndefined();
@@ -224,22 +126,6 @@ describe("streaming", () => {
     document.body.setAttribute("data-next-streamed", "");
     expect(streaming(document)).toBe(true);
     document.body.removeAttribute("data-next-streamed");
-  });
-});
-
-describe("stamp", () => {
-  it("dates an element by the latest stamp on it or an ancestor", () => {
-    document.body.innerHTML = '<div id="outer"><p id="inner"></p></div>';
-    const outer = document.getElementById("outer")!;
-    const inner = document.getElementById("inner")!;
-    expect([stamped(inner), stamped(null)]).toEqual([0, 0]);
-    stamp(inner);
-    const first = now();
-    expect(stamped(inner)).toBe(first);
-    stamp(outer);
-    expect(now()).toBe(first + 1);
-    expect([stamped(outer), stamped(inner)]).toEqual([first + 1, first + 1]);
-    document.body.innerHTML = "";
   });
 });
 

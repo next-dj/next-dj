@@ -110,6 +110,8 @@ Topic streams add ``topic``, ``epoch``, and ``seq`` beside ``server_time``, see 
 Authorization stays in the subscriber's view, because the zone GET travels the page's own URL, the same view, the same guards, the same middleware as a full load.
 The stream never broadcasts one user's HTML to another, and the event channel does not have to know who may see what.
 Every tab sends its GET as the event arrives, without a random delay, and :ref:`topics-realtime-cost` explains why the server sheds the burst instead.
+A source that yields many of them passes ``within=`` to ``refresh``, so the events of one window share a GET, see :ref:`topics-realtime-window`.
+:ref:`topics-partial-rendering-zones-refresh` states when a tab waits, asks again, and stops.
 
 The fan-out is built on ``refresh`` rather than a ``context`` patch on purpose.
 A ``context`` patch carries the value of a registered serialize provider, and the builder reads that value from the origin page of the request that creates it.

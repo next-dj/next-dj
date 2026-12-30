@@ -704,9 +704,8 @@ class ComponentNode(ComponentTagNode):
         if perms is None:
             return None
         names = declared_props(info)
-        return TripInput(
-            info, mode, {name: props[name] for name in names if name in props}, perms
-        )
+        given = {name: props[name] for name in names if name in props}
+        return TripInput(info, mode, given, perms, self._call_key())
 
     def _origin(self) -> str:
         origin = getattr(self, "origin", None)
@@ -729,24 +728,29 @@ class ComponentNode(ComponentTagNode):
         timeout = written.timeout if call.timeout is None else call.timeout
         return replace(written, mode=mode, timeout=timeout)
 
+    def _call_key(self) -> str:
+        """Return the key of this call in its template, the same in every render."""
+        known = self._known()
+        if not known.key:
+            known.key = stable_key(self._anchor(), self.index)
+        return known.key
+
     def _site_key(self, context: template.Context) -> str:
         """Return the key of this call site, an included one counted by its render.
 
         A template included twice holds one node, so each render past the first adds
         how many renders of the node came before it in the response.
         """
-        known = self._known()
-        if not known.key:
-            known.key = stable_key(self._anchor(), self.index)
+        key = self._call_key()
         current = context.render_context.template
         if current is None or current is context.template:
-            return known.key
+            return key
         seen = cast("dict[object, int]", context.render_context.dicts[0])
         slot = (_ORDINAL, self)
         count = seen.get(slot, 0)
         seen[slot] = count + 1
         if not count:
-            return known.key
+            return key
         return stable_key(self._anchor(), f"{self.index}.{count}")
 
     def _boundary_key(self, context: template.Context) -> str:

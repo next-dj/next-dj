@@ -1,3 +1,4 @@
+import re
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,7 +15,17 @@ from next.defer.tokens.props import DEFAULT_LIMIT
 from next.defer.trip import claims_for
 from next.testing import boundary_errors
 from next.testing.boundaries import recorded_failures
-from tests.components.sites import HEAD, PROPS, TRIP, ComponentSite, Member
+from tests.components.sites import (
+    HEAD,
+    PROPS,
+    TRIP,
+    ComponentSite,
+    Member,
+    template_engine,
+)
+
+
+_ASKS = re.compile(r'data-next-asks="([0-9a-f]{16})"')
 
 
 class TestClientTrip:
@@ -122,6 +133,65 @@ class TestClientTrip:
         assert "data-next-token" not in html
 
 
+class TestAsks:
+    """The question a wrapper names counts the call site and the props, not the row."""
+
+    _ROWS = (
+        '{% for p in items %}<li data-next-key="{{ forloop.counter }}">'
+        "{% component 'card' x=p %}</li>{% endfor %}"
+    )
+
+    @pytest.mark.parametrize(
+        ("source", "items", "same"),
+        [
+            pytest.param(_ROWS, ["a", "a"], True, id="equal-rows"),
+            pytest.param(_ROWS, ["a", "b"], False, id="other-props"),
+            pytest.param(
+                "{% component 'card' x='a' %}{% component 'card' x='a' %}",
+                [],
+                False,
+                id="other-site",
+            ),
+        ],
+    )
+    def test_two_wrappers_of_one_render(
+        self,
+        site: ComponentSite,
+        request_for,
+        source: str,
+        items: list[str],
+        *,
+        same: bool,
+    ) -> None:
+        site.add("card", "<b>{{ x }}</b>", loading="L", module=TRIP)
+        with deferring(request=request_for(AnonymousUser())):
+            html = site.render(source, items=items)
+        first, second = _ASKS.findall(html)
+        assert (first == second) is same
+
+    def test_an_included_template_asks_the_same_in_every_render(
+        self, site: ComponentSite, request_for
+    ) -> None:
+        site.add("card", "<b>{{ x }}</b>", loading="L", module=TRIP)
+        engine = template_engine(
+            {
+                "page.html": "{% include 'part.html' %}{% include 'part.html' %}",
+                "part.html": "{% component 'card' x='a' %}",
+            },
+            cached=True,
+        )
+        with deferring(request=request_for(AnonymousUser())):
+            html = engine.get_template("page.html").render(Context(site.context()))
+        first, second = _ASKS.findall(html)
+        assert first == second
+
+    def test_a_streamed_call_names_none(self, site: ComponentSite) -> None:
+        site.add("card", "<b>{{ x }}</b>", loading="L", module=TRIP)
+        with deferring():
+            shell = site.render("{% component 'card' x=1 %}")
+        assert "data-next-asks" not in shell
+
+
 class TestPlainRetry:
     """A plain guarded call that declares props retries with a token of its own."""
 
@@ -137,6 +207,7 @@ class TestPlainRetry:
         html = self._failed(site, request_for, PROPS, AnonymousUser())
         assert 'data-next-state="error"' in html
         assert "data-next-token=" in html
+        assert len(_ASKS.findall(html)) == 1
         assert "data-next-boundary-exp" not in html
 
     def test_a_call_whose_rule_passed_carries_the_token(
