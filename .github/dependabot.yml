@@ -41,6 +41,9 @@ updates:
       - dependency-name: "tailwindcss"
         update-types:
           - "version-update:semver-major"
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
     groups:
       npm-monthly:
         patterns:
@@ -48,6 +51,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+      npm-major:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
       npm-security:
         applies-to: security-updates
         patterns:
