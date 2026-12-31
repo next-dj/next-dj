@@ -7,14 +7,17 @@ import pytest
 from asgiref.sync import SyncToAsync
 from django.apps import apps
 from django.conf import settings
+from django.contrib.sessions.models import Session
 from django.core.exceptions import DisallowedRedirect
-from django.db import connection
+from django.db import connection, connections
 from django.db.models import Model
+from django.db.utils import ConnectionHandler
 from django.http import HttpRequest, HttpResponseRedirect
 from django.middleware.csrf import get_token
 from django.template.engine import Engine
 from django.test import override_settings
 from django.utils.encoding import iri_to_uri
+from pytest_django import DjangoDbBlocker
 
 from next import stamps, utils
 from next.bridge.loop import BackgroundLoop, background_loop
@@ -62,6 +65,7 @@ from tests.support import (
 from tests.support.access import restored_declarations
 from tests.support.leaks import Snapshot, collected, leaked, outliving, snapshot
 from tests.support.navigation import layout_tree
+from tests.support.waits import WAIT
 
 
 _REDIRECT_CAP = 16384
@@ -563,3 +567,36 @@ def loop_owner() -> Iterator[BackgroundLoop]:
     held = BackgroundLoop()
     yield held
     held.stop()
+
+
+@pytest.fixture()
+def file_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, django_db_blocker: DjangoDbBlocker
+) -> Iterator[Callable[..., str]]:
+    """Add a database in a file, as closing one in memory keeps its connection open."""
+    alias = "file"
+
+    def add(**options: object) -> str:
+        engine = {"ENGINE": "django.db.backends.sqlite3", "NAME": tmp_path / "db"}
+        added = ConnectionHandler({"default": {**engine, **options}})
+        monkeypatch.setitem(connections.settings, alias, added.settings["default"])
+        with connections[alias].schema_editor() as editor:
+            editor.create_model(Session)
+        return alias
+
+    def forget() -> None:
+        connections[alias].close()
+        del connections[alias]
+
+    with django_db_blocker.unblock():
+        yield add
+        SyncToAsync.single_thread_executor.submit(forget).result(WAIT)
+        forget()
+
+
+@pytest.fixture(params=[0, None], ids=["closed-with-the-request", "persistent"])
+def file_alias(
+    request: pytest.FixtureRequest, file_database: Callable[..., str]
+) -> str:
+    """Return the alias of a file database, once for each age a connection may reach."""
+    return file_database(CONN_MAX_AGE=request.param)

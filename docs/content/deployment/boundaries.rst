@@ -123,6 +123,11 @@ The figure is a ceiling.
 Pool threads start on demand, so the connections open at the peak of load rather than at startup, and a job that outran its deadline keeps its thread and connection until it returns.
 ``PARALLEL`` set to ``False`` keeps every job on the request thread, and a smaller ``MAX_WORKERS`` lowers the ceiling.
 
+A page with deferred components runs the connection check of Django on the request thread as its stream opens, the check a request runs at its start and end.
+It closes a connection that is broken or past ``CONN_MAX_AGE`` and keeps any other for the stream, which ends soon.
+A stream with a job pinned to the request thread skips that check, so the job runs on the connections in the state the view left them.
+An SSE stream of a ``TopicStream`` or a ``PatchEventStream`` closes the connections of its request as it opens, so it does not count here.
+
 ``CONN_MAX_AGE`` decides how long a pool thread keeps a connection.
 At ``0`` the thread closes it after each job, so each boundary pays a new connection.
 Above ``0`` the connection lives until the thread has been idle for ``CONN_IDLE``, which saves the reconnect and makes the ceiling above real.
@@ -196,7 +201,8 @@ A fork hook also resets them in the child, together with the stream slots, the r
 Close the database connections the import opened before the fork, as Django asks of any forking server.
 
 A termination signal stops the server first.
-The server stops accepting requests and lets the running ones finish for its own grace period, and a stream ends by itself within ``DEADLINE`` plus ``WRITE_GRACE``.
+The server stops accepting requests and lets the running ones finish for its own grace period, and a deferred stream ends by itself within ``DEADLINE`` plus ``WRITE_GRACE``.
+An SSE stream of a ``TopicStream`` or a ``PatchEventStream`` does not end by itself, so uvicorn stops under one only once ``--timeout-graceful-shutdown`` passes, see :ref:`deployment-wsgi-asgi`.
 Set the grace period of the server above ``DEADLINE`` plus ``WRITE_GRACE`` plus ``SHUTDOWN_TIMEOUT``, for example ``--graceful-timeout`` of ``gunicorn`` or ``--timeout-graceful-shutdown`` of ``uvicorn``.
 As the interpreter exits, the pool refuses new jobs, fails the queued ones, and gives the running ones ``SHUTDOWN_TIMEOUT`` seconds, then its daemon threads are dropped and the background loop stops.
 A job that outran its deadline and still runs is therefore cut at exit, and its connection closes with the process.
@@ -225,8 +231,14 @@ Both kinds go to ``boundary_token_rejected`` and to ``next.defer``, stale ones a
 
 The runtime and the assets carry versions as well.
 Every partial request sends ``X-Next-Version`` and ``X-Next-Protocol``, and a process that serves another asset version or runtime protocol answers ``409``.
-The client reloads the page once, and the same mismatch on the page that reload produced ends in a ``partial:error`` event instead of a loop, so a stale CDN cannot loop a page.
-A mismatch with another version, or one on a later page the first mismatch spared, reloads again.
+The client loads the page at once, as it does for a stream message or a form answer of another release and for a stream whose server speaks another protocol.
+
+When an old process answers that load, the next sign of the new release fires one ``partial:error`` and starts a timer that loads the page again after half a minute to a minute, and each further old answer doubles the pause up to half an hour.
+So once every process runs the new release, an open page that polls or holds a stream loads it by itself within half an hour of such a sign, and a stale CDN costs the page a few loads an hour.
+The pause is jittered, which parts the pages that met the new release in the same moment.
+
+The first load takes a text the visitor has typed and not sent, while the timer skips a pause that ends over such a text or an open request of the visitor, see :ref:`ref-partial-protocol-loop-guard`.
+A mismatch with another version, or one on a later page the first mismatch spared, loads the page at once again.
 Run ``collectstatic`` before the first process of the new release accepts traffic, and keep the files of the previous release available until the old pages are gone, see :doc:`checklist`.
 
 Rotate ``SECRET_KEY`` in two releases.

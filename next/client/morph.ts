@@ -4,7 +4,15 @@
 
 import { defaultMove } from "./adapters";
 import type { Handover } from "./dirty";
-import { ATTR_BUSY, ATTR_KEEP, ATTR_KEY, ATTR_ZONE, matching } from "./protocol";
+import {
+  ATTR_ACTION,
+  ATTR_BUSY,
+  ATTR_KEEP,
+  ATTR_KEY,
+  ATTR_RECORD,
+  ATTR_ZONE,
+  matching,
+} from "./protocol";
 import { isBusy } from "./state";
 
 /** Whether a morph replaces the target itself or only its children. */
@@ -41,74 +49,74 @@ export interface MorphOptions {
   styled?: boolean | undefined;
 }
 
-type Ctx = Required<Omit<MorphOptions, "mode" | "keyed">> & {
+// Read once ahead of the morph, the ids that vote for each node and the name of each one.
+interface Identities {
   ids: Map<Node, Set<string>>;
-};
+  names: Map<Node, string>;
+}
+
+type Ctx = Required<Omit<MorphOptions, "mode" | "keyed">> &
+  Identities & {
+    // Live in both trees, as an id on one side owns no match and cannot vote.
+    persistent: Set<string>;
+  };
 
 const no = (): boolean => false;
 const nothing = (): void => undefined;
 
 type Keyed = MorphOptions["keyed"];
 
-// Read the id through getAttribute, since the `id` property is subject to DOM
-// clobbering, where an `<input name="id">` shadows form.id.
-function readId(el: Element, keyed: Keyed): string | null {
-  const key = el.getAttribute(ATTR_KEY);
-  if (key !== null) {
-    if (keyed !== undefined && el.getAttribute("id") !== null) keyed(el);
-    return key;
-  }
-  // A zone is known by its name, however many nodes come and go ahead of it. The space
-  // keeps the name apart from every id.
-  const zone = el.getAttribute(ATTR_ZONE);
-  return el.getAttribute("id") ?? (zone === null ? null : ` ${zone}`);
-}
-
-// Build id-sets for one tree in a single pass. Each element's id bubbles into
-// every ancestor's set, so a wrapper without an id still votes through its
-// descendants. Collected ids are also added to the universe for the intersection.
+// Build the id-sets of one side and return every id in it. Each element's id bubbles into
+// every ancestor's set, so a wrapper without an id still votes through its descendants. It
+// stops below a key, a record or a zone, which is known by its name alone, so the ids that
+// every form of a list repeats speak for none of its rows.
+//
+// The server names an element by its key, the action a form posts to and the record it
+// edits, the zone, and the id of a kept node, as page code holds the state of that one.
+// None stands for one of another name. The spaces keep a name apart from every id.
 function collectIds(
-  root: Element,
-  into: Map<Node, Set<string>>,
-  universe: Set<string>,
+  roots: Iterable<Element>,
+  { ids, names }: Identities,
   keyed: Keyed,
-): void {
-  consume(root, root, into, universe, keyed);
-  const tagged = root.querySelectorAll(`[id],[${ATTR_KEY}],[${ATTR_ZONE}]`);
-  for (const el of tagged) {
-    consume(el, root, into, universe, keyed);
-  }
-}
-
-function consume(
-  el: Element,
-  root: Element,
-  into: Map<Node, Set<string>>,
-  universe: Set<string>,
-  keyed: Keyed,
-): void {
-  const id = readId(el, keyed);
-  if (id === null) return;
-  universe.add(id);
-  let node: Element | null = el;
-  while (node) {
-    let set = into.get(node);
-    if (!set) {
-      set = new Set();
-      into.set(node, set);
+): Set<string> {
+  const universe = new Set<string>();
+  const alone = `[${ATTR_KEY}],[${ATTR_RECORD}],[${ATTR_ZONE}]`;
+  const tagged = `[id],[${ATTR_ACTION}],[${ATTR_KEEP}],${alone}`;
+  for (const root of roots)
+    for (const el of matching(root, tagged)) {
+      // Through getAttribute, since the `id` property is subject to DOM clobbering, where
+      // an `<input name="id">` shadows form.id.
+      const own = el.getAttribute("id");
+      const key = el.getAttribute(ATTR_KEY);
+      const action = el.getAttribute(ATTR_ACTION);
+      const record = el.getAttribute(ATTR_RECORD);
+      const zone = el.getAttribute(ATTR_ZONE);
+      const kept = el.hasAttribute(ATTR_KEEP);
+      if (own !== null && key !== null) keyed?.(el);
+      const name = `${key} ${action} ${record} ${zone} ${kept && own}`;
+      const single = key ?? record ?? zone;
+      if (kept || (single ?? action) !== null) {
+        names.set(el, name);
+        universe.add(name);
+      }
+      const known = single === null ? own : name;
+      const id = known ?? name;
+      universe.add(id);
+      let node: Element | null = el;
+      do {
+        ids.set(node, (ids.get(node) ?? new Set()).add(id));
+        // Every row may post to one action or hold a kept node without an id, so such a
+        // name speaks for no element around.
+        node = node === root || known === null ? null : node.parentElement;
+      } while (node && !node.matches(alone));
     }
-    set.add(id);
-    if (node === root) break;
-    node = node.parentElement;
-  }
+  return universe;
 }
 
-// Persistent ids live in both trees, an id on one side owns no match and cannot vote.
-function intersects(ids: Set<string> | undefined, others: Set<string>): boolean {
-  if (!ids) return false;
-  for (const id of ids) {
-    if (others.has(id)) return true;
-  }
+type Ids = Set<string> | undefined;
+
+function intersects(ids: Ids, others: Ids): boolean {
+  if (ids && others) for (const id of ids) if (others.has(id)) return true;
   return false;
 }
 
@@ -128,31 +136,53 @@ export function zonesOver(el: Element | null): Element[] {
   return zones;
 }
 
+// Whether the old node may stand for the new one. Their ids may differ, as the server
+// draws the ids of deferred boundaries anew.
+const pairs = ({ names }: Identities, old: Node, fresh: Node): boolean =>
+  old.nodeName === fresh.nodeName && names.get(old) === names.get(fresh);
+
+// Whether an old node has a name that no new one asks for. It pairs with nothing, and at
+// the pointer it would keep the nodes after it from their pairs.
+function gone({ names, persistent }: Ctx, node: Node): boolean {
+  const name = names.get(node);
+  return name !== undefined && !persistent.has(name);
+}
+
+// Whether an old node ahead of a match only stands in its way, a text, or an element
+// around records of which the answer holds none. A move of the match past it would move
+// every row that follows as well.
+function spent({ ids, persistent }: Ctx, node: Node): boolean {
+  let lost = node.nodeType === 3;
+  for (const id of ids.get(node) ?? []) {
+    if (persistent.has(id)) return false;
+    lost ||= id.includes(" ");
+  }
+  return lost;
+}
+
 // Find a match for one new child. A hard match is searched along the whole scan, a
 // soft match only at the pointer, which is reserved when it carries a persistent id.
 function findMatch(
   ctx: Ctx,
   pointer: Node | null,
   newChild: Node,
-  persistent: Set<string>,
   end: Node | null,
 ): Node | null {
   // A child with no persistent id can only soft match, so a list of id-less rows
   // costs one step per row instead of a scan of every sibling left.
   const ids = ctx.ids.get(newChild);
-  if (ids && intersects(ids, persistent)) {
+  if (intersects(ids, ctx.persistent)) {
     for (let scan = pointer; scan && scan !== end; scan = scan.nextSibling) {
-      // A hard match is two elements of one tag sharing an id.
-      if (scan.nodeName === newChild.nodeName && intersects(ctx.ids.get(scan), ids))
-        return scan;
+      // A hard match is a pair that shares an id. The ids of the new child are walked, as
+      // an old element around a long list holds the names of all its rows.
+      if (intersects(ids, ctx.ids.get(scan)) && pairs(ctx, scan, newChild)) return scan;
     }
   }
-  // A soft match is a pair of one tag, or of one kind of text, the old one without an id
-  // that a hard match may still ask for.
+  // A soft match is a pair at the pointer, whose ids no hard match may still ask for.
   return pointer &&
     pointer !== end &&
-    pointer.nodeName === newChild.nodeName &&
-    !intersects(ctx.ids.get(pointer), persistent)
+    pairs(ctx, pointer, newChild) &&
+    !intersects(ctx.ids.get(pointer), ctx.persistent)
     ? pointer
     : null;
 }
@@ -174,10 +204,14 @@ export function fireRemoved(node: Element): void {
   node.dispatchEvent(new CustomEvent("next:removed", { bubbles: true }));
 }
 
-function discard(ctx: Ctx, node: Node): void {
-  if (ctx.onDiscard(node) === false) return;
-  if (isElement(node)) fireRemoved(node);
-  (node as ChildNode).remove();
+// Take an old node out and return the one after it.
+function discard(ctx: Ctx, node: Node): Node | null {
+  const after = node.nextSibling;
+  if (ctx.onDiscard(node) !== false) {
+    if (isElement(node)) fireRemoved(node);
+    (node as ChildNode).remove();
+  }
+  return after;
 }
 
 // Sync the live value/checked/selected. A typed value stays when the field is active or
@@ -279,27 +313,19 @@ function syncAttributes(ctx: Ctx, oldEl: Element, newEl: Element): void {
 }
 
 // Morph one pair in place, the old node reused and never the new one grafted in.
-function morphNode(
-  ctx: Ctx,
-  oldEl: Element,
-  newEl: Element,
-  persistent: Set<string>,
-): void {
+function morphNode(ctx: Ctx, oldEl: Element, newEl: Element): void {
   if (ctx.beforeNode(oldEl, newEl) === false) return;
   if (!emit(ctx, oldEl, "next:morph-element", { newNode: newEl })) return;
 
-  // A keep node is left untouched so a foreign root mounted into it survives, hard
-  // matched by id or paired by position when the server gives it no stable id.
+  // A keep node is left untouched so a foreign root mounted into it survives.
   if (!oldEl.hasAttribute(ATTR_KEEP)) {
-    // Read ahead of the sync, as one that becomes a kept node takes its first content.
-    const atomic = sealed(oldEl);
     // A checked radio that takes a new name would uncheck the group it enters.
     if (oldEl instanceof HTMLInputElement) oldEl.checked = false;
     syncAttributes(ctx, oldEl, newEl);
     syncLive(ctx, oldEl, newEl);
     // A hyphenated tag or a shadow root is atomic. Only its attributes sync, and the
     // engine never morphs its children or enters the shadow root.
-    if (!atomic) morphChildren(ctx, oldEl, newEl, persistent);
+    if (!sealed(oldEl)) morphChildren(ctx, oldEl, newEl);
   }
   ctx.afterNode(oldEl, newEl);
 }
@@ -310,7 +336,6 @@ function morphChildren(
   ctx: Ctx,
   oldParent: Element,
   newParent: ParentNode,
-  persistent: Set<string>,
   first: Node | null = oldParent.firstChild,
   end: Node | null = null,
 ): void {
@@ -318,34 +343,29 @@ function morphChildren(
   let newChild = newParent.firstChild;
   while (newChild) {
     const next = newChild.nextSibling;
-    const match = findMatch(ctx, pointer, newChild, persistent, end);
+    while (pointer && pointer !== end && gone(ctx, pointer))
+      pointer = discard(ctx, pointer);
+    const match = findMatch(ctx, pointer, newChild, end);
     if (match) {
+      while (pointer && pointer !== match && spent(ctx, pointer))
+        pointer = discard(ctx, pointer);
       if (match === pointer) pointer = match.nextSibling;
       else ctx.move(oldParent, match, pointer);
-      applyMatch(ctx, match, newChild, persistent);
+      applyMatch(ctx, match, newChild);
     }
     // Unmatched, the only path new content takes into the document.
     else if (ctx.beforeNode(null, newChild) !== false)
       oldParent.insertBefore(newChild, pointer);
     newChild = next;
   }
-  while (pointer && pointer !== end) {
-    const after = pointer.nextSibling;
-    discard(ctx, pointer);
-    pointer = after;
-  }
+  while (pointer && pointer !== end) pointer = discard(ctx, pointer);
 }
 
 // A match always shares its new pair's tag, so an atomic element with a changed
 // tag never matches. It is inserted new and the old one discarded, which gives a
 // custom element the correct connected and disconnected callbacks.
-function applyMatch(
-  ctx: Ctx,
-  match: Node,
-  newChild: Node,
-  persistent: Set<string>,
-): void {
-  if (isElement(match)) morphNode(ctx, match, newChild as Element, persistent);
+function applyMatch(ctx: Ctx, match: Node, newChild: Node): void {
+  if (isElement(match)) morphNode(ctx, match, newChild as Element);
   // A text or a comment matches its own kind, only the value is synced.
   else if (match.nodeValue !== newChild.nodeValue) match.nodeValue = newChild.nodeValue;
 }
@@ -368,6 +388,10 @@ function groupKey(el: Control): GroupKey {
   if ("options" in el) return [el, plain(el.name)];
   return [el.name ? el.form : el, `${el.type} ${el.name}`];
 }
+
+// The field of one record, as the keyed rows of a form may repeat a name.
+const label = (el: Element): string =>
+  `${el.closest(`[${ATTR_KEY}]`)?.getAttribute(ATTR_KEY)} ${el.getAttribute("name")}`;
 
 // Index the page in one pass, so holding many boxes costs no scan for each of them.
 function readGroups(controls: Iterable<Control>): (key: GroupKey) => Group {
@@ -406,7 +430,7 @@ function holdChoices(
   const mine = all.filter((el) => isActiveOrDirty(ctx, el) || ctx.isTouched(el));
   if (!mine[0]) return nothing;
   const before = readGroups(all);
-  const names = new Map<Element, string>(all.map((el) => [el, el.name]));
+  const labels = new Map<Element, string>(all.map((el) => [el, label(el)]));
   const held = mine.map((el) => {
     const pinned = isActiveOrDirty(ctx, el);
     const { type, name, value: own } = el;
@@ -433,7 +457,9 @@ function holdChoices(
         // A control that came by this name from another row holds a choice of its own.
         return shared
           ? undefined
-          : peers.find((peer) => list || (names.get(peer) ?? name) === name);
+          : peers.find(
+              (peer) => list || (labels.get(peer) ?? label(peer)) === labels.get(item),
+            );
       };
       const found = kept.flatMap(([item, value, on]): Held[] => {
         const target = find(item, value);
@@ -504,18 +530,11 @@ function prepare(
   olds: Iterable<Element>,
   fresh: Iterable<Element>,
   options: MorphOptions,
-  body: (ctx: Ctx, persistent: Set<string>) => void,
+  body: (ctx: Ctx) => void,
 ): void {
-  const keyed = options.keyed;
-  const ids = new Map<Node, Set<string>>();
-  const oldUniverse = new Set<string>();
-  const newUniverse = new Set<string>();
-  for (const el of olds) collectIds(el, ids, oldUniverse, keyed);
-  for (const el of fresh) collectIds(el, ids, newUniverse, keyed);
-  const persistent = new Set<string>();
-  for (const id of oldUniverse) {
-    if (newUniverse.has(id)) persistent.add(id);
-  }
+  const found: Identities = { ids: new Map(), names: new Map() };
+  const known = collectIds(olds, found, options.keyed);
+  const asked = collectIds(fresh, found, options.keyed);
   const ctx: Ctx = {
     isDirty: no,
     isTouched: no,
@@ -527,16 +546,17 @@ function prepare(
     events: false,
     styled: false,
     ...options,
-    ids,
+    ...found,
+    persistent: new Set([...known].filter((id) => asked.has(id))),
   };
   const snap = snapshotFocus(doc);
   const restoreChoices = holdChoices(ctx, doc, [...olds, ...fresh], snap);
-  body(ctx, persistent);
+  body(ctx);
   restoreChoices();
   restoreFocus(doc, snap);
 }
 
-/** Bring target up to html and return the root, a new node if the root tag changed. */
+/** Bring target up to html and return the root, a new node where the two never pair. */
 export function morph(
   target: Element,
   html: string | Element | DocumentFragment,
@@ -551,12 +571,12 @@ export function morph(
     content instanceof DocumentFragment ? content.firstElementChild : content;
   if (!root) return target;
   let result: Element = target;
-  prepare(target.ownerDocument, [target], [root], options, (ctx, persistent) => {
-    if (target.tagName === root.tagName) {
-      morphNode(ctx, target, root, persistent);
+  prepare(target.ownerDocument, [target], [root], options, (ctx) => {
+    if (pairs(ctx, target, root)) {
+      morphNode(ctx, target, root);
       return;
     }
-    // A changed root tag recreates the node in the target's position.
+    // A root of another tag or name recreates the node in the target's position.
     const parent = target.parentNode;
     if (parent) {
       parent.insertBefore(root, target);
@@ -589,7 +609,7 @@ export function morphRange(
   const [parent, start, end] = bounds;
   const first = start ? start.nextSibling : parent.firstChild;
   const olds = between(bounds);
-  prepare(parent.ownerDocument, olds, content.children, options, (ctx, ids) =>
-    morphChildren(ctx, parent, content, ids, first, end),
+  prepare(parent.ownerDocument, olds, content.children, options, (ctx) =>
+    morphChildren(ctx, parent, content, first, end),
   );
 }

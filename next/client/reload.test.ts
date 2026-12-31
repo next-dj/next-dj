@@ -603,10 +603,9 @@ describe("a zone reload showing loading content", () => {
     expect(byId("b-1").innerHTML).toBe("<p>content</p> tail");
   });
 
-  it("swaps a boundary whose select has no option selected by default", () => {
-    reloading(
-      ready("b-1", "", "<select><option>a</option><option>b</option></select>"),
-    );
+  it.each(["", "multiple"])("swaps one whose %s select names no option", (kind) => {
+    const options = "<option>a</option><option>b</option>";
+    reloading(ready("b-1", "", `<select ${kind}>${options}</select>`));
     live("b-1");
     harness();
     requested("/list/", "z");

@@ -6,8 +6,8 @@ from typing import Any
 import pytest
 from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
-from django.core.exceptions import ImproperlyConfigured
-from django.http import HttpRequest
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
+from django.http import Http404, HttpRequest
 from django.test import Client, override_settings
 from django.urls import include, path, reverse
 from django.utils import timezone
@@ -60,6 +60,18 @@ def keep_everything(message: Message) -> Message:
 
 def name_guest(_user: object, _topic: str) -> dict[str, object]:
     return {"name": "guest"}
+
+
+def forbid(_user: object, _topic: str) -> bool:
+    raise PermissionDenied
+
+
+def hide(_user: object, _topic: str) -> bool:
+    raise Http404
+
+
+def miss(_user: object, _topic: str) -> bool:
+    raise Session.DoesNotExist
 
 
 urlpatterns = [
@@ -219,6 +231,12 @@ def test_refuses_a_topic_the_authorizer_denies() -> None:
     ticket = issue_socket_ticket(
         ("room:1", "poll:1"), authorizer_ref=ROOM_AUTHORIZER_REF
     )
+    _assert_denied(_introspect(_body(ticket)))
+
+
+@pytest.mark.parametrize("authorizer", ["forbid", "hide", "miss"])
+def test_refuses_a_topic_the_authorizer_denies_by_raising(authorizer: str) -> None:
+    ticket = issue_socket_ticket(("room:1",), authorizer_ref=f"{__name__}.{authorizer}")
     _assert_denied(_introspect(_body(ticket)))
 
 

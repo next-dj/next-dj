@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable
 
 import pytest
@@ -12,10 +13,11 @@ from django.contrib.auth import get_user_model
 from django.db import DatabaseError, InterfaceError, transaction
 
 from next.bridge.workers import WorkerPool, Workers, default_size, shared_pool
+from next.testing import ManualClock
 from tests.support.connections import Connection, Connections, fake_thread_connections
 from tests.support.pools import blocked
 from tests.support.starts import Request, held, spied_starts
-from tests.support.waits import WAIT
+from tests.support.waits import WAIT, until
 
 
 _marked: contextvars.ContextVar[str] = contextvars.ContextVar("marked")
@@ -204,6 +206,163 @@ def test_a_thread_whose_call_raised_a_base_exception_serves_on(
     assert executor.submit(threading.current_thread).result(WAIT).is_alive()
     executor.shutdown()
     assert ("raised an interrupt" in caplog.text) is logged
+
+
+def _live(name: str) -> int:
+    return sum(thread.name.startswith(name) for thread in threading.enumerate())
+
+
+class TestPatience:
+    """A call past the patience of its pool leaves its slot to the calls that wait."""
+
+    def test_a_call_runs_beside_the_ones_past_the_patience(
+        self, connections: Connections
+    ) -> None:
+        gate, started = threading.Event(), threading.Barrier(3)
+        held = [Connection(), Connection()]
+
+        def hang(connection: Connection) -> bool:
+            connections.hold(connection)
+            started.wait(WAIT)
+            return gate.wait(WAIT)
+
+        executor = Workers(2, "beside", patience=5)
+        try:
+            with ManualClock() as clock:
+                for connection in held:
+                    executor.submit(hang, connection)
+                started.wait(WAIT)
+                early = executor.submit(int, "1")
+                clock.advance(4.9)
+                late = executor.submit(int, "2")
+                assert (early.done(), late.done()) == (False, False)
+                clock.advance(0.1)
+                assert executor.submit(int, "3").result(WAIT) == 3
+                assert (early.result(WAIT), late.result(WAIT)) == (1, 2)
+                assert _live("beside-") == 4
+                until(lambda: executor._idle._value == 2)
+                gate.set()
+                until(lambda: _live("beside-") == 2)
+                assert all(each.closed.is_set() for each in held)
+                assert [executor.submit(int, "4").result(WAIT) for _ in "ab"] == [4, 4]
+        finally:
+            gate.set()
+            executor.shutdown()
+
+    def test_the_pool_grows_to_twice_its_size_at_most(self) -> None:
+        gate = threading.Event()
+        executor = Workers(2, "twice", patience=5)
+        try:
+            with ManualClock() as clock:
+                for _ in range(2):
+                    blocked(executor, gate)
+                    blocked(executor, gate)
+                    clock.advance(5)
+                starved = executor.submit(int, "1")
+                assert _live("twice-") == 4
+                assert not starved.done()
+                gate.set()
+                assert starved.result(WAIT) == 1
+                until(lambda: _live("twice-") == 2)
+        finally:
+            gate.set()
+            executor.shutdown()
+
+    def test_hanging_calls_below_twice_the_size_leave_the_others_served(self) -> None:
+        gate = threading.Event()
+        begun: list[int] = []
+
+        def hang(number: int) -> bool:
+            begun.append(number)
+            return gate.wait(WAIT)
+
+        executor = Workers(3, "crowd", patience=5)
+        try:
+            with ManualClock() as clock:
+                for number in range(5):
+                    executor.submit(hang, number)
+                until(lambda: len(begun) == 3)
+                clock.advance(5)
+                assert executor.submit(int, "1").result(WAIT) == 1
+                assert executor.submit(int, "2").result(WAIT) == 2
+                assert _live("crowd-") == 6
+        finally:
+            gate.set()
+            executor.shutdown()
+
+    def test_a_burst_leaves_no_thread_counted_as_idle(self) -> None:
+        gate = threading.Event()
+        executor = Workers(2, "burst", patience=5)
+        try:
+            with ManualClock() as clock:
+                for call in [executor.submit(int, "1") for _ in range(20)]:
+                    call.result(WAIT)
+                for _ in range(2):
+                    blocked(executor, gate)
+                clock.advance(5)
+                assert executor.submit(int, "2").result(WAIT / 5) == 2
+        finally:
+            gate.set()
+            executor.shutdown()
+
+    def test_a_call_queued_as_a_thread_comes_free_finds_none_idle_after_it(
+        self,
+    ) -> None:
+        gate, counting = threading.Event(), threading.Event()
+
+        class Slow(threading.Semaphore):
+            """Give a submit the time to come between the look and the count."""
+
+            def release(self, n: int = 1) -> None:
+                counting.set()
+                time.sleep(0.05)
+                super().release(n)
+
+        executor = Workers(1, "window", patience=5)
+        executor._idle = Slow(0)
+        try:
+            with ManualClock() as clock:
+                executor.submit(int, "1").result(WAIT)
+                assert counting.wait(WAIT)
+                blocked(executor, gate)
+                clock.advance(5)
+                assert executor.submit(int, "2").result(WAIT / 5) == 2
+        finally:
+            gate.set()
+            executor.shutdown()
+
+    def test_a_thread_that_comes_free_takes_the_call_that_waits(self) -> None:
+        first, second = threading.Event(), threading.Event()
+        executor = Workers(1, "free", patience=5)
+        try:
+            with ManualClock() as clock:
+                blocked(executor, first)
+                clock.advance(5)
+                blocked(executor, second)
+                queued = executor.submit(int, "1")
+                assert not queued.done()
+                first.set()
+                assert queued.result(WAIT / 5) == 1
+                until(lambda: _live("free-") == 1)
+        finally:
+            first.set()
+            second.set()
+            executor.shutdown()
+
+    def test_a_pool_without_a_patience_keeps_its_size(self) -> None:
+        gate = threading.Event()
+        executor = Workers(1, "plain")
+        try:
+            with ManualClock() as clock:
+                blocked(executor, gate)
+                clock.advance(3600)
+                queued = executor.submit(int, "1")
+                assert (_live("plain-"), queued.done()) == (1, False)
+                gate.set()
+                assert queued.result(WAIT) == 1
+        finally:
+            gate.set()
+            executor.shutdown()
 
 
 @pytest.mark.parametrize("drop", ["reset", "forget"])

@@ -211,12 +211,12 @@ class PartialStream(EventWriter[bytes]):
         return self._opening
 
     @override
-    def _announce_opened(self) -> None:
+    def _open(self) -> None:
         """Start the stream as its body begins, sending `page_stream_opened`."""
         start(self._events.life)
 
     @override
-    async def _aannounce_opened(self) -> None:
+    async def _aopen(self) -> None:
         """Start the stream as its body begins on the server loop."""
         await astart(self._events.life)
 

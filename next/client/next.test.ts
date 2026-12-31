@@ -7,6 +7,8 @@ import "./entries/stream";
 import "./entries/ws";
 import "./entries/csrf";
 import "./entries/zones";
+import type { Transport } from "./stream";
+import { playedTransport, resolved } from "./test-doubles";
 
 interface Consent {
   get(): Readonly<Record<string, boolean>>;
@@ -32,7 +34,7 @@ interface NextStatic {
       fetch?: (input: string, init: RequestInit) => Promise<Response>;
       navigate?: (url: string) => void;
       reload?: () => void;
-      source?: { open(url: string): { close(): void } };
+      transports?: Transport[];
     }): void;
     stream: { scan(root: ParentNode): void };
     _reset(): void;
@@ -306,20 +308,12 @@ describe("window.Next", () => {
   });
 
   it("opens a stream through the module the stream chunk lands", () => {
-    const opened: string[] = [];
+    const { adapter, opened } = playedTransport();
     win.Next._init({});
-    win.Next.partial._configure({
-      document,
-      source: {
-        open: (url) => {
-          opened.push(url);
-          return { close: () => undefined };
-        },
-      },
-    });
+    win.Next.partial._configure({ document, transports: [adapter] });
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     win.Next.partial.stream.scan(document);
-    expect(opened).toEqual(["/stream/"]);
+    expect(opened.map(({ url }) => url)).toEqual([resolved("/stream/")]);
     expect(document.querySelector("script")).toBeNull();
     document.body.innerHTML = "";
     win.Next.partial._reset();
@@ -364,7 +358,7 @@ describe("the release handshake", () => {
 
   it("boots on a payload naming the protocol of this runtime", () => {
     const reload = vi.fn();
-    sessionStorage.setItem(LEFT, "1\nrelease");
+    sessionStorage.setItem(LEFT, "1\n0\nrelease");
     win.Next.partial._configure({ reload });
     win.Next._init({ $protocol: 2 });
     expect(sessionStorage.getItem(LEFT)).toBe("");
@@ -376,25 +370,25 @@ describe("the release handshake", () => {
     win.Next.partial._configure({ reload });
     win.Next._init({ $protocol: 3 });
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(sessionStorage.getItem(LEFT)).toBe("1\nrelease");
+    expect(sessionStorage.getItem(LEFT)).toBe("1\n0\nrelease");
   });
 
   it("reports instead of reloading on the page that reload produced", () => {
     const reload = vi.fn();
     const errors = vi.fn();
-    sessionStorage.setItem(LEFT, "1\nrelease");
+    sessionStorage.setItem(LEFT, "1\n0\nrelease");
     win.Next.partial._configure({ reload });
     const off = win.Next.on("partial:error", errors);
     win.Next._init({ $protocol: 3 });
     off();
     expect(reload).not.toHaveBeenCalled();
     expect(errors).toHaveBeenCalledTimes(1);
-    expect(sessionStorage.getItem(LEFT)).toBe("0\nrelease");
+    expect(sessionStorage.getItem(LEFT)).toBe("0\n0\nrelease");
   });
 
   it("asserts nothing for a payload that names no protocol", () => {
     const reload = vi.fn();
-    sessionStorage.setItem(LEFT, "1\nrelease");
+    sessionStorage.setItem(LEFT, "1\n0\nrelease");
     win.Next.partial._configure({ reload });
     win.Next._init({});
     expect(reload).not.toHaveBeenCalled();

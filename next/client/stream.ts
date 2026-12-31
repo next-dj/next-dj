@@ -1,4 +1,5 @@
-// The transport-neutral stream layer owns cursors, resync, events, and visibility.
+// The transport-neutral stream layer owns the life of a connection, its cursors, its
+// events, the resync and the visibility. A transport only carries the stream.
 
 import { defaultVisibility } from "./adapters";
 import {
@@ -6,61 +7,112 @@ import {
   ATTR_ZONE,
   ECHO_LIMIT,
   EPOCH,
+  MAX_PAUSE,
+  MAX_TOPICS,
   PROTOCOL,
+  REQUEST_TIMEOUT_MS,
   SEQ,
   SERVER_TIME,
   TOPIC,
   asString,
+  asUrl,
   holding,
   isRecord,
   matching,
   nameOf,
   pageOf,
+  resolveUrl,
   zonesIn,
 } from "./protocol";
 import type { ApplyOptions } from "./apply";
-import type { Fire, PartialError } from "./protocol";
+import type { Fields } from "./frames";
+import type { Fire, PartialError, Verdict } from "./protocol";
+import type { FetchAdapter, Wire } from "./wire";
 
 // A shorter flip re-GETs nothing for a stream that cannot tell what it missed, so
 // flicking between tabs does not storm the server.
 const RESUME_REVALIDATE_MS = 3000;
-// The server refuses a subscribe frame whose cursor names more topics than this.
-const MAX_CURSOR = 64;
-// The placeholder control before a real socket exists, and the lasting control of
-// a connection registered while paused whose socket resume opens.
-const NOOP: TransportControl = { close: () => undefined };
+// A line that carried the stream for so long worked, so its end is no failure in a row.
+const SETTLED_MS = 5000;
+// The heartbeats a server may miss before its silence ends the line.
+const MISSED_BEATS = 2.5;
+// The ceiling of the growing pause, a lower one than that of a request.
+const PAUSE_CAP_MS = 30_000;
+// The ceiling of a pause the server names, and the time to the trial of a transport.
+const LONGEST_MS = MAX_PAUSE * 1000;
+// The lines in a row a transport may lose before the next one carries the stream.
+const MAX_VAIN = 3;
 const STREAM_SELECTOR = `[${ATTR_STREAM}]`;
 
 /** A patches frame body, raw text for the parse hook or an already decoded object. */
 export type PatchesData = string | Record<string, unknown>;
 
-/** The handle returned by a transport and closed on teardown. */
-export interface TransportControl {
-  close(): void;
-  // The transport actually carrying the stream, when it differs from the named one.
-  readonly transport?: string | undefined;
+/** How a pipe ended, the evidence its transport has and nothing it concludes. */
+export interface End {
+  // An answer is an end in order, a refusal the last word, silence anything else.
+  verdict: Verdict;
+  // The ms to stay away, named by the server or a share of the time it named for a
+  // crowd. Absent for a loss no one explained.
+  retry?: number | undefined;
+  // The word the server gave with a refusal.
+  code?: string | undefined;
+  // The address answered and the transport lost the stream, which speaks against it.
+  vain?: boolean;
 }
 
-/** Messages a transport delivers to the shared stream protocol. */
+/** What the page has seen of a stream, handed to every pipe that carries it. */
+export interface Position extends Fields {
+  topics: Map<string, Cursor>;
+  /** The place on each topic as the server reads it, in a frame and a header alike. */
+  seen(): Record<string, { epoch: string; seq: number }>;
+}
+
+/** Start a position at the places an earlier stream reached. */
+export const positionAt = (topics: Iterable<[string, Cursor]> = []): Position => ({
+  topics: new Map(topics),
+  seen() {
+    return Object.fromEntries(
+      Array.from(this.topics, ([topic, [epoch, seq]]) => [topic, { epoch, seq }]),
+    );
+  },
+});
+
+/** One connection of a transport, which opens once and ends once. */
+export interface Pipe {
+  // Let go of it past the replies it owes, or at once where it is known dead.
+  close(dead?: boolean): void;
+  // Ask the server for a sign of life now, the pipe ending without one.
+  probe?(): void;
+}
+
+/** What a pipe tells the owner of the connection. */
 export interface TransportSink {
+  // The server granted the stream ahead of its hello, with a sign of life each beat.
+  open(this: void, beat: number): void;
+  // A sign of life, a frame or a bare byte.
+  alive(this: void): void;
   patches(this: void, data: PatchesData): void;
   hello(this: void, data: string): void;
   skip(this: void, data: string): void;
-  // A terminal frame, the server denied or revoked access and the stream stays closed.
-  end(this: void, data: string): void;
   clock(this: void, serverTime: unknown): void;
-  opened(this: void): void;
-  closed(this: void, reason: "fatal" | "transient"): void;
+  ended(this: void, end: End): void;
 }
 
-/** A transport owns framing and connection setup, while stream state stays shared. */
+/** A way to carry a stream, which neither returns nor gives up on its own. */
 export interface Transport {
   readonly name: string;
-  open(
-    url: string,
-    sink: TransportSink,
-    cursor?: ReadonlyMap<string, Readonly<Cursor>>,
-  ): TransportControl;
+  open(url: string, sink: TransportSink, position: Position): Pipe;
+  // Forget what the server granted, as the visitor is another one now.
+  renew?(): void;
+}
+
+/** The seams every transport asks through, those of the wire. */
+export interface AskDeps {
+  fetch?: FetchAdapter | undefined;
+  origin: string;
+  // Its clock, which every span of a stream is measured by, and what takes the pause an
+  // overload names, shared by every request of the page.
+  wire: Pick<Wire, "now" | "heed">;
 }
 
 /** The visibility seam over document.visibilityState and visibilitychange. */
@@ -78,14 +130,16 @@ export interface StreamDeps {
   refresh: (names: string) => void;
   fire: Fire;
   document?: Document;
-  transport: Transport;
+  // The best one first, each next one asked where the one before it does not carry.
+  transports: readonly Transport[];
+  // The clock of the page and its pauses, the one a server named, the growing one of a
+  // loss, and the whole window of an overload.
+  wire: Pick<Wire, "now" | "named" | "grown" | "backoff">;
   visibility?: VisibilityAdapter;
   // The address of the page a container is on.
   pageUrl: (el: Element) => string;
-  // The monotonic clock the resume gate reads to measure the hidden span.
-  now?: () => number;
-  // Told when a hello names another wire protocol, the runtime then reloads once.
-  release?: (current: boolean) => void;
+  // Told of each hello of another wire protocol, whose owner loads the page for it.
+  release?: (() => void) | undefined;
 }
 
 /** The bridge handle, scanned per apply and fed own request ids by the wire. */
@@ -96,6 +150,8 @@ export interface Stream {
   remember(id: string): void;
   // Drop the id of a mutation that got no reply, re-GETting if its echo was dropped.
   forget(id: string): void;
+  // Ask anew for what the server granted or refused, as the visitor is another one now.
+  renew(): void;
   size(): number;
   /** Estimate server epoch time in milliseconds from recent stream frames. */
   now(): number;
@@ -113,19 +169,46 @@ export interface Stream {
   _reset(): void;
 }
 
-export type StreamFactory = (deps: StreamDeps) => Stream;
-
 // A counter that starts again gets a new epoch, so a seq is unique only per epoch.
 export type Cursor = [epoch: string, seq: number];
 
+/** A pipe as its owner holds it. */
+interface Line {
+  pipe?: Pipe | undefined;
+  rung: number;
+  // The ms between two signs of life, above zero only where the server promised them.
+  beat: number;
+  heard: number;
+  // When the server granted it, absent until then.
+  since?: number;
+  // Where a trial began, as the line beside it goes on from there.
+  from?: Position["topics"];
+}
+
+/** Where a container stands, the text of its address and the path of its page. */
+type Stand = readonly [raw: string, path: string];
+
 interface Connection {
+  // The absolute address, resolved on the page of the container that opened it.
   url: string;
-  control: TransportControl;
   state: "connecting" | "open" | "closed";
-  // The stream containers, whose page the stream belongs to. The last one closes it.
-  owners: Set<Element>;
-  cursor: Map<string, Cursor>;
-  // Set once this socket's hello lands, so a frame is known to follow the live cursor.
+  // The stream belongs to the page of the first container, and the last one closes it.
+  owners: Map<Element, Stand>;
+  position: Position;
+  // The place of its transport in the list, past the last one once the server refused.
+  rung: number;
+  // The line asked or live, absent through a pause.
+  line?: Line | undefined;
+  // The first transport on trial, while the line carries the stream.
+  trial?: Line | undefined;
+  // The end of the pause or the next look for a sign of life, and the next trial.
+  timer?: ReturnType<typeof setTimeout>;
+  retrial?: ReturnType<typeof setTimeout>;
+  // The ends since a line settled or a trial took over, and those that speak against
+  // the first transport among them.
+  failures: number;
+  vain: number;
+  // Set once this line's hello lands, so a frame is known to follow the live cursor.
   live?: boolean;
   // The tab was hidden past the threshold and no hello has landed since.
   away: boolean;
@@ -156,26 +239,34 @@ function isSeq(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
+// Set the newest entry of a map that holds so many at most. Re-inserting keeps the map
+// in recency order, so its first key is the oldest.
+function keep<V>(map: Map<string, V>, key: string, value: V, most: number): void {
+  map.delete(key);
+  map.set(key, value);
+  for (const oldest of map.keys()) if (map.size > most) map.delete(oldest);
+}
+
 /** Build the transport-independent stream state machine. */
 export function createStream(deps: StreamDeps): Stream {
   const doc = deps.document ?? document;
-  const transport = deps.transport;
+  const { wire, transports } = deps;
   const visibility = deps.visibility ?? defaultVisibility();
-  const now = deps.now ?? (() => Date.now());
   // Keyed by url so a re-scan of a re-inserted container opens no second stream.
   const connections = new Map<string, Connection>();
+  // The place each container left its last stream at, where its next address goes on.
+  const left = new WeakMap<Element, [path: string, topics: Position["topics"]]>();
   // A ring of the last ECHO_LIMIT own ids, true once an echo was dropped for the id.
-  // A Map keeps insertion order, so its first key is the oldest.
   const echo = new Map<string, boolean>();
-  // A tab loaded in the background starts paused, so its first show opens the sockets.
+  // A tab loaded in the background starts paused, so its first show opens the pipes.
   let paused = visibility.hidden();
   // The clock at the last pause, so resume measures the hidden span.
-  let pausedAt = paused ? now() : 0;
+  let pausedAt = paused ? wire.now() : 0;
   let detachVisibility: (() => void) | null = null;
   const offsets: number[] = [];
   const listeners = new Set<Listener>();
   let currentMeta: StreamMeta | undefined;
-  const observer = new MutationObserver(prune);
+  const observer = new MutationObserver(() => prune());
   observer.observe(doc.documentElement, { childList: true, subtree: true });
 
   function offset(): number {
@@ -187,10 +278,12 @@ export function createStream(deps: StreamDeps): Stream {
   }
 
   function sampleTime(serverTime: unknown): void {
-    if (typeof serverTime !== "number" || !Number.isFinite(serverTime)) return;
-    offsets.push(serverTime - now());
+    if (!Number.isFinite(serverTime)) return;
+    offsets.push((serverTime as number) - Date.now());
     if (offsets.length > 5) offsets.shift();
   }
+
+  const serverNow = (): number => Date.now() + offset();
 
   function setState(
     connection: Connection,
@@ -199,16 +292,15 @@ export function createStream(deps: StreamDeps): Stream {
   ): void {
     if (connection.state === state) return;
     connection.state = state;
+    const { url } = connection;
+    const own = doc.location.origin;
     deps.fire("next:stream-state", {
-      url: connection.url,
-      transport: connection.control.transport ?? transport.name,
+      // The path alone on the origin of the page, as an address in markup reads.
+      url: url.startsWith(`${own}/`) ? url.slice(own.length) : url,
+      transport: transports[connection.rung]?.name,
       state,
       code,
     });
-  }
-
-  function isCurrent(connection: Connection): boolean {
-    return connections.get(connection.url) === connection;
   }
 
   // The page of a stream, read as it is needed, since a filter can change its query. A
@@ -216,8 +308,8 @@ export function createStream(deps: StreamDeps): Stream {
   // layer and the page under it may share one stream, and a zone both hold changes on the
   // last page that subscribed.
   function contextOf({ owners }: Connection): ApplyOptions & { page: Element } {
-    const { value: first } = owners.values().next() as IteratorYieldResult<Element>;
-    const pages = [...owners].map(pageOf).reverse();
+    const { value: first } = owners.keys().next() as IteratorYieldResult<Element>;
+    const pages = [...owners.keys()].map(pageOf).reverse();
     return {
       page: pageOf(first),
       owner: deps.pageUrl(first),
@@ -231,21 +323,171 @@ export function createStream(deps: StreamDeps): Stream {
     };
   }
 
-  function detachConnection(connection: Connection, code?: string): void {
-    connection.control.close();
-    setState(connection, "closed", code);
-    connections.delete(connection.url);
+  // Let go of both lines of a connection and of whatever it waits for.
+  function hang(connection: Connection): void {
+    clearTimeout(connection.timer);
+    clearTimeout(connection.retrial);
+    const { line, trial } = connection;
+    connection.line = connection.trial = undefined;
+    line?.pipe?.close();
+    trial?.pipe?.close();
   }
 
   // Drop the containers that left the document or name another stream now, and close a
-  // connection with its last one.
-  function prune(): void {
+  // connection with its last one. One with a relative address may name another one by
+  // its page alone, which only a scan tells, as the page moves ahead of its markup.
+  function prune(found?: ReadonlyMap<Element, string>): void {
     for (const connection of connections.values()) {
-      const { owners, url } = connection;
-      for (const el of owners)
-        if (!el.isConnected || streamUrl(el) !== url) owners.delete(el);
-      if (owners.size === 0) detachConnection(connection);
+      const { owners, position, url } = connection;
+      for (const [el, [raw, path]] of owners)
+        if (!el.isConnected || rawOf(el) !== raw || (found?.get(el) ?? url) !== url) {
+          owners.delete(el);
+          left.set(el, [path, new Map(position.topics)]);
+        }
+      if (owners.size > 0) continue;
+      hang(connection);
+      setState(connection, "closed");
+      connections.delete(url);
     }
+  }
+
+  const refused = (connection: Connection): boolean => !transports[connection.rung];
+
+  // Ask for the stream, once a pause the server named to any request is over.
+  function dial(connection: Connection): void {
+    clearTimeout(connection.timer);
+    setState(connection, "connecting");
+    const hold = wire.named();
+    if (hold > 0) connection.timer = setTimeout(dial, hold, connection);
+    else {
+      const line: Line = { rung: connection.rung, beat: 0, heard: wire.now() };
+      connection.live = false;
+      connection.line = line;
+      // An ask no one answers ends by itself, whatever deadline the page set.
+      connection.timer = setTimeout(lose, REQUEST_TIMEOUT_MS, connection, line);
+      ask(connection, line);
+    }
+  }
+
+  // Open one pipe. What comes of it counts only while the connection holds its line.
+  function ask(connection: Connection, line: Line): void {
+    const held =
+      <T>(handle: (value: T) => void) =>
+      (value: T): void => {
+        if (connection.line === line || connection.trial === line) handle(value);
+      };
+    line.pipe = transports[line.rung]?.open(
+      connection.url,
+      {
+        open: held((beat: number) => granted(connection, line, beat)),
+        alive: held<void>(() => (line.heard = wire.now())),
+        patches: held((data: PatchesData) => onFrame(connection, data)),
+        hello: held((data: string) => onHello(connection, line, data)),
+        skip: held((data: string) => onSkip(connection, data)),
+        clock: held(sampleTime),
+        ended: held((end: End) => ended(connection, line, end)),
+      },
+      connection.position,
+    );
+  }
+
+  // Take the stream the server granted, a line on trial in place of the one beside it.
+  function granted(connection: Connection, line: Line, beat: number): void {
+    if (connection.trial === line) {
+      connection.trial = undefined;
+      hang(connection);
+      connection.line = line;
+      connection.rung = line.rung;
+      connection.failures = connection.vain = 0;
+      // The stream was open, and the event still names the transport it is on now.
+      connection.state = "connecting";
+    }
+    clearTimeout(connection.timer);
+    line.beat = beat;
+    line.since = line.heard = wire.now();
+    setState(connection, "open");
+    listen(connection, line);
+  }
+
+  // A line that promised signs of life and gives none is dead, whatever it reports.
+  function listen(connection: Connection, line: Line): void {
+    if (!(line.beat > 0)) return;
+    const rest = line.heard + line.beat * MISSED_BEATS - wire.now();
+    if (rest > 0) connection.timer = setTimeout(listen, rest, connection, line);
+    else lose(connection, line);
+  }
+
+  function lose(connection: Connection, line: Line): void {
+    ended(connection, line, { verdict: "silence" }, true);
+  }
+
+  // Try the first transport beside the one in use, once nothing holds the page back.
+  function retry(connection: Connection, ms = LONGEST_MS): void {
+    connection.retrial = setTimeout(() => {
+      const hold = wire.backoff();
+      if (hold > 0) {
+        retry(connection, hold);
+        return;
+      }
+      const from = new Map(connection.position.topics);
+      connection.trial = { rung: 0, beat: 0, heard: 0, from };
+      ask(connection, connection.trial);
+    }, ms);
+  }
+
+  // The one place that reads an end as the next transport, a pause or the last word.
+  function ended(connection: Connection, line: Line, end: End, dead?: boolean): void {
+    line.pipe?.close(dead);
+    if (connection.trial === line) {
+      connection.trial = undefined;
+      retry(connection);
+      return;
+    }
+    clearTimeout(connection.timer);
+    connection.line = undefined;
+    const { verdict, retry: named, code, vain } = end;
+    const { since, rung } = line;
+    const settled = since !== undefined && wire.now() - since >= SETTLED_MS;
+    if (settled || (verdict === "answer" && connection.live)) connection.failures = 0;
+    connection.failures += 1;
+    if (!settled) connection.vain += vain ? 1 : 0;
+    else if (rung === 0) connection.vain = 0;
+    const final = verdict === "refusal";
+    if ((final || connection.vain >= MAX_VAIN) && transports[rung + 1]) {
+      connection.rung = rung + 1;
+      if (!final) retry(connection);
+      dial(connection);
+      return;
+    }
+    if (final) {
+      refuse(connection, code);
+      return;
+    }
+    setState(connection, "connecting");
+    const { failures } = connection;
+    // The time the server named is the least. The growing pause joins it from the second
+    // end in a row, or where no time was named.
+    const alone = named !== undefined && failures < 2;
+    const wait = Math.max(named ?? 0, alone ? 0 : wire.grown(failures, PAUSE_CAP_MS));
+    connection.timer = setTimeout(dial, Math.min(wait, LONGEST_MS), connection);
+  }
+
+  // The word of the server is final for the page, so the connection stays to keep it.
+  function refuse(connection: Connection, code?: string): void {
+    hang(connection);
+    setState(connection, "closed", code);
+    connection.rung = transports.length;
+    deps.fire("partial:error", {
+      kind: "network",
+      error: code ?? null,
+    } satisfies PartialError);
+  }
+
+  // Ask from the first transport with a clean count, a hidden page once it shows.
+  function restart(connection: Connection): void {
+    hang(connection);
+    connection.rung = connection.failures = connection.vain = 0;
+    if (!paused) dial(connection);
   }
 
   // The lost messages may have named any zone, so all of them are stale, or those of
@@ -265,9 +507,9 @@ export function createStream(deps: StreamDeps): Stream {
     epoch: string,
     seq: number,
   ): boolean {
-    const previous = connection.cursor.get(topic);
+    const previous = connection.position.topics.get(topic);
     if (previous?.[0] === epoch && seq <= previous[1]) return false;
-    track(connection, topic, [epoch, seq]);
+    keep(connection.position.topics, topic, [epoch, seq], MAX_TOPICS);
     const restarted =
       previous !== undefined && previous[0] !== epoch && previous[0] !== "";
     // A topic idle past the replay TTL restarts at seq 1, all of it seen live.
@@ -275,19 +517,6 @@ export function createStream(deps: StreamDeps): Stream {
     if (previous !== undefined && !adopted && (seq > previous[1] + 1 || restarted))
       resync([{ topic, from: previous[1], to: seq }]);
     return true;
-  }
-
-  // Re-inserting keeps the map in recency order, so the oldest topic goes first.
-  function track(connection: Connection, topic: string, position: Cursor): void {
-    const cursor = connection.cursor;
-    cursor.delete(topic);
-    cursor.set(topic, position);
-    if (cursor.size <= MAX_CURSOR) return;
-    // Insertion order makes the first key the oldest.
-    for (const oldest of cursor.keys()) {
-      cursor.delete(oldest);
-      break;
-    }
   }
 
   function control(data: string): Record<string, unknown> | undefined {
@@ -305,22 +534,26 @@ export function createStream(deps: StreamDeps): Stream {
     return isRecord(raw) ? raw : undefined;
   }
 
-  function onHello(connection: Connection, data: string): void {
+  function onHello(connection: Connection, line: Line, data: string): void {
     const raw = control(data);
     if (raw === undefined) return;
-    // A server of another release speaks frames this runtime may misread.
+    // A server of another release speaks frames this runtime may misread. The page asks
+    // to load for it, and while it stays the stream waits for one it understands.
     if (raw.protocol !== PROTOCOL) {
-      detachConnection(connection, "protocol");
-      deps.release?.(false);
+      ended(connection, line, { verdict: "silence" });
+      deps.release?.();
       return;
     }
+    if (line.since === undefined)
+      granted(connection, line, Number(raw.heartbeat) * 1000);
     connection.live = true;
     sampleTime(raw[SERVER_TIME]);
     const topics = raw.topics;
     if (!isRecord(topics)) return;
     // A hello lists every granted topic, so a cursor for any other is dead weight.
-    for (const topic of connection.cursor.keys())
-      if (!Object.hasOwn(topics, topic)) connection.cursor.delete(topic);
+    const cursor = connection.position.topics;
+    for (const topic of cursor.keys())
+      if (!Object.hasOwn(topics, topic)) cursor.delete(topic);
     const gaps: Gap[] = [];
     let missed = false;
     for (const [topic, position] of Object.entries(topics)) {
@@ -328,14 +561,21 @@ export function createStream(deps: StreamDeps): Stream {
       const seq = position[SEQ];
       if (!isSeq(seq)) continue;
       const epoch = asString(position[EPOCH]) ?? "";
-      const previous = connection.cursor.get(topic);
-      if (previous?.[0] === epoch && previous[1] === seq) {
+      const previous = cursor.get(topic);
+      // The line a trial ran beside may have brought more than this hello knows of. Any
+      // other place ahead of it is one the broker lost, and the hello is the truth.
+      const began = line.from?.get(topic);
+      const least = began?.[0] === epoch ? began[1] : 0;
+      if (
+        previous?.[0] === epoch &&
+        (previous[1] === seq || (line.from && previous[1] > seq && seq >= least))
+      ) {
         // An idle topic reads as never published once its replay TTL passes, so its
         // equal position hides a message that came and expired while the tab was away.
         missed ||= connection.away && epoch === "";
         continue;
       }
-      track(connection, topic, [epoch, seq]);
+      keep(cursor, topic, [epoch, seq], MAX_TOPICS);
       missed ||= previous !== undefined;
       if (previous !== undefined || seq > 0)
         gaps.push({ topic, from: previous?.[1] ?? 0, to: seq });
@@ -353,17 +593,6 @@ export function createStream(deps: StreamDeps): Stream {
     const seq = raw?.[SEQ];
     if (topic !== undefined && isSeq(seq))
       advance(connection, topic, asString(raw?.[EPOCH]) ?? "", seq);
-  }
-
-  function remember(id: string): void {
-    // Re-inserting renews the id, so its newest use decides its age.
-    echo.delete(id);
-    echo.set(id, false);
-    if (echo.size <= ECHO_LIMIT) return;
-    for (const oldest of echo.keys()) {
-      echo.delete(oldest);
-      break;
-    }
   }
 
   function isEcho(id: string | undefined): boolean {
@@ -416,12 +645,11 @@ export function createStream(deps: StreamDeps): Stream {
           epoch,
           seq: isSeq(seq) ? seq : undefined,
           serverTime:
-            typeof raw[SERVER_TIME] === "number" ? raw[SERVER_TIME] : now() + offset(),
+            typeof raw[SERVER_TIME] === "number" ? raw[SERVER_TIME] : serverNow(),
         };
         try {
           for (const op of Array.isArray(raw.ops) ? raw.ops : []) {
-            if (!isRecord(op) || op.op !== "event" || typeof op.name !== "string")
-              continue;
+            if (!isRecord(op) || op.op !== "event") continue;
             const detail = isRecord(op.detail) ? op.detail : {};
             for (const listener of listeners) {
               if (listener.topic === topic && listener.name === op.name) {
@@ -445,79 +673,79 @@ export function createStream(deps: StreamDeps): Stream {
     deps.apply(raw, context);
   }
 
-  // A fatal error evicts the connection and fires partial:error once, a transient one
-  // is left to the native reconnect so no toast spins on every retry.
-  function onError(connection: Connection, code?: string): void {
-    detachConnection(connection, code);
-    deps.fire("partial:error", {
-      kind: "network",
-      error: code ?? null,
-    } satisfies PartialError);
-  }
-
-  // Open a stream for its containers, a paused predecessor handing over its cursor.
-  function openConnection(
-    url: string,
-    owners: Iterable<Element>,
-    cursor?: Map<string, Cursor>,
-    away = false,
-  ): void {
-    const connection: Connection = {
-      url,
-      control: NOOP,
-      state: "closed",
-      owners: new Set(owners),
-      cursor: new Map(cursor),
-      away,
-    };
-    connections.set(url, connection);
-    // A container scanned while hidden registers but defers its socket to resume.
-    if (paused) return;
-    setState(connection, "connecting");
-    const live =
-      <T>(handle: (value: T) => void) =>
-      (value: T): void => {
-        if (!paused && isCurrent(connection)) handle(value);
-      };
-    connection.control = transport.open(
-      url,
-      {
-        patches: live((data: PatchesData) => onFrame(connection, data)),
-        hello: live((data: string) => onHello(connection, data)),
-        skip: live((data: string) => onSkip(connection, data)),
-        end: live((data: string) => onError(connection, asString(control(data)?.code))),
-        clock: live(sampleTime),
-        opened: live<void>(() => {
-          connection.live = false;
-          setState(connection, "open");
-        }),
-        closed: live((reason: "fatal" | "transient") => {
-          if (reason === "fatal") onError(connection);
-          else setState(connection, "connecting");
-        }),
-      },
-      connection.cursor,
-    );
-  }
-
   // An element the stream selector matched carries the attribute.
-  function streamUrl(el: Element): string {
+  function rawOf(el: Element): string {
     return String(el.getAttribute(ATTR_STREAM));
   }
 
+  // The path of the page a container is on, as a filter changes its query in place.
+  function pathOf(el: Element): string {
+    return deps.pageUrl(el).replace(/[?#].*/s, "");
+  }
+
+  // The address of a container on its page, which holds while a layer over that page
+  // moved the address bar. A base element of the document stands for every page of it.
+  function urlOf(el: Element): string {
+    const { baseURI, URL: shown } = doc;
+    const page = baseURI === shown ? resolveUrl(deps.pageUrl(el), doc) : baseURI;
+    return asUrl(rawOf(el), page)?.href ?? rawOf(el);
+  }
+
+  // Let a container share the stream of its address, false where there is none. A
+  // refusal holds for the pages it was given to, so another page asks again.
+  function join(el: Element, url: string): boolean {
+    const known = connections.get(url);
+    if (!known) return false;
+    const path = pathOf(el);
+    const told = [...known.owners.values()].some(([, page]) => page === path);
+    known.owners.set(el, [rawOf(el), path]);
+    if (refused(known) && !told) restart(known);
+    return true;
+  }
+
   function scan(root: ParentNode): void {
-    prune();
-    for (const el of matching(root, STREAM_SELECTOR)) {
-      // A container a patch removed while the chunk was loading opens no stream.
-      if (!el.isConnected) continue;
-      const url = streamUrl(el);
-      if (url === "") continue;
-      const existing = connections.get(url);
-      if (existing !== undefined) {
-        existing.owners.add(el);
-        continue;
+    // A container a patch removed while the chunk was loading opens no stream.
+    const found = new Map(
+      matching(root, STREAM_SELECTOR)
+        .filter((el) => el.isConnected && rawOf(el) !== "")
+        .map((el) => [el, urlOf(el)]),
+    );
+    // Joined ahead of the prune, so a container in place of its twin keeps the stream.
+    const fresh = [...found].filter(([el, url]) => !join(el, url));
+    prune(found);
+    for (const [el, url] of fresh) {
+      if (join(el, url)) continue;
+      const path = pathOf(el);
+      const [at, topics] = left.get(el) ?? [];
+      const connection: Connection = {
+        url,
+        state: "closed",
+        owners: new Map([[el, [rawOf(el), path]]]),
+        position: positionAt(at === path ? topics : undefined),
+        rung: 0,
+        failures: 0,
+        vain: 0,
+        away: false,
+      };
+      connections.set(connection.url, connection);
+      restart(connection);
+    }
+  }
+
+  // The network is back, so a pause is over and so is an ask it may have lost. A live
+  // line has to give a sign, and one that cannot opens again from its position.
+  function online(): void {
+    for (const connection of connections.values()) {
+      const { line, position } = connection;
+      if (paused || refused(connection)) continue;
+      const pipe = line?.pipe;
+      if (line?.since !== undefined) {
+        pipe?.probe?.();
+        if (pipe?.probe || position.topics.size === 0) continue;
       }
-      openConnection(url, [el]);
+      connection.line = undefined;
+      pipe?.close(true);
+      dial(connection);
     }
   }
 
@@ -525,9 +753,9 @@ export function createStream(deps: StreamDeps): Stream {
   function pause(): void {
     if (paused) return;
     paused = true;
-    pausedAt = now();
+    pausedAt = wire.now();
     for (const connection of connections.values()) {
-      connection.control.close();
+      hang(connection);
       setState(connection, "closed");
     }
   }
@@ -536,28 +764,37 @@ export function createStream(deps: StreamDeps): Stream {
   // from its hello what it missed. One without a cursor cannot, so past the threshold
   // the zones re-GET. A tab hidden again before the hello stays away.
   function resume(): void {
-    // A second visible event must not reopen live sockets over the open ones.
+    // A second visible event must not reopen live pipes over the open ones.
     if (!paused) return;
     paused = false;
-    const revalidate = now() - pausedAt >= RESUME_REVALIDATE_MS;
-    const pending = [...connections.values()];
-    connections.clear();
-    for (const { url, owners, cursor, away } of pending)
-      openConnection(url, owners, cursor, revalidate || away);
-    if (revalidate && pending.some(({ cursor }) => cursor.size === 0)) resync([]);
+    const revalidate = wire.now() - pausedAt >= RESUME_REVALIDATE_MS;
+    const asleep = [...connections.values()].filter((held) => !refused(held));
+    for (const connection of asleep) {
+      connection.away ||= revalidate;
+      restart(connection);
+    }
+    if (revalidate && asleep.some(({ position }) => position.topics.size === 0))
+      resync([]);
   }
 
   detachVisibility = visibility.onChange(() => {
     if (visibility.hidden()) pause();
     else resume();
   });
+  addEventListener("online", online);
 
   const exposed = {
     scan,
-    remember,
+    remember: (id) => keep(echo, id, false, ECHO_LIMIT),
     forget,
+    renew() {
+      for (const transport of transports) transport.renew?.();
+      // What the last visitor was refused may be granted to this one.
+      for (const connection of connections.values())
+        if (refused(connection)) restart(connection);
+    },
     size: () => connections.size,
-    now: () => now() + offset(),
+    now: serverNow,
     offset,
     on(topic, name, callback) {
       const listener = { topic, name, callback };
@@ -569,7 +806,8 @@ export function createStream(deps: StreamDeps): Stream {
 
   TEST: {
     exposed._reset = () => {
-      for (const connection of connections.values()) connection.control.close();
+      for (const connection of connections.values()) hang(connection);
+      removeEventListener("online", online);
       connections.clear();
       observer.disconnect();
       echo.clear();

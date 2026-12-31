@@ -42,8 +42,13 @@ import type { LeavesDeps, SessionStore } from "./leave";
 import { submitZones } from "./submit";
 import { createTriggers } from "./triggers";
 import type { ConfirmAdapter, IntersectionAdapter, PageRequest } from "./triggers";
-import type { EventSourceAdapter, Sse, SseFactory, VisibilityAdapter } from "./sse";
-import type { SocketTransport, WebSocketAdapter, WsTransportFactory } from "./ws";
+import type { Sse, SseFactory, VisibilityAdapter } from "./sse";
+import type {
+  SocketTransport,
+  WebSocketAdapter,
+  WsTransportDeps,
+  WsTransportFactory,
+} from "./ws";
 import { createCsrf } from "./csrf";
 import type { Csrf, CsrfMint } from "./csrf";
 import type { LazyModule } from "./chunks";
@@ -84,7 +89,7 @@ import {
 } from "./protocol";
 import type { Diagnostics, Dispatch, Fire, PageUrl, WireTransport } from "./protocol";
 import { isBusy, markBusy, now, rested } from "./state";
-import type { StreamMeta } from "./stream";
+import type { StreamMeta, Transport } from "./stream";
 import type { ZonesFactory } from "./zones";
 
 // The ms of a refresh window. The server takes the same texts, each with a unit, from one
@@ -135,12 +140,12 @@ export interface PartialAdapters {
   session?: SessionStore;
   confirm?: ConfirmAdapter;
   cssTimeoutMs?: number;
-  source?: EventSourceAdapter;
+  transports?: readonly Transport[];
   websocket?: WebSocketAdapter;
   visibility?: VisibilityAdapter;
 }
 
-export type StreamSurface = Sse & {
+export type StreamSurface = Omit<Sse, "renew"> & {
   send(
     topic: string,
     name: string,
@@ -261,7 +266,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   let leaves = createLeaves(leavesDeps());
   let assets = createAssets(assetsDeps());
   let history: HistoryAdapter = defaultHistory();
-  const rotated = (token: string | undefined): void => wsTransport?.renew(token);
+  const rotated = (token: string | undefined): void => bridge?.renew(token);
   let csrf: Csrf = createCsrf({ mint: deps.csrf, rotated });
   let navigation = createNavigation(navigationDeps());
   let layers = createStack(stackDeps());
@@ -362,7 +367,7 @@ export function createPartial(deps: PartialDeps): Runtime {
     triggers.refresh(names, within);
   }
 
-  // The seams of the wire, for the layers, the triggers and the chunks alike.
+  // The seams of the wire, for the modules composed here and the chunks.
   function calm(...wait: Parameters<Wire["calm"]>): Promise<boolean> {
     return wire.calm(...wait);
   }
@@ -394,6 +399,8 @@ export function createPartial(deps: PartialDeps): Runtime {
       session: defaultSession(),
       ...adapters,
       timeout,
+      backoff,
+      unsaved: dirty.unsaved,
     };
   }
 
@@ -500,21 +507,16 @@ export function createPartial(deps: PartialDeps): Runtime {
   }
 
   function sseDeps(adapters?: PartialAdapters) {
-    const { websocket: socket, ...streamAdapters } = adapters ?? {};
     const contentType = realtime()?.content_type ?? CONTENT_TYPE;
-    const wsFactory = deps.ws?.get();
+    const wsFactory = socketFirst() ? deps.ws?.get() : undefined;
     return {
-      ...streamAdapters,
+      ...adapters,
       websocket:
         wsFactory &&
-        ((options: Parameters<WsTransportFactory>[0]) =>
-          (wsTransport = wsFactory({
-            ...options,
-            fetch: adapters?.fetch,
-            socket,
-            token: csrf.current()?.token,
-          }))),
-      useWebSocket: socketFirst(),
+        ((ask: WsTransportDeps) =>
+          (wsTransport = wsFactory({ ...ask, socket: adapters?.websocket }))),
+      wire,
+      token: csrf.current()?.token,
       // A stream event carries no dirty snapshot, so the server value wins.
       apply: (raw: unknown, options: ApplyOptions) => void applier.apply(raw, options),
       parse: (body: string) => wire.parseStream(contentType, body),
@@ -523,7 +525,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       // A pop moves the address bar before its page lands, and a frame that names that
       // address would pass for the answer of the pop.
       pageUrl: (el: Element) => navigation.left() ?? pageUrl(el),
-      release: (current: boolean) => assets.release(current),
+      release: assets.release,
     };
   }
 
@@ -541,10 +543,10 @@ export function createPartial(deps: PartialDeps): Runtime {
       version: () => assets.version(),
       timeout,
       csrf,
-      dirtySnapshot: () => dirty.snapshot(),
+      dirty,
+      renew: assets.renew,
       echo: stream,
-      tunnel: (target: string, init: RequestInit, header?: string) =>
-        wsTransport?.http(target, init, header),
+      tunnel: (...sent) => wsTransport?.http(...sent),
       layers: () => layers,
       look: (zone?: Element) => triggers.look(zone),
       reader: () => (deps.context().$stream === true ? handlers.read : undefined),
@@ -700,7 +702,7 @@ export function createPartial(deps: PartialDeps): Runtime {
     leaving: () => leaves.leaving(),
     once: (...load) => leaves.once(...load),
     touched: () => dirty.snapshot(),
-    release: (current) => assets.release(current),
+    release: () => assets.release(),
     watch: (el, send) => triggers.watch(el, send),
     fallbacks: new WeakMap(),
     diagnostics: readDiagnostics,
@@ -761,6 +763,8 @@ export function createPartial(deps: PartialDeps): Runtime {
       triggers._reset();
       assets._reset();
       stream._reset();
+      bridge = undefined;
+      wsTransport = undefined;
       mounts.length = 0;
       readies.length = 0;
       mounted = false;

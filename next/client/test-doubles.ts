@@ -39,12 +39,13 @@ import type { Dispatch, Fire, PageUrl } from "./protocol";
 import type { HistoryHost } from "./router";
 import { createSse } from "./sse";
 import { markBusy } from "./state";
+import type { Position, Transport, TransportSink } from "./stream";
 import { createTriggers } from "./triggers";
 import type { Sent, TriggerDeps, TriggerRequest, Triggers } from "./triggers";
 import { Wire, waitOut } from "./wire";
 import { createWebSocketTransport } from "./ws";
 import { createZones } from "./zones";
-import type { VisibilityAdapter } from "./sse";
+import type { SseDeps, VisibilityAdapter } from "./sse";
 import type { Clock, Errand, FetchAdapter, Outcome, WireDeps } from "./wire";
 
 // A URL as a producer resolves it on the page now, a leading `/` a path on its origin.
@@ -100,6 +101,8 @@ export function leavesOf(over: Partial<LeavesDeps> = {}): Leaves {
     reload: nothing,
     session: memorySession(),
     timeout: () => -1,
+    backoff: (_attempt, cap) => cap,
+    unsaved: no,
     ...over,
   });
 }
@@ -135,7 +138,8 @@ export class PlainWire extends Wire {
       leaves: leavesOf(),
       mutation: nothing,
       version: () => "",
-      dirtySnapshot: () => 0,
+      dirty: { snapshot: () => 0, sent: nothing },
+      renew: yes,
       echo: { remember: nothing, forget: nothing },
       tunnel: nothing,
       layers: () => basePageOnly(),
@@ -206,6 +210,59 @@ export function manualVisibility(): VisibilityAdapter & {
     },
   };
 }
+
+/** A pipe a suite plays by hand, over the sink its owner gave it. */
+export interface PlayedPipe {
+  url: string;
+  position: Position;
+  sink: TransportSink;
+  closed: boolean;
+  open(): void;
+  message(data: string): void;
+  // A control frame by the name an event stream gives it.
+  control(name: string, data: string): void;
+}
+
+// A transport that answers nothing by itself, with every pipe it opened.
+export function playedTransport(name = "sse"): {
+  adapter: Transport;
+  opened: PlayedPipe[];
+} {
+  const opened: PlayedPipe[] = [];
+  const adapter: Transport = {
+    name,
+    open(url, sink, position) {
+      const pipe: PlayedPipe = {
+        url,
+        position,
+        sink,
+        closed: false,
+        open: () => sink.open(0),
+        message: (data) => sink.patches(data),
+        control(event, data) {
+          if (event === "next-hello") sink.hello(data);
+          else if (event === "next-skip") sink.skip(data);
+        },
+      };
+      opened.push(pipe);
+      return { close: () => void (pipe.closed = true) };
+    },
+  };
+  return { adapter, opened };
+}
+
+const noPause = (): number => 0;
+
+// What a transport and the owner of a stream ask of the wire, all of it at rest.
+export const streamSeams = {
+  wire: {
+    now: () => performance.now(),
+    heed: nothing,
+    named: noPause,
+    grown: noPause,
+    backoff: noPause,
+  },
+} satisfies Partial<SseDeps>;
 
 // The lookup of a page with no layer, the first match of the document.
 export const selectorIn: LayerBridge["resolveSelector"] = (selector) =>

@@ -142,8 +142,10 @@ A stream enters the subscription first, reads the positions second, replays what
 A message published after the subscription appears in the iterator and may also be counted in the positions or replayed, which the client treats as a duplicate rather than as a gap.
 A subscription that cannot guarantee delivery any more, after a reconnect or an unanswered liveness ping, raises ``BrokerConnectionError`` from its iterator.
 A backend also translates its own transport failures into ``BrokerConnectionError``, so a stream catches one error type.
-The SSE stream then ends without a terminal frame so the browser reconnects and receives a fresh ``hello``, and the WebSocket closes with ``1013``.
-A subscription iterator that ends on its own closes the WebSocket with ``1013`` too, so the client reconnects rather than keeping a socket that delivers nothing, and ``stream_unsubscribed`` reports the reason ``server``.
+A stream it ends logs on ``next.realtime.lifecycle``, once in ten minutes for each kind of failure.
+The SSE stream then ends without a terminal frame, after a last ``retry:`` line that holds ``REALTIME['CONNECTIONS']['RECONNECT']`` in milliseconds, under which the client draws a random time.
+The WebSocket sends a ``busy`` frame with a random ``retry`` delay up to that bound and closes with ``1013``.
+A subscription iterator that ends on its own closes the WebSocket the same way, so the client reconnects rather than keeping a socket that delivers nothing, and ``stream_unsubscribed`` reports the reason ``server``.
 
 Epochs
 ~~~~~~
@@ -341,9 +343,14 @@ Resuming over SSE
 A ``TopicStream`` with exactly one topic writes ``id: <epoch>:<seq>`` before every message frame and every ``skip`` frame, replayed ones included, and before ``hello`` with the position of the topic.
 A reconnect before the first message therefore resumes from the position ``hello`` announced.
 A topic that was never published has no position to name, so its ``hello`` carries no ``id``, and ``end`` frames never carry one.
-When ``EventSource`` reconnects on its own, it sends the last id back as ``Last-Event-ID`` and the stream replays from that cursor.
+A reader that returns sends the last id back as ``Last-Event-ID``, as the client runtime and an ``EventSource`` do, and the stream replays from that cursor.
 The header is parsed strictly as sixteen lower-case hex digits, a colon, and a decimal ``seq`` without leading zeros, at most 40 characters in all.
 Any other value counts as no cursor, and the stream resynchronises from ``hello``.
+
+An SSE request may state the cursor of every topic in the ``X-Next-Cursor`` header, the ``last_seq`` object of a ``sub`` frame as JSON, for at most 64 topics and in at most 4096 characters.
+The replay needs the epoch, so an entry holding a bare ``seq`` is dropped.
+A malformed or overlong header reads as empty.
+A header with no usable entry leaves a single-topic stream to ``Last-Event-ID``, and ``TopicStream.replay_cursors(request)`` is the override point for both.
 The shipped brokers draw epochs in that form, and a broker whose epochs take another form gets no ids.
 
 A stream over several topics writes no ``id``, because one id cannot hold a cursor per topic, so it resumes through the resync alone.
@@ -359,7 +366,7 @@ Resuming over WebSocket
 
 The ``last_seq`` mapping of the ``sub`` frame is the cursor.
 An entry in ``{"epoch": "...", "seq": 7}`` form replays, while a bare integer ``seq`` names no epoch and replays nothing.
-The browser client sends its cursor in the object form on every reconnect.
+The browser client sends its cursor in the object form on every return, in the ``sub`` frame over a WebSocket and in ``X-Next-Cursor`` over SSE.
 A subclass changes the replay step through the ``TopicSocket.catch_up`` hook that `Serving the socket`_ describes.
 
 Presence
@@ -400,7 +407,9 @@ A transform sees the message alone, so on an event loop it runs once per message
 
 The stream joins after it read the topic positions and before it sends the replayed messages and ``hello``, and right after ``hello`` it sends the current snapshot of every topic.
 It refreshes its record once per heartbeat and leaves in the ``finally`` of the generator, on a disconnect, a cancellation, and a revoked grant alike.
+A ``BrokerConnectionError`` on a refresh is logged on ``next.realtime.attendance``, the stream stays open, and the refresh runs again a heartbeat later.
 A ``BrokerConnectionError`` on leave is logged on ``next.realtime.attendance``, the other topics are still left, and the time to live removes the record.
+Each of these failures is logged once in ten minutes, however many connections meet it.
 Any other error, such as a Redis script ``ResponseError``, propagates and stops the leave.
 An asynchronous leave waits at most one heartbeat, so a broker that hangs never holds the close, and the time to live removes what it did not confirm.
 
@@ -661,6 +670,7 @@ The connection then runs in this order.
    A socket past ``MAX`` or past the handshake rate gets ``{"type": "error", "code": "busy", "retry": <ms>}`` and ``1013``, so a flood costs no session store read, and a server shutting down answers ``going_away`` and ``1001`` the same way.
 #. The server loads the session named by the cookie.
    Without a live session it sends ``{"type": "error", "code": "auth"}`` and closes with ``4401``.
+   A load that raises is logged and ends in a ``busy`` frame and ``1013``, so an outage of the session store does not read as a refusal.
 #. The client sends a ``sub`` frame within five seconds.
    A first frame that is not a valid ``sub``, or a silence past the deadline, ends in ``{"type": "error", "code": "protocol"}`` and ``4400``.
 #. The server verifies the ticket against the credential of the handshake and imports the transform, the authorizer, and the ``identify`` callable it names.
@@ -673,7 +683,36 @@ The connection then runs in this order.
 From then on the server sends ``patches`` and ``skip`` frames as messages arrive, and a ``ping`` once a whole heartbeat passes with nothing to send or with no frame from the client, however busy the topic.
 Any frame from the client answers the ping, and a peer that sent nothing for more than two heartbeats after an unanswered ping is dropped without a close frame, leaves presence, and fires ``stream_unsubscribed`` with the reason ``client``.
 The server repeats the session and authorizer check on a timer, once per heartbeat interval and at the deadline of the session.
-A failure closes the socket with ``4401`` or ``4403``, as it does at the handshake.
+A refusal closes the socket with ``4401`` or ``4403``, as it does at the handshake, and `Access rechecks`_ covers a check that gets no answer.
+A client may send ``ping`` at any time after ``sub``, and the server answers ``pong``.
+
+Access rechecks
+~~~~~~~~~~~~~~~
+
+An SSE stream and a WebSocket run the same recheck of the session and the authorizer, and its outcome is a grant, a refusal, or no answer.
+
+- The authorizer refuses a topic by returning anything but ``True``, or by raising ``PermissionDenied``, ``PermissionError``, ``Http404``, or ``ObjectDoesNotExist``.
+- ``DatabaseError``, ``InterfaceError``, ``TimeoutError``, and any other ``OSError`` count as no answer, and so does any error of the session read.
+- A recheck over ASGI that runs longer than its interval, or than five seconds when the interval is shorter, counts as no answer.
+  Under WSGI that deadline covers the session read, and the authorizer runs on the request thread without one.
+- Any other error ends the stream, and the WebSocket closes with ``1011``.
+
+Nothing ends a thread that runs an authorizer, a session read, ``identify``, or a sync transform, so a call that hangs keeps its thread of the ``WORKER_POOL`` until it returns.
+A call that has run for five seconds stops counting against ``SIZE``, and the next call that finds every thread busy starts more threads beside it, up to ``SIZE`` more in all.
+The extra threads retire as the hanging calls return.
+Each recheck asks anew, so a store that is back is seen at the next one, whatever earlier calls still hang.
+Once twice the ``SIZE`` calls hang, no thread is left.
+From then on every stream of the process that needs the pool gets no answer to its recheck, whatever its topic, and ends as described below until a hanging call returns.
+Nothing in the framework ends such a call, so give the queries of these callables a timeout in the database, such as ``statement_timeout`` of PostgreSQL, and every outside request a timeout of its own.
+
+A recheck with no answer keeps the last grant for one more interval and logs a warning on ``next.realtime.access``, once in ten minutes however many streams meet it.
+No grant is left to stand on at the first check of a stream, at a second check in a row with no answer, and past the deadline of the session.
+The stream then ends as follows.
+The WebSocket sends ``busy`` with a ``retry`` delay and closes with ``1013``.
+The SSE stream writes a last ``retry:`` line that holds ``CONNECTIONS['RECONNECT']`` and ends without ``next-end``.
+The ticket introspection endpoint judges the authorizer by the same refusals, each of which gets its ``403``.
+
+While a grant stands unconfirmed, messages still arrive, an ``up`` frame is acknowledged as ``internal``, and a tunneled request is refused as ``unchecked``.
 
 Client frames
 ~~~~~~~~~~~~~
@@ -695,6 +734,10 @@ Client frames
      - ``{"type": "pong"}``
      - The answer to ``ping``.
        Extra keys close with ``4400``, and the server takes no other action.
+   * - ``ping``
+     - ``{"type": "ping"}``
+     - A client's question whether the socket still serves, answered by ``pong``.
+       Extra keys close with ``4400``.
    * - ``up``
      - ``{"type": "up", "topic": "room:42", "name": "typing", "data": {...}, "id": "7"}``
      - A client event for the handler of ``topic`` and ``name``, see `Upstream events`_.
@@ -730,9 +773,9 @@ Server frames
      - Shape
      - Meaning
    * - ``hello``
-     - ``{"type": "hello", "protocol": 2, "server_time": 1761300000000, "topics": {"room:42": {"epoch": "9f2c41d07a3be851", "seq": 17}}, "transports": ["ws", "sse"], "heartbeat": 25.0, "connection": "kq3Vx0b9cE2mTnYfJw1sPA", "upstream": {"frame": 16384, "timeout": 10.0}}``
+     - ``{"type": "hello", "protocol": 2, "server_time": 1761300000000, "topics": {"room:42": {"epoch": "9f2c41d07a3be851", "seq": 17}}, "transports": ["ws", "sse"], "heartbeat": 25.0, "connection": "kq3Vx0b9cE2mTnYfJw1sPA", "reconnect": 5000, "upstream": {"frame": 16384, "timeout": 10.0}}``
      - The subscription is live.
-       It carries the keys of the SSE ``next-hello`` frame plus ``type`` and ``heartbeat``, the server interval in seconds, ``connection``, and the ``upstream`` and ``tunnel`` limits below.
+       It carries the keys of the SSE ``next-hello`` frame plus ``type`` and ``heartbeat``, the server interval in seconds, ``connection``, and the ``reconnect``, ``upstream``, and ``tunnel`` keys below.
        A client sizes its missed-ping watchdog from ``heartbeat``.
        ``connection`` is the ``TopicSocket.connection_id`` of the socket, the ``Upstream.connection`` its handlers see, see `The connection id`_.
    * - ``patches``
@@ -747,6 +790,9 @@ Server frames
      - ``{"type": "ping", "server_time": 1761300000000}``
      - A heartbeat on an idle subscription, or a probe of a client silent for a whole heartbeat.
        The client answers with ``pong``.
+   * - ``pong``
+     - ``{"type": "pong"}``
+     - The answer to a ``ping`` of the client.
    * - ``ack``
      - ``{"type": "ack", "id": "7", "ok": true}`` or ``{"type": "ack", "id": "7", "ok": false, "error": "topic"}``
      - The outcome of an ``up`` frame with an ``id``, see `Upstream events`_.
@@ -758,7 +804,7 @@ Server frames
      - ``code`` is ``protocol``, ``auth``, ``unsupported``, ``limit``, ``busy``, or ``going_away``, and ``busy`` and ``going_away`` carry ``retry`` in milliseconds.
        ``protocol`` and ``auth`` precede a close with ``4400``, ``4401``, or ``4403``, while ``unsupported`` leaves the socket open.
        ``limit`` refuses an ``up`` frame without an ``id`` and precedes the close with ``4429``.
-       Every frame after ``sub`` draws a token, so a ``pong`` or an unsupported frame that finds the bucket empty gets no answer and counts towards ``4429`` as well.
+       Every frame after ``sub`` draws a token, so a ``ping``, a ``pong``, or an unsupported frame that finds the bucket empty gets no answer and counts towards ``4429`` as well.
 
 The connection id
 ~~~~~~~~~~~~~~~~~
@@ -770,7 +816,7 @@ A page reads it from ``Next.partial.stream.meta().connection``, so an upstream h
 Knowing another socket's id grants nothing, as no frame or endpoint takes a connection id from a client.
 An SSE stream has no ``hello`` key of that name, because it carries no upstream events.
 
-The WebSocket ``hello`` tells the client the limits it builds its frames by.
+The WebSocket ``hello`` tells the client the longest pause before a return and the limits it builds its frames by.
 
 .. list-table::
    :header-rows: 1
@@ -778,6 +824,9 @@ The WebSocket ``hello`` tells the client the limits it builds its frames by.
 
    * - Key
      - Value
+   * - ``reconnect``
+     - ``CONNECTIONS['RECONNECT']`` in milliseconds.
+       Always present, so a client learns it even when the server closes the socket without a warning.
    * - ``upstream.frame``
      - ``UPSTREAM['MAX_BYTES']``, the largest ``up`` frame in UTF-8 bytes.
        Always present.
@@ -794,9 +843,11 @@ The WebSocket ``hello`` tells the client the limits it builds its frames by.
      - The header name prefixes the tunnel keeps, ``DjangoTunnel.request_prefixes`` by default.
    * - ``tunnel.csrf``
      - The lowercase header ``CSRF_HEADER_NAME`` stands for, such as ``x-csrftoken``, or ``null`` when the setting names a plain ``META`` key.
+   * - ``tunnel.repeats``
+     - ``FormRunBackend.shared`` of the configured run backend, ``true`` when a form sent once more runs its action once in whichever process it arrives, see :ref:`topics-forms-actions-repeats`.
 
 ``tunnel`` is present only when the socket has a tunnel and ``REALTIME['TUNNEL']`` is not ``False``, so its absence means every ``http`` frame answers ``disabled``.
-With the defaults the frame ends in ``"upstream":{"frame":16384,"timeout":10.0},"tunnel":{"timeout":30.0,"frame":65536,"headers":["accept","content-type"],"prefixes":["x-next-"],"csrf":"x-csrftoken"}``.
+With the defaults the frame ends in ``"reconnect":5000,"upstream":{"frame":16384,"timeout":10.0},"tunnel":{"timeout":30.0,"frame":65536,"headers":["accept","content-type"],"prefixes":["x-next-"],"csrf":"x-csrftoken","repeats":false}``.
 A client sends a header outside ``headers``, ``prefixes``, and ``csrf`` over HTTP, since the tunnel drops it.
 
 ``JsonPartialProtocolBackend`` returns the frame as JSON text from ``stream_data`` when a subclass sets a ``content_type`` other than the stock one, because the parse hook of a custom type reads text only.
@@ -819,18 +870,18 @@ Close codes
      - ``GOING_AWAY``
      - The server shuts down, after a ``going_away`` error frame whose ``retry`` holds a random reconnect delay in milliseconds up to ``CONNECTIONS['RECONNECT']``, so the clients of a restarting server spread their reconnects.
        A gateway that shuts down sends it too.
+       uvicorn closes its sockets with ``1012`` before the application hears of the shutdown, so neither the frame nor the code goes out there, see `Serving the socket`_.
    * - ``1009``
      - ``TOO_BIG``
      - An inbound frame exceeds 64 KiB.
        No ``error`` frame precedes it.
    * - ``1011``
      - ``INTERNAL``
-     - An ``OSError`` or an unexpected error ends the stream.
-       The client reconnects with backoff.
+     - An unexpected error ends the stream.
    * - ``1013``
      - ``TRY_AGAIN``
-     - The broker subscription is lost or ends on its own, or the server refuses the handshake as busy after a ``busy`` frame with its ``retry`` delay.
-       The client reconnects with backoff, never sooner than a ``retry`` it was told.
+     - The server cannot serve the socket for now, after a ``busy`` frame with its ``retry`` delay.
+       It refuses the handshake as busy, ``authenticate`` raises, the broker subscription is lost or ends on its own, an ``OSError`` ends the stream, or an access recheck gets no answer with no grant to stand on.
        A gateway may send it to a client that stopped reading, which the built-in socket drops without a close frame.
    * - ``4400``
      - ``PROTOCOL``
@@ -846,11 +897,8 @@ Close codes
      - Three frames in a row found the token bucket empty, see `Upstream events`_.
        An ``error`` frame with the ``limit`` code precedes it.
 
-The browser client decides by the close code rather than the ``error`` frame before it.
-A ``4403`` sends the stream URL to SSE for the life of the page.
-A ``4401`` negotiates a fresh ticket once, and a second ``4401`` with no ``hello`` between the two sends the connection to SSE until the next resume reopens it.
-Every other close is transient.
-The client retries after ``150 * 2^(n-1)`` milliseconds plus up to 150 milliseconds of jitter, and it falls back to SSE after three failures in a row.
+The browser client keeps the ``retry`` of a ``busy`` or ``going_away`` frame exactly, and otherwise decides by the close code.
+:ref:`ref-client-stream-returns` states how long it waits after each code and when it moves a stream to SSE.
 A watchdog wakes once per heartbeat and drops a peer whose send has been blocked for longer than a heartbeat.
 A peer that stops reading is therefore dropped one to two heartbeats after a send to it blocks, and the client reconnects and learns the current positions from a fresh ``hello``.
 
@@ -931,7 +979,7 @@ An admitted ``up`` frame is checked in this order, and the first failure is the 
      - ``topic`` is not a topic of the ticket.
    * - ``denied``
      - The session or the authorizer refuses the ticket on the throttled access recheck.
-       The socket then closes as on any failed recheck, with ``4401`` or ``4403``.
+       The socket then closes as on any refusal, with ``4401`` or ``4403``.
    * - ``unknown``
      - No ``@on`` handler serves the topic and the name.
    * - ``timeout``
@@ -939,6 +987,7 @@ An admitted ``up`` frame is checked in this order, and the first failure is the 
        The event may still take effect, since a sync handler keeps running in its thread, so a client does not resend it blindly.
    * - ``internal``
      - The handler raised, which is logged on ``next.realtime.socket``.
+       Or the access recheck got no answer and the last grant stands, so no handler ran.
    * - ``limit``
      - The bucket was empty, or ``UPSTREAM['CONCURRENCY']`` events of the connection are still running.
        A timed out sync handler counts as running until it returns.
@@ -992,7 +1041,7 @@ A ``set_expiry()`` call in a tunneled action moves the expiry the store keeps, w
 ``DjangoTunnel.cookie_allowed(name, morsel)`` decides each cookie, and an override admits a cookie the client does not need, such as an analytics marker.
 
 A refusal has ``status`` ``0``, an ``error`` code, and ``retry``.
-``retry`` is ``true`` only when the request never reached the action dispatch, or reached it only to get the ``421`` of an HTTP-only action, so a client may send it again over HTTP.
+``retry`` is ``true`` only when the action did not run, so a client may send the request again over HTTP.
 
 .. list-table::
    :header-rows: 1
@@ -1027,6 +1076,14 @@ A refusal has ``status`` ``0``, an ``error`` code, and ``retry``.
    * - ``transport``
      - ``true``
      - The path resolves to the form action dispatch in no served URLconf, the action answered ``421`` with ``X-Next-Transport: http``, or another reply below ``500`` came before the request reached the dispatch.
+   * - ``unchecked``
+     - ``true``
+     - The access recheck got no answer and the last grant stands, so the request does not run, see `Access rechecks`_.
+       Over HTTP it asks for access anew.
+   * - ``unguarded``
+     - ``true``
+     - The run backend is ``shared`` and its store failed to claim the number of the form, so the action does not run and the dispatch answers ``421`` with ``X-Next-Transport: unguarded``.
+       Over HTTP the client repeats no form by itself.
    * - ``http_only``
      - ``false``
      - The reply sets a cookie the socket cannot deliver, such as a flashed message in a cookie or a new cookie.
@@ -1079,7 +1136,8 @@ The signed-cookie engine breaks the default binding, which :checkcode:`next.real
 The ``file`` engine replaces an expired session with a new file when it loads one, over the socket as over HTTP, and the socket then finds the session gone.
 Under the default binding the socket loads the session at the handshake and on each recheck, so a cache-backed store that evicts live sessions closes sockets with ``4401``.
 
-A recheck runs on every heartbeat and at the session's deadline, and it closes the socket only when the session is gone.
+A recheck runs once per heartbeat and at the session's deadline.
+Its session read closes the socket with ``4401`` when the session is gone, and with ``1013`` when no store answers and no grant is left to stand on, see `Access rechecks`_.
 A session renewed over HTTP, by ``SESSION_SAVE_EVERY_REQUEST`` or ``set_expiry``, moves the deadline and keeps its socket open.
 The deadline is the ``expire_date`` row of the ``db`` and ``cached_db`` engines, or an expiry date passed to ``set_expiry``.
 The ``cache`` and ``file`` engines keep no deadline the socket can read otherwise.
@@ -1160,7 +1218,7 @@ For a WebSocket the framework calls ``issue`` and ``respond`` at the negotiation
      - Contract
    * - ``issue(request)``
      - Runs while the ticket is negotiated and returns the subject string the ticket binds.
-       It raises ``InvalidTicketError`` when the request has nothing to bind, which answers the negotiation with ``503`` and ``session_unavailable``.
+       It raises ``InvalidTicketError`` when the request has nothing to bind, which answers the negotiation with ``406`` and ``session_unavailable``.
    * - ``respond(request, response)``
      - Sets the cookie a binding needs on a negotiation reply and does nothing by default.
        It reads what ``issue`` left on the request and is idempotent, so a view that issues tickets without ``TopicStream`` calls ``ticket_binding().respond(request, response)`` on its own response.
@@ -1248,17 +1306,20 @@ Shutdown first sends every live socket away through ``WebSocketApp.shutdown()``,
 A socket still serving after that is cancelled, and shutdown waits up to two more heartbeats for its cleanup, its presence leave and its unsubscribe, before the broker closes under it.
 It then waits for the tunneled requests that closed sockets left running, for up to the ``TUNNEL`` timeout, and closes the broker.
 A broker that fails to close is logged and reported as ``lifespan.shutdown.failed``.
+uvicorn closes every WebSocket with ``1012`` before it sends the lifespan shutdown, so under it no socket is left to send away and ``going_away`` does not go out.
+The clients of a restarting uvicorn spread by the ``reconnect`` their ``hello`` named.
+An open SSE stream keeps uvicorn from reaching that shutdown at all, unless ``--timeout-graceful-shutdown`` is set, see :ref:`deployment-wsgi-asgi`.
 Creating a ``WebSocketApp`` marks the process as serving ``ws``, which switches the default ``TRANSPORTS`` to ``["ws", "sse"]``.
 It also logs the session warnings of ``manage.py check`` as ``WARNING`` records on the ``next.realtime.asgi`` logger, and :checkcode:`next.realtime.W005` when the tunnel is on and an explicit ``origins`` entry is one the CSRF check would refuse.
 An explicit ``TRANSPORTS`` that lists ``ws`` in a process that creates no ``WebSocketApp`` logs one warning on the ``next.realtime.transports`` logger at the first ticket negotiation.
 A ``WebSocketApp`` reads ``UPSTREAM``, ``TUNNEL``, and ``CONNECTIONS`` once, so a bad value raises ``ImproperlyConfigured`` when the application is built rather than on every connection.
-``WebSocketApp.limits`` holds the first two, and ``WebSocketApp.connections`` holds the ``CONNECTIONS`` limits.
-``WebSocketApp.limits`` is a ``SocketLimits`` of an ``UpstreamLimits`` and an optional ``TunnelLimits``, which is ``None`` while the tunnel is disabled.
+``WebSocketApp.limits`` is a ``SocketLimits`` of an ``UpstreamLimits``, an optional ``TunnelLimits``, which is ``None`` while the tunnel is disabled, and a ``ConnectionLimits`` under ``connections``.
+``WebSocketApp.connections`` is that ``ConnectionLimits``, whose ``pause`` is ``RECONNECT`` in milliseconds and whose ``delay()`` draws a random time up to it.
 
 The extension points of a ``WebSocketApp`` subclass are the methods below.
 ``allow_origin(origin, scope)`` decides the Origin, ``authenticate(scope)`` returns the ``Handshake`` of the connection or ``None`` for a refusal, and ``topic_socket(port, handshake, scope)`` returns the ``TopicSocket`` that serves it.
 An overridden ``topic_socket`` passes ``tunnel=self.tunnel(scope)`` and ``limits=self.limits`` to its socket, since a socket built without ``tunnel=`` answers every ``http`` frame with ``disabled``.
-An ``authenticate`` that raises is logged and closes the socket with ``1011``.
+An ``authenticate`` that raises is logged, sends a ``busy`` frame with its ``retry`` delay, and closes the socket with ``1013``.
 
 ``TopicSocket`` knows nothing of ASGI.
 It reads frames from an async iterable and writes through a ``SocketPort``, whose coroutines are ``send(text)`` and ``close(code)``.
@@ -1271,6 +1332,8 @@ A gateway that takes the identity from elsewhere builds ``Handshake(credential, 
 The ``Handshake.credential`` has to be the credential the ticket was issued under, and ``Handshake.subject`` is derived from it.
 ``TopicSocket.catch_up(subscription, positions)`` and ``TopicSocket.tick`` are the hooks a subclass overrides, the first between the position read and ``hello`` and the second on each idle heartbeat.
 ``TopicSocket.handle(upstream)`` and ``TopicSocket.access_check(claims, authorizer)`` are the hooks of `Upstream events`_.
+
+The queries of async handlers, async transforms, and these hooks share one thread and one database connection of the process on a WebSocket, so a sync handler or a sync transform is the better choice for code that queries.
 
 ``verify_ticket(token, credential)`` returns the ``TicketClaims`` of a valid ticket and raises ``InvalidTicketError`` otherwise.
 ``resolve_claims(claims)`` imports the transform and the authorizer the claims name.

@@ -490,6 +490,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "reset_framework",
             "reset_loaded_pages",
             "code_problems",
+            "cursor_headers",
             "declared_layouts",
             "eager_load_components",
             "eager_load_pages",

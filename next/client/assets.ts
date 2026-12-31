@@ -1,9 +1,9 @@
 // The asset loader and the version safeguard. A registry of URLs already on the page is
 // the baseline an envelope manifest is a delta against, so the loaded-asset list never
-// travels to the server. A version mismatch loads the page once, so no CDN loops it.
+// travels to the server. A version mismatch loads the page, a repeated one ever later.
 
 import { appendTag, defaultClock } from "./adapters";
-import type { Asset, AssetLoad } from "./apply";
+import type { Asset, AssetBridge, AssetLoad } from "./apply";
 import type { Act, Leaves } from "./leave";
 import { ATTR_STREAMED, assetKey, scriptNonce } from "./protocol";
 import type { Fire, PartialError } from "./protocol";
@@ -34,7 +34,7 @@ export interface AssetsDeps {
   // Absent, the default inserts a real <link>.
   loadLink?: LinkLoader;
   // The owner of every leave, the one the wire and the chunks share.
-  leaves: Pick<Leaves, "once" | "keeps">;
+  leaves: Pick<Leaves, "once" | "keeps" | "later">;
   // The bounded CSS wait, so a slow stylesheet does not block ops forever.
   cssTimeoutMs?: number;
 }
@@ -58,20 +58,21 @@ export interface Assets {
   /** Take the version the init payload names, the one the first request asserts. */
   pin(version: string): void;
   /**
-   * Record whether the server speaks this runtime's release, reloading once if not.
+   * Load the page for a server that speaks another protocol or serves another build.
    *
-   * A page that still mismatches after the reload reports it and stays put.
+   * A page that still mismatches after the load reports it and loads again later.
    */
-  release(current: boolean): void;
+  release: () => void;
   /** Whether an envelope comes from another release than the page. */
   stale(version: string): boolean;
   /**
    * Load the page of the release an envelope came from, or report one that stays.
    *
-   * load is the one of the action it answers, absent for a load the page owes. False where
-   * the loop guard keeps the page.
+   * asked tells an answer to the visitor, which is always reported, and load is the one of
+   * its action, absent for a load the page owes. False where the loop guard keeps the page,
+   * which then loads again later.
    */
-  renew(version: string, zones?: string[], load?: Act["refuse"]): boolean;
+  renew: AssetBridge["renew"];
   /** Harness seam, absent from the shipped bundles. */
   _reset(): void;
 }
@@ -282,18 +283,21 @@ export function createAssets(deps: AssetsDeps): Assets {
     version !== "" && knownVersion !== "" && version !== knownVersion;
 
   // The page this load produces still mismatches when a stale CDN serves the old one.
-  function renew(version: string, zones?: string[], refuse?: Act["refuse"]): boolean {
-    const cause = `version ${version}`;
-    const looped = (): void => fail("version mismatch after reload", zones);
+  function replace(
+    cause: string,
+    zones?: string[],
+    asked?: boolean,
+    refuse?: Act["refuse"],
+  ): boolean {
+    const stays = leaves.keeps(cause);
+    // The timer runs beside the first load as well, which an action or the visitor may stop.
+    const news = leaves.later();
+    // Told once per page, and to each visitor, whose action got no answer otherwise.
+    if (stays && (news || asked)) fail("another release", zones);
     // An action knows whether a later one keeps the page, a load the page owes waits.
-    if (refuse) return refuse(cause, undefined, looped);
-    leaves.once(cause, undefined, looped);
-    return !leaves.keeps(cause);
-  }
-
-  function release(current: boolean): void {
-    if (!current)
-      leaves.once("release", undefined, () => fail("runtime of another release"));
+    if (refuse) return refuse(cause);
+    leaves.once(cause);
+    return !stays;
   }
 
   const exposed = {
@@ -302,9 +306,9 @@ export function createAssets(deps: AssetsDeps): Assets {
     loadJs,
     version: () => knownVersion,
     pin: (version) => void (knownVersion = version),
-    release,
+    release: () => void replace("release"),
     stale,
-    renew,
+    renew: (version, ...answer) => replace(`version ${version}`, ...answer),
   } satisfies Omit<Assets, "_reset"> as Assets;
 
   TEST: {

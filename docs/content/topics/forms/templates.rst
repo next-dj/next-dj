@@ -32,15 +32,17 @@ The tag does the following.
 
 1. Looks up the action name against the nearest anchor, see `Scope resolution`_.
 2. Resolves the stable dispatch URL for that action.
-3. Emits ``<form action="..." method="post" data-next-action="...">``, then ``data-next-transport`` for an action that opts in to the WebSocket, then the compiled partial ``data-next-*`` attributes, then an automatic ``enctype="multipart/form-data"`` for a multipart form, then the remaining attributes passed to the tag.
+3. Emits ``<form action="..." method="post" data-next-action="...">``, then ``data-next-record`` for a ``ModelForm`` bound to a saved instance or an inline formset of a saved parent, then ``data-next-transport`` for an action that opts in to the WebSocket, then the compiled partial ``data-next-*`` attributes, then an automatic ``enctype="multipart/form-data"`` for a multipart form, then the remaining attributes passed to the tag.
 4. Emits a hidden ``csrfmiddlewaretoken`` input, except on a page whose CSRF token is deferred, where the client runtime sends the token in a header, see :ref:`security-csrf-and-forms`.
 5. Emits a hidden ``_next_form_origin`` input set to the URL the page was rendered under, query string included, resolved through the URLconf on every POST into the form page, which ``redirect_back`` returns to on success unless the form sits inside a layer, see :doc:`/content/ref/forms`.
 6. Emits a hidden ``_next_form_key`` input with the value of ``key=`` when the tag has the argument, see `Partial attributes`_ below.
-7. Emits a hidden ``_next_form_number`` input with a random number, which lets the server run the action once for this rendering of the form, unless the action is ``repeatable`` or the ``target`` opens another window, see :ref:`topics-forms-actions-repeats`.
+7. Emits a hidden ``_next_form_record`` input for a ``ModelForm`` or a model formset, which holds the action UID and repeats ``data-next-record``, with no record in it when the tag has no such attribute.
+   A step of a ``FormWizard`` carries neither.
+8. Emits a hidden ``_next_form_number`` input with a random number, which lets the server run the action once for this rendering of the form, unless the action is ``repeatable`` or the ``target`` opens another window, see :ref:`topics-forms-actions-repeats`.
    The input is empty on a page a cache may show again, where the client runtime draws the number, see :ref:`topics-caching-forms`.
    A step of a ``FormWizard`` carries ``_next_form_pass`` in its place, which names the pass and the answers the page shows, see :ref:`topics-forms-wizard-passes`.
-8. Publishes ``form`` inside the block body (see `The form variable`_ below).
-9. Publishes ``wizard`` alongside ``form`` when the action is a ``FormWizard``.
+9. Publishes ``form`` inside the block body (see `The form variable`_ below).
+10. Publishes ``wizard`` alongside ``form`` when the action is a ``FormWizard``.
 
 A render that follows an action runs on a GET visit of the posted origin, so the tag emits that origin again rather than the URL of the dispatch endpoint, see :ref:`topics-forms-validation-rerender-visit`.
 A wizard advance in a partial render runs on a visit of the next step URL, so the forms it renders carry that URL.
@@ -140,6 +142,11 @@ The tag compiles each one to a ``data-next-*`` attribute the client runtime read
        The form carries it in the hidden field ``_next_form_key`` as well, so without JavaScript too only that copy comes back with the typed values and the errors.
        The value stays the same from one render of a form to the next, across the steps of a wizard too, because the client matches an answer to a form by it.
        Without ``zone=`` an answer that renders the form under another key changes nothing and fires ``partial:error``.
+       A form with one key never takes the fields of a form with another, so a typed text or a chosen file stays with its record.
+       A ``ModelForm`` bound to a saved instance needs no key for that, as its tag names the record in ``data-next-record``.
+       A form whose hooks choose the record by a posted field alone names none on its page, so it takes the key of its record as a plain form does.
+       A key may name a place that shows a record or none, such as a day of a timesheet, and the answer lands in that place whatever record it brings.
+       A plain form or a wizard that shows one record takes the key of that record even when the page shows it once, or two records share its fields.
 
 See :doc:`/content/ref/partial-protocol` for the attribute semantics and :doc:`/content/topics/partial-rendering/index` for the topic.
 
@@ -177,8 +184,9 @@ A submit that ``form.requestSubmit(button)`` fires takes the same path with ``bu
 Submits of one form that overlap keep the form marked until the last of them settles, and a request that still holds the form as a zone keeps its ``aria-busy``.
 
 A second submit of a form whose request is still in flight is dropped before it leaves, so a double click or a second Enter sends one request and the marks stay those of the first.
-The lock is held per page on screen, action, and ``data-next-key`` together, so the repeated forms of a list that carry different keys, and one form on the page and in a layer over it, post side by side, each with its own marks and events.
-Forms of one page that share both the action and the key, or carry no key at all, share one lock, and a submit of one while another is in flight is dropped the same way as a second press, with no marks and no events.
+The lock is held per page on screen, action, and ``data-next-key``, with ``data-next-record`` in place of a key the form does not carry, so the repeated forms of a list that carry different keys or records, and one form on the page and in a layer over it, post side by side, each with its own marks and events.
+Two buttons of one form share its lock, whatever their ``formaction``.
+Forms of one page that share the action and the key, or that carry no key and share the record or name none, share one lock, and a submit of one while another is in flight is dropped the same way as a second press, with no marks and no events.
 ``Next.partial.submit({ action, key, from })`` locks on the page of ``from``, the action, and the key.
 The runtime leaves the button enabled, since disabling the focused button moves the focus away and a keyboard user loses the place.
 

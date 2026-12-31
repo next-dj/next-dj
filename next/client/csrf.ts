@@ -40,6 +40,36 @@ export interface CsrfDeps {
   rotated?: (token: string) => void;
 }
 
+/**
+ * Read what the tokens of one secret share, as Django masks it anew in every token.
+ *
+ * A mask of 32 characters goes ahead of the secret it is added to, each one a number of
+ * an alphabet of 62. Base 36 reads it in order but for the capitals, 26 further on.
+ */
+export function csrfSecret(token: string | undefined): string | undefined {
+  if (token?.length !== 64) return token;
+  const at = (i: number): number => {
+    const char = token.charAt(i);
+    return parseInt(char, 36) + (/[A-Z]/.test(char) ? 26 : 0);
+  };
+  const secret = Array.from({ length: 32 }, (_, i) => (at(i + 32) - at(i) + 62) % 62);
+  return secret.join();
+}
+
+/** Return a listener of the tokens of a page, which tells of a new secret alone. */
+export function onNewSecret(
+  token: string | undefined,
+  changed: () => void,
+): (token: string | undefined) => void {
+  let secret = csrfSecret(token);
+  return (next) => {
+    const fresh = csrfSecret(next);
+    if (fresh === undefined || fresh === secret) return;
+    secret = fresh;
+    changed();
+  };
+}
+
 /** Narrow a wire payload to its token or endpoint form, undefined when incomplete. */
 export function readCsrf(value: unknown): CsrfPayload | undefined {
   if (!isRecord(value)) return undefined;

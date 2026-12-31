@@ -409,7 +409,7 @@ histogram_quantile(0.5, sum by (le, transport) (rate(next_realtime_stream_durati
 sum by (family) (rate(next_realtime_messages_published_total[1m]))
 ```
 
-A rising `revoked` rate means sessions or grants are failing their rechecks, a rising `error` rate points at the broker, and `server` covers protocol violations and rate limits on a WebSocket.
+A rising `revoked` rate means sessions or grants are failing their rechecks, a rising `error` rate points at the broker, or at a session store or a database that left an access recheck unanswered with no grant to stand on, and `server` covers protocol violations and rate limits on a WebSocket.
 
 #### Several worker processes
 

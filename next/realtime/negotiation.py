@@ -76,7 +76,7 @@ def _reply(
             presence=presence,
         )
     except InvalidTicketError:
-        return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "session_unavailable"}, {}
+        return HTTPStatus.NOT_ACCEPTABLE, {"error": "session_unavailable"}, {}
     return HTTPStatus.OK, grant.as_dict(), {"Cache-Control": "private, no-store"}
 
 

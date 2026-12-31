@@ -1,15 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSse as buildSse } from "./sse";
 import { createStream } from "./stream";
-import type { Cursor, Transport, TransportSink } from "./stream";
-import type {
-  EventSourceAdapter,
-  SourceControl,
-  Sse,
-  SseDeps,
-  StreamMeta,
-  VisibilityAdapter,
-} from "./sse";
+import type { Transport } from "./stream";
+import type { Sse, SseDeps, StreamMeta, VisibilityAdapter } from "./sse";
 import {
   PlainWire,
   chunkModules,
@@ -17,7 +10,11 @@ import {
   flush,
   manualVisibility,
   patchesAt,
+  playedTransport,
+  resolved,
+  streamSeams,
 } from "./test-doubles";
+import type { PlayedPipe } from "./test-doubles";
 import { createCsrf } from "./csrf";
 import type { ApplyOptions, Envelope } from "./apply";
 import { createPartial } from "./partial";
@@ -31,10 +28,11 @@ const made: Sse[] = [];
 function createSse({
   dispatch,
   ...deps
-}: Omit<SseDeps, "fire" | "pageUrl"> &
-  Partial<Pick<SseDeps, "pageUrl">> & { dispatch: Dispatch }): Sse {
+}: Omit<SseDeps, "fire" | "pageUrl" | keyof typeof streamSeams> &
+  Partial<Pick<SseDeps, "pageUrl" | "wire">> & { dispatch: Dispatch }): Sse {
   const sse = buildSse({
     pageUrl: () => currentUrl(document),
+    ...streamSeams,
     ...deps,
     fire: fireOf(dispatch, deps.document),
   });
@@ -45,39 +43,6 @@ function createSse({
 afterEach(() => {
   for (const sse of made.splice(0)) sse._reset();
 });
-
-interface MockSource {
-  url: string;
-  message(data: string): void;
-  error(fatal: boolean): void;
-  open(): void;
-  control(name: string, data: string): void;
-  closed: boolean;
-}
-
-// A mock EventSource adapter the test drives directly, since jsdom lacks one.
-function mockSource(): { adapter: EventSourceAdapter; opened: MockSource[] } {
-  const opened: MockSource[] = [];
-  const adapter: EventSourceAdapter = {
-    open(url, onMessage, onError, onControl, onOpen): SourceControl {
-      const handle: MockSource = {
-        url,
-        message: onMessage,
-        error: onError,
-        open: () => onOpen?.(),
-        control: (name, data) => onControl?.(name, data),
-        closed: false,
-      };
-      opened.push(handle);
-      return {
-        close() {
-          handle.closed = true;
-        },
-      };
-    },
-  };
-  return { adapter, opened };
-}
 
 function envelope(ops: unknown[], requestId?: string): string {
   const body: Record<string, unknown> = {
@@ -135,12 +100,12 @@ describe("createSse", () => {
   });
 
   function makeSse(
-    source: EventSourceAdapter,
+    transport: Transport,
     visibility: VisibilityAdapter,
     over: {
       now?: () => number;
       pageUrl?: (el: Element) => string;
-      release?: (current: boolean) => void;
+      release?: () => void;
     } = {},
   ) {
     return createSse({
@@ -148,47 +113,39 @@ describe("createSse", () => {
       refresh: (names) => void refreshed.push(names),
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
-      source,
+      transports: [transport],
       visibility,
-      ...(over.now !== undefined ? { now: over.now } : {}),
+      wire: { ...streamSeams.wire, now: over.now ?? streamSeams.wire.now },
       ...(over.pageUrl !== undefined ? { pageUrl: over.pageUrl } : {}),
       ...(over.release !== undefined ? { release: over.release } : {}),
     });
   }
 
-  it("supports the websocket factory without optional platform seams", () => {
-    let passed: unknown;
-    const stream = createSse({
+  it("carries the stream by the socket first, asked for the origin of the page", () => {
+    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+    const { adapter, opened } = playedTransport("ws");
+    let origin: string | undefined;
+    const sse = createSse({
       apply: () => undefined,
       refresh: () => undefined,
       dispatch: () => undefined,
-      useWebSocket: true,
       websocket: (deps) => {
-        passed = deps;
-        return {
-          up: vi.fn(),
-          http: vi.fn(),
-          renew: vi.fn(),
-          tag: vi.fn(),
-          name: "ws",
-          open: (_url, sink) => {
-            sink.opened();
-            return { close: () => undefined };
-          },
-        };
+        ({ origin } = deps);
+        return { up: vi.fn(), http: vi.fn(), renew: vi.fn(), tag: vi.fn(), ...adapter };
       },
     });
-    expect(passed).toEqual({ fallback: expect.any(Object), origin: undefined });
-    stream._reset();
+    sse.scan(document);
+    expect(origin).toBe(location.origin);
+    expect(opened).toHaveLength(1);
   });
 
   it("scan opens one stream per data-next-stream container and applies events", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     expect(opened).toHaveLength(1);
-    expect(opened[0]!.url).toBe("/stream/");
+    expect(opened[0]!.url).toBe(resolved("/stream/"));
     opened[0]!.message(envelope([{ op: "refresh", zone: "poll" }]));
     expect(applied).toHaveLength(1);
   });
@@ -196,12 +153,12 @@ describe("createSse", () => {
   it("scans data-next-stream and reports transport state", () => {
     document.body.innerHTML =
       '<div data-next-zone=""></div><div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.open();
     opened[0]!.open();
-    expect(opened[0]!.url).toBe("/stream/");
+    expect(opened[0]!.url).toBe(resolved("/stream/"));
     expect(
       dispatched.filter((event) => event.event === "next:stream-state").slice(-2),
     ).toEqual([
@@ -219,7 +176,7 @@ describe("createSse", () => {
   it("opens no stream for a container removed before its scan ran", () => {
     const root = document.createElement("div");
     root.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     makeSse(adapter, manualVisibility()).scan(root);
     expect(opened).toEqual([]);
   });
@@ -243,13 +200,14 @@ describe("createSse", () => {
     ],
   ])("closes the stream of a container that %s", async (_label, change, left) => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     change(document.body.firstElementChild!, sse);
     await Promise.resolve();
     expect(opened[0]!.closed).toBe(true);
-    expect(opened.filter(({ closed }) => !closed).map(({ url }) => url)).toEqual(left);
+    const open = opened.filter(({ closed }) => !closed).map(({ url }) => url);
+    expect(open).toEqual(left.map(resolved));
     expect(sse.size()).toBe(left.length);
   });
 
@@ -257,7 +215,7 @@ describe("createSse", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><i data-next-zone="own"></i>' +
       '<dialog data-next-dialog="layer:1"><i data-next-zone="over"></i></dialog>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const applications: ApplyOptions[] = [];
     let page = "/inbox/";
     const sse = createSse({
@@ -265,7 +223,7 @@ describe("createSse", () => {
       refresh: () => undefined,
       dispatch: () => undefined,
       document,
-      source: adapter,
+      transports: [adapter],
       visibility: manualVisibility(),
       pageUrl: () => page,
     });
@@ -285,7 +243,7 @@ describe("createSse", () => {
 
   it("scan opens a stream only once per url", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     sse.scan(document);
@@ -295,7 +253,7 @@ describe("createSse", () => {
 
   it("drops an event whose request_id is the client's own echo", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     sse.remember("r1");
@@ -307,7 +265,7 @@ describe("createSse", () => {
 
   it("tracks sequence before echo suppression and ignores duplicate frames", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -333,7 +291,7 @@ describe("createSse", () => {
   it("does not resync when the next contiguous topic sequence arrives", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -348,7 +306,7 @@ describe("createSse", () => {
   it("resyncs the page zones when the initial hello already has history", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -365,7 +323,7 @@ describe("createSse", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="main"></div>' +
       '<dialog data-next-dialog="layer:1"><div data-next-zone="layer"></div></dialog>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility(), { pageUrl: () => "/" });
     sse.scan(document);
     opened[0]!.control(
@@ -381,7 +339,7 @@ describe("createSse", () => {
       (_, index) => `<div data-next-zone="zone-${index}"></div>`,
     ).join("");
     document.body.innerHTML = `<div data-next-stream="/stream/"></div>${zones}`;
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -395,7 +353,7 @@ describe("createSse", () => {
   it("batches initial hello gaps for several topics into one page GET", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -415,7 +373,7 @@ describe("createSse", () => {
   it("advances the cursor past an echo before suppressing it", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -438,7 +396,7 @@ describe("createSse", () => {
   it("resyncs the zones for each sequence gap and drops duplicate frames", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="a"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -465,7 +423,7 @@ describe("createSse", () => {
   it("resyncs after a reconnect hello advances the last known sequence", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="a"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     const sse = makeSse(adapter, visibility);
     sse.scan(document);
@@ -491,7 +449,7 @@ describe("createSse", () => {
   it("resets the sequence cursor and resyncs when a reconnect hello has a new epoch", async () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="results"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     const sse = makeSse(adapter, visibility);
     sse.scan(document);
@@ -520,7 +478,7 @@ describe("createSse", () => {
   it("acknowledges skipped messages and resyncs only when a skip exposes a gap", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="results"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -553,7 +511,7 @@ describe("createSse", () => {
 
   it("reports malformed and unsupported stream control payloads", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control("next-hello", "{");
@@ -585,48 +543,43 @@ describe("createSse", () => {
   });
 
   it.each([[{ protocol: 3 }], [{}]])(
-    "closes a stream whose hello speaks another protocol %o and reloads once",
+    "leaves a stream whose hello speaks another protocol %o and reloads once",
     (hello) => {
       document.body.innerHTML =
         '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-      const { adapter, opened } = mockSource();
-      const releases: boolean[] = [];
-      const sse = makeSse(adapter, manualVisibility(), {
-        release: (current) => void releases.push(current),
-      });
+      const { adapter, opened } = playedTransport();
+      const release = vi.fn();
+      const sse = makeSse(adapter, manualVisibility(), { release });
       sse.scan(document);
       opened[0]!.control(
         "next-hello",
         JSON.stringify({ ...hello, topics: { room: { epoch: "e", seq: 4 } } }),
       );
-      expect(releases).toEqual([false]);
+      expect(release).toHaveBeenCalledTimes(1);
       expect(opened[0]!.closed).toBe(true);
-      expect(sse.size()).toBe(0);
+      expect(sse.size()).toBe(1);
       expect(refreshed).toEqual([]);
-      expect(dispatched.at(-1)).toEqual({
-        event: "next:stream-state",
-        detail: {
-          url: "/stream/",
-          transport: "sse",
-          state: "closed",
-          code: "protocol",
+      expect(dispatched).toEqual([
+        {
+          event: "next:stream-state",
+          detail: { url: "/stream/", transport: "sse", state: "connecting" },
         },
-      });
+      ]);
     },
   );
 
-  it("closes a foreign stream even when nothing listens for the release", () => {
+  it("leaves a foreign stream even when nothing listens for the release", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control("next-hello", JSON.stringify({ protocol: 1, topics: {} }));
-    expect(sse.size()).toBe(0);
+    expect(opened[0]!.closed).toBe(true);
   });
 
   it("reports a sequence jump on a page without a zone and refreshes nothing", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -653,7 +606,7 @@ describe("createSse", () => {
       '<div data-next-stream="/stream/" data-page="/"></div>' +
       '<div data-next-zone="main" data-page="/"></div>' +
       '<div data-next-zone="layer" data-page="/layer/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility(), {
       pageUrl: (el) => el.getAttribute("data-page") ?? "/",
     });
@@ -667,7 +620,7 @@ describe("createSse", () => {
   it("keeps a stream owner when its container moves within the document", async () => {
     document.body.innerHTML =
       '<section id="first"><div data-next-stream="/stream/"></div></section><section id="second"></section>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     const container = document.querySelector('[data-next-stream="/stream/"]')!;
@@ -683,7 +636,7 @@ describe("createSse", () => {
   ])("a topic stream shown again refreshes %s", (_label, seq, expected) => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="alpha"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     let clock = 0;
     const sse = makeSse(adapter, visibility, { now: () => clock });
@@ -708,7 +661,7 @@ describe("createSse", () => {
   ])("an idle topic shown again refreshes %s", (_label, spans, expected) => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="alpha"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     let clock = 0;
     const sse = makeSse(adapter, visibility, { now: () => clock });
@@ -736,7 +689,7 @@ describe("createSse", () => {
   it("re-GETs for a lost reply whose echo was dropped before the tab hid", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="alpha"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     const sse = makeSse(adapter, visibility);
     sse.scan(document);
@@ -756,7 +709,7 @@ describe("createSse", () => {
       refresh: () => undefined,
       dispatch: () => undefined,
       document: detachedDocument,
-      source: mockSource().adapter,
+      transports: [playedTransport().adapter],
       visibility: manualVisibility(),
     });
     sse._reset();
@@ -766,7 +719,7 @@ describe("createSse", () => {
   it("closes one stream when a same-page sibling stays open", async () => {
     document.body.innerHTML =
       '<div data-next-stream="/one/"></div><div data-next-stream="/two/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     document.querySelector('[data-next-stream="/one/"]')!.remove();
@@ -778,9 +731,10 @@ describe("createSse", () => {
 
   it("samples server time and gives topic listeners isolated metadata", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const received: unknown[] = [];
-    const sse = makeSse(adapter, manualVisibility(), { now: () => 1000 });
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     const off = sse.on("room", "room:update", (detail, meta) =>
       received.push({ detail, meta, current: sse.meta() }),
@@ -816,7 +770,7 @@ describe("createSse", () => {
 
   it("keeps applying when a topic listener throws and normalizes non-object detail", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const received: unknown[] = [];
     const sse = makeSse(adapter, manualVisibility());
@@ -843,8 +797,9 @@ describe("createSse", () => {
 
   it("keeps only five server clock samples and uses a server-time fallback", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const sse = makeSse(adapter, manualVisibility(), { now: () => 1000 });
+    const { adapter, opened } = playedTransport();
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     const received: StreamMeta[] = [];
     sse.on("room", "clock", (_detail, meta) => received.push(meta));
@@ -871,7 +826,7 @@ describe("createSse", () => {
 
   it("keeps only the last 25 request ids in the echo ring", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     for (let i = 0; i < 26; i += 1) sse.remember(`r${i}`);
@@ -883,7 +838,7 @@ describe("createSse", () => {
 
   it("still suppresses the oldest id while the ring sits exactly at the limit", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     for (let i = 0; i < 25; i += 1) sse.remember(`r${i}`);
@@ -893,7 +848,7 @@ describe("createSse", () => {
 
   it("evicts only the oldest id when one more overflows the ring", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     for (let i = 0; i < 25; i += 1) sse.remember(`r${i}`);
@@ -906,7 +861,7 @@ describe("createSse", () => {
 
   it("a repeated id moves to the young end of the ring", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     for (let i = 0; i < 25; i += 1) sse.remember(`r${i}`);
@@ -921,7 +876,7 @@ describe("createSse", () => {
 
   it("drops the echo of a mutation whose id the wire fed into the ring", async () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     const envelopeBody = '{"version":"v1","ops":[],"assets":[],"form":null}';
@@ -950,7 +905,7 @@ describe("createSse", () => {
   function tunneled(answer: (echo: () => void) => Promise<Response | string>) {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     const wire = new PlainWire({
@@ -965,7 +920,7 @@ describe("createSse", () => {
           opened[0]!.message(envelope([{ op: "refresh", zone: "poll" }], id)),
         ).then((reply) =>
           typeof reply === "string"
-            ? reply
+            ? { reason: reply }
             : { response: reply, url: "", redirected: false },
         );
       },
@@ -1012,7 +967,7 @@ describe("createSse", () => {
 
   it("fires partial:error on a malformed event and keeps the stream alive", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.message("{not json");
@@ -1022,37 +977,8 @@ describe("createSse", () => {
     expect(applied).toHaveLength(1);
   });
 
-  it("evicts the connection and fires partial:error on a fatal error", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const sse = makeSse(adapter, manualVisibility());
-    sse.scan(document);
-    opened[0]!.error(true);
-    expect(opened[0]!.closed).toBe(true);
-    expect(sse.size()).toBe(0);
-    const err = dispatched.find((d) => d.event === "partial:error");
-    expect(err!.detail.kind).toBe("network");
-  });
-
-  it("leaves a transient error to the native reconnect without a toast", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const sse = makeSse(adapter, manualVisibility());
-    sse.scan(document);
-    opened[0]!.open();
-    opened[0]!.error(false);
-    expect(opened[0]!.closed).toBe(false);
-    expect(sse.size()).toBe(1);
-    expect(dispatched.some((d) => d.event === "partial:error")).toBe(false);
-    expect(
-      dispatched
-        .filter((d) => d.event === "next:stream-state")
-        .map((d) => d.detail.state),
-    ).toEqual(["connecting", "open", "connecting"]);
-  });
-
   it("registers a container scanned while paused and opens it on resume", () => {
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     let clock = 0;
     const sse = makeSse(adapter, visibility, { now: () => clock });
@@ -1065,12 +991,12 @@ describe("createSse", () => {
     clock = 5000;
     visibility.setHidden(false);
     expect(opened).toHaveLength(1);
-    expect(opened[0]!.url).toBe("/stream/");
+    expect(opened[0]!.url).toBe(resolved("/stream/"));
     expect(sse.size()).toBe(1);
   });
 
   it("drops a container registered while paused once it leaves, opening nothing", async () => {
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     const sse = makeSse(adapter, visibility);
     visibility.setHidden(true);
@@ -1083,20 +1009,6 @@ describe("createSse", () => {
     expect(opened).toHaveLength(0);
   });
 
-  it("does not reopen a fatally evicted url on resume", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const visibility = manualVisibility();
-    const sse = makeSse(adapter, visibility);
-    sse.scan(document);
-    opened[0]!.error(true);
-    expect(sse.size()).toBe(0);
-    visibility.setHidden(true);
-    visibility.setHidden(false);
-    expect(opened).toHaveLength(1);
-    expect(sse.size()).toBe(0);
-  });
-
   it.each([
     ["refreshes the zones once after a long pause", 5000, ["poll,list"]],
     ["refreshes nothing after a flicker", 500, []],
@@ -1104,7 +1016,7 @@ describe("createSse", () => {
     document.body.innerHTML =
       '<div data-next-stream="/one/"></div><div data-next-stream="/two/"></div>' +
       '<div data-next-zone="poll"></div><div data-next-zone="list"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     let clock = 0;
     const sse = makeSse(adapter, visibility, { now: () => clock });
@@ -1122,17 +1034,17 @@ describe("createSse", () => {
   it("opens a stream when the scan root itself carries data-next-stream", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     const el = document.querySelector("div")!;
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     // A replace patch scans the new wrapper element itself, not a descendant.
     sse.scan(el);
     expect(opened).toHaveLength(1);
-    expect(opened[0]!.url).toBe("/stream/");
+    expect(opened[0]!.url).toBe(resolved("/stream/"));
   });
 
   it("ignores callbacks from a source closed before resume", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     const sse = makeSse(adapter, visibility);
     sse.scan(document);
@@ -1145,7 +1057,7 @@ describe("createSse", () => {
       JSON.stringify({ protocol: 2, topics: { room: { epoch: "e", seq: 2 } } }),
     );
     opened[0]!.control("next-skip", JSON.stringify({ topic: "room", seq: 3 }));
-    opened[0]!.error(true);
+    opened[0]!.sink.ended({ verdict: "refusal" });
     expect(applied).toHaveLength(0);
     expect(sse.size()).toBe(1);
     expect(opened[1]!.closed).toBe(false);
@@ -1153,7 +1065,7 @@ describe("createSse", () => {
 
   it("applies an event body that is not a record as it came", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.message("[1,2,3]");
@@ -1162,7 +1074,7 @@ describe("createSse", () => {
 
   it("ignores a data-next-stream container with an empty url", () => {
     document.body.innerHTML = '<div data-next-stream=""></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     expect(opened).toHaveLength(0);
@@ -1171,14 +1083,14 @@ describe("createSse", () => {
 
   it("_reset closes every connection and detaches visibility", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const detach = vi.fn();
     const sse = createSse({
       apply: (raw) => applied.push(raw),
       refresh: () => undefined,
       dispatch: () => undefined,
       document,
-      source: adapter,
+      transports: [adapter],
       visibility: { hidden: () => false, onChange: () => detach },
     });
     sse.scan(document);
@@ -1190,7 +1102,7 @@ describe("createSse", () => {
 
   it("_reset empties the echo ring so a remembered id no longer suppresses", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     sse.remember("r1");
@@ -1205,7 +1117,7 @@ describe("createSse", () => {
   it("resyncs a real gap that arrives as the client's own echo", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -1235,7 +1147,7 @@ describe("createSse", () => {
   it("moves the cursor to a new epoch a live frame starts at seq 1", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -1256,7 +1168,7 @@ describe("createSse", () => {
   function emptyHello() {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -1323,7 +1235,7 @@ describe("createSse", () => {
   it("resyncs a skip under a new epoch and reads a missing epoch as empty", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -1348,7 +1260,7 @@ describe("createSse", () => {
 
   it("decodes only well-formed hello positions", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
@@ -1374,51 +1286,21 @@ describe("createSse", () => {
     expect(applied).toHaveLength(2);
   });
 
-  it("maps transport reconnects and clock pings onto the shared stream", () => {
+  it("samples the clock a transport hears between two messages", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    let sink: TransportSink | undefined;
-    let cursor: ReadonlyMap<string, Readonly<Cursor>> | undefined;
-    const sse = createSse({
-      apply: () => undefined,
-      refresh: () => undefined,
-      dispatch: (event, detail) => dispatched.push({ event, detail }),
-      document,
-      visibility: manualVisibility(),
-      now: () => 1000,
-      useWebSocket: true,
-      websocket: () => ({
-        up: vi.fn(),
-        http: vi.fn(),
-        renew: vi.fn(),
-        tag: vi.fn(),
-        name: "ws",
-        open: (_url, opened, last) => {
-          sink = opened;
-          cursor = last;
-          return { close: () => undefined };
-        },
-      }),
-    });
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    const { adapter, opened } = playedTransport("ws");
+    const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
-    expect(cursor?.size).toBe(0);
-    sink!.opened();
-    sink!.closed("transient");
-    sink!.opened();
-    sink!.clock(1400);
-    sink!.clock("late");
+    expect(opened[0]!.position.topics.size).toBe(0);
+    opened[0]!.sink.clock(1400);
+    opened[0]!.sink.clock("late");
     expect(sse.offset()).toBe(400);
-    expect(
-      dispatched
-        .filter((d) => d.event === "next:stream-state")
-        .map((d) => d.detail.state),
-    ).toEqual(["connecting", "open", "connecting", "open"]);
-    expect(dispatched.some((d) => d.event === "partial:error")).toBe(false);
-    sse._reset();
   });
 
   it("applies a parsed websocket envelope as is and parses text through the hook", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    let sink: TransportSink | undefined;
+    const { adapter, opened } = playedTransport("ws");
     const parsed: string[] = [];
     const sse = createSse({
       apply: (raw) => applied.push(raw),
@@ -1430,40 +1312,29 @@ describe("createSse", () => {
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
       visibility: manualVisibility(),
-      useWebSocket: true,
-      websocket: () => ({
-        up: vi.fn(),
-        http: vi.fn(),
-        renew: vi.fn(),
-        tag: vi.fn(),
-        name: "ws",
-        open: (_url, opened) => {
-          sink = opened;
-          return { close: () => undefined };
-        },
-      }),
+      transports: [adapter],
     });
     sse.scan(document);
+    const { sink } = opened[0]!;
     const object = { version: "v1", ops: [], topic: "room", epoch: "e", seq: 1 };
-    sink!.patches(object);
+    sink.patches(object);
     expect(parsed).toEqual([]);
     expect(applied).toEqual([object]);
-    sink!.patches("seq=2 custom");
+    sink.patches("seq=2 custom");
     expect(parsed).toEqual(["seq=2 custom"]);
     expect(applied).toHaveLength(2);
-    sse._reset();
   });
 
-  it("closes for good on a terminal end event and reports its code", () => {
+  it("closes for good on the word of the server and reports its code", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     const sse = makeSse(adapter, visibility, { now: () => 0 });
     sse.scan(document);
     opened[0]!.open();
-    opened[0]!.control("next-end", JSON.stringify({ code: "auth" }));
+    opened[0]!.sink.ended({ verdict: "refusal", code: "auth" });
     expect(opened[0]!.closed).toBe(true);
-    expect(sse.size()).toBe(0);
+    expect(sse.size()).toBe(1);
     expect(dispatched.filter((d) => d.event === "next:stream-state").at(-1)).toEqual({
       event: "next:stream-state",
       detail: { url: "/stream/", transport: "sse", state: "closed", code: "auth" },
@@ -1476,26 +1347,10 @@ describe("createSse", () => {
     expect(opened).toHaveLength(1);
   });
 
-  it("still closes on an end event whose payload is malformed", () => {
-    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const { adapter, opened } = mockSource();
-    const sse = makeSse(adapter, manualVisibility());
-    sse.scan(document);
-    opened[0]!.control("next-end", "{");
-    expect(opened[0]!.closed).toBe(true);
-    expect(sse.size()).toBe(0);
-    expect(
-      dispatched.filter((d) => d.event === "partial:error").map((d) => d.detail.kind),
-    ).toEqual(["parse", "network"]);
-    expect(dispatched.filter((d) => d.event === "partial:error")[1]!.detail.error).toBe(
-      null,
-    );
-  });
-
   it("opens a stream scanned in a background tab once on its first show", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="z"></div>';
-    const { adapter, opened } = mockSource();
+    const { adapter, opened } = playedTransport();
     const visibility = manualVisibility();
     visibility.setHidden(true);
     let clock = 0;
@@ -1515,32 +1370,20 @@ describe("createSse", () => {
     sse._reset();
   });
 
-  it("reports the transport a websocket stream fell back to", () => {
+  it("reports the transport a refused websocket stream fell back to", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    let sink: TransportSink | undefined;
-    const control = { transport: "ws", close: () => undefined };
-    const sse = createSse({
+    const [ws, sse] = [playedTransport("ws"), playedTransport("sse")];
+    const stream = createSse({
       apply: (raw) => applied.push(raw),
       refresh: () => undefined,
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       document,
       visibility: manualVisibility(),
-      useWebSocket: true,
-      websocket: () => ({
-        up: vi.fn(),
-        http: vi.fn(),
-        renew: vi.fn(),
-        tag: vi.fn(),
-        name: "ws",
-        open: (_url, opened) => {
-          sink = opened;
-          return control;
-        },
-      }),
+      transports: [ws.adapter, sse.adapter],
     });
-    sse.scan(document);
-    control.transport = "sse";
-    sink!.opened();
+    stream.scan(document);
+    ws.opened[0]!.sink.ended({ verdict: "refusal" });
+    sse.opened[0]!.open();
     expect(
       dispatched
         .filter((d) => d.event === "next:stream-state")
@@ -1549,7 +1392,6 @@ describe("createSse", () => {
       ["ws", "connecting"],
       ["sse", "open"],
     ]);
-    sse._reset();
   });
 });
 
@@ -1560,7 +1402,7 @@ describe("a stream while a layer is over the page", () => {
   const form = (body = "old"): string => `<form data-next-action="u">${body}</form>`;
 
   let runtime: Runtime;
-  let source: Pick<MockSource, "message" | "control">;
+  let source: Pick<PlayedPipe, "message" | "control">;
   let sheet: string;
   let asked: string[];
   let navigated: Record<string, unknown>[];
@@ -1571,6 +1413,12 @@ describe("a stream while a layer is over the page", () => {
     document.title = "Feed";
     asked = [];
     navigated = [];
+    const { adapter, opened } = playedTransport();
+    // The last stream the page opened, whatever its address.
+    source = {
+      message: (data) => opened.at(-1)!.message(data),
+      control: (name, data) => opened.at(-1)!.control(name, data),
+    };
     runtime = createPartial({
       ...chunkModules,
       dispatch: (event, detail) => {
@@ -1584,12 +1432,7 @@ describe("a stream while a layer is over the page", () => {
       reload: () => undefined,
       dialog: { open: () => () => undefined },
       popstate: { listen: (handler) => ((back = handler), () => undefined) },
-      source: {
-        open: (_url, message, _error, control) => {
-          source = { message, control: control! };
-          return { close: () => undefined };
-        },
-      },
+      transports: [adapter],
       fetch: (url, init) => {
         const names = new Headers(init.headers).get("X-Next-Zone")!;
         asked.push(names);
@@ -1776,14 +1619,7 @@ describe("stream frame boundary", () => {
   it("reports a frame apply rejects and keeps applying later frames", () => {
     const events: { event: string; detail: Record<string, unknown> }[] = [];
     const applied: unknown[] = [];
-    let sink: TransportSink | undefined;
-    const transport: Transport = {
-      name: "t",
-      open: (_url, opened) => {
-        sink = opened;
-        return { close: () => undefined };
-      },
-    };
+    const { adapter, opened } = playedTransport();
     document.body.innerHTML = '<div data-next-stream="/s/"></div>';
     const stream = createStream({
       apply: (raw) => {
@@ -1793,14 +1629,16 @@ describe("stream frame boundary", () => {
       },
       refresh: () => undefined,
       fire: fireOf((event, detail) => events.push({ event, detail })),
-      transport,
+      ...streamSeams,
+      transports: [adapter],
       visibility: manualVisibility(),
       pageUrl: () => currentUrl(document),
     });
     stream.scan(document);
+    const { sink } = opened[0]!;
     const bad = { topic: "a", seq: 1, epoch: "e", ops: [] };
-    expect(() => sink!.patches(bad)).not.toThrow();
-    expect(() => sink!.patches('{"topic":"a","seq":2,"epoch":"e"}')).not.toThrow();
+    expect(() => sink.patches(bad)).not.toThrow();
+    expect(() => sink.patches('{"topic":"a","seq":2,"epoch":"e"}')).not.toThrow();
     expect(events.filter((e) => e.event === "partial:error")).toEqual([
       {
         event: "partial:error",
@@ -1819,7 +1657,7 @@ describe("stream frame boundary", () => {
         },
       },
     ]);
-    sink!.patches({ version: "v1", topic: "a", seq: 3, epoch: "e", ops: [] });
+    sink.patches({ version: "v1", topic: "a", seq: 3, epoch: "e", ops: [] });
     expect(applied).toHaveLength(1);
     stream._reset();
   });

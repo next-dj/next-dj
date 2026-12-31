@@ -6,7 +6,8 @@ import type { Handlers } from "./kernel";
 import type { Stack } from "./stack";
 import type { DialogAdapter } from "./layers";
 import { createSse } from "./sse";
-import type { EventSourceAdapter, SourceControl, SseFactory, StreamMeta } from "./sse";
+import type { SseFactory, StreamMeta } from "./sse";
+import type { TransportSink } from "./stream";
 import type { FetchAdapter } from "./wire";
 import type { WebSocketAdapter, WsTransportFactory } from "./ws";
 import { createDefer } from "./defer";
@@ -31,6 +32,7 @@ import {
   markingDialog,
   memorySession,
   moreHtml,
+  playedTransport,
   resolved,
   submit,
   unloaded,
@@ -75,41 +77,6 @@ const ENVELOPE_OK = JSON.stringify({ version: "v1", ops: [] });
 // A dialog adapter the harness drives without jsdom's missing showModal.
 function mockDialog(): DialogAdapter {
   return { open: () => () => undefined };
-}
-
-// A controllable EventSource adapter, since jsdom models no EventSource.
-function mockSource(): {
-  adapter: EventSourceAdapter;
-  opened: {
-    url: string;
-    message(data: string): void;
-    control(name: string, data: string): void;
-    closed: boolean;
-  }[];
-} {
-  const opened: {
-    url: string;
-    message(data: string): void;
-    control(name: string, data: string): void;
-    closed: boolean;
-  }[] = [];
-  const adapter: EventSourceAdapter = {
-    open(url, onMessage, _onError, onControl): SourceControl {
-      const connection = {
-        url,
-        message: onMessage,
-        control: (name: string, data: string) => onControl?.(name, data),
-        closed: false,
-      };
-      opened.push(connection);
-      return {
-        close() {
-          connection.closed = true;
-        },
-      };
-    },
-  };
-  return { adapter, opened };
 }
 
 function makeSurface(context: Record<string, unknown> = {}) {
@@ -391,8 +358,8 @@ describe("createPartial surface", () => {
     const { partial } = makeSurface({
       $realtime: { content_type: "text/vnd.next.stream+html; charset=utf-8" },
     });
-    const source = mockSource();
-    partial._configure({ document, source: source.adapter });
+    const source = playedTransport();
+    partial._configure({ document, transports: [source.adapter] });
     partial.parseHook("text/vnd.next.stream+html", () => ({
       version: "v1",
       ops: [{ op: "inner", target: { zone: "z" }, html: "streamed" }],
@@ -414,8 +381,8 @@ describe("createPartial surface", () => {
     const { partial } = makeSurface({
       $realtime: { content_type: "text/vnd.next.stream+html" },
     });
-    const source = mockSource();
-    partial._configure({ document, source: source.adapter });
+    const source = playedTransport();
+    partial._configure({ document, transports: [source.adapter] });
     partial.parseHook("text/vnd.next.stream+html", (_response, body) => {
       const wrapped = JSON.parse(body) as {
         envelope: Record<string, unknown>;
@@ -734,12 +701,12 @@ describe("createPartial surface", () => {
   it("a tick that marks a layer done closes it before it arms a poll or a stream", async () => {
     window.history.replaceState(null, "", "/host/");
     const clock = manualPollClock();
-    const source = mockSource();
+    const source = playedTransport();
     let html = '<div data-next-zone="m"></div>';
     partial._configure({
       document,
       clock,
-      source: source.adapter,
+      transports: [source.adapter],
       dialog: mockDialog(),
       fetch: async () =>
         patchesResponse(
@@ -897,10 +864,10 @@ describe("createPartial surface", () => {
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    const source = mockSource();
+    const source = playedTransport();
     lazy._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
       websocket: { open: () => ({ close: () => undefined }) },
     });
@@ -919,15 +886,9 @@ describe("createPartial surface", () => {
   });
 
   it("builds the stream bridge from default seams when the page is not configured", async () => {
-    vi.stubGlobal(
-      "EventSource",
-      class {
-        onopen: ((event: Event) => void) | null = null;
-        onerror: ((event: Event) => void) | null = null;
-        addEventListener(): void {}
-        close(): void {}
-      },
-    );
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockReturnValue(new Promise(() => undefined));
     const modules: PartialDeps = {
       ...chunkModules,
       dispatch: () => undefined,
@@ -945,8 +906,8 @@ describe("createPartial surface", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(lazy.stream.size()).toBe(1);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([resolved("/stream/")]);
     lazy._reset();
-    vi.unstubAllGlobals();
   });
 
   it.each([
@@ -955,8 +916,8 @@ describe("createPartial surface", () => {
   ])("parseHook decodes stream frames with the stock content type on %s", (_, ctx) => {
     document.body.innerHTML = '<div data-next-zone="z">old</div>';
     const { partial } = makeSurface(ctx);
-    const source = mockSource();
-    partial._configure({ document, source: source.adapter });
+    const source = playedTransport();
+    partial._configure({ document, transports: [source.adapter] });
     partial.parseHook("application/vnd.next.patches+json", () => ({
       version: "v1",
       ops: [{ op: "inner", target: { zone: "z" }, html: "stock" }],
@@ -984,8 +945,8 @@ describe("createPartial surface", () => {
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    const source = mockSource();
-    lazy._configure({ document, source: source.adapter });
+    const source = playedTransport();
+    lazy._configure({ document, transports: [source.adapter] });
     document.head.innerHTML = "";
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     lazy.stream.scan(document);
@@ -1003,7 +964,7 @@ describe("createPartial surface", () => {
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    lazy._configure({ document, source: mockSource().adapter });
+    lazy._configure({ document, transports: [playedTransport().adapter] });
     document.head.innerHTML = "";
     const off = lazy.stream.on("orders", "created", vi.fn());
     off();
@@ -1020,8 +981,8 @@ describe("createPartial surface", () => {
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    const source = mockSource();
-    lazy._configure({ document, source: source.adapter });
+    const source = playedTransport();
+    lazy._configure({ document, transports: [source.adapter] });
     document.head.innerHTML = "";
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     lazy.stream.scan(document);
@@ -1051,18 +1012,13 @@ describe("createPartial surface", () => {
   });
 
   it("waits for the websocket module before loading the stream bridge", async () => {
-    const source = mockSource();
-    let usedWebSocket = false;
-    const websocket: WsTransportFactory = (deps) => ({
+    const source = playedTransport("ws");
+    const websocket: WsTransportFactory = () => ({
       up: vi.fn(),
       http: vi.fn(),
       renew: vi.fn(),
       tag: vi.fn(),
-      name: "ws",
-      open(url, sink, lastSeq) {
-        usedWebSocket = true;
-        return deps.fallback.open(url, sink, lastSeq);
-      },
+      ...source.adapter,
     });
     const lazy = createPartial({
       ...chunkModules,
@@ -1071,16 +1027,12 @@ describe("createPartial surface", () => {
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    lazy._configure({
-      document,
-      source: source.adapter,
-      visibility: manualVisibility(),
-    });
+    lazy._configure({ document, visibility: manualVisibility() });
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     lazy.stream.scan(document);
+    expect(source.opened).toEqual([]);
     await Promise.resolve();
     await Promise.resolve();
-    expect(usedWebSocket).toBe(true);
     expect(source.opened).toHaveLength(1);
     lazy._reset();
   });
@@ -1096,10 +1048,10 @@ describe("createPartial surface", () => {
       },
       mergeContext: () => undefined,
     });
-    const source = mockSource();
+    const source = playedTransport();
     lazy._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
     });
     document.body.innerHTML =
@@ -1127,10 +1079,10 @@ describe("createPartial surface", () => {
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    const source = mockSource();
+    const source = playedTransport();
     lazy._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
     });
     document.body.innerHTML =
@@ -1158,10 +1110,10 @@ describe("createPartial surface", () => {
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    const source = mockSource();
+    const source = playedTransport();
     lazy._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
     });
     document.body.innerHTML =
@@ -1188,10 +1140,10 @@ describe("createPartial surface", () => {
   it("an SSE event applies through the same pipeline as a response", () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="z">old</div>';
-    const source = mockSource();
+    const source = playedTransport();
     partial._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
     });
     partial.stream.scan(document);
@@ -1223,24 +1175,22 @@ describe("createPartial surface", () => {
     await own.fetch({ url: "/", zone: "z" });
     expect(new Headers(calls[0]!.headers).get("X-Next-Version")).toBe("v7");
     expect(reload).toHaveBeenCalledTimes(1);
-    kernelOf(own).release(false);
+    kernelOf(own).release();
     expect(reload).toHaveBeenCalledTimes(1);
     const passed = performance.now() + REQUEST_TIMEOUT_MS;
     vi.spyOn(performance, "now").mockReturnValue(passed);
-    kernelOf(own).release(false);
-    expect(reload).toHaveBeenCalledTimes(2);
-    kernelOf(own).release(true);
+    kernelOf(own).release();
     expect(reload).toHaveBeenCalledTimes(2);
     own._reset();
   });
 
   it("reloads once when a live stream's server speaks another protocol", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const source = mockSource();
+    const source = playedTransport();
     const reload = vi.fn();
     partial._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
       reload,
       session: memorySession(),
@@ -1254,15 +1204,158 @@ describe("createPartial surface", () => {
     expect(source.opened[0]!.closed).toBe(true);
   });
 
+  it("asks for one load a wait, however often a stream of another release returns", () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "performance", "setTimeout", "clearTimeout"],
+    });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const session = memorySession();
+    // A page whose stream greets it in another protocol at every return.
+    const visit = () => {
+      const greet = vi.fn((sink: TransportSink) => sink.hello('{"protocol":9}'));
+      const page = makeSurface();
+      const reload = vi.fn();
+      page.partial._configure({
+        transports: [
+          {
+            name: "sse",
+            open(_url, sink) {
+              setTimeout(greet, 10, sink);
+              return { close: () => undefined };
+            },
+          },
+        ],
+        visibility: manualVisibility(),
+        reload,
+        session,
+      });
+      document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+      page.partial.stream.scan(document);
+      const told = (): number[] => [
+        reload.mock.calls.length,
+        page.dispatched.filter(({ event }) => event === "partial:error").length,
+      ];
+      return { greet, told, over: () => page.partial._reset() };
+    };
+    try {
+      const first = visit();
+      vi.advanceTimersByTime(25_000);
+      expect(first.greet.mock.calls.length).toBeGreaterThan(3);
+      expect(first.told()).toEqual([1, 0]);
+      first.over();
+      for (const pause of [32_000, 64_000]) {
+        const page = visit();
+        vi.advanceTimersByTime(pause - 1000);
+        expect(page.greet.mock.calls.length).toBeGreaterThan(3);
+        expect(page.told()).toEqual([0, 1]);
+        vi.advanceTimersByTime(2000);
+        expect(page.told()).toEqual([1, 1]);
+        page.over();
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  describe("a load asked for once, on the page an old server answered", () => {
+    const FORM =
+      '<form action="/act/" method="post" data-next-action="u"><input name="t"></form>';
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    // The page of release v1 over the causes the page before it handed on.
+    function old(left: string) {
+      const session = memorySession();
+      session.set("next:left", left);
+      const page = makeSurface({ $version: "v1" });
+      const reload = vi.fn();
+      page.partial._configure({
+        document,
+        session,
+        reload,
+        fetch: async () => patchesResponse('{"version":"v2","ops":[]}'),
+      });
+      document.body.innerHTML = FORM;
+      page.partial.ready();
+      const type = (value: string): void => {
+        const input = document.querySelector("input")!;
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      return { ...page, reload, type, kernel: kernelOf(page.partial) };
+    }
+
+    it("comes once the text is gone that held it back", async () => {
+      const page = old("1\n0\nrelease");
+      page.kernel.release();
+      page.type("typed");
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(page.reload).not.toHaveBeenCalled();
+      page.type("");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(page.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("comes after a visit that landed in between", async () => {
+      const page = old("");
+      const act = page.kernel.act();
+      page.kernel.release();
+      act.land();
+      act.end();
+      expect(page.reload).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(page.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("comes after the next pause once the text it waited for was sent", async () => {
+      const page = old("1\n0\nversion v2");
+      await page.partial.fetch({ url: "/", zone: "z" });
+      page.type("typed");
+      await vi.advanceTimersByTimeAsync(60_000);
+      const outcome = await page.partial.submit(document.querySelector("form")!);
+      expect(outcome).toMatchObject({ status: "ok", applied: false, leaving: false });
+      expect(page.reload).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(page.reload).toHaveBeenCalledTimes(1);
+      const errors = page.dispatched.filter(({ event }) => event === "partial:error");
+      expect(errors).toHaveLength(2);
+    });
+
+    it("comes for a click whose own load led nowhere", async () => {
+      const page = old("");
+      page.partial._configure({
+        document,
+        session: memorySession(),
+        reload: page.reload,
+        navigate: () => undefined,
+        fetch: async () =>
+          new Response("", { status: 409, headers: { "X-Next-Version": "v2" } }),
+      });
+      await page.partial.fetch({ url: "/list/", zone: "z", turn: "zone" });
+      expect(page.reload).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(page.reload).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("a stream resync outlives the container of its stream", async () => {
     window.history.replaceState(null, "", "/");
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="z">old</div>';
-    const source = mockSource();
+    const source = playedTransport();
     let answer: ((response: Response) => void) | undefined;
     partial._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
       fetch: () => new Promise<Response>((resolve) => (answer = resolve)),
       navigate: () => undefined,
@@ -1296,7 +1389,7 @@ describe("createPartial surface", () => {
     window.history.replaceState(null, "", "/inbox/");
     document.title = "Inbox (0)";
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const source = mockSource();
+    const source = playedTransport();
     const meta = (title: string) =>
       JSON.stringify({
         version: "v1",
@@ -1307,7 +1400,7 @@ describe("createPartial surface", () => {
     partial._configure({
       document,
       dialog: mockDialog(),
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
       fetch: async (url) =>
         patchesResponse(meta(url.endsWith("/inbox/7/") ? "Mail 7" : "Inbox (4)")),
@@ -1330,11 +1423,11 @@ describe("createPartial surface", () => {
     window.history.replaceState(null, "", "/list/");
     document.title = "List";
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const source = mockSource();
+    const source = playedTransport();
     let back: (() => void) | undefined;
     partial._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
       popstate: {
         listen(handler) {
@@ -1368,13 +1461,13 @@ describe("createPartial surface", () => {
   it("an SSE resume re-GETs the zones of the page through the wire", async () => {
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="poll"></div>';
-    const source = mockSource();
+    const source = playedTransport();
     const visibility = manualVisibility();
     const calls: { url: string; init: RequestInit }[] = [];
     let clock = 0;
     partial._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility,
       fetch: async (url, init) => {
         calls.push({ url, init });
@@ -1382,7 +1475,7 @@ describe("createPartial surface", () => {
       },
       navigate: () => {},
     });
-    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => clock);
     partial.stream.scan(document);
     source.opened[0]!.message(
       JSON.stringify({
@@ -1553,7 +1646,7 @@ describe("createPartial surface", () => {
     partial._configure({
       document,
       dialog: mockDialog(),
-      source: mockSource().adapter,
+      transports: [playedTransport().adapter],
       visibility: manualVisibility(),
     });
     expect(typeof partial.layers.open).toBe("function");
@@ -1563,10 +1656,10 @@ describe("createPartial surface", () => {
 
   it("exposes topic listeners, stream metadata, and clock through the lazy facade", () => {
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
-    const source = mockSource();
+    const source = playedTransport();
     partial._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
     });
     const received: {
@@ -1611,10 +1704,10 @@ describe("createPartial surface", () => {
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    const source = mockSource();
+    const source = playedTransport();
     late._configure({
       document,
-      source: source.adapter,
+      transports: [source.adapter],
       visibility: manualVisibility(),
     });
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
@@ -1708,10 +1801,6 @@ describe("Next.partial.submit", () => {
       ...(calls[n]!.init.body as FormData),
     ];
     return { ...made, calls, replies, fields };
-  }
-
-  async function flush(): Promise<void> {
-    for (let i = 0; i < 10; i += 1) await Promise.resolve();
   }
 
   beforeEach(() => {
@@ -2514,10 +2603,6 @@ describe("createPartial over an open WebSocket", () => {
     ops: [{ op: "inner", target: { zone: "z" }, html: "new" }],
   });
 
-  async function flush(): Promise<void> {
-    for (let i = 0; i < 10; i += 1) await Promise.resolve();
-  }
-
   function submit(): void {
     document
       .querySelector("form")!
@@ -2557,7 +2642,6 @@ describe("createPartial over an open WebSocket", () => {
       document,
       fetch,
       websocket,
-      source: mockSource().adapter,
       visibility,
     });
     document.body.innerHTML = FORM;
@@ -2666,6 +2750,7 @@ describe("createPartial over an open WebSocket", () => {
         csrf: { header: "X-CSRFToken", token: MASKED[0] },
       }),
     });
+    await flush();
     await flush();
     expect(negotiations()).toBe(2);
     c.opens[1]!();
@@ -2817,7 +2902,10 @@ describe("createPartial over an open WebSocket", () => {
     const plain = connected(["sse"]);
     submit();
     await flush();
-    expect(plain.fetch).toHaveBeenCalledOnce();
+    expect(plain.fetch.mock.calls.map(([url]) => url)).toEqual([
+      resolved("/stream/"),
+      resolved("/_next/form/u/"),
+    ]);
     expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe(tunneled);
     expect(tunneled).toBe("new");
     await expect(plain.partial.stream.send("room", "typing", {})).resolves.toBe(false);
@@ -2826,10 +2914,6 @@ describe("createPartial over an open WebSocket", () => {
 });
 
 describe("createPartial after a mutation that got no reply", () => {
-  async function flush(): Promise<void> {
-    for (let i = 0; i < 10; i += 1) await Promise.resolve();
-  }
-
   const zoneGets = (fetch: { mock: { calls: unknown[][] } }): number =>
     fetch.mock.calls.filter(([, init]) =>
       new Headers((init as RequestInit).headers).has("X-Next-Zone"),
@@ -2880,7 +2964,6 @@ describe("createPartial after a mutation that got no reply", () => {
       document,
       fetch,
       websocket,
-      source: mockSource().adapter,
       visibility,
     });
     document.body.innerHTML =
@@ -2925,13 +3008,13 @@ describe("createPartial after a mutation that got no reply", () => {
       if (init.method === "POST") throw new TypeError("network down");
       return patchesResponse(ENVELOPE_OK);
     });
-    const source = mockSource();
+    const source = playedTransport();
     const partial = createPartial({
       ...chunkModules,
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    partial._configure({ document, fetch, source: source.adapter });
+    partial._configure({ document, fetch, transports: [source.adapter] });
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="z">old</div>';
     partial.stream.scan(document);
@@ -2954,14 +3037,14 @@ describe("createPartial after a mutation that got no reply", () => {
       if (init.method === "POST") throw new TypeError("network down");
       return patchesResponse(ENVELOPE_OK);
     });
-    const source = mockSource();
+    const source = playedTransport();
     const partial = createPartial({
       ...chunkModules,
       stream,
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    partial._configure({ document, fetch, source: source.adapter });
+    partial._configure({ document, fetch, transports: [source.adapter] });
     document.head.innerHTML = "";
     document.body.innerHTML =
       '<div data-next-stream="/stream/"></div><div data-next-zone="z">old</div>';
@@ -2986,7 +3069,7 @@ describe("createPartial after a mutation that got no reply", () => {
       dispatch: () => undefined,
       mergeContext: () => undefined,
     });
-    lazy._configure({ document, source: mockSource().adapter });
+    lazy._configure({ document, transports: [playedTransport().adapter] });
     document.head.innerHTML = "";
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     lazy.stream.scan(document);
@@ -3220,6 +3303,26 @@ describe("the router seams of the surface", () => {
     kernelOf(reloaded.partial).once(location.href, undefined, looped);
     expect(looped).toHaveBeenCalledTimes(1);
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells once of the release its polls meet, on the page an old server answered", async () => {
+    const session = memorySession();
+    const polled = '<div data-next-zone="feed" data-next-poll="5000">rows</div>';
+    const refused = async (): Promise<LivePage> => {
+      const page = feedPage({ session }, { context: () => ({ $version: "v1" }) });
+      page.show(polled);
+      for (let polls = 1; polls < 4; polls += 1) {
+        while (page.sent.length < polls) await page.clock.advance(1000);
+        await page.last().reply(409, "", { "X-Next-Version": "v2" });
+      }
+      closePage(page);
+      return page;
+    };
+    const first = await refused();
+    expect(first.loads.at(0)).toBe("reload");
+    const second = await refused();
+    expect(second.loads).toEqual([]);
+    expect(second.details("partial:error")).toMatchObject([{ kind: "asset" }]);
   });
 
   it("lets a stream move the page as often as it likes, after the actions open", () => {
@@ -3494,6 +3597,206 @@ describe("a request and the page it was sent from", () => {
       await sent[0]!.answer(refused("a", "required"));
       expect(errors()).toEqual(["a: required"]);
       expect(byId("b").childElementCount).toBe(0);
+    });
+  });
+
+  describe("of a form that names its record", () => {
+    const of = (record: string, attrs = ""): string =>
+      form(`r${record}`, FIELD, `data-next-record="${record}" ${attrs}`);
+    const required = (record: string) =>
+      refused(`r${record}`, "required", `data-next-record="${record}"`);
+    const SENDS: [string, (id: string) => void][] = [
+      ["submit", (id) => void submit(byId(id))],
+      ["validation", blur],
+    ];
+
+    it.each(SENDS)("reaches that record among others of a %s", async (_name, send) => {
+      document.body.innerHTML = form("new", FIELD) + of("a") + of("b", VALIDATED);
+      send("rb");
+      await flush();
+      await sent[0]!.answer(required("b"));
+      expect(errors()).toEqual(["rb: required"]);
+      expect(byId("new").querySelector("i")).toBeNull();
+    });
+
+    it.each(SENDS)(
+      "leaves another record alone that took its place after a %s",
+      async (_name, send) => {
+        document.body.innerHTML = of("a", VALIDATED);
+        send("ra");
+        await flush();
+        document.body.innerHTML = of("b");
+        const input = byId("rb").querySelector("input")!;
+        input.value = "typed for b";
+        await sent[0]!.answer(required("a"));
+        expect(byId("rb").querySelector("input")).toBe(input);
+        expect(input.value).toBe("typed for b");
+        expect(errors()).toEqual([]);
+      },
+    );
+
+    it.each([
+      ["a create form alone", of("a"), form("f", FIELD)],
+      ["the form of a record alone", form("f", FIELD), of("a")],
+      [
+        "the form of a record without a key",
+        form("k", FIELD, 'data-next-key="k" data-next-record="a"'),
+        of("b"),
+      ],
+    ])("leaves %s that took the place of the other", async (_name, first, then) => {
+      document.body.innerHTML = first;
+      submit(document.querySelector("form")!);
+      await flush();
+      document.body.innerHTML = then;
+      const input = document.querySelector("input")!;
+      input.value = "typed later";
+      await sent[0]!.answer({ op: "morph", target: { form: "u" }, html: first });
+      expect(document.querySelector("input")).toBe(input);
+      expect(input.value).toBe("typed later");
+    });
+
+    it("reaches the create form past the form of a record", async () => {
+      document.body.innerHTML = of("a") + form("f", FIELD);
+      submit(byId("f"));
+      await flush();
+      await sent[0]!.answer(refused("f", "required"));
+      expect(errors()).toEqual(["f: required"]);
+    });
+
+    // The ways an answer brings all the forms around the one it is for.
+    const AROUND: [string, (html: string) => object][] = [
+      [
+        "its page",
+        (html) => ({ op: "morph", target: { form: "u" }, html, extract: true }),
+      ],
+      [
+        "its zone",
+        (html) => ({ op: "morph", target: { zone: "z" }, html: zone("z", html) }),
+      ],
+    ];
+    const NEW = form("f", FIELD);
+    // A form with a key, for a place that shows a record or none.
+    const slot = (key: string, record = "", body = FIELD): string =>
+      form(
+        key,
+        body,
+        `data-next-key="${key}" ${record && `data-next-record="${record}"`}`,
+      );
+
+    describe.each(AROUND)("answered by %s", (_name, op) => {
+      // The forms after the one of an id was sent and answered.
+      const answered = async (html: string, id: string, by = html) => {
+        document.body.innerHTML = zone("z", html);
+        submit(byId(id));
+        await flush();
+        await sent[0]!.answer(op(by));
+        return [...document.querySelectorAll("form")].map((el) => el.id);
+      };
+
+      it.each([
+        ["a create form after the form of a record", of("a") + NEW, "f", ["ra", "f"]],
+        ["a create form before the form of a record", NEW + of("a"), "f", ["f", "ra"]],
+        ["the form of the second record", of("a") + of("b"), "rb", ["ra", "rb"]],
+      ])("keeps %s", async (_case, html, id, wanted) => {
+        expect(await answered(html, id)).toEqual(wanted);
+      });
+
+      it.each([
+        ["emptied beside an empty one", ["a", ""], ["", ""]],
+        ["emptied beside a filled one", ["a", "b"], ["", "b"]],
+        ["filled beside an empty one", ["", ""], ["a", ""]],
+        ["given the record of the other", ["a", "b"], ["b", "a"]],
+        ["kept", ["a", "b"], ["a", "b"]],
+      ])("shows a place with a key as the server does, %s", async (_case, was, now) => {
+        const input = '<input name="t" value="of the server">';
+        const [mon, tue] = was;
+        document.body.innerHTML = zone("z", slot("mon", mon) + slot("tue", tue));
+        submit(byId("mon"));
+        await flush();
+        await sent[0]!.answer(op(slot("mon", now[0], input) + slot("tue", now[1])));
+        const form = byId("mon");
+        expect(form.getAttribute("data-next-record") ?? "").toBe(now[0]);
+        expect(form.querySelector("input")!.value).toBe("of the server");
+        expect(document.querySelectorAll("form")).toHaveLength(2);
+      });
+
+      it("keeps nothing typed for the record a place with a key gave away", async () => {
+        document.body.innerHTML = zone("z", slot("mon", "a"));
+        submit(byId("mon"));
+        await flush();
+        const input = byId("mon").querySelector("input")!;
+        input.value = "typed for a";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await sent[0]!.answer(op(slot("mon", "b")));
+        expect(byId("mon").querySelector("input")!.value).toBe("v");
+      });
+
+      it.each([
+        ["alone", NEW, of("b"), ["rb"]],
+        ["after another", of("a") + NEW, of("a") + of("b"), ["ra", "rb"]],
+        ["before another", NEW + of("a"), of("b") + of("a"), ["ra", "rb"]],
+        ["listed past another", NEW + of("a"), of("a") + of("b"), ["ra", "rb"]],
+        ["listed with a key", NEW, slot("rb", "b"), ["rb"]],
+      ])("becomes the form of the record it made, %s", async (_, html, by, wanted) => {
+        const ids = await answered(html, "f", by);
+        expect(ids.sort()).toEqual(wanted);
+        submit(byId("rb"));
+        await flush();
+        expect(sent).toHaveLength(2);
+      });
+
+      it.each([
+        ["a record", of("a")],
+        ["a key", slot("one")],
+      ])("shows its errors in a create form beside one with %s", async (_, html) => {
+        await answered(html + NEW, "f", html + refused("f", "required").html);
+        expect(errors()).toEqual(["f: required"]);
+      });
+
+      it("becomes the form of the next record", async () => {
+        expect(await answered(of("a"), "ra", of("b"))).toEqual(["rb"]);
+      });
+    });
+
+    it.each([
+      ["no new form", of("a")],
+      ["two new ones", of("a") + of("b") + of("c")],
+    ])("keeps its text where its page brings %s in its place", async (_name, html) => {
+      document.body.innerHTML = of("a") + NEW;
+      submit(byId("f"));
+      await flush();
+      const input = byId("f").querySelector("input")!;
+      input.value = "typed later";
+      await sent[0]!.answer({
+        op: "morph",
+        target: { form: "u" },
+        html,
+        extract: true,
+      });
+      expect(byId("f").querySelector("input")).toBe(input);
+      expect(input.value).toBe("typed later");
+      expect(document.querySelectorAll("form")).toHaveLength(2);
+    });
+
+    it("becomes the form of the record it made, answered by itself", async () => {
+      document.body.innerHTML = NEW;
+      submit(byId("f"));
+      await flush();
+      await sent[0]!.answer({ op: "morph", target: { form: "u" }, html: of("a") });
+      expect(document.querySelector("form")!.id).toBe("ra");
+      submit(byId("ra"));
+      await flush();
+      await sent[1]!.answer(required("a"));
+      expect(errors()).toEqual(["ra: required"]);
+    });
+
+    it("finds the form of another action whatever record that one names", async () => {
+      const other = '<form id="v" data-next-action="v" data-next-record="b"></form>';
+      document.body.innerHTML = of("a") + other;
+      submit(byId("ra"));
+      await flush();
+      await sent[0]!.answer({ op: "inner", target: { form: "v" }, html: "<i>new</i>" });
+      expect(errors()).toEqual(["v: new"]);
     });
   });
 

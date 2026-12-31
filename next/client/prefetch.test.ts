@@ -536,7 +536,7 @@ describe("the queue", () => {
 
 describe("back-off and refusals", () => {
   it("holds back while the overload breaker of the wire is open", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: 1_000_000 });
     vi.spyOn(Math, "random").mockReturnValue(0);
     replies = [
       new Response(null, { status: 429, headers: { "Retry-After": "5" } }),
@@ -594,7 +594,7 @@ describe("the cache", () => {
   });
 
   it("keeps no more answers than allowed and none past their lifetime", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: 1_000_000 });
     settings = { prefetch_entries: 2, prefetch_shell_ttl: 1 };
     const prefetch = make();
     for (const path of ["/a/", "/b/", "/c/"]) await prefetch.prefetch(at(path));
@@ -610,7 +610,7 @@ describe("the cache", () => {
   ])(
     "keeps a complete page and a shell for their lifetimes, %s",
     async (_name, config, page, life) => {
-      vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+      vi.useFakeTimers({ toFake: ["Date", "performance"], now: 1_000_000 });
       settings = config;
       const whole = { ...SHELL, complete: true };
       replies = [shell(), shell(), shell(whole), shell(whole)];
@@ -629,7 +629,7 @@ describe("the cache", () => {
   );
 
   it("evicts the least recently stored answer when one is stored again", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: 1_000_000 });
     settings = { prefetch_entries: 2, prefetch_shell_ttl: 1 };
     const prefetch = make();
     await prefetch.prefetch(at("/a/"));
@@ -935,7 +935,7 @@ describe("viewport", () => {
   });
 
   it("makes room for links in view once the answers they wait behind expire", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: 1_000_000 });
     settings = { prefetch: "viewport", prefetch_entries: 1, prefetch_ttl: 1 };
     document.body.innerHTML = '<a id="a" href="/a/">a</a><a id="b" href="/b/">b</a>';
     const seen = observer();
@@ -992,7 +992,7 @@ describe("viewport", () => {
   });
 
   it("lets the oldest shell past the prefetch lifetime give way to a link in view", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: 1_000_000 });
     settings = { prefetch: "viewport", prefetch_entries: 2, prefetch_ttl: 1 };
     document.body.innerHTML =
       '<a id="a" href="/a/">a</a><a id="b" href="/b/">b</a>' +
@@ -1538,7 +1538,7 @@ describe("the press", () => {
   ])(
     "pauses prefetches and drops the waiting ones on %s to a press",
     async (_name, init, pause) => {
-      vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+      vi.useFakeTimers({ toFake: ["Date", "performance"], now: 1_000_000 });
       vi.spyOn(Math, "random").mockReturnValue(0);
       const answers = [held(), held(), held()];
       replies.push(new Response(null, init));

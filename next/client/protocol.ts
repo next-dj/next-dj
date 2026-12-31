@@ -10,6 +10,8 @@ declare global {
 
 import {
   ATTR_ERROR,
+  ATTR_KEY,
+  ATTR_RECORD,
   ATTR_STATE,
   ATTR_STREAMED,
   ATTR_ZONE,
@@ -42,6 +44,12 @@ export function pollInterval(raw: string | null): number | null {
 export const REQUEST_TIMEOUT_MS = 30000;
 /** The longest request deadline, the signed-32-bit timer ceiling. */
 export const MAX_TIMEOUT_MS = 2147483647;
+
+/** The ms the returns of a crowd are spread over where its server names none. */
+export const SPREAD_MS = 3000;
+
+/** A share of the ms a crowd returns within, another one for each page. */
+export const share = (ms: number): number => Math.random() * ms;
 
 // Read the $timeout value in ms, zero turning it off and out of range the default.
 export function requestTimeout(raw: unknown): number {
@@ -166,6 +174,13 @@ export function faultOf({ status, error }: Outcome): string | null | undefined {
 /** What the server said to a request, the one reading of an outcome every sender goes by. */
 export type Verdict = "answer" | "refusal" | "silence";
 
+/** What a failed status says by itself, a 429 only asking for a pause. */
+export const judged = (status: number): Verdict =>
+  status < 500 && status !== 429 ? "refusal" : "silence";
+
+/** Whether an answer carries a stream or a ticket, as a 204 says to stop asking. */
+export const carries = ({ ok, status }: Response): boolean => ok && status !== 204;
+
 /** The part of an outcome a verdict is read from. */
 export type Judged = Pick<Outcome, "status" | "error" | "envelope" | "leaving">;
 
@@ -180,9 +195,7 @@ export function verdictOf({ status, error, envelope, leaving }: Judged): Verdict
   if (leaving !== undefined) return leaving ? "answer" : "refusal";
   if (status === "dropped") return "silence";
   if (envelope || status !== "error") return "answer";
-  return error?.kind === "http" && error.status < 500 && error.status !== 429
-    ? "refusal"
-    : "silence";
+  return error?.kind === "http" ? judged(error.status) : "silence";
 }
 
 /** The transport a request may ride, `any` letting a POST go over the open socket. */
@@ -340,6 +353,15 @@ export const uid = (): string => crypto.getRandomValues(new Uint32Array(4)).join
 /** The selector of an attribute that holds exactly this value, however it is spelled. */
 export const holding = (attribute: string, value: string): string =>
   `[${attribute}="${CSS.escape(value)}"]`;
+
+/**
+ * The name of a form among those of its action, for its answer, its lock and its number.
+ *
+ * A key names a place, whatever record it shows. Without one the record is the name, and
+ * a form that shows none has none.
+ */
+export const formName = (form: Element): string | null =>
+  form.getAttribute(ATTR_KEY) ?? form.getAttribute(ATTR_RECORD);
 
 /** Match a selector across a subtree in document order, the root first. */
 export function matching(root: ParentNode, selector: string): Element[] {

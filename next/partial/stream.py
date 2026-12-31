@@ -98,8 +98,14 @@ class StreamMeta:
         return data
 
 
+class StreamControl:
+    """A frame of an event stream that carries no patches, so no one counts it."""
+
+    __slots__ = ()
+
+
 @dataclass(frozen=True, slots=True)
-class StreamHello:
+class StreamHello(StreamControl):
     """Initial `(epoch, seq)` position per topic, announced once a subscription is live.
 
     The topics are frozen into a read-only mapping so a hook cannot alter the snapshot.
@@ -152,7 +158,7 @@ def stream_hello(
 
 
 @dataclass(frozen=True, slots=True)
-class StreamSkip:
+class StreamSkip(StreamControl):
     """Sequence acknowledgment for a message filtered for this subscriber."""
 
     topic: str
@@ -165,7 +171,7 @@ class StreamSkip:
 
 
 @dataclass(frozen=True, slots=True)
-class StreamEnd:
+class StreamEnd(StreamControl):
     """Terminal frame telling the client not to reconnect a closed stream."""
 
     code: str
@@ -173,6 +179,13 @@ class StreamEnd:
     def as_dict(self) -> dict[str, Any]:
         """Return the end control frame's JSON body."""
         return {"code": self.code}
+
+
+@dataclass(frozen=True, slots=True)
+class StreamRetry(StreamControl):
+    """The milliseconds to stay away, named ahead of an end the client returns from."""
+
+    delay: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,11 +317,13 @@ __all__ = [
     "PROTOCOL",
     "Deferred",
     "Discardable",
+    "StreamControl",
     "StreamEnd",
     "StreamHello",
     "StreamMeta",
     "StreamPatch",
     "StreamPosition",
+    "StreamRetry",
     "StreamSkip",
     "Streamable",
     "TopicPosition",

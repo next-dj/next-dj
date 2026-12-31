@@ -52,16 +52,16 @@ The existing guarded ``TopicStream`` page remains the subscription endpoint.
 The browser first performs its normal GET with ``X-Next-Transport: ws``.
 The response is ``application/json`` and contains a short-lived, session-bound ticket scoped to that stream's topics, transform, and authorizer.
 The client sends the ticket in its first WebSocket frame and never places it in the URL.
-A reply of any other content type, or no reply within five seconds, sends the client to SSE.
+A ``4xx`` reply other than ``429``, or an event stream in place of the ticket, sends the client to SSE, and it asks again after a ``5xx`` or five seconds without a reply.
 A cookie that names a missing or expired session would fail the handshake.
 In that case negotiation issues the ticket against a fresh session and the response rewrites the session cookie.
-The signed-cookie engine has no session to create there, so a forged or expired signed cookie gets the ``503`` that a first visit gets.
+The signed-cookie engine has no session to create there, so a forged or expired signed cookie gets the ``406`` that a first visit gets.
 See :ref:`topics-realtime` for the details.
 
-Once the socket opens, its ``hello`` must arrive within five seconds, or the client closes the socket as a transient failure and retries.
+Once the socket opens, its ``hello`` must arrive within five seconds, or the client closes the socket and tries again after a growing pause.
 The server sends ``hello`` only after the broker confirms the subscription.
 ``RedisBroker`` waits up to five seconds for that confirmation.
-A degraded broker can therefore push clients through repeated reconnects and, after three quick failures, onto SSE.
+A socket that keeps failing moves the stream to SSE, see :ref:`ref-client-stream-returns`.
 See :ref:`ref-realtime-protocol` for every frame and close code.
 
 .. code-block:: python
@@ -131,7 +131,7 @@ Use ``RedisBroker`` once there is more than one worker, see :doc:`fan-out-across
 The socket pings an idle peer once a ``NEXT_FRAMEWORK["REALTIME"]["HEARTBEAT"]``, 25 seconds by default, and drops a peer that stays silent or stops reading, see :ref:`ref-realtime-protocol`.
 Keep the heartbeat below the idle timeout of every proxy in front of it.
 
-The browser renews a ticket when it reconnects.
+The browser uses its ticket again on a return until the ticket expires, and negotiates a new one after that.
 Tests drive the socket and the SSE stream with the helpers of :doc:`/content/ref/testing`.
 A project on the signed-cookie session engine or another identity source binds tickets through :doc:`bind-tickets-to-your-own-identity`.
 See :doc:`/content/deployment/wsgi-asgi` for proxy settings.
@@ -396,7 +396,10 @@ The gateway follows these steps for each connection.
 #. It reads the first frame, a ``sub`` frame, and takes the ticket from it.
 #. It sends a ``POST`` to the endpoint with the bearer token, the ticket, and the cookie.
 #. On ``200`` it reads ``topics``, subscribes to those topics on the broker, and sends ``hello`` and then ``patches`` frames as the specification describes.
-#. It answers a non-``200`` reply with ``4401``.
+   The ``hello`` names in ``reconnect`` the longest pause in milliseconds, at most 300000, before a client the gateway drops returns.
+#. It answers a ``ping`` of the client with ``pong``.
+#. It answers a ``403`` reply with ``4401``.
+#. When the endpoint or the broker cannot serve, it sends ``{"type": "error", "code": "busy", "retry": <ms>}`` with a random delay and closes with ``1013``, so an outage does not read as a refusal.
 #. Once ``expires_in`` seconds pass, it closes the socket with ``1001``, and the client reconnects with a fresh ticket that the endpoint checks against the session again.
 
 .. code-block:: bash
@@ -450,7 +453,7 @@ Open a page with a stream and filter the browser's network panel by ``WS``.
 - A request to ``/_next/ws/`` follows with status ``101``.
 - Its messages start with the client ``sub`` frame and the server ``hello`` frame, and each publication adds a ``patches`` frame.
 
-A page that shows an ``EventSource`` instead stayed on SSE, and the stream page answers ``406`` when it has no importable ``authorize`` callback.
+A page whose stream URL stays open as a ``text/event-stream`` request instead stayed on SSE, and the stream page answers ``406`` when it has no importable ``authorize`` callback.
 A handshake from a foreign Origin is refused before it opens.
 
 .. code-block:: bash

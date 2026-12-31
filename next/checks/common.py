@@ -12,6 +12,8 @@ from django.core.cache.backends.db import DatabaseCache
 from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.filebased import FileBasedCache
 from django.core.cache.backends.locmem import LocMemCache
+from django.core.cache.backends.memcached import BaseMemcachedCache
+from django.core.cache.backends.redis import RedisCache
 
 from next.caches import IdentityMemo, Source
 from next.conf.imports import import_backend_class
@@ -70,6 +72,20 @@ def cache_fault(alias: str) -> CacheFault | None:
         return CacheFault.MISSING
     klass = _cache_class(config)
     return None if klass is None else _class_fault(klass)
+
+
+_SHARED: Final = (RedisCache, BaseMemcachedCache, DatabaseCache)
+"""The caches of Django that take one claim in one step for every process."""
+
+
+def cache_shared(alias: str) -> bool:
+    """Whether the cache under `alias` is known to hold a claim every process respects.
+
+    Nothing tells that of a class outside Django, so it counts as local to a process.
+    """
+    config = settings.CACHES.get(alias)
+    klass = _cache_class(config) if isinstance(config, Mapping) else None
+    return klass is not None and issubclass(klass, _SHARED)
 
 
 def _cache_class(config: Mapping[str, object]) -> type | None:
@@ -321,6 +337,7 @@ __all__ = [
     "async_refusal",
     "cache_ceiling",
     "cache_fault",
+    "cache_shared",
     "forget_run_memos",
     "misplaced_error",
     "misplaced_errors",

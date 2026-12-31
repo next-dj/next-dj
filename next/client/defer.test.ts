@@ -21,6 +21,7 @@ import {
   livePage,
   memorySession,
   orderOf,
+  playedTransport,
   resolved,
   triggersOf,
   zoneHtml,
@@ -499,7 +500,7 @@ describe("boundary tokens", () => {
     await h.fetch(byId("b-1"));
     expect(h.requests[0]!.url).toBe(resolved("/list/?q=1"));
     expect(h.reload).toHaveBeenCalledTimes(1);
-    expect(session.get(LEFT)).toBe(`1\n${location.href}`);
+    expect(session.get(LEFT)).toBe(`1\n0\n${location.href}`);
     const reloaded = harness(() => failure(409), undefined, session);
     await reloaded.fetch(byId("b-1"));
     expect(reloaded.reload).not.toHaveBeenCalled();
@@ -550,7 +551,7 @@ describe("boundary tokens", () => {
   it("reloads for a refused automatic load on a page another address produced", async () => {
     document.body.innerHTML = wrapper("b-1", LOAD);
     const session = memorySession();
-    session.set(LEFT, `1\n${location.origin}/login/`);
+    session.set(LEFT, `1\n0\n${location.origin}/login/`);
     const h = harness(() => failure(403), undefined, session);
     h.scan();
     await drain();
@@ -979,14 +980,9 @@ describe("a boundary over the live runtime", () => {
     vi.useRealTimers();
     vi.stubGlobal("scrollTo", () => undefined);
     history.replaceState(null, "", "/feed/");
-    page = livePage({
-      source: {
-        open(_url, _message, _error, control) {
-          hello = (data) => control!("next-hello", data);
-          return { close: () => undefined };
-        },
-      },
-    });
+    const { adapter, opened } = playedTransport();
+    page = livePage({ transports: [adapter] });
+    hello = (data) => opened[0]!.control("next-hello", data);
     createDefer(page.kernel, { signal: controller.signal });
   });
 
@@ -1093,7 +1089,7 @@ describe("a boundary over the live runtime", () => {
   ])("asks once for a page its redirect %s", async (_name, guard, loads) => {
     page.partial._reset();
     const session = memorySession();
-    if (guard === "stays") session.set(LEFT, `1\n${document.URL}`);
+    if (guard === "stays") session.set(LEFT, `1\n0\n${document.URL}`);
     let asked = 0;
     page = livePage({
       session,

@@ -1,14 +1,17 @@
 import asyncio
+import itertools
 import json
 import math
 import re
 import threading
+from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from functools import partial
+from types import SimpleNamespace
 from unittest.mock import create_autospec
 
 import pytest
-from asgiref.sync import sync_to_async
+from asgiref.sync import ThreadSensitiveContext, sync_to_async
 from django.contrib.auth import (
     BACKEND_SESSION_KEY,
     HASH_SESSION_KEY,
@@ -18,8 +21,10 @@ from django.contrib.auth import (
 from django.contrib.auth.middleware import AuthenticationMiddleware
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.sessions.backends.db import SessionStore
+from django.contrib.sessions.models import Session
 from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIRequest
+from django.db import connections
 from django.http import JsonResponse
 from django.http.response import HttpResponseBase
 from django.test import (
@@ -33,7 +38,9 @@ from django.utils.functional import SimpleLazyObject
 
 from next.identity import SessionView
 from next.partial import Patches
-from next.partial.stream import StreamEnd, StreamHello
+from next.partial.envelope import Envelope
+from next.partial.signals import sse_stream_closed
+from next.partial.stream import StreamEnd, StreamHello, StreamRetry
 from next.realtime import (
     MemoryBroker,
     TopicStream,
@@ -43,21 +50,32 @@ from next.realtime import (
     publish,
     transports,
 )
+from next.realtime.attendance import Attendance
 from next.realtime.backends import BrokerBackend
 from next.realtime.errors import BrokerConnectionError, InvalidTicketError
-from next.realtime.messages import Position
+from next.realtime.manager import broker_manager
+from next.realtime.messages import Message, Position
 from next.realtime.signals import stream_subscribed, stream_unsubscribed
 from next.realtime.tickets import verify_ticket
-from next.testing import SseEvent, SseReader, capture_signals, of_connection, of_request
+from next.testing import (
+    SseEvent,
+    SseReader,
+    capture_signals,
+    of_connection,
+    of_request,
+    override_next_settings,
+)
 from next.testing.realtime import WebSocketCommunicator, override_websocket_mount
+from tests.support.logs import messages
 from tests.support.realtime import (
     LiveStreams,
     ServerClock,
     anext_item,
+    published,
     signed_in_session,
 )
 from tests.support.sse import StalledSend, serve_stream
-from tests.support.waits import until_loop
+from tests.support.waits import WAIT, until_loop
 
 
 def _suppress_message(message):
@@ -129,6 +147,174 @@ def test_sync_topic_stream_idle_emits_heartbeats_after_hello(
         assert next(iterator) == _HEARTBEAT
         assert next(iterator) == _HEARTBEAT
     assert streams.live(of=stream) == 0
+
+
+def test_sync_topic_stream_holds_no_connection_after_a_recheck(
+    memory_broker: MemoryBroker, file_alias: str
+) -> None:
+    asked: list[bool] = []
+
+    def authorize(_user: object, _topic: str) -> bool:
+        asked.append(Session.objects.using(file_alias).exists())
+        return True
+
+    stream = TopicStream(
+        RequestFactory().get("/"),
+        "poll:1",
+        authorize=authorize,
+        heartbeat_seconds=0.001,
+    )
+    with SseReader(stream):
+        frames = stream.streaming_content
+        assert next(frames) == b"retry: 3000\n\n"
+        for frame in itertools.islice(frames, 4):
+            assert connections[file_alias].connection is None, frame
+    assert len(asked) >= 2
+
+
+@pytest.fixture()
+def querying(file_alias: str) -> SimpleNamespace:
+    """Return callables of a stream that query the file database, their runs counted."""
+    asked: list[bool] = []
+
+    def identify(_user: object, _topic: str) -> dict[str, object]:
+        asked.append(Session.objects.using(file_alias).exists())
+        return {"name": "guest"}
+
+    def transform(message: Message) -> Envelope:
+        asked.append(Session.objects.using(file_alias).exists())
+        return message.envelope
+
+    async def atransform(message: Message) -> Envelope:
+        asked.append(await Session.objects.using(file_alias).aexists())
+        return message.envelope
+
+    return SimpleNamespace(
+        alias=file_alias,
+        asked=asked,
+        held=lambda: connections[file_alias].connection is not None,
+        options={
+            "identify": {"presence": identify},
+            "transform": {"transform": transform},
+            "atransform": {"transform": atransform},
+        },
+    )
+
+
+@pytest.mark.parametrize("option", ["identify", "transform", "atransform"])
+def test_sync_topic_stream_waits_without_the_connection_of_a_callable(
+    memory_broker: MemoryBroker, querying: SimpleNamespace, option: str
+) -> None:
+    published(memory_broker, 2, "poll:1")
+    epoch = memory_broker.positions(["poll:1"])["poll:1"].epoch
+    stream = TopicStream(
+        RequestFactory().get("/", headers={"Last-Event-ID": f"{epoch}:1"}),
+        "poll:1",
+        heartbeat_seconds=WAIT,
+        **querying.options[option],
+    )
+    with SseReader(stream):
+        frames = stream.streaming_content
+        while b"next-hello" not in next(frames):
+            pass
+        assert (len(querying.asked), querying.held()) == (1, False)
+        publish("poll:1", Patches(None).refresh(zone="results"), on_commit=False)
+        while b"next-patches" not in next(frames):
+            assert not querying.held()
+        assert not querying.held()
+    assert len(querying.asked) == (1 if option == "identify" else 2)
+
+
+async def test_async_topic_stream_waits_without_the_connection_of_a_transform(
+    memory_broker: MemoryBroker, querying: SimpleNamespace
+) -> None:
+    published(memory_broker, 2, "poll:1")
+    epoch = memory_broker.positions(["poll:1"])["poll:1"].epoch
+    stream = TopicStream(
+        AsyncRequestFactory().get("/", headers={"Last-Event-ID": f"{epoch}:1"}),
+        "poll:1",
+        heartbeat_seconds=WAIT,
+        **querying.options["atransform"],
+    )
+    held = sync_to_async(querying.held)
+    async with ThreadSensitiveContext():
+        assert await Session.objects.using(querying.alias).acount() == 0
+        assert await held()
+        frames = aiter(stream)
+        while b"next-hello" not in await anext(frames):
+            pass
+        assert (len(querying.asked), await held()) == (1, False)
+        await apublish("poll:1", Patches(None).refresh(zone="results"))
+        while b"next-patches" not in await anext(frames):
+            assert not await held()
+        assert (len(querying.asked), await held()) == (2, False)
+        await frames.aclose()
+
+
+async def test_async_topic_stream_waits_without_the_connection_of_a_hook(
+    memory_broker: MemoryBroker, querying: SimpleNamespace
+) -> None:
+    class Hooked(TopicStream):
+        async def aattend(self, backend: BrokerBackend) -> Attendance | None:
+            querying.asked.append(await Session.objects.using(querying.alias).aexists())
+            return await super().aattend(backend)
+
+    stream = Hooked(AsyncRequestFactory().get("/"), "poll:1", heartbeat_seconds=WAIT)
+    async with ThreadSensitiveContext():
+        frames = aiter(stream)
+        while b"next-hello" not in await anext(frames):
+            pass
+        assert querying.asked == [False]
+        assert not await sync_to_async(querying.held)()
+        await frames.aclose()
+
+
+@pytest.mark.parametrize("within", [ThreadSensitiveContext, nullcontext])
+async def test_no_topic_stream_takes_the_connection_a_transform_of_another_reads(
+    memory_broker: MemoryBroker, file_alias: str, within: type
+) -> None:
+    kept = [
+        Session(session_key=f"k{row}", expire_date="2030-01-01T00:00:00Z")
+        for row in range(6)
+    ]
+    await Session.objects.using(file_alias).abulk_create(kept)
+    reading, ended = asyncio.Event(), asyncio.Event()
+    rows: list[str] = []
+
+    async def long(message: Message) -> Envelope:
+        sessions = Session.objects.using(file_alias)
+        async for row in sessions.aiterator(chunk_size=2):
+            rows.append(row.session_key)
+            reading.set()
+            await ended.wait()
+        return message.envelope
+
+    async def short(message: Message) -> Envelope:
+        await Session.objects.using(file_alias).aexists()
+        return message.envelope
+
+    async def served(topic: str, transform: Callable[[Message], object]) -> bytes:
+        stream = TopicStream(
+            AsyncRequestFactory().get("/"),
+            topic,
+            transform=transform,
+            heartbeat_seconds=WAIT,
+        )
+        async with within():
+            frames = aiter(stream)
+            while b"next-hello" not in await anext(frames):
+                pass
+            await apublish(topic, Patches(None).refresh(zone="results"))
+            frame = await anext(frames)
+            await frames.aclose()
+            return frame
+
+    late = asyncio.create_task(served("poll:1", long))
+    await reading.wait()
+    assert b"next-patches" in await served("poll:2", short)
+    ended.set()
+    assert b"next-patches" in await late
+    assert len(rows) == 6
 
 
 @pytest.mark.usefixtures("ws_available")
@@ -269,7 +455,7 @@ def test_websocket_negotiation_rejects_unstable_callbacks_and_topics(
 
 
 @pytest.mark.django_db()
-def test_websocket_negotiation_maps_ticket_failure_to_service_unavailable(
+def test_websocket_negotiation_without_a_session_to_bind_is_not_acceptable(
     monkeypatch: pytest.MonkeyPatch, ws_available: None
 ) -> None:
     monkeypatch.setattr(
@@ -283,7 +469,7 @@ def test_websocket_negotiation_maps_ticket_failure_to_service_unavailable(
     request.session = SessionStore()
     with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TRANSPORTS": ["ws"]}}):
         response = _negotiate(request, "room", authorize=_allow_topic)
-    assert response.status_code == 503
+    assert response.status_code == 406
     assert _body(response) == {"error": "session_unavailable"}
 
 
@@ -896,40 +1082,216 @@ async def test_async_topic_stream_awaits_an_async_transform_on_the_loop(
 
 
 class _DroppingBroker(MemoryBroker):
+    def __init__(self, failure: OSError) -> None:
+        super().__init__()
+        self.failure = failure
+
+    @contextmanager
     def subscribe(self, topics, **options):
-        _ = topics, options
-        return _raising_context()
+        raise self.failure
+        yield
 
-    def asubscribe(self, topics, **options):
-        _ = topics, options
-        return _araising_context()
-
-
-@contextmanager
-def _raising_context():
-    msg = "reconnected"
-    raise BrokerConnectionError(msg)
-    yield
+    @asynccontextmanager
+    async def asubscribe(self, topics, **options):
+        raise self.failure
+        yield
 
 
-@asynccontextmanager
-async def _araising_context():
-    msg = "reconnected"
-    raise BrokerConnectionError(msg)
-    yield
+@pytest.fixture(
+    params=[
+        pytest.param((BrokerConnectionError("reconnected"), "INFO"), id="dropped"),
+        pytest.param((ConnectionRefusedError(), "WARNING"), id="refused"),
+        pytest.param((OSError("unreachable"), "WARNING"), id="os"),
+    ]
+)
+def dropping_broker(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> Iterator[None]:
+    """Serve a broker that is away, whose loss a stream logs at the level it names."""
+    failure, level = request.param
+    connections = {"RECONNECT": 0.05}
+    caplog.set_level("INFO", logger="next.realtime.lifecycle")
+    with override_next_settings(REALTIME={"CONNECTIONS": connections}):
+        monkeypatch.setattr(broker_manager, "_backend", _DroppingBroker(failure))
+        yield
+    told = [
+        record
+        for record in caplog.get_records("call")
+        if record.name == "next.realtime.lifecycle"
+    ]
+    assert [record.levelname for record in told] == [level]
 
 
-def test_sync_topic_stream_ends_when_the_broker_drops_the_subscription() -> None:
+class _BreakingBroker(MemoryBroker):
+    """A broker whose subscription fails as it is left."""
+
+    def __init__(self, failure: OSError) -> None:
+        super().__init__()
+        self.failure = failure
+
+    @contextmanager
+    def subscribe(self, topics, **options):
+        with super().subscribe(topics, **options) as items:
+            try:
+                yield items
+            finally:
+                raise self.failure
+
+    @asynccontextmanager
+    async def asubscribe(self, topics, **options):
+        async with super().asubscribe(topics, **options) as items:
+            try:
+                yield items
+            finally:
+                raise self.failure
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(BrokerConnectionError("gone"), id="dropped"),
+        pytest.param(OSError("reset"), id="os"),
+    ],
+)
+class TestLeavingABreakingBroker:
+    """A client that left ends its stream as a client, whatever the broker raises."""
+
+    def test_a_sync_stream_ends_clean(self, failure: OSError) -> None:
+        stream = TopicStream(RequestFactory().get("/"), "poll:1", heartbeat_seconds=1)
+        source = stream._sync_messages(_BreakingBroker(failure))
+        with capture_signals(stream_unsubscribed, where=of_connection(stream)) as left:
+            assert isinstance(next(source), StreamHello)
+            source.close()
+        assert [event.kwargs["reason"] for event in left.events] == ["client"]
+
+    @pytest.mark.parametrize("last", [b"next-hello", b": heartbeat"])
+    async def test_an_async_stream_ends_clean(
+        self, monkeypatch: pytest.MonkeyPatch, failure: OSError, last: bytes
+    ) -> None:
+        monkeypatch.setattr(broker_manager, "_backend", _BreakingBroker(failure))
+        stream = TopicStream(
+            AsyncRequestFactory().get("/"), "poll:1", heartbeat_seconds=0.05
+        )
+        with capture_signals(stream_unsubscribed, where=of_connection(stream)) as left:
+            frames = aiter(stream)
+            while last not in await anext(frames):
+                pass
+            await frames.aclose()
+        assert [event.kwargs["reason"] for event in left.events] == ["client"]
+
+    async def test_a_cancelled_reader_gets_no_parting_frame(
+        self, failure: OSError
+    ) -> None:
+        stream = TopicStream(
+            AsyncRequestFactory().get("/"), "poll:1", heartbeat_seconds=WAIT
+        )
+        source = stream._async_messages(_BreakingBroker(failure))
+        with capture_signals(stream_unsubscribed, where=of_connection(stream)) as left:
+            assert isinstance(await anext(source), StreamHello)
+            pull = asyncio.ensure_future(anext(source, None))
+            await asyncio.sleep(0.01)
+            pull.cancel()
+            [read] = await asyncio.gather(pull, return_exceptions=True)
+        assert not isinstance(read, StreamRetry)
+        assert [event.kwargs["reason"] for event in left.events] == ["client"]
+
+
+def _returns_within(frames: list[bytes]) -> int:
+    """Return the milliseconds the last of the two `retry` frames of a stream names."""
+    opening, last = frames
+    assert opening == b"retry: 3000\n\n"
+    return _named_delay(last)
+
+
+def _named_delay(frame: bytes) -> int:
+    named = re.fullmatch(rb"retry: (\d+)\n\n", frame)
+    assert named is not None
+    return int(named[1])
+
+
+@pytest.mark.usefixtures("dropping_broker")
+def test_sync_topic_stream_ends_on_the_reconnect_bound_once_the_broker_is_lost() -> (
+    None
+):
     request = RequestFactory().get("/polls/1/stream/")
     stream = TopicStream(request, "poll:1", heartbeat_seconds=1)
-    assert list(stream._sync_messages(_DroppingBroker())) == []
+    with capture_signals(sse_stream_closed, where=of_request(request)) as closed:
+        assert _returns_within(list(stream)) == 50
+    assert closed.events[0].kwargs["envelopes_sent"] == 0
 
 
-async def test_async_topic_stream_ends_when_the_broker_drops_the_subscription() -> None:
+@pytest.mark.usefixtures("dropping_broker")
+async def test_async_topic_stream_ends_on_a_retry_once_the_broker_is_lost() -> None:
     request = AsyncRequestFactory().get("/polls/1/stream/")
     stream = TopicStream(request, "poll:1", heartbeat_seconds=1)
-    items = [item async for item in stream._async_messages(_DroppingBroker())]
-    assert items == []
+    frames = [frame async for frame in stream]
+    assert _returns_within(frames) == 50
+
+
+@pytest.mark.parametrize("factory", [RequestFactory, AsyncRequestFactory])
+def test_a_topic_stream_promises_its_heartbeat(
+    factory: type[RequestFactory], memory_broker: MemoryBroker
+) -> None:
+    stream = TopicStream(factory().get("/"), "poll:1", heartbeat_seconds=12.5)
+    assert stream["X-Next-Heartbeat"] == "12.5"
+
+
+@pytest.mark.usefixtures("ws_available")
+def test_a_negotiation_promises_no_heartbeat() -> None:
+    request = RequestFactory().get("/", headers={"X-Next-Transport": "ws"})
+    reply = _negotiate(request, "poll:1", authorize=None)
+    assert reply.status_code == 406
+    assert "X-Next-Heartbeat" not in reply
+
+
+@pytest.mark.parametrize("factory", [RequestFactory, AsyncRequestFactory])
+def test_a_silent_recheck_keeps_a_topic_stream_for_one_more_interval(
+    factory: type[RequestFactory],
+    memory_broker: MemoryBroker,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    answers = iter([True, ConnectionResetError(), True, *[TimeoutError()] * 2])
+
+    def authorize(_user: object, _topic: str) -> bool:
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    stream = TopicStream(
+        factory().get("/"), "poll:1", authorize=authorize, heartbeat_seconds=0.001
+    )
+
+    with capture_signals(stream_unsubscribed, where=of_connection(stream)) as ended:
+        frames = _drained(stream)
+    assert _named_delay(frames[-1]) == 5000
+    assert next(answers, None) is None
+    assert [event.kwargs["reason"] for event in ended.events] == ["error"]
+    told = messages(caplog, "next.realtime.access")
+    assert ["stands" in line for line in told] == [True, False]
+
+
+@pytest.mark.parametrize("factory", [RequestFactory, AsyncRequestFactory])
+def test_a_silent_first_check_ends_a_topic_stream_on_the_reconnect_bound(
+    factory: type[RequestFactory],
+    memory_broker: MemoryBroker,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def authorize(_user: object, _topic: str) -> bool:
+        raise ConnectionResetError
+
+    stream = TopicStream(factory().get("/"), "poll:1", authorize=authorize)
+    assert _returns_within(_drained(stream)) == 5000
+    assert len(messages(caplog, "next.realtime.access")) == 1
+
+
+def _drained(stream: TopicStream) -> list[bytes]:
+    async def drain() -> list[bytes]:
+        return [frame async for frame in stream]
+
+    return asyncio.run(drain()) if stream.is_async else list(stream)
 
 
 def _anonymous_session_request(factory):

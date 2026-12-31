@@ -176,8 +176,8 @@ export interface Kernel {
   once: Leaves["once"];
   /** The count of the fields touched so far, the snapshot an apply keeps later ones by. */
   touched(): number;
-  /** Record whether the server speaks this runtime's release, reloading once if not. */
-  release(current: boolean): void;
+  /** Load the page for a server that speaks another protocol or serves another build. */
+  release(): void;
   /** Send once an element is in view, and again after a pause while nothing answers. */
   watch: Watch;
   /** The loading content each streamed boundary showed before its first fill. */

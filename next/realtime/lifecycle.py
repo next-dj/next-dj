@@ -3,11 +3,13 @@
 import asyncio
 import logging
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
+from next.diagnostics import FailureLog
 from next.ports import current_clock
 
 from . import signals
+from .errors import BrokerConnectionError
 from .messages import Message
 from .signals import (
     UnsubscribeReason,
@@ -24,6 +26,21 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(signals.__name__)
+_outages = FailureLog(logging.getLogger(__name__))
+
+_LOST: Final = "A realtime stream lost its broker subscription."
+_FAILED: Final = "The connection of a realtime stream to its broker failed."
+
+
+class UnansweredError(Exception):
+    """End a stream whose access no store could tell, raised from what the store did.
+
+    Both transports catch it themselves, so no code of a project ever meets it.
+    """
+
+
+OUTAGES: Final = (UnansweredError, OSError)
+"""What ends a stream its client is told to return to, a store or the broker away."""
 
 
 class StreamLifecycle:
@@ -151,6 +168,17 @@ class StreamLifecycle:
         log_failures(signal, responses, f"{self._transport} topics", topics)
 
 
+def log_outage(error: BaseException) -> None:
+    """Log what ended a stream its client returns to, at a bounded rate for a crowd.
+
+    An unanswered recheck told its own story, and a lost broker is worth no traceback.
+    """
+    if isinstance(error, BrokerConnectionError):
+        _outages.emit(logging.INFO, "lost", _LOST, ())
+    elif not isinstance(error, UnansweredError):
+        _outages.emit(logging.WARNING, "failed", _FAILED, (), error)
+
+
 def log_failures(
     signal: str, responses: Sequence[tuple[object, object]], scope: str, name: str
 ) -> None:
@@ -213,10 +241,13 @@ async def arejected(
 
 
 __all__ = [
+    "OUTAGES",
     "StreamLifecycle",
+    "UnansweredError",
     "apublished",
     "areceived",
     "arejected",
     "log_failures",
+    "log_outage",
     "published",
 ]

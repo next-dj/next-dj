@@ -87,6 +87,7 @@ Build a modular monolith a stranger can navigate: each app owns one subject area
 - A layout holds exactly one `{% template %}`. `{% metadata %}`, `{% collect_styles %}` and `{% collect_scripts %}` stand once, in the layout that writes the document.
 - `component`, `slot` and `set_slot` have a block form that opens with `#` and closes with `/`, as in `{% #component "card" %}…{% /component %}`. `form`, `zone`, `more` and `has_perm` have no `#` and close with `endform`, `endzone`, `endmore` and `endhas_perm`.
 - `{% component "card" title=note.title %}` passes a value and `title="note.title"` passes text.
+- A `ModelForm` needs no `key=` to keep a typed text with its record. A form in a loop takes `key=note.pk`, and so does a plain `Form` or a wizard that shows one record, or a text typed for one record can land in the form of the next. A name the context does not hold renders an empty key with no error.
 - `_components/` lives inside `pages/`. A folder beside `pages/` is found only when `COMPONENT_BACKENDS` lists it.
 
 **Browser code**

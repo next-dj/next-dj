@@ -412,7 +412,7 @@ def test_custom_binding_named_by_dotted_path_binds_its_own_cookie(engine: str) -
         browser.cookies["device"] = "laptop"
         assert _subscribe(browser, ticket) == Close.SESSION
         browser.cookies.pop("device")
-        assert browser.negotiate() == (503, {"error": "session_unavailable"})
+        assert browser.negotiate() == (406, {"error": "session_unavailable"})
 
 
 @pytest.mark.parametrize(
@@ -532,7 +532,7 @@ def test_sse_of_a_hashed_session_ends_at_its_logout(
 @pytest.mark.usefixtures("realtime")
 def test_session_binding_cannot_serve_a_first_signed_cookie_visit(engine: str) -> None:
     with override_next_settings(REALTIME={"TRANSPORTS": ["ws", "sse"]}):
-        assert Browser().negotiate() == (503, {"error": "session_unavailable"})
+        assert Browser().negotiate() == (406, {"error": "session_unavailable"})
 
 
 @every_engine

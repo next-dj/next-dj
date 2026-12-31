@@ -484,7 +484,7 @@ The dispatcher builds the next wizard and the unbound form of the next step, and
 
 A wizard advance pushes no history entry by default, in a layer or on a full page.
 ``PUSH_WIZARD_STEPS`` flips the global default and a wizard's ``Meta.push_steps`` overrides it per wizard, see :doc:`/content/ref/partial-protocol`.
-The mutation lock, held per page on screen, action, and ``data-next-key``, lets exactly one fetch through, so a double-click on Submit sends one request.
+The mutation lock, held per page on screen, action, and ``data-next-key`` or else ``data-next-record``, lets exactly one fetch through, so a double-click on Submit sends one request.
 When a session expires mid-wizard, the next submit answers with a ``visit`` to the login page, and the runtime performs a full navigation there.
 
 The choreographies differ only in the last step, and :doc:`done-choreographies` compares them.

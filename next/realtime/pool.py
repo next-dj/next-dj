@@ -10,7 +10,7 @@ from concurrent.futures import Executor, Future
 from contextlib import suppress
 from contextvars import ContextVar, Token
 from types import TracebackType
-from typing import Any, Self, override
+from typing import Any, Final, Self, override
 
 from django.dispatch import Signal
 
@@ -29,7 +29,10 @@ def _worker_size() -> int:
     return PoolLimits.workers().size
 
 
-worker_pool = WorkerPool("next-worker", _worker_size)
+CALL_PATIENCE: Final = 5.0
+"""The seconds a call holds its slot, and the least a recheck waits for its answer."""
+
+worker_pool = WorkerPool("next-worker", _worker_size, CALL_PATIENCE)
 """The bulkhead that handshakes, access rechecks and transforms run in.
 
 A slow session store or transform then queues only these threads, not the shared ones.
@@ -351,6 +354,7 @@ class PooledSignal(Signal):
 
 
 __all__ = [
+    "CALL_PATIENCE",
     "HandlerPool",
     "Lease",
     "PoolThread",

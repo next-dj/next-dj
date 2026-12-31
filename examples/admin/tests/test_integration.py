@@ -1683,16 +1683,18 @@ class TestInlinePartialPatches:
         self, admin_client, book_with_one_chapter
     ):
         book, chapter = book_with_one_chapter
+        origin = f"/admin/library/book/{book.pk}/change/"
+        page = admin_client.get(origin).content.decode()
+        row = find_form(page, contains=f'data-next-key="{chapter.pk}"')
         response = admin_client.post_action(
             "admin:inline_change",
             {
-                "_inline": "chapter",
-                "_inline_pk": str(chapter.pk),
+                **hidden_fields(row),
                 "number": "1",
                 "title": "Introduction",
                 "word_count": "120",
             },
-            origin=f"/admin/library/book/{book.pk}/change/",
+            origin=origin,
             partial=True,
         )
         assert response.status_code == 200
@@ -1703,6 +1705,7 @@ class TestInlinePartialPatches:
             {"css": '[data-inline-count="chapter"]'},
         ]
         assert f'data-next-key="{chapter.pk}"' in envelope.ops[0]["html"]
+        assert "data-next-record" not in envelope.ops[0]["html"]
         assert 'value="Introduction"' in envelope.ops[0]["html"]
         assert "1 saved" in envelope.ops[1]["html"]
         chapter.refresh_from_db()

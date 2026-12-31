@@ -21,6 +21,7 @@ Forms
    It always injects the ``_next_form_origin`` field, which carries the URL of the rendering page, query string included.
    The query string rides along so a redirect back to the origin lands on the same filtered, searched, or paginated view the visitor submitted from.
    It injects the ``_next_form_key`` field with the value of ``key=`` when the tag has the argument.
+   It injects the ``_next_form_record`` field for a ``ModelForm`` or a model formset, with the UID of the action, a colon, and the value of ``data-next-record``, or nothing after the colon when the opening tag has no such attribute.
    It injects the ``_next_form_number`` field with a random number, so the server runs the action once for this rendering, see :ref:`topics-forms-actions-repeats`.
    The number is empty on a page whose CSRF token is deferred and on a page the browser may show again for an age of its ``cache``, where the client runtime fills it, see :ref:`topics-caching-forms`.
    It is left out for an action declared ``repeatable`` and for a ``target`` other than ``_self``, see :ref:`topics-forms-templates-target`.
@@ -39,6 +40,7 @@ Forms
       * - ``action`` with the dispatch URL.
       * - ``method="post"``.
       * - ``data-next-action`` with the action UID when the registry meta is available.
+      * - ``data-next-record`` with a digest of the record for a ``ModelForm`` bound to a saved instance, or for an inline formset of a saved parent.
       * - ``data-next-transport`` for an action that opts in to the WebSocket.
       * - The ``data-next-*`` attributes compiled from the partial params.
       * - ``enctype="multipart/form-data"`` when the form is multipart.

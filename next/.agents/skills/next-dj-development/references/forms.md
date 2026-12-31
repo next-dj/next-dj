@@ -53,6 +53,7 @@ class EditNoteForm(ModelForm):
 {% endform %}
 ```
 
+- The tag names the saved record of a `ModelForm` in `data-next-record`, so a text typed for one note never lands in the form of the next one as the client router swaps pages. A plain `Form`, a wizard that shows a record, or a `ModelForm` whose hook picks the record by a posted field takes `key=` with a value of the context, as a form in a loop does.
 - The action name is the class name in snake case, `EditNoteForm` becomes `edit_note_form`. Renaming the class renames the action.
 - `instance_from_url` maps the URL kwarg `note` to the lookup `pk` and loads the row through `Note.objects.visible_to(scope)` on the GET and on the POST. A row outside the scope is a 404. A plain string, `instance_from_url = "slug"`, serves a kwarg and a field of the same name.
 - A failed validation renders the same page again with the bound `form` and status 200, so there is no invalid branch to write.

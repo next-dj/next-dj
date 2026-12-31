@@ -97,7 +97,9 @@ Refuse while the store is down
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``unavailable`` receives the error of a store that failed before the action ran.
-Returning lets the action run without the guard, and raising stops the submission.
+Returning lets the action of a press run without the guard, and raising stops the submission.
+A post marked with ``X-Next-Repeat: 1`` of an action that is not ``repeatable`` never runs without the guard and answers ``503``, see :ref:`topics-forms-actions-repeats`.
+A press sent over a WebSocket to a ``shared`` store does not run without the guard either, and the client sends it again over HTTP.
 
 .. code-block:: python
    :caption: shop/runs.py
@@ -272,6 +274,10 @@ The one below keeps the numbers in the database of the project.
        def release(self, slot: str, value: str) -> None:
            FormRun.objects.filter(slot=slot, value=value).delete()
 
+       @property
+       def shared(self) -> bool:
+           return True
+
 .. code-block:: python
    :caption: config/settings.py, the added keys
 
@@ -281,6 +287,9 @@ The one below keeps the numbers in the database of the project.
            "OPTIONS": {"LEASE": 300, "TIMEOUT": 86400},
        },
    }
+
+``shared`` states that every process of the site meets a claim any other one took, as one table does.
+It is ``False`` on ``FormRunBackend``, so a store of its own overrides it, and the WebSocket ``hello`` tells the client through ``tunnel.repeats`` whether a form may be sent once more, see :ref:`ref-realtime-protocol`.
 
 A store keeps the promises below.
 

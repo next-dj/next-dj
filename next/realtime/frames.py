@@ -5,6 +5,7 @@ import json
 import secrets
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
@@ -12,6 +13,7 @@ from next.partial import keys
 from next.partial.backends import PartialProtocolBackend
 from next.partial.stream import StreamMeta, StreamPosition, StreamSkip, stream_hello
 from next.serializers import loads
+from next.wire import MAX_CURSOR
 
 from .messages import MAX_TOPICS, Message, Position
 
@@ -68,6 +70,11 @@ class Subscribe:
 
 
 @dataclass(frozen=True, slots=True)
+class Ping:
+    """A client's question whether the socket still lives, answered by a `pong`."""
+
+
+@dataclass(frozen=True, slots=True)
 class Pong:
     """A client's answer to a server ping."""
 
@@ -102,7 +109,7 @@ class Unsupported:
     """A JSON object frame whose type this server does not handle."""
 
 
-type Inbound = Subscribe | Pong | Up | Request | Unsupported
+type Inbound = Subscribe | Ping | Pong | Up | Request | Unsupported
 
 
 class UpstreamError(enum.StrEnum):
@@ -131,6 +138,8 @@ class Refusal(enum.StrEnum):
     BODY = "body"
     STALE = "stale"
     TRANSPORT = "transport"
+    UNCHECKED = "unchecked"
+    UNGUARDED = "unguarded"
     HTTP_ONLY = "http_only"
     TOO_BIG = "too_big"
     TIMEOUT = "timeout"
@@ -139,7 +148,7 @@ class Refusal(enum.StrEnum):
 
     @property
     def retry(self) -> bool:
-        """Whether the request never reached the application."""
+        """Whether the request never ran."""
         return self in _UNSENT
 
 
@@ -153,6 +162,8 @@ _UNSENT: Final = frozenset(
         Refusal.BODY,
         Refusal.STALE,
         Refusal.TRANSPORT,
+        Refusal.UNCHECKED,
+        Refusal.UNGUARDED,
     }
 )
 
@@ -166,6 +177,7 @@ class Reply:
     body: str
 
 
+_PING: Final = Ping()
 _PONG: Final = Pong()
 _UNSUPPORTED: Final = Unsupported()
 
@@ -219,10 +231,11 @@ def _subscribe(frame: dict[str, object]) -> Subscribe:
     )
 
 
-def _pong(frame: dict[str, object]) -> Pong:
+def _bare[Sign: (Ping, Pong)](sign: Sign, frame: dict[str, object]) -> Sign:
+    """Return `sign` for a frame of its type alone, as a sign of life says no more."""
     if len(frame) != 1:
         raise FrameError
-    return _PONG
+    return sign
 
 
 def _up(frame: dict[str, object], size: int) -> Up:
@@ -261,7 +274,14 @@ def _id(value: object) -> str:
 
 
 _READERS: Final[Mapping[str, Callable[[dict[str, object]], Inbound]]] = (
-    MappingProxyType({"sub": _subscribe, "pong": _pong, "http": _request})
+    MappingProxyType(
+        {
+            "sub": _subscribe,
+            "ping": partial(_bare, _PING),
+            "pong": partial(_bare, _PONG),
+            "http": _request,
+        }
+    )
 )
 
 
@@ -274,6 +294,28 @@ def _cursor(value: object) -> Mapping[str, Position | int]:
     return MappingProxyType(
         {topic: _position(position) for topic, position in value.items()}
     )
+
+
+def replayable(cursor: Mapping[str, Position | int]) -> dict[str, Position]:
+    """Return the entries of a cursor that name an epoch, the ones a replay needs."""
+    return {
+        topic: position
+        for topic, position in cursor.items()
+        if isinstance(position, Position)
+    }
+
+
+def read_cursor(text: str) -> dict[str, Position]:
+    """Read the cursor header of an SSE request, the `last_seq` of a subscribe as JSON.
+
+    A malformed or an overlong one reads empty, so the stream starts at its hello.
+    """
+    if len(text) > MAX_CURSOR:
+        return {}
+    try:
+        return replayable(_cursor(loads(text)))
+    except ValueError:
+        return {}
 
 
 def _position(value: object) -> Position | int:
@@ -368,13 +410,18 @@ def going_away(retry: int) -> str:
 
 
 def busy(retry: int) -> str:
-    """Encode the frame a full server sends before 1013, `retry` ms to wait."""
+    """Encode the frame a server that cannot serve sends before 1013, `retry` in ms."""
     return _encode({"type": "error", "code": "busy", "retry": retry})
 
 
 def ping(server_time: int) -> str:
     """Encode the heartbeat frame an idle subscription sends."""
     return _encode({"type": "ping", "server_time": server_time})
+
+
+def pong() -> str:
+    """Encode the answer to a client's ping."""
+    return _encode({"type": "pong"})
 
 
 def error(code: str) -> str:
@@ -428,6 +475,7 @@ __all__ = [
     "Close",
     "FrameError",
     "Inbound",
+    "Ping",
     "Pong",
     "Refusal",
     "Reply",
@@ -445,6 +493,9 @@ __all__ = [
     "parse",
     "patches",
     "ping",
+    "pong",
+    "read_cursor",
+    "replayable",
     "reply",
     "shared_patches",
     "skip",

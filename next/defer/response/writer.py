@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING, Final
 from next.boundaries.failures import ErrorKind
 from next.defer.markers import Piece
 
-from .lifetime import release_connections
-
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -94,13 +92,12 @@ class Writer(ABC):
         )
 
     def closing(self) -> bytes:
-        """Close the connections the jobs left, then frame the boundaries left unsent.
+        """Check the connections the jobs left, then frame the boundaries left unsent.
 
         It runs on the request thread, so a failed or cut stream frames each boundary.
         """
         life = self.life
-        with life.guard():
-            release_connections()
+        life.check_connections()
         finish = life.batches.finish
         cut = finish is not None and finish.cut
         owed = b""

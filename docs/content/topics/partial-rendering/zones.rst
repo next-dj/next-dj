@@ -389,7 +389,18 @@ A row that carries both earns a console warning in dev, and the key wins.
 
 A keyless morph matches rows by position.
 When a row is inserted or removed at the top of the list, every row below it shifts by one, and the morph rewrites labels and re-runs widgets that should have stayed put.
-A key pins each row to its data, so an insert moves one node and leaves the rest untouched.
+A key pins each row to its data, so an insert adds one node and leaves the rest untouched.
+
+An element pairs only with an element of the same tag and the same ``data-next-key``, and a keyed one never pairs with one that carries no key.
+A ``{% form %}`` pairs only with a form of the same action as well, so a rename form and a delete form side by side may carry one key.
+A zone pairs only with the zone of its name, so a zone that takes the place of another starts from the markup of the server.
+The rule holds for the target of the morph as well as for the elements inside it.
+
+When another record takes the place of a keyed one, the old element fires ``next:removed`` and leaves with its typed text, chosen file, choices, focus, and open ``<details>``, and the new one starts from the markup of the server.
+A row without a key follows the key or the record of the form inside it, so the text stays with its record when a row above it goes.
+An ``id`` finds its row anywhere in the list, but a row whose ``id`` left the list may lend its element to the new row in its place, so key every row that holds a field.
+Two lists on one page whose rows share key values, such as orders and products by ``pk``, each take a zone or a ``data-next-key`` of their own, or the fields of one list may land in the other once the first one empties.
+
 ``data-next-key`` also drives the dedup of ``append`` and ``prepend``.
 A merge that brings a row whose key already exists replaces the existing row rather than duplicating it, which is what keeps infinite scroll free of duplicate rows under a race.
 
@@ -420,6 +431,10 @@ A ``{% form %}`` rendered inside a ``{% for %}`` produces one instance per itera
 Give each instance a ``key=`` with a stable per-row value, ``{% form "rename_item" key=item.pk %}``, so the answer to a submission lands on the submitted instance.
 The key travels with the form too, so when its page or its zone renders again only that row keeps what the visitor typed, the errors, and the number that guards it from a second send.
 Every other row renders as on a visit.
+A ``ModelForm`` bound to a saved instance names its record in the opening tag as well, so the forms of two records never share a typed text or a chosen file, with or without a key.
+Such a form still takes ``key=`` inside a loop, because the answer to a submission is matched by the key.
+A plain form and a wizard name no record, so two records they show without a key share their fields.
+The text in the focused field, or typed after the request left, then lands in the form of the other record, on a page that shows one record too, unless the form carries the ``key=`` of that record.
 A ``zone=`` around the list does not replace the key, and a looped form without a key earns the :checkcode:`next.partial.W004` warning at ``manage.py check``.
 
 The check does not descend into a component template, so a form inside a looped ``{% component %}`` is not flagged and still needs its ``key=``.

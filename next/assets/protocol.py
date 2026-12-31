@@ -20,6 +20,7 @@ _HEADERS = "next/partial/headers.py"
 _KEYS = "next/partial/keys.py"
 _STREAM = "next/partial/stream.py"
 _WIRE = "next/wire.py"
+_FRAMES = "next/realtime/frames.py"
 _RUNTIME = "next/assets/runtime.py"
 
 EXPORTS: tuple[tuple[str, str, str], ...] = (
@@ -43,6 +44,17 @@ EXPORTS: tuple[tuple[str, str, str], ...] = (
     ("HEADER_PREFETCH", _HEADERS, "PREFETCH"),
     ("HEADER_ROUTER", _HEADERS, "ROUTER"),
     ("HEADER_TRANSPORT", "next/forms/transport.py", "TRANSPORT_HEADER"),
+    ("HEADER_REPEAT", _WIRE, "FORM_REPEAT"),
+    ("HEADER_HEARTBEAT", _WIRE, "STREAM_HEARTBEAT"),
+    ("HEADER_CURSOR", _WIRE, "STREAM_CURSOR"),
+    ("MAX_CURSOR", _WIRE, "MAX_CURSOR"),
+    ("MAX_PAUSE", _WIRE, "MAX_PAUSE"),
+    ("MAX_TOPICS", "next/realtime/messages.py", "MAX_TOPICS"),
+    ("MAX_FRAME", _FRAMES, "MAX_INBOUND_BYTES"),
+    ("CLOSE_GOING_AWAY", _FRAMES, "Close.GOING_AWAY"),
+    ("CLOSE_TRY_AGAIN", _FRAMES, "Close.TRY_AGAIN"),
+    ("CLOSE_SESSION", _FRAMES, "Close.SESSION"),
+    ("CLOSE_TOPIC_DENIED", _FRAMES, "Close.TOPIC_DENIED"),
     ("PREFETCH_SHELL", _HEADERS, "PREFETCH_SHELL"),
     ("PREFETCH_FULL", _HEADERS, "PREFETCH_FULL"),
     ("MAX_LAYOUTS", "next/router/markers.py", "MAX_LAYOUTS"),
@@ -84,9 +96,9 @@ EXPORTS: tuple[tuple[str, str, str], ...] = (
     ("HEADER_FORM", _WIRE, "RESPONSE_FORM"),
     ("FORM_RUNNING", _WIRE, "FORM_RUNNING"),
     ("SLOT_MARK", "next/pages/layouts.py", "SLOT"),
-    ("REFUSAL_DISABLED", "next/realtime/frames.py", "Refusal.DISABLED"),
-    ("REFUSAL_STALE", "next/realtime/frames.py", "Refusal.STALE"),
-    ("REFUSAL_HTTP_ONLY", "next/realtime/frames.py", "Refusal.HTTP_ONLY"),
+    ("REFUSAL_DISABLED", _FRAMES, "Refusal.DISABLED"),
+    ("REFUSAL_STALE", _FRAMES, "Refusal.STALE"),
+    ("REFUSAL_HTTP_ONLY", _FRAMES, "Refusal.HTTP_ONLY"),
     ("PAYLOAD_CSRF", _RUNTIME, "CSRF_PAYLOAD_KEY"),
     ("PAYLOAD_DEV", _RUNTIME, "DEV_PAYLOAD_KEY"),
     ("PAYLOAD_CHUNKS", _RUNTIME, "CHUNKS_PAYLOAD_KEY"),
@@ -108,6 +120,7 @@ EXPORTS: tuple[tuple[str, str, str], ...] = (
     ("ATTR_DELAY", "next/partial/zone.py", "DELAY_ATTR"),
     ("DEFAULT_DELAY_MS", "next/partial/zone.py", "DEFAULT_DELAY_MS"),
     ("ATTR_KEY", _WIRE, "KEY_ATTR"),
+    ("ATTR_RECORD", _WIRE, "RECORD_ATTR"),
     ("ATTR_TARGET", _KEYS, "TARGET_ATTR"),
     ("ATTR_TRANSPORT", "next/forms/transport.py", "TRANSPORT_ATTR"),
     ("ATTR_LAYER", "next/partial/layers.py", "LAYER_ATTR"),

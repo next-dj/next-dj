@@ -3,7 +3,7 @@ import { createAssets, nativeLinkLoader } from "./assets";
 import type { AssetsDeps, LinkLoader } from "./assets";
 import type { Asset } from "./apply";
 import type { LeavesDeps } from "./leave";
-import { fireOf, leavesOf, memorySession } from "./test-doubles";
+import { PlainWire, fireOf, leavesOf, memorySession } from "./test-doubles";
 import type { Clock } from "./wire";
 
 interface Dispatched {
@@ -38,8 +38,12 @@ function inlineModule(body: string): Asset {
 function makeAssets({
   reload = () => undefined,
   session = memorySession(),
+  backoff,
   ...over
-}: Partial<Omit<AssetsDeps, "leaves"> & Pick<LeavesDeps, "reload" | "session">> = {}) {
+}: Partial<
+  Omit<AssetsDeps, "leaves"> & Pick<LeavesDeps, "reload" | "session" | "backoff">
+> = {}) {
+  const leaves = leavesOf({ reload, session, ...(backoff && { backoff }) });
   const dispatched: Dispatched[] = [];
   const loaded: string[] = [];
   const loadLink: LinkLoader = (url, _nonce, done) => {
@@ -51,11 +55,11 @@ function makeAssets({
     document,
     clock: fakeClock(),
     loadLink,
-    leaves: leavesOf({ reload, session }),
+    leaves,
     cssTimeoutMs: 10,
     ...over,
   });
-  return { assets, dispatched, loaded };
+  return { assets, dispatched, loaded, leaves };
 }
 
 describe("assets registry and delta", () => {
@@ -996,21 +1000,38 @@ describe("version safeguard and reload-once", () => {
     const reload = vi.fn();
     const refuse = vi.fn(() => leaves);
     const { assets } = makeAssets({ reload });
-    expect(assets.renew("v2", undefined, refuse)).toBe(leaves);
-    const looped = expect.any(Function) as unknown;
-    expect(refuse).toHaveBeenCalledWith("version v2", undefined, looped);
+    expect(assets.renew("v2", undefined, true, refuse)).toBe(leaves);
+    expect(refuse).toHaveBeenCalledExactlyOnceWith("version v2");
     expect(reload).not.toHaveBeenCalled();
   });
 
-  it("names the zones of the envelope on a version error, none when it named none", () => {
+  it.each([[["cart"]], [undefined]])(
+    "names the zones of the envelope on a version error, here %j",
+    (zones) => {
+      const session = memorySession();
+      makeAssets({ session }).assets.renew("v2");
+      const made = makeAssets({ session });
+      made.assets.renew("v2", zones);
+      expect(made.dispatched).toHaveLength(1);
+      expect(made.dispatched[0]!.detail.zones).toEqual(zones);
+      expect("zones" in made.dispatched[0]!.detail).toBe(zones !== undefined);
+    },
+  );
+
+  it("reports one message of a release it waits for, and each answer of an action", () => {
     const session = memorySession();
     makeAssets({ session }).assets.renew("v2");
-    const made = makeAssets({ session });
-    made.assets.renew("v2", ["cart"]);
-    made.assets.renew("v2");
-    const errors = made.dispatched.filter((d) => d.event === "partial:error");
-    expect(errors.map((d) => d.detail.zones)).toEqual([["cart"], undefined]);
-    expect("zones" in errors[1]!.detail).toBe(false);
+    const { assets, dispatched, leaves } = makeAssets({ session });
+    for (let sent = 0; sent < 3; sent += 1) assets.renew("v2");
+    assets.release();
+    expect(dispatched).toHaveLength(1);
+    for (const refused of [true, false]) {
+      const act = leaves.act();
+      const load = refused ? act.refuse : undefined;
+      expect(assets.renew("v2", undefined, true, load)).toBe(false);
+      act.end();
+    }
+    expect(dispatched).toHaveLength(3);
   });
 
   it("reloads again for a newer version on the page an earlier reload produced", () => {
@@ -1023,7 +1044,7 @@ describe("version safeguard and reload-once", () => {
     expect(second.dispatched).toEqual([]);
   });
 
-  it("stays put on every page while the same version keeps mismatching", () => {
+  it("loads no page at once while the same version keeps mismatching", () => {
     const reload = vi.fn();
     const session = memorySession();
     const pages = [1, 2, 3].map(() => {
@@ -1052,7 +1073,7 @@ describe("the release guard", () => {
     const reload = vi.fn();
     const session = memorySession();
     const made = makeAssets({ reload, session });
-    made.assets.release(false);
+    made.assets.release();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(made.dispatched).toEqual([]);
   });
@@ -1060,26 +1081,217 @@ describe("the release guard", () => {
   it("reports instead of reloading again while the release still differs", () => {
     const reload = vi.fn();
     const session = memorySession();
-    makeAssets({ reload, session }).assets.release(false);
+    makeAssets({ reload, session }).assets.release();
     const second = makeAssets({ reload, session });
-    second.assets.release(false);
-    second.assets.release(false);
+    second.assets.release();
+    second.assets.release();
     expect(reload).toHaveBeenCalledTimes(1);
     const errors = second.dispatched.filter((d) => d.event === "partial:error");
-    expect(errors).toHaveLength(2);
+    expect(errors).toHaveLength(1);
     expect(errors[0]!.detail.kind).toBe("asset");
   });
 
   it("reloads again from a page that booted on the matching release", () => {
     const reload = vi.fn();
     const session = memorySession();
-    makeAssets({ reload, session }).assets.release(false);
+    makeAssets({ reload, session }).assets.release();
     const matching = makeAssets({ reload, session });
-    matching.assets.release(true);
     const later = makeAssets({ reload, session });
-    later.assets.release(false);
+    later.assets.release();
     expect(reload).toHaveBeenCalledTimes(2);
     expect([...matching.dispatched, ...later.dispatched]).toEqual([]);
+  });
+});
+
+describe("an open page over a deploy", () => {
+  const SECOND = 1 / 60;
+  const HOUR = 60;
+
+  interface Site {
+    /** The release that answers a load at a minute, after the loads there were. */
+    server: (minute: number, loads: number) => string;
+    /** The release that sends the message of a minute. */
+    sent?: (minute: number) => string;
+    /** The minutes between two messages. */
+    every?: number;
+    random?: () => number;
+  }
+
+  let close = (): void => undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["Date", "performance", "setTimeout", "clearTimeout"],
+    });
+  });
+
+  afterEach(() => {
+    close();
+    vi.useRealTimers();
+  });
+
+  // One tab over one session store. Each load boots a page of the release that answers,
+  // and the stream of that page brings messages of the release that sends them.
+  function visit({
+    server,
+    sent = () => "v2",
+    every = 5 * SECOND,
+    random = () => 0,
+  }: Site) {
+    const session = memorySession();
+    const wire = new PlainWire({
+      dispatch: () => undefined,
+      fetch: vi.fn(),
+      onEnvelope: vi.fn(),
+      csrf: { current: () => undefined, ensure: vi.fn() },
+      random,
+    });
+    const began = Date.now();
+    const minute = (): number => (Date.now() - began) / 60_000;
+    const loads: number[] = [];
+    const errors: number[] = [];
+    let release = "";
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const after = (minutes: number, run: () => void): void => {
+      clearTimeout(next);
+      next = setTimeout(run, minutes * 60_000);
+    };
+
+    function boot(): void {
+      close();
+      release = server(minute(), loads.length);
+      const { assets, leaves } = makeAssets({
+        session,
+        backoff: (...asked) => wire.backoff(...asked),
+        fire: () => {
+          errors.push(minute());
+          return true;
+        },
+        reload() {
+          loads.push(minute());
+          after(SECOND, boot);
+        },
+      });
+      close = () => {
+        clearTimeout(next);
+        leaves._reset();
+      };
+      assets.pin(release);
+      const message = (): void => {
+        after(every, message);
+        const version = sent(minute());
+        if (assets.stale(version)) assets.renew(version);
+      };
+      after(every, message);
+    }
+
+    boot();
+    return {
+      loads,
+      errors,
+      shows: () => release,
+      until: (at: number) => void vi.advanceTimersByTime((at - minute()) * 60_000),
+    };
+  }
+
+  // The most loads any hour holds.
+  const busiest = (loads: number[]): number =>
+    Math.max(
+      ...loads.map(
+        (from) => loads.filter((at) => at >= from && at < from + HOUR).length,
+      ),
+    );
+
+  it.each([
+    [1, 2],
+    [3, 10],
+  ])("gets there after an old server answered %i loads", (answers, minutes) => {
+    const tab = visit({ server: (_at, loads) => (loads > answers ? "v2" : "v1") });
+    tab.until(10 * SECOND);
+    expect([tab.loads.length, tab.shows()]).toEqual([1, "v1"]);
+    tab.until(minutes);
+    expect(tab.shows()).toBe("v2");
+    expect(tab.loads).toHaveLength(answers + 1);
+    expect(tab.errors).toHaveLength(answers);
+    tab.until(24 * HOUR);
+    expect(tab.loads).toHaveLength(answers + 1);
+  });
+
+  it.each([
+    [5, 0],
+    [5, 1],
+    [20, 0],
+    [20, 1],
+    [180, 0],
+    [180, 1],
+  ])(
+    "loads the new release at most half an hour after a deploy of %i minutes, draw %i",
+    (over, draw) => {
+      const server = (at: number): string => (at > over ? "v2" : "v1");
+      const tab = visit({ server, random: () => draw });
+      tab.until(over);
+      expect(tab.shows()).toBe("v1");
+      tab.until(over + 31);
+      expect(tab.shows()).toBe("v2");
+    },
+  );
+
+  it.each<[string, Omit<Site, "server">]>([
+    ["with messages all the time", {}],
+    ["with the longest pauses", { random: () => 1 }],
+    ["with a message every two minutes", { every: 2 }],
+    ["with a message every half an hour", { every: 31 }],
+    ["with a new version each message", { sent: (at) => `v${at + 2}` }],
+  ])("costs a few loads an hour behind a stale CDN %s", (_name, site) => {
+    const tab = visit({ server: () => "v1", ...site });
+    tab.until(24 * HOUR);
+    expect(busiest(tab.loads)).toBeLessThan(10);
+    expect(busiest(tab.loads.filter((at) => at > HOUR))).toBeLessThan(5);
+    expect(tab.loads.at(-1)).toBeGreaterThan(23 * HOUR);
+  });
+
+  it("costs a few loads an hour while two releases stay side by side", () => {
+    const other = (count: number): string => (count % 2 ? "v2" : "v1");
+    const tab = visit({
+      server: (_at, loads) => other(loads),
+      sent: (at) => other(Math.round(at * 12)),
+    });
+    tab.until(24 * HOUR);
+    expect(busiest(tab.loads)).toBeLessThan(10);
+    expect(busiest(tab.loads.filter((at) => at > HOUR))).toBeLessThan(5);
+  });
+
+  it("parts the pages that met the new release in the same moment", () => {
+    const server = (_at: number, loads: number): string => (loads > 1 ? "v2" : "v1");
+    const second = [0, 0.5, 1].map((draw) => {
+      const tab = visit({ server, random: () => draw });
+      tab.until(2);
+      return Math.round((tab.loads[1]! - tab.loads[0]!) * 60);
+    });
+    expect(second).toEqual([38, 54, 70]);
+  });
+
+  it("goes at once for a second new version that comes while it waits", () => {
+    const tab = visit({
+      server: (_at, loads) => (loads > 1 ? "v3" : "v1"),
+      sent: (at) => (at < 20 * SECOND ? "v2" : "v3"),
+    });
+    tab.until(15 * SECOND);
+    expect(tab.loads).toHaveLength(1);
+    tab.until(25 * SECOND);
+    expect([tab.loads.length, tab.shows()]).toEqual([2, "v3"]);
+    tab.until(24 * HOUR);
+    expect(tab.loads).toHaveLength(2);
+  });
+
+  it("follows every release on a page no one touches, each within minutes", () => {
+    const day = (at: number): string => `v${Math.floor(at / (24 * HOUR)) + 1}`;
+    const tab = visit({ server: day, sent: day, random: () => 1 });
+    for (let days = 1; days < 8; days += 1) {
+      tab.until(days * 24 * HOUR + 2);
+      expect(tab.shows()).toBe(`v${days + 1}`);
+    }
+    expect(tab.loads).toHaveLength(7);
   });
 });
 

@@ -2,8 +2,8 @@ import asyncio
 import json
 import logging
 import threading
-from collections.abc import Mapping, Sequence
-from unittest.mock import Mock
+from collections.abc import Iterator, Mapping, Sequence
+from unittest.mock import Mock, patch
 
 import pytest
 from asgiref.sync import sync_to_async
@@ -11,17 +11,22 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.test import override_settings
 
+from next.identity import LiveIdentity
 from next.partial import JsonPartialProtocolBackend, Patches, StreamMeta
 from next.partial.manager import partial_backend_manager
 from next.realtime import frames, socket as socket_module
-from next.realtime.access import Access
+from next.realtime.access import Access, AccessCheck, SocketAccessCheck, TopicAuthorizer
 from next.realtime.backends import MemoryBroker
 from next.realtime.errors import BrokerConnectionError
 from next.realtime.frames import Close, Reply, Request
+from next.realtime.limits import ConnectionLimits
 from next.realtime.manager import current_broker
 from next.realtime.messages import Message, Position
+from next.realtime.signals import stream_unsubscribed
 from next.realtime.socket import Handshake, TopicSocket, _Writer
+from next.realtime.tickets import TicketClaims
 from next.realtime.tunnel import TunnelHints
+from next.testing import SignalRecorder, capture_signals, override_next_settings
 from next.testing.realtime import MemoryPort, SocketTicket
 from tests.support.cases.realtime import (
     MALFORMED_SUBSCRIPTION_CASES,
@@ -32,6 +37,7 @@ from tests.support.cases.realtime import (
     TextFrameCase,
     TicketReferenceCase,
 )
+from tests.support.logs import messages
 from tests.support.realtime import (
     LiveStreams,
     ScriptedBroker,
@@ -336,6 +342,7 @@ async def test_hello_carries_positions_heartbeat_and_the_clock(
         "transports": ["ws", "sse"],
         "heartbeat": 7.5,
         "connection": socket.connection_id,
+        "reconnect": 5000,
         "upstream": {"frame": 16384, "timeout": 10.0},
     }
     port.disconnect()
@@ -883,7 +890,7 @@ async def test_malformed_frame_after_subscribing_stops_the_stream(
 
 
 @pytest.mark.django_db(transaction=True)
-async def test_control_frames_accept_pong_and_refuse_the_rest(
+async def test_control_frames_answer_a_ping_and_refuse_the_unknown(
     session_ticket: SocketTicket,
 ) -> None:
     broker = MemoryBroker()
@@ -892,13 +899,99 @@ async def test_control_frames_accept_pong_and_refuse_the_rest(
     port.push_json({"type": "pong"})
     port.push_json({"type": "ping"})
     port.push_json(session_ticket.subscribe_frame())
-    assert await _frame(port) == {"type": "error", "code": "unsupported"}
+    assert await _frame(port) == {"type": "pong"}
     assert await _frame(port) == {"type": "error", "code": "unsupported"}
     await broker.apublish("room:42", _envelope())
     assert (await _frame(port))["type"] == "patches"
     port.disconnect()
     await _finish(task)
     assert port.close_code is None
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_client_ping_draws_from_the_bucket_of_the_other_frames(
+    clock: ServerClock, session_ticket: SocketTicket
+) -> None:
+    upstream = {"RATE": 1, "BURST": 2}
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"UPSTREAM": upstream}}):
+        port = MemoryPort()
+        task, _ = await _subscribed(port, session_ticket, MemoryBroker())
+    for _ in range(5):
+        port.push_json({"type": "ping"})
+    await _finish(task)
+    answers = [json.loads(text) for text in port.sent[1:]]
+    assert answers == [{"type": "pong"}] * 2 + [{"type": "error", "code": "limit"}]
+    assert port.close_code == Close.RATE_LIMITED
+
+
+class StalledPort(GatedPort):
+    """A memory port that never takes a frame, as a peer that stopped reading."""
+
+    async def send(self, text: str) -> None:
+        self.entered.set()
+        await asyncio.Event().wait()
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_lost_broker_waits_one_heartbeat_for_a_peer_that_stopped_reading(
+    clock: ServerClock, session_ticket: SocketTicket
+) -> None:
+    port = StalledPort()
+    broker = FailingBroker(BrokerConnectionError("reconnected"))
+    socket = _socket(port, session_ticket, broker, heartbeat=7)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(session_ticket.subscribe_frame())
+    async with asyncio.timeout(5):
+        await port.entered.wait()
+    clock.advance(7)
+    await _finish(task)
+    assert port.close_code == Close.TRY_AGAIN
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_lost_broker_draws_the_time_each_client_returns_at(
+    session_ticket: SocketTicket,
+) -> None:
+    port = MemoryPort()
+    broker = FailingBroker(BrokerConnectionError("reconnected"))
+    with patch.object(ConnectionLimits, "delay", autospec=True, return_value=1234):
+        told = await _refused(
+            port,
+            _socket(port, session_ticket, broker),
+            json.dumps(session_ticket.subscribe_frame()),
+        )
+    assert told == [{"type": "error", "code": "busy", "retry": 1234}]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_hello_names_the_reconnect_bound_of_the_settings(
+    session_ticket: SocketTicket,
+) -> None:
+    port = MemoryPort()
+    with override_next_settings(REALTIME={"CONNECTIONS": {"RECONNECT": 2}}):
+        socket = _socket(port, session_ticket, MemoryBroker())
+    task, hello = await _open(socket, port, session_ticket)
+    assert hello["reconnect"] == 2000
+    port.disconnect()
+    await _finish(task)
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_lost_broker_leaves_a_peer_that_went_first(
+    session_ticket: SocketTicket,
+) -> None:
+    port = LeavingPort()
+    port.gone = True
+    broker = FailingBroker(BrokerConnectionError("reconnected"))
+    assert (
+        await _refused(
+            port,
+            _socket(port, session_ticket, broker),
+            json.dumps(session_ticket.subscribe_frame()),
+        )
+        == []
+    )
+    assert port.close_code == Close.TRY_AGAIN
 
 
 @pytest.mark.django_db(transaction=True)
@@ -910,8 +1003,8 @@ async def test_control_frames_accept_pong_and_refuse_the_rest(
             "lost its broker subscription",
             Close.TRY_AGAIN,
         ),
-        (ConnectionRefusedError(), "broker connection failed", Close.INTERNAL),
-        (OSError(), "broker connection failed", Close.INTERNAL),
+        (ConnectionRefusedError(), "stream to its broker failed", Close.TRY_AGAIN),
+        (OSError(), "stream to its broker failed", Close.TRY_AGAIN),
         (RuntimeError("boom"), "Realtime WebSocket stream failed", Close.INTERNAL),
     ],
     ids=["dropped", "refused", "os", "unexpected"],
@@ -924,17 +1017,129 @@ async def test_broker_failure_closes_with_its_code_without_a_leak(
     code: Close,
     streams: LiveStreams,
 ) -> None:
-    caplog.set_level(logging.INFO, logger=socket_module.__name__)
+    caplog.set_level(logging.INFO, logger="next.realtime")
     broker = FailingBroker(failure)
     port = MemoryPort()
     socket = _socket(port, session_ticket, broker)
     frames_sent = await _refused(
         port, socket, json.dumps(session_ticket.subscribe_frame())
     )
-    assert frames_sent == []
+    told = [(frame["type"], frame["code"]) for frame in frames_sent]
+    assert told == ([("error", "busy")] if code == Close.TRY_AGAIN else [])
+    assert all(1 <= frame["retry"] <= 5000 for frame in frames_sent)
     assert port.close_code == code
     assert streams.live(of=socket) == 0
     assert log in caplog.text
+
+
+class SilentCheck(SocketAccessCheck):
+    """A recheck whose session store answers once, then only raises."""
+
+    def reload(self, key: str) -> LiveIdentity | None:
+        if _GRANTS["topic"]:
+            return LiveIdentity(AnonymousUser(), None)
+        raise ConnectionResetError
+
+
+class SilentSocket(TopicSocket):
+    """A socket whose store a test takes down through the shared grants."""
+
+    def access_check(
+        self, claims: TicketClaims, authorizer: TopicAuthorizer | None
+    ) -> AccessCheck:
+        return SilentCheck(
+            claims.topics,
+            authorizer=authorizer,
+            session_key=self.handshake.credential,
+            user=self.handshake.user,
+            interval=10,
+        )
+
+
+@pytest.fixture()
+def ended() -> Iterator[SignalRecorder]:
+    with capture_signals(
+        stream_unsubscribed, where=lambda event: event.sender is SilentSocket
+    ) as recorder:
+        yield recorder
+
+
+class CountingTunnel:
+    """A tunnel that answers every request it is given and counts them."""
+
+    def __init__(self) -> None:
+        """Start with none given."""
+        self.asked = 0
+
+    async def __call__(self, request: Request, *, connection: str) -> Reply:
+        self.asked += 1
+        return Reply(200, {}, "")
+
+    def hints(self) -> TunnelHints:
+        return TunnelHints(frozenset(), (), None)
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_silent_recheck_keeps_the_stream_and_refuses_what_a_client_asks(
+    clock: ServerClock,
+    caplog: pytest.LogCaptureFixture,
+    session_ticket: SocketTicket,
+    ended: SignalRecorder,
+) -> None:
+    port, broker, tunnel = MemoryPort(), MemoryBroker(), CountingTunnel()
+    socket = SilentSocket(
+        port, _handshake(session_ticket), broker=broker, heartbeat=600, tunnel=tunnel
+    )
+    task, _ = await _open(socket, port, session_ticket)
+    _GRANTS["topic"] = False
+    clock.advance(10)
+    await until_loop(lambda: socket._access.verdict is Access.UNKNOWN)
+    await broker.apublish("room:42", _envelope())
+    assert (await _frame(port))["type"] == "patches"
+    port.push_json({"type": "up", "topic": "room:42", "name": "n", "id": "1"})
+    assert await _frame(port) == {
+        "type": "ack",
+        "id": "1",
+        "ok": False,
+        "error": "internal",
+    }
+    port.push_json({"type": "http", "id": "2", "method": "POST", "path": "/x/"})
+    reply = await _frame(port)
+    assert reply == {
+        "type": "http",
+        "id": "2",
+        "status": 0,
+        "error": "unchecked",
+        "retry": True,
+    }
+    assert tunnel.asked == 0
+    assert "its last grant stands" in caplog.text
+    clock.advance(10)
+    await _finish(task)
+    assert [event.kwargs["reason"] for event in ended.events] == ["error"]
+    _assert_sent_apart(port, caplog)
+
+
+def _assert_sent_apart(port: MemoryPort, caplog: pytest.LogCaptureFixture) -> None:
+    last = json.loads(port.sent[-1])
+    assert (last["type"], last["code"]) == ("error", "busy")
+    assert 1 <= last["retry"] <= 5000
+    assert port.close_code == Close.TRY_AGAIN
+    told = messages(caplog, "next.realtime.access")
+    assert sum(line.startswith("No store answered") for line in told) == 1
+    assert "stream failed" not in caplog.text
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_silent_first_check_sends_the_client_away_for_a_while(
+    caplog: pytest.LogCaptureFixture, session_ticket: SocketTicket
+) -> None:
+    _GRANTS["topic"] = False
+    port = MemoryPort()
+    socket = SilentSocket(port, _handshake(session_ticket), broker=MemoryBroker())
+    sent = await _refused(port, socket, json.dumps(session_ticket.subscribe_frame()))
+    assert len(sent) == 1
+    _assert_sent_apart(port, caplog)
 
 
 @pytest.mark.django_db(transaction=True)

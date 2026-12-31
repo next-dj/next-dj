@@ -11,11 +11,13 @@ from next.realtime.frames import (
     SUB_TIMEOUT,
     Close,
     FrameError,
+    Ping,
     Pong,
     Subscribe,
     Unsupported,
 )
 from next.realtime.messages import Message, Position
+from next.wire import MAX_CURSOR
 from tests.support.cases.realtime import LOOSE_VALUES
 from tests.support.codecs import MimeJsonCodec, TextDataJsonCodec, TextStreamCodec
 from tests.support.realtime import refresh_envelope
@@ -142,15 +144,48 @@ def test_parse_subscribe_unknown_key_is_a_protocol_error() -> None:
     assert caught.value.code is Close.PROTOCOL
 
 
-def test_parse_pong_reads_the_shared_marker() -> None:
-    assert frames.parse('{"type":"pong"}') == Pong()
-    assert frames.parse('{"type":"pong"}') is frames.parse('{"type": "pong"}')
+@pytest.mark.parametrize(("name", "kind"), [("ping", Ping), ("pong", Pong)])
+def test_parse_a_sign_of_life_reads_the_shared_marker(name: str, kind: type) -> None:
+    assert frames.parse(f'{{"type":"{name}"}}') == kind()
+    assert frames.parse(f'{{"type":"{name}"}}') is frames.parse(f'{{"type": "{name}"}}')
 
 
-def test_parse_pong_with_extra_keys_is_a_protocol_error() -> None:
+@pytest.mark.parametrize("name", ["ping", "pong"])
+def test_parse_a_sign_of_life_with_extra_keys_is_a_protocol_error(name: str) -> None:
     with pytest.raises(FrameError) as caught:
-        frames.parse('{"type":"pong","at":1}')
+        frames.parse(f'{{"type":"{name}","server_time":1}}')
     assert caught.value.code is Close.PROTOCOL
+
+
+def test_the_answer_to_a_client_ping_carries_nothing() -> None:
+    assert frames.pong() == '{"type":"pong"}'
+
+
+def _padded(length: int) -> str:
+    cursor = '{"a":{"epoch":"e1","seq":7}}'
+    return cursor + " " * (length - len(cursor))
+
+
+@pytest.mark.parametrize(
+    ("text", "positions"),
+    [
+        ('{"a":{"epoch":"e1","seq":7},"b":3}', {"a": Position("e1", 7)}),
+        (_padded(MAX_CURSOR), {"a": Position("e1", 7)}),
+        (_padded(MAX_CURSOR + 1), {}),
+        ("{}", {}),
+        ("", {}),
+        ("{", {}),
+        ("[" * MAX_CURSOR, {}),
+        ("[]", {}),
+        ('{"a":{"epoch":"e1","seq":-1}}', {}),
+        ('{"a":{"epoch":"e1","seq":NaN}}', {}),
+        (json.dumps({f"t{at}": 1 for at in range(MAX_TOPICS + 1)}), {}),
+    ],
+)
+def test_a_cursor_header_reads_as_last_seq_does_and_a_malformed_one_as_none(
+    text: str, positions: dict[str, Position]
+) -> None:
+    assert frames.read_cursor(text) == positions
 
 
 @pytest.mark.parametrize(
@@ -326,7 +361,6 @@ def test_error_frame_carries_its_code(code: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        frames.ping(5),
         frames.error("auth"),
         frames.skip(_message()),
         frames.patches(_message(), JsonPartialProtocolBackend(), server_time=0),
@@ -415,6 +449,7 @@ def test_ack_and_reply_encode_compact_frames() -> None:
     [
         *((refusal, True) for refusal in ("disabled", "limit", "method", "path")),
         *((refusal, True) for refusal in ("headers", "body", "stale", "transport")),
+        *((refusal, True) for refusal in ("unchecked", "unguarded")),
         *((refusal, False) for refusal in ("http_only", "too_big", "timeout")),
         *((refusal, False) for refusal in ("encoding", "internal")),
     ],

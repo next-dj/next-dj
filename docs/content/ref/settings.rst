@@ -276,6 +276,11 @@ An option the entry leaves out keeps its default.
        A waiting repeat holds a worker, and ``0`` answers at once.
 
 Set ``BACKEND`` to a dotted path that subclasses ``FormRunBackend`` to change what a repeat gets, what happens while the store is down, or where the claims live, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
+The ``shared`` property of a backend states whether every process of the site meets a claim any other one took.
+It is ``False`` on ``FormRunBackend``, and ``CacheFormRunBackend`` answers ``True`` for the Redis, Memcached, and database caches of Django and their subclasses.
+It answers ``False`` for the file cache, whose ``add`` takes two steps, and for every other cache, since nothing tells whether a class outside Django, that of ``django-redis`` included, leaves the process.
+A project on such a cache names a ``CacheFormRunBackend`` subclass whose ``shared`` is ``True`` as the ``BACKEND``.
+The WebSocket ``hello`` passes it on as ``tunnel.repeats``.
 A project value replaces the default dict whole, as :ref:`ref-settings-merge` describes, so the key names its ``BACKEND`` even when the point of setting it is ``OPTIONS``.
 
 ``manage.py check`` reports a value that is no dict as :checkcode:`next.forms.E037`, a missing or non-string ``BACKEND`` as :checkcode:`next.forms.E038`, a path that does not import as :checkcode:`next.forms.E039`, a class outside the family as :checkcode:`next.forms.E040`, and a class that is abstract or whose constructor raises as :checkcode:`next.forms.E041`.
@@ -329,7 +334,7 @@ The resolved string is memoised for the life of the configuration, so a manifest
 A version that never changes leaves the version guard silent at runtime, so a deploy of new assets cannot ask a connected client to reload.
 
 ``PUSH_WIZARD_STEPS`` is the global default for pushing wizard steps to browser history, which a wizard's ``Meta.push_steps`` overrides per wizard.
-``SSE.HEARTBEAT_SECONDS`` is the keepalive period in seconds of a ``PatchEventStream`` with an async source and of every ``TopicStream``, and ``SSE.RETRY_MS`` is the ``EventSource`` reconnect hint in milliseconds sent in the leading stream frame.
+``SSE.HEARTBEAT_SECONDS`` is the keepalive period in seconds of a ``PatchEventStream`` with an async source and of every ``TopicStream``, and ``SSE.RETRY_MS`` is the ``retry`` value in milliseconds that the leading stream frame names, the bound of the random pause a reader takes after the stream ends in order, see :ref:`ref-client-stream-returns`.
 Under ASGI the same period bounds a blocked write, so a client whose send stays blocked for one to two heartbeats is dropped.
 
 ``OPTIONS`` and ``SSE`` are a dict or ``None``, the heartbeat ``None`` or a finite number above ``0``, and the retry hint ``None`` or an integer from ``0`` that is not a bool.
@@ -506,13 +511,16 @@ Any other value or key is :checkcode:`next.realtime.E045`.
 
 ``WORKER_POOL`` sizes the threads that run WebSocket handshakes, access rechecks, ``identify``, and transforms.
 Its one key ``SIZE`` takes the same values and default as ``HANDLER_POOL``, and any other value or key is :checkcode:`next.realtime.E046`.
+A call that has run for five seconds stops counting against ``SIZE``, so the pool may grow to twice that many threads while calls hang.
+Once twice the ``SIZE`` calls hang, no thread is left, and the streams of the process end without an answer to their access recheck until one returns, so give the queries a timeout in the database, see :doc:`realtime`.
 Each of these threads opens database connections of its own, so a test that drives a signed-in stream runs under ``django_db(transaction=True)`` or a ``TransactionTestCase``, see :doc:`/content/topics/testing`.
 
 ``CONNECTIONS`` bounds the WebSockets one ``WebSocketApp`` serves.
 ``MAX`` caps the sockets served at once, ``None`` for no cap or an integer from ``1`` to ``10000000``.
 ``RATE`` is the handshakes a second the app admits and ``BURST`` the handshakes it admits at once, both up to ``100000``.
 A handshake past either bound is answered with a ``busy`` frame and closed with ``1013``, before the session is read, so a flood costs no session store read.
-``RECONNECT`` is the upper bound in seconds of the random delay a refused or shut-down client waits before it reconnects, a positive number up to ``3600``.
+``RECONNECT`` is the upper bound in seconds of the random delay the server names to a client it refuses, sends away, or cannot serve, a positive number up to ``300``.
+The WebSocket ``hello`` tells every client that bound as ``reconnect``, and the ``retry:`` line that ends a ``TopicStream`` in an outage names the bound itself.
 Any other value or key is :checkcode:`next.realtime.E047`.
 See :doc:`realtime` for the frames and the refusals.
 

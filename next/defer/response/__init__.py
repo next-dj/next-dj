@@ -6,7 +6,7 @@ and hand the bytes on, and a `Lifetime` owns the slot, the counts and the signal
 
 from .chunks import Chunks, Payloads
 from .document import Document, dress
-from .lifetime import Batches, Lifetime, StreamGrant, release_connections
+from .lifetime import Batches, Lifetime, StreamGrant
 from .markup import idle, in_place, shell, strip, wrappers
 from .page import StreamingPageResponse
 from .partial import PartialStream
@@ -28,7 +28,6 @@ __all__ = [
     "errored",
     "idle",
     "in_place",
-    "release_connections",
     "shell",
     "strip",
     "wrappers",

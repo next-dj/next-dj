@@ -36,6 +36,7 @@ from next.realtime.manager import broker_config
 from next.realtime.replay import MAX_SIZE, MAX_TTL
 from next.realtime.transports import active_transports
 from next.realtime.views import TicketIntrospectionView
+from next.wire import MAX_PAUSE
 from tests.support.cases.realtime import INVALID_CONNECTION_LIMITS, INVALID_REDIS_URLS
 from tests.support.checks import written
 
@@ -637,6 +638,8 @@ def test_the_built_in_brokers_raise_no_deploy_warning(broker: object) -> None:
         ("WORKER_POOL", "big", 1),
         ("CONNECTIONS", {"MAX": 0, "RATE": 0, "BURST": 0, "RECONNECT": 0}, 4),
         ("CONNECTIONS", {"MAX": None, "RATE": 5, "BURST": 10, "RECONNECT": 1}, 0),
+        ("CONNECTIONS", {"RECONNECT": MAX_PAUSE}, 0),
+        ("CONNECTIONS", {"RECONNECT": MAX_PAUSE + 0.5}, 1),
     ],
 )
 def test_check_reports_each_misfit_pool_and_connection_key(

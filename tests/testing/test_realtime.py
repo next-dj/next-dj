@@ -15,12 +15,12 @@ from django.contrib.auth import (
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.sessions.backends.db import SessionStore
 from django.http import HttpRequest, StreamingHttpResponse
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
 
 from next.conf import next_framework_settings
 from next.identity import LiveIdentity, TicketBinding
 from next.partial import Patches
-from next.realtime import MemoryBroker, SessionBinding, apublish, publish
+from next.realtime import MemoryBroker, SessionBinding, TopicStream, apublish, publish
 from next.realtime.errors import InvalidTicketError
 from next.realtime.frames import Refusal, Reply
 from next.realtime.manager import broker_manager
@@ -35,6 +35,7 @@ from next.testing import (
     WebSocketCommunicator,
     aissue_socket_ticket,
     capture_published,
+    cursor_headers,
     issue_socket_ticket,
     memory_broker,
     override_next_settings,
@@ -400,6 +401,8 @@ def _protocol_replies(frame: dict[str, object]) -> list[dict[str, object]]:
     match frame["type"]:
         case "sub":
             return [{"type": "patches", "data": {}}, {"type": "hello", "topics": {}}]
+        case "ping":
+            return [{"type": "pong"}]
         case "up":
             ack: dict[str, object] = {"type": "ack", "id": frame["id"], "ok": True}
             if frame["name"] == "bare":
@@ -434,6 +437,13 @@ class TestCommunicatorProtocol:
         assert await communicator.receive_from() == "not json"
         assert await communicator.receive_from() == b"\x00"
         assert await communicator.receive_json_from() == {"type": "patches", "data": {}}
+        await communicator.disconnect()
+
+    async def test_ping_waits_for_its_pong_and_holds_the_rest(self) -> None:
+        communicator = WebSocketCommunicator(_protocol_app(), "/")
+        await communicator.connect()
+        assert await communicator.ping() is None
+        assert await communicator.receive_from() == "not json"
         await communicator.disconnect()
 
     async def test_send_up_returns_none_or_the_ack_error(self) -> None:
@@ -548,6 +558,30 @@ class TestSseReader:
                 SseEvent("message", "a\nb"),
             ]
             assert events.retry == 3000
+
+    @pytest.mark.parametrize("seconds", [None, 12.5])
+    def test_the_heartbeat_reads_as_the_response_promises_it(
+        self, seconds: float | None
+    ) -> None:
+        response = _response()
+        if seconds is not None:
+            response["X-Next-Heartbeat"] = str(seconds)
+        with SseReader(response) as events:
+            assert events.heartbeat == seconds
+
+    def test_a_stream_resumes_from_the_cursor_headers(self) -> None:
+        with memory_broker():
+            for _ in range(3):
+                epoch = publish(
+                    "room:1", Patches(None).refresh(zone="a"), on_commit=False
+                ).epoch
+            headers = cursor_headers({"room:1": {"epoch": epoch, "seq": 2}})
+            request = RequestFactory().get("/", headers=headers)
+            with SseReader(TopicStream(request, "room:1")) as events:
+                assert [next(events).event for _ in range(2)] == [
+                    "next-patches",
+                    "next-hello",
+                ]
 
     def test_an_event_decodes_its_json_object(self) -> None:
         assert SseEvent("message", '{"a": 1}').json() == {"a": 1}

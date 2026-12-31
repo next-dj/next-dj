@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl } from "./protocol";
 import { createSse } from "./sse";
-import type { EventSourceAdapter, SseDeps } from "./sse";
-import { fireOf, manualVisibility } from "./test-doubles";
+import type { SseDeps } from "./sse";
+import {
+  fireOf,
+  manualVisibility,
+  playedTransport,
+  sse as event,
+  streamSeams,
+} from "./test-doubles";
 import { createWebSocketTransport } from "./ws";
 import type { WebSocketAdapter } from "./ws";
 
 interface Harness {
-  deps: Pick<SseDeps, "source" | "websocket" | "useWebSocket">;
+  deps: Pick<SseDeps, "transports" | "websocket" | "fetch">;
   connect(): Promise<void>;
   drop(): Promise<void>;
   send(frame: Record<string, unknown>): void;
@@ -20,28 +26,15 @@ async function flush(): Promise<void> {
 }
 
 function sseHarness(): Harness {
-  const handles: {
-    message(data: string): void;
-    error(fatal: boolean): void;
-    open(): void;
-    control(name: string, data: string): void;
-  }[] = [];
-  const source: EventSourceAdapter = {
-    open(_url, onMessage, onError, onControl, onOpen) {
-      handles.push({
-        message: onMessage,
-        error: onError,
-        open: () => onOpen?.(),
-        control: (name, data) => onControl?.(name, data),
-      });
-      return { close: () => undefined };
-    },
-  };
-  const last = () => handles[handles.length - 1]!;
+  const { adapter, opened } = playedTransport();
+  const last = () => opened.at(-1)!;
   return {
-    deps: { source },
-    connect: () => Promise.resolve(last().open()),
-    drop: () => Promise.resolve(last().error(false)),
+    deps: { transports: [adapter] },
+    async connect() {
+      await vi.advanceTimersByTimeAsync(0);
+      last().open();
+    },
+    drop: () => Promise.resolve(last().sink.ended({ verdict: "silence" })),
     send: (frame) => last().message(JSON.stringify(frame)),
     hello: (topics) =>
       last().control("next-hello", JSON.stringify({ protocol: 2, topics })),
@@ -80,7 +73,6 @@ function wsHarness(): Harness {
   const last = () => sockets[sockets.length - 1]!;
   return {
     deps: {
-      useWebSocket: true,
       websocket: (options) =>
         createWebSocketTransport({ ...options, socket, fetch: websocketFetch }),
     },
@@ -130,6 +122,7 @@ function start(harness: Harness, visibility = manualVisibility()) {
     document,
     visibility,
     pageUrl: () => currentUrl(document),
+    ...streamSeams,
     ...harness.deps,
   });
 }
@@ -156,7 +149,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.unstubAllGlobals();
 });
 
 describe.each([
@@ -452,70 +444,69 @@ describe("websocket replay cursor", () => {
 });
 
 describe("sse event ids", () => {
-  class FakeEventSource extends EventTarget {
-    static readonly CLOSED = 2;
-    static last: FakeEventSource | undefined;
-    readyState = 1;
-    onopen: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    constructor(readonly url: string) {
-      super();
-      FakeEventSource.last = this;
-    }
-    close(): void {
-      this.readyState = FakeEventSource.CLOSED;
-    }
-    emit(type: string, data: unknown, lastEventId?: string): void {
-      const init: MessageEventInit<string> = { data: JSON.stringify(data) };
-      if (lastEventId !== undefined) init.lastEventId = lastEventId;
-      this.dispatchEvent(new MessageEvent(type, init));
-    }
+  const hello = (seq: number): string =>
+    event("next-hello", { protocol: 2, topics: position(seq) });
+  const tagged = (id: string, data: unknown): string =>
+    `id: ${id}\n${event("next-patches", data)}`;
+
+  // Each text is the whole body of one answer, the last one left open.
+  function served(...bodies: string[]): Harness {
+    const fetch = (): Promise<Response> => {
+      const text = bodies.shift();
+      return Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(text));
+              if (bodies.length > 0) controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      );
+    };
+    return { ...sseHarness(), deps: { fetch } };
   }
 
-  function run(ids: boolean) {
+  async function run(ids: boolean) {
     applied = [];
     refreshed = [];
     gaps = [];
-    vi.stubGlobal("EventSource", FakeEventSource);
-    const sse = start({ ...sseHarness(), deps: {} });
+    const say = (seq: number, id = `e:${seq}`): string =>
+      ids ? tagged(id, frame(seq)) : event("next-patches", frame(seq));
+    const sse = start(
+      served(
+        `retry: 1\n\n${hello(0)}${say(1)}${say(2)}${say(3)}`,
+        `${say(4)}${hello(4)}${say(4)}${say(4, "e:9")}${say(6)}`,
+      ),
+    );
     sse.scan(document);
-    const source = FakeEventSource.last!;
-    const id = (seq: number) => (ids ? `e:${seq}` : undefined);
-    source.onopen?.();
-    source.emit("next-hello", { protocol: 2, topics: position(0) });
-    for (const seq of [1, 2, 3]) source.emit("next-patches", frame(seq), id(seq));
-    source.onerror?.();
-    source.onopen?.();
-    source.emit("next-patches", frame(4), id(4));
-    source.emit("next-hello", { protocol: 2, topics: position(4) });
-    source.emit("next-patches", frame(4), id(4));
-    source.emit("next-patches", frame(4), ids ? "e:9" : undefined);
-    source.emit("next-patches", frame(6), id(6));
+    await vi.advanceTimersByTimeAsync(10);
     sse._reset();
     return { applied, refreshed, gaps };
   }
 
-  it("handles a message event with an id exactly like one without", () => {
-    const plain = run(false);
-    const tagged = run(true);
+  it("handles a message event with an id exactly like one without", async () => {
+    const plain = await run(false);
     expect(plain.applied).toEqual([1, 2, 3, 4, 6]);
     expect(plain.gaps).toEqual([{ topic: "room", from: 4, to: 6 }]);
-    expect(tagged).toEqual(plain);
+    expect(await run(true)).toEqual(plain);
   });
 
-  it("applies an ephemeral event without an id off the cursor", () => {
-    vi.stubGlobal("EventSource", FakeEventSource);
-    const sse = start({ ...sseHarness(), deps: {} });
+  it("applies an ephemeral event without an id off the cursor", async () => {
+    const sse = start(
+      served(
+        hello(0) +
+          event("next-patches", presence(1)) +
+          tagged("e:1", frame(1)) +
+          event("next-patches", presence(2)) +
+          tagged("e:2", frame(2)),
+      ),
+    );
     const counts: unknown[] = [];
     sse.on("room", "next:presence", (detail) => counts.push(detail.count));
     sse.scan(document);
-    const source = FakeEventSource.last!;
-    source.onopen?.();
-    source.emit("next-hello", { protocol: 2, topics: position(0) });
-    source.emit("next-patches", presence(1));
-    source.emit("next-patches", frame(1), "e:1");
-    source.emit("next-patches", presence(2));
-    source.emit("next-patches", frame(2), "e:2");
+    await vi.advanceTimersByTimeAsync(0);
     expect(counts).toEqual([1, 2]);
     expect(applied).toEqual([undefined, 1, undefined, 2]);
     expect(refreshed).toEqual([]);

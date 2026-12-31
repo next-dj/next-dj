@@ -1,11 +1,13 @@
 import asyncio
 import logging
 import pickle
+import secrets
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 from urllib.parse import urlencode
 
@@ -25,6 +27,7 @@ from django.contrib.auth import (
 )
 from django.contrib.auth.models import Permission
 from django.contrib.sessions.backends.db import SessionStore
+from django.core.cache import caches
 from django.core.exceptions import PermissionDenied
 from django.core.handlers.asgi import ASGIHandler
 from django.db import connections
@@ -35,16 +38,19 @@ from django.urls import path
 
 from next.forms import Form, SessionRotationError, action
 from next.forms.manager import form_action_manager
+from next.forms.runs import NUMBER_FIELD_NAME, CacheFormRunBackend, RunRecord
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.identity import SessionView
 from next.realtime import WebSocketApp, application
 from next.realtime.tunnel import DjangoTunnel, Tunnel, drain
+from next.testing import override_next_settings
 from next.testing.realtime import (
     SocketTicket,
     WebSocketCommunicator,
     issue_socket_ticket,
     override_websocket_mount,
 )
+from tests.support.errors import fail_call
 from tests.support.logs import logged
 from tests.support.realtime import (
     ROOM_AUTHORIZER_REF,
@@ -76,6 +82,17 @@ _RUNS: dict[str, int] = {}
 def tunnel_plain() -> HttpResponse:
     _RUNS["tunnel_plain"] = _RUNS.get("tunnel_plain", 0) + 1
     return HttpResponse("plain")
+
+
+@action("tunnel_counted", transport="any", public=True)
+def tunnel_counted() -> HttpResponse:
+    _RUNS["tunnel_counted"] = _RUNS.get("tunnel_counted", 0) + 1
+    return HttpResponse(f"run {_RUNS['tunnel_counted']}")
+
+
+@action("tunnel_repeatable", transport="any", public=True, repeatable=True)
+def tunnel_repeatable() -> HttpResponse:
+    return HttpResponse("again")
 
 
 @action("tunnel_denied", transport="any", public=True)
@@ -635,7 +652,127 @@ async def test_hello_tells_the_client_the_tunnel_contract(
         "headers": ["accept", "content-type"],
         "prefixes": ["x-next-"],
         "csrf": "x-csrftoken",
+        "repeats": False,
     }
+
+
+@pytest.mark.parametrize("first", ["ws", "http"])
+def test_a_marked_repeat_gets_the_answer_of_the_other_transport(
+    app: ASGI3Application, ticket: SocketTicket, csrf: tuple[str, str], first: str
+) -> None:
+    secret, token = csrf
+    path = _url("tunnel_counted")
+    data = {NUMBER_FIELD_NAME: secrets.token_hex(16)}
+
+    def send(transport: str, headers: dict[str, str]) -> dict[str, object]:
+        if transport == "http":
+            answer = _http(ticket, path, data, secret=secret, headers=headers)
+            return _comparable(answer)
+        frame = _frame(path, data, headers)
+        return async_to_sync(_tunnel)(app, ticket, frame, secret=secret)
+
+    _RUNS["tunnel_counted"] = 0
+    lost = send(first, {"X-CSRFToken": token})
+    other = "http" if first == "ws" else "ws"
+    assert send(other, {"X-CSRFToken": token, "X-Next-Repeat": "1"}) == lost
+    assert _RUNS["tunnel_counted"] == 1
+
+
+@pytest.mark.parametrize(("marked", "status"), [(False, 200), (True, 503)])
+def test_a_repeat_the_store_cannot_guard_is_refused_over_http_and_the_tunnel(
+    app: ASGI3Application,
+    ticket: SocketTicket,
+    csrf: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    marked: bool,
+    status: int,
+) -> None:
+    secret, token = csrf
+    path = _url("tunnel_echo")
+    data = {"n": "1", NUMBER_FIELD_NAME: secrets.token_hex(16)}
+    headers = {"X-CSRFToken": token, **({"X-Next-Repeat": "1"} if marked else {})}
+    monkeypatch.setattr(type(caches["default"]), "add", fail_call)
+    plain = _http(ticket, path, data, secret=secret, headers=headers)
+    tunneled = async_to_sync(_tunnel)(
+        app, ticket, _frame(path, data, headers), secret=secret
+    )
+    assert (plain.status_code, tunneled["status"]) == (status, status)
+    assert (b"echo" in plain.content) is not marked
+    assert tunneled == _comparable(plain)
+
+
+class SharedRuns(CacheFormRunBackend):
+    """A run store every process shares, which a test takes down."""
+
+    away: ClassVar[bool] = False
+    shared = True
+
+    def claim(self, slot: str) -> str | RunRecord:
+        if self.away:
+            raise ConnectionResetError
+        return super().claim(slot)
+
+
+@pytest.fixture()
+def shared_runs() -> Iterator[None]:
+    """Serve a run store that promises repeats and is down as the test starts."""
+    entry = {"BACKEND": f"{__name__}.SharedRuns", "OPTIONS": {}}
+    with override_next_settings(FORM_RUN_BACKEND=entry):
+        yield
+
+
+def test_a_tunneled_form_the_store_cannot_claim_runs_once_over_http(
+    app: ASGI3Application,
+    ticket: SocketTicket,
+    csrf: tuple[str, str],
+    shared_runs: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret, token = csrf
+    path = _url("tunnel_counted")
+    data = {NUMBER_FIELD_NAME: secrets.token_hex(16)}
+    headers = {"X-CSRFToken": token}
+    _RUNS["tunnel_counted"] = 0
+    with monkeypatch.context() as down:
+        down.setattr(SharedRuns, "away", True)
+        refused = async_to_sync(_tunnel)(
+            app, ticket, _frame(path, data, headers), secret=secret
+        )
+        assert _RUNS["tunnel_counted"] == 0
+    assert refused == {
+        "type": "http",
+        "id": "1",
+        "status": 0,
+        "error": "unguarded",
+        "retry": True,
+    }
+    for _ in range(2):
+        plain = _http(ticket, path, data, secret=secret, headers=headers)
+        assert (plain.status_code, plain.content) == (200, b"run 1")
+    assert _RUNS["tunnel_counted"] == 1
+
+
+@pytest.mark.parametrize("transport", ["http", "ws"])
+def test_a_store_away_stops_no_form_over_http_and_no_repeatable_action(
+    app: ASGI3Application,
+    ticket: SocketTicket,
+    csrf: tuple[str, str],
+    shared_runs: None,
+    monkeypatch: pytest.MonkeyPatch,
+    transport: str,
+) -> None:
+    secret, token = csrf
+    monkeypatch.setattr(SharedRuns, "away", True)
+    path = _url("tunnel_counted" if transport == "http" else "tunnel_repeatable")
+    data = {"n": "1", NUMBER_FIELD_NAME: secrets.token_hex(16)}
+    headers = {"X-CSRFToken": token}
+    if transport == "http":
+        status = _http(ticket, path, data, secret=secret, headers=headers).status_code
+    else:
+        frame = _frame(path, data, headers)
+        status = async_to_sync(_tunnel)(app, ticket, frame, secret=secret)["status"]
+    assert status == 200
 
 
 @override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": False}})

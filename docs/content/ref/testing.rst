@@ -396,6 +396,8 @@ A direct ``broker.publish()`` does not send the signal and stays invisible to it
 ``SseReader(response)`` parses the body of a ``TopicStream`` or any streaming SSE response into ``SseEvent`` values with ``event``, ``data``, ``id``, and ``json()``.
 It iterates with ``for`` and ``next`` over a WSGI response and with ``async for`` and ``anext`` over an ASGI one.
 Heartbeat comments, ``retry:`` lines, and blocks without ``data`` are not events, and the last ``retry:`` value is ``SseReader.retry``.
+``SseReader.heartbeat`` is the seconds of the ``X-Next-Heartbeat`` header of the response, and ``None`` without it.
+``cursor_headers(last_seq)`` returns the headers of a request that resumes from a cursor, passed as ``client.get(url, headers=cursor_headers({"poll:1": {"epoch": epoch, "seq": 7}}))``.
 ``sse_events(text)`` parses a whole SSE body held as text into the same ``SseEvent`` values, with the same rules for comments and ``retry:``, and answers beside them whether the text stops inside an event.
 
 ``close()`` and ``aclose()`` end the stream the way a disconnecting browser does, so the broker subscription is released and ``stream_unsubscribed`` goes out with the reason ``client``.
@@ -429,6 +431,7 @@ The ``timeout`` in seconds belongs to the constructor and bounds every receive a
 ``subscribe(ticket, last_seq=None)`` sends the ``sub`` frame of a ``SocketTicket`` and returns the ``hello`` frame as a dict.
 ``send_up(topic, name, data=None)`` sends an ``up`` event with a fresh id and returns ``None`` once the handler ran, or the ``UpstreamError`` its ``ack`` names.
 An ``ack`` that names no known error raises ``AssertionError``.
+``ping()`` sends a ``ping`` frame and returns once the ``pong`` arrives.
 
 ``request(method, path, *, headers=None, body="")`` tunnels one HTTP request over the socket and returns a ``Reply`` with ``status``, ``headers``, and ``body``, or a ``Refusal``.
 Frames that arrive while a call waits for its own answer are held and handed out by the next ``receive_json_from``, so a ``patches`` frame published before the ``hello`` is not lost.

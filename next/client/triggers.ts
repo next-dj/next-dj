@@ -28,8 +28,8 @@ import {
   ATTR_TRANSPORT,
   HEADER_MERGE,
   NUMBER_FIELD,
-  ORIGIN_FIELD,
   faultOf,
+  formName,
   holding,
   matching,
   none,
@@ -285,22 +285,21 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const raw = asked(form, submitter, "action");
     // An unparsable action stays as it is spelled, which its sender refuses.
     const url = actionUrl(raw, doc) ?? raw;
-    const key = form.getAttribute(ATTR_KEY);
-    // The pressed button goes with the fields, as on a native submit.
-    const body = new FormData(form, submitter);
+    // Without an action uid the lock is the page posted to, keyed as every page is.
+    const uid = form.getAttribute(ATTR_ACTION) ?? pageKey(url, doc);
     return {
       url,
       method: "POST",
-      // Without an action uid the lock is the page posted to, keyed as every page is.
-      uid: form.getAttribute(ATTR_ACTION) ?? pageKey(url, doc),
+      uid,
       from: form,
       // The declared zone travels as the morph target, without one the server uses uid.
       zone: targetZone(form),
       // The form's own key, so the response morphs this instance.
-      key,
-      body,
+      key: form.getAttribute(ATTR_KEY),
+      // The pressed button goes with the fields, as on a native submit.
+      body: new FormData(form, submitter),
       // Not the element, as a morph may replace it or hand it to a form of another page.
-      form: [url, key, body.get(ORIGIN_FIELD) as string].join(),
+      form: [uid, formName(form)].join(),
       transport: transportOf(form),
     };
   }

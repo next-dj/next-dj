@@ -1,8 +1,9 @@
 """Per-connection limits of a WebSocket, its ping interval and its upstream frames."""
 
 import math
+import secrets
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Self, TypeGuard
 
 from django.core.exceptions import ImproperlyConfigured
@@ -12,6 +13,7 @@ from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.scopes import scope_setting, scope_value
 from next.conf.shapes import int_between, positive_number
 from next.ports import current_clock
+from next.wire import MAX_PAUSE
 
 from .frames import MAX_INBOUND_BYTES
 
@@ -34,7 +36,6 @@ MAX_REPLY_BYTES: Final = 64 * 1024 * 1024
 MAX_POOL_SIZE: Final = 1024
 MAX_CONNECTIONS: Final = 10_000_000
 MAX_HANDSHAKE_RATE: Final = 100_000
-MAX_RECONNECT: Final = 3600
 CLOSE_TIMEOUT: Final = 5.0
 """The seconds a close waits for the threads and loops it stops, so none hangs it."""
 
@@ -179,8 +180,8 @@ def valid_handshake_burst(value: object) -> TypeGuard[int]:
 
 
 def valid_reconnect(value: object) -> TypeGuard[float]:
-    """Whether `CONNECTIONS['RECONNECT']` is a positive number of seconds."""
-    return positive_number(value, MAX_RECONNECT)
+    """Whether `CONNECTIONS['RECONNECT']` is a pause in seconds a client keeps to."""
+    return positive_number(value, MAX_PAUSE)
 
 
 def _section(key: str, keys: frozenset[str]) -> Mapping[str, object]:
@@ -254,17 +255,30 @@ class ConnectionLimits:
             None if cap is None else int(cap), float(rate), int(burst), float(reconnect)
         )
 
+    @property
+    def pause(self) -> int:
+        """Return `reconnect` in milliseconds, which a client draws its return under."""
+        return max(1, int(self.reconnect * 1000))
+
+    def delay(self) -> int:
+        """Return random milliseconds up to `pause`, so a crowd sent away parts."""
+        return 1 + secrets.randbelow(self.pause)
+
 
 @dataclass(frozen=True, slots=True)
 class SocketLimits:
-    """The upstream and tunnel limits of a connection, None for a disabled tunnel."""
+    """The upstream and tunnel limits of a connection, None for a disabled tunnel.
+
+    `connections` tells its client how long to stay away once the server ends it.
+    """
 
     upstream: UpstreamLimits
     tunnel: TunnelLimits | None
+    connections: ConnectionLimits = field(default_factory=ConnectionLimits.configured)
 
     @classmethod
     def configured(cls) -> Self:
-        """Read both settings, raising `ImproperlyConfigured` for a bad one."""
+        """Read the settings, raising `ImproperlyConfigured` for a bad one."""
         return cls(UpstreamLimits.configured(), TunnelLimits.configured())
 
 
@@ -305,7 +319,6 @@ __all__ = [
     "MAX_HANDSHAKE_RATE",
     "MAX_POOL_SIZE",
     "MAX_RATE",
-    "MAX_RECONNECT",
     "MAX_REPLY_BYTES",
     "MAX_TIMEOUT",
     "TUNNEL_KEYS",

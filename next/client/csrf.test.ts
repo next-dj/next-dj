@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createCsrf, mintCsrf, readCsrf } from "./csrf";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCsrf, csrfSecret, mintCsrf, onNewSecret, readCsrf } from "./csrf";
 import type { CsrfMint } from "./csrf";
 import { createPartial } from "./partial";
 import type { PartialSurface } from "./partial";
@@ -46,6 +46,37 @@ describe("readCsrf", () => {
     expect(readCsrf({ header: "X-CSRFToken" })).toBeUndefined();
     expect(readCsrf({ token: "t" })).toBeUndefined();
     expect(readCsrf("nope")).toBeUndefined();
+  });
+});
+
+describe("the secret of a token", () => {
+  const MASKED = [
+    "fw062o3AibVzOUYtJtC0uP0MIDbY3wEs5fxT6MItQLn5l3tNjTQBXB3Rs6p5X4VE",
+    "QcrsoFV0mQwlcQhSwkUZBjSeSzOdaxTwGVYfs3ATUqYRJZMc6K8A45VjC22k45aI",
+  ] as const;
+  const OTHER = "6Nu4CeRFMWSQZKRAnWfC6hw3MxglXkfR8xtBTuI2ShL2AkVzb319ii6nTbq84Gg4";
+
+  it("is one for every masking of it and another for another secret", () => {
+    expect(csrfSecret(MASKED[0])).toBe(csrfSecret(MASKED[1]));
+    expect(csrfSecret(OTHER)).not.toBe(csrfSecret(MASKED[0]));
+  });
+
+  it("is the token itself where it has no mask", () => {
+    expect(csrfSecret("0THXeyP3IKCGHjFuKAoLDWdfUDoh4Irm")).toBe(
+      "0THXeyP3IKCGHjFuKAoLDWdfUDoh4Irm",
+    );
+    expect(csrfSecret(undefined)).toBeUndefined();
+  });
+
+  it("is told of once it is new, a token taken away telling nothing", () => {
+    const changed = vi.fn();
+    const told = onNewSecret(MASKED[0], changed);
+    told(MASKED[1]);
+    told(undefined);
+    expect(changed).not.toHaveBeenCalled();
+    told(OTHER);
+    told(OTHER);
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 });
 

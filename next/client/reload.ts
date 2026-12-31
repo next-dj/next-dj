@@ -5,6 +5,7 @@
 // answer, so the morph runs over the live nodes and none of them leaves unannounced.
 
 import { defaultMove } from "./adapters";
+import { changed } from "./dirty";
 import type { Kernel } from "./kernel";
 import { ORDER_CAPTURE, ORDER_YIELD } from "./kernel";
 import { fireRemoved } from "./morph";
@@ -66,17 +67,6 @@ interface Requested {
 // How long a request runs before its loading UI shows.
 const delayOf = (el: Element | null): number =>
   duration(el?.getAttribute(ATTR_DELAY)) ?? DEFAULT_DELAY_MS;
-
-function changed(field: Element): boolean {
-  if (field instanceof HTMLSelectElement) {
-    const initial = Array.from(field.options).findIndex((o) => o.defaultSelected);
-    return field.selectedIndex !== Math.max(initial, 0);
-  }
-  const input = field as HTMLInputElement;
-  return /^(checkbox|radio)$/.test(input.type)
-    ? input.checked !== input.defaultChecked
-    : input.value !== input.defaultValue;
-}
 
 export function createReload(
   { fallbacks, hook, busy }: ReloadHost,

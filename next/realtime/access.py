@@ -5,19 +5,33 @@ Both transports share it, so a revoked session or topic closes SSE and WS alike.
 
 import asyncio
 import enum
+import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import Future
+from contextlib import contextmanager
 from functools import partial
-from typing import NamedTuple, override
+from typing import Final, NamedTuple, override
+
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
+from django.db import DatabaseError, InterfaceError
+from django.http import Http404
+from django.utils.functional import LazyObject
 
 from next.caches import FORK, FRAMEWORK, BoundedCache, lock
+from next.connections import return_connections
+from next.diagnostics import FailureLog
 from next.identity import LiveIdentity
 from next.ports import current_clock
 
 from .binding import ticket_binding
-from .pool import worker_pool
+from .deadlines import within
+from .lifecycle import UnansweredError
+from .pool import CALL_PATIENCE, worker_pool
 
+
+logger = logging.getLogger(__name__)
+_failures = FailureLog(logger)
 
 type TopicAuthorizer = Callable[[object, str], bool]
 type _Reload = Callable[[str], LiveIdentity | None]
@@ -26,13 +40,57 @@ type Live = tuple[object, float | None] | None
 
 _LIVENESS_ENTRIES = 65_536
 
+_DENIALS: Final = (PermissionDenied, PermissionError, Http404, ObjectDoesNotExist)
+"""What an authorizer raises to refuse, read before a silence as one is an `OSError`."""
+
+_SILENCE: Final = (DatabaseError, InterfaceError, OSError)
+"""What a database, a network or a deadline raises, a `TimeoutError` as an `OSError`."""
+
+_UNANSWERED: Final = "No store answered an access recheck that no earlier grant covers."
+_STANDS: Final = (
+    "An access recheck of a realtime stream got no answer, so its last grant stands "
+    "for one more interval."
+)
+
 
 class Access(enum.Enum):
-    """Outcome of one access recheck."""
+    """Outcome of one access recheck, `UNKNOWN` while the last grant outlives a silence.
+
+    `refused` tells that the stream ends, kept on the member as each message reads it.
+    """
 
     GRANTED = "granted"
     SESSION_REVOKED = "session_revoked"
     TOPIC_DENIED = "topic_denied"
+    UNKNOWN = "unknown"
+
+    refused: bool
+
+    def __init__(self, outcome: str) -> None:
+        """Note whether `outcome` ends the stream."""
+        self.refused = outcome not in {"granted", "unknown"}
+
+
+def allows(authorizer: TopicAuthorizer, user: object, topics: Sequence[str]) -> bool:
+    """Whether the authorizer answers `True` for every topic, raising no refusal."""
+    try:
+        return all(authorizer(user, topic) is True for topic in topics)
+    except _DENIALS:
+        return False
+
+
+def _patience(interval: float) -> float:
+    """Return the seconds a recheck waits for an answer, its interval unless short."""
+    return max(interval, CALL_PATIENCE)
+
+
+@contextmanager
+def _reading() -> Generator[None]:
+    """Read any failure of a session store as its silence, as each raises its own."""
+    try:
+        yield
+    except Exception as error:
+        raise UnansweredError(_UNANSWERED) from error
 
 
 class _Read(NamedTuple):
@@ -44,6 +102,15 @@ class _Read(NamedTuple):
     answer: Future[LiveIdentity | None]
     at: float
     ttl: float
+
+    def joined(self, now: float, *, force: bool) -> bool:
+        """Whether a caller shares this read, a running one within its patience alone.
+
+        A forced caller joins a running one too, which started after the caller asked.
+        """
+        if self.answer.done():
+            return now < self.at + self.ttl and not force and _answered(self)
+        return now < self.at + _patience(self.ttl)
 
 
 class Liveness:
@@ -62,9 +129,15 @@ class Liveness:
         )
 
     def load(self, read: "_Request") -> Live:
-        """Return the liveness a request asks for, waiting here for a due read."""
+        """Return the liveness a request asks for, waiting here for a due read.
+
+        A store silent for that long raises `TimeoutError`, the read kept for others.
+        """
         held = self._claim(read)
-        return _live(held, held.answer.result())
+        if not held.answer.done():
+            clock = current_clock()
+            clock.wait(held.answer, clock.now() + _patience(read.ttl))
+        return _live(held, held.answer.result(0))
 
     async def aload(self, read: "_Request") -> Live:
         """Return the liveness a request asks for, awaiting a due read off the loop.
@@ -75,19 +148,13 @@ class Liveness:
         return _live(held, await asyncio.shield(asyncio.wrap_future(held.answer)))
 
     def _claim(self, read: "_Request") -> _Read:
-        """Return the read to wait on, starting one on the worker pool if none is fresh.
-
-        A forced read still joins one in flight, which started after the caller asked.
-        """
+        """Return the read to wait on, starting one on the worker pool for none."""
         now = current_clock().now()
         with self._lock:
             held = self._reads.get(read.key)
-            if held is not None and (
-                not held.answer.done()
-                or (now < held.at + held.ttl and not read.force and _answered(held))
-            ):
+            if held is not None and held.joined(now, force=read.force):
                 return held
-            answer = worker_pool.submit(read.reload, read.key[1])
+            answer = worker_pool.submit(_loaded, read)
             held = self._reads[read.key] = _Read(answer, now, read.ttl)
         answer.add_done_callback(partial(self._settled, read.key, held))
         return held
@@ -107,6 +174,14 @@ class Liveness:
         """Forget every read, so the next recheck reads the store again."""
         with self._lock:
             self._reads.clear()
+
+
+def _loaded(read: "_Request") -> LiveIdentity | None:
+    """Return what the store holds, a lazy user loaded here and never on the loop."""
+    live = read.reload(read.key[1])
+    if live is not None:
+        _identity(live[0])
+    return live
 
 
 def _answered(held: _Read) -> bool:
@@ -134,6 +209,33 @@ class _Request(NamedTuple):
 liveness = Liveness()
 """The liveness reads of this process, one per subject and heartbeat."""
 FRAMEWORK.attach(liveness.clear)
+
+
+class _Identity(NamedTuple):
+    """Who a stream was opened for, whether signed in and under which pk."""
+
+    signed_in: bool
+    pk: object
+
+
+class _Judged(NamedTuple):
+    """What a recheck found, its verdict and what the stream keeps for the next one."""
+
+    verdict: Access
+    user: object
+    baseline: _Identity
+    session_key: str | None
+
+
+def _identity(user: object) -> _Identity:
+    """Return the identity of a user, which a lazy request user loads for."""
+    signed_in = bool(getattr(user, "is_authenticated", False))
+    return _Identity(signed_in, getattr(user, "pk", None))
+
+
+def _same(user: object, baseline: _Identity) -> bool:
+    """Whether the session's current user is still the one a signed-in stream had."""
+    return not baseline.signed_in or _identity(user) == baseline
 
 
 class AccessCheck:
@@ -164,7 +266,7 @@ class AccessCheck:
         self._due_at = -math.inf
         self._verdict = Access.GRANTED
         self._bound = False
-        self._baseline: tuple[bool, object] | None = None
+        self._baseline: _Identity | None = None
         self._rechecking = asyncio.Lock()
 
     @property
@@ -194,15 +296,26 @@ class AccessCheck:
         self._bound = True
 
     def check(self) -> Access:
-        """Recheck in the calling thread when the interval has elapsed."""
+        """Recheck in the calling thread when the interval has elapsed.
+
+        The thread gives its connections back after that, as its stream lives on.
+        """
         if not self._due():
             return self._verdict
-        key = self._session_key
-        live = None if key is None else liveness.load(self._request(key))
-        return self._record(self._judge(live))
+        try:
+            with self._enduring():
+                live = None
+                if self._session_key is not None:
+                    with _reading():
+                        live = liveness.load(self._request(self._session_key))
+                    self._follow(live)
+                self._settle(self._judge(live))
+        finally:
+            return_connections()
+        return self._verdict
 
     async def acheck(self) -> Access:
-        """Recheck off the loop when the interval has elapsed.
+        """Recheck off the loop when the interval has elapsed, for one interval at most.
 
         Concurrent callers share one evaluation, the later ones read its verdict.
         """
@@ -211,13 +324,62 @@ class AccessCheck:
         if self._authorizer is None and self._session_key is None:
             return self._record(Access.GRANTED)
         async with self._rechecking:
-            if not self._due():
-                return self._verdict
-            key = self._session_key
-            live = None if key is None else await liveness.aload(self._request(key))
-            if self._authorizer is None and self._baseline is not None:
-                return self._record(self._judge(live))
-            return self._record(await worker_pool.run(self._judge, live))
+            if self._due():
+                with self._enduring():
+                    async with within(_patience(self._interval)):
+                        self._settle(await self._ajudge())
+            return self._verdict
+
+    async def _ajudge(self) -> _Judged:
+        """Read the session and weigh it, asking the worker pool what may query.
+
+        A session that ended is refused here, so a full pool keeps nobody on.
+        """
+        live = None
+        if self._session_key is not None:
+            with _reading():
+                live = await liveness.aload(self._request(self._session_key))
+            self._follow(live)
+        baseline, user = self._baseline, self._user
+        if baseline is None and isinstance(user, LazyObject):
+            return await worker_pool.run(self._judge, live)
+        judged = self._weigh(live, baseline or _identity(user))
+        if self._authorizer is None or judged.verdict.refused:
+            return judged
+        return await worker_pool.run(self._ask, judged)
+
+    @contextmanager
+    def _enduring(self) -> Generator[None]:
+        """Let the last grant stand for one interval over a recheck nothing answered.
+
+        Without a grant, past the session's deadline or after another silence it raises,
+        so an outage admits nobody and keeps a revoked visitor for an interval only.
+        """
+        try:
+            yield
+        except UnansweredError as error:
+            if not self._outlasted(error):
+                raise
+        except _SILENCE as error:
+            if not self._outlasted(error):
+                raise UnansweredError(_UNANSWERED) from error
+
+    def _outlasted(self, error: Exception) -> bool:
+        """Log a silence and record it under a grant still standing, false for none.
+
+        The first check of a stream finds none, as its verdict was never evaluated.
+        """
+        deadline = self._expires_at
+        if (
+            self._verdict is not Access.GRANTED
+            or self._due_at == -math.inf
+            or (deadline is not None and self._now() >= deadline)
+        ):
+            _failures.emit(logging.WARNING, "unanswered", _UNANSWERED, (), error)
+            return False
+        _failures.emit(logging.WARNING, "stands", _STANDS, (), error)
+        self._record(Access.UNKNOWN)
+        return True
 
     def _request(self, key: str) -> _Request:
         """Ask for a fresh read when the session's own deadline made the check due."""
@@ -227,7 +389,7 @@ class AccessCheck:
 
     def _due(self) -> bool:
         """Whether to evaluate again, at the interval or at the session's deadline."""
-        if self._verdict is not Access.GRANTED:
+        if self._verdict.refused:
             return False
         now = self._now()
         deadline = self._expires_at
@@ -239,56 +401,56 @@ class AccessCheck:
         self._due_at = self._now() + self._interval
         return verdict
 
-    def _judge(self, live: Live) -> Access:
+    def _follow(self, live: Live) -> None:
+        """Take the deadline the store names, so a session renewed over HTTP stays.
+
+        A session that is gone names none, and the old one still refuses the visitor.
+        """
+        if live is not None:
+            self._expires_at = live[1]
+
+    def _settle(self, judged: _Judged) -> None:
+        """Store what a recheck found, in the call the stream still waits for."""
+        self._bound = True
+        self._baseline = judged.baseline
+        if judged.session_key != self._session_key:
+            self._session_key = self._expires_at = None
+        if judged.verdict is Access.GRANTED:
+            self._current = judged.user
+        self._record(judged.verdict)
+
+    def _judge(self, live: Live) -> _Judged:
         """Weigh a liveness read, then ask the authorizer about every topic.
+
+        It writes nothing, as the thread it runs on may outlive the recheck.
+        """
+        return self._ask(self._weigh(live, self._baseline or _identity(self._user)))
+
+    def _weigh(self, live: Live, baseline: _Identity) -> _Judged:
+        """Return whether the session stands and the user its grants are asked for.
 
         A dead session at open binds nothing for an anonymous visitor's stale cookie.
         """
-        user = self._user
-        signed_in, pk = self._identity()
-        if self._session_key is not None:
-            current = self._live_user(live, signed_in=signed_in, pk=pk)
-            if current is not None:
-                user = current
-            elif self._bound or signed_in:
-                return Access.SESSION_REVOKED
+        user, key = self._user, self._session_key
+        if key is not None:
+            if live is not None and _same(live[0], baseline):
+                user = live[0]
+            elif self._bound or baseline.signed_in:
+                return _Judged(Access.SESSION_REVOKED, user, baseline, key)
             else:
-                self._session_key = None
-                self._expires_at = None
-        self._bound = True
-        if self._authorizer is not None:
-            for topic in self._topics:
-                if self._authorizer(user, topic) is not True:
-                    return Access.TOPIC_DENIED
-        self._current = user
-        return Access.GRANTED
+                key = None
+        return _Judged(Access.GRANTED, user, baseline, key)
 
-    def _identity(self) -> tuple[bool, object]:
-        """Return whether the baseline user signed in and its pk, read once.
-
-        A lazy request user loads on this first read, so it runs on the worker pool.
-        """
-        if self._baseline is None:
-            user = self._user
-            signed_in = bool(getattr(user, "is_authenticated", False))
-            self._baseline = (signed_in, getattr(user, "pk", None))
-        return self._baseline
-
-    def _live_user(self, live: Live, *, signed_in: bool, pk: object) -> object | None:
-        """Return the session's current user, or None once it is gone or a user swapped.
-
-        The deadline follows the store, so a session renewed over HTTP stays open.
-        """
-        if live is None:
-            return None
-        user, expires_at = live
-        if signed_in and (
-            not getattr(user, "is_authenticated", False)
-            or pk != getattr(user, "pk", None)
+    def _ask(self, judged: _Judged) -> _Judged:
+        """Return what the authorizer makes of a session that stands."""
+        authorizer = self._authorizer
+        if (
+            judged.verdict.refused
+            or authorizer is None
+            or allows(authorizer, judged.user, self._topics)
         ):
-            return None
-        self._expires_at = expires_at
-        return user
+            return judged
+        return judged._replace(verdict=Access.TOPIC_DENIED)
 
     def reload(self, key: str) -> LiveIdentity | None:
         """Return the live user of the session key, as the ticket binding reads it."""
@@ -311,5 +473,6 @@ __all__ = [
     "Liveness",
     "SocketAccessCheck",
     "TopicAuthorizer",
+    "allows",
     "liveness",
 ]

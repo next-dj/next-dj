@@ -130,6 +130,7 @@ class RequestNext:
         "personal_render",
         "realtime_visitor",
         "refusal",
+        "renamed_record",
         "response_id",
         "reused_render",
         "root",
@@ -163,6 +164,7 @@ class RequestNext:
         self.wizard_passes: dict[tuple[str, str], PassToken | None] | None = None
         self.form_numbers: FormNumbers | None = None
         self.sent_form: SentForm | None = None
+        self.renamed_record: tuple[str | None, str | None, str] | None = None
         self.signings = 0
         self.session_ended = False
         self.dep_cache: dict[str, Any] | None = None

@@ -90,7 +90,9 @@ Each ``Patches`` the source yields becomes one ``next-patches`` event.
 The HTTP envelope shape is preserved and ``server_time`` is added only to the SSE data frame.
 Topic streams also add ``topic``, ``epoch``, and ``seq``.
 The active protocol backend owns the stream codec.
-A ``data-next-stream="/url/"`` element on the page opens an ``EventSource`` and routes each event into the same apply pipeline an HTTP response uses, and only a ``TopicStream`` page can upgrade to a WebSocket.
+A ``data-next-stream="/url/"`` element on the page makes the client runtime read the stream through ``fetch`` and route each event into the same apply pipeline an HTTP response uses, and only a ``TopicStream`` page can upgrade to a WebSocket.
+An ``EventSource`` that a project opens by itself reads the same stream.
+:ref:`ref-client-stream-returns` states when the runtime asks for a stream again.
 
 The refresh fan-out
 -------------------
@@ -165,6 +167,13 @@ On Django 6.1 that cancel leaves the Django ASGI handler, so uvicorn or daphne m
 On Django 5.2 and 6.0 the handler absorbs the cancel.
 A sync stream under WSGI has no such watchdog, so a blocked write holds its worker until the WSGI server gives up on the socket.
 
+A stream gives the database connections of its request back as it opens, so ``CONN_MAX_AGE`` does not keep them for the life of the stream.
+A temporary table or a session setting that the view made before the stream opened is gone with the connection, and a connection inside an ``atomic`` block stays.
+A source that reads the database opens a connection of its own, which the stream leaves alone, so the source closes it with ``django.db.connection.close()`` before a long wait.
+An async source makes that call on the thread its queries run on, through ``await sync_to_async(connection.close)()``.
+
+A ``PatchEventStream`` with an async source names its heartbeat period in the ``X-Next-Heartbeat`` response header, see :doc:`/content/ref/partial-protocol`.
+
 .. list-table::
    :header-rows: 1
    :widths: 30 35 35
@@ -189,7 +198,7 @@ Stream politeness
 
 * ``Cache-Control: no-cache, no-transform`` keeps a proxy from buffering and re-compressing the stream.
 * ``X-Accel-Buffering: no`` turns off nginx buffering.
-* The leading ``retry`` hint comes from ``SSE.RETRY_MS`` so the browser's native reconnect uses the configured interval.
+* The leading ``retry`` hint holds ``SSE.RETRY_MS``.
 
 A background tab closes the stream and the runtime reconnects on return, see :ref:`topics-realtime`.
 A ``PatchEventStream`` numbers no messages, so the runtime cannot tell what the tab missed.

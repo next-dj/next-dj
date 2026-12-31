@@ -5,6 +5,7 @@ import time
 from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import partial
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from django.contrib import messages
@@ -26,6 +27,7 @@ from next.forms.build import build_form, resolve_form_class
 from next.forms.errors import SessionRotationError
 from next.forms.formsets import error_field_names, error_message_count, forget_errors
 from next.forms.origin import form_origin
+from next.forms.records import note_renamed_record
 from next.forms.rendering import forget_edited, render_origin_page
 from next.forms.signals import (
     action_dispatched,
@@ -37,6 +39,7 @@ from next.forms.signals import (
 )
 from next.forms.transport import (
     TRANSPORT_HEADER,
+    claim_refused,
     http_only,
     mark_dispatched,
     pin_session,
@@ -86,7 +89,7 @@ from .responses import (
     refused_origin,
     send_success_message,
 )
-from .runs import FormRun, RepeatAnswer
+from .runs import FormRun, RepeatAnswer, UnguardedRepeatError, UnguardedSendError
 from .wizard import dispatch_wizard, maybe_validate_only, open_wizard
 
 
@@ -114,6 +117,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _SERVER_ERROR: Final = 500
+_UNGUARDED: Final = "Nothing tells whether this form ran before, so its repeat did not."
 _ROWS: Final = (Model, QuerySet)
 _USED_UP: Final = (PermissionDenied, Http404, ObjectDoesNotExist)
 """What a form raises whose right or row an earlier press of it used up."""
@@ -179,13 +183,16 @@ class FormActionDispatch:
     ) -> "HttpResponseBase":
         """Run a tunneled action whose session key may not change.
 
-        A rotation stops it before the store writes and rolls its transaction back.
+        A rotation stops it before the store writes and rolls its transaction back. A
+        form no store claimed is refused before it runs, so it comes over HTTP instead.
         """
         pin = pin_session(request)
         try:
             response = FormActionDispatch._unbound(
                 backend, request, action_name, meta, pin
             )
+        except UnguardedSendError:
+            return claim_refused()
         except SessionRotationError:
             pass
         else:
@@ -207,9 +214,18 @@ class FormActionDispatch:
         meta: "ActionMeta",
         pin: "SessionPin | None",
     ) -> "HttpResponseBase":
-        """Admit the action, a 400 for an origin that lacks a URL kwarg it needs."""
+        """Admit the action, a 400 for an origin that lacks a URL kwarg it needs.
+
+        A repeat the runtime sends that nothing tells from a first send gets a 503.
+        """
         try:
             return FormActionDispatch._claimed(backend, request, action_name, meta, pin)
+        except UnguardedRepeatError:
+            logger.warning(
+                "action %r refused a repeat, as nothing tells what its first copy did",
+                action_name,
+            )
+            return HttpResponse(_UNGUARDED, status=HTTPStatus.SERVICE_UNAVAILABLE)
         except UnboundObjectError as exc:
             if exc.parent:
                 raise
@@ -538,6 +554,7 @@ class FormActionDispatch:
             bound=True,
             action_name=params.action_name,
         )
+        note_renamed_record(request, state.uid, form)
         enforce_registered_permissions(form, request, params.object_permissions, state)
         denial = enforce_object_permissions(form, request, state)
         if denial is not None:

@@ -43,6 +43,7 @@ OWNERS: dict[str, str] = {
     "wizard_passes": "next/forms/passes.py",
     "form_numbers": "next/forms/runs.py",
     "sent_form": "next/forms/uid.py",
+    "renamed_record": "next/forms/records.py",
     "dep_cache": "next/deps/cache.py",
     "consent": "next/consent/manager.py",
     "site_origin": "next/site/config.py",

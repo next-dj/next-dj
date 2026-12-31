@@ -4,10 +4,12 @@ import inspect
 import json
 import zlib
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator
+from contextlib import aclosing
 from unittest import mock
 
 import pytest
 from asgiref.sync import sync_to_async
+from django.contrib.sessions.models import Session
 from django.db import connections
 from django.http import HttpRequest
 from django.test import RequestFactory, override_settings
@@ -46,7 +48,6 @@ from next.defer.response import (
     apart,
     dress,
     errored,
-    release_connections,
     shell,
     wrappers,
 )
@@ -61,6 +62,7 @@ from next.pages.responses import (
 from next.partial import keys
 from next.testing import capture_signals, of_request, override_next_settings
 from tests.support.boundaries import COMPONENT_SITE, make_call, make_job, open_session
+from tests.support.connections import Connection, fake_thread_connections
 from tests.support.logs import count_logged, logged, messages
 from tests.support.pools import spied_offloads
 from tests.support.waits import WAIT, until_loop
@@ -1062,16 +1064,65 @@ class TestStreamingPageResponse:
         assert closed.kwargs["aborted"] is False
 
 
-class TestReleaseConnections:
-    """The request thread closes what no atomic block holds before the tail."""
+class TestDatabaseConnections:
+    """A streamed page checks the connections of its request before its shell.
 
-    def test_only_a_connection_outside_an_atomic_block_closes(self) -> None:
-        free = mock.Mock(in_atomic_block=False)
-        held = mock.Mock(in_atomic_block=True)
-        with mock.patch.object(connections, "all", return_value=[free, held]):
-            release_connections()
-        free.close_if_unusable_or_obsolete.assert_called_once_with()
-        held.close_if_unusable_or_obsolete.assert_not_called()
+    A job a rule pins to the request thread runs on them, so they wait for its end.
+    """
+
+    @pytest.mark.parametrize("pinned", [None, "sqlite"])
+    def test_a_page_keeps_a_persistent_or_a_needed_one_while_its_jobs_run(
+        self, make_stream, file_alias: str, pinned: str | None
+    ) -> None:
+        batches = _Batches(())
+        batches.pinned = pinned
+        stream, _ = make_stream(batches)
+        assert not Session.objects.using(file_alias).exists()
+        held = connections[file_alias]
+        opened, kept = held.connection, held.settings_dict["CONN_MAX_AGE"] is None
+        writes = iter(stream)
+        next(writes)
+        assert held.connection is (opened if kept or pinned else None)
+        assert list(writes)
+        assert held.connection is (opened if kept else None)
+        stream.close()
+
+    @pytest.mark.parametrize("pinned", [None, "sqlite"])
+    async def test_an_async_page_keeps_a_persistent_or_a_needed_one_while_its_jobs_run(
+        self, make_stream, async_rf, file_alias: str, pinned: str | None
+    ) -> None:
+        batches = _Batches(())
+        batches.pinned = pinned
+        stream, _ = make_stream(batches, request=async_rf.get("/"))
+        assert not await sync_to_async(Session.objects.using(file_alias).exists)()
+        held = await sync_to_async(lambda: connections[file_alias])()
+        opened, kept = held.connection, held.settings_dict["CONN_MAX_AGE"] is None
+        async with aclosing(aiter(stream)) as writes:
+            await anext(writes)
+            assert held.connection is (opened if kept or pinned else None)
+            assert [write async for write in writes]
+        assert held.connection is (opened if kept else None)
+        await sync_to_async(stream.close)()
+
+    def test_a_check_that_fails_leaves_the_page_whole(
+        self, make_stream, monkeypatch, caplog
+    ) -> None:
+        connection = Connection(error=RuntimeError(_MACHINERY))
+        fake_thread_connections(monkeypatch).hold(connection)
+        stream, _ = make_stream(_Batches(()))
+        body = b"".join(stream)
+        stream.close()
+        assert connection.refreshed == 2
+        assert b"<p>ok</p>" in body
+        assert body.endswith(b"</body></html>")
+        assert count_logged(caplog, "next.defer", "The stream of a page failed") == 1
+
+    def test_a_transaction_of_a_test_outlives_the_page(self, make_stream) -> None:
+        Session.objects.create(session_key="kept", expire_date="2030-01-01T00:00:00Z")
+        stream, _ = make_stream(_Batches(()))
+        assert list(stream)
+        stream.close()
+        assert Session.objects.filter(session_key="kept").exists()
 
 
 def _fail_after_one(body: Iterator[bytes]) -> None:

@@ -11,6 +11,7 @@ from next.intercept import Intercept, intercepts
 from next.pages import page as page_manager
 from next.pages.signals import page_access_denied
 from next.partial import Patches
+from next.partial.manager import asset_version
 from next.partial.shaping.targets import served_target
 from next.partial.signals import intercept_access_denied
 from next.testing import NextClient, capture_signals, envelope_of
@@ -320,6 +321,16 @@ def test_the_shaper_picks_the_serving_page_without_its_rule(
         picked = served_target(request, page_path)
 
     assert picked == (None if served is None else root / served / "page.py")
+
+
+def test_a_stale_zone_get_of_an_intercept_names_the_version_of_the_server(
+    root: Path,
+) -> None:
+    _site(root)
+    with routed(root):
+        response = NextClient().get_zones("/photo/3/", "peek", version="stale")
+    assert response.status_code == 409
+    assert response["X-Next-Version"] == asset_version()
 
 
 class TestInterceptSkeleton:

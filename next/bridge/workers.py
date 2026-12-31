@@ -19,6 +19,7 @@ from typing import Any, Final, override
 
 from next.caches import FORK, SERIALS, lock
 from next.connections import checked, close_connections
+from next.ports import current_clock
 
 from .hops import hop_on, unmarked
 from .loop import running_loop
@@ -38,20 +39,34 @@ def default_size() -> int:
     return min(32, (os.cpu_count() or 1) + 4)
 
 
+class _Seat:
+    """One thread of a pool and when its running call began, `None` between calls."""
+
+    __slots__ = ("begun", "thread")
+    thread: threading.Thread
+
+    def __init__(self) -> None:
+        """Start with no call running."""
+        self.begun: float | None = None
+
+
 class Workers(Executor):
     """Threads started on demand up to `size`, each call between fresh database links.
 
     A call closes the links it left broken or obsolete, an exiting thread all of them.
+    Nothing ends a call that hangs, so one past `patience` seconds gives up its slot.
+    Up to `size` more threads run beside such calls until they return.
     """
 
-    def __init__(self, size: int, name: str) -> None:
+    def __init__(self, size: int, name: str, patience: float | None = None) -> None:
         """Start without threads, naming each one after `name`."""
         self._size = size
         self._name = name
+        self._patience = patience
         self._queue: SimpleQueue[StealableTask[Any] | None] = SimpleQueue()
         self._idle = threading.Semaphore(0)
         self._lock = lock()
-        self._threads: list[threading.Thread] = []
+        self._seats: list[_Seat] = []
         self._discarded: set[str] = set()
         self._stopped = False
 
@@ -72,14 +87,40 @@ class Workers(Executor):
         return task.future
 
     def _staff(self) -> None:
-        """Start a thread unless one idles or the pool is full, under the lock."""
-        if self._idle.acquire(blocking=False) or len(self._threads) >= self._size:
+        """Start a thread unless one idles or the pool is full, under the lock.
+
+        Beside hanging calls it starts one per queued call, as those may hang as well.
+        """
+        if self._idle.acquire(blocking=False):
             return
-        thread = threading.Thread(
-            target=self._serve, name=f"{self._name}-{SERIALS.draw()}", daemon=True
+        live = len(self._seats)
+        if live < self._size:
+            self._seat()
+            return
+        for _ in range(min(self._room() - live, self._queue.qsize())):
+            self._seat()
+
+    def _seat(self) -> None:
+        """Start one more thread, under the lock."""
+        seat = _Seat()
+        seat.thread = threading.Thread(
+            target=self._serve,
+            args=(seat,),
+            name=f"{self._name}-{SERIALS.draw()}",
+            daemon=True,
         )
-        contextless(thread.start)
-        self._threads.append(thread)
+        contextless(seat.thread.start)
+        self._seats.append(seat)
+
+    def _room(self) -> int:
+        """Return how many threads may live now, one more per call past the patience."""
+        patience = self._patience
+        if patience is None:
+            return self._size
+        late = current_clock().now() - patience
+        begun = [seat.begun for seat in self._seats]
+        past = sum(moment is not None and moment <= late for moment in begun)
+        return self._size + min(past, self._size)
 
     @override
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
@@ -89,7 +130,7 @@ class Workers(Executor):
         """
         with self._lock:
             self._stopped = True
-            threads = tuple(self._threads)
+            threads = tuple(seat.thread for seat in self._seats)
         if cancel_futures:
             self._cancel_queued()
         for _ in threads:
@@ -107,21 +148,50 @@ class Workers(Executor):
             if task is not None:
                 task.future.cancel()
 
-    def _serve(self) -> None:
+    def _serve(self, seat: _Seat) -> None:
         """Run queued calls until a stop, then close the thread's connections.
 
         Each call starts without the loop markers of the last, and a cancellation or an
         interrupt it raised already settled its future, so the thread serves on.
         """
-        while (task := self._queue.get()) is not None:
+        while (task := self._next()) is not None:
+            if self._patience is not None:
+                seat.begun = current_clock().now()
             try:
                 with suppress(asyncio.CancelledError):
                     unmarked(task.run)
             except BaseException:
                 logger.exception("A worker pool call raised an interrupt.")
             del task
-            self._idle.release()
+            seat.begun = None
+            if self._retires(seat):
+                break
         close_connections()
+
+    def _next(self) -> StealableTask[Any] | None:
+        """Return the next call, the thread counted as idle only while none waits.
+
+        A call is queued under the same lock, so none slips in between look and count.
+        """
+        with self._lock:
+            try:
+                return self._queue.get_nowait()
+            except Empty:
+                self._idle.release()
+        return self._queue.get()
+
+    def _retires(self, seat: _Seat) -> bool:
+        """Give up the seat once more threads live than the hanging calls explain.
+
+        A queued call keeps the thread, as nothing else may come free to take it.
+        """
+        if len(self._seats) <= self._size:
+            return False
+        with self._lock:
+            if len(self._seats) <= self._room() or not self._queue.empty():
+                return False
+            self._seats.remove(seat)
+        return True
 
 
 def _join(threads: tuple[threading.Thread, ...]) -> None:
@@ -139,14 +209,20 @@ def _join(threads: tuple[threading.Thread, ...]) -> None:
 
 
 class WorkerPool:
-    """`Workers` built on first use at the size `size` reads, anew after a reset."""
+    """`Workers` built on first use at the size `size` reads, anew after a reset.
 
-    __slots__ = ("__weakref__", "_executor", "_lock", "_name", "_size")
+    `patience` is what a call may take before others stop waiting for its thread.
+    """
 
-    def __init__(self, name: str, size: Callable[[], int]) -> None:
+    __slots__ = ("__weakref__", "_executor", "_lock", "_name", "_size", "patience")
+
+    def __init__(
+        self, name: str, size: Callable[[], int], patience: float | None = None
+    ) -> None:
         """Start without threads until the first call."""
         self._name = name
         self._size = size
+        self.patience = patience
         self._lock = lock()
         self._executor: Workers | None = None
 
@@ -155,7 +231,7 @@ class WorkerPool:
         """Return the threads, built at the size read now on first use."""
         with self._lock:
             if self._executor is None:
-                self._executor = Workers(self._size(), self._name)
+                self._executor = Workers(self._size(), self._name, self.patience)
             return self._executor
 
     def submit[**P, R](

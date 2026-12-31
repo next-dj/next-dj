@@ -252,7 +252,7 @@ Partial rendering
 Review these when the project serves partial responses.
 
 - Run ``collectstatic`` before the first worker of the new release accepts traffic, so the version a response stamps names assets the browser can already fetch.
-- A page loaded from the old release that asks the new one for a zone answers 409 and does one full visit.
+- A page loaded from the old release that asks the new one for a zone meets a 409 and loads in full at once, which takes a text the visitor has typed and not sent, and loads again after a growing pause while an old process still answers, see :ref:`ref-partial-protocol-loop-guard`.
 - A form whose file or class name a release moves answers 404 to the POST of a tab opened before the deploy, so a long form keeps its file and class name or moves in a release where losing those submissions is acceptable, see :ref:`topics-forms-actions-uid`.
 - Set ``ASSET_VERSION`` to a per-release string when no hashing staticfiles storage is configured, or pin the ``VERSION`` option of the ``PARTIAL_BACKENDS`` entry when the partial stamp has to differ from the one the asset URLs carry.
 - Confirm the version a deployed response stamps changes between releases, because a version that never moves leaves the guard silent.
@@ -271,6 +271,8 @@ Review these when the project publishes ``TopicStream`` updates.
 - Under ASGI, keep the proxy upgrade enabled and set read and send timeouts above the intended connection lifetime, see :doc:`wsgi-asgi`.
 - Keep every heartbeat below the shortest idle timeout of the proxy, see :doc:`/content/ref/realtime`.
 - Keep SSE available as the fallback transport and verify a route through the production proxy.
+- Under uvicorn, set ``--timeout-graceful-shutdown``, since one open SSE stream keeps the server from stopping without it, see :doc:`wsgi-asgi`.
+- Close the database connection in a stream source that queries, see :doc:`/content/topics/partial-rendering/sse`.
 - Keep authorization on the guarded stream page and provide a stable topic authorizer for WebSocket subscriptions, see :doc:`/content/howto/stream-over-websockets`.
 - Keep ``ALLOWED_HOSTS``, ``CSRF_TRUSTED_ORIGINS`` and ``SECURE_PROXY_SSL_HEADER`` accurate, because the WebSocket Origin check follows Django's CSRF rule.
 - Store sessions on the server, because :checkcode:`next.realtime.W002`, logged by ``WebSocketApp`` at startup, reports the signed-cookie engine under the default ticket binding, see :ref:`topics-realtime-signed-cookie`.

@@ -79,7 +79,7 @@ class TicketBinding(SubjectBinding):
     def issue(self, request: HttpRequest) -> str:
         """Return the subject a ticket negotiated by `request` binds, or raise.
 
-        `InvalidTicketError` answers the negotiation with `503 session_unavailable`.
+        `InvalidTicketError` answers the negotiation with `406 session_unavailable`.
         """
 
     def respond(self, request: HttpRequest, response: HttpResponseBase) -> None:

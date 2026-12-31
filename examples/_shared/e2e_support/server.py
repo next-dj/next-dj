@@ -88,12 +88,14 @@ class LiveAsgiServer(uvicorn.Server):
 
 @contextmanager
 def serve_asgi(
-    app: ASGIApplication, websocket: str = WEBSOCKET_IMPLEMENTATION
+    app: ASGIApplication, websocket: str = WEBSOCKET_IMPLEMENTATION, port: int = 0
 ) -> Generator[LiveAsgiServer]:
-    """Serve an ASGI app under uvicorn on an ephemeral local port in a thread."""
+    """Serve an ASGI app under uvicorn on a local port in a thread, `0` picking one."""
     sock = socket.socket()
     try:
-        sock.bind(("127.0.0.1", 0))
+        # A restarted server takes its port back while old connections linger on it.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
         config = uvicorn.Config(
             app,
             host="127.0.0.1",
@@ -137,12 +139,12 @@ def project_application() -> ASGIApplication:
 
 @contextmanager
 def serve_realtime(
-    websocket: str = WEBSOCKET_IMPLEMENTATION,
+    websocket: str = WEBSOCKET_IMPLEMENTATION, port: int = 0
 ) -> Generator[LiveAsgiServer]:
     """Serve the project behind its realtime endpoint, its WebSocket advertised."""
     with override_websocket_mount():
         app = realtime.application(project_application())
-        with serve_asgi(app, websocket) as server:
+        with serve_asgi(app, websocket, port) as server:
             yield server
 
 
@@ -156,7 +158,7 @@ class DrainedServers:
 
     @contextmanager
     def realtime(
-        self, websocket: str = WEBSOCKET_IMPLEMENTATION
+        self, websocket: str = WEBSOCKET_IMPLEMENTATION, port: int = 0
     ) -> Generator[LiveAsgiServer]:
         """Advertise the WebSocket for the block, serving the realtime app to the drain.
 
@@ -164,7 +166,7 @@ class DrainedServers:
         """
         with override_websocket_mount():
             app = realtime.application(project_application())
-            server = self._stack.enter_context(serve_asgi(app, websocket))
+            server = self._stack.enter_context(serve_asgi(app, websocket, port))
             self._servers.append(server)
             yield server
 

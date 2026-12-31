@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { morph } from "./morph";
 import type { Kind, Order, Place, Standing, Ticket, Wanted } from "./order";
 import { NEVER } from "./protocol";
 import type { Moment } from "./protocol";
@@ -157,13 +158,11 @@ describe("an answer past a newer one", () => {
     expect(admits("act", "quiet", false)).toBe(true);
   });
 
-  it("writes a zone the element is of now, and what is in no zone", () => {
+  it("writes what is in no zone", () => {
     const at = step();
     placed({ kind: "ask", at: step() }).landed([zone()], []);
     const late = placed({ kind: "quiet", at });
     expect([late.admits(zone()), late.admits(null)]).toEqual([false, true]);
-    zone().setAttribute("data-next-zone", "c");
-    expect(late.admits(zone("c"))).toBe(true);
   });
 });
 
@@ -347,10 +346,10 @@ describe("a zone an action wrote whole", () => {
     expect(get.live()).toBe(false);
   });
 
-  it("closes nothing to a GET its element showed another zone for", () => {
+  it("closes nothing to a GET for the zone it took the place of", () => {
     const get = open("quiet")!;
-    zone().setAttribute("data-next-zone", "c");
-    document.body.insertAdjacentHTML("beforeend", zoneHtml("a", ""));
+    const swapped = zoneHtml("c", "") + zoneHtml("a", "");
+    morph(document.body, swapped, { mode: "children" });
     written("c");
     expect(get.live()).toBe(true);
   });

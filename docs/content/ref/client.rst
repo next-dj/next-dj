@@ -57,7 +57,7 @@ The server renders a script tag for each one a page needs, right after the runti
        Once it loads, ``Next.partial.fetch`` also takes an element, and fetches the boundary of a wrapper or reloads the zone of a zone element.
        Without the bundle such a call resolves as ``dropped``.
        The fills that wait apply as envelopes sized to an 8 ms budget, the cost of the last batch deciding how many fit, and the rest waits for ``scheduler.yield()`` where the browser has it and for the next animation frame otherwise, so a burst of fills from a cache hit never blocks input for one long task.
-       A stream whose hello frame names another wire protocol is refused and the page reloads once.
+       A stream whose hello frame names another wire protocol is refused and the page loads again, see :ref:`ref-partial-protocol-loop-guard`.
    * - ``reload``
      - The loading UI of a ``reload="loading"`` zone and the skeletons of the boundaries inside it, and the loading UI of a layer before its answer, declared by a page with such a zone or with a layer link whose zone has one.
    * - ``more``
@@ -78,7 +78,7 @@ A chunk that fails to load, or has not loaded within 15 seconds, fires ``partial
 The ``intent`` and ``boundaries`` bundles the router fetches by URL fail the same way.
 A chunk that lands after its timeout is still delivered to every subscriber that waited for it.
 Every bundle of one build carries the same build id, and the runtime installs no chunk of another build.
-It reloads the page once, and a page that still mixes builds reports ``partial:error`` of kind ``asset`` and goes on without that chunk.
+It loads the page again, and a page that still mixes builds reports ``partial:error`` of kind ``asset``, goes on without that chunk, and loads again after a growing pause, see :ref:`ref-partial-protocol-loop-guard`.
 The statements the unit suite needs alone, the harness seams, are compiled out of every bundle.
 The TypeScript sources are not part of the installed package, so a project imports no TypeScript and installs no Node toolchain.
 :doc:`/content/contributing/quality-gates` describes how the bundles are built and budgeted, and :doc:`assets` describes how Django's app directories finder serves them.
@@ -359,13 +359,14 @@ The partial surface
        An HTTP request still unanswered after its deadline is aborted, fires ``partial:error`` of kind ``timeout`` with its ``url``, resolves as ``error``, and frees its lock.
        The default deadline is 30 seconds.
        A ``$timeout`` key of the init payload sets it in milliseconds for every HTTP request of the page, and ``0`` turns it off, while the framework writes no such key itself.
-       A WebSocket tunnel has its own timeout, and the HTTP deadline starts after the tunnel step.
+       The requests of a stream keep deadlines of their own, see :ref:`ref-client-stream-returns`.
+       The same deadline covers a request over the WebSocket tunnel, beside the timeout of the tunnel, and a repeat of it over ``fetch``.
        A redirected request, and a GET answered with a page instead of an envelope, send the browser to that address.
        ``navigate: false`` keeps the page in place then, and on a ``visit`` in the envelope as well, and ``location`` holds the address.
        A request that names ``boundaries`` follows no redirect, and the runtime loads the page again instead.
        A GET refused with a ``4xx`` publishes ``partial:error`` of kind ``http`` with the status and the body.
        The page stays then for a request without a ``turn``, one that names ``boundaries``, one with ``navigate: false``, and a ``429``, and any other one has the runtime load its address.
-       The ``409`` of another release publishes nothing and loads that address for every GET, see :ref:`ref-partial-protocol-refusals`.
+       The ``409`` of another release loads that address for a GET with a ``turn`` and the page itself for any other one, and it publishes an ``asset`` error where the page stays, see :ref:`ref-partial-protocol-refusals`.
        A redirect to the login page navigates without the event.
        A page load a safe request asks for waits for the open actions of the visitor, and one a mutation asks for takes its turn among them, see :ref:`topics-router-browser-leads`.
        The ``url`` resolves against the page at the call, before any history write, and the request goes to that absolute URL on the page's own origin with ``mode: "same-origin"``.
@@ -378,7 +379,8 @@ The partial surface
        A form posts to its ``action`` with its fields, zone, key, and ``data-next-transport``.
        Its ``_next_form_origin`` follows the query string of the page the form sits on, see :doc:`/content/topics/forms/validation-rerender`.
        In a layer that opened under its own URL it follows a live filter alone, and neither a ``url`` operation nor ``{% more %}`` changes it.
-       Its lock is the page it sits on and its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``.
+       Its lock is the page it sits on and its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``, or its ``data-next-record`` where it has no key.
+       The forms of two keys or two records post side by side, and two buttons of one form share its lock whatever their ``formaction``.
        A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, background?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
        The body gains ``_next_form_origin`` with the page of ``from``, or the current path and query without it, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.
        A form goes out under its ``_next_form_number``, and the runtime draws a number for an empty field.
@@ -414,7 +416,7 @@ The partial surface
      - ``void``
      - Replace the header and the token, or the header and the endpoint URL of a deferred token, that the next mutation submits with, and clear it with ``undefined``.
        A deferred token is fetched once before the first unsafe request, and an envelope carrying a rotated token overwrites whatever was set here.
-       A token whose unmasked secret is new reconnects the open WebSockets once their pending replies settle, and a fresh masking of the same secret keeps them.
+       A token whose unmasked secret is new reconnects the open WebSockets once their pending replies settle and asks again for every refused stream, and a fresh masking of the same secret changes nothing.
    * - ``onMount(selector: string, callback: (el: Element) => void)``
      - ``() => void``
      - Register a mount callback and receive the teardown that unregisters it.
@@ -550,7 +552,7 @@ The promise never rejects, and the usual ``partial:before-request``, ``partial:a
        A ``background`` GET is dropped as well when it finds its zones or its queue taken, or when the replies of actions write into all of its zones.
        A batch of rows is dropped when its list is about to be replaced, another batch is on its way, or no link of the list names its address any more.
        An inline validation is dropped with its form.
-       A safe request that was redirected or met the ``409`` of another release resolves ``dropped`` as well, with the address in ``location``, when the page the runtime opens for it has to wait.
+       A safe request that was redirected, or one with a ``turn`` that met the ``409`` of another release, resolves ``dropped`` as well, with the address in ``location``, when the page the runtime opens for it has to wait.
        For a request with a ``turn`` that page always waits, since it opens only after the request has ended.
 
 ``applied`` is the ``ok`` of the matching ``partial:applied``, true once every op ran, and false when an op failed, the page refused the envelope in ``partial:before-apply``, a version mismatch reloaded the page, or no envelope came back.
@@ -757,10 +759,12 @@ See :doc:`/content/topics/router/browser`, :doc:`/content/topics/router/prefetch
 The stream API
 ~~~~~~~~~~~~~~
 
-``Next.partial.stream`` keeps one connection per distinct ``data-next-stream`` URL and an ``(epoch, seq)`` cursor per topic on it.
+``Next.partial.stream`` keeps one connection per distinct address a ``data-next-stream`` URL resolves to, and an ``(epoch, seq)`` cursor per topic on it.
+A relative URL resolves against the page of its container.
 The cursor keeps the topics the last ``hello`` granted, at most 64, the limit a subscribe frame may carry.
 Past 64 topics it drops the topic whose cursor advanced longest ago.
-The sections below cover the listener API, the connection state events, the WebSocket negotiation, and the request tunnel.
+A container that changes the URL of its stream on the same page keeps its position on the topics both streams carry, see :ref:`topics-realtime-change-topics`.
+The sections below cover the listener API, the connection state events, the returns, the WebSocket negotiation, and the request tunnel.
 
 Listening and sending
 ^^^^^^^^^^^^^^^^^^^^^
@@ -784,18 +788,91 @@ Connection state events
 ^^^^^^^^^^^^^^^^^^^^^^^
 
 Every change of a connection's state fires ``next:stream-state`` with ``url``, ``transport``, and ``state``.
+``url`` is the resolved address, a path with its query on the origin of the page and an absolute URL elsewhere.
 ``transport`` is ``"sse"`` or ``"ws"``, the names ``REALTIME['TRANSPORTS']``, the ``hello`` frame, and the ``stream_subscribed`` signal use, and from ``open`` on it names the transport actually carrying the connection, ``"sse"`` after a fallback.
 The first ``connecting`` of a connection names the configured transport.
-A connection is ``connecting`` while it opens and again while a dropped socket or ``EventSource`` waits to reconnect, ``open`` once the transport is up, and ``closed`` when it is paused, removed, or ended.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - ``state``
+     - When
+   * - ``connecting``
+     - While the stream is asked for and between two attempts, however long the server stays away.
+   * - ``open``
+     - Once the server has given the stream, with a ``hello`` frame over a WebSocket and with an answered ``text/event-stream`` over SSE.
+   * - ``closed``
+     - While the tab is hidden, once the last container of the stream has left, and on the word of the server, a ``204``, a ``4xx`` other than ``429``, or a ``next-end`` frame.
+
 A page loaded in a hidden tab starts paused and opens its connections on the first show.
 
 A paused or removed WebSocket reports ``closed`` at once but stays open until the tunneled requests and acknowledged ``up`` frames sent on it before then get their replies, each within its own timeout.
 While it drains, it answers the server ping and ignores every other frame except those replies.
 
-A ``next-end`` frame, sent when the topic authorizer denies a grant, is terminal, so the connection closes for good, its ``next:stream-state`` detail also carries the frame's ``code``, and ``partial:error`` of kind ``network`` fires with that code as its ``error``.
-Only an SSE stream carries ``next-end``.
-A WebSocket has no end frame, and a denied grant there closes the socket with ``4403`` after an ``error`` frame, which sends that stream URL to SSE for the life of the page, where the authorizer answers with ``next-end``.
-A ``hello`` frame that names another wire protocol closes the connection with the ``code`` ``protocol`` and reloads the page once.
+.. _ref-client-stream-refused:
+
+A refused stream
+^^^^^^^^^^^^^^^^
+
+The word of the server over the last transport of a stream closes it, and ``partial:error`` of kind ``network`` fires.
+A ``next-end`` frame, sent when the topic authorizer denies a grant, puts its ``code`` in the ``next:stream-state`` detail and in the ``error`` of that event, and a ``4xx`` or a ``204`` answer leaves ``error`` as ``null``.
+Only an SSE stream carries ``next-end``, so a refusal of the WebSocket sends the stream to SSE, where the server answers for itself.
+
+A refused stream stays counted by ``Next.partial.stream.size()`` while a container names it.
+It is asked for again in the cases below, and a patch, a poll, or a tab shown again asks nothing.
+
+- A container on another page joins it.
+- The CSRF secret of the page changes, as a sign-in does.
+- A container arrives after the last one has left.
+
+.. _ref-client-stream-returns:
+
+Returns
+^^^^^^^
+
+A stream that loses its connection comes back by itself, on both transports, and never gives up.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 54
+
+   * - How the connection ended
+     - How long the runtime waits
+   * - A loss nothing explains, such as another close code, a socket without a ``hello`` within five seconds, a silent connection, a request without an answer, a ``5xx``, a ``429``, or a page in place of the stream
+     - The growing pause, from between half a second and a second to between 15 and 30 seconds.
+   * - ``1001``, ``1012``, or ``1013`` with no ``error`` frame ahead of it
+     - A random time up to the ``reconnect`` of the last ``hello``, three seconds before one.
+   * - An SSE stream that ends in order
+     - A random time up to the last ``retry:`` line of the stream.
+   * - ``going_away`` or ``busy`` with a ``retry``
+     - That time.
+   * - A ``429`` or a ``503`` with ``Retry-After`` to a request for the stream
+     - That time, which the other requests of the page to its own origin wait out as well.
+
+The first loss in a row waits the time of the table, and no wait is longer than five minutes.
+From the second loss in a row the growing pause is the least of every wait, so a time the server names again never brings the page back sooner than that pause.
+A connection that lived for five seconds, or an SSE stream that ends in order after its ``hello``, starts the count of losses anew.
+A stream also waits out a pause the server has named to any other request of the page.
+
+A request for a stream that gets no answer within 30 seconds, and a request for a ticket within five, counts as a loss, whatever ``$timeout`` is.
+The browser event ``online`` ends a pause at once, except one the server named with ``Retry-After``, and asks anew for a stream whose request nobody has answered.
+It also asks a live socket for a sign of life, and opens an SSE stream that carries topics again from its position.
+
+A connection that gives no sign of life for two and a half heartbeats counts as lost, with the heartbeat of the ``hello`` over a WebSocket and of the ``X-Next-Heartbeat`` header over SSE.
+A stream without the header is not watched.
+
+With WebSockets enabled a stream starts on the socket and moves to SSE after three connections that speak against it, with no socket between them that lived for five seconds.
+A connection speaks against the socket when it ends within five seconds with nothing to explain it, or when no ticket comes within five seconds, and a failed handshake counts only when its ticket was granted in the same attempt.
+Five minutes later the runtime tries the socket beside the SSE stream and moves over without a gap once the server grants it, and a trial that fails repeats after the same time.
+A refusal of the socket moves the stream to SSE with no trial.
+A tab shown again starts from the socket.
+
+A ``hello`` that names another wire protocol ends the connection, and the page loads again.
+The stream of a page that load did not help goes on asking, and the page gets one ``partial:error`` of kind ``asset`` and loads again after a growing pause, see :ref:`ref-partial-protocol-loop-guard`.
+
+A stream of another origin is asked over SSE with credentials, with no position and no header of the runtime.
+Its server allows the origin and the credentials by CORS, and exposes ``X-Next-Heartbeat`` for the silence watch.
 
 A ``next:stream-gap`` event with ``topic``, ``from``, and ``to`` fires for every gap or epoch change that triggers a zone resync.
 A change between two non-empty epochs resets the cursor and resyncs, while a change from the empty epoch of a never-published topic is contiguous at ``seq`` ``1`` and a gap above it.
@@ -806,22 +883,23 @@ WebSocket negotiation
 ^^^^^^^^^^^^^^^^^^^^^
 
 With WebSockets enabled, the client first sends the stream URL a GET with ``X-Next-Transport: ws`` and ``Accept: application/json``.
-It opens the socket only for a ``2xx`` reply whose content type is ``application/json``.
-A ``401``, ``403``, or ``406`` reply, any other content type, no reply within five seconds, or three failed attempts in a row sends that connection to SSE until a resume reopens it, and a ``4403`` close sends its stream URL to SSE for the life of the page.
-A grant whose ``protocol`` is not ``2``, whose ``ticket`` is empty, or whose ``url`` leaves the page origin sends the connection to SSE the same way.
+It opens the socket only for a ``2xx`` reply whose content type is ``application/json``, and keeps the ticket for later handshakes until it expires.
+The replies below send the stream to SSE.
+
+- A ``204``, or a ``4xx`` other than ``429``.
+- An event stream in place of a ticket.
+- A JSON body that is no usable grant, such as one whose ``protocol`` is not ``2``, whose ``ticket`` is empty, or whose ``url`` leaves the page origin.
+
+A ``5xx``, a ``429``, a reply of any other type, and no reply within five seconds count as a loss, and the client asks again, see `Returns`_.
+A stream URL of another origin is never negotiated.
 
 The server sends an ``error`` frame before a ``4400``, ``4401``, ``4403``, or ``4429`` close, and the client decides by the close code, while an ``error`` frame of code ``auth`` that no close follows within five seconds counts as a ``4401``.
-A ``4401`` close drops the connection once and negotiates again for a fresh ticket, since two negotiations on a first visit can issue different anonymous identities and the browser keeps the cookie of the last.
-A second ``4401`` with no ``hello`` between the two sends the connection to SSE until a resume reopens it, and each ``hello`` earns one such retry.
-The retry does not count as a failed attempt.
-A ``1001`` or ``1013`` close that follows a ``going_away`` or ``busy`` error frame reconnects after the ``retry`` delay of that frame, at most 60 seconds, and does not count as a failed attempt.
-Any other close, such as a ``1013`` without that frame when the server's broker subscription ends, ``1011``, ``4400``, or ``4429``, counts as a failed attempt and reconnects with backoff.
-
-The failure count resets only after a socket stayed open for one heartbeat past its ``hello``, so a server that drops every socket right after ``hello`` still ends on SSE.
-A socket that sends no ``hello`` within five seconds of opening is closed as a transient failure.
-The ``hello`` frame names the server's ``heartbeat`` in seconds, and a socket that receives no frame for two and a half heartbeats counts as dropped, is closed, and reconnects.
-A ``patches`` frame whose ``data`` is a string hands that text to the registered parse hook unchanged, the same text an ``EventSource`` would deliver.
+A ``4401`` close asks for a new ticket at once, since two negotiations on a first visit can issue different anonymous identities and the browser keeps the cookie of the last.
+A socket that refuses, before its ``hello``, a ticket granted in the same attempt sends the stream to SSE, and so does a ``4403`` at any time.
+A ``patches`` frame whose ``data`` is a string hands that text to the registered parse hook unchanged, as an SSE frame does.
 A ``patches`` frame whose ``data`` is an object is applied as is and skips the hook.
+
+.. _ref-client-tunnel:
 
 The request tunnel
 ^^^^^^^^^^^^^^^^^^
@@ -832,7 +910,7 @@ A socket tunnels requests only once its ``hello`` carries the ``tunnel`` key, an
 ``tunnel.headers`` and ``tunnel.prefixes`` list the request header names the tunnel accepts, and ``tunnel.csrf`` names the CSRF header, while a request carrying any other header goes over ``fetch``.
 A body travels only as a string, ``URLSearchParams``, or ``FormData`` without files, and a body with a file goes over ``fetch``.
 
-A refusal the server marks ``retry`` never reached the application, so the client resends the request over ``fetch`` once.
+A refusal the server marks ``retry`` never ran the action, so the client resends the request over ``fetch`` once.
 Any other refusal ends a mutation in ``partial:error`` of kind ``undelivered`` whose ``reason`` is the refusal code.
 When the echo of such a mutation already arrived and the ring dropped it, the stream resyncs the zones of the document once, and an echo that arrives later applies as a foreign event.
 The codes with a rule of their own are in the table.
@@ -852,13 +930,28 @@ The codes with a rule of their own are in the table.
      - Ends the mutation in ``undelivered``, and after the event the runtime reloads the page, unless a later action of the visitor has moved it.
        The server marks a response it keeps to plain HTTP this way, such as one that sets a cookie or rotates the session, so the page shows the server state under the session the browser still holds.
    * - ``closed``
-     - Raised by the client when the socket dropped before the reply came.
+     - Raised by the client when the socket closed, or gave no sign of life, before the reply came.
+       A form may go out once more first, as described below.
    * - ``timeout``
-     - Raised by the client when no reply came in time.
+     - Raised by the client when no reply came within the time of the tunnel.
    * - any other code
      - Ends the mutation in ``undelivered`` unless the server marked it ``retry``.
 
 An inline validation mutates nothing, so in each of these cases it resends over ``fetch`` instead.
+
+While a socket owes a reply and stays silent, the client sends ``ping`` frames, and it gives the socket up after about seven and a half seconds without an answer.
+A form whose reply is lost with the socket then goes out once more over ``fetch``, under the same ``_next_form_number`` and with ``X-Next-Repeat: 1``.
+The client does so only where the ``hello`` of that socket named ``tunnel.repeats``, so the action runs once, see :ref:`topics-forms-actions-repeats`.
+
+The form keeps its lock meanwhile, and a ``409`` with ``X-Next-Form: running`` makes it wait for ``Retry-After``, or a growing pause, and ask again.
+One request deadline covers the send over the socket and every repeat.
+Without ``tunnel.repeats``, without a form number, or on a ``503`` to the repeat, the mutation ends in ``undelivered`` with the reason ``closed``.
+
+Only an answer of the form dispatch settles the number of a lost send.
+After ``undelivered``, and after a ``403``, a ``429``, or a ``5xx`` that answers the repeat ahead of the forms, the next press goes out under the same number, as the same send.
+
+A form sent over HTTP leaves the same doubt when a ``5xx`` without ``X-Next-Form``, a body that cannot be read, or no answer at all comes back.
+The next press repeats its number as well, and the stream resyncs the zones of the document where it had dropped the echo of that send.
 
 The attribute contract
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -881,6 +974,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
    * - ``data-next-zone``
      - ``{% zone %}``
      - The applier resolves a ``zone`` target through it, the layer stack scopes that lookup per open layer, and the triggers require it on a polling element.
+       The morph engine pairs a zone only with the zone of the same name.
    * - ``data-next-defer``
      - ``{% more %}`` on its link, a client-trip boundary on its wrapper, hand-written on a pagination sentinel
      - On a ``{% more %}`` link or another pagination sentinel the value is not read, and the attribute only marks the link the triggers hand to the intersection observer.
@@ -906,6 +1000,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
    * - ``data-next-action``
      - ``{% form %}``
      - The triggers intercept a submit and lock on the uid, and the applier resolves a ``form`` target by it.
+       The morph engine pairs a form only with one of the same uid.
        The triggers listen in the bubble phase, so a submit a handler of the form cancelled stays cancelled, and one that a handler stops from propagating posts natively.
        A submitter's ``formaction`` replaces the URL, and a ``formmethod`` other than ``post`` or a ``formtarget`` or form ``target`` naming another browsing context leaves the submit to the browser.
        A submit into another browsing context goes out without ``_next_form_number``, see :ref:`topics-forms-templates-target`.
@@ -917,7 +1012,11 @@ The remaining names carry both authors, written by a template tag parameter, on 
      - The triggers, which read the nearest ancestor carrying it to learn the zone a request addresses.
    * - ``data-next-key``
      - ``{% form key= %}``, hand-written on a list row
-     - The morph engine pairs nodes by it, the merge verbs deduplicate rows by it before falling back to ``id``, and the triggers send it so a response lands on the submitted form instance.
+     - The morph engine pairs an element only with one of the same key, the merge verbs deduplicate rows by it before falling back to ``id``, and the triggers send it so a response lands on the submitted form instance.
+   * - ``data-next-record``
+     - ``{% form %}``, of a ``ModelForm`` bound to a saved instance or an inline formset of a saved parent
+     - The morph engine, which pairs a form only with one of the same record, so a typed text or a chosen file stays with the record it was meant for.
+       The lock, the number, and the answer of a form without ``data-next-key`` go by it as well, those of a form without a record included.
    * - ``data-next-validate``
      - ``{% form validate= %}``
      - The triggers, which probe the blurred field with a validate-only POST.
@@ -962,6 +1061,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
    * - ``data-next-keep``
      - Hand-written on any element
      - The morph engine, which leaves the node and its subtree untouched so a mounted island root survives.
+       The node pairs only with a ``data-next-keep`` node of the same ``id`` and ``data-next-key``, and leaves when the server renders another element in its place.
        The fetch layer, which lets the request of a boundary inside the node land although the zone around it was morphed meanwhile.
    * - ``data-next-reserve``
      - Hand-written on an element around a zone or a boundary
@@ -971,7 +1071,7 @@ The remaining names carry both authors, written by a template tag parameter, on 
      - The morph engine, which fires the cancelable ``next:morph-element`` and ``next:morph-attribute`` events only under it.
    * - ``data-next-stream``
      - Hand-written on a container
-     - The stream bridge, which opens one stream per distinct URL, over WebSocket when negotiation succeeds and over ``EventSource`` otherwise, and rescans each inserted subtree.
+     - The stream bridge, which opens one stream per distinct URL, over WebSocket when negotiation succeeds and over SSE otherwise, and rescans each inserted subtree.
    * - ``data-next-layer``
      - Hand-written on an ``<a>``
      - The layer stack, which opens the href in a modal and names the zone the dialog hosts.
@@ -1181,7 +1281,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``apply.ts``
      - Envelope parsing, the built-in patch verbs, the custom-verb registry, and script neutralisation before insertion.
    * - ``wire.ts``
-     - Request shaping, intent and CSRF headers, response classification, and the mutation lock held per page, uid, and key.
+     - Request shaping, intent and CSRF headers, response classification, the mutation lock held per page, uid, and the key or the record of the form, the request deadline, the overload pause, and the repeat of a form a socket lost.
    * - ``order.ts``
      - The order of the requests and answers that fill a zone or a boundary, a mark on each element for the answer it shows and a ticket for each request in flight, see :ref:`internals-client-runtime-order`.
    * - ``morph.ts``
@@ -1192,9 +1292,11 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``triggers.ts``
      - The delegated ``data-next-*`` handlers, the ``data-next-defer`` triggers with their retries while in view, and the fetch of the zones and forms chunks.
    * - ``sse.ts``
-     - The ``EventSource`` transport and the factory that builds the SSE side of a stream.
+     - The SSE transport, which reads an event stream through ``fetch``, and the factory that builds the stream bridge over the transports.
    * - ``stream.ts``
-     - The transport-neutral stream state, the ``(epoch, seq)`` cursors, the zone resync, the topic listeners and their metadata, the echo ring of own request ids, and the pause and resume on tab visibility.
+     - The transport-neutral life of a connection, its returns and the choice of transport, the ``(epoch, seq)`` cursors, the zone resync, the topic listeners and their metadata, the echo ring of own request ids, and the pause and resume on tab visibility.
+   * - ``frames.ts``
+     - The parser of a ``text/event-stream`` body, for a live stream and for a streamed response.
    * - ``ws.ts``
      - The WebSocket transport, its negotiation and ticket, the upstream frames, and the request tunnel, shipped in the ws chunk.
    * - ``diagnostics.ts``
@@ -1204,7 +1306,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``leave.ts``
      - The order of the visitor's actions, every load of another document the runtime starts, and the guard against a loop of such loads.
    * - ``dirty.ts``
-     - The touched-element tracker whose snapshots keep a response from overwriting what the user typed or chose.
+     - The touched-element tracker whose snapshots keep a response from overwriting what the user typed or chose, and the check for unsent work of the visitor ahead of a later page load.
    * - ``adapters.ts``
      - Default platform adapters over the browser globals a test harness replaces.
    * - ``events.ts``

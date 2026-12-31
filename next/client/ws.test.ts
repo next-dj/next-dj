@@ -1,25 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { StreamMeta, Transport, TransportSink } from "./stream";
-import { createWebSocketTransport, csrfSecret } from "./ws";
+import { positionAt } from "./stream";
+import type { Cursor, End, Position, StreamMeta, TransportSink } from "./stream";
+import { streamSeams } from "./test-doubles";
+import { createWebSocketTransport } from "./ws";
 import type { Reply } from "./wire";
-import type { WebSocketAdapter } from "./ws";
+import type { WebSocketAdapter, WsTransportDeps } from "./ws";
 
-function harness() {
-  const calls: { url: string; sink: TransportSink }[] = [];
-  const fallback: Transport = {
-    name: "sse",
-    open(url, sink) {
-      calls.push({ url, sink });
-      sink.opened();
-      return { close: vi.fn() };
-    },
-  };
+function harness(over: Partial<WsTransportDeps> = {}) {
   const fetch =
     vi.fn<(...args: Parameters<typeof globalThis.fetch>) => Promise<Response>>();
   const sockets: {
     url: string;
     open(): void;
     message(body: unknown): void;
+    say(frame: object): void;
     close(code: number): void;
     refuse(code: number, reason?: string): void;
     sent: string[];
@@ -31,9 +25,10 @@ function harness() {
         url,
         open: () => onOpen((body) => item.sent.push(body)),
         message: onMessage,
+        say: (frame: object) => onMessage(JSON.stringify(frame)),
         close: onClose,
         refuse: (code: number, reason = "auth") => {
-          onMessage(JSON.stringify({ type: "error", code: reason }));
+          item.say({ type: "error", code: reason });
           onClose(code);
         },
         sent: [] as string[],
@@ -43,57 +38,61 @@ function harness() {
       return item.control;
     },
   };
-  const sink: TransportSink = {
+  const ended = vi.fn<(end: End) => void>();
+  const sink = {
+    open: vi.fn(),
+    alive: vi.fn(),
     patches: vi.fn(),
     hello: vi.fn(),
     skip: vi.fn(),
     clock: vi.fn(),
-    end: vi.fn(),
-    opened: vi.fn(),
-    closed: vi.fn(),
-  };
-  return { calls, fallback, fetch, sockets, socket, sink };
+    ended,
+  } satisfies TransportSink;
+  fetch.mockImplementation(async () => grant());
+  const transport = createWebSocketTransport({
+    ...streamSeams,
+    fetch,
+    socket,
+    origin: "https://example.test",
+    ...over,
+  });
+  return { transport, fetch, sockets, sink };
 }
+
+const at = (...topics: [string, Cursor][]): Position => positionAt(topics);
+
+const STREAM = "https://example.test/stream/";
+const open = (made: ReturnType<typeof harness>, position = at()) =>
+  made.transport.open(STREAM, made.sink, position);
 
 async function settle(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
 
-function grant(url = "/_next/ws/") {
+function grant(url = "/_next/ws/", parts: Record<string, unknown> = {}) {
   return Response.json({
     protocol: 2,
     transport: "ws",
     ticket: "signed-ticket",
     url,
     expires_in: 60,
+    ...parts,
   });
 }
 
-const MASKED = [
-  "fw062o3AibVzOUYtJtC0uP0MIDbY3wEs5fxT6MItQLn5l3tNjTQBXB3Rs6p5X4VE",
-  "QcrsoFV0mQwlcQhSwkUZBjSeSzOdaxTwGVYfs3ATUqYRJZMc6K8A45VjC22k45aI",
-] as const;
-const OTHER = "6Nu4CeRFMWSQZKRAnWfC6hw3MxglXkfR8xtBTuI2ShL2AkVzb319ii6nTbq84Gg4";
-
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("WebSocket stream transport", () => {
   it("negotiates over the guarded URL and forwards protocol frames", async () => {
     const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const transport = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    });
-    transport.open("/poll/stream/", made.sink, new Map([["poll:4", ["a", 9]]]));
+    open(made, at(["poll:4", ["a", 9]]));
     await settle();
 
     expect(made.fetch).toHaveBeenCalledWith(
-      "/poll/stream/",
+      STREAM,
       expect.objectContaining({
         method: "GET",
         credentials: "same-origin",
@@ -110,412 +109,297 @@ describe("WebSocket stream transport", () => {
       ticket: "signed-ticket",
       last_seq: { "poll:4": { epoch: "a", seq: 9 } },
     });
-    expect(made.sink.opened).toHaveBeenCalledOnce();
     const hello = {
       type: "hello",
       topics: { "poll:4": { epoch: "a", seq: 9 } },
       server_time: 1000,
     };
-    made.sockets[0]!.message(JSON.stringify(hello));
-    made.sockets[0]!.message(
-      JSON.stringify({ type: "patches", data: 'seq=10 {"not": json' }),
-    );
-    made.sockets[0]!.message(
-      JSON.stringify({ type: "skip", topic: "poll:4", epoch: "a", seq: 11 }),
-    );
-    made.sockets[0]!.message(JSON.stringify({ type: "ping", server_time: 1200 }));
-    made.sockets[0]!.message(JSON.stringify({ type: "ping" }));
-    made.sockets[0]!.message(JSON.stringify({ type: "unknown", data: {} }));
-    made.sockets[0]!.message(JSON.stringify({ type: "patches" }));
-    made.sockets[0]!.message(JSON.stringify({ type: "patches", data: { seq: 12 } }));
-    made.sockets[0]!.message(JSON.stringify({ type: "patches", data: [1] }));
+    made.sockets[0]!.say(hello);
+    made.sockets[0]!.say({ type: "patches", data: 'seq=10 {"not": json' });
+    made.sockets[0]!.say({ type: "skip", topic: "poll:4", epoch: "a", seq: 11 });
+    made.sockets[0]!.say({ type: "ping", server_time: 1200 });
+    made.sockets[0]!.say({ type: "ping" });
+    made.sockets[0]!.say({ type: "unknown", data: {} });
+    made.sockets[0]!.say({ type: "patches" });
+    made.sockets[0]!.say({ type: "patches", data: { seq: 12 } });
+    made.sockets[0]!.say({ type: "patches", data: [1] });
     made.sockets[0]!.message({ type: "patches" });
     expect(made.sink.hello).toHaveBeenCalledExactlyOnceWith(JSON.stringify(hello));
-    expect(made.sink.patches).toHaveBeenNthCalledWith(1, 'seq=10 {"not": json');
-    expect(made.sink.patches).toHaveBeenNthCalledWith(2, { seq: 12 });
-    expect(made.sink.patches).toHaveBeenCalledTimes(2);
+    expect(made.sink.patches.mock.calls).toEqual([
+      ['seq=10 {"not": json'],
+      [{ seq: 12 }],
+    ]);
     expect(made.sink.skip).toHaveBeenCalledWith(
       '{"type":"skip","topic":"poll:4","epoch":"a","seq":11}',
     );
-    expect(made.sink.clock).toHaveBeenNthCalledWith(1, 1200);
-    expect(made.sink.clock).toHaveBeenNthCalledWith(2, undefined);
+    expect(made.sink.clock.mock.calls).toEqual([[1200], [undefined]]);
     expect(made.sockets[0]!.sent.slice(1)).toEqual([
       '{"type":"pong"}',
       '{"type":"pong"}',
     ]);
-    expect(made.calls).toHaveLength(0);
+    expect(made.sink.alive).toHaveBeenCalledTimes(9);
+    expect(made.sink.ended).not.toHaveBeenCalled();
   });
 
-  it.each([401, 403, 406])(
-    "falls back immediately for negotiation status %i",
-    async (status) => {
-      const made = harness();
-      made.fetch.mockResolvedValue(new Response("", { status }));
-      createWebSocketTransport({
-        fallback: made.fallback,
-        fetch: made.fetch,
-        socket: made.socket,
-        origin: "https://example.test",
-      }).open("/stream/", made.sink);
-      await settle();
-      expect(made.calls).toHaveLength(1);
-      expect(made.sockets).toHaveLength(0);
-    },
-  );
-
-  it("falls back after three failed negotiations with jittered retries", async () => {
-    vi.useFakeTimers();
+  const typed = (type: string) => (): Response =>
+    new Response("event: next-hello\n", { headers: { "Content-Type": type } });
+  it.each<[string, () => Response, End["verdict"]]>([
+    ["401", () => new Response("", { status: 401 }), "refusal"],
+    ["403", () => new Response("", { status: 403 }), "refusal"],
+    ["406", () => new Response("", { status: 406 }), "refusal"],
+    ["500", () => new Response("", { status: 500 }), "silence"],
+    ["429", () => new Response("", { status: 429 }), "silence"],
+    ["an event stream", typed("text/event-stream"), "refusal"],
+    ["a page", typed("text/html; charset=utf-8"), "silence"],
+    ["nothing", () => new Response(null), "silence"],
+    ["a ticket off the origin", () => grant("https://x.test/ws/"), "refusal"],
+    ["a ticket to no URL", () => grant("http://["), "refusal"],
+    ["a ticket without a text", () => grant("/", { ticket: "" }), "refusal"],
+    ["another protocol", () => grant("/", { protocol: 1 }), "refusal"],
+  ])("tells how %s answered in place of a ticket", async (_name, answer, verdict) => {
     const made = harness();
-    made.fetch.mockRejectedValue(new Error("network down"));
-    const opened = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0.5,
-    }).open("/stream/", made.sink);
+    made.fetch.mockImplementation(async () => answer());
+    made.transport.open(STREAM, made.sink, at());
     await settle();
-    await vi.advanceTimersByTimeAsync(225);
-    await vi.advanceTimersByTimeAsync(375);
-    expect(made.fetch).toHaveBeenCalledTimes(3);
-    expect(made.calls).toHaveLength(1);
-    opened.close();
-    expect(made.sink.closed).toHaveBeenCalledTimes(3);
-    expect(made.sink.closed).toHaveBeenCalledWith("transient");
-    expect(made.sink.closed).not.toHaveBeenCalledWith("fatal");
+    // Nothing of it speaks against the socket, which was never opened.
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith({ verdict });
+    // An answer that goes on, as an event stream does, is let go of.
+    expect(made.fetch.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+    expect(made.sockets).toHaveLength(0);
   });
 
-  it("uses Math.random when no jitter seam is supplied", async () => {
-    vi.useFakeTimers();
+  it("tells the pause an overload named", async () => {
+    const heed = vi.fn(() => 2000);
+    const made = harness({ wire: { ...streamSeams.wire, heed } });
+    const busy = new Response("", { status: 503 });
+    made.fetch.mockResolvedValue(busy);
+    made.transport.open(STREAM, made.sink, at());
+    await settle();
+    expect(heed).toHaveBeenCalledWith(busy);
+    expect(made.sink.ended).toHaveBeenCalledWith({ verdict: "silence", retry: 2000 });
+  });
+
+  it.each([
+    ["the network", new TypeError("network down")],
+    ["something that aborts it", new DOMException("aborted", "AbortError")],
+  ])("tells silence for a negotiation %s ends", async (_name, error) => {
     const made = harness();
-    const random = vi.spyOn(Math, "random").mockReturnValue(0);
-    made.fetch.mockRejectedValue(new Error("network down"));
-    createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
+    made.fetch.mockRejectedValue(error);
+    made.transport.open(STREAM, made.sink, at());
     await settle();
-    await vi.advanceTimersByTimeAsync(150);
-    await settle();
-    await vi.advanceTimersByTimeAsync(300);
-    await settle();
-    expect(made.fetch).toHaveBeenCalledTimes(3);
-    expect(made.calls).toHaveLength(1);
-    random.mockRestore();
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith({ verdict: "silence" });
   });
 
-  it("reconnects after transient socket close and falls back after auth close", async () => {
-    vi.useFakeTimers();
+  it("asks an address of another origin for nothing", async () => {
     const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0,
-    }).open("/stream/", made.sink);
+    made.transport.open("https://live.test/stream/", made.sink, at());
     await settle();
-    made.sockets[0]!.close(1006);
-    await vi.advanceTimersByTimeAsync(151);
-    await settle();
-    expect(made.sockets).toHaveLength(2);
-    made.sockets[1]!.refuse(4403);
-    expect(made.calls).toHaveLength(1);
-    expect(made.fetch).toHaveBeenCalledTimes(2);
-    control.close();
+    expect(made.fetch).not.toHaveBeenCalled();
+    expect(made.sink.ended.mock.calls[0]![0].verdict).toBe("refusal");
   });
 
-  it("renegotiates once on 4401 and then falls back on a repeated 4401", async () => {
-    const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
-    await settle();
-    made.sockets[0]!.refuse(4401);
-    await settle();
-    expect(made.fetch).toHaveBeenCalledTimes(2);
-    expect(made.sockets).toHaveLength(2);
-    expect(made.sockets[0]!.control.close).toHaveBeenCalledOnce();
-    expect(made.calls).toHaveLength(0);
-    made.sockets[1]!.refuse(4401);
-    expect(made.calls).toHaveLength(1);
-    expect(made.fetch).toHaveBeenCalledTimes(2);
-    control.close();
-  });
-
-  it("allows one more renegotiation on 4401 after a hello", async () => {
-    const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
-    await settle();
-    made.sockets[0]!.open();
-    made.sockets[0]!.message(JSON.stringify({ type: "hello", topics: {} }));
-    made.sockets[0]!.refuse(4401);
-    await settle();
-    expect(made.sockets).toHaveLength(2);
-    made.sockets[1]!.open();
-    made.sockets[1]!.message(JSON.stringify({ type: "hello", topics: {} }));
-    made.sockets[1]!.refuse(4401);
-    await settle();
-    expect(made.sockets).toHaveLength(3);
-    expect(made.calls).toHaveLength(0);
-    made.sockets[2]!.refuse(4401);
-    expect(made.calls).toHaveLength(1);
-    expect(made.fetch).toHaveBeenCalledTimes(3);
-    control.close();
-  });
-
-  it("falls back when the grant points off origin or the socket closes with 4403", async () => {
-    const offOrigin = harness();
-    offOrigin.fetch.mockResolvedValue(grant("https://attacker.test/ws/"));
-    createWebSocketTransport({
-      fallback: offOrigin.fallback,
-      fetch: offOrigin.fetch,
-      socket: offOrigin.socket,
-      origin: "https://example.test",
-    }).open("/stream/", offOrigin.sink);
-    await settle();
-    expect(offOrigin.calls).toHaveLength(1);
-
-    const auth = harness();
-    auth.fetch.mockResolvedValue(grant());
-    createWebSocketTransport({
-      fallback: auth.fallback,
-      fetch: auth.fetch,
-      socket: auth.socket,
-      origin: "https://example.test",
-    }).open("/stream/", auth.sink);
-    await settle();
-    auth.sockets[0]!.message(JSON.stringify({ type: "error", code: "auth" }));
-    expect(auth.sockets[0]!.control.close).not.toHaveBeenCalled();
-    expect(auth.calls).toHaveLength(0);
-    auth.sockets[0]!.close(4403);
-    expect(auth.sockets[0]!.control.close).toHaveBeenCalledOnce();
-    expect(auth.calls).toHaveLength(1);
-    expect(auth.fetch).toHaveBeenCalledOnce();
-    auth.sockets[0]!.refuse(1006);
-    expect(auth.calls).toHaveLength(1);
-  });
-
-  it("keeps a stream URL on SSE after a 4403 when it reopens", async () => {
-    const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const transport = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    });
-    const first = transport.open("/stream/", made.sink);
-    await settle();
-    made.sockets[0]!.open();
-    made.sockets[0]!.refuse(4403, "denied");
-    expect(made.calls.map((call) => call.url)).toEqual(["/stream/"]);
-    first.close();
-    transport.open("/stream/", made.sink);
-    transport.open("/other/", made.sink);
-    await settle();
-    expect(made.calls.map((call) => call.url)).toEqual(["/stream/", "/stream/"]);
-    expect(made.fetch.mock.calls.map(([url]) => url)).toEqual(["/stream/", "/other/"]);
-    expect(made.sink.end).not.toHaveBeenCalled();
-  });
-
-  it("names the transport that actually carries the stream", async () => {
-    const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const transport = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    });
-    const first = transport.open("/stream/", made.sink);
-    expect(first.transport).toBe("ws");
-    await settle();
-    made.sockets[0]!.open();
-    made.sockets[0]!.refuse(4403, "denied");
-    expect(first.transport).toBe("sse");
-    first.close();
-    const denied = transport.open("/stream/", made.sink);
-    expect(denied.transport).toBe("sse");
-    denied.close();
-    expect(made.calls).toHaveLength(2);
-  });
-
-  it("reconnects after a 1013 close and counts it as a failed attempt", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0,
-    }).open("/stream/", made.sink);
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      await vi.advanceTimersByTimeAsync(1000);
-      made.sockets[attempt]!.open();
-      made.sockets[attempt]!.close(1013);
-    }
-    expect(made.sink.closed).toHaveBeenCalledWith("transient");
-    expect(made.fetch).toHaveBeenCalledTimes(3);
-    expect(made.calls).toHaveLength(1);
-  });
-
-  it("waits the server's hint after going_away or busy without counting a failure", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0,
-    }).open("/stream/", made.sink);
-    const frames = [
-      ["going_away", 1001, 2000, 2000],
-      ["busy", 1013, 3000, 3000],
-      ["going_away", 1001, 1000, 1000],
-      ["busy", 1013, 9999999, 60000],
-    ] as const;
-    await vi.advanceTimersByTimeAsync(1000);
-    for (const [attempt, [code, close, retry, wait]] of frames.entries()) {
-      made.sockets[attempt]!.open();
-      made.sockets[attempt]!.message(JSON.stringify({ type: "error", code, retry }));
-      made.sockets[attempt]!.close(close);
-      expect(made.sink.closed).toHaveBeenCalledTimes(attempt + 1);
-      await vi.advanceTimersByTimeAsync(wait - 1);
-      expect(made.sockets).toHaveLength(attempt + 1);
-      await vi.advanceTimersByTimeAsync(1);
-      await settle();
-      expect(made.sockets).toHaveLength(attempt + 2);
-    }
-    expect(made.calls).toHaveLength(0);
-  });
-
-  it("ignores a malformed hint and a hint before a different close", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0,
-    }).open("/stream/", made.sink);
-    await vi.advanceTimersByTimeAsync(1000);
-    made.sockets[0]!.open();
-    made.sockets[0]!.message(JSON.stringify({ type: "error", code: "busy" }));
-    made.sockets[0]!.close(1013);
-    await vi.advanceTimersByTimeAsync(151);
-    expect(made.sockets).toHaveLength(2);
-    made.sockets[1]!.open();
-    made.sockets[1]!.message(
-      JSON.stringify({ type: "error", code: "going_away", retry: 5000 }),
-    );
-    made.sockets[1]!.close(1006);
-    await vi.advanceTimersByTimeAsync(301);
-    expect(made.sockets).toHaveLength(3);
-  });
-
-  it("falls back for malformed grants and invalid URL values", async () => {
-    const malformed = harness();
-    malformed.fetch.mockResolvedValue(
-      Response.json({ protocol: 1, transport: "ws", ticket: "ticket", url: "/ws/" }),
-    );
-    createWebSocketTransport({
-      fallback: malformed.fallback,
-      fetch: malformed.fetch,
-      socket: malformed.socket,
-      origin: "https://example.test",
-    }).open("/stream/", malformed.sink);
-    await settle();
-    expect(malformed.calls).toHaveLength(1);
-
-    const invalidUrl = harness();
-    invalidUrl.fetch.mockResolvedValue(grant("http://["));
-    createWebSocketTransport({
-      fallback: invalidUrl.fallback,
-      fetch: invalidUrl.fetch,
-      socket: invalidUrl.socket,
-      origin: "https://example.test",
-    }).open("/stream/", invalidUrl.sink);
-    await settle();
-    expect(invalidUrl.calls).toHaveLength(1);
-  });
-
-  it("retries a negotiation aborted by something other than the transport", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    made.fetch.mockRejectedValue(new DOMException("aborted", "AbortError"));
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0,
-    }).open("/stream/", made.sink);
-    await settle();
-    expect(made.sink.closed).toHaveBeenCalledExactlyOnceWith("transient");
-    await vi.advanceTimersByTimeAsync(150);
-    expect(made.fetch).toHaveBeenCalledTimes(2);
-    expect(made.calls).toHaveLength(0);
-    control.close();
-  });
-
-  it("ignores a negotiation failure after the transport has closed", async () => {
-    const made = harness();
-    let rejectFetch: (reason: Error) => void = () => undefined;
-    made.fetch.mockImplementation(
+  it.each([
+    ["the reply", () => new Promise<Response>(() => undefined)],
+    [
+      "the body of the ticket",
       () =>
-        new Promise<Response>((_resolve, reject) => {
-          rejectFetch = reject;
-        }),
-    );
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
-    control.close();
-    rejectFetch(new Error("late network error"));
-    await settle();
-    expect(made.calls).toHaveLength(0);
-    expect(made.fetch).toHaveBeenCalledOnce();
+        Promise.resolve(
+          new Response(new ReadableStream(), {
+            headers: { "Content-Type": "application/json" },
+          }),
+        ),
+    ],
+  ])("blames the socket for a ticket late as %s stalls", async (_name, answer) => {
+    vi.useFakeTimers();
+    const made = harness();
+    made.fetch.mockImplementation(answer);
+    open(made);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(made.sink.ended).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith({
+      verdict: "silence",
+      vain: true,
+    });
+    expect(made.fetch.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("falls back on a malformed frame and closes the fallback", async () => {
+  it("gives the hello a time of its own once the ticket is read", async () => {
+    vi.useFakeTimers();
     const made = harness();
-    made.fetch.mockResolvedValue(grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
+    made.fetch.mockImplementation(
+      () => new Promise((resolve) => void setTimeout(() => resolve(grant()), 4000)),
+    );
+    open(made);
+    await vi.advanceTimersByTimeAsync(8999);
+    expect(made.sockets).toHaveLength(1);
+    expect(made.sink.ended).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(made.sink.ended).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a ticket for the same position until it expires", async () => {
+    vi.useFakeTimers();
+    const made = harness();
+    const position = at();
+    const open = async (): Promise<void> => {
+      made.transport.open(STREAM, made.sink, position);
+      await settle();
+    };
+    await open();
+    made.sockets[0]!.open();
+    made.sockets[0]!.say({ type: "hello", topics: {} });
+    made.sockets[0]!.close(1006);
+    await open();
+    made.sockets[1]!.open();
+    made.sockets[1]!.say({ type: "error", code: "busy", retry: 5 });
+    made.sockets[1]!.close(1013);
+    await open();
+    made.sockets[2]!.close(1012);
+    await open();
+    expect(made.fetch).toHaveBeenCalledOnce();
+    expect(made.sockets).toHaveLength(4);
+    made.transport.open(STREAM, made.sink, at());
     await settle();
+    expect(made.fetch).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(60_000);
+    await open();
+    expect(made.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("blames a lost handshake on the socket only with a ticket just drawn", async () => {
+    const made = harness();
+    const position = at();
+    const lost = async (code: number): Promise<End> => {
+      made.transport.open(STREAM, made.sink, position);
+      await settle();
+      made.sockets.at(-1)!.close(code);
+      return made.sink.ended.mock.lastCall![0];
+    };
+    await lost(1012);
+    expect(await lost(1006)).toEqual({ verdict: "silence" });
+    expect(made.fetch).toHaveBeenCalledOnce();
+    expect(await lost(1006)).toEqual({ verdict: "silence", vain: true });
+    expect(await lost(1006)).toEqual({ verdict: "silence", vain: true });
+    expect(made.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("draws a new ticket for a kept one the server refuses, then gives in", async () => {
+    const made = harness();
+    const position = at();
+    made.transport.open(STREAM, made.sink, position);
+    await settle();
+    made.sockets[0]!.close(1012);
+    made.sink.ended.mockClear();
+    made.transport.open(STREAM, made.sink, position);
+    await settle();
+    made.sockets[1]!.open();
+    made.sockets[1]!.refuse(4401);
+    await settle();
+    expect(made.fetch).toHaveBeenCalledTimes(2);
+    expect(made.sink.ended).not.toHaveBeenCalled();
+    // The close of the socket let go of says nothing of the one that took its place.
+    made.sockets[1]!.close(4403);
+    made.sockets[1]!.say({ type: "hello", topics: {} });
+    made.sockets[1]!.open();
+    expect(made.sink.hello).not.toHaveBeenCalled();
+    made.sockets[2]!.refuse(4401);
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith({
+      verdict: "refusal",
+      code: "auth",
+    });
+  });
+
+  it.each<[string, number, Partial<End>]>([
+    ["before a hello", 4403, { verdict: "refusal", code: "auth" }],
+    ["before a hello", 4401, { verdict: "refusal", code: "auth" }],
+    ["before a hello", 1006, { verdict: "silence", vain: true }],
+    ["before a hello", 1012, { verdict: "silence", retry: 1500 }],
+    ["after a hello", 4401, { verdict: "silence", retry: 0 }],
+    ["after a hello", 4400, { verdict: "silence", vain: true }],
+    ["after a hello", 1001, { verdict: "silence", retry: 3500 }],
+  ])("tells a close %s with %i apart", async (when, code, end) => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const made = harness();
+    made.transport.open(STREAM, made.sink, at());
+    await settle();
+    made.sockets[0]!.open();
+    if (when === "after a hello")
+      made.sockets[0]!.say({ type: "hello", topics: {}, reconnect: 7000 });
+    made.sockets[0]!.close(code);
+    made.sockets[0]!.close(1006);
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith(end);
+    expect(made.sockets[0]!.control.close).toHaveBeenCalledOnce();
+  });
+
+  it("returns within the time the last hello named, also where the next socket says none", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const made = harness();
+    made.transport.open(STREAM, made.sink, at());
+    await settle();
+    made.sockets[0]!.open();
+    made.sockets[0]!.say({ type: "hello", topics: {}, reconnect: 7000 });
+    made.transport.open("https://example.test/other/", made.sink, at());
+    await settle();
+    made.sockets[1]!.close(1012);
+    expect(made.sink.ended).toHaveBeenCalledWith({ verdict: "silence", retry: 3500 });
+  });
+
+  it("tells the pause a frame named, also where no close follows it", async () => {
+    vi.useFakeTimers();
+    const made = harness();
+    made.transport.open(STREAM, made.sink, at());
+    await settle();
+    made.sockets[0]!.open();
+    made.sockets[0]!.say({ type: "error", code: "busy", retry: 1200 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith({
+      verdict: "silence",
+      retry: 1200,
+    });
+  });
+
+  it("ignores a negotiation that ends after the pipe was closed", async () => {
+    const made = harness();
+    let reject: (reason: Error) => void = () => undefined;
+    let resolve: (response: Response) => void = () => undefined;
+    made.fetch.mockImplementation(
+      () => new Promise((ok, no) => ([resolve, reject] = [ok, no])),
+    );
+    made.transport.open(STREAM, made.sink, at()).close();
+    reject(new Error("late network error"));
+    made.transport.open(STREAM, made.sink, at()).close();
+    resolve(grant());
+    await settle();
+    expect(made.sockets).toHaveLength(0);
+    expect(made.sink.ended).not.toHaveBeenCalled();
+  });
+
+  it("does not open a socket for a pipe closed as its ticket was read", async () => {
+    const made = harness();
+    const answer = grant();
+    const read = answer.json.bind(answer);
+    made.fetch.mockResolvedValue(answer);
+    const pipe = open(made);
+    vi.spyOn(answer, "json").mockImplementation(() => {
+      pipe.close();
+      return read();
+    });
+    await settle();
+    expect(made.fetch).toHaveBeenCalledOnce();
+    expect(made.sockets).toHaveLength(0);
+    expect(made.sink.ended).not.toHaveBeenCalled();
+  });
+
+  it("takes a malformed frame for the word of another server", async () => {
+    const made = harness();
+    made.transport.open(STREAM, made.sink, at());
+    await settle();
+    made.sockets[0]!.open();
     made.sockets[0]!.message("not-json");
     expect(made.sockets[0]!.control.close).toHaveBeenCalledOnce();
-    expect(made.calls).toHaveLength(1);
-    control.close();
-    expect(made.fetch).toHaveBeenCalledOnce();
-    expect(made.calls[0]!.sink.opened).toHaveBeenCalledOnce();
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith({ verdict: "refusal" });
   });
 
   it("uses the browser fetch and socket adapters by default", async () => {
@@ -533,473 +417,99 @@ describe("WebSocket stream transport", () => {
     }
     vi.stubGlobal("WebSocket", FakeWebSocket);
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(grant());
-    const transport = createWebSocketTransport({
-      fallback: harness().fallback,
-    });
-    const control = transport.open("/stream/", harness().sink);
+    const { origin, host } = globalThis.location;
+    const transport = createWebSocketTransport({ ...streamSeams, origin });
+    const pipe = transport.open(`${origin}/stream/`, harness().sink, at());
     await settle();
     expect(fetch).toHaveBeenCalledOnce();
-    expect(FakeWebSocket.latest?.url).toBe(
-      `${globalThis.location.protocol === "https:" ? "wss:" : "ws:"}//${globalThis.location.host}/_next/ws/`,
-    );
+    expect(FakeWebSocket.latest?.url).toBe(`ws://${host}/_next/ws/`);
     FakeWebSocket.latest?.onopen?.();
-    control.close();
-    fetch.mockRestore();
+    pipe.close();
     vi.unstubAllGlobals();
   });
 
   it("accepts an HTTP grant and tolerates duplicate closes", async () => {
-    const made = harness();
-    made.fetch.mockResolvedValue(grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "http://example.test",
-    }).open("/stream/", made.sink);
+    const origin = "http://example.test";
+    const made = harness({ origin });
+    const pipe = made.transport.open(`${origin}/stream/`, made.sink, at());
     await settle();
     expect(made.sockets[0]!.url).toBe("ws://example.test/_next/ws/");
-    control.close();
-    control.close();
+    pipe.close();
+    pipe.close();
     made.sockets[0]!.open();
     expect(made.sockets[0]!.sent).toEqual([]);
-    expect(made.sink.opened).not.toHaveBeenCalled();
+    expect(made.sockets[0]!.control.close).toHaveBeenCalledOnce();
   });
 
-  it("does not open a socket when a pending grant resolves after close", async () => {
+  it("ignores non-record frames and errors it does not know", async () => {
     const made = harness();
-    let resolveJson: (value: unknown) => void = () => undefined;
-    made.fetch.mockResolvedValue(
-      new Response(null, {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    const json = vi
-      .spyOn(Response.prototype, "json")
-      .mockImplementation(() => new Promise((resolve) => (resolveJson = resolve)));
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
+    const pipe = made.transport.open(STREAM, made.sink, at());
     await settle();
-    control.close();
-    resolveJson({
-      protocol: 2,
-      transport: "ws",
-      ticket: "ticket",
-      url: "/_next/ws/",
-    });
-    await settle();
-    expect(made.sockets).toHaveLength(0);
-    json.mockRestore();
-  });
-
-  it("ignores late socket callbacks and non-record frames", async () => {
-    const made = harness();
-    made.fetch.mockResolvedValue(grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
-    await settle();
+    made.sockets[0]!.open();
     made.sockets[0]!.message("null");
-    made.sockets[0]!.message(
-      JSON.stringify({ type: "error", data: { code: "other" } }),
-    );
-    control.close();
-    made.sockets[0]!.open();
-    expect(made.sockets[0]!.sent).toEqual([]);
-    expect(made.sink.opened).not.toHaveBeenCalled();
+    made.sockets[0]!.say({ type: "error", data: { code: "other" } });
+    expect(made.sink.ended).not.toHaveBeenCalled();
+    pipe.close();
   });
-
-  it("does not retry a scheduled connection after close", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    made.fetch.mockRejectedValue(new Error("network down"));
-    let retry: (() => void) | undefined;
-    const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation((handler) => {
-      retry = handler;
-      return 1 as unknown as ReturnType<typeof setTimeout>;
-    });
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0,
-    }).open("/stream/", made.sink);
-    await settle();
-    control.close();
-    retry?.();
-    await settle();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(made.fetch).toHaveBeenCalledOnce();
-    timer.mockRestore();
-  });
-
-  it("ignores a successful negotiation response that arrives after close", async () => {
-    const made = harness();
-    let resolveFetch: (response: Response) => void = () => undefined;
-    made.fetch.mockImplementation(
-      () => new Promise<Response>((resolve) => (resolveFetch = resolve)),
-    );
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
-    control.close();
-    resolveFetch(grant());
-    await settle();
-    expect(made.sockets).toHaveLength(0);
-    expect(made.calls).toHaveLength(0);
-  });
-
-  it("retries an unsuccessful non-auth negotiation response", async () => {
-    const made = harness();
-    made.fetch.mockResolvedValue(new Response("", { status: 500 }));
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
-    await settle();
-    expect(made.fetch).toHaveBeenCalledOnce();
-    expect(made.calls).toHaveLength(0);
-    control.close();
-  });
-
-  it.each(["text/event-stream", "text/html; charset=utf-8", ""])(
-    "aborts and falls back when the negotiation reply is %j, not JSON",
-    async (type) => {
-      const made = harness();
-      const json = vi.spyOn(Response.prototype, "json");
-      made.fetch.mockResolvedValue(
-        type === ""
-          ? new Response(null, { status: 200 })
-          : new Response("event: next-hello\n", {
-              status: 200,
-              headers: { "Content-Type": type },
-            }),
-      );
-      createWebSocketTransport({
-        fallback: made.fallback,
-        fetch: made.fetch,
-        socket: made.socket,
-        origin: "https://example.test",
-      }).open("/stream/", made.sink);
-      await settle();
-      const init = made.fetch.mock.calls[0]![1]!;
-      expect(init.signal!.aborted).toBe(true);
-      expect(json).not.toHaveBeenCalled();
-      expect(made.calls).toHaveLength(1);
-      expect(made.sockets).toHaveLength(0);
-    },
-  );
 
   it("accepts a JSON reply whose content type carries parameters", async () => {
     const made = harness();
-    made.fetch.mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          protocol: 2,
-          transport: "ws",
-          ticket: "t",
-          url: "/_next/ws/",
-        }),
-        { headers: { "Content-Type": "Application/JSON; charset=utf-8" } },
-      ),
-    );
-    createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
+    const { body } = grant();
+    const headers = { "Content-Type": "Application/JSON; charset=utf-8" };
+    made.fetch.mockResolvedValue(new Response(body, { headers }));
+    made.transport.open(STREAM, made.sink, at());
     await settle();
     expect(made.sockets).toHaveLength(1);
-    expect(made.calls).toHaveLength(0);
-  });
-
-  it("falls back when the negotiation reply does not arrive in time", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    let resolveFetch: (response: Response) => void = () => undefined;
-    made.fetch.mockImplementation(
-      () => new Promise<Response>((resolve) => (resolveFetch = resolve)),
-    );
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
-    await vi.advanceTimersByTimeAsync(4999);
-    expect(made.calls).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(made.calls).toHaveLength(1);
-    expect(made.fetch.mock.calls[0]![1]!.signal!.aborted).toBe(true);
-    resolveFetch(grant());
-    await settle();
-    expect(made.sockets).toHaveLength(0);
-    expect(made.calls).toHaveLength(1);
-    control.close();
-    expect(made.calls[0]!.sink).toBe(made.sink);
-  });
-
-  it("falls back when the grant body stalls past the timeout", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    made.fetch.mockImplementation(async (_url, init) => {
-      const body = new ReadableStream({
-        start(controller) {
-          init!.signal!.addEventListener("abort", () =>
-            controller.error(new DOMException("aborted", "AbortError")),
-          );
-        },
-      });
-      return new Response(body, { headers: { "Content-Type": "application/json" } });
-    });
-    createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
-    await vi.advanceTimersByTimeAsync(5000);
-    await settle();
-    expect(made.calls).toHaveLength(1);
-    expect(made.sockets).toHaveLength(0);
-    expect(made.sink.closed).not.toHaveBeenCalled();
-  });
-
-  it("clears the negotiation timeout once the grant is read", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
-    await settle();
-    made.sockets[0]!.open();
-    made.sockets[0]!.message(JSON.stringify({ type: "hello", topics: {} }));
-    await vi.advanceTimersByTimeAsync(60000);
-    expect(made.calls).toHaveLength(0);
-    expect(made.sink.closed).not.toHaveBeenCalled();
-    control.close();
   });
 
   it("drops an accepted socket that sends no hello in time", async () => {
     vi.useFakeTimers();
     const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0,
-    }).open("/stream/", made.sink);
+    made.transport.open(STREAM, made.sink, at());
     await settle();
     made.sockets[0]!.open();
     await vi.advanceTimersByTimeAsync(1000);
-    made.sockets[0]!.message(JSON.stringify({ type: "ping", server_time: 1 }));
+    made.sockets[0]!.say({ type: "ping", server_time: 1 });
     await vi.advanceTimersByTimeAsync(3999);
     expect(made.sockets[0]!.control.close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(made.sockets[0]!.control.close).toHaveBeenCalledOnce();
-    expect(made.sink.closed).toHaveBeenCalledExactlyOnceWith("transient");
-    await vi.advanceTimersByTimeAsync(150);
-    await settle();
-    expect(made.sockets).toHaveLength(2);
-    expect(made.calls).toHaveLength(0);
-    control.close();
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith({
+      verdict: "silence",
+      vain: true,
+    });
   });
 
-  function flapping(made: ReturnType<typeof harness>) {
-    made.fetch.mockImplementation(async () => grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0,
-    }).open("/stream/", made.sink);
-    const hello = (index: number, heartbeat?: number): void => {
-      made.sockets[index]!.open();
-      made.sockets[index]!.message(
-        JSON.stringify({ type: "hello", topics: {}, heartbeat }),
-      );
-    };
-    const drop = async (index: number, delay: number): Promise<void> => {
-      made.sockets[index]!.close(1011);
-      await vi.advanceTimersByTimeAsync(delay);
-      await settle();
-    };
-    return { control, hello, drop };
-  }
-
-  it("falls back to SSE when the server drops every socket right after hello", async () => {
+  it("leaves no timer behind a pipe that was closed or refused", async () => {
     vi.useFakeTimers();
     const made = harness();
-    const { control, hello, drop } = flapping(made);
+    const first = made.transport.open(STREAM, made.sink, at());
     await settle();
-    hello(0, 10);
-    await drop(0, 150);
-    hello(1, 10);
-    await drop(1, 300);
-    hello(2, 10);
-    made.sockets[2]!.close(1011);
-    expect(made.sockets).toHaveLength(3);
-    expect(made.calls).toHaveLength(1);
-    expect(made.sink.closed).toHaveBeenCalledTimes(3);
-    expect(made.sink.closed).toHaveBeenLastCalledWith("transient");
-    control.close();
-  });
-
-  it("resets the failure count once a socket outlives a heartbeat", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    const { control, hello, drop } = flapping(made);
+    made.sockets[0]!.open();
+    made.sockets[0]!.say({ type: "hello", topics: {}, heartbeat: 1 });
+    first.close();
+    made.transport.open(STREAM, made.sink, at());
     await settle();
-    hello(0);
-    await drop(0, 150);
-    hello(1, 1);
-    await vi.advanceTimersByTimeAsync(1000);
-    made.sockets[1]!.message(JSON.stringify({ type: "ping", server_time: 1 }));
-    await drop(1, 150);
-    hello(2, 1);
-    await drop(2, 300);
-    expect(made.sockets).toHaveLength(4);
-    expect(made.calls).toHaveLength(0);
-    made.sockets[3]!.close(1011);
-    expect(made.calls).toHaveLength(1);
-    control.close();
-  });
-
-  it("uses the default heartbeat to judge a hello without one", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    const { control, hello, drop } = flapping(made);
-    await settle();
-    await drop(0, 150);
-    hello(1, -5);
-    await vi.advanceTimersByTimeAsync(24999);
-    expect(made.sockets).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(1);
-    await drop(1, 150);
-    await drop(2, 300);
-    expect(made.calls).toHaveLength(0);
-    control.close();
-  });
-
-  it("drops a socket that misses pings and reconnects through the backoff", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    const { control, hello } = flapping(made);
-    await settle();
-    hello(0, 2);
-    await vi.advanceTimersByTimeAsync(4000);
-    made.sockets[0]!.message(JSON.stringify({ type: "ping", server_time: 1 }));
-    await vi.advanceTimersByTimeAsync(4999);
-    expect(made.sockets[0]!.control.close).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(made.sockets[0]!.control.close).toHaveBeenCalledOnce();
-    expect(made.sink.closed).toHaveBeenCalledExactlyOnceWith("transient");
-    made.sockets[0]!.close(1006);
-    made.sockets[0]!.message(JSON.stringify({ type: "hello", topics: {} }));
-    expect(made.sink.closed).toHaveBeenCalledOnce();
-    expect(made.sink.hello).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(150);
-    await settle();
-    expect(made.sockets).toHaveLength(2);
-    control.close();
-  });
-
-  it("clears the watchdog on close and on fallback", async () => {
-    vi.useFakeTimers();
-    const closing = harness();
-    const first = flapping(closing);
-    await settle();
-    first.hello(0, 1);
-    first.control.close();
-    await vi.advanceTimersByTimeAsync(60000);
-    expect(closing.sink.closed).not.toHaveBeenCalled();
-    expect(closing.fetch).toHaveBeenCalledOnce();
-
-    const denied = harness();
-    const second = flapping(denied);
-    await settle();
-    second.hello(0, 1);
-    denied.sockets[0]!.refuse(4403);
-    await vi.advanceTimersByTimeAsync(60000);
-    expect(denied.calls).toHaveLength(1);
-    expect(denied.sink.closed).toHaveBeenCalledOnce();
-    expect(denied.fetch).toHaveBeenCalledOnce();
-    second.control.close();
+    made.sockets[1]!.refuse(4403);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("reads an auth frame that no close follows as a 4401", async () => {
     vi.useFakeTimers();
     const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    }).open("/stream/", made.sink);
+    made.transport.open(STREAM, made.sink, at());
     await settle();
     made.sockets[0]!.open();
-    made.sockets[0]!.message(
-      JSON.stringify({ type: "hello", topics: {}, heartbeat: 1 }),
-    );
-    made.sockets[0]!.message(JSON.stringify({ type: "error", code: "auth" }));
+    made.sockets[0]!.say({ type: "hello", topics: {}, heartbeat: 1 });
+    made.sockets[0]!.say({ type: "error", code: "auth" });
     await vi.advanceTimersByTimeAsync(4999);
-    expect(made.sockets).toHaveLength(1);
+    expect(made.sink.ended).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    await settle();
     expect(made.sockets[0]!.control.close).toHaveBeenCalledOnce();
-    expect(made.fetch).toHaveBeenCalledTimes(2);
-    expect(made.sockets).toHaveLength(2);
-    made.sockets[0]!.close(4401);
-    expect(made.calls).toHaveLength(0);
-    made.sockets[1]!.message(JSON.stringify({ type: "error", code: "auth" }));
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(made.calls).toHaveLength(1);
-    expect(made.fetch).toHaveBeenCalledTimes(2);
-    control.close();
-  });
-
-  it("retries over WebSocket after a protocol error and a 4400 close", async () => {
-    vi.useFakeTimers();
-    const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const control = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      random: () => 0,
-    }).open("/stream/", made.sink);
-    await settle();
-    made.sockets[0]!.refuse(4400, "protocol");
-    expect(made.sink.closed).toHaveBeenCalledWith("transient");
-    await vi.advanceTimersByTimeAsync(151);
-    await settle();
-    expect(made.fetch).toHaveBeenCalledTimes(2);
-    expect(made.calls).toHaveLength(0);
-    control.close();
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith({
+      verdict: "silence",
+      retry: 0,
+    });
   });
 });
 
@@ -1008,24 +518,38 @@ async function subscribed(
   limits: Record<string, unknown> = { tunnel: {} },
 ) {
   const made = harness();
-  made.fetch.mockImplementation(async () => grant());
-  const transport = createWebSocketTransport({
-    fallback: made.fallback,
-    fetch: made.fetch,
-    socket: made.socket,
-    origin: "https://example.test",
-    random: () => 0,
-  });
-  const control = transport.open("/stream/", made.sink);
-  await settle();
+  const position = at();
+  const open = async () => {
+    const pipe = made.transport.open(STREAM, made.sink, position);
+    await settle();
+    return pipe;
+  };
+  const control = await open();
   const socket = made.sockets[0]!;
-  socket.open();
-  socket.message(JSON.stringify({ type: "hello", topics, heartbeat: 0, ...limits }));
+  const greet = (to = socket): void => {
+    to.open();
+    to.say({ type: "hello", topics, heartbeat: 0, ...limits });
+  };
+  greet();
   const last = (): Record<string, unknown> =>
     JSON.parse(socket.sent[socket.sent.length - 1]!) as Record<string, unknown>;
   const reply = (frame: Record<string, unknown>): void =>
-    socket.message(JSON.stringify({ id: last().id, ...frame }));
-  return { made, transport, control, socket, last, reply };
+    socket.say({ id: last().id, ...frame });
+  return {
+    made,
+    transport: made.transport,
+    control,
+    socket,
+    last,
+    reply,
+    // Open the stream anew as its owner does after an end, and bring it to a hello.
+    async again() {
+      const pipe = await open();
+      const next = made.sockets.at(-1)!;
+      greet(next);
+      return { pipe, next };
+    },
+  };
 }
 
 function formBody(entries: [string, string | Blob][]): FormData {
@@ -1047,7 +571,7 @@ describe("WebSocket connection id", () => {
     expect(s.transport.tag(meta("room")).connection).toBe("c-1");
     expect(s.transport.tag(meta("other")).connection).toBeUndefined();
     expect(s.transport.tag(undefined)).toBeUndefined();
-    s.socket.message(JSON.stringify({ type: "hello", topics: { room: {} } }));
+    s.socket.say({ type: "hello", topics: { room: {} } });
     expect(s.transport.tag(meta("room")).connection).toBeUndefined();
     s.control.close();
   });
@@ -1056,7 +580,6 @@ describe("WebSocket connection id", () => {
     const s = await subscribed({ room: {} }, { connection: "c-1" });
     s.socket.refuse(4403);
     expect(s.transport.tag(meta("room")).connection).toBeUndefined();
-    s.control.close();
   });
 });
 
@@ -1080,14 +603,7 @@ describe("WebSocket upstream events", () => {
   });
 
   it("resolves false without a subscribed socket for the topic", async () => {
-    const made = harness();
-    const transport = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    });
-    await expect(transport.up("room", "typing", {})).resolves.toBe(false);
+    await expect(harness().transport.up("room", "typing", {})).resolves.toBe(false);
     const s = await subscribed();
     await expect(s.transport.up("other", "typing", {})).resolves.toBe(false);
     expect(s.socket.sent.map((body) => JSON.parse(body).type)).toEqual(["sub"]);
@@ -1107,9 +623,9 @@ describe("WebSocket upstream events", () => {
     const id = s.last().id;
     await vi.advanceTimersByTimeAsync(5000);
     await expect(sent).resolves.toBe(false);
-    s.socket.message(JSON.stringify({ type: "ack", id, ok: true }));
-    s.socket.message(JSON.stringify({ type: "error", code: "limit" }));
-    expect(s.made.calls).toHaveLength(0);
+    s.socket.say({ type: "ack", id, ok: true });
+    s.socket.say({ type: "error", code: "limit" });
+    expect(s.made.sink.ended).not.toHaveBeenCalled();
     s.control.close();
   });
 
@@ -1118,13 +634,20 @@ describe("WebSocket upstream events", () => {
     const s = await subscribed({ room: {} }, { upstream: { timeout: 10 } });
     let done = false;
     const sent = s.transport.up("room", "typing", {});
+    const { id } = s.last();
     void sent.then(() => (done = true));
-    await vi.advanceTimersByTimeAsync(14999);
+    for (let i = 0; i < 14; i += 1) {
+      await vi.advanceTimersByTimeAsync(1000);
+      s.socket.say({ type: "ping" });
+    }
     expect(done).toBe(false);
-    s.reply({ type: "ack", ok: true });
+    s.socket.say({ type: "ack", id, ok: true });
     await expect(sent).resolves.toBe(true);
     const late = s.transport.up("room", "typing", {});
-    await vi.advanceTimersByTimeAsync(15000);
+    for (let i = 0; i < 15; i += 1) {
+      await vi.advanceTimersByTimeAsync(1000);
+      s.socket.say({ type: "ping" });
+    }
     await expect(late).resolves.toBe(false);
     s.control.close();
   });
@@ -1135,7 +658,6 @@ describe("WebSocket upstream events", () => {
     s.socket.close(1006);
     await expect(sent).resolves.toBe(false);
     await expect(s.transport.up("room", "typing", {})).resolves.toBe(false);
-    s.control.close();
   });
 
   it("resolves false for an event larger than an inbound frame", async () => {
@@ -1149,39 +671,61 @@ describe("WebSocket upstream events", () => {
 
   it("ignores a hello and an ack that arrive before the socket opened", async () => {
     const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const transport = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    });
-    const control = transport.open("/stream/", made.sink);
+    const pipe = made.transport.open(STREAM, made.sink, at());
     await settle();
-    made.sockets[0]!.message(JSON.stringify({ type: "hello", topics: { room: {} } }));
-    made.sockets[0]!.message(JSON.stringify({ type: "ack", id: "1", ok: true }));
-    await expect(transport.up("room", "typing", {})).resolves.toBe(false);
-    control.close();
+    made.sockets[0]!.say({ type: "hello", topics: { room: {} } });
+    made.sockets[0]!.say({ type: "ack", id: "1", ok: true });
+    await expect(made.transport.up("room", "typing", {})).resolves.toBe(false);
+    pipe.close();
   });
 
-  it("drops the socket of a fallback, so events report false", async () => {
+  it("drops the socket the server denied, so events report false", async () => {
     const s = await subscribed();
     s.socket.refuse(4403);
     await expect(s.transport.up("room", "typing", {})).resolves.toBe(false);
+  });
+});
+
+describe("WebSocket sign of life", () => {
+  const pings = (socket: { sent: string[] }): number =>
+    socket.sent.filter((body) => body === '{"type":"ping"}').length;
+
+  it("asks a socket nothing while it owes nothing", async () => {
+    vi.useFakeTimers();
+    const s = await subscribed();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pings(s.socket)).toBe(0);
     s.control.close();
   });
 
-  it("reconnects over WebSocket after a rate-limit close", async () => {
+  it("ends a socket that gives none within five seconds of a probe", async () => {
     vi.useFakeTimers();
     const s = await subscribed();
-    s.socket.close(4429);
-    expect(s.made.sink.closed).toHaveBeenCalledWith("transient");
-    await vi.advanceTimersByTimeAsync(151);
-    await settle();
-    expect(s.made.calls).toHaveLength(0);
-    expect(s.made.fetch).toHaveBeenCalledTimes(2);
-    expect(s.made.sockets).toHaveLength(2);
-    s.control.close();
+    s.control.probe!();
+    await vi.advanceTimersByTimeAsync(4999);
+    s.socket.say({ type: "error", code: "unsupported" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.made.sink.ended).not.toHaveBeenCalled();
+    s.control.probe!();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(s.made.sink.ended).toHaveBeenCalledExactlyOnceWith({
+      verdict: "silence",
+      vain: true,
+    });
+  });
+
+  it("watches for the replies it owes and counts the silence from the first", async () => {
+    vi.useFakeTimers();
+    const s = await subscribed({ room: {} }, { tunnel: { repeats: true } });
+    const post = { method: "POST", body: "" };
+    const first = s.transport.http("https://example.test/f/", post);
+    await vi.advanceTimersByTimeAsync(6000);
+    const second = s.transport.http("https://example.test/f/", post);
+    expect(pings(s.socket)).toBe(2);
+    await vi.advanceTimersByTimeAsync(1500);
+    const lost = { reason: "closed", repeats: true };
+    await expect(Promise.all([first, second])).resolves.toEqual([lost, lost]);
+    expect(s.made.sink.ended).toHaveBeenCalledOnce();
   });
 });
 
@@ -1198,15 +742,15 @@ describe("WebSocket close with replies in flight", () => {
     expect(s.socket.control.close).not.toHaveBeenCalled();
     expect(s.transport.http(target, post)).toBeUndefined();
     await expect(s.transport.up("room", "typing", {})).resolves.toBe(false);
-    s.socket.message(JSON.stringify({ type: "patches", data: { seq: 1 } }));
-    s.socket.message(JSON.stringify({ type: "ping" }));
+    s.socket.say({ type: "patches", data: { seq: 1 } });
+    s.socket.say({ type: "ping" });
     s.socket.message("{");
-    s.socket.message(JSON.stringify({ type: "http", id, status: 204 }));
+    s.socket.say({ type: "http", id, status: 204 });
     await expect(reply).resolves.toMatchObject({ response: { status: 204 } });
     expect(s.socket.control.close).toHaveBeenCalledOnce();
     expect(s.socket.sent.slice(sent)).toEqual(['{"type":"pong"}']);
     expect(s.made.sink.patches).not.toHaveBeenCalled();
-    expect(s.made.calls).toHaveLength(0);
+    expect(s.made.sink.ended).not.toHaveBeenCalled();
     s.control.close();
     expect(s.socket.control.close).toHaveBeenCalledOnce();
   });
@@ -1217,7 +761,7 @@ describe("WebSocket close with replies in flight", () => {
     const id = s.last().id;
     s.control.close();
     expect(s.socket.control.close).not.toHaveBeenCalled();
-    s.socket.message(JSON.stringify({ type: "ack", id, ok: true }));
+    s.socket.say({ type: "ack", id, ok: true });
     await expect(sent).resolves.toBe(true);
     expect(s.socket.control.close).toHaveBeenCalledOnce();
   });
@@ -1227,17 +771,24 @@ describe("WebSocket close with replies in flight", () => {
     const s = await subscribed({ room: {} }, { tunnel: { timeout: 2 } });
     const reply = s.transport.http(target, post);
     s.control.close();
-    await vi.advanceTimersByTimeAsync(6999);
+    await vi.advanceTimersByTimeAsync(6000);
+    s.socket.say({ type: "pong" });
+    await vi.advanceTimersByTimeAsync(999);
     expect(s.socket.control.close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    await expect(reply).resolves.toBe("timeout");
+    await expect(reply).resolves.toEqual({ reason: "timeout" });
     expect(s.socket.control.close).toHaveBeenCalledOnce();
   });
 
-  it("closes at once without a reply in flight", async () => {
-    const s = await subscribed();
-    s.control.close();
-    expect(s.socket.control.close).toHaveBeenCalledOnce();
+  it("closes at once without a reply in flight and for a socket known dead", async () => {
+    const quiet = await subscribed();
+    quiet.control.close();
+    expect(quiet.socket.control.close).toHaveBeenCalledOnce();
+    const dead = await subscribed();
+    const reply = dead.transport.http(target, post);
+    dead.control.close(true);
+    expect(dead.socket.control.close).toHaveBeenCalledOnce();
+    await expect(reply).resolves.toMatchObject({ reason: "closed" });
   });
 });
 
@@ -1351,13 +902,7 @@ describe("WebSocket request tunnel", () => {
   });
 
   it("leaves a request to plain HTTP without an open socket", () => {
-    const made = harness();
-    const transport = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    });
+    const { transport } = harness();
     expect(transport.http(target, { method: "POST", body: "" })).toBeUndefined();
   });
 
@@ -1409,10 +954,10 @@ describe("WebSocket request tunnel", () => {
     [{ status: 0, error: "timeout", retry: false }, "timeout"],
     [{ status: 0, error: "limit" }, "limit"],
   ])("names why a request the server ran got no reply %j", async (frame, reason) => {
-    const s = await subscribed();
+    const s = await subscribed({ room: {} }, { tunnel: { repeats: true } });
     const reply = s.transport.http(target, { method: "POST", body: "" });
     s.reply({ type: "http", ...frame });
-    await expect(reply).resolves.toBe(reason);
+    await expect(reply).resolves.toEqual({ reason });
     s.control.close();
   });
 
@@ -1427,23 +972,29 @@ describe("WebSocket request tunnel", () => {
     s.control.close();
   });
 
-  it("names a socket that closed before the reply", async () => {
-    const s = await subscribed();
-    const reply = s.transport.http(target, { method: "POST", body: "" });
-    s.socket.close(1006);
-    await expect(reply).resolves.toBe("closed");
-    s.control.close();
-  });
+  it.each([
+    [{}, false],
+    [{ repeats: "yes" }, false],
+    [{ repeats: true }, true],
+  ])(
+    "tells of a socket that closed before the reply whether %j lets it repeat",
+    async (tunnel, repeats) => {
+      const s = await subscribed({ room: {} }, { tunnel });
+      const reply = s.transport.http(target, { method: "POST", body: "" });
+      s.socket.close(1006);
+      await expect(reply).resolves.toEqual({ reason: "closed", repeats });
+    },
+  );
 
   it("ignores a reply with an id it never sent", async () => {
     const s = await subscribed();
     const reply = s.transport.http(target, { method: "POST", body: "" });
-    s.socket.message(JSON.stringify({ type: "http", id: "nope", status: 200 }));
+    s.socket.say({ type: "http", id: "nope", status: 200 });
     s.control.close();
-    s.socket.message(JSON.stringify({ type: "http", id: "nope", status: 200 }));
+    s.socket.say({ type: "http", id: "nope", status: 200 });
     expect(s.socket.control.close).not.toHaveBeenCalled();
     s.socket.close(1006);
-    await expect(reply).resolves.toBe("closed");
+    await expect(reply).resolves.toMatchObject({ reason: "closed" });
     expect(s.socket.control.close).toHaveBeenCalledOnce();
   });
 });
@@ -1451,8 +1002,12 @@ describe("WebSocket request tunnel", () => {
 describe("WebSocket tunnel refusals", () => {
   const target = "https://example.test/_next/form/u1/";
   const post = { method: "POST", body: "" };
+  const STALE = { type: "http", status: 0, error: "stale", retry: true };
+  const NEW: End = { verdict: "answer", retry: 0 };
   const kinds = (socket: { sent: string[] }): unknown[] =>
     socket.sent.map((body) => JSON.parse(body).type);
+  const lastId = (socket: { sent: string[] }): string =>
+    (JSON.parse(socket.sent.at(-1)!) as { id: string }).id;
 
   it.each(["limit", "transport", "path", "method", "headers", "body"])(
     "leaves a request the server did not run to fetch on %s",
@@ -1470,58 +1025,34 @@ describe("WebSocket tunnel refusals", () => {
   it("keeps a socket stale twice in a row on fetch without reconnecting again", async () => {
     const s = await subscribed();
     const first = s.transport.http(target, post);
-    s.reply({ type: "http", status: 0, error: "stale", retry: true });
+    s.reply(STALE);
     await expect(first).resolves.toBeUndefined();
-    await settle();
-    const fresh = s.made.sockets[1]!;
-    fresh.open();
-    fresh.message(
-      JSON.stringify({ type: "hello", topics: { room: {} }, heartbeat: 0, tunnel: {} }),
-    );
-    const second = s.transport.http(target, post);
-    const id = (JSON.parse(fresh.sent[fresh.sent.length - 1]!) as { id: string }).id;
-    fresh.message(
-      JSON.stringify({ type: "http", id, status: 0, error: "stale", retry: true }),
-    );
-    await expect(second).resolves.toBeUndefined();
-    await settle();
-    expect(s.transport.http(target, post)).toBeUndefined();
-    expect(fresh.control.close).not.toHaveBeenCalled();
-    expect(s.made.sockets).toHaveLength(2);
+    expect(s.made.sink.ended).toHaveBeenCalledExactlyOnceWith(NEW);
+    const { pipe, next } = await s.again();
     expect(s.made.fetch).toHaveBeenCalledTimes(2);
-    s.control.close();
+    const second = s.transport.http(target, post);
+    next.say({ ...STALE, id: lastId(next) });
+    await expect(second).resolves.toBeUndefined();
+    expect(s.transport.http(target, post)).toBeUndefined();
+    expect(next.control.close).not.toHaveBeenCalled();
+    expect(s.made.sink.ended).toHaveBeenCalledOnce();
+    pipe.close();
   });
 
   it("tunnels again once a stale-cut socket reconnects for another reason", async () => {
-    vi.useFakeTimers();
     const s = await subscribed();
     const first = s.transport.http(target, post);
-    s.reply({ type: "http", status: 0, error: "stale", retry: true });
+    s.reply(STALE);
     await first;
-    await vi.advanceTimersByTimeAsync(0);
-    const fresh = s.made.sockets[1]!;
-    fresh.open();
-    fresh.message(
-      JSON.stringify({ type: "hello", topics: {}, heartbeat: 0, tunnel: {} }),
-    );
+    const { next } = await s.again();
     const second = s.transport.http(target, post);
-    const id = (JSON.parse(fresh.sent[fresh.sent.length - 1]!) as { id: string }).id;
-    fresh.message(
-      JSON.stringify({ type: "http", id, status: 0, error: "stale", retry: true }),
-    );
+    next.say({ ...STALE, id: lastId(next) });
     await second;
-    fresh.close(1006);
-    await vi.advanceTimersByTimeAsync(151);
-    const later = s.made.sockets[2]!;
-    later.open();
-    later.message(
-      JSON.stringify({ type: "hello", topics: {}, heartbeat: 0, tunnel: {} }),
-    );
+    next.close(1006);
+    const { pipe, next: later } = await s.again();
     void s.transport.http(target, post);
-    expect(JSON.parse(later.sent[later.sent.length - 1]!)).toMatchObject({
-      type: "http",
-    });
-    s.control.close();
+    expect(kinds(later)).toEqual(["sub", "http"]);
+    pipe.close();
   });
 
   it("sends nothing more through a socket that has the tunnel disabled", async () => {
@@ -1538,131 +1069,87 @@ describe("WebSocket tunnel refusals", () => {
     s.control.close();
   });
 
-  it("reconnects a stale socket and routes requests to fetch until the new hello", async () => {
+  it("routes requests to fetch from a stale socket to the hello of the next", async () => {
     const s = await subscribed();
     const reply = s.transport.http(target, post);
-    s.reply({ type: "http", status: 0, error: "stale", retry: true });
+    s.reply(STALE);
     await expect(reply).resolves.toBeUndefined();
     expect(s.socket.control.close).toHaveBeenCalledOnce();
-    expect(s.made.sink.closed).toHaveBeenCalledWith("transient");
     expect(s.transport.http(target, post)).toBeUndefined();
-    await settle();
-    expect(s.made.fetch).toHaveBeenCalledTimes(2);
-    const next = s.made.sockets[1]!;
-    next.open();
-    expect(s.transport.http(target, post)).toBeUndefined();
-    next.message(
-      JSON.stringify({ type: "hello", topics: { room: {} }, heartbeat: 0, tunnel: {} }),
-    );
+    const { pipe, next } = await s.again();
     void s.transport.http(target, post);
     expect(kinds(next)).toEqual(["sub", "http"]);
-    expect(s.made.calls).toHaveLength(0);
-    s.control.close();
+    pipe.close();
   });
 
-  it("waits for the pending replies of a stale socket before it reconnects", async () => {
+  it("waits for the pending replies of a stale socket before it goes", async () => {
     const s = await subscribed();
     const first = s.transport.http(target, post);
     const firstId = s.last().id;
     const event = s.transport.up("room", "typing", {});
     const eventId = s.last().id;
     const second = s.transport.http(target, post);
-    s.reply({ type: "http", status: 0, error: "stale", retry: true });
+    s.reply(STALE);
     await expect(second).resolves.toBeUndefined();
     expect(s.socket.control.close).not.toHaveBeenCalled();
-    s.socket.message(JSON.stringify({ type: "ack", id: eventId, ok: true }));
+    s.socket.say({ type: "ack", id: eventId, ok: true });
     await expect(event).resolves.toBe(true);
     expect(s.socket.control.close).not.toHaveBeenCalled();
-    s.socket.message(
-      JSON.stringify({ type: "http", id: firstId, status: 204, headers: {} }),
-    );
+    s.socket.say({ type: "http", id: firstId, status: 204, headers: {} });
     expect(((await first) as Reply).response.status).toBe(204);
     expect(s.socket.control.close).toHaveBeenCalledOnce();
-    s.control.close();
   });
 
   it("settles the replies of a stale socket that drops before they arrive", async () => {
     const s = await subscribed();
     const first = s.transport.http(target, post);
     const second = s.transport.http(target, post);
-    s.reply({ type: "http", status: 0, error: "stale", retry: true });
+    s.reply(STALE);
     await expect(second).resolves.toBeUndefined();
     s.socket.close(1006);
-    await expect(first).resolves.toBe("closed");
-    s.control.close();
+    await expect(first).resolves.toMatchObject({ reason: "closed" });
   });
 
-  it("reconnects every socket once the CSRF cookie rotates", async () => {
+  it("opens every socket anew with a new ticket once the visitor is another", async () => {
     const s = await subscribed();
     const pending = s.transport.http(target, post);
-    s.transport.renew("rotated");
+    s.transport.renew();
     expect(s.socket.control.close).not.toHaveBeenCalled();
     expect(s.transport.http(target, post)).toBeUndefined();
     s.reply({ type: "http", status: 200, body: "ok" });
     expect(((await pending) as Reply).response.status).toBe(200);
     expect(s.socket.control.close).toHaveBeenCalledOnce();
-    await settle();
-    const next = s.made.sockets[1]!;
-    next.open();
-    next.message(
-      JSON.stringify({ type: "hello", topics: { room: {} }, heartbeat: 0, tunnel: {} }),
-    );
+    expect(s.made.sink.ended).toHaveBeenCalledExactlyOnceWith(NEW);
+    const { pipe, next } = await s.again();
+    expect(s.made.fetch).toHaveBeenCalledTimes(2);
     expect(s.transport.http(target, post)).toBeInstanceOf(Promise);
     expect(next.control.close).not.toHaveBeenCalled();
-    s.control.close();
+    pipe.close();
   });
 
-  it("reconnects a socket whose handshake predates a rotation once it says hello", async () => {
+  it("lets go of a socket whose ticket predates the visitor once it says hello", async () => {
     const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const transport = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-    });
-    transport.renew("first");
-    const control = transport.open("/stream/", made.sink);
+    made.transport.renew();
+    made.transport.open(STREAM, made.sink, at());
     await settle();
     made.sockets[0]!.open();
-    transport.renew("second");
-    made.sockets[0]!.message(
-      JSON.stringify({ type: "hello", topics: {}, heartbeat: 5 }),
-    );
-    expect(made.sockets[0]!.control.close).toHaveBeenCalledOnce();
-    expect(transport.http(target, post)).toBeUndefined();
-    await settle();
-    expect(made.sockets).toHaveLength(2);
-    control.close();
+    made.transport.renew();
+    expect(made.sink.ended).not.toHaveBeenCalled();
+    made.sockets[0]!.say({ type: "hello", topics: {}, heartbeat: 5 });
+    expect(made.sink.ended).toHaveBeenCalledExactlyOnceWith(NEW);
+    expect(made.transport.http(target, post)).toBeUndefined();
   });
 
-  it("reconnects only for a token whose unmasked secret is new", async () => {
+  it("does not keep a ticket asked for by the visitor before", async () => {
     const made = harness();
-    made.fetch.mockImplementation(async () => grant());
-    const transport = createWebSocketTransport({
-      fallback: made.fallback,
-      fetch: made.fetch,
-      socket: made.socket,
-      origin: "https://example.test",
-      token: MASKED[0],
-    });
-    const control = transport.open("/stream/", made.sink);
+    const position = at();
+    made.transport.open(STREAM, made.sink, position);
+    made.transport.renew();
     await settle();
-    made.sockets[0]!.open();
-    made.sockets[0]!.message(JSON.stringify({ type: "hello", topics: {}, tunnel: {} }));
-    transport.renew(MASKED[1]);
-    transport.renew(undefined);
-    expect(transport.http(target, post)).toBeInstanceOf(Promise);
-    expect(made.sockets[0]!.control.close).not.toHaveBeenCalled();
-    transport.renew(OTHER);
-    expect(made.sockets[0]!.control.close).not.toHaveBeenCalled();
-    made.sockets[0]!.message(
-      JSON.stringify({ type: "http", id: "1", status: 204, headers: {} }),
-    );
+    made.sockets[0]!.close(1006);
+    made.transport.open(STREAM, made.sink, position);
     await settle();
-    expect(made.sockets[0]!.control.close).toHaveBeenCalledOnce();
-    expect(made.sockets).toHaveLength(2);
-    control.close();
+    expect(made.fetch).toHaveBeenCalledTimes(2);
   });
 
   it("gives up on a reply after 35 seconds and ignores it later", async () => {
@@ -1670,12 +1157,13 @@ describe("WebSocket tunnel refusals", () => {
     const s = await subscribed();
     const reply = s.transport.http(target, post);
     const id = s.last().id;
-    await vi.advanceTimersByTimeAsync(34999);
-    s.socket.message(JSON.stringify({ type: "ping" }));
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(reply).resolves.toBe("timeout");
-    s.socket.message(JSON.stringify({ type: "http", id, status: 200 }));
-    expect(s.made.calls).toHaveLength(0);
+    for (let second = 0; second < 35; second += 1) {
+      s.socket.say({ type: "pong" });
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    await expect(reply).resolves.toEqual({ reason: "timeout" });
+    s.socket.say({ type: "http", id, status: 200 });
+    expect(s.made.sink.ended).not.toHaveBeenCalled();
     s.control.close();
   });
 });
@@ -1692,7 +1180,7 @@ describe("WebSocket fire-and-forget events", () => {
       name: "typing",
       data: { user: 1 },
     });
-    s.socket.message(JSON.stringify({ type: "error", code: "limit" }));
+    s.socket.say({ type: "error", code: "limit" });
     await expect(s.transport.up("other", "typing", {}, false)).resolves.toBe(false);
     await expect(
       s.transport.up("room", "typing", "x".repeat(65536), false),
@@ -1756,10 +1244,13 @@ describe("WebSocket limits from the hello", () => {
     const reply = s.transport.http(target, post);
     let settled = false;
     void reply?.then(() => (settled = true));
-    await vi.advanceTimersByTimeAsync(14999);
+    for (let second = 0; second < 14; second += 1) {
+      s.socket.say({ type: "pong" });
+      await vi.advanceTimersByTimeAsync(1000);
+    }
     expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(reply).resolves.toBe("timeout");
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(reply).resolves.toEqual({ reason: "timeout" });
     s.control.close();
   });
 
@@ -1782,10 +1273,11 @@ describe("WebSocket limits from the hello", () => {
       undefined,
     );
     const reply = s.transport.http(target, post);
-    await vi.advanceTimersByTimeAsync(34999);
-    s.socket.message(JSON.stringify({ type: "ping" }));
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(reply).resolves.toBe("timeout");
+    for (let second = 0; second < 35; second += 1) {
+      s.socket.say({ type: "pong" });
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    await expect(reply).resolves.toEqual({ reason: "timeout" });
     expect(s.transport.http(target, { method: "POST", body: "x".repeat(65536) })).toBe(
       undefined,
     );
@@ -1830,26 +1322,5 @@ describe("WebSocket limits from the hello", () => {
     await expect(sent).resolves.toBe(false);
     expect(s.socket.sent.filter((body) => body.includes('"up"'))).toHaveLength(1);
     s.control.close();
-  });
-});
-
-describe("csrfSecret", () => {
-  const secret = "0THXeyP3IKCGHjFuKAoLDWdfUDoh4Irm";
-
-  it("unmasks every masking of one secret to that secret", () => {
-    expect(
-      csrfSecret("fw062o3AibVzOUYtJtC0uP0MIDbY3wEs5fxT6MItQLn5l3tNjTQBXB3Rs6p5X4VE"),
-    ).toBe(secret);
-    expect(
-      csrfSecret("QcrsoFV0mQwlcQhSwkUZBjSeSzOdaxTwGVYfs3ATUqYRJZMc6K8A45VjC22k45aI"),
-    ).toBe(secret);
-    expect(
-      csrfSecret("6Nu4CeRFMWSQZKRAnWfC6hw3MxglXkfR8xtBTuI2ShL2AkVzb319ii6nTbq84Gg4"),
-    ).toBe("cU9Hrq1xgv3mLKe9YhWHmbKuhOkXhwbn");
-  });
-
-  it("keeps a token of another length as it is", () => {
-    expect(csrfSecret(secret)).toBe(secret);
-    expect(csrfSecret(undefined)).toBeUndefined();
   });
 });

@@ -246,14 +246,14 @@ E_REALTIME_CONNECTIONS_INVALID: Final = CheckCode("next.realtime.E047")
 
 `MAX` is `None` or an integer from `1` to `10000000`, `RATE` a positive number of
 handshakes a second and `BURST` an integer from `1`, both up to `100000`, `RECONNECT`
-a positive number of seconds up to `3600`. No other key is allowed.
+a positive number of seconds up to `300`. No other key is allowed.
 """
 
 W_REALTIME_SESSION_BINDING_NO_MIDDLEWARE: Final = CheckCode("next.realtime.W001")
 """The WebSocket transport is on with `SessionBinding` and no `SessionMiddleware`.
 
 `TICKET_BINDING` is `SessionBinding` or a subclass of it and `MIDDLEWARE` lists no
-`SessionMiddleware`, so every negotiation answers `503`. `SignedCookieBinding` binds a
+`SessionMiddleware`, so every negotiation answers `406`. `SignedCookieBinding` binds a
 visitor without the middleware, and a custom binding answers for its own requirements,
 so neither raises it. `manage.py check` raises it only when `REALTIME['TRANSPORTS']`
 lists `ws`, while a `WebSocketApp` always logs it when it is created.
@@ -264,7 +264,7 @@ W_REALTIME_SESSION_BINDING_SIGNED_ENGINE: Final = CheckCode("next.realtime.W002"
 
 `SESSION_ENGINE` is the signed-cookie engine and `TICKET_BINDING` is `SessionBinding` or
 a subclass of it. That engine has no session key on a first visit and re-signs the key
-on every session save, so negotiation answers `503` or the handshake cookie stops
+on every session save, so negotiation answers `406` or the handshake cookie stops
 matching the ticket and the socket closes with `4401`. Setting `TICKET_BINDING` to
 `next.realtime.SignedCookieBinding`, or switching to the `db`, `cache`, `cached_db` or
 `file` engine, clears it. A signed cookie still outlives logout until

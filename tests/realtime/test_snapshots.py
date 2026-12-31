@@ -1,7 +1,6 @@
 import asyncio
 import itertools
 import json
-import logging
 import math
 import os
 import threading
@@ -430,19 +429,18 @@ class _FlakyBroker(MemoryBroker):
         super().leave(topic, connection)
 
 
-async def test_leave_logs_a_failed_topic_and_leaves_the_others(caplog) -> None:
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_leave_logs_a_failed_topic_and_leaves_the_others(
+    caplog: pytest.LogCaptureFixture, mode: str
+) -> None:
     broker = _FlakyBroker(schedule=silent_schedule)
     members = {"room:1": None, "room:2": None}
     attendance = Attendance(broker, members, heartbeat=1)
     attendance.join()
-    with caplog.at_level(logging.WARNING, logger="next.realtime.attendance"):
+    if mode == "sync":
         attendance.leave()
-
-    assert broker.presence("room:2") == Presence(0)
-    assert "Could not leave the presence of 'room:1'" in caplog.text
-    caplog.clear()
-    await attendance.ajoin()
-    await attendance.aleave()
+    else:
+        await attendance.aleave()
     assert broker.presence("room:2") == Presence(0)
     assert "Could not leave the presence of 'room:1'" in caplog.text
 

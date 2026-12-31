@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import secrets
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
@@ -37,7 +36,7 @@ from . import frames
 from .deadlines import unfinished
 from .deployment import tunnel_origin_messages, websocket_deployment_messages
 from .frames import Close
-from .limits import ConnectionLimits, SocketLimits, TokenBucket, heartbeat_seconds
+from .limits import SocketLimits, TokenBucket, heartbeat_seconds
 from .manager import broker_manager
 from .socket import Handshake, SocketPort, TopicSocket
 from .tickets import websocket_path
@@ -231,7 +230,7 @@ class WebSocketApp:
         self._origins = _explicit_origins(origins) if origins is not None else None
         self._http_app = http_app
         self.limits = SocketLimits.configured()
-        self.connections = ConnectionLimits.configured()
+        self.connections = self.limits.connections
         self._handshakes = TokenBucket(self.connections.rate, self.connections.burst)
         self._admitted = 0
         self._live: dict[TopicSocket, asyncio.Task[None]] = {}
@@ -323,25 +322,26 @@ class WebSocketApp:
     def _refusal(self) -> tuple[str, Close] | None:
         """Return the frame and code that turn a handshake away, None to admit it."""
         if self._closing:
-            return frames.going_away(self._retry()), Close.GOING_AWAY
+            return frames.going_away(self.connections.delay()), Close.GOING_AWAY
         cap = self.connections.cap
         if (cap is not None and self._admitted >= cap) or not self._handshakes.take():
-            return frames.busy(self._retry()), Close.TRY_AGAIN
+            return frames.busy(self.connections.delay()), Close.TRY_AGAIN
         return None
-
-    def _retry(self) -> int:
-        """Return a random reconnect delay in milliseconds, up to `RECONNECT`."""
-        return 1 + secrets.randbelow(max(1, int(self.connections.reconnect * 1000)))
 
     async def _serve(
         self, scope: WebSocketScope, receive: ASGIReceiveCallable, port: "_Port"
     ) -> None:
-        """Authenticate an admitted socket and serve it, tracked until it ends."""
+        """Authenticate an admitted socket and serve it, tracked until it ends.
+
+        A session store that failed is asked again by every client, so each gets a time.
+        """
         try:
             handshake = await self.authenticate(scope)
         except Exception:
             logger.exception("Realtime WebSocket authentication failed")
-            await port.close(Close.INTERNAL)
+            with suppress(OSError):
+                await port.send(frames.busy(self.connections.delay()))
+            await port.close(Close.TRY_AGAIN)
             return
         if handshake is None:
             with suppress(OSError):
@@ -366,7 +366,7 @@ class WebSocketApp:
         if not serving:
             return
         for socket in serving:
-            socket.going_away(self._retry())
+            socket.going_away(self.connections.delay())
         grace = 2 * heartbeat_seconds()
         stuck = await unfinished(serving.values(), grace)
         for task in stuck:

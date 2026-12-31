@@ -21,6 +21,21 @@ FORM_RUNNING: Final = "running"
 RESPONSE_ACTION: Final = "X-Next-Action"
 """The response header naming the form uid an invalid submission belongs to."""
 
+FORM_REPEAT: Final = "X-Next-Repeat"
+"""The request header the runtime marks a send with `1` by, one it repeats unasked."""
+
+STREAM_HEARTBEAT: Final = "X-Next-Heartbeat"
+"""The response header naming the seconds an event stream is silent for at most."""
+
+STREAM_CURSOR: Final = "X-Next-Cursor"
+"""The request header naming the last position seen on each topic, as JSON."""
+
+MAX_CURSOR: Final = 4096
+"""The characters of the longest cursor header a server reads."""
+
+MAX_PAUSE: Final = 300
+"""The seconds a client stays away at most, whatever pause a server names."""
+
 CSRF_FIELD: Final = "csrfmiddlewaretoken"
 """The form field Django reads the CSRF token of a POST from."""
 
@@ -59,6 +74,9 @@ ADOPTED_ATTR: Final = "data-next-adopted"
 
 KEY_ATTR: Final = "data-next-key"
 """The key of an item a list partial or a form names for the client."""
+
+RECORD_ATTR: Final = "data-next-record"
+"""The digest of the saved record a form edits, so forms of two records never pair."""
 
 ASSET_ATTR: Final = "data-next-asset"
 """The owner of a stylesheet a routed render writes, `page` for the page."""

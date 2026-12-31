@@ -107,6 +107,11 @@ The ``--workers`` value is a placeholder, see `Estimate capacity and scale out`_
 The socket closes an inbound frame larger than 64 KiB with ``1009`` anyway, and ``--ws-max-size 65536`` keeps uvicorn from buffering up to 16 MiB first.
 Uvicorn pings every 20 seconds by default, which the socket does not need, so ``--ws-ping-interval`` is a deployment decision and a server-level ping is only an extra layer.
 
+An open SSE stream of a ``TopicStream`` or a ``PatchEventStream`` does not end by itself, and uvicorn waits for every open response before it stops.
+One such stream therefore keeps uvicorn from stopping unless ``--timeout-graceful-shutdown`` is set, so set it on every deployment that serves a stream.
+Once that time passes uvicorn cancels the stream and runs the lifespan shutdown, which closes the broker.
+uvicorn closes every WebSocket with ``1012`` before that, so no ``going_away`` frame goes out, and the clients spread their returns by the ``reconnect`` their ``hello`` named.
+
 Behind gunicorn, use the uvicorn worker class from the ``uvicorn-worker`` package, ``gunicorn config.asgi:application -k uvicorn_worker.UvicornWorker``.
 Every worker imports ``config/asgi.py`` itself, so each one mounts the socket and offers ``ws``.
 
@@ -148,9 +153,13 @@ What the headers cannot state is the connection lifetime, so raise the proxy rea
 A manual ``PatchEventStream`` with an async source sends a comment heartbeat every ``SSE.HEARTBEAT_SECONDS`` to keep a quiet connection from being reaped, and one with a sync source sends none, so a sync source behind an idle timeout supplies its own keepalive.
 A ``TopicStream`` sends its heartbeat every ``SSE.HEARTBEAT_SECONDS`` seconds under WSGI and ASGI alike, and the WebSocket sends a ``ping`` frame every ``REALTIME['HEARTBEAT']`` seconds.
 
+An SSE stream gives the database connections of its request back as it opens, so an open stream does not keep a connection of the database for its request.
+A source of a ``PatchEventStream`` that queries closes its own connection, see :doc:`/content/topics/partial-rendering/sse`.
+
 For WebSockets, configure the proxy to forward ``Upgrade`` and ``Connection`` headers, set its read timeout above the connection lifetime, and allow heartbeats through without buffering.
 Keep ``REALTIME['HEARTBEAT']`` and ``SSE.HEARTBEAT_SECONDS``, 25 seconds each by default, below the shortest proxy or load balancer idle timeout.
-A WebSocket client closes a socket whose ``hello`` has not arrived within five seconds of opening, and the server sends ``hello`` only once the broker confirms the subscription, so a slow broker shows up as reconnects and then as SSE fallback.
+A WebSocket client closes a socket whose ``hello`` has not arrived within five seconds of opening, and the server sends ``hello`` only once the broker confirms the subscription, so a slow broker shows up as repeated connections and then as SSE fallback, see :ref:`ref-client-stream-returns`.
+Over both transports the client counts a connection as lost after two and a half silent heartbeats, so a proxy that buffers the stream makes it connect again and again.
 See :doc:`/content/topics/partial-rendering/sse` and :doc:`/content/howto/stream-over-websockets`.
 
 .. _deployment-framework-paths:
