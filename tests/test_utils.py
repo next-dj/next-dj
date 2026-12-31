@@ -927,6 +927,15 @@ class TestMiddlewareDetection:
         tried = [call for call in imported.call_args_list if call.args == (entry,)]
         assert len(tried) == 1
 
+    def test_a_middleware_of_an_app_that_is_not_installed_does_not_match(self) -> None:
+        entry = "uninstalled.app.Middleware"
+        error = RuntimeError("Model class doesn't declare an explicit app_label")
+        with patch("next.utils.import_string", side_effect=error) as imported:
+            assert not is_middleware(entry, self.LOCALE)
+            assert not is_middleware(entry, self.LOCALE)
+        tried = [call for call in imported.call_args_list if call.args == (entry,)]
+        assert len(tried) == 1
+
     def test_a_list_holding_a_match_lists_the_base(self) -> None:
         assert middleware_listed(["a.B", f"{__name__}._Locale"], self.LOCALE)
         assert not middleware_listed(["a.B"], self.LOCALE)

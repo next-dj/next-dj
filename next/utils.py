@@ -646,6 +646,8 @@ def _middleware_class(path: str) -> type | None:
     """Import a `MIDDLEWARE` entry once per settings load, `None` when it is no class.
 
     A failure is remembered too, so a streamed request never retries a broken import.
+    Importing the middleware of an app that is not installed raises `RuntimeError`
+    from its models, which counts as a failure too.
     """
     try:
         return _MIDDLEWARE_CLASSES[path]
@@ -653,7 +655,7 @@ def _middleware_class(path: str) -> type | None:
         pass
     try:
         found = import_string(path)
-    except ImportError:
+    except (ImportError, RuntimeError):
         found = None
     resolved = found if isinstance(found, type) else None
     _MIDDLEWARE_CLASSES[path] = resolved
