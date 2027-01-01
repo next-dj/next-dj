@@ -6,12 +6,7 @@ import { ATTR_SCRIPT, asString, holding, isRecord } from "./protocol";
 import type { Fire } from "./protocol";
 
 export type ScriptStatus =
-  | "rendered"
-  | "pending"
-  | "loading"
-  | "loaded"
-  | "error"
-  | "blocked";
+  "rendered" | "pending" | "loading" | "loaded" | "error" | "blocked";
 
 /** Run a callback once the page idles, at the latest after IDLE_TIMEOUT_MS. */
 export type IdleAdapter = (run: () => void) => void;

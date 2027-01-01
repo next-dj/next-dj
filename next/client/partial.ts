@@ -303,8 +303,7 @@ export function createPartial(
   };
   const realtime = () =>
     deps.context().$realtime as
-      | { content_type?: string; transports?: unknown[] }
-      | undefined;
+      { content_type?: string; transports?: unknown[] } | undefined;
   const socketFirst = (): boolean => realtime()?.transports?.includes("ws") === true;
   // Fetched together, and the bridge waits on ws since it reads that factory once.
   const withBridge = (callback: (factory: SseFactory) => void): void => {

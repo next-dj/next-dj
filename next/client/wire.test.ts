@@ -919,8 +919,8 @@ describe("Wire mutation lock", () => {
   it("sends one form on the page and in a layer side by side, each of them once", async () => {
     document.body.innerHTML = "<form></form>";
     const page = document.querySelector("form")!;
-    const [lower, upper] = [1, 2].map(
-      (serial) => layerDialog(serial, "<form></form>").querySelector("form")!,
+    const [lower, upper] = [1, 2].map((serial) =>
+      layerDialog(serial, "<form></form>").querySelector("form")!,
     );
     const replies: ((r: Response) => void)[] = [];
     const h = makeWire(() => new Promise<Response>((r) => replies.push(r)));
