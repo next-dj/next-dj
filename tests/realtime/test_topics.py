@@ -1166,9 +1166,18 @@ class TestLeavingABreakingBroker:
             source.close()
         assert [event.kwargs["reason"] for event in left.events] == ["client"]
 
-    @pytest.mark.parametrize("last", [b"next-hello", b": heartbeat"])
+    @pytest.mark.parametrize(
+        "awaited",
+        [
+            pytest.param((b"next-hello",), id="hello"),
+            pytest.param((b"next-hello", b": heartbeat"), id="heartbeat"),
+        ],
+    )
     async def test_an_async_stream_ends_clean(
-        self, monkeypatch: pytest.MonkeyPatch, failure: OSError, last: bytes
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        failure: OSError,
+        awaited: tuple[bytes, ...],
     ) -> None:
         monkeypatch.setattr(broker_manager, "_backend", _BreakingBroker(failure))
         stream = TopicStream(
@@ -1176,8 +1185,9 @@ class TestLeavingABreakingBroker:
         )
         with capture_signals(stream_unsubscribed, where=of_connection(stream)) as left:
             frames = aiter(stream)
-            while last not in await anext(frames):
-                pass
+            for part in awaited:
+                while part not in await anext(frames):
+                    pass
             await frames.aclose()
         assert [event.kwargs["reason"] for event in left.events] == ["client"]
 
