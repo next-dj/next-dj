@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from django.urls.resolvers import ResolverMatch
+    from django.utils.functional import Promise
 
 
 _SLASH: Final = "/"
@@ -237,7 +238,7 @@ class TrieURLResolver(URLResolver):
         return among
 
     @override
-    def resolve(self, path: str) -> ResolverMatch:
+    def resolve(self, path: str | Promise) -> ResolverMatch:
         """Resolve `path` among the candidates of the trie, the way Django does.
 
         Under `DEBUG` a miss is checked by the full scan, which names every route tried.
