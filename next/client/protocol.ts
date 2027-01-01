@@ -151,12 +151,7 @@ export function rest(copy: Element, resting: Rest): void {
 
 /** What a partial:before-request names, so a listener tells an interaction from plumbing. */
 export type RequestKind =
-  | "zone"
-  | "action"
-  | "navigation"
-  | "prefetch"
-  | "routes"
-  | "document";
+  "zone" | "action" | "navigation" | "prefetch" | "routes" | "document";
 
 /** The outcome of a request no envelope was applied for. */
 export const none = (status: Outcome["status"]): Outcome => ({

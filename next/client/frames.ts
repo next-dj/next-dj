@@ -23,7 +23,7 @@ export async function* frames(
   let name = "";
   let data = "";
   let { id } = fields;
-  for (let done = false; !done; ) {
+  for (let done = false; !done;) {
     const read = await body.read();
     done = read.done;
     let text = decoder.decode(read.value, { stream: !done });
