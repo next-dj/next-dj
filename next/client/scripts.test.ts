@@ -87,6 +87,7 @@ describe("the scripts manifest", () => {
     const [tag] = inserted("tag");
     const names = tag!.getAttributeNames().filter((name) => name !== "nonce");
     expect(names.sort()).toEqual([
+      "async",
       "data-next-script",
       "data-site.id_v-2",
       "integrity",

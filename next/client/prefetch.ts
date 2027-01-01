@@ -407,7 +407,7 @@ export function createPrefetch(
       pressed?.url === url ||
       host.going() === url ||
       url === bare(location.href) ||
-      !host.owned(new URL(url.split(" ")[0] ?? "")) ||
+      !host.owned(new URL(url.replace(/ .*/, ""))) ||
       freshEntry(cache.get(cacheKey(url))) ||
       refused.has(url) ||
       overloaded()

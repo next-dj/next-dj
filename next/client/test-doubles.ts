@@ -59,6 +59,13 @@ export async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+// jsdom times every frame of a window by one timer, and a timer left on the fake clock
+// stops each later frame, so the clock runs one frame more before the real one is back.
+export function restoreTimers(): void {
+  if (vi.isFakeTimers()) vi.advanceTimersByTime(17);
+  vi.useRealTimers();
+}
+
 // The store of the loop guard over a map, which a suite hands from page to page.
 export function memorySession(): SessionStore {
   const store = new Map<string, string>();

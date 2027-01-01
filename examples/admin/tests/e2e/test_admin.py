@@ -616,9 +616,8 @@ def test_text_typed_into_a_row_stays_with_its_record_when_another_replaces_a_row
     )
     expect(kept).to_have_value("Rising, revised")
     for pk in (added.pk, second.pk):
-        seen = applied_count(page)
-        inline_row(page, pk).get_by_role("button", name="Save").click()
-        wait_for_apply(page, seen)
+        with page.expect_response(lambda response: is_save(response.request)):
+            inline_row(page, pk).get_by_role("button", name="Save").click()
 
     assert list(book.chapters.values_list("pk", "title")) == [
         (added.pk, "Prologue"),

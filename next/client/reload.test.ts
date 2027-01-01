@@ -4,7 +4,7 @@ import { createPartial } from "./partial";
 import type { Runtime } from "./partial";
 import { isBusy, markBusy } from "./state";
 import { createReload } from "./reload";
-import { applierOf, chunkModules, patchesAt } from "./test-doubles";
+import { applierOf, chunkModules, patchesAt, restoreTimers } from "./test-doubles";
 
 let controller: AbortController;
 let fallbacks: WeakMap<Element, string>;
@@ -19,7 +19,7 @@ beforeEach(() => {
 
 afterEach(() => {
   controller.abort();
-  vi.useRealTimers();
+  restoreTimers();
 });
 
 function emit(type: string, detail: unknown): void {
