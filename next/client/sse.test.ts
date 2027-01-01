@@ -1419,31 +1419,33 @@ describe("a stream while a layer is over the page", () => {
       message: (data) => opened.at(-1)!.message(data),
       control: (name, data) => opened.at(-1)!.control(name, data),
     };
-    runtime = createPartial({
-      ...chunkModules,
-      dispatch: (event, detail) => {
-        if (event === "next:navigated") navigated.push(detail);
+    runtime = createPartial(
+      {
+        ...chunkModules,
+        dispatch: (event, detail) => {
+          if (event === "next:navigated") navigated.push(detail);
+        },
+        mergeContext: () => undefined,
       },
-      mergeContext: () => undefined,
-    });
-    runtime.partial._configure({
-      document,
-      navigate: () => undefined,
-      reload: () => undefined,
-      dialog: { open: () => () => undefined },
-      popstate: { listen: (handler) => ((back = handler), () => undefined) },
-      transports: [adapter],
-      fetch: (url, init) => {
-        const names = new Headers(init.headers).get("X-Next-Zone")!;
-        asked.push(names);
-        const ops = names.split(",").map((name) => ({
-          op: "morph",
-          target: { zone: name },
-          html: zone(name, name === "sheet" ? sheet : "fresh"),
-        }));
-        return Promise.resolve(patchesAt(url, ops));
+      {
+        document,
+        navigate: () => undefined,
+        reload: () => undefined,
+        dialog: { open: () => () => undefined },
+        popstate: { listen: (handler) => ((back = handler), () => undefined) },
+        transports: [adapter],
+        fetch: (url, init) => {
+          const names = new Headers(init.headers).get("X-Next-Zone")!;
+          asked.push(names);
+          const ops = names.split(",").map((name) => ({
+            op: "morph",
+            target: { zone: name },
+            html: zone(name, name === "sheet" ? sheet : "fresh"),
+          }));
+          return Promise.resolve(patchesAt(url, ops));
+        },
       },
-    });
+    );
   });
 
   afterEach(() => {

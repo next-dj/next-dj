@@ -535,29 +535,31 @@ export function livePage(
   const views = new Map<Element, (visible: boolean) => void>();
   const clock = virtualClock();
   const visibility = manualVisibility();
-  const { partial, kernel } = createPartial({
-    ...chunkModules,
-    dispatch: (event, detail) => void events.push({ event, detail }),
-    mergeContext: nothing,
-    ...deps,
-  });
-  partial._configure({
-    document,
-    clock,
-    visibility,
-    navigate: (href) => void loads.push(href),
-    reload: () => void loads.push("reload"),
-    session: memorySession(),
-    dialog: markingDialog,
-    observer: {
-      observe(el, onView) {
-        views.set(el, onView);
-        return () => void views.delete(el);
-      },
+  const { partial, kernel } = createPartial(
+    {
+      ...chunkModules,
+      dispatch: (event, detail) => void events.push({ event, detail }),
+      mergeContext: nothing,
+      ...deps,
     },
-    fetch: heldFetch(sent),
-    ...adapters,
-  });
+    {
+      document,
+      clock,
+      visibility,
+      navigate: (href) => void loads.push(href),
+      reload: () => void loads.push("reload"),
+      session: memorySession(),
+      dialog: markingDialog,
+      observer: {
+        observe(el, onView) {
+          views.set(el, onView);
+          return () => void views.delete(el);
+        },
+      },
+      fetch: heldFetch(sent),
+      ...adapters,
+    },
+  );
   const last = (): HeldRequest => sent.reduce((_older, held) => held);
   // Post an action that names the feed as its zone, or the one given, null for none.
   const send = (zone: string | null = "feed", url = "/act/"): void =>

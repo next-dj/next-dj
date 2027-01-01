@@ -955,22 +955,24 @@ describe("negotiation", () => {
     vi.spyOn(document, "readyState", "get").mockReturnValue("complete");
     let context: Record<string, unknown> = {};
     const accepts: (string | null)[] = [];
-    const { partial: surface, kernel } = createPartial({
-      ...chunkModules,
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-      context: () => context,
-    });
-    surface._configure({
-      document,
-      navigate: () => undefined,
-      fetch: async (_url, init) => {
-        accepts.push(new Headers(init.headers).get("Accept"));
-        return new Response('{"version":"","ops":[]}', {
-          headers: { "content-type": CONTENT_TYPE },
-        });
+    const { partial: surface, kernel } = createPartial(
+      {
+        ...chunkModules,
+        dispatch: () => undefined,
+        mergeContext: () => undefined,
+        context: () => context,
       },
-    });
+      {
+        document,
+        navigate: () => undefined,
+        fetch: async (_url, init) => {
+          accepts.push(new Headers(init.headers).get("Accept"));
+          return new Response('{"version":"","ops":[]}', {
+            headers: { "content-type": CONTENT_TYPE },
+          });
+        },
+      },
+    );
     await surface.fetch({ url: "/p/", zone: "z" });
     context = { $stream: true };
     await surface.fetch({ url: "/p/", zone: "z" });

@@ -71,19 +71,21 @@ describe("the number of a form", () => {
     sent = [];
     loads = [];
     clock = manualPollClock();
-    partial = createPartial({
-      ...chunkModules,
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-    }).partial;
-    partial._configure({
-      document,
-      clock,
-      visibility: manualVisibility(),
-      navigate: (href) => void loads.push(href),
-      dialog: markingDialog,
-      fetch: heldFetch(sent),
-    });
+    partial = createPartial(
+      {
+        ...chunkModules,
+        dispatch: () => undefined,
+        mergeContext: () => undefined,
+      },
+      {
+        document,
+        clock,
+        visibility: manualVisibility(),
+        navigate: (href) => void loads.push(href),
+        dialog: markingDialog,
+        fetch: heldFetch(sent),
+      },
+    ).partial;
     partial.ready();
   });
 

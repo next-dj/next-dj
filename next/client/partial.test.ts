@@ -1738,6 +1738,18 @@ describe("createPartial surface", () => {
     expect(() => partial._configure({ document, history })).not.toThrow();
   });
 
+  it("a surface built on a session of its own leaves the browser's alone", () => {
+    sessionStorage.clear();
+    const session = memorySession();
+    const made = buildPartial(
+      { ...chunkModules, dispatch: () => undefined, mergeContext: () => undefined },
+      { session },
+    );
+    expect(session.get("next:left")).toBe("");
+    expect(sessionStorage.getItem("next:left")).toBeNull();
+    made.partial._reset();
+  });
+
   it("_configure naming no seam at all rebuilds nothing", () => {
     const made = makeSurface();
     const seen: unknown[] = [];

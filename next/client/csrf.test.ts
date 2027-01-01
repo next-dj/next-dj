@@ -363,26 +363,28 @@ describe("a mutation on a page with a deferred token", () => {
     calls = [];
     errors = [];
     mint = () => json({ header: "X-CSRFToken", token: "minted" });
-    partial = createPartial({
-      ...chunkModules,
-      dispatch: (event, detail) => {
-        if (event === "partial:error") errors.push(detail);
+    partial = createPartial(
+      {
+        ...chunkModules,
+        dispatch: (event, detail) => {
+          if (event === "partial:error") errors.push(detail);
+        },
+        mergeContext: () => undefined,
       },
-      mergeContext: () => undefined,
-    }).partial;
-    partial._configure({
-      document,
-      navigate: () => undefined,
-      fetch: async (url, init) => {
-        calls.push({ url, init });
-        if (url.endsWith(CSRF_URL)) return mint();
-        return new Response(
-          '{"version":"v1","ops":[],"assets":[],"form":null,' +
-            '"csrf":{"header":"X-CSRFToken","token":"rotated"}}',
-          { headers: { "content-type": ENVELOPE_TYPE } },
-        );
+      {
+        document,
+        navigate: () => undefined,
+        fetch: async (url, init) => {
+          calls.push({ url, init });
+          if (url.endsWith(CSRF_URL)) return mint();
+          return new Response(
+            '{"version":"v1","ops":[],"assets":[],"form":null,' +
+              '"csrf":{"header":"X-CSRFToken","token":"rotated"}}',
+            { headers: { "content-type": ENVELOPE_TYPE } },
+          );
+        },
       },
-    });
+    ).partial;
     partial.setCsrf({ header: "X-CSRFToken", url: CSRF_URL });
   });
 

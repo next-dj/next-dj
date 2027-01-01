@@ -119,48 +119,50 @@ function room({ ws = true, html = STREAM + ZONE, timeout = 30_000 } = {}) {
       credentials: init.credentials,
       cache: init.cache,
     });
-  const { partial } = createPartial({
-    ...chunkModules,
-    context: () => ({
-      $realtime: { transports: ws ? ["ws", "sse"] : ["sse"] },
-      $timeout: timeout,
-    }),
-    dispatch: (event, detail) => void events.push({ event, detail }),
-    mergeContext: () => undefined,
-  });
-  surfaces.push(partial);
-  partial._configure({
-    document,
-    visibility,
-    reload,
-    session: memorySession(),
-    dialog: { open: () => () => undefined },
-    websocket: {
-      open(url, onOpen, onMessage, onClose) {
-        const socket: Played = {
-          sent: [],
-          closed: false,
-          open: () => onOpen((body) => void socket.sent.push(JSON.parse(body))),
-          say: (frame) =>
-            onMessage(typeof frame === "string" ? frame : JSON.stringify(frame)),
-          close: onClose,
-        };
-        sockets.push(socket);
-        note("socket", url);
-        return { close: () => void (socket.closed = true) };
+  const { partial } = createPartial(
+    {
+      ...chunkModules,
+      context: () => ({
+        $realtime: { transports: ws ? ["ws", "sse"] : ["sse"] },
+        $timeout: timeout,
+      }),
+      dispatch: (event, detail) => void events.push({ event, detail }),
+      mergeContext: () => undefined,
+    },
+    {
+      document,
+      visibility,
+      reload,
+      session: memorySession(),
+      dialog: { open: () => () => undefined },
+      websocket: {
+        open(url, onOpen, onMessage, onClose) {
+          const socket: Played = {
+            sent: [],
+            closed: false,
+            open: () => onOpen((body) => void socket.sent.push(JSON.parse(body))),
+            say: (frame) =>
+              onMessage(typeof frame === "string" ? frame : JSON.stringify(frame)),
+            close: onClose,
+          };
+          sockets.push(socket);
+          note("socket", url);
+          return { close: () => void (socket.closed = true) };
+        },
+      },
+      fetch(url, init) {
+        const headers = new Headers(init.headers);
+        const kind = headers.has("X-Next-Transport")
+          ? "grant"
+          : headers.get("Accept") === "text/event-stream"
+            ? "sse"
+            : "http";
+        note(kind, url, init);
+        return Promise.resolve().then(() => answers[kind]());
       },
     },
-    fetch(url, init) {
-      const headers = new Headers(init.headers);
-      const kind = headers.has("X-Next-Transport")
-        ? "grant"
-        : headers.get("Accept") === "text/event-stream"
-          ? "sse"
-          : "http";
-      note(kind, url, init);
-      return Promise.resolve().then(() => answers[kind]());
-    },
-  });
+  );
+  surfaces.push(partial);
   document.body.innerHTML = html;
   partial.ready();
 

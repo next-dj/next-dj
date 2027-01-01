@@ -108,32 +108,34 @@ describe("zone refresh", () => {
   let gate: Promise<void> | undefined;
 
   function build(over: Partial<PartialDeps> = {}): void {
-    runtime = createPartial({
-      ...chunkModules,
-      dispatch: (event, detail) => void events.push({ event, detail }),
-      mergeContext: () => undefined,
-      ...over,
-    });
     const loadLink: LinkLoader = (_url, _nonce, done) => {
       css = () => done(true);
     };
-    runtime.partial._configure({
-      document,
-      clock,
-      visibility,
-      navigate,
-      loadLink,
-      session: memorySession(),
-      dialog: { open: () => () => undefined },
-      transports: [played.adapter],
-      fetch: async (url, init) => {
-        const names = new Headers(init.headers).get("X-Next-Zone")!;
-        const { pathname, search } = new URL(url);
-        calls.push(`${pathname}${search} ${names}`);
-        await gate;
-        return serve(url, names.split(","), declared, bodies, attrs);
+    runtime = createPartial(
+      {
+        ...chunkModules,
+        dispatch: (event, detail) => void events.push({ event, detail }),
+        mergeContext: () => undefined,
+        ...over,
       },
-    });
+      {
+        document,
+        clock,
+        visibility,
+        navigate,
+        loadLink,
+        session: memorySession(),
+        dialog: { open: () => () => undefined },
+        transports: [played.adapter],
+        fetch: async (url, init) => {
+          const names = new Headers(init.headers).get("X-Next-Zone")!;
+          const { pathname, search } = new URL(url);
+          calls.push(`${pathname}${search} ${names}`);
+          await gate;
+          return serve(url, names.split(","), declared, bodies, attrs);
+        },
+      },
+    );
   }
 
   beforeEach(() => {
