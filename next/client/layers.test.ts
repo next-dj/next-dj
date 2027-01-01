@@ -19,7 +19,8 @@ interface Dispatched {
 function mockDialog() {
   const dismissed: ((reason: string) => void)[] = [];
   const adapter: DialogAdapter = {
-    open(_dialog, onDismiss) {
+    open(dialog, onDismiss) {
+      dialog.open = true;
       dismissed.push(onDismiss);
       return () => undefined;
     },
@@ -1783,7 +1784,7 @@ describe("the native dialog adapter", () => {
 
 describe("the focus a layer takes", () => {
   function dialogWith(html: string): HTMLDialogElement {
-    document.body.innerHTML = `<dialog>${html}</dialog>`;
+    document.body.innerHTML = `<dialog open>${html}</dialog>`;
     return document.querySelector("dialog")!;
   }
 

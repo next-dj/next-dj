@@ -325,9 +325,11 @@ describe("consented markup", () => {
 
   it("runs a script the revealed markup carries", () => {
     document.body.innerHTML =
-      '<template data-next-consented="marketing">' +
-      '<script data-kind="embed">document.body.dataset.ran = "1"</script>' +
-      "</template><!--/next-consented-->";
+      '<template data-next-consented="marketing"></template><!--/next-consented-->';
+    const embed = document.createElement("script");
+    embed.dataset.kind = "embed";
+    embed.textContent = 'document.body.dataset.ran = "1"';
+    document.querySelector("template")!.content.append(embed);
     const { consent } = makeConsent();
     consent.update({ marketing: true });
     expect(document.body.dataset.ran).toBe("1");

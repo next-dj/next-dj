@@ -40,6 +40,7 @@ import {
   manualFrames,
   moreHtml,
   resolved,
+  restoreTimers,
   sse,
   submit,
   unloaded,
@@ -128,7 +129,7 @@ afterEach(() => {
   listening.abort();
   surface._reset();
   vi.unstubAllGlobals();
-  vi.useRealTimers();
+  restoreTimers();
   document.body.innerHTML = "";
   document.documentElement.removeAttribute("data-next-navigating");
 });

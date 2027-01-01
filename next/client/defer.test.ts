@@ -23,6 +23,7 @@ import {
   orderOf,
   playedTransport,
   resolved,
+  restoreTimers,
   triggersOf,
   zoneHtml,
   zoneOp,
@@ -68,7 +69,7 @@ beforeEach(() => {
 
 afterEach(() => {
   controller.abort();
-  vi.useRealTimers();
+  restoreTimers();
 });
 
 async function drain(): Promise<void> {
@@ -977,7 +978,7 @@ describe("a boundary over the live runtime", () => {
   let hello: (data: string) => void;
 
   beforeEach(() => {
-    vi.useRealTimers();
+    restoreTimers();
     vi.stubGlobal("scrollTo", () => undefined);
     history.replaceState(null, "", "/feed/");
     const { adapter, opened } = playedTransport();
