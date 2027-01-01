@@ -185,19 +185,7 @@ jobs:
     - name: Build the runtime and its lazy chunks
       run: npm run build:next
     - name: Check the gzip budget of the runtime and each lazy chunk
-      run: |
-        status=0
-        for entry in next:24064 next.scripts:3584 next.stream:4864 next.ws:4096 next.csrf:768 next.zones:1856 next.dev:2048 next.forms:1536 next.layers:2976 next.boundaries:4480 next.reload:2048 next.more:2048 next.router:10752 next.intent:5248; do
-          name="${entry%%:*}.min.js"
-          budget="${entry##*:}"
-          bytes=$(gzip -nc "next/static/next/${name}" | wc -c)
-          echo "${name}: ${bytes} bytes gzip (budget ${budget} bytes)"
-          if [ "$bytes" -gt "$budget" ]; then
-            echo "::error::${name} (${bytes} bytes gzip) exceeds its gzip budget (${budget} bytes)"
-            status=1
-          fi
-        done
-        exit "$status"
+      run: npm run budget:next
     - name: Run JavaScript unit tests with coverage
       run: npm run test:js:coverage
 

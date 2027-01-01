@@ -61,7 +61,7 @@ Adding one touches a short list of places, and the tests of ``tests/assets/test_
 6. Register the bundle in ``CHUNK_STATIC_PATHS`` of ``next/assets/runtime.py`` so the server can name its URL.
    A chunk a page names by script tag or in ``$router`` joins ``DECLARED_CHUNK_KEYS``, and any other is listed in ``$chunks``.
 7. Add the bundle to the lists of ``build_hooks.py`` and of the wheel and sdist artifacts in ``pyproject.toml``, which the test also compares.
-8. Add its gzip budget to the budget step of the ``test-js`` job in ``.github/workflows/ci.yml``.
+8. Add its gzip budget to ``BUDGETS`` of ``next/client/budget.mjs``.
 
 The contract between a chunk and the runtime is ``Kernel`` in ``kernel.ts``.
 A chunk installs through ``Next._extend`` with a function of the kernel, serves the handlers the runtime calls through ``kernel.serve``, and hooks the apply phases through ``kernel.hook``.
@@ -70,7 +70,7 @@ Hooks run in ascending order, which the ``ORDER_`` constants of ``kernel.ts`` fi
 A second copy of a bundle installs nothing.
 
 The budget is the reason a feature lands in a chunk rather than in the core.
-The CI step compresses each bundle with gzip and fails when one passes its budget, and raising a budget is a decision for the review, not a fix for a red job.
+``make budget-js`` compresses each bundle with gzip and fails when one passes its budget or has none, and raising a budget is a decision for the review, not a fix for a red job.
 The order of answers stays in the core, since a filter, a batch of rows, and a form reply cross on pages that never load the zones chunk.
 
 Adding a protocol constant

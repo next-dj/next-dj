@@ -1233,28 +1233,6 @@ class TestRecorder:
         assert await check.acheck() is Access.UNKNOWN
 
 
-async def test_a_read_past_its_patience_is_not_joined(clock: ServerClock) -> None:
-    release = threading.Event()
-    reads: list[str] = []
-
-    def reload(key: str) -> LiveIdentity:
-        reads.append(key)
-        release.wait(WAIT)
-        return LiveIdentity("user", None)
-
-    cache = Liveness()
-    pending = []
-    started = []
-    for wait in (0, 9, 1, 10):
-        clock.advance(wait)
-        pending.append(asyncio.ensure_future(cache.aload(_read("k", reload))))
-        await asyncio.sleep(0.02)
-        started.append(len(reads))
-    release.set()
-    assert await asyncio.gather(*pending) == [("user", None)] * 4
-    assert started == [1, 1, 2, 3]
-
-
 class _HeldPool:
     def __init__(self) -> None:
         self.answers: list[Future[object]] = []
@@ -1263,6 +1241,25 @@ class _HeldPool:
         answer: Future[object] = Future()
         self.answers.append(answer)
         return answer
+
+
+async def test_a_read_past_its_patience_is_not_joined(
+    clock: ServerClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = _HeldPool()
+    monkeypatch.setattr(access_module, "worker_pool", pool)
+    cache = Liveness()
+    pending = []
+    started = []
+    for wait in (0, 9, 1, 10):
+        clock.advance(wait)
+        pending.append(asyncio.ensure_future(cache.aload(_read("k", _gone))))
+        await asyncio.sleep(0)
+        started.append(len(pool.answers))
+    for number, answer in enumerate(pool.answers):
+        answer.set_result(LiveIdentity(number, None))
+    assert started == [1, 1, 2, 3]
+    assert [live[0] for live in await asyncio.gather(*pending)] == [0, 0, 1, 2]
 
 
 async def test_a_cancelled_caller_leaves_the_shared_read_to_the_others(

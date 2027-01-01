@@ -1,6 +1,7 @@
 {
   "scripts": {
     "build:next": "node next/client/build.mjs",
+    "budget:next": "node next/client/budget.mjs",
     "test:js": "vitest run",
     "test:js:coverage": "vitest run --coverage",
     "lint:js": "eslint \"{next,examples}/**/*.{mjs,ts,js,css}\"",

@@ -723,7 +723,7 @@ describe("WebSocket sign of life", () => {
     const second = s.transport.http("https://example.test/f/", post);
     expect(pings(s.socket)).toBe(2);
     await vi.advanceTimersByTimeAsync(1500);
-    const lost = { reason: "closed", repeats: true };
+    const lost = { reason: "closed" };
     await expect(Promise.all([first, second])).resolves.toEqual([lost, lost]);
     expect(s.made.sink.ended).toHaveBeenCalledOnce();
   });
@@ -973,16 +973,24 @@ describe("WebSocket request tunnel", () => {
   });
 
   it.each([
-    [{}, false],
-    [{ repeats: "yes" }, false],
-    [{ repeats: true }, true],
+    [{}, 0],
+    [{ repeats: "yes" }, 0],
+    [{ repeats: true }, 1],
   ])(
-    "tells of a socket that closed before the reply whether %j lets it repeat",
-    async (tunnel, repeats) => {
+    "repeats a form whose reply went with the socket only where %j lets it",
+    async (tunnel, times) => {
       const s = await subscribed({ room: {} }, { tunnel });
-      const reply = s.transport.http(target, { method: "POST", body: "" });
+      const init: RequestInit = { method: "POST", body: "" };
+      const answer = new Response("done");
+      const resend = vi.fn(async () => answer);
+      const reply = s.transport.http(target, init, undefined, resend);
       s.socket.close(1006);
-      await expect(reply).resolves.toEqual({ reason: "closed", repeats });
+      const redirected = false;
+      await expect(reply).resolves.toEqual(
+        times ? { response: answer, url: "", redirected } : { reason: "closed" },
+      );
+      expect(resend).toHaveBeenCalledTimes(times);
+      expect(new Headers(init.headers).get("X-Next-Repeat")).toBe(times ? "1" : null);
     },
   );
 

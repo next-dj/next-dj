@@ -15,7 +15,6 @@ import {
   HEADER_MERGE,
   HEADER_ORIGIN,
   HEADER_PROTOCOL,
-  HEADER_REPEAT,
   HEADER_REQUEST_ID,
   HEADER_VERSION,
   HEADER_ZONE,
@@ -259,15 +258,18 @@ export interface Reply {
 export interface Unanswered {
   response?: undefined;
   reason: string;
-  // Whether the server runs a numbered form once wherever its repeat lands.
-  repeats?: boolean;
 }
 
-/** Carries a request over an open socket, undefined where fetch has to carry it. */
+/**
+ * Carries a request over an open socket, undefined where fetch has to carry it.
+ *
+ * resend is there for a numbered form, and sends init as it then stands over fetch.
+ */
 export type Tunnel = (
   target: string,
   init: RequestInit,
   csrf?: string,
+  resend?: () => Promise<Response>,
 ) => Promise<Reply | Unanswered | undefined> | undefined;
 
 /** Turns a foreign content-type body into a JSON-ish envelope before apply. */
@@ -490,8 +492,8 @@ export class Wire {
     return (ceiling * (1 + this.#random())) / 2;
   }
 
-  // The ms of a Retry-After, in delta seconds or as an HTTP date, zero when unusable.
-  #after({ headers }: Response): number {
+  /** The ms of a Retry-After, in delta seconds or as an HTTP date, zero if unusable. */
+  after({ headers }: Response): number {
     const raw = headers.get("Retry-After") ?? "";
     const after = isFinite(+raw) ? +raw * 1000 : Date.parse(raw) - Date.now();
     return after > 0 ? Math.min(after, BACKOFF_CAP_MS) : 0;
@@ -503,15 +505,18 @@ export class Wire {
    * What the breaker adds stays with the requests that report, so no stream adds to it.
    */
   heed(response: Response): number | undefined {
-    const after = overloaded(response) ? this.#after(response) : 0;
+    const after = overloaded(response) ? this.after(response) : 0;
     if (after === 0) return undefined;
     this.#named = Math.max(this.#named, this.#clock.now() + after);
     return after;
   }
 
-  // An overload opens the breaker for its Retry-After or the next backoff. An answer
-  // under 500 closes it once the window is over, as one inside it was sent before.
-  #report(response: Response): void {
+  /**
+   * Open the breaker on an overload, for its Retry-After or the next backoff.
+   *
+   * An answer under 500 closes it once the window is over, as one inside was sent before.
+   */
+  report(response: Response): void {
     const now = this.#clock.now();
     const after = this.heed(response) ?? 0;
     // The jitter goes past a Retry-After too, so the tabs it sends away return apart.
@@ -545,7 +550,7 @@ export class Wire {
       }),
       signal,
     );
-    this.#report(response);
+    this.report(response);
     this.#asked.set(response, at);
     return response;
   }
@@ -818,46 +823,28 @@ export class Wire {
   /**
    * Bring a built request to its answer over a socket or fetch, or tell why not.
    *
-   * A form whose answer a socket lost goes out again as it is, marked as a repeat, and
-   * waits for the copy that may still run. A validation is harmless and needs no mark.
+   * A validation the socket lost is harmless, so it goes out again as a new request.
    */
   async #deliver(
     leg: Leg,
-    init: RequestInit & { headers: Headers },
+    init: RequestInit,
     signal: AbortSignal,
   ): Promise<Reply | Unanswered> {
     const { request, target, csrf, number } = leg;
     const { transport, abortable, send } = request;
-    const tunneled =
-      transport === "any" && init.method === "POST"
-        ? await bounded(
-            Promise.resolve(this.#deps.tunnel(target, init, csrf?.header)),
-            signal,
-          )
-        : undefined;
-    if (tunneled?.response) return tunneled;
-    const lost = abortable ? undefined : tunneled;
-    leg.unknown = !!lost;
-    if (lost && !(lost.repeats && number)) return lost;
-    if (lost) init.headers.set(HEADER_REPEAT, "1");
-    for (let attempt = 1; ; attempt += 1) {
-      const response = await bounded(
-        send ? send(target, init, this.#fetch) : this.#fetch(target, init),
+    const sent = (): Promise<Response> =>
+      send ? send(target, init, this.#fetch) : this.#fetch(target, init);
+    if (transport === "any" && init.method === "POST") {
+      const resend = number && !abortable ? sent : undefined;
+      const tunneled = await bounded(
+        Promise.resolve(this.#deps.tunnel(target, init, csrf?.header, resend)),
         signal,
       );
-      if (lost && response.status === 503) {
-        // Nothing tells the server of the first copy now, so it runs no repeat.
-        this.#report(response);
-        return lost;
-      }
-      if (!lost || response.headers.get(HEADER_FORM) !== FORM_RUNNING)
-        return { response, url: response.url, redirected: response.redirected };
-      const ms = this.#after(response) || this.grown(attempt);
-      await bounded(
-        new Promise<void>((go) => void this.#clock.setTimeout(go, ms)),
-        signal,
-      );
+      if (tunneled && (tunneled.response || !abortable)) return tunneled;
     }
+    leg.unknown = false;
+    const response = await bounded(sent(), signal);
+    return { response, url: response.url, redirected: response.redirected };
   }
 
   async #run(leg: Leg): Promise<Outcome> {
@@ -936,7 +923,7 @@ export class Wire {
       const where = url || target;
       // A prefetched body was asked for before the request that brings it.
       ticket.at = this.#asked.get(response) ?? ticket.at;
-      this.#report(response);
+      this.report(response);
       const formed = response.headers.get(HEADER_FORM);
       const running = formed === FORM_RUNNING;
       const crashed = response.status >= 500;

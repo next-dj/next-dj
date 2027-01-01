@@ -234,8 +234,8 @@ describe("two elements with other names", () => {
 describe("forms of other actions", () => {
   type Names = [key: string, fieldId: string];
 
-  const post = (action: string, [key, id]: Names, text = action): string =>
-    `<form data-next-action="${action}"${key && ` data-next-key="${key}"`}>` +
+  const post = (action: string, [key, id]: Names, text = action, errors = ""): string =>
+    `<form data-next-action="${action}"${key && ` data-next-key="${key}"`}>${errors}` +
     `<input name="text"${id && ` id="${id}"`} value="${text}">` +
     `<input type="file"></form>`;
   const both = (names: Names): string =>
@@ -301,9 +301,8 @@ describe("forms of other actions", () => {
     const input = old.querySelector("input")!;
     input.focus();
     input.value = "typed";
-    const errors = "><ul><li>Required</li></ul>";
-    const answer = post("rename", names, "").replace(">", errors);
-    morph(root, `<div>${answer}</div>`);
+    const errors = "<ul><li>Required</li></ul>";
+    morph(root, `<div>${post("rename", names, "", errors)}</div>`);
     expect(of("rename")).toBe(old);
     expect(old.querySelector("ul")!.textContent).toBe("Required");
     expect(document.activeElement).toBe(input);

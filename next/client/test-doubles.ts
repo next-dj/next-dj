@@ -258,6 +258,8 @@ export const streamSeams = {
   wire: {
     now: () => performance.now(),
     heed: nothing,
+    report: nothing,
+    after: noPause,
     named: noPause,
     grown: noPause,
     backoff: noPause,

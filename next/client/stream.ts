@@ -112,7 +112,7 @@ export interface AskDeps {
   origin: string;
   // Its clock, which every span of a stream is measured by, and what takes the pause an
   // overload names, shared by every request of the page.
-  wire: Pick<Wire, "now" | "heed">;
+  wire: Pick<Wire, "now" | "heed" | "after" | "grown" | "report">;
 }
 
 /** The visibility seam over document.visibilityState and visibilitychange. */

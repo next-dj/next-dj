@@ -9,7 +9,10 @@ import {
   CLOSE_TOPIC_DENIED,
   CLOSE_TRY_AGAIN,
   EVENT_STREAM,
+  FORM_RUNNING,
   HEADER_ACCEPT,
+  HEADER_FORM,
+  HEADER_REPEAT,
   HEADER_TRANSPORT,
   MAX_FRAME,
   PROTOCOL,
@@ -37,6 +40,7 @@ const MARGIN_S = 5;
 // The codes a server ends all its sockets with at once, no fault of the transport. The
 // middle one is the restart of an ASGI server, which no code of ours names.
 const SERVICE = [CLOSE_GOING_AWAY, 1012, CLOSE_TRY_AGAIN];
+const LOST: Unanswered = { reason: "closed" };
 
 type Frame = Record<string, unknown>;
 
@@ -181,6 +185,30 @@ export function createWebSocketTransport({
     return { verdict: json || kind === EVENT_STREAM ? "refusal" : "silence" };
   };
 
+  // A form whose reply went with its socket goes out again as it is, marked as a repeat,
+  // and waits for the copy that may still run, as long as its sender waits for it.
+  const repeat = async (
+    init: RequestInit,
+    resend: () => Promise<Response>,
+  ): Promise<Reply | Unanswered> => {
+    const headers = new Headers(init.headers);
+    headers.set(HEADER_REPEAT, "1");
+    init.headers = headers;
+    for (let attempt = 1; !init.signal?.aborted; attempt += 1) {
+      const response = await resend();
+      if (response.status === 503) {
+        // Nothing tells the server of the first copy now, so it runs no repeat.
+        wire.report(response);
+        break;
+      }
+      if (response.headers.get(HEADER_FORM) !== FORM_RUNNING)
+        return { response, url: response.url, redirected: response.redirected };
+      const ms = wire.after(response) || wire.grown(attempt);
+      await new Promise((go) => setTimeout(go, ms));
+    }
+    return LOST;
+  };
+
   return {
     name: "ws",
     tag(meta) {
@@ -198,7 +226,7 @@ export function createWebSocketTransport({
       );
       return reply?.then((frame) => frame?.ok === true) ?? Promise.resolve(false);
     },
-    http(target, init, csrf) {
+    http(target, init, csrf, resend) {
       const pairs = [...new Headers(init.headers)];
       const headers = Object.fromEntries(pairs);
       const body = tunnelBody(init.body, headers);
@@ -226,8 +254,9 @@ export function createWebSocketTransport({
         },
         link.tunnel.ms,
         "frame",
-      )?.then((reply): Reply | Unanswered | undefined => {
-        if (reply === null) return { reason: "closed", repeats: link.tunnel.repeats };
+      )?.then((reply) => {
+        if (reply === null)
+          return link.tunnel.repeats && resend ? repeat(init, resend) : LOST;
         if (reply.status !== 0) return tunnelResponse(reply, url);
         const stale = reply.error === REFUSAL_STALE;
         if (reply.error === REFUSAL_DISABLED || (stale && link.renewed))

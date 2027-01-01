@@ -14,7 +14,7 @@ Where the gates run
 -------------------
 
 ``make ci`` runs the core gates locally in one command.
-It runs ``lint``, ``type-check``, ``build-js``, ``lint-js``, ``format-js-check``, ``type-check-js``, ``test-js-coverage``, ``test``, ``test-benchmarks``, ``test-examples``, and ``test-compat`` in that order.
+It runs ``lint``, ``type-check``, ``build-js``, ``budget-js``, ``lint-js``, ``format-js-check``, ``type-check-js``, ``test-js-coverage``, ``test``, ``test-benchmarks``, ``test-examples``, and ``test-compat`` in that order.
 ``test-benchmarks`` runs every benchmark once as a plain test with no timing.
 GitHub Actions runs the same work split across jobs, and adds the documentation build, the support matrix, the browser suites of the examples, the supply-chain checks, and the benchmark comparison, which ``make ci`` leaves out.
 
@@ -44,7 +44,7 @@ GitHub Actions runs the same work split across jobs, and adds the documentation 
      - ``make type-check``
      - ``type-check`` job
    * - Client runtime
-     - ``make lint-js``, ``make type-check-js``, ``make test-js-coverage``
+     - ``make lint-js``, ``make type-check-js``, ``make budget-js``, ``make test-js-coverage``
      - ``test-js`` job
    * - Documentation
      - ``make docs``
@@ -226,8 +226,9 @@ The ``test-js`` job type-checks the TypeScript sources with ``tsc --noEmit``, ch
      - ``next/client/entries/intent.ts``
      - Named by the router, which loads it once the page is idle, for the prefetch of links and layers and the active-link pass.
 
-The job then enforces a gzip budget on every bundle, each set in the budget step of ``.github/workflows/ci.yml``.
-That budget check runs in continuous integration only.
+The job then enforces a gzip budget on every bundle, each set in ``next/client/budget.mjs``.
+``make budget-js`` runs the same check on the bundles built last.
+It compresses with the zlib of Node, because the ``gzip`` of macOS and of Linux give different sizes for one file.
 The job finishes with the vitest run and its coverage thresholds.
 
 Growth of the core file past its budget calls for a lazily loaded chunk first, and the core budget is raised only for code that a page without any chunk needs.

@@ -43,8 +43,8 @@ _LIVENESS_ENTRIES = 65_536
 _DENIALS: Final = (PermissionDenied, PermissionError, Http404, ObjectDoesNotExist)
 """What an authorizer raises to refuse, read before a silence as one is an `OSError`."""
 
-_SILENCE: Final = (DatabaseError, InterfaceError, OSError)
-"""What a database, a network or a deadline raises, a `TimeoutError` as an `OSError`."""
+_UNHEARD: Final = (UnansweredError, DatabaseError, InterfaceError, OSError)
+"""What a store, a network or a deadline raises, a `TimeoutError` as an `OSError`."""
 
 _UNANSWERED: Final = "No store answered an access recheck that no earlier grant covers."
 _STANDS: Final = (
@@ -303,13 +303,14 @@ class AccessCheck:
         if not self._due():
             return self._verdict
         try:
-            with self._enduring():
-                live = None
-                if self._session_key is not None:
-                    with _reading():
-                        live = liveness.load(self._request(self._session_key))
-                    self._follow(live)
-                self._settle(self._judge(live))
+            live = None
+            if self._session_key is not None:
+                with _reading():
+                    live = liveness.load(self._request(self._session_key))
+                self._follow(live)
+            self._settle(self._judge(live))
+        except _UNHEARD as error:
+            self._endure(error)
         finally:
             return_connections()
         return self._verdict
@@ -325,9 +326,11 @@ class AccessCheck:
             return self._record(Access.GRANTED)
         async with self._rechecking:
             if self._due():
-                with self._enduring():
+                try:
                     async with within(_patience(self._interval)):
                         self._settle(await self._ajudge())
+                except _UNHEARD as error:
+                    self._endure(error)
             return self._verdict
 
     async def _ajudge(self) -> _Judged:
@@ -348,38 +351,25 @@ class AccessCheck:
             return judged
         return await worker_pool.run(self._ask, judged)
 
-    @contextmanager
-    def _enduring(self) -> Generator[None]:
+    def _endure(self, error: Exception) -> None:
         """Let the last grant stand for one interval over a recheck nothing answered.
 
-        Without a grant, past the session's deadline or after another silence it raises,
-        so an outage admits nobody and keeps a revoked visitor for an interval only.
-        """
-        try:
-            yield
-        except UnansweredError as error:
-            if not self._outlasted(error):
-                raise
-        except _SILENCE as error:
-            if not self._outlasted(error):
-                raise UnansweredError(_UNANSWERED) from error
-
-    def _outlasted(self, error: Exception) -> bool:
-        """Log a silence and record it under a grant still standing, false for none.
-
-        The first check of a stream finds none, as its verdict was never evaluated.
+        A first check, a passed session deadline or another silence before it raises, so
+        an outage admits nobody and keeps a revoked visitor for an interval only.
         """
         deadline = self._expires_at
         if (
-            self._verdict is not Access.GRANTED
-            or self._due_at == -math.inf
-            or (deadline is not None and self._now() >= deadline)
+            self._verdict is Access.GRANTED
+            and self._due_at != -math.inf
+            and (deadline is None or self._now() < deadline)
         ):
-            _failures.emit(logging.WARNING, "unanswered", _UNANSWERED, (), error)
-            return False
-        _failures.emit(logging.WARNING, "stands", _STANDS, (), error)
-        self._record(Access.UNKNOWN)
-        return True
+            _failures.emit(logging.WARNING, "stands", _STANDS, (), error)
+            self._record(Access.UNKNOWN)
+            return
+        _failures.emit(logging.WARNING, "unanswered", _UNANSWERED, (), error)
+        if isinstance(error, UnansweredError):
+            raise error
+        raise UnansweredError(_UNANSWERED) from error
 
     def _request(self, key: str) -> _Request:
         """Ask for a fresh read when the session's own deadline made the check due."""

@@ -1,4 +1,4 @@
-.PHONY: help install test bench bench-codspeed bench-simulation test-compat lint format type-check clean build docs docs-lint docs-serve docs-clean docs-linkcheck install-js build-js test-js test-js-coverage lint-js format-js format-js-check type-check-js test-examples build-examples test-examples-e2e ci pre-commit-install pre-commit-run dev-setup
+.PHONY: help install test bench bench-codspeed bench-simulation test-compat lint format type-check clean build docs docs-lint docs-serve docs-clean docs-linkcheck install-js build-js budget-js test-js test-js-coverage lint-js format-js format-js-check type-check-js test-examples build-examples test-examples-e2e ci pre-commit-install pre-commit-run dev-setup
 
 # Allow CI to point at a prebuilt venv's pytest (bypassing `uv run` and its sync step)
 PYTEST ?= uv run pytest
@@ -48,6 +48,7 @@ help: # show this help message
 	@echo "  docs-clean      - clean documentation build"
 	@echo "  install-js      - install JS toolchain via npm ci"
 	@echo "  build-js        - compile the runtime and its lazy chunks to next*.min.js via esbuild"
+	@echo "  budget-js       - check the gzip budget of every built bundle"
 	@echo "  test-js         - run JavaScript unit tests with vitest"
 	@echo "  test-js-coverage - run JavaScript unit tests with the v8 coverage gate"
 	@echo "  lint-js         - lint TypeScript files with ESLint"
@@ -60,6 +61,9 @@ install-js: # install JS toolchain via npm ci
 
 build-js: install-js # compile next/client/next.ts and the next/client/entries chunks via esbuild
 	npm run build:next
+
+budget-js: # check the gzip budget of every built bundle
+	npm run budget:next
 
 test-js: # run JavaScript unit tests with vitest
 	npm run test:js
@@ -230,10 +234,11 @@ pre-commit-install: # install pre-commit hooks
 pre-commit-run: # run pre-commit on all files
 	uv run pre-commit run --all-files
 
-ci: # run the core CI checks locally with 100% coverage (docs, security, and the bundle-size budget run only in GitHub Actions)
+ci: # run the core CI checks locally with 100% coverage (docs and security run only in GitHub Actions)
 	make lint
 	make type-check
 	make build-js
+	make budget-js
 	make lint-js
 	make format-js-check
 	make type-check-js

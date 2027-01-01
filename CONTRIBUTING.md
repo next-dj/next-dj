@@ -122,6 +122,7 @@ Tests mirror this layout:
 | Command | Purpose |
 | --- | --- |
 | `make build-js` | Bundle `next/client/next.ts` → `next/static/next/next.min.js` via esbuild. |
+| `make budget-js` | Check the gzip size of every built bundle against [next/client/budget.mjs](next/client/budget.mjs). |
 | `make build` | `uv build`, wheel and sdist. Invokes [build_hooks.py](build_hooks.py), which shells out to `npm ci && npm run build:next` so the packaged artifact contains a fresh `next.min.js`. Set `NEXT_DJ_SKIP_JS_BUILD=1` to skip npm when the bundles are already built, as CI does; the build still fails when any bundle is missing. |
 
 ### Docs and hooks
@@ -134,7 +135,7 @@ Tests mirror this layout:
 
 ### Before a PR
 
-Run **`make ci`**. It runs, in order: `lint`, `type-check`, `build-js`, `lint-js`, `format-js-check`, `type-check-js`, `test-js-coverage`, `test`, `test-examples`, `test-compat`.
+Run **`make ci`**. It runs, in order: `lint`, `type-check`, `build-js`, `budget-js`, `lint-js`, `format-js-check`, `type-check-js`, `test-js-coverage`, `test`, `test-examples`, `test-compat`.
 
 ### CI vs local `make ci`
 
