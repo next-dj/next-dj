@@ -15,12 +15,14 @@ import {
   ATTR_ADOPTED,
   ATTR_BOUNDARY,
   ATTR_KEY,
+  ATTR_RECORD,
   ATTR_MORPH_EVENTS,
   ATTR_ZONE,
   CSRF_FIELD,
   LAYER,
   WITHIN,
   asString,
+  formName,
   holding,
   isRecord,
   matching,
@@ -254,7 +256,12 @@ export interface AssetBridge {
   loadJs(manifest: readonly Asset[]): void;
   stale(version: string): boolean;
   /** Load the page of another release, false where the loop guard keeps this one. */
-  renew(version: string, zones?: string[], load?: Act["refuse"]): boolean;
+  renew: (
+    version: string,
+    zones?: string[],
+    asked?: boolean,
+    load?: Act["refuse"],
+  ) => boolean;
 }
 
 /** A mount callback run over every inserted subtree, the DOMContentLoaded stand-in. */
@@ -303,6 +310,8 @@ interface ApplyState extends ApplyOptions {
 export interface ApplyOptions {
   snapshot?: number | undefined;
   key?: string | null | undefined;
+  // The element that sent the request, whose place the form of another record may have.
+  from?: Element | undefined;
   // The place of the answer among the others, which says what it may still write and is
   // told what it wrote ahead of the mount, whose requests are younger. Absent for a push,
   // which has no order.
@@ -715,9 +724,10 @@ export class Applier {
         };
       },
     } satisfies BeforeApply;
-    // A version mismatch loads the page instead of an apply, once per version.
+    // A version mismatch loads the page instead of an apply.
     let leaving: boolean | undefined;
-    if (mismatch) leaving = assets.renew(envelope.version, zones, options.load);
+    if (mismatch)
+      leaving = assets.renew(envelope.version, zones, !!options.leads, options.load);
     else {
       for (const hook of this.#deps.hooks.before) hook(detail);
       options.inspect?.(detail);
@@ -1014,22 +1024,32 @@ export class Applier {
   }
 
   // A repeated form shares one action uid across rows, so the key of the request picks
-  // the submitted row. A form with another key is another row, one without any is the
-  // only instance. A keyless request takes the first uid match.
+  // the submitted row. A form with another key or a record of its own is another row, one
+  // without either is the only instance. A form without a key goes by its record, or by
+  // having none, and a request of no form takes the first uid match.
   // In the live document a form is looked up on the page of the sender alone, as its twin
   // on another page is a form nobody submitted. The parsed extract document holds no
   // layers, so it keeps the plain lookup.
   #resolveForm(root: Document, uid: string, state: ApplyState): Element | null {
-    const { key, page, closes } = state;
-    const find = (instance = ""): Element | null => {
-      const selector = holding(ATTR_ACTION, uid) + instance;
-      return root === this.#document
-        ? this.#deps.layers().resolveSelector(selector, page, !closes)
-        : root.querySelector(selector);
-    };
-    return typeof key === "string"
-      ? (find(holding(ATTR_KEY, key)) ?? find(`:not([${ATTR_KEY}])`))
-      : find();
+    const { key, from, page, closes } = state;
+    const live = root === this.#document;
+    const form = holding(ATTR_ACTION, uid);
+    const at = (name: string): Element | null =>
+      live
+        ? this.#deps.layers().resolveSelector(form + name, page, !closes)
+        : root.querySelector(form + name);
+    const bare = `:not([${ATTR_KEY}])`;
+    const nameless = `${bare}:not([${ATTR_RECORD}])`;
+    if (typeof key === "string") return at(holding(ATTR_KEY, key)) ?? at(nameless);
+    if (!page || !from?.matches(form)) return at("");
+    const record = formName(from);
+    const own = at(record ? bare + holding(ATTR_RECORD, record) : nameless);
+    if (own || live) return own;
+    // The record may be made or gone by now, so the one form the page did not show stands
+    // in. Of several nothing tells which, and a wrong one would take the next text.
+    const shown = matching(page, form).map(formName);
+    const fresh = matching(root, form).filter((el) => !shown.includes(formName(el)));
+    return fresh[1] ? null : (fresh[0] ?? null);
   }
 
   // Rotate the CSRF token in every form of the document so unmorphed forms do
@@ -1053,7 +1073,7 @@ export class Applier {
 // Any spelling but "id" keys the default way, so a malformed wire value degrades to the
 // documented default rather than losing every match.
 function keyOf(el: Element, mode?: DedupeMode): string | null {
-  const raw = el.getAttribute("id") ?? "";
+  const raw = el.getAttribute("id");
   const id = raw === "" ? null : raw;
   if (mode === "id") return id;
   return el.getAttribute(ATTR_KEY) ?? id;

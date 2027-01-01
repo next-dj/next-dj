@@ -780,7 +780,20 @@ def test_hints_name_the_kept_headers() -> None:
         frozenset({"content-type", "accept", "x-requested-with"}),
         ("x-next-",),
         "x-xsrf-token",
+        repeats=False,
     )
+
+
+@pytest.mark.parametrize(
+    ("cache", "repeats"), [("locmem.LocMemCache", False), ("db.DatabaseCache", True)]
+)
+def test_hints_allow_a_repeat_once_every_process_shares_the_form_numbers(
+    cache: str, *, repeats: bool
+) -> None:
+    held = {"BACKEND": f"django.core.cache.backends.{cache}", "LOCATION": "held"}
+    with override_settings(CACHES={"default": held}):
+        hints = DjangoTunnel(_plain_app, websocket_scope(), _limits()).hints()
+    assert hints.repeats is repeats
 
 
 async def test_subclass_may_admit_more_cookies() -> None:
@@ -1080,6 +1093,7 @@ async def test_hello_carries_the_limits_of_a_custom_tunnel(
         "headers": [],
         "prefixes": [],
         "csrf": None,
+        "repeats": False,
     }
 
 

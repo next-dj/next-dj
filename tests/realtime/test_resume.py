@@ -1,4 +1,5 @@
 import asyncio
+import json
 import secrets
 from collections.abc import Callable
 
@@ -131,6 +132,52 @@ def test_multi_topic_stream_ignores_last_event_id(
     )
     assert stream._cursors == {}
     assert _trace(_items(stream, broker, 1)) == [("hello", 3)]
+
+
+def _asked(mode: str, **headers: str) -> TopicStream:
+    factory = AsyncRequestFactory() if mode == "async" else RequestFactory()
+    named = {name.replace("_", "-"): value for name, value in headers.items()}
+    request = factory.get("/polls/stream/", headers=named)
+    return TopicStream(request, "poll:1", "poll:2", heartbeat_seconds=0.01)
+
+
+def test_a_multi_topic_stream_resumes_from_the_cursor_header(
+    mode: str, broker: BrokerBackend
+) -> None:
+    first = published(broker, 3, "poll:1")
+    second = published(broker, 1, "poll:2")
+    cursor = {
+        "poll:1": {"epoch": first, "seq": 1},
+        "poll:2": {"epoch": second, "seq": 1},
+        "poll:3": {"epoch": first, "seq": 0},
+    }
+    stream = _asked(mode, X_Next_Cursor=json.dumps(cursor))
+    assert _trace(_items(stream, broker, 3)) == [2, 3, ("hello", 3)]
+
+
+@pytest.mark.parametrize("cursor", ["{", '{"poll:1":{"seq":1}}', '{"poll:1":1}'])
+def test_an_unusable_cursor_header_resumes_from_nothing(
+    mode: str, broker: BrokerBackend, cursor: str
+) -> None:
+    published(broker, 3, "poll:1")
+    stream = _asked(mode, X_Next_Cursor=cursor)
+    assert _trace(_items(stream, broker, 1)) == [("hello", 3)]
+
+
+@pytest.mark.parametrize(("cursor", "seqs"), [("{", [3]), ("{cursor}", [2, 3])])
+def test_the_cursor_header_goes_before_a_last_event_id_unless_malformed(
+    broker: BrokerBackend, cursor: str, seqs: list[int]
+) -> None:
+    epoch = published(broker, 3, "poll:1")
+    position = json.dumps({"poll:1": {"epoch": epoch, "seq": 1}})
+    headers = {
+        "Last-Event-ID": f"{epoch}:2",
+        "X-Next-Cursor": position if cursor == "{cursor}" else cursor,
+    }
+    request = RequestFactory().get("/", headers=headers)
+    stream = TopicStream(request, "poll:1", heartbeat_seconds=0.01)
+    items = _items(stream, broker, len(seqs) + 1)
+    assert _trace(items) == [*seqs, ("hello", 3)]
 
 
 def test_single_topic_sse_frames_carry_the_epoch_and_seq_as_id(

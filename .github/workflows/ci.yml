@@ -26,7 +26,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: 24
+        node-version-file: .nvmrc
         cache: 'npm'
     - name: Install Node dependencies
       run: npm ci
@@ -172,7 +172,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: 24
+        node-version-file: .nvmrc
         cache: 'npm'
     - name: Install Node dependencies
       run: npm ci
@@ -185,19 +185,7 @@ jobs:
     - name: Build the runtime and its lazy chunks
       run: npm run build:next
     - name: Check the gzip budget of the runtime and each lazy chunk
-      run: |
-        status=0
-        for entry in next:23040 next.scripts:3584 next.stream:4096 next.ws:4096 next.csrf:768 next.zones:1856 next.dev:2048 next.forms:1536 next.layers:2976 next.boundaries:4480 next.reload:2048 next.more:2048 next.router:10752 next.intent:5248; do
-          name="${entry%%:*}.min.js"
-          budget="${entry##*:}"
-          bytes=$(gzip -nc "next/static/next/${name}" | wc -c)
-          echo "${name}: ${bytes} bytes gzip (budget ${budget} bytes)"
-          if [ "$bytes" -gt "$budget" ]; then
-            echo "::error::${name} (${bytes} bytes gzip) exceeds its gzip budget (${budget} bytes)"
-            status=1
-          fi
-        done
-        exit "$status"
+      run: npm run budget:next
     - name: Run JavaScript unit tests with coverage
       run: npm run test:js:coverage
 

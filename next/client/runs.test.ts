@@ -71,19 +71,21 @@ describe("the number of a form", () => {
     sent = [];
     loads = [];
     clock = manualPollClock();
-    partial = createPartial({
-      ...chunkModules,
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-    }).partial;
-    partial._configure({
-      document,
-      clock,
-      visibility: manualVisibility(),
-      navigate: (href) => void loads.push(href),
-      dialog: markingDialog,
-      fetch: heldFetch(sent),
-    });
+    partial = createPartial(
+      {
+        ...chunkModules,
+        dispatch: () => undefined,
+        mergeContext: () => undefined,
+      },
+      {
+        document,
+        clock,
+        visibility: manualVisibility(),
+        navigate: (href) => void loads.push(href),
+        dialog: markingDialog,
+        fetch: heldFetch(sent),
+      },
+    ).partial;
     partial.ready();
   });
 
@@ -330,8 +332,7 @@ describe("the number of a form", () => {
       show(form());
       await send();
       await last().reply(200, VISIT);
-      const now = performance.now();
-      vi.spyOn(performance, "now").mockReturnValue(now + REQUEST_TIMEOUT_MS);
+      clock.setNow(REQUEST_TIMEOUT_MS);
       await send();
       expect(runs()[1]).not.toBe(SHOWN);
       expect(runs()[1]).toMatch(SHAPE);
@@ -408,6 +409,14 @@ describe("the number of a form", () => {
     expect(runs()).toEqual([SHOWN, SHOWN]);
   });
 
+  it("shares its lock with a request of a script that names the action", async () => {
+    show(form());
+    await send();
+    const post = { url: ACTION, method: "POST", uid: "u" };
+    expect(await partial.fetch(post)).toMatchObject({ status: "dropped" });
+    expect(sent).toHaveLength(1);
+  });
+
   it("carries the ops of a repeat turned away and sends it again", async () => {
     show(form());
     await send();
@@ -450,6 +459,63 @@ describe("the number of a form", () => {
     await last().reply(200);
     await send("a");
     expect(runs()).toEqual([SHOWN, FRESH, SHOWN]);
+  });
+
+  it("belongs to the form of one record, which another one takes no part of", async () => {
+    const of = (id: string, run: string): string =>
+      form({ id, run, attrs: `data-next-record="${id}"` });
+    show(of("a", SHOWN));
+    await send("a");
+    await last().reply(502, {}, HTML);
+    show(of("b", FRESH));
+    await send("b");
+    expect(runs()).toEqual([SHOWN, FRESH]);
+  });
+
+  it("goes out for two records of one action side by side", async () => {
+    const of = (id: string, run: string): string =>
+      form({ id, run, attrs: `data-next-record="${id}"` });
+    show(of("a", SHOWN) + of("b", FRESH));
+    await send("a");
+    await send("b");
+    await send("a");
+    expect(runs()).toEqual([SHOWN, FRESH]);
+  });
+
+  it("belongs to the key alone where the form has one, as its lock does", async () => {
+    const key = 'data-next-key="mon"';
+    show(form({ attrs: `${key} data-next-record="a"` }));
+    await send();
+    show(form({ run: FRESH, attrs: key }));
+    await send();
+    expect(sent).toHaveLength(1);
+    await last().fail(new TypeError("offline"));
+    await send();
+    expect(runs()).toEqual([SHOWN, SHOWN]);
+  });
+
+  describe("of a form whose buttons name actions of their own", () => {
+    const button = (id: string, action: string): string =>
+      `<button id="${id}" formaction="${action}"></button>`;
+    const fields = button("go", ACTION) + button("more", "/_next/form/other/");
+    const pressed = (id: string): Promise<void> =>
+      send("f", document.querySelector<HTMLElement>(`#${id}`)!);
+
+    it("goes out once for a press of each", async () => {
+      show(form({ fields }));
+      await pressed("go");
+      await pressed("more");
+      expect(sent.map(({ get }) => get)).toEqual([`POST ${ACTION}`]);
+    });
+
+    it("goes out again with the other button after a lost send", async () => {
+      show(form({ fields }));
+      await pressed("go");
+      await last().fail(new TypeError("offline"));
+      await pressed("more");
+      expect(sent[1]!.get).toBe("POST /_next/form/other/");
+      expect(runs()).toEqual([SHOWN, SHOWN]);
+    });
   });
 
   it("passes to the other of two forms without a key, as their lock does", async () => {

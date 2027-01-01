@@ -1,5 +1,6 @@
 import copy
 import pickle
+import secrets
 from contextlib import suppress
 from importlib import import_module
 from typing import Any, ClassVar, cast
@@ -42,12 +43,14 @@ from next.forms.checks import (
 )
 from next.forms.manager import form_action_manager
 from next.forms.registration import registration_diagnostics
+from next.forms.runs import NUMBER_FIELD_NAME, CacheFormRunBackend
 from next.forms.transport import (
     DISPATCHED_SCOPE_KEY,
     MISDIRECTED,
     ROTATION,
     TRANSPORT_HEADER,
     TRANSPORT_SCOPE_KEY,
+    UNGUARDED,
     DispatchMark,
     SessionPin,
     Transport,
@@ -60,6 +63,7 @@ from next.forms.transport import (
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.identity import SessionView
 from tests.support import check_ids
+from tests.support.errors import fail_call
 
 
 @action("socket_vote", transport="any", public=True)
@@ -617,9 +621,9 @@ def socket_replace_session(request: HttpRequest) -> HttpResponse:
 
 
 def _tunneled_request(
-    name: str, *, saved: bool = False
+    name: str, /, *, saved: bool = False, **posted: str
 ) -> tuple[HttpRequest, HttpResponseBase]:
-    request = RequestFactory().post("/", {ORIGIN_FIELD_NAME: "/"})
+    request = RequestFactory().post("/", {ORIGIN_FIELD_NAME: "/", **posted})
     request.scope = {TRANSPORT_SCOPE_KEY: "ws"}
     request.session = import_module(settings.SESSION_ENGINE).SessionStore()
     if saved:
@@ -630,6 +634,21 @@ def _tunneled_request(
 
 def _tunneled(name: str) -> HttpResponseBase:
     return _tunneled_request(name)[1]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("shared", [True, False], ids=["shared", "of-one-process"])
+@pytest.mark.parametrize("name", ["socket_vote", "socket_wizard"])
+def test_a_store_away_refuses_a_tunneled_send_it_promised_to_guard(
+    monkeypatch: pytest.MonkeyPatch, name: str, *, shared: bool
+) -> None:
+    monkeypatch.setattr(CacheFormRunBackend, "shared", shared)
+    monkeypatch.setattr(CacheFormRunBackend, "claim", fail_call)
+    number = {NUMBER_FIELD_NAME: secrets.token_hex(16)}
+    response = _tunneled_request(name, name="ada", **number)[1]
+    refused = (response.status_code, response[TRANSPORT_HEADER])
+    assert (refused == (MISDIRECTED, UNGUARDED)) is shared
+    assert refused[1] == (UNGUARDED if shared else "any")
 
 
 @pytest.mark.django_db(transaction=True)

@@ -69,16 +69,28 @@ These keys are absent from ordinary HTTP response bodies and are not fields of `
    * - ``next-hello``
      - ``protocol: 2``, ``server_time``, ``topics`` mapping each topic name to ``{"epoch": ..., "seq": ...}``, and the supported ``transports``.
        It is sent once the broker subscription is live.
+       A WebSocket ``hello`` carries further keys, see :doc:`/content/ref/realtime`.
    * - ``next-skip``
      - ``topic``, ``epoch``, and ``seq`` acknowledge a message suppressed by a subscriber transform.
    * - ``next-end``
      - ``code``, ``"auth"`` when the topic authorizer denied a grant.
-       The client closes the stream and does not reconnect it.
+       The client closes the stream, see :ref:`ref-client-stream-refused`.
        A revoked session sends no ``next-end``, so the reconnect goes through the page guard again.
        Only an SSE stream carries it.
-       A WebSocket sends no end frame, and a denied grant there closes the socket with ``4403`` after an ``error`` frame, which sends that stream to SSE for good.
+       A WebSocket sends no end frame, and a denied grant there closes the socket with ``4403`` after an ``error`` frame, which sends that stream to SSE until the tab is shown again.
    * - ``next-patches``
      - The ordinary envelope plus ``server_time``, and on topic streams ``topic``, ``epoch``, and ``seq``.
+
+A ``retry:`` line names the milliseconds within which a reader returns after the stream ends.
+Every stream opens with one that holds ``SSE.RETRY_MS``.
+A ``TopicStream`` that ends because the broker fails or an access recheck gets no answer writes a last one, which holds ``REALTIME['CONNECTIONS']['RECONNECT']``, and ends without ``next-end``.
+The client runtime draws a random time under that bound, see :ref:`ref-client-stream-returns`.
+
+A response header ``X-Next-Heartbeat`` names the seconds a stream is silent for at most, so a reader can tell a dead connection from a quiet one.
+``TopicStream`` sends it, and so does a ``PatchEventStream`` with an async source.
+A sync source may block for as long as it likes, so its stream sends no such header.
+
+A ``204`` or a ``4xx`` other than ``429`` to the request of a stream closes it, see :ref:`ref-client-stream-refused`.
 
 The control frames are compact JSON in this fixed schema whatever protocol backend is installed.
 A WebSocket carries the hello, skip, and patches frames as JSON objects with a ``type`` of ``hello``, ``skip``, or ``patches``, see :doc:`/content/ref/realtime`.
@@ -286,7 +298,7 @@ A stream with containers on several pages changes a zone on the page of the last
 A ``layer.open`` with a zone and no ``href`` puts its layer before all of these for the later operations of the same envelope on that zone and on the zones inside the layer, so they fill the modal and not a zone of the same name on the page.
 A layer opened by a script or by an earlier answer has no such precedence, so the answer to an element of the page fills the zone of the page.
 Once the promise of ``Next.partial.layers.open`` has resolved, a script fills its layer with a submission without ``from``, or with a request whose ``from`` is an element of the layer.
-When the request carries the ``data-next-key`` of its form, the target is the form with that key, else a form without a key, and never a form with another key.
+When the request carries the ``data-next-key`` of its form, the target is the form with that key, else a form with neither a key nor a ``data-next-record``, and never a form of another key or record.
 ``boundary`` and ``css`` search the whole document.
 An operation whose target is found nowhere changes nothing, and the rest of the envelope applies.
 
@@ -422,13 +434,19 @@ A target off that origin is refused before any request leaves, with a ``partial:
    * - ``X-Next-Protocol``
      - Every request
      - The wire protocol the runtime speaks, ``PROTOCOL`` of ``next.partial.stream``.
-       A zone request naming another answers an empty ``409``, and a hello frame or a ``$protocol`` payload naming another makes the runtime reload the page once.
+       A zone request naming another answers an empty ``409``, and a hello frame or a ``$protocol`` payload naming another makes the runtime load the page again under :ref:`the loop guard <ref-partial-protocol-loop-guard>`.
    * - ``X-Next-Request-Id``
      - Every non-abortable mutation
      - The ring id used to suppress an SSE echo.
    * - ``X-Next-Transport: ws``
      - The GET of a stream URL while WebSockets are enabled
      - Asks for a socket ticket in place of the stream, sent with ``Accept: application/json``, see :ref:`topics-realtime-tunnel` and :doc:`/content/ref/realtime`.
+   * - ``X-Next-Cursor``
+     - The GET of a stream URL that resumes from known positions
+     - The ``last_seq`` object of a ``sub`` frame as JSON, at most 4096 characters, which a ``TopicStream`` replays from, see :doc:`/content/ref/realtime`.
+   * - ``X-Next-Repeat: 1``
+     - A form post the runtime sends once more without a press
+     - The server does not run the action when nothing tells this copy from a first send, and answers ``503``, see :ref:`topics-forms-actions-repeats`.
    * - ``X-Next-Origin``
      - The open GET of a layer, and a mutation sent from inside it, by a form or by a script whose ``from`` sits there.
      - The path and query string of the page that hosts a layer.
@@ -465,7 +483,7 @@ Server to client.
      - Every response from a zone-capable URL
      - The request headers a shared cache keys the response on, listed per response kind in :ref:`topics-partial-rendering-reference-vary`.
    * - ``X-Next-Version``
-     - Every envelope
+     - Every envelope, and the ``409`` of a zone GET
      - The current asset version.
    * - ``X-Next-Form: invalid``
      - An invalid form
@@ -476,9 +494,12 @@ Server to client.
    * - ``X-Next-Action``
      - An invalid form
      - The uid of the failed action.
+   * - ``X-Next-Heartbeat``
+     - A ``TopicStream``, and a ``PatchEventStream`` with an async source
+     - The seconds the stream is silent for at most.
    * - ``X-Next-Transport``
      - A tunneled request, and a reply of an action declared ``transport="any"``
-     - ``http`` on a ``421`` refusal of an action that answers over HTTP only, ``any`` on the reply of an opted-in action, and ``session`` on a ``421`` for an action that rotated or flushed the session, see :ref:`topics-forms-actions-transport`.
+     - ``http`` on a ``421`` refusal of an action that answers over HTTP only, ``any`` on the reply of an opted-in action, ``session`` on a ``421`` for an action that rotated or flushed the session, and ``unguarded`` on a ``421`` for a form whose number the shared run store failed to claim, see :ref:`topics-forms-actions-transport`.
 
 The ``X-Next-Router`` directives are in :doc:`router`, and the ``X-Next-Reload`` answers of a boundary reload are in :ref:`topics-boundaries-loading`.
 
@@ -563,11 +584,13 @@ Status codes
      - The request named a form uid the action registry does not hold, or the page answered a zone GET with 404, such as a ``DObject`` row outside the scope.
        `What a refusal does`_ states the reaction of the runtime.
    * - 409
-     - A version mismatch on a safe method, with an empty body.
-       The runtime fully visits the URL the request was made against, which is the page that owns the zone rather than whatever the address bar holds.
-       The visit waits for the actions of the visitor, and a router navigation that lands in the meantime drops it.
+     - A version mismatch on a safe method, with an empty body and the version of the server in ``X-Next-Version``.
+       For a GET the visitor asked for the runtime fully visits its URL, and for a poll, a refresh, and a deferred zone it loads the page on screen, as for a stream message of another release.
+       A page that stays loads later under the timer of :ref:`the loop guard <ref-partial-protocol-loop-guard>`, so a poll refused again meanwhile loads nothing and fires no further event.
+       Without the header the runtime visits the URL of the request for every GET and starts no timer.
+       The load waits for the actions of the visitor, and a router navigation that lands in the meantime drops it.
        A mutation always runs.
-       The version mismatch then travels in the envelope version, and the client applies none of the envelope and reloads the page once under the loop guard, as background work.
+       The version mismatch then travels in the envelope version, and the client applies none of the envelope and loads the page again under the loop guard, as background work.
        An envelope that holds a ``visit`` performs that ``visit`` alone, since the page it opens brings the new version along.
    * - 409 with an envelope
      - A repeat of a form whose first press is still under way, with ``X-Next-Form: running`` and ``Retry-After``, see :ref:`topics-forms-actions-repeats`.
@@ -575,14 +598,17 @@ Status codes
        The runtime applies them and ends the submission with the status ``error``.
        The header has it send the next press under the same number, which a 409 of the action itself does not.
    * - 421
-     - A tunneled request to an action that answers over HTTP only, or one that rotated or flushed the session.
-       For the first nothing ran, and the client repeats the request over ``fetch``.
-       For the second the runtime reloads the page, see :ref:`topics-forms-actions-transport`.
+     - A tunneled request to an action that answers over HTTP only, a tunneled form whose number the shared run store failed to claim, or a tunneled action that rotated or flushed the session.
+       For the first two nothing ran, and the client repeats the request over ``fetch``.
+       For the last the runtime reloads the page, see :ref:`topics-forms-actions-transport`.
    * - 429
      - An overload, such as a zone read ``ROUTER["SHED"]`` sheds, with ``Retry-After``.
        The page stays, and every poll, refresh, and prefetch waits for that time, five minutes at most, and a random extra on top.
        An answer that names no time brings a random pause that grows with each overload in a row up to five minutes.
        A ``503`` holds them back the same way.
+   * - 503 to a marked repeat
+     - A post with ``X-Next-Repeat: 1`` that carries no form number or wizard pass, or whose number the run store failed to claim.
+       The action did not run.
    * - 5xx
      - No envelope.
        The runtime swaps nothing, fires ``partial:error``, and leaves the page in place.
@@ -651,6 +677,20 @@ The guard records the cause of each load in ``sessionStorage``, the address for 
 A component deferred with ``load`` asks again on the freshly loaded page, so an expired session, a WAF stub, or a maintenance page that keeps answering non-envelope would otherwise loop the navigation.
 The same cause on the page its load produced degrades to a ``partial:error`` of kind ``network`` for a non-envelope or a ``visit`` and of kind ``asset`` for a version, and leaves the page in place.
 A refused cause is handed to the next page as well, so a fault that lasts costs one navigation, while a page the cause spares hands on nothing.
+A cause with an address waits for the visitor from there on, so a maintenance page never reloads on a timer.
+
+A version mismatch or another release also starts one timer for the page, as a rolling deploy ends by itself, and that timer loads the page past the guard.
+The first pause takes half a minute to a minute, each such load in a row doubles it up to half an hour, and the count travels in ``sessionStorage`` beside the causes.
+The count starts over on a page that lived for half an hour, after a load that needed no pause, and on a page no other release reached.
+On a page the guard keeps, the messages of the new release and the refused polls are dropped and only the first of them fires ``partial:error``, while each answer to an action of the visitor fires its own.
+
+The first load takes a text the visitor has typed and not sent, and only the later loads wait for one.
+When a pause ends, the page loads only while no action of the visitor is open, no other load began in that pause, and no field holds unsent work.
+Unsent work is a field the visitor touched since its form was last answered and that holds something else than its markup gave it, or one they touched in a form that was refused.
+A value a script or the browser put in a field, a hidden field, and a form with ``method="get"``, as a filter is, are none.
+Neither is a form the server has answered since its fields changed, whether or not the page could show the answer.
+Otherwise the page waits another pause, and the timer holds back no click, no navigation, and no other load.
+
 An unrelated cause navigates unless two forced loads in a row produced the page, so a chain between pages, or to an address that changes on every answer, stops after two hops.
 An address that answers a correct envelope again may be left for once more, and a browser whose ``sessionStorage`` is blocked or full makes none of the guarded loads.
 
@@ -1069,6 +1109,7 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
    * - ``data-next-zone``
      - Zone wrapper
      - The zone address, written by the ``{% zone %}`` and ``{% more %}`` tags.
+       The morph never pairs two zones whose names differ.
    * - ``data-next-defer``
      - Deferred component wrapper, infinite-scroll sentinel
      - ``load``, ``visible`` or ``manual``, the delivery mode of a component that renders on its own later request.
@@ -1102,6 +1143,7 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
    * - ``data-next-action``
      - ``<form>``
      - The action uid, written by ``{% form %}``, enables submit interception.
+       The morph never pairs two forms whose uids differ.
    * - ``data-next-transport``
      - ``<form>``
      - ``any``, written by ``{% form %}`` for an action declared ``transport="any"``.
@@ -1172,14 +1214,24 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
      - A confirmation prompt before the request.
    * - ``data-next-keep``
      - Any element
-     - The morph leaves the node untouched, paired by id when present and by position otherwise.
+     - The morph leaves the node untouched while the server renders a ``data-next-keep`` node of the same ``id`` and ``data-next-key``, and pairs with the first sibling keep node that carries neither when it carries neither itself.
        A ``refresh`` of the zone around it reaches no zone inside it, which takes a ``refresh`` of its own name.
        A deferred component inside it keeps its content and a request already on its way, see :ref:`topics-boundaries-loading-zone-reload`.
    * - ``data-next-key``
      - List rows, repeated ``<form>``, ``{% more %}`` sentinel
      - The match key for the morph and for ``append`` dedup, falling back to ``id``.
+       The morph never pairs two elements whose keys differ, or a keyed element with one without a key.
        On a repeated form it names the instance, written by the ``key=`` tag parameter, so a partial morph lands on the submitted form rather than the first.
        On a ``{% more %}`` sentinel it is the name of the zone that holds it, so a merge replaces the spent link.
+   * - ``data-next-record``
+     - ``<form>``
+     - A digest of the model and the primary key, written by ``{% form %}`` for a ``ModelForm`` bound to a saved instance or an inline formset of a saved parent, with or without ``key=``.
+       The morph never pairs the forms of two records, or a form that names a record with one that names none.
+       The form posts the name in ``_next_form_record``, and the answer keeps it for that form even where the posted fields chose another record, so the form on screen stays with its focus and text.
+       A form without ``data-next-key`` goes by its record for its answer, its lock, and its number, and a form with one goes by the key alone, whatever record it shows.
+       The answer to a form without a key lands only on the form of the same record, or on one without a record where its own form names none.
+       Where an answer with ``extract: true`` holds no such form, it brings the one form of the action that the page does not show, such as the form of the record a create form made.
+       With none or several of those the operation changes nothing and fires ``partial:error``.
    * - ``data-next-consented``
      - ``<template>``
      - The consent category whose grant reveals the inert body, written by ``{% #consented %}`` when the runtime decides consent, see :doc:`/content/topics/scripts/consent`.
@@ -1188,12 +1240,12 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
      - The name of a ``scripts.py`` script, written by the server on every script tag it renders, so the runtime never inserts the same script twice, see :doc:`/content/topics/scripts/declaring`.
    * - ``data-next-stream``
      - A container
-     - Subscribe to a patch stream at the URL, over WebSocket when the server enables it and over ``EventSource`` otherwise.
+     - Subscribe to a patch stream at the URL, over WebSocket when the server enables it and over SSE otherwise.
    * - ``data-next-busy``
      - Zone, boundary wrapper, layer opener, layer zone container
      - Written by the runtime while a request fills the element, and on the opener link during a layer open.
        ``aria-busy="true"`` stands beside it except on a zone a poll or a ``refresh`` reloads.
-       The submit double-click guard is the mutation lock held per page on screen, action, and ``data-next-key``, not this attribute.
+       The submit double-click guard is the mutation lock held per page on screen, action, and ``data-next-key`` or else ``data-next-record``, not this attribute.
    * - ``data-next-pending``
      - Action ``<form>``, its submit button
      - Written by the runtime while a submission is in flight, beside ``aria-busy="true"`` on the form, see :ref:`topics-forms-templates-submission-state`.
@@ -1235,7 +1287,7 @@ An ``AbortError`` never reaches this event.
    * - Kind
      - Cause
    * - ``{kind: "network", error, url?}``
-     - A fetch reject, a response body whose read fails after the headers arrived, a header name the browser refuses, a dropped stream connection, a ``next-end`` denial, whose code is the ``error``, a zone that still answers a non-envelope, or a background answer or a refused action that still leads to the same page, after the loop guard let one load through, or a target off the page's origin refused unsent.
+     - A fetch reject, a response body whose read fails after the headers arrived, a header name the browser refuses, a stream the server refused by a ``204``, a ``4xx`` other than ``429``, or a ``next-end`` frame, whose code is the ``error``, a zone that still answers a non-envelope, or a background answer or a refused action that still leads to the same page, after the loop guard let one load through, or a target off the page's origin refused unsent.
        ``url`` is present only on a refused target.
    * - ``{kind: "timeout", url, error}``
      - An HTTP request that outlived its deadline and was aborted, so a mutation may have committed.
@@ -1322,7 +1374,8 @@ The rest are ignored, multi-backend selection is not supported, and a list with 
      - The heartbeat period of a ``PatchEventStream`` with an async source and of every ``TopicStream``, ``None`` or a finite number of seconds above ``0``.
    * - ``SSE.RETRY_MS``
      - ``3000``
-     - The ``EventSource`` reconnect hint, ``None`` or an integer of milliseconds from ``0`` that is not a bool, where ``0`` asks the browser to reconnect at once.
+     - The ``retry`` value a stream opens with, the bound of the random pause a reader takes after the stream ends in order.
+       ``None`` or an integer of milliseconds from ``0`` that is not a bool, where ``0`` leaves no pause.
 
 ``SSE`` itself is a dict or ``None``, and ``None`` in either option takes the default.
 A wrong value raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first stream that reads it, and ``manage.py check`` reports it earlier as :checkcode:`next.partial.E021`.

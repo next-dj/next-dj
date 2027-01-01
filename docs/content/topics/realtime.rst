@@ -152,7 +152,7 @@ SSE and WebSocket
      - An importable ``authorize`` callback, and with the default :term:`binding <ticket binding>` a session engine that stores sessions on the server, as `The signed-cookie session engine`_ explains.
    * - Role
      - The fallback every stream keeps.
-     - Preferred when the process mounts it, with SSE taking over when negotiation or the socket fails.
+     - Preferred when the process mounts it, with SSE taking over when negotiation is refused or the socket keeps failing, see :ref:`ref-client-stream-returns`.
 
 The transports carry the same frames, apply the same access rules, and share one broker, so a page does not choose between them in code.
 
@@ -273,6 +273,19 @@ Each live connection also rechecks the session behind it.
 The session counts as revoked when it was deleted, flushed, rotated, logged out, or now loads a different or inactive user.
 A recheck runs when a broker message or a heartbeat arrives after the interval has elapsed.
 
+``authorize`` also refuses by raising ``PermissionDenied``, ``PermissionError``, ``Http404``, or ``ObjectDoesNotExist``, as a view does.
+A recheck that a database, a network, or a session store leaves without an answer is neither a grant nor a refusal.
+The last grant then stands for one more interval, so a short outage ends no stream and a revocation may take that much longer.
+A first check without an answer, a second one in a row, or one past the deadline of the session ends the stream and asks the client to return after a random delay.
+:doc:`/content/ref/realtime` lists which errors count as no answer.
+
+An SSE stream gives the database connections of its request back as it opens, so an open stream holds none of them.
+Under WSGI it gives back the connections of the request thread after each recheck too.
+A temporary table or a session setting that the view made before the stream opened is gone with the connection.
+A connection inside an ``atomic`` block stays.
+An async transform queries on the connection of the request, which the stream gives back after each message.
+A sync one under ASGI queries on a thread of ``WORKER_POOL``, whose connections follow ``CONN_MAX_AGE``.
+
 Revocation needs a session that was live when the stream opened.
 An anonymous request whose cookie names a session that no longer exists drops that binding at open and streams anonymously, so only the page guard and ``authorize`` decide.
 An authenticated request without a live session at open counts as revoked straight away.
@@ -289,14 +302,14 @@ How a denied stream ends
      - WebSocket
    * - ``authorize`` denies a topic
      - A terminal ``next-end`` frame whose data is ``{"code":"auth"}``.
-       The browser stops reconnecting that stream.
+       The client closes that stream, see :ref:`ref-client-stream-refused`.
      - The ``{"type":"error","code":"auth"}`` frame and close code ``4403``.
        The client falls back to SSE, where the same rules apply.
    * - The session is revoked
      - The stream ends without a frame.
-       The ``EventSource`` reconnects with the current cookie and the page guard decides, a ``403`` stopping it for good.
+       The client asks again with the current cookie and the page guard decides, a ``403`` closing the stream.
      - The ``{"type":"error","code":"auth"}`` frame and close code ``4401``.
-       The client negotiates once more and falls back to SSE when the close repeats.
+       The client negotiates a new ticket at once and falls back to SSE when the socket refuses that one too.
 
 .. _topics-realtime-tickets:
 
@@ -329,7 +342,7 @@ The signed-cookie session engine
 The signed-cookie session engine works with the default ticket binding only in part, and :checkcode:`next.realtime.W002` reports it.
 
 - A first visit without a session cookie cannot negotiate a ticket, since the engine has no session key before it saves one, and neither can a forged or expired signed cookie.
-  The negotiation answers ``503`` with ``session_unavailable`` and the client falls back to SSE after its retries.
+  The negotiation answers ``406`` with ``session_unavailable`` and the client falls back to SSE.
 - Any HTTP response that saves the session re-signs the cookie, so a ticket issued before that save no longer matches the handshake cookie.
   The socket closes with ``4401`` and the client continues over SSE.
 - A signed cookie stays valid after logout until ``SESSION_COOKIE_AGE`` passes, so logging out leaves an open socket running, and only a password change or an inactive user revokes its session.
@@ -370,6 +383,20 @@ A stream whose topic grant was denied ends with ``next-end``, described in `Acce
 
    {"topic": "room:42", "epoch": "9f2c41d07a3be851", "seq": 18}
 
+.. _topics-realtime-change-topics:
+
+Changing the topics of an open page
+-----------------------------------
+
+The URL in ``data-next-stream`` names the topics, so a page changes them by changing the URL, as a filter that picks another room does.
+A patch that morphs the container is enough, and a script that sets the attribute itself calls ``Next.partial.mount([container])`` after it.
+The runtime closes the old stream once no container names it and opens the new one.
+
+A container that stays on the same page path carries the position it reached to its next URL, over SSE and WebSocket alike.
+The new stream replays what the log holds after that position on each topic both streams carry, so an ``append`` does not repeat rows.
+A topic the old stream did not carry is read as on a first ``hello``, and a nonzero sequence requests the zones of the page.
+A container on another page takes no position along and starts from its own ``hello``.
+
 Delivery guarantees
 -------------------
 
@@ -390,6 +417,7 @@ The gap check runs before the client drops its own echo, so an echoed frame cann
 Each page view applies its own guards and cookies.
 A stream event is a hint that state may have changed, and the zone GET renders the current state.
 When the broker loses its connection, the stream ends without ``next-end``.
+The server spreads the returns of the subscribers over ``REALTIME['CONNECTIONS']['RECONNECT']``, with that bound in a last ``retry:`` line over SSE and with a random delay under it in a ``busy`` frame ahead of ``1013`` over a WebSocket.
 The browser reconnects, receives a fresh ``hello``, and resynchronises from it.
 
 If a broker loses a topic's whole record, epoch and counter together as an evicted Redis hash does, between the page render and the subscription, a publication made in that window can be missed until the next change.
@@ -493,8 +521,9 @@ A topic replays only when the log holds every message from the cursor to the cur
 A trimmed or expired log, a broker restart, and a new epoch replay nothing for that topic, and ``hello`` then shows the gap so the client resynchronises its zones.
 
 A WebSocket client sends its cursor in the ``sub`` frame on every reconnect.
-An SSE stream over one topic tags ``hello`` and each message and ``skip`` frame with an ``id`` that ``EventSource`` sends back as ``Last-Event-ID`` when it reconnects.
-An SSE stream over several topics carries no ``id`` and resumes through the resync alone.
+An SSE stream over one topic tags ``hello`` and each message and ``skip`` frame with an ``id`` that a reader sends back as ``Last-Event-ID`` when it returns.
+An SSE request may also name its cursor for every topic in the ``X-Next-Cursor`` header, as the client runtime does, and the header goes ahead of the ``id``.
+A stream over several topics carries no ``id``, so a reader without the header resumes through the resync alone.
 :doc:`/content/ref/realtime` describes the order, the id format, and the override points.
 
 An event is not state
@@ -511,7 +540,7 @@ Known limitations
 The browser client closes its streams while the tab is hidden and opens them again on return.
 A WebSocket closes after a brief drain, once the tunneled requests and acknowledged ``up`` frames already sent on it get their replies.
 A page loaded in a hidden tab opens its streams on the first show.
-Over SSE that is a new ``EventSource``, which sends no ``Last-Event-ID``, so nothing is replayed.
+A reopened stream names the position it reached, so the log replays what the tab missed where it still holds it.
 The ``hello`` of the reopened stream decides whether the zones are stale, and an unchanged position of a published topic sends no GET.
 A topic idle past ``REPLAY["TTL"]`` reads as never published, so its position cannot tell what a tab hidden for three seconds or more missed, and that tab re-fetches its zones.
 Content that changes without a publication does not refresh on return, and such a zone polls with ``poll=``.
@@ -627,6 +656,7 @@ Crashed connections
 ~~~~~~~~~~~~~~~~~~~
 
 An open connection refreshes its record once per heartbeat, and the record lives three heartbeat intervals unless an ``Attendance`` subclass sets another ``ttl_heartbeats``.
+A refresh the broker refuses is logged and leaves the stream open, and the next heartbeat tries again.
 A process that dies without a goodbye therefore drops out of the attendance after at most three intervals, 75 seconds at the default heartbeat.
 Any later join, refresh, or leave on the topic prunes the expired records and publishes the new snapshot.
 A read through ``presence(topic)`` never counts an expired record.
@@ -717,6 +747,7 @@ A pattern may not start with ``next:`` and a name is 1 to 100 topic characters.
 
 A synchronous handler runs on a thread pool of its own and may use the ORM.
 An asynchronous handler runs on the event loop.
+On a WebSocket the queries of every async handler and async transform share one thread and one database connection of the process, so a synchronous one is the better choice for code that queries.
 A handler returns nothing, and an exception it raises is logged and reaches the sender as a failed acknowledgment.
 The ``upstream_received`` signal fires before each handler runs, with the handler as its sender, and ``upstream_rejected`` fires for an event refused before a handler finished.
 ``stream_subscribed``, ``stream_unsubscribed``, and ``message_published`` report the life of every stream and publication, see :ref:`ref-signals-stream-lifecycle`.
@@ -746,7 +777,8 @@ What a handler may rely on
 An event reaches a handler only on a topic of the ticket that the page's own stream request issued, so a page cannot address a topic it was never granted.
 The ``authorize`` callback of the stream applies to upstream events too.
 Its recheck is throttled to once per heartbeat interval, so a revoked grant stops upstream events within one heartbeat.
-A failed recheck acknowledges the frame as ``denied`` and closes the socket like any other failed recheck.
+A refused recheck acknowledges the frame as ``denied`` and closes the socket like any other refusal.
+While the recheck gets no answer and the last grant stands, the frame is acknowledged as ``internal`` and reaches no handler.
 A handler still validates ``data`` and checks what the user may do, because the grant says only that the user may watch the topic.
 
 Each connection draws a token per frame from one bucket, and ``REALTIME["UPSTREAM"]`` sets the rate, the frame size, the handlers running at once, and the handler time, see the limits of :ref:`ref-realtime-protocol`.
@@ -890,6 +922,7 @@ On ``http_only`` the client fires ``partial:error`` of kind ``undelivered`` with
 A page the visitor has opened since stays, see :ref:`topics-router-browser-leads`.
 The event cannot be cancelled, and its listeners run before the reload.
 The other refusals that may follow a run, a dropped socket, and a client timeout fire ``undelivered`` without a reload, so a listener reads the state again rather than resending.
+A form whose answer a dropped socket lost goes out once more over ``fetch`` first where the store of the form numbers is shared, so its action runs once, see :ref:`ref-client-tunnel`.
 An action whose page must not reload keeps the default ``transport="http"``, and so do login and logout.
 For flashed messages, set ``MESSAGE_STORAGE`` to the session storage with a server-side session engine, and :checkcode:`next.forms.W014` flags a cookie-based storage next to an opted-in action.
 The signed-cookie engine rewrites its cookie on every session write, so a tunneled action that writes to the session ends in ``http_only`` there.
@@ -900,6 +933,7 @@ The client sends it over ``fetch`` and reconnects the socket with the fresh cook
 The client also reconnects after it mints a new CSRF token.
 A second ``stale`` on the reconnected socket makes the client stop tunneling on that connection.
 When the tunnel is off, the refusal is ``disabled``, and the client stops tunneling on that connection too.
+While the store of the form numbers is away, a socket that promised repeats refuses a form as ``unguarded``, and the client sends it over ``fetch``.
 Both refusals mean the action did not run.
 A ``403`` or ``404`` that a guard or the action raises arrives as the reply, as over HTTP, and is not repeated.
 The refusals ``http_only``, ``too_big``, ``timeout``, ``encoding``, and ``internal`` mean it may have.

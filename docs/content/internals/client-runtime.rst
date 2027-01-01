@@ -21,7 +21,7 @@ The build
 
 The runtime ``next.ts`` is the first entry and every file of ``next/client/entries/`` is another, so each lazy chunk is a bundle of its own.
 Every bundle carries one build id, a digest of the sources of ``next/client/`` and its ``entries/``, which esbuild defines as ``__BUILD__``.
-A chunk refuses to install into a runtime of another build and reloads the page once, so a browser cache that kept a chunk of an older release never mixes with a newer runtime.
+A chunk refuses to install into a runtime of another build and has the page load again, so a browser cache that kept a chunk of an older release never mixes with a newer runtime.
 Build the bundles before a test that reads them, and never edit a file under ``next/static/next/``.
 
 .. mermaid::
@@ -34,7 +34,7 @@ Build the bundles before a test that reads them, and never edit a file under ``n
        Bundles["minified bundles in next/static/next/"]
        Extend["Next._extend(name, install, __BUILD__)"]
        Installed["chunk installed into the runtime"]
-       Reload["page reloads once"]
+       Reload["page loads again"]
        Constants --> Protocol --> Generated --> Entries --> Bundles
        Bundles --> Extend
        Extend -->|same build id| Installed
@@ -61,7 +61,7 @@ Adding one touches a short list of places, and the tests of ``tests/assets/test_
 6. Register the bundle in ``CHUNK_STATIC_PATHS`` of ``next/assets/runtime.py`` so the server can name its URL.
    A chunk a page names by script tag or in ``$router`` joins ``DECLARED_CHUNK_KEYS``, and any other is listed in ``$chunks``.
 7. Add the bundle to the lists of ``build_hooks.py`` and of the wheel and sdist artifacts in ``pyproject.toml``, which the test also compares.
-8. Add its gzip budget to the budget step of the ``test-js`` job in ``.github/workflows/ci.yml``.
+8. Add its gzip budget to ``BUDGETS`` of ``next/client/budget.mjs``.
 
 The contract between a chunk and the runtime is ``Kernel`` in ``kernel.ts``.
 A chunk installs through ``Next._extend`` with a function of the kernel, serves the handlers the runtime calls through ``kernel.serve``, and hooks the apply phases through ``kernel.hook``.
@@ -70,7 +70,7 @@ Hooks run in ascending order, which the ``ORDER_`` constants of ``kernel.ts`` fi
 A second copy of a bundle installs nothing.
 
 The budget is the reason a feature lands in a chunk rather than in the core.
-The CI step compresses each bundle with gzip and fails when one passes its budget, and raising a budget is a decision for the review, not a fix for a red job.
+``make budget-js`` compresses each bundle with gzip and fails when one passes its budget or has none, and raising a budget is a decision for the review, not a fix for a red job.
 The order of answers stays in the core, since a filter, a batch of rows, and a form reply cross on pages that never load the zones chunk.
 
 Adding a protocol constant
@@ -151,6 +151,13 @@ ESLint refuses ``location.assign``, ``location.replace``, ``location.reload``, a
    It tries ``sessionStorage`` with the cause at each call, since a store that takes no cause could stop no loop.
    The wire reads it into ``leaving`` of the ``Outcome`` for a load no action asked for.
    For one an action asked for it takes what ``act.leave`` and ``act.refuse`` return, ``false`` when the page is known to stay.
+
+``later()``
+   Starts the one timer of the page and answers whether this call started it.
+   The asset safeguard calls it for a version mismatch and for another release, beside the ``once`` of the first load, and so does the wire for a ``409`` that names a version.
+   When a pause ends with no action open, no leave begun in it, and nothing unsent by ``dirty.ts``, the timer loads the page past the guard, and in any case it starts again.
+   The count is written as a pause starts and as the page loads, so a visitor who leaves earlier hands it on as well, and a page that started no timer hands on none.
+   It is no load the page owes, so ``act.land()`` and the other loads neither drop it nor wait for it.
 
 ``heal(cause)``
    Forgets a cause, so the page may load for it again.

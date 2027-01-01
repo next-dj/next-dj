@@ -284,17 +284,19 @@ describe("append and prepend dedup", () => {
     expect(document.querySelector("#r1")!.textContent).toBe("new");
   });
 
-  it("dedupe id appends a row that carries a key but no id", () => {
-    document.body.innerHTML =
-      '<ul data-next-zone="rows"><li data-next-key="1">old</li></ul>';
+  it.each([
+    ["a key but no id", "id", 'data-next-key="1"'],
+    ["an empty id alone", "key", 'id=""'],
+  ])("dedupe appends a row that carries %s", (_name, dedupe, attrs) => {
+    document.body.innerHTML = `<ul data-next-zone="rows"><li ${attrs}>old</li></ul>`;
     const { applier } = makeApplier();
     applier.apply(
       envelope([
         {
           op: "append",
           target: { zone: "rows" },
-          dedupe: "id",
-          html: '<li data-next-key="1">new</li>',
+          dedupe,
+          html: `<li ${attrs}>new</li>`,
         },
       ]),
     );
@@ -870,8 +872,9 @@ describe("asset bridge pipeline", () => {
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]), {
       zones: ["z"],
       load,
+      leads: () => true,
     });
     expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe("old");
-    expect(renew).toHaveBeenCalledExactlyOnceWith("v1", ["z"], load);
+    expect(renew).toHaveBeenCalledExactlyOnceWith("v1", ["z"], true, load);
   });
 });

@@ -160,6 +160,7 @@ Open streams therefore never take a connection from publishing, however many of 
 ``SUBSCRIBE_MAX_CONNECTIONS`` caps the subscription pool, and without it the subscription pool takes ``CLIENT['max_connections']``, or the redis-py default of 100 when that is unset too.
 Size it to the event loops and blocking streams one process serves at its peak, with headroom for reconnects.
 A full subscription pool refuses the new stream with ``BrokerConnectionError``, so the WebSocket closes with ``1013`` and the SSE stream ends, and the browser reconnects later while the open streams keep running.
+The returns spread over ``REALTIME['CONNECTIONS']['RECONNECT']``, so the refused streams do not come back at once.
 The broker logs a warning that names ``SUBSCRIBE_MAX_CONNECTIONS`` each time, see :ref:`ref-realtime`.
 
 Secure the broker
@@ -206,7 +207,7 @@ Publish from a third process, which reaches the page only through Redis.
    uv run python manage.py realtime publish room:42 --refresh scoreboard
    uv run python manage.py realtime positions room:42
 
-The page fetches its ``scoreboard`` zone again, and the browser's network panel shows the ``patches`` frame on the socket or the ``next-patches`` frame on the ``EventSource``.
+The page fetches its ``scoreboard`` zone again, and the browser's network panel shows the ``patches`` frame on the socket or the ``next-patches`` frame of the event stream.
 ``positions`` prints the same ``<epoch>:<seq>`` from every host, because the counter lives in Redis.
 ``redis-cli PUBSUB CHANNELS "myapp:realtime:topic:*"``, with the ``PREFIX`` of `Select the broker`_, lists the channel of every topic an open stream reads.
 

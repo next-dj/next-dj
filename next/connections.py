@@ -23,6 +23,22 @@ def close_connections() -> None:
         close(conn)
 
 
+def _loose() -> list[BaseDatabaseWrapper]:
+    """Return the connections of this thread that stand outside every atomic block."""
+    held = connections.all(initialized_only=True)
+    return [conn for conn in held if not conn.in_atomic_block]
+
+
+def return_connections() -> None:
+    """Close every open loose connection of this thread, whose stream waits for long.
+
+    `CONN_MAX_AGE` does not count, as Django gives them back only once a stream ended.
+    """
+    for conn in connections.all(initialized_only=True):
+        if conn.connection is not None and not conn.in_atomic_block:
+            close(conn)
+
+
 def refresh(conn: BaseDatabaseWrapper) -> None:
     """Close `conn` when broken or past `CONN_MAX_AGE`, rearming its health check.
 
@@ -33,8 +49,8 @@ def refresh(conn: BaseDatabaseWrapper) -> None:
 
 
 def refresh_connections() -> None:
-    """Run the request-boundary check on every connection this thread opened."""
-    for conn in connections.all(initialized_only=True):
+    """Run the request-boundary check on every loose connection of this thread."""
+    for conn in _loose():
         refresh(conn)
 
 
@@ -101,5 +117,6 @@ __all__ = [
     "refresh",
     "refresh_connections",
     "release_connections",
+    "return_connections",
     "wrapping",
 ]

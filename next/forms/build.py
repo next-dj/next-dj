@@ -10,6 +10,7 @@ from next.deps import bind_dep_cache
 from next.deps.introspect import cached_accepts_var_keyword
 from next.deps.resolver import current_resolver
 from next.forms.origin import url_kwargs_for_request
+from next.forms.records import note_record
 
 
 if TYPE_CHECKING:
@@ -56,7 +57,9 @@ def construct_form(
     """Build a form from complete constructor kwargs, bound to POST for a request."""
     if request is None:
         return form_class(**form_kwargs)
-    return form_class(data=request.POST, files=request.FILES, **form_kwargs)
+    form = form_class(data=request.POST, files=request.FILES, **form_kwargs)
+    note_record(form)
+    return form
 
 
 def _accepts_var_keyword(func: "Callable[..., Any]") -> bool:

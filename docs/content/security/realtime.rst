@@ -23,6 +23,8 @@ Row-level access that a topic callback does not express belongs in that guarded 
 An importable ``authorize(user, topic)`` callback on ``TopicStream`` keeps protecting the stream after the page guard ran, over SSE and WebSocket alike.
 Each connection rechecks its session and calls the callback at most once per heartbeat interval.
 A revocation is therefore noticed within about two heartbeat intervals plus the latency of the callback.
+A recheck that no database, network, or session store answers keeps the last grant for one more interval, so an outage delays a revocation by that much.
+It admits nobody, since a first check without an answer, a second one in a row, and one past the deadline of the session end the stream, see :doc:`/content/ref/realtime`.
 
 A denial ends the stream as follows.
 
@@ -98,6 +100,7 @@ An action that did not opt in answers ``421`` before its guards run, and the tun
 The request takes its cookies, host, origin, and proxy headers from the WebSocket handshake, and the page cannot replace them.
 Cookies are frozen at the handshake, so a rotated session or CSRF token makes the reply ``stale`` and the client repeats the post over HTTP.
 Every tunneled request runs the access recheck of the stream first, so a revoked session or grant closes the socket with ``4401`` or ``4403`` within one heartbeat.
+A request that meets a grant no recheck confirmed does not run and is refused as ``unchecked``.
 
 A WebSocket cannot set a cookie, so the tunnel never applies one.
 Login, logout, and every action that sets its own cookie therefore keep the default ``transport="http"``.

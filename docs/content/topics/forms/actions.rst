@@ -1123,11 +1123,13 @@ An action slower than ``LEASE`` loses the guard, so ``LEASE`` stays above the sl
 
 The guard reaches as far as the store does.
 The default cache of a project without ``CACHES`` lives inside one process, see :ref:`deployment-checklist-form-claims`.
-While the store fails the action runs without the guard and the error is logged, under a cache client told to hide its failures too.
+While the store fails the action of a press runs without the guard and the error is logged, under a cache client told to hide its failures too.
+A press sent over a WebSocket to a ``shared`` store is the exception, refused before the action runs and sent again over HTTP, see :ref:`topics-forms-actions-transport`.
 :doc:`/content/howto/change-what-a-repeated-submission-does` changes that and the other decisions, and :ref:`security-actions-run-store` states which store to trust with the answers.
 
 The runtime keeps the number of a send that got no answer.
 A network failure, a timeout, a server error, and a 409 with ``X-Next-Form: running`` leave a send without one.
+Once a WebSocket has lost the answer, only an answer of the form dispatch settles the number, so a 403, a 429, or a 5xx that meets the repeat ahead of the forms keeps it too.
 The next press then goes out under the same number, even when the page was refreshed in between, so a lost answer brings no second order.
 When the address of the page changed in between, as a live filter changes it, a form still sends the number the server wrote into it, while a number the runtime drew itself is drawn anew.
 The runtime draws one for a form of a page some cache keeps, and for a form that is sent again after an answer that left it on the page.
@@ -1141,6 +1143,16 @@ A client that wants the guard sends 16 to 128 characters from ``[A-Za-z0-9-]`` i
 Any other value answers 400, except for a ``repeatable`` action, which never reads the field.
 
 A wizard guards its completion by the pass rather than by the number of one page, see :ref:`topics-forms-wizard-once`.
+
+A post that carries ``X-Next-Repeat: 1`` is one the sender repeats without a press.
+The client runtime sends one for a form whose answer a WebSocket lost, see :ref:`ref-client-tunnel`.
+Unless the action is ``repeatable``, the server runs it only under a guard, and answers ``503`` without running the action in the cases below.
+
+- The post carries neither a form number nor a wizard pass.
+- The store fails to claim the number, so the action does not run unguarded as a press does.
+
+A ``repeatable`` action reads no number and runs such a post, and an inline validation runs nothing either way.
+A repeat finds the claim of the first send only when every process shares the store, which the ``shared`` property of the run backend states, see :doc:`/content/howto/change-what-a-repeated-submission-does`.
 
 .. _topics-forms-actions-repeatable:
 

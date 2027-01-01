@@ -9,7 +9,9 @@ from unittest import mock
 
 import pytest
 from asgiref.sync import sync_to_async
+from django.contrib.sessions.models import Session
 from django.core.signals import request_finished
+from django.db import connections
 from django.http import HttpRequest
 from django.test import RequestFactory
 
@@ -30,6 +32,7 @@ from next.partial.envelope import Envelope, Patch
 from next.partial.sse import sse_heartbeat_seconds
 from next.testing import capture_signals, of_request, override_next_settings, sse_events
 from tests.support.boundaries import make_call, make_job, open_session
+from tests.support.connections import Connection, fake_thread_connections
 from tests.support.logs import count_logged, logged
 from tests.support.sse import of_response
 from tests.support.waits import until_loop
@@ -179,6 +182,50 @@ class TestPartialStream:
             name.strip() for name in stream["Vary"].split(",")
         }
         assert not stream.has_header("Content-Length")
+
+    @pytest.mark.parametrize("pinned", [None, "sqlite"])
+    def test_an_answer_keeps_a_persistent_or_a_needed_connection_while_its_jobs_run(
+        self, make_stream, file_alias: str, pinned: str | None
+    ) -> None:
+        stream, source = make_stream(())
+        source.pinned = pinned
+        assert not Session.objects.using(file_alias).exists()
+        held = connections[file_alias]
+        opened, kept = held.connection, held.settings_dict["CONN_MAX_AGE"] is None
+        writes = iter(stream)
+        next(writes)
+        assert held.connection is (opened if kept or pinned else None)
+        assert list(writes)
+        assert held.connection is (opened if kept else None)
+        stream.close()
+
+    def test_a_connection_check_that_fails_leaves_the_answer_whole(
+        self, make_stream, monkeypatch
+    ) -> None:
+        connection = Connection(error=RuntimeError(_MACHINERY))
+        fake_thread_connections(monkeypatch).hold(connection)
+        piece, held = _piece()
+        stream, _ = make_stream((piece,), held=held)
+        names = [name for name, _ in _decoded(list(stream))]
+        stream.close()
+        assert connection.refreshed == 2
+        assert names == ["hello", "patch", "patch", "end"]
+
+    @pytest.mark.parametrize("pinned", [None, "sqlite"])
+    async def test_an_async_answer_keeps_a_persistent_or_a_needed_connection(
+        self, make_stream, async_rf, file_alias: str, pinned: str | None
+    ) -> None:
+        stream, source = make_stream((), request=async_rf.get("/"))
+        source.pinned = pinned
+        assert not await sync_to_async(Session.objects.using(file_alias).exists)()
+        held = await sync_to_async(lambda: connections[file_alias])()
+        opened, kept = held.connection, held.settings_dict["CONN_MAX_AGE"] is None
+        async with aclosing(aiter(stream)) as writes:
+            await anext(writes)
+            assert held.connection is (opened if kept or pinned else None)
+            assert [write async for write in writes]
+        assert held.connection is (opened if kept else None)
+        await sync_to_async(stream.close)()
 
     def test_the_frames_follow_the_batches(self, make_stream, rf) -> None:
         piece, held = _piece()

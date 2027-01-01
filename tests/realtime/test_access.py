@@ -1,11 +1,14 @@
 import asyncio
 import math
 import os
+import secrets
 import threading
-from collections.abc import Iterator
-from concurrent.futures import Future
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import DEFAULT, patch
 
 import pytest
@@ -17,11 +20,19 @@ from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.backends.file import SessionStore as FileStore
 from django.contrib.sessions.models import Session
 from django.core.cache import cache
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import (
+    ImproperlyConfigured,
+    ObjectDoesNotExist,
+    PermissionDenied,
+)
+from django.db import DatabaseError, InterfaceError
+from django.http import Http404
 from django.test import override_settings
 from django.utils import timezone
+from django.utils.functional import SimpleLazyObject
 
 from next.identity import (
+    LiveIdentity,
     session_alive,
     session_store_class,
     session_user,
@@ -30,7 +41,10 @@ from next.identity import (
 from next.realtime import access as access_module
 from next.realtime.access import Access, AccessCheck, Liveness, _Request
 from next.realtime.limits import heartbeat_seconds
+from next.realtime.pool import worker_pool
+from next.testing import override_next_settings
 from tests.support.realtime import ServerClock, signed_in_session
+from tests.support.waits import WAIT, until, until_loop
 
 
 _CACHE = "django.contrib.sessions.backends.cache"
@@ -763,6 +777,462 @@ def test_a_check_reports_when_it_falls_due(clock: ServerClock) -> None:
     assert check.due_in() == 4
 
 
+class _StoreError(Exception):
+    """The error of a session store no framework class stands behind."""
+
+
+_SILENT = (
+    pytest.param(DatabaseError("gone"), id="database"),
+    pytest.param(InterfaceError("closed"), id="interface"),
+    pytest.param(ConnectionResetError("reset"), id="network"),
+    pytest.param(TimeoutError("late"), id="timeout"),
+)
+_DENYING = (
+    pytest.param(PermissionDenied(), id="permission"),
+    pytest.param(Http404(), id="not-found"),
+    pytest.param(ObjectDoesNotExist(), id="no-row"),
+    pytest.param(PermissionError("no"), id="builtin-permission"),
+)
+
+
+class _ScriptedCheck(AccessCheck):
+    """Read a session whose store answers what the script holds next, or raises it."""
+
+    def __init__(self, answers: list[object], **options: object) -> None:
+        self.answers = iter(answers)
+        super().__init__(
+            ("a",),
+            authorizer=None,
+            session_key=secrets.token_hex(8),
+            user=AnonymousUser(),
+            interval=10,
+            **options,
+        )
+
+    def reload(self, key: str) -> LiveIdentity:
+        answer = next(self.answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return LiveIdentity(AnonymousUser(), answer)
+
+
+def _authorized(answers: list[object]) -> AccessCheck:
+    """Return a check whose authorizer answers what the script holds next."""
+    script = iter(answers)
+
+    def authorizer(_user: object, _topic: str) -> object:
+        answer = next(script)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return AccessCheck(
+        ("a",), authorizer=authorizer, session_key=None, user=None, interval=10
+    )
+
+
+def _acheck(check: AccessCheck) -> Access:
+    return asyncio.run(check.acheck())
+
+
+@pytest.mark.parametrize("ask", [AccessCheck.check, _acheck], ids=["sync", "async"])
+class TestUnanswered:
+    """A recheck no store answered keeps the last grant once, on either transport."""
+
+    @pytest.mark.parametrize("error", _SILENT)
+    def test_a_silent_authorizer_keeps_the_grant_until_it_answers(
+        self,
+        ask: Callable[[AccessCheck], Access],
+        error: Exception,
+        clock: ServerClock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        check = _authorized([True, error, True, error, False])
+        seen = []
+        for _ in range(5):
+            seen.append(ask(check))
+            assert ask(check) is seen[-1]
+            clock.advance(10)
+        assert seen == [
+            Access.GRANTED,
+            Access.UNKNOWN,
+            Access.GRANTED,
+            Access.UNKNOWN,
+            Access.TOPIC_DENIED,
+        ]
+        assert [verdict.refused for verdict in seen] == [False] * 4 + [True]
+        assert [record.name for record in caplog.records] == ["next.realtime.access"]
+
+    @pytest.mark.parametrize("error", [*_SILENT, _StoreError("cache")])
+    def test_a_silent_session_store_keeps_the_grant_until_it_answers(
+        self, ask: Callable[[AccessCheck], Access], error: Exception, clock: ServerClock
+    ) -> None:
+        check = _ScriptedCheck([None, error, None])
+        seen = []
+        for _ in range(3):
+            seen.append(ask(check))
+            clock.advance(10)
+        assert seen == [Access.GRANTED, Access.UNKNOWN, Access.GRANTED]
+
+    @pytest.mark.parametrize(
+        "answers",
+        [
+            pytest.param([_StoreError("first")], id="first-check"),
+            pytest.param([5, _StoreError("late")], id="past-the-deadline"),
+            pytest.param([None, *[_StoreError("two")] * 2], id="second-silence"),
+        ],
+    )
+    def test_a_silence_no_grant_covers_ends_the_stream(
+        self,
+        ask: Callable[[AccessCheck], Access],
+        answers: list[object],
+        clock: ServerClock,
+    ) -> None:
+        check = _ScriptedCheck(answers)
+        for _ in answers[:-1]:
+            assert not ask(check).refused
+            clock.advance(10)
+        with pytest.raises(access_module.UnansweredError) as raised:
+            ask(check)
+        assert isinstance(raised.value.__cause__, _StoreError)
+
+    @pytest.mark.parametrize("error", _SILENT)
+    def test_an_authorizer_silent_at_first_ends_the_stream_with_its_error(
+        self, ask: Callable[[AccessCheck], Access], error: Exception
+    ) -> None:
+        with pytest.raises(access_module.UnansweredError) as raised:
+            ask(_authorized([error]))
+        assert repr(raised.value.__cause__) == repr(error)
+
+    @pytest.mark.parametrize("earlier", [[], [True]], ids=["first-check", "recheck"])
+    @pytest.mark.parametrize("error", _DENYING)
+    def test_an_authorizer_that_raises_a_refusal_denies_the_topic(
+        self,
+        ask: Callable[[AccessCheck], Access],
+        error: Exception,
+        earlier: list[object],
+        clock: ServerClock,
+    ) -> None:
+        check = _authorized([*earlier, error])
+        for _ in earlier:
+            assert ask(check) is Access.GRANTED
+            clock.advance(10)
+        assert ask(check) is Access.TOPIC_DENIED
+
+    @pytest.mark.parametrize("earlier", [[], [True]], ids=["first-check", "recheck"])
+    def test_any_other_error_of_an_authorizer_ends_the_stream(
+        self,
+        ask: Callable[[AccessCheck], Access],
+        earlier: list[object],
+        clock: ServerClock,
+    ) -> None:
+        check = _authorized([*earlier, KeyError("room")])
+        for _ in earlier:
+            assert ask(check) is Access.GRANTED
+            clock.advance(10)
+        with pytest.raises(KeyError):
+            ask(check)
+
+    @pytest.mark.parametrize(("interval", "waited"), [(10, 10), (0, 5)])
+    def test_a_store_that_never_answers_is_waited_for_one_interval(
+        self,
+        ask: Callable[[AccessCheck], Access],
+        interval: float,
+        waited: float,
+        clock: ServerClock,
+    ) -> None:
+        release = threading.Event()
+
+        class _Hanging(_ScriptedCheck):
+            def reload(self, key: str) -> LiveIdentity:
+                live = super().reload(key)
+                if live.seconds_left == 1000:
+                    release.wait(WAIT)
+                return live
+
+        check = _Hanging([2000, 1000])
+        check._interval = interval
+        assert ask(check) is Access.GRANTED
+        clock.advance(interval)
+        with ThreadPoolExecutor(1) as other:
+            asked = other.submit(ask, check)
+            until(lambda: clock.armed)
+            assert clock.armed == (clock.now() + waited,)
+            clock.advance(waited)
+            assert asked.result(WAIT) is Access.UNKNOWN
+            release.set()
+
+
+async def test_an_authorizer_that_never_answers_is_waited_for_one_interval(
+    clock: ServerClock,
+) -> None:
+    release = threading.Event()
+    asked: list[object] = []
+
+    def authorizer(_user: object, topic: str) -> bool:
+        asked.append(topic)
+        if len(asked) > 1:
+            release.wait(WAIT)
+        return True
+
+    check = AccessCheck(
+        ("a",), authorizer=authorizer, session_key=None, user=None, interval=10
+    )
+    assert await check.acheck() is Access.GRANTED
+    clock.advance(10)
+    recheck = asyncio.create_task(check.acheck())
+    await until_loop(lambda: len(asked) == 2)
+    clock.advance(10)
+    assert await recheck is Access.UNKNOWN
+    release.set()
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Person:
+    """A signed-in visitor, whose session names it anew at each read."""
+
+    pk: int = 1
+    name: str = "ada"
+    is_authenticated: ClassVar[bool] = True
+
+
+class _Store:
+    """A store that answers no call while it is away, nor ever ends one it left."""
+
+    def __init__(self) -> None:
+        """Start away, no call asked yet."""
+        self.asked = 0
+        self.away = True
+        self.release = threading.Event()
+
+    def answer(self, *_args: object) -> bool:
+        """Count the call and hang while the store is away."""
+        self.asked += 1
+        if self.away:
+            self.release.wait(WAIT)
+        return True
+
+
+@pytest.fixture()
+def store() -> Iterator[_Store]:
+    """Return a store that is away, its calls let go as the test ends."""
+    held = _Store()
+    yield held
+    held.release.set()
+
+
+class _Reading(AccessCheck):
+    """A check whose session read asks the store the test holds."""
+
+    store: _Store
+
+    def reload(self, key: str) -> LiveIdentity:
+        self.store.answer()
+        return LiveIdentity(self._user, None)
+
+
+def _stream(store: _Store, source: str) -> AccessCheck:
+    """Return a stream that asks `store` for its session or for its grant."""
+    if source == "session":
+        check = _Reading(
+            ("a",), authorizer=None, session_key="s", user=_Person(), interval=10
+        )
+        check.store = store
+        return check
+    return AccessCheck(
+        ("a",), authorizer=store.answer, session_key=None, user=_Person(), interval=10
+    )
+
+
+async def _late(
+    check: AccessCheck, store: _Store, clock: ServerClock
+) -> Access | Exception:
+    """Return what a recheck comes to that waits its whole interval for the store."""
+    before = store.asked
+    asked = asyncio.create_task(check.acheck())
+    await until_loop(lambda: store.asked > before and clock.armed)
+    clock.advance(10)
+    [outcome] = await asyncio.gather(asked, return_exceptions=True)
+    return outcome
+
+
+@pytest.mark.parametrize("source", ["session", "authorizer"])
+class TestHangingStore:
+    """A call that hangs costs one recheck, as the next one asks the store anew."""
+
+    async def test_an_open_stream_outlives_one_call_that_hangs(
+        self, store: _Store, clock: ServerClock, source: str
+    ) -> None:
+        check = _stream(store, source)
+        store.away = False
+        seen = [await check.acheck()]
+        clock.advance(10)
+        store.away = True
+        seen.append(await _late(check, store, clock))
+        store.away = False
+        clock.advance(10)
+        seen.append(await check.acheck())
+        assert seen == [Access.GRANTED, Access.UNKNOWN, Access.GRANTED]
+        assert store.asked == 3
+
+    async def test_a_returning_visitor_is_granted_once_the_store_is_back(
+        self, store: _Store, clock: ServerClock, source: str
+    ) -> None:
+        for _ in range(2):
+            outcome = await _late(_stream(store, source), store, clock)
+            assert isinstance(outcome, access_module.UnansweredError)
+        store.away = False
+        assert await _stream(store, source).acheck() is Access.GRANTED
+        assert store.asked == 3
+
+    async def test_a_crowd_of_hanging_calls_leaves_the_others_their_threads(
+        self, store: _Store, clock: ServerClock, source: str
+    ) -> None:
+        with override_next_settings(REALTIME={"WORKER_POOL": {"SIZE": 2}}):
+            for _ in range(2):
+                await _late(_stream(store, source), store, clock)
+            healthy = _authorized([True])
+            assert await healthy.acheck() is Access.GRANTED
+
+
+async def test_a_lazy_live_user_loads_off_the_event_loop(clock: ServerClock) -> None:
+    threads: list[threading.Thread] = []
+
+    def load() -> _Person:
+        threads.append(threading.current_thread())
+        return _Person()
+
+    class Check(AccessCheck):
+        def reload(self, key: str) -> LiveIdentity:
+            return LiveIdentity(SimpleLazyObject(load), None)
+
+    check = Check(
+        ("a",),
+        authorizer=lambda user, _topic: user.pk == 1,
+        session_key="lazy",
+        user=_Person(),
+        interval=10,
+    )
+    for _ in range(2):
+        assert await check.acheck() is Access.GRANTED
+        clock.advance(10)
+    assert len(threads) == 2
+    assert threading.main_thread() not in threads
+
+
+class _FullPool:
+    """A worker pool that filled up after the session read a stream shares."""
+
+    submit = worker_pool.submit
+
+    async def run(self, *_args: object) -> object:
+        await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("bound", [False, True], ids=["recheck", "handshake"])
+@pytest.mark.parametrize("live", [None, _Person(2)], ids=["gone", "swapped"])
+async def test_a_session_that_ended_is_refused_while_the_pool_is_full(
+    clock: ServerClock,
+    monkeypatch: pytest.MonkeyPatch,
+    live: _Person | None,
+    *,
+    bound: bool,
+) -> None:
+    class Check(AccessCheck):
+        def reload(self, key: str) -> LiveIdentity | None:
+            return None if current is None else LiveIdentity(current, 10)
+
+    check = Check(
+        ("a",),
+        authorizer=lambda _user, _topic: True,
+        session_key="ended",
+        user=_Person(),
+        interval=10,
+    )
+    current = _Person()
+    if bound:
+        check.bind()
+    else:
+        assert await check.acheck() is Access.GRANTED
+        clock.advance(10)
+    monkeypatch.setattr(access_module, "worker_pool", _FullPool())
+    current = live
+    async with asyncio.timeout(WAIT):
+        assert await check.acheck() is Access.SESSION_REVOKED
+
+
+class TestRecorder:
+    """Only the recheck a stream still waits for writes what it found."""
+
+    async def test_an_abandoned_recheck_leaves_the_user_of_a_later_one(
+        self, clock: ServerClock
+    ) -> None:
+        names = iter(["first", "second", "third"])
+        release = threading.Event()
+        ended = threading.Event()
+        asked: list[str] = []
+
+        def authorizer(user: _Person, _topic: str) -> bool:
+            asked.append(user.name)
+            if user.name == "second":
+                release.wait(WAIT)
+                ended.set()
+            return True
+
+        class Check(AccessCheck):
+            def reload(self, key: str) -> LiveIdentity:
+                return LiveIdentity(_Person(name=next(names)), None)
+
+        check = Check(
+            ("a",),
+            authorizer=authorizer,
+            session_key="late",
+            user=_Person(),
+            interval=10,
+        )
+        assert await check.acheck() is Access.GRANTED
+        clock.advance(10)
+        late = asyncio.create_task(check.acheck())
+        await until_loop(lambda: asked == ["first", "second"])
+        clock.advance(10)
+        assert await late is Access.UNKNOWN
+        assert check.user.name == "first"
+        assert await check.acheck() is Access.UNKNOWN
+        clock.advance(10)
+        assert await check.acheck() is Access.GRANTED
+        assert check.user.name == "third"
+        release.set()
+        await until_loop(ended.is_set)
+        await asyncio.sleep(0.02)
+        assert check.user.name == "third"
+
+    async def test_a_silent_authorizer_keeps_the_deadline_a_live_session_renewed(
+        self, clock: ServerClock
+    ) -> None:
+        answers = iter([True, TimeoutError()])
+
+        def authorizer(_user: object, _topic: str) -> bool:
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        class Check(AccessCheck):
+            def reload(self, key: str) -> LiveIdentity:
+                return LiveIdentity(_Person(), 5)
+
+        check = Check(
+            ("a",),
+            authorizer=authorizer,
+            session_key="renewed",
+            user=_Person(),
+            interval=10,
+        )
+        assert await check.acheck() is Access.GRANTED
+        clock.advance(5)
+        assert await check.acheck() is Access.UNKNOWN
+
+
 class _HeldPool:
     def __init__(self) -> None:
         self.answers: list[Future[object]] = []
@@ -771,6 +1241,25 @@ class _HeldPool:
         answer: Future[object] = Future()
         self.answers.append(answer)
         return answer
+
+
+async def test_a_read_past_its_patience_is_not_joined(
+    clock: ServerClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = _HeldPool()
+    monkeypatch.setattr(access_module, "worker_pool", pool)
+    cache = Liveness()
+    pending = []
+    started = []
+    for wait in (0, 9, 1, 10):
+        clock.advance(wait)
+        pending.append(asyncio.ensure_future(cache.aload(_read("k", _gone))))
+        await asyncio.sleep(0)
+        started.append(len(pool.answers))
+    for number, answer in enumerate(pool.answers):
+        answer.set_result(LiveIdentity(number, None))
+    assert started == [1, 1, 2, 3]
+    assert [live[0] for live in await asyncio.gather(*pending)] == [0, 0, 1, 2]
 
 
 async def test_a_cancelled_caller_leaves_the_shared_read_to_the_others(

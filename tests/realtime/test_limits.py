@@ -10,6 +10,7 @@ from next.realtime.limits import (
     UpstreamLimits,
 )
 from next.testing import ManualClock
+from next.wire import MAX_PAUSE
 from tests.support.realtime import ServerClock
 
 
@@ -54,6 +55,19 @@ def test_socket_limits_read_both_settings() -> None:
         limits = SocketLimits.configured()
     assert limits.tunnel is None
     assert limits.upstream.burst == 20
+    assert limits.connections == ConnectionLimits.configured()
+
+
+@pytest.mark.parametrize("seconds", [0.0001, 0.002, MAX_PAUSE])
+def test_a_delay_is_random_up_to_the_reconnect_setting(seconds: float) -> None:
+    connections = {"RECONNECT": seconds}
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"CONNECTIONS": connections}}):
+        limits = ConnectionLimits.configured()
+    delays = {limits.delay() for _ in range(200)}
+    assert limits.pause == max(1, int(seconds * 1000))
+    assert min(delays) >= 1
+    assert max(delays) <= limits.pause
+    assert (len(delays) > 1) is (seconds > 0.001)
 
 
 def test_false_tunnel_is_off() -> None:
@@ -95,7 +109,15 @@ def test_bad_tunnel_raises(tunnel: object) -> None:
 
 @pytest.mark.parametrize(
     "connections",
-    [{"MAX": 0}, {"RATE": 0}, {"BURST": True}, {"RECONNECT": -1}, {"OTHER": 1}, "many"],
+    [
+        {"MAX": 0},
+        {"RATE": 0},
+        {"BURST": True},
+        {"RECONNECT": -1},
+        {"RECONNECT": MAX_PAUSE + 0.5},
+        {"OTHER": 1},
+        "many",
+    ],
 )
 def test_misfit_connection_limits_refuse(connections: object) -> None:
     with (

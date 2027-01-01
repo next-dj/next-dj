@@ -70,7 +70,7 @@ One module graph sits behind the package facade, and the table below names the p
    * - ``sse``
      - The ``PatchEventStream`` bridge over the page render escape hatch.
    * - ``stream``
-     - ``StreamMeta``, the ``StreamPosition`` and ``TopicPosition`` Protocols, and the ``hello``, ``skip``, and ``end`` control frames of a streamed response.
+     - ``StreamMeta``, the ``StreamPosition`` and ``TopicPosition`` Protocols, and the ``hello``, ``skip``, ``end``, and ``retry`` control frames of a streamed response.
    * - ``view``
      - The zone branch of the unified page view and its status short-circuits.
    * - ``zone``
@@ -426,12 +426,14 @@ An envelope holds plain data alone, so ``dumps`` and ``loads`` of :doc:`serializ
 The control frames are part of the protocol, not of the wire format.
 The client parses ``next-hello``, ``next-skip``, and ``next-end`` as JSON in the schema :doc:`partial-protocol` lists, and WebSocket control frames bypass these hooks entirely, so a backend leaves these hooks alone.
 ``StreamPosition`` and ``TopicPosition`` are the Protocols a broker's own position type satisfies, and ``StreamHello``, ``StreamSkip``, ``StreamEnd``, and ``stream_hello`` build the control frames, all importable from ``next.partial.stream``.
+``StreamRetry(delay)`` is the control frame that writes a ``retry:`` line, which the stream writes itself and no backend hook encodes.
+``StreamControl`` of the same module is the base of the control frames, and a frame of that base does not count in ``envelopes_sent``.
 
 .. autoclass:: next.partial.StreamMeta
    :members:
 
 .. automodule:: next.partial.stream
-   :members: StreamPosition, TopicPosition, StreamHello, StreamSkip, StreamEnd, stream_hello
+   :members: StreamPosition, TopicPosition, StreamControl, StreamHello, StreamSkip, StreamEnd, StreamRetry, stream_hello
 
 .. autoclass:: next.partial.PartialProtocolBackend
    :members:

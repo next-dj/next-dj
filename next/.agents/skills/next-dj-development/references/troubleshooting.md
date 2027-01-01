@@ -93,7 +93,8 @@ The same text is on the [system checks page](https://next-dj.readthedocs.io/en/s
 | --- | --- |
 | Zone request answers 400 `unknown zone` | The name differs, or the zone sits inside a `{% for %}`, `{% if %}` or `{% has_perm %}` of the page. Move the condition inside the zone. |
 | Zone request answers 400 `zone in dynamic body` | The page body comes from `render`. Use a `template.djx`. |
-| Zone request answers 409 | The assets changed after a deploy. The client reloads the page by itself. |
+| Zone request answers 409 | The assets changed after a deploy. The client loads the page again by itself, and after a pause once more when an old process answered. |
+| `next:stream-state` is `closed` while its container is on a visible page | The server refused the stream. The stream page answered a 4xx such as a 403, or its `authorize` function did not return `True`. See [realtime.md](realtime.md). |
 | The whole page reloads instead of the zone | `data-next-target` names another zone, or the layout has no `{% collect_scripts %}`. |
 | A zone keeps its old content and its wrapper carries `data-next-error` | A refresh or a poll met an error such as a 403, a 404 or a 500, which leaves the page in place. The network panel shows the status. |
 | A script inside a patch does not run | Patches drop `<script>`. Move the code to a co-located file. |

@@ -66,6 +66,7 @@ _LEAVE, _REMEMBER = 1, 2
 _SOCKETS, _TIDY, _GREET = 1, 2, 3
 _SESSIONS = "django.contrib.sessions.backends"
 _BLUR = {"X-Next-Validate": "title"}
+_MARKED = {"X-Next-Repeat": "1"}
 _ENGINES = pytest.mark.parametrize("engine", ["db", "cache", "signed_cookies"])
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -1265,6 +1266,49 @@ class TestOutage:
         assert written() == ["a"]
         raised = [record.exc_info[0] for record in caplog.records]
         assert raised == [ConnectionError] * logged
+
+    @pytest.mark.parametrize("partial", [False, True], ids=["page", "runtime"])
+    def test_a_marked_repeat_runs_nothing_until_the_store_is_back(
+        self, order: Shown, monkeypatch, caplog, *, partial: bool
+    ) -> None:
+        with monkeypatch.context() as patched:
+            patched.setattr(caches["default"], "add", fail_call)
+            refused = order.press(partial=partial, headers=_MARKED)
+        assert (refused.status_code, written()) == (503, [])
+        assert "The store of the form runs failed" in caplog.text
+        assert "refused a repeat" in caplog.text
+        assert "may run" not in caplog.text
+        for _ in range(2):
+            answer = order.press(partial=partial, headers=_MARKED)
+            assert answer.status_code in {200, 302}
+        assert written() == ["a"]
+
+    @pytest.mark.parametrize("partial", [False, True], ids=["page", "runtime"])
+    def test_a_marked_repeat_without_a_number_runs_nothing(
+        self, order: Shown, caplog, *, partial: bool
+    ) -> None:
+        unnamed = order.filled(**{NUMBER: ""})
+        refused = unnamed.press(partial=partial, headers=_MARKED)
+        assert (refused.status_code, written()) == (503, [])
+        assert "refused a repeat" in caplog.text
+        assert unnamed.press(partial=partial).status_code in {200, 302}
+        assert written() == ["a"]
+
+    def test_a_marked_validate_pass_without_a_number_still_checks_the_form(
+        self, order: Shown
+    ) -> None:
+        unnamed = order.filled(**{NUMBER: ""})
+        answer = unnamed.press(partial=True, headers={**_BLUR, **_MARKED})
+        assert (answer.status_code, written()) == (200, [])
+
+    def test_a_marked_repeat_of_a_repeatable_action_runs_again(
+        self, visitor: Client
+    ) -> None:
+        form = opened(visitor, "/free/", nth=2)
+        assert form.number is None
+        for _ in range(2):
+            assert form.press(headers=_MARKED).status_code == 302
+        assert written() == ["free", "free"]
 
     def test_a_process_that_ends_while_it_asks_is_no_outage(
         self, order: Shown, monkeypatch

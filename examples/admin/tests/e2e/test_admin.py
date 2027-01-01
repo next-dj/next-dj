@@ -586,6 +586,46 @@ def test_each_row_left_empty_shows_its_own_error(
     assert second_error.count() == 1
 
 
+def test_text_typed_into_a_row_stays_with_its_record_when_another_replaces_a_row(
+    page: Page,
+    base_url: str,
+    signed_in: None,
+    book_with_two_chapters: tuple[Book, Chapter, Chapter],
+) -> None:
+    book, first, second = book_with_two_chapters
+    open_change_page(page, base_url, book)
+    deleted = first.pk
+    typed = inline_row(page, deleted).locator(f"#id_chapter_{deleted}_title")
+    kept = inline_row(page, second.pk).locator(f"#id_chapter_{second.pk}_title")
+    held = hold_save_without_title(page, page.locator("#id_book_title"), page)
+
+    typed.fill("Intro, revised")
+    seen = applied_count(page)
+    kept.fill("Rising, revised")
+    wait_for_apply(page, seen)
+    first.delete()
+    added = Chapter.objects.create(book=book, number=1, title="Prologue")
+    seen = applied_count(page)
+    held.release()
+    wait_for_apply(page, seen)
+
+    expect(inline_row(page, deleted)).to_have_count(0)
+    replacement = inline_row(page, added.pk)
+    expect(replacement.locator(f"#id_chapter_{added.pk}_title")).to_have_value(
+        "Prologue"
+    )
+    expect(kept).to_have_value("Rising, revised")
+    for pk in (added.pk, second.pk):
+        seen = applied_count(page)
+        inline_row(page, pk).get_by_role("button", name="Save").click()
+        wait_for_apply(page, seen)
+
+    assert list(book.chapters.values_list("pk", "title")) == [
+        (added.pk, "Prologue"),
+        (second.pk, "Rising, revised"),
+    ]
+
+
 def test_a_late_refusal_of_the_book_stays_out_of_the_chapter_editor(
     page: Page,
     base_url: str,

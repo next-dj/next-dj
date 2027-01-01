@@ -20,6 +20,12 @@ from next.forms.manager import (
 )
 from next.forms.markers import BoundForm
 from next.forms.passes import WIZARD_FIELD_NAME, shown_token
+from next.forms.records import (
+    RECORD_FIELD_NAME,
+    record_field,
+    redrawn_record,
+    shown_record,
+)
 from next.forms.runs import NUMBER_FIELD_NAME, shown_number
 from next.forms.transport import TRANSPORT_ATTR
 from next.forms.uid import (
@@ -41,7 +47,7 @@ from next.seeding import (
     RenderFrame,
     ambient_frame,
 )
-from next.wire import ACTION_ATTR, CSRF_FIELD, KEY_ATTR
+from next.wire import ACTION_ATTR, CSRF_FIELD, KEY_ATTR, RECORD_ATTR
 
 
 _CSRF_INPUT: Final = f'<input type="hidden" name="{CSRF_FIELD}" value="{{}}">'
@@ -156,8 +162,9 @@ class FormNode(template.Node):
         meta: "ActionMeta | None",
         wizard: "FormWizard | None",
         key: str | None,
+        record: str | None,
     ) -> str:
-        """Build the CSRF, origin, key and number inputs, a deferred CSRF token aside.
+        """Build the CSRF input, unless its token is deferred, and those of next.dj.
 
         Without the field Django reads the token from the header the runtime sends.
         """
@@ -168,6 +175,9 @@ class FormNode(template.Node):
         inputs.append(format_html(_HIDDEN_INPUT, ORIGIN_FIELD_NAME, origin))
         if key is not None:
             inputs.append(format_html(_HIDDEN_INPUT, KEY_FIELD_NAME, key))
+        if record is not None:
+            sent = record_field(None if meta is None else meta.uid, record)
+            inputs.append(format_html(_HIDDEN_INPUT, RECORD_FIELD_NAME, sent))
         shown = None if wizard is None else shown_token(wizard)
         if shown is not None:
             inputs.append(format_html(_HIDDEN_INPUT, WIZARD_FIELD_NAME, shown))
@@ -192,12 +202,15 @@ class FormNode(template.Node):
         action_url: str,
         meta: "ActionMeta | None",
         form_instance: "django_forms.Form | None",
+        record: str | None,
     ) -> str:
         """Build the opening form element with framework and extra attributes."""
         bits: list[str] = [format_html('<form action="{}" method="post"', action_url)]
         uid = meta.uid if meta is not None else None
         if uid:
             bits.append(format_html('{}="{}"', ACTION_ATTR, uid))
+        if record:
+            bits.append(f'{RECORD_ATTR}="{record}"')
         transport = "http" if meta is None else meta.transport
         if transport != "http":
             bits.append(format_html('{}="{}"', TRANSPORT_ATTR, transport))
@@ -250,6 +263,7 @@ class FormNode(template.Node):
         if form_obj and hasattr(form_obj, "form"):
             form_instance = form_obj.form
             wizard_instance = getattr(form_obj, "wizard", None)
+            record = shown_record(form_instance)
         else:
             built = (
                 build_form_namespace_from_meta(
@@ -260,6 +274,8 @@ class FormNode(template.Node):
             )
             form_instance = built.form if built is not None else None
             wizard_instance = getattr(built, "wizard", None) if built else None
+            uid = None if meta is None else meta.uid
+            record = redrawn_record(request, uid, form_instance)
 
         frame: RenderFrame | None = None
         if form_instance is not None:
@@ -273,11 +289,13 @@ class FormNode(template.Node):
                 with_errors=form_instance.is_bound,
             )
 
+        if wizard_instance is not None:
+            record = None
         opening_tag = self._opening_tag(
-            context, resolved_action_url, meta, form_instance
+            context, resolved_action_url, meta, form_instance, record
         )
         hidden_inputs = self._build_hidden_inputs(
-            context, request, meta, wizard_instance, key
+            context, request, meta, wizard_instance, key, record
         )
 
         push_kwargs: dict[str, object] = {_FORM: form_instance}

@@ -1,57 +1,86 @@
-// The WebSocket transport, a session-bound ticket negotiated over the stream URL.
+// The WebSocket transport, a session-bound ticket negotiated over the stream URL. Its
+// socket also carries the requests and the events of the page.
 
-import { defaultWebSocket } from "./adapters";
-import type { StreamMeta, Transport, TransportControl } from "./stream";
+import { defaultFetch, defaultWebSocket } from "./adapters";
+import type { AskDeps, End, Pipe, Position, StreamMeta, Transport } from "./stream";
 import {
+  CLOSE_GOING_AWAY,
+  CLOSE_SESSION,
+  CLOSE_TOPIC_DENIED,
+  CLOSE_TRY_AGAIN,
+  EVENT_STREAM,
+  FORM_RUNNING,
   HEADER_ACCEPT,
+  HEADER_FORM,
+  HEADER_REPEAT,
   HEADER_TRANSPORT,
+  MAX_FRAME,
   PROTOCOL,
   REFUSAL_DISABLED,
   REFUSAL_STALE,
+  SPREAD_MS,
   asString,
   asUrl,
+  carries,
   isRecord,
+  judged,
+  mime,
+  share,
 } from "./protocol";
-import type { FetchAdapter, Reply } from "./wire";
+import type { Reply, Tunnel, Unanswered } from "./wire";
 
-const MAX_FAILURES = 3;
-const NEGOTIATION_MS = 5000;
+// The ms a server needs at most for a ticket, a hello, or any word once it is asked.
+const SIGN_MS = 5000;
 // Used until a hello names the server's upstream handler timeout.
 const ACK_MS = 5000;
-// Seconds, assumed until a hello names its own.
-const HEARTBEAT = 25;
-const MAX_FRAME = 65536;
 const MAX_UP = 16384;
 const TUNNEL_S = 30;
 // A margin over the server's own timeout, so its timeout answer arrives first.
 const MARGIN_S = 5;
-const MAX_HINT_MS = 60000;
+// The codes a server ends all its sockets with at once, no fault of the transport. The
+// middle one is the restart of an ASGI server, which no code of ours names.
+const SERVICE = [CLOSE_GOING_AWAY, 1012, CLOSE_TRY_AGAIN];
+const LOST: Unanswered = { reason: "closed" };
 
 type Frame = Record<string, unknown>;
 
-interface Tunnel {
+interface Limits {
   ms: number;
   headers: string[];
   prefixes: string[];
   csrf: string | undefined;
+  // Whether the server runs a numbered form once wherever its repeat lands.
+  repeats: boolean;
 }
 
 interface Link {
   send: (body: string) => void;
   topics: Set<string>;
   replies: Map<string, (reply: Frame | null) => void>;
+  // The visitor it speaks for, and none once the server found it stale.
   born: number;
-  tunnel: Tunnel;
+  tunnel: Limits;
   // Set until a hello advertises the tunnel, and again once the server refuses it.
   off: boolean;
   frame: number;
   up: number;
   ack: number;
   renewed: boolean;
+  // Look for signs of life while a reply is owed.
+  watch: () => void;
+  // Open it anew, as it no longer speaks for the visitor.
   renew: () => void;
-  // Set once the stream closed it, so the last reply in flight closes the socket.
+  // Set once its owner let go of it, so the last reply it owes closes the socket.
   closing?: () => void;
   connection?: string | undefined;
+}
+
+interface Grant {
+  url: string;
+  ticket: string;
+  // The visitor it was granted to, and until when.
+  born: number;
+  until: number;
 }
 
 /** A WebSocket seam that returns a send function only after the handshake opens. */
@@ -61,52 +90,45 @@ export interface WebSocketAdapter {
     onOpen: (send: (body: string) => void) => void,
     onMessage: (body: unknown) => void,
     onClose: (code: number) => void,
-  ): TransportControl;
+  ): { close(): void };
 }
 
 /** The seams the lazy WebSocket factory needs, all replaceable in tests. */
-export interface WsTransportDeps {
-  fetch?: FetchAdapter | undefined;
+export interface WsTransportDeps extends AskDeps {
   socket?: WebSocketAdapter | undefined;
-  origin?: string | undefined;
-  random?: () => number;
-  token?: string | undefined;
 }
 
 export interface SocketTransport extends Transport {
   up(topic: string, name: string, data: unknown, ack?: boolean): Promise<boolean>;
-  http(
-    target: string,
-    init: RequestInit,
-    csrf?: string,
-  ): Promise<Reply | string | undefined> | undefined;
-  renew(token: string | undefined): void;
+  http: Tunnel;
+  renew(): void;
   tag<T extends StreamMeta | undefined>(meta: T): T;
 }
 
-export type WsTransportFactory = (
-  deps: WsTransportDeps & { fallback: Transport },
-) => SocketTransport;
+export type WsTransportFactory = (deps: WsTransportDeps) => SocketTransport;
 
-/** Create the WebSocket-first transport with guarded SSE fallback. */
-export function createWebSocketTransport(
-  deps: WsTransportDeps & { fallback: Transport },
-): SocketTransport {
-  const fetcher = deps.fetch ?? globalThis.fetch.bind(globalThis);
-  const socket = socketAdapter(deps.socket);
-  const origin = deps.origin ?? globalThis.location.origin;
-  const random = deps.random ?? Math.random;
+/** Create the WebSocket transport, whose sockets carry requests as well. */
+export function createWebSocketTransport({
+  fetch = defaultFetch(),
+  socket = defaultWebSocket(),
+  origin,
+  wire,
+}: WsTransportDeps): SocketTransport {
   const links = new Set<Link>();
-  // A topic denial outlives the open, so a resume does not take another 4403.
-  const denied = new Set<string>();
+  // The ticket of each stream, good for every handshake until it expires.
+  const grants = new WeakMap<Position, Grant>();
+  // The streams whose socket is opened anew for a handshake that had gone stale.
+  const renewed = new WeakSet<Position>();
   let asked = 0;
-  let generation = 0;
-  let secret = csrfSecret(deps.token);
+  // The number of the visitor, another one once the secret of the page changed.
+  let visitor = 0;
+  // The ms the server last said its clients are to return within once it cuts them all.
+  let spread = SPREAD_MS;
 
   const drain = (link: Link): void => {
     if (link.replies.size > 0) return;
-    if (link.closing !== undefined) link.closing();
-    else if (link.born !== generation && links.has(link)) link.renew();
+    if (link.closing) link.closing();
+    else if (link.born !== visitor && links.has(link)) link.renew();
   };
 
   const ask = (
@@ -119,7 +141,7 @@ export function createWebSocketTransport(
     if (link === undefined) return undefined;
     const id = String((asked += 1));
     const body = JSON.stringify(ack ? { ...frame, id } : frame);
-    if (bytes(body) > link[limit]) return undefined;
+    if (new TextEncoder().encode(body).length > link[limit]) return undefined;
     if (!ack) {
       link.send(body);
       return Promise.resolve({ ok: true });
@@ -134,11 +156,58 @@ export function createWebSocketTransport(
       const timer = setTimeout(settle, ms, { status: 0, error: "timeout" });
       link.replies.set(id, settle);
       link.send(body);
+      if (link.replies.size === 1) link.watch();
     });
   };
 
   const holder = (topic: string): Link | undefined =>
     [...links].find((open) => open.topics.has(topic));
+
+  // The ticket a stream address answers with, or how it failed to.
+  const negotiate = async (url: string, signal: AbortSignal): Promise<Grant | End> => {
+    // A socket serves the origin of the page alone, and so does its ticket.
+    if (asUrl(url)?.origin !== origin) return { verdict: "refusal" };
+    const born = visitor;
+    const response = await fetch(url, {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { [HEADER_TRANSPORT]: "ws", [HEADER_ACCEPT]: "application/json" },
+      signal,
+    });
+    if (!carries(response))
+      return { verdict: judged(response.status), retry: wire.heed(response) };
+    const kind = mime(response).toLowerCase();
+    const json = kind === "application/json";
+    const target = json && grantOf(await response.json(), origin, wire.now());
+    if (target) return { ...target, born };
+    // An event stream or a ticket no one here can read means no socket, and a page a
+    // sign-in or a maintenance that passes.
+    return { verdict: json || kind === EVENT_STREAM ? "refusal" : "silence" };
+  };
+
+  // A form whose reply went with its socket goes out again as it is, marked as a repeat,
+  // and waits for the copy that may still run, as long as its sender waits for it.
+  const repeat = async (
+    init: RequestInit,
+    resend: () => Promise<Response>,
+  ): Promise<Reply | Unanswered> => {
+    const headers = new Headers(init.headers);
+    headers.set(HEADER_REPEAT, "1");
+    init.headers = headers;
+    for (let attempt = 1; !init.signal?.aborted; attempt += 1) {
+      const response = await resend();
+      if (response.status === 503) {
+        // Nothing tells the server of the first copy now, so it runs no repeat.
+        wire.report(response);
+        break;
+      }
+      if (response.headers.get(HEADER_FORM) !== FORM_RUNNING)
+        return { response, url: response.url, redirected: response.redirected };
+      const ms = wire.after(response) || wire.grown(attempt);
+      await new Promise((go) => setTimeout(go, ms));
+    }
+    return LOST;
+  };
 
   return {
     name: "ws",
@@ -157,11 +226,11 @@ export function createWebSocketTransport(
       );
       return reply?.then((frame) => frame?.ok === true) ?? Promise.resolve(false);
     },
-    http(target, init, csrf) {
+    http(target, init, csrf, resend) {
       const pairs = [...new Headers(init.headers)];
       const headers = Object.fromEntries(pairs);
       const body = tunnelBody(init.body, headers);
-      const link = [...links].find((open) => open.born === generation && !open.off);
+      const link = [...links].find((open) => open.born === visitor && !open.off);
       if (
         link === undefined ||
         pairs.some(
@@ -186,7 +255,8 @@ export function createWebSocketTransport(
         link.tunnel.ms,
         "frame",
       )?.then((reply) => {
-        if (reply === null) return "closed";
+        if (reply === null)
+          return link.tunnel.repeats && resend ? repeat(init, resend) : LOST;
         if (reply.status !== 0) return tunnelResponse(reply, url);
         const stale = reply.error === REFUSAL_STALE;
         if (reply.error === REFUSAL_DISABLED || (stale && link.renewed))
@@ -195,301 +265,212 @@ export function createWebSocketTransport(
           link.born = -1;
           drain(link);
         }
-        return reply.retry === true ? undefined : String(reply.error);
+        return reply.retry === true ? undefined : { reason: String(reply.error) };
       });
     },
-    renew(token) {
-      const next = csrfSecret(token);
-      if (next === undefined || next === secret) return;
-      secret = next;
-      generation += 1;
+    renew() {
+      visitor += 1;
       links.forEach(drain);
     },
-    open(url, sink, cursor = new Map()): TransportControl {
-      if (denied.has(url)) {
-        const sse = deps.fallback.open(url, sink);
-        return { transport: deps.fallback.name, close: () => sse.close() };
-      }
-      let closed = false;
-      let fallbackMode = false;
-      let failures = 0;
-      let active: TransportControl | undefined;
+    open(url, sink, position): Pipe {
+      // Set once the owner is done with the pipe, which may still wait for its replies.
+      let over = false;
       let controller: AbortController | undefined;
-      let retry: ReturnType<typeof setTimeout> | undefined;
+      let active: { close(): void } | undefined;
       let link: Link | undefined;
-      let heartbeat = 0;
-      let watchdog: ReturnType<typeof setTimeout> | undefined;
-      let healthy: ReturnType<typeof setTimeout> | undefined;
-      let renewing = false;
-      let reauthed = false;
-      // The server's own reconnect delay, sent ahead of a 1001 or 1013 close.
+      let sign: ReturnType<typeof setTimeout> | undefined;
+      let live = false;
+      // The pause the server named, sent ahead of its close.
       let hint: number | undefined;
-      const stopped = (): boolean => closed || fallbackMode;
-      const quiet = (): void => {
-        clearTimeout(watchdog);
-        clearTimeout(healthy);
-        const gone = link;
-        if (gone === undefined) return;
-        link = undefined;
-        links.delete(gone);
-        for (const settle of gone.replies.values()) settle(null);
-      };
 
-      const useFallback = (): void => {
-        quiet();
-        fallbackMode = true;
+      // Let go of the socket, whose replies are lost with it.
+      const finish = (): void => {
+        clearTimeout(sign);
         controller?.abort();
-        clearTimeout(retry);
-        const previous = active;
-        active = undefined;
-        previous?.close();
-        active = deps.fallback.open(url, sink);
-      };
-
-      const drop = (): void => {
-        renewing = false;
-        quiet();
-        const previous = active;
-        active = undefined;
-        previous?.close();
-        sink.closed("transient");
-      };
-
-      const failed = (immediate = false): void => {
-        if (stopped()) return;
-        drop();
-        failures += 1;
-        if (immediate || failures >= MAX_FAILURES) {
-          useFallback();
-          return;
+        const [gone, control] = [link, active];
+        link = active = undefined;
+        if (gone) {
+          links.delete(gone);
+          for (const settle of gone.replies.values()) settle(null);
         }
-        const delay = 150 * 2 ** (failures - 1) + Math.floor(random() * 150);
-        retry = setTimeout(() => void connect(), delay);
+        control?.close();
+      };
+
+      const end = (verdict: End["verdict"], rest?: Partial<End>): void => {
+        finish();
+        if (over) return;
+        over = true;
+        sink.ended({ verdict, ...rest });
+      };
+
+      const lose = (rest: Partial<End>): void =>
+        end("silence", hint === undefined ? rest : { retry: hint });
+
+      // A dead socket reports nothing for minutes, so one that owes a word is asked for
+      // a sign of life twice and ends without one.
+      const watch = (missed = 0): void => {
+        clearTimeout(sign);
+        sign = setTimeout(() => {
+          if (missed > 1) lose({ vain: true });
+          else probe(missed);
+        }, SIGN_MS / 2);
+      };
+      const probe = (missed = 0): void => {
+        link?.send('{"type":"ping"}');
+        watch(missed + 1);
       };
 
       const connect = async (): Promise<void> => {
-        if (stopped()) return;
+        const kept = grants.get(position);
+        const usable = kept?.born === visitor && kept.until > wire.now();
         controller = new AbortController();
-        // A server that never answers must not hold the stream on WS forever.
-        retry = setTimeout(useFallback, NEGOTIATION_MS);
-        try {
-          const response = await fetcher(url, {
-            method: "GET",
-            credentials: "same-origin",
-            headers: { [HEADER_TRANSPORT]: "ws", [HEADER_ACCEPT]: "application/json" },
-            signal: controller.signal,
-          });
-          if (stopped()) return;
-          if (
-            response.status === 401 ||
-            response.status === 403 ||
-            response.status === 406
-          ) {
-            useFallback();
-            return;
-          }
-          if (!response.ok)
-            throw new Error(`WebSocket negotiation returned ${response.status}`);
-          if (!/^application\/json/i.test(response.headers.get("content-type") ?? "")) {
-            useFallback();
-            return;
-          }
-          const grant: unknown = await response.json();
-          clearTimeout(retry);
-          if (stopped()) return;
-          const target = websocketUrl(grant, origin);
-          if (target === undefined) {
-            useFallback();
-            return;
-          }
-          const born = generation;
-          const ended = (code: number): void => {
-            if (active !== opened) return;
-            if (closed) {
-              quiet();
-              return;
-            }
-            if (code === 4401 && !reauthed) {
-              reauthed = true;
-              drop();
-              void connect();
-              return;
-            }
-            const wait = hint;
-            hint = undefined;
-            if (wait !== undefined && (code === 1001 || code === 1013)) {
-              drop();
-              retry = setTimeout(() => void connect(), wait);
-              return;
-            }
-            if (code === 4403) denied.add(url);
-            failed(code === 4401 || code === 4403);
-          };
-          const opened: TransportControl = socket.open(
-            target.url,
-            (readySend) => {
-              if (stopped()) return;
-              link = {
-                send: readySend,
-                topics: new Set(),
-                replies: new Map(),
-                born,
-                tunnel: tunnelOf({}),
-                off: true,
-                frame: MAX_FRAME,
-                up: MAX_UP,
-                ack: ACK_MS,
-                renewed: renewing,
-                renew: () => {
-                  drop();
-                  renewing = true;
-                  void connect();
-                },
-              };
-              readySend(
-                JSON.stringify({
-                  type: "sub",
-                  ticket: target.ticket,
-                  last_seq: Object.fromEntries(
-                    [...cursor].map(([topic, [epoch, seq]]) => [topic, { epoch, seq }]),
-                  ),
-                }),
-              );
-              sink.opened();
-            },
-            (body) => {
-              if (active !== opened || typeof body !== "string") return;
-              let frame: unknown;
-              try {
-                frame = JSON.parse(body);
-              } catch {
-                failed(true);
-                return;
-              }
-              if (!isRecord(frame)) return;
-              // A closed socket still draining its replies answers pings to stay alive.
-              if (closed) {
-                if (frame.type === "ack" || frame.type === "http")
-                  link?.replies.get(String(frame.id))?.(frame);
-                else if (frame.type === "ping") link?.send('{"type":"pong"}');
-                return;
-              }
-              if (frame.type === "hello") {
-                reauthed = false;
-                const beat = frame.heartbeat;
-                heartbeat = typeof beat === "number" && beat > 0 ? beat : 0;
-                clearTimeout(watchdog);
-                clearTimeout(healthy);
-                if (link !== undefined) {
-                  link.topics = new Set(
-                    isRecord(frame.topics) ? Object.keys(frame.topics) : [],
-                  );
-                  const tunnel = frame.tunnel;
-                  const upstream = isRecord(frame.upstream) ? frame.upstream : {};
-                  link.up = positive(upstream.frame, MAX_UP);
-                  link.ack =
-                    typeof upstream.timeout === "number" && upstream.timeout > 0
-                      ? (upstream.timeout + MARGIN_S) * 1000
-                      : ACK_MS;
-                  link.connection = asString(frame.connection);
-                  if (isRecord(tunnel)) {
-                    link.off = false;
-                    link.frame = positive(tunnel.frame, MAX_FRAME);
-                    link.tunnel = tunnelOf(tunnel);
-                  }
-                  links.add(link);
-                }
-                // Only a socket that outlives a heartbeat earns back its retries.
-                healthy = setTimeout(
-                  () => (failures = 0),
-                  (heartbeat || HEARTBEAT) * 1000,
-                );
-              }
-              // A half-open socket delivers nothing, so missed pings count as a drop.
-              if (heartbeat > 0) {
-                clearTimeout(watchdog);
-                watchdog = setTimeout(failed, heartbeat * 2500);
-              }
-              if (frame.type === "patches") {
-                if (typeof frame.data === "string" || isRecord(frame.data))
-                  sink.patches(frame.data);
-              } else if (frame.type === "hello") sink.hello(body);
-              else if (frame.type === "skip") sink.skip(body);
-              else if (frame.type === "ping") {
-                sink.clock(frame.server_time);
-                link?.send('{"type":"pong"}');
-              } else if (frame.type === "ack" || frame.type === "http")
-                link?.replies.get(String(frame.id))?.(frame);
-              else if (
-                frame.type === "error" &&
-                (frame.code === "going_away" || frame.code === "busy")
-              ) {
-                const wait = frame.retry;
-                if (typeof wait === "number" && wait >= 0)
-                  hint = Math.min(wait, MAX_HINT_MS);
-              } else if (frame.type === "error" && frame.code === "auth") {
-                clearTimeout(watchdog);
-                watchdog = setTimeout(ended, NEGOTIATION_MS, 4401);
-              }
-              if (link !== undefined) drain(link);
-            },
-            ended,
-          );
-          active = opened;
-          // An accepted socket that never says hello would otherwise hang the stream.
-          heartbeat = 0;
-          watchdog = setTimeout(failed, NEGOTIATION_MS);
-        } catch {
-          clearTimeout(retry);
-          failed();
+        // A ticket that never comes speaks against the socket, as SSE needs none.
+        sign = setTimeout(() => lose({ vain: true }), SIGN_MS);
+        const grant = usable ? kept : await negotiate(url, controller.signal);
+        if (over) return;
+        clearTimeout(sign);
+        if ("verdict" in grant) {
+          end(grant.verdict, grant);
+          return;
         }
+        grants.set(position, grant);
+        // Nothing of a socket counts once it is let go of, as its close still reports.
+        const mine = (): boolean => active === opened;
+        // A handshake lost without a word speaks against the socket only with a ticket
+        // just drawn, as HTTP worked then. The next attempt draws its own.
+        const lost = (): void => {
+          if (!live && hint === undefined) grants.delete(position);
+          lose(live || !usable ? { vain: true } : {});
+        };
+        const ended = (code: number): void => {
+          if (!mine()) return;
+          if (code !== CLOSE_SESSION && code !== CLOSE_TOPIC_DENIED) {
+            if (SERVICE.includes(code)) lose({ retry: share(spread) });
+            else lost();
+            return;
+          }
+          grants.delete(position);
+          if (code === CLOSE_TOPIC_DENIED) end("refusal", { code: "auth" });
+          else if (live) end("silence", { retry: 0 });
+          // A server that refuses a new ticket refuses all, a kept one is just old.
+          else if (!usable) end("refusal", { code: "auth" });
+          else {
+            finish();
+            dial();
+          }
+        };
+        const opened = socket.open(
+          grant.url,
+          (send) => {
+            if (!mine()) return;
+            link = {
+              send,
+              topics: new Set(),
+              replies: new Map(),
+              born: grant.born,
+              tunnel: limitsOf({}),
+              off: true,
+              frame: MAX_FRAME,
+              up: MAX_UP,
+              ack: ACK_MS,
+              renewed: renewed.delete(position),
+              watch,
+              renew: () => {
+                renewed.add(position);
+                grants.delete(position);
+                // Ended by the page itself, so it is no loss and grows no pause.
+                end("answer", { retry: 0 });
+              },
+            };
+            send(
+              JSON.stringify({
+                type: "sub",
+                ticket: grant.ticket,
+                last_seq: position.seen(),
+              }),
+            );
+          },
+          (body) => {
+            const held = link;
+            if (!mine() || held === undefined || typeof body !== "string") return;
+            let frame: unknown;
+            try {
+              frame = JSON.parse(body);
+            } catch {
+              // No server of ours speaks so, yet a closed pipe waits for its reply.
+              if (!over) end("refusal");
+              return;
+            }
+            if (!isRecord(frame)) return;
+            const { type } = frame;
+            if (type === "ping") held.send('{"type":"pong"}');
+            else if (type === "ack" || type === "http")
+              held.replies.get(String(frame.id))?.(frame);
+            if (live && link) {
+              if (held.replies.size > 0) watch();
+              else clearTimeout(sign);
+            }
+            // A socket its owner let go of only waits for its replies.
+            if (over) return;
+            sink.alive();
+            if (type === "hello") {
+              live = true;
+              clearTimeout(sign);
+              held.topics = new Set(
+                isRecord(frame.topics) ? Object.keys(frame.topics) : [],
+              );
+              const { tunnel, upstream } = frame;
+              const limits = isRecord(upstream) ? upstream : {};
+              spread = positive(frame.reconnect, SPREAD_MS);
+              held.up = positive(limits.frame, MAX_UP);
+              held.ack = (positive(limits.timeout, 0) + MARGIN_S) * 1000;
+              held.connection = asString(frame.connection);
+              if (isRecord(tunnel)) {
+                held.off = false;
+                held.frame = positive(tunnel.frame, MAX_FRAME);
+                held.tunnel = limitsOf(tunnel);
+              }
+              links.add(held);
+              sink.hello(body);
+            } else if (type === "patches") {
+              if (typeof frame.data === "string" || isRecord(frame.data))
+                sink.patches(frame.data);
+            } else if (type === "skip") sink.skip(body);
+            else if (type === "ping") sink.clock(frame.server_time);
+            else if (type === "error") {
+              if (typeof frame.retry === "number" && frame.retry >= 0)
+                hint = frame.retry;
+              if (frame.code === "auth") {
+                clearTimeout(sign);
+                sign = setTimeout(ended, SIGN_MS, CLOSE_SESSION);
+              }
+            }
+            drain(held);
+          },
+          ended,
+        );
+        active = opened;
+        // An accepted socket that never says hello would otherwise hang the stream.
+        sign = setTimeout(lost, SIGN_MS);
       };
 
-      void connect();
+      const dial = (): void => void connect().catch(() => end("silence"));
+
+      dial();
       return {
-        get transport() {
-          return fallbackMode ? deps.fallback.name : "ws";
-        },
-        close() {
-          if (closed) return;
-          closed = true;
-          controller?.abort();
-          clearTimeout(retry);
-          const gone = link;
-          const socketControl = active;
-          const finish = (): void => {
-            quiet();
-            socketControl?.close();
-          };
-          if (gone === undefined || gone.replies.size === 0) {
-            finish();
-            return;
-          }
+        probe,
+        close(dead) {
+          if (over) return;
+          over = true;
           // A sent request may have run on the server, so its reply is awaited first.
-          links.delete(gone);
-          clearTimeout(watchdog);
-          clearTimeout(healthy);
-          gone.closing = finish;
+          if (link && !dead && link.replies.size > 0) {
+            links.delete(link);
+            link.closing = finish;
+          } else finish();
         },
       };
     },
   };
-}
-
-const CSRF_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-
-// Django re-masks the secret on each get_token(), so only the secret marks a rotation.
-export function csrfSecret(token: string | undefined): string | undefined {
-  if (token?.length !== 64) return token;
-  const at = (i: number): number => CSRF_CHARS.indexOf(token.charAt(i));
-  let secret = "";
-  for (let i = 0; i < 32; i += 1)
-    secret += CSRF_CHARS.charAt((at(i + 32) - at(i) + 62) % 62);
-  return secret;
-}
-
-function bytes(text: string): number {
-  return new TextEncoder().encode(text).length;
 }
 
 function positive(value: unknown, fallback: number): number {
@@ -502,12 +483,13 @@ function names(value: unknown, fallback: string[]): string[] {
     : fallback;
 }
 
-function tunnelOf(limits: Frame): Tunnel {
+function limitsOf(tunnel: Frame): Limits {
   return {
-    ms: (positive(limits.timeout, TUNNEL_S) + MARGIN_S) * 1000,
-    headers: names(limits.headers, ["accept", "content-type"]),
-    prefixes: names(limits.prefixes, ["x-next-"]),
-    csrf: typeof limits.csrf === "string" ? limits.csrf : undefined,
+    ms: (positive(tunnel.timeout, TUNNEL_S) + MARGIN_S) * 1000,
+    headers: names(tunnel.headers, ["accept", "content-type"]),
+    prefixes: names(tunnel.prefixes, ["x-next-"]),
+    csrf: asString(tunnel.csrf),
+    repeats: tunnel.repeats === true,
   };
 }
 
@@ -549,15 +531,11 @@ function tunnelResponse(reply: Frame, url: URL): Reply {
   return { response, url: next.href, redirected: true };
 }
 
-function socketAdapter(socket: WebSocketAdapter | undefined): WebSocketAdapter {
-  if (socket !== undefined) return socket;
-  return defaultWebSocket();
-}
-
-function websocketUrl(
+function grantOf(
   value: unknown,
   origin: string,
-): { url: string; ticket: string } | undefined {
+  drawn: number,
+): Omit<Grant, "born"> | undefined {
   if (
     !isRecord(value) ||
     value.protocol !== PROTOCOL ||
@@ -574,7 +552,9 @@ function websocketUrl(
   )
     return undefined;
   target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
-  return { url: target.href, ticket: value.ticket };
+  return {
+    url: target.href,
+    ticket: value.ticket,
+    until: drawn + positive(value.expires_in, 0) * 1000,
+  };
 }
-
-export { defaultWebSocket };

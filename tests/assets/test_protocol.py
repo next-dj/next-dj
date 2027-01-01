@@ -12,6 +12,7 @@ from next.conf.durations import MAX_DURATION_MS
 from next.partial import headers, keys
 from next.partial.stream import PROTOCOL
 from next.partial.zone import MAX_POLL_MS, MIN_POLL_MS
+from next.realtime import frames
 
 
 _SOURCE = pytest.mark.skipif(
@@ -39,11 +40,23 @@ class TestGeneratedModule:
         assert found["PROTOCOL"] == PROTOCOL
         assert found["WITHIN"] == keys.WITHIN
         assert found["MAX_DURATION_MS"] == MAX_DURATION_MS
+        assert found["HEADER_REPEAT"] == wire.FORM_REPEAT
+        assert found["HEADER_HEARTBEAT"] == wire.STREAM_HEARTBEAT
+        assert found["HEADER_CURSOR"] == wire.STREAM_CURSOR
+        assert found["MAX_CURSOR"] == wire.MAX_CURSOR
+        assert found["MAX_PAUSE"] == wire.MAX_PAUSE
         assert found["MERGE_APPEND"] == headers.MergeMode.APPEND
         assert found["MERGE_PREPEND"] == headers.MergeMode.PREPEND
         assert found["CHUNK_TEMPLATE"] == keys.CHUNK_TEMPLATE
         assert found["CHUNK_END"] == keys.CHUNK_END
         assert found["ATTR_ACTION"] == wire.ACTION_ATTR
+        assert found["ATTR_RECORD"] == wire.RECORD_ATTR
+        assert found["MAX_TOPICS"] == frames.MAX_TOPICS
+        assert found["MAX_FRAME"] == frames.MAX_INBOUND_BYTES
+        assert found["CLOSE_GOING_AWAY"] == frames.Close.GOING_AWAY
+        assert found["CLOSE_TRY_AGAIN"] == frames.Close.TRY_AGAIN
+        assert found["CLOSE_SESSION"] == frames.Close.SESSION
+        assert found["CLOSE_TOPIC_DENIED"] == frames.Close.TOPIC_DENIED
         assert found["ATTR_ASKS"] == keys.ASKS_ATTR
         assert found["ATTR_CONSENTED"] == keys.CONSENTED_ATTR
         assert found["REFUSAL_HTTP_ONLY"] == "http_only"

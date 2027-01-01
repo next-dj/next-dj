@@ -120,14 +120,16 @@ function setup(options: Options = {}) {
     $router: options.router ?? SETTINGS,
     ...options.context,
   };
-  const runtime = createPartial({
-    ...chunkModules,
-    dispatch: () => undefined,
-    mergeContext: (data) => Object.assign(context, data),
-    context: () => context,
-  });
+  const runtime = createPartial(
+    {
+      ...chunkModules,
+      dispatch: () => undefined,
+      mergeContext: (data) => Object.assign(context, data),
+      context: () => context,
+    },
+    { reload: () => undefined },
+  );
   surface = own(runtime.partial);
-  surface._configure({ reload: () => undefined });
   const host: RouterHost = {
     listen: () => () => undefined,
     grown: (on, signal) => {

@@ -603,10 +603,9 @@ describe("a zone reload showing loading content", () => {
     expect(byId("b-1").innerHTML).toBe("<p>content</p> tail");
   });
 
-  it("swaps a boundary whose select has no option selected by default", () => {
-    reloading(
-      ready("b-1", "", "<select><option>a</option><option>b</option></select>"),
-    );
+  it.each(["", "multiple"])("swaps one whose %s select names no option", (kind) => {
+    const options = "<option>a</option><option>b</option>";
+    reloading(ready("b-1", "", `<select ${kind}>${options}</select>`));
     live("b-1");
     harness();
     requested("/list/", "z");
@@ -785,30 +784,32 @@ describe("a zone that a pagination link adds rows to", () => {
 
   beforeEach(() => {
     aborted = false;
-    runtime = createPartial({
-      ...chunkModules,
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-    });
-    runtime.partial._configure({
-      document,
-      navigate: () => undefined,
-      fetch: (url, init) =>
-        new Promise((resolve, reject) => {
-          if (new URL(url).searchParams.has("q")) {
-            init.signal!.addEventListener("abort", () => {
-              aborted = true;
-              reject(new DOMException("superseded", "AbortError"));
-            });
-            return;
-          }
-          const html = '<li data-next-key="2">2</li>';
-          const response = patchesAt(url, [
-            { op: "append", target: { zone: "feed" }, html },
-          ]);
-          land = () => resolve(response);
-        }),
-    });
+    runtime = createPartial(
+      {
+        ...chunkModules,
+        dispatch: () => undefined,
+        mergeContext: () => undefined,
+      },
+      {
+        document,
+        navigate: () => undefined,
+        fetch: (url, init) =>
+          new Promise((resolve, reject) => {
+            if (new URL(url).searchParams.has("q")) {
+              init.signal!.addEventListener("abort", () => {
+                aborted = true;
+                reject(new DOMException("superseded", "AbortError"));
+              });
+              return;
+            }
+            const html = '<li data-next-key="2">2</li>';
+            const response = patchesAt(url, [
+              { op: "append", target: { zone: "feed" }, html },
+            ]);
+            land = () => resolve(response);
+          }),
+      },
+    );
     createReload(runtime.kernel, { signal: controller.signal });
     document.body.innerHTML =
       stashed("feed", "<li>Loading</li>") +
@@ -905,22 +906,26 @@ describe("a zone of the page under a layer of the same name", () => {
 
   beforeEach(() => {
     land = new Map();
-    runtime = createPartial({
-      ...chunkModules,
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-    });
-    runtime.partial._configure({
-      document,
-      navigate: () => undefined,
-      dialog: { open: () => () => undefined },
-      fetch: (url) => {
-        const { pathname } = new URL(url);
-        const html = `<div data-next-zone="a" ${RELOADING}>${pathname}</div>`;
-        const response = patchesAt(url, [{ op: "morph", target: { zone: "a" }, html }]);
-        return new Promise((resolve) => land.set(pathname, () => resolve(response)));
+    runtime = createPartial(
+      {
+        ...chunkModules,
+        dispatch: () => undefined,
+        mergeContext: () => undefined,
       },
-    });
+      {
+        document,
+        navigate: () => undefined,
+        dialog: { open: () => () => undefined },
+        fetch: (url) => {
+          const { pathname } = new URL(url);
+          const html = `<div data-next-zone="a" ${RELOADING}>${pathname}</div>`;
+          const response = patchesAt(url, [
+            { op: "morph", target: { zone: "a" }, html },
+          ]);
+          return new Promise((resolve) => land.set(pathname, () => resolve(response)));
+        },
+      },
+    );
     createReload(runtime.kernel, { signal: controller.signal });
     document.body.innerHTML =
       stashed("a", "reloading") +

@@ -237,8 +237,7 @@ class Next {
     // Stored first, since the chunk loaders below read $chunks from it.
     Next.#context = context;
     // A cached runtime from another release must not read this server's formats.
-    if (context.$protocol !== undefined)
-      Next.#runtime.kernel.release(context.$protocol === PROTOCOL);
+    if ((context.$protocol ?? PROTOCOL) !== PROTOCOL) Next.#runtime.kernel.release();
     // Only the boolean true enables the dev channel, a "true" string does not. It is
     // enabled before the initial trigger scan, and the diagnostics are attached once
     // the dev chunk has loaded, unless a later payload turned the channel off.
@@ -275,7 +274,7 @@ class Next {
    * Install a chunk, called by its bundle as it evaluates.
    *
    * A second copy of a bundle installs nothing, and a bundle of another build than the
-   * runtime installs nothing and reloads the page once.
+   * runtime installs nothing and has the page load again.
    */
   static _extend<K extends keyof Modules>(
     name: K,
@@ -283,7 +282,7 @@ class Next {
     build: string,
   ): void {
     const chunk = Next.#modules[name] as Lazy<Modules[K]> | undefined;
-    if (build !== __BUILD__) Next.#runtime.kernel.release(false);
+    if (build !== __BUILD__) Next.#runtime.kernel.release();
     else if (chunk && !chunk.landed()) chunk.land(install(Next.#runtime.kernel));
   }
 

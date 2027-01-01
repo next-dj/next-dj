@@ -16,6 +16,20 @@ export interface DirtyTracker {
   isTouched(el: Element): boolean;
   /** Move the stamps along with their fields, all at once as two fields may swap. */
   carry(moves: readonly Handover[]): void;
+  /**
+   * Take the fields of a form sent at a snapshot as saved, until they are touched again.
+   *
+   * One of -1 marks a form the server refused, whose answer may have made what the visitor
+   * typed its default, so every field they touched is saved nowhere.
+   */
+  sent(form: Element, snapshot: number): void;
+  /**
+   * Whether a load would lose what the visitor put in a field, one they touched since its
+   * form was sent and that holds something else than its markup gave it.
+   *
+   * A value a script set is none, and neither is one in a GET form, as a filter is.
+   */
+  unsaved: () => boolean;
   install(doc: Document): void;
   /** Harness seam, absent from the shipped bundles. */
   _reset(): void;
@@ -23,15 +37,38 @@ export interface DirtyTracker {
 
 const TOUCH_EVENTS = ["input", "change", "toggle"];
 
+type Field = HTMLInputElement & Partial<Pick<HTMLSelectElement, "selectedOptions">>;
+
+const read = ({ value, checked, selectedOptions }: Field): string =>
+  [value, checked, Array.from(selectedOptions ?? [], (el) => el.index)].join();
+
+/**
+ * Whether a field holds something else than its markup gives it.
+ *
+ * The browser itself puts a copy back to that, as the markup of a select, a range or a
+ * color need not name the value the field starts on.
+ */
+export function changed(field: Element): boolean {
+  const form = document.createElement("form");
+  const copy = field.cloneNode(true) as Field;
+  form.append(copy);
+  form.reset();
+  return read(field as Field) !== read(copy);
+}
+
 export function createDirtyTracker(): DirtyTracker {
   let last = 0;
+  let shown = document;
   let stamps = new WeakMap<Element, number>();
+  // The snapshot each answered form was sent at.
+  const sends = new WeakMap<Element, number>();
   // One controller per install, so no teardown drifts from the capture flag it set.
   let controller: AbortController | undefined;
 
   function install(doc: Document): void {
     // A page installs once, only the harness moves the tracker to another document.
     TEST: controller?.abort();
+    TEST: shown = doc;
     controller = new AbortController();
     const signal = controller.signal;
     const listener = (event: Event): void => {
@@ -47,10 +84,7 @@ export function createDirtyTracker(): DirtyTracker {
   const exposed = {
     snapshot: () => last,
     isDirtySince(snapshot) {
-      return (el) => {
-        const at = stamps.get(el);
-        return at !== undefined && at > snapshot;
-      };
+      return (el) => (stamps.get(el) ?? -1) > snapshot;
     },
     isTouched: (el) => stamps.has(el),
     carry(moves) {
@@ -58,6 +92,21 @@ export function createDirtyTracker(): DirtyTracker {
       for (const [from] of moves) stamps.delete(from);
       for (const [to, at] of taken) if (to && at) stamps.set(to, at);
     },
+    sent: (form, snapshot) => void sends.set(form, snapshot),
+    unsaved: () =>
+      [
+        ...shown.querySelectorAll<HTMLInputElement>(
+          "input:not([type=hidden]),textarea,select",
+        ),
+      ].some((el) => {
+        const { form } = el;
+        const sent = sends.get(form as Element) ?? 0;
+        return (
+          form?.method !== "get" &&
+          (stamps.get(el) ?? -1) > sent &&
+          (sent < 0 || changed(el))
+        );
+      }),
     install,
   } satisfies Omit<DirtyTracker, "_reset"> as DirtyTracker;
 

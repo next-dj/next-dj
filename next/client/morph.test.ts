@@ -10,9 +10,9 @@ function mount(html: string): Element {
 }
 
 describe("morph pairing cost", () => {
-  // Each sibling the hard-match scan visits reads its tag, so the reads count the scan.
-  function tagReads(run: () => void): number {
-    const read = vi.spyOn(Element.prototype, "tagName", "get");
+  // Each step of the hard-match scan reads the next sibling, so the reads count the scan.
+  function steps(run: () => void): number {
+    const read = vi.spyOn(Node.prototype, "nextSibling", "get");
     run();
     const reads = read.mock.calls.length;
     read.mockRestore();
@@ -27,9 +27,9 @@ describe("morph pairing cost", () => {
 
   it("pairs a list of rows without ids in time linear in its length", () => {
     const small = mount(`<ul>${rows(50)}</ul>`);
-    const fifty = tagReads(() => morph(small, `<ul>${rows(50)}</ul>`));
+    const fifty = steps(() => morph(small, `<ul>${rows(50)}</ul>`));
     const large = mount(`<ul>${rows(500)}</ul>`);
-    const five = tagReads(() => morph(large, `<ul>${rows(500)}</ul>`));
+    const five = steps(() => morph(large, `<ul>${rows(500)}</ul>`));
     expect(five).toBeLessThanOrEqual(fifty * 11);
     expect(large.children).toHaveLength(500);
   });
@@ -55,13 +55,13 @@ describe("morph pairing cost", () => {
     expect(y!.textContent).toBe("newer");
   });
 
-  it("takes the id of a zone over its name", () => {
+  it("takes the name of a zone over its id", () => {
     const zone = (id: string, name: string): string =>
       `<div id="${id}" data-next-zone="${name}"></div>`;
     const wall = mount(`<div>${zone("a", "x")}${zone("b", "y")}</div>`);
-    const [a] = wall.children;
-    morph(wall, `<div>${zone("b", "x")}${zone("a", "y")}</div>`);
-    expect(wall.children.item(1)).toBe(a);
+    const [x, y] = wall.children;
+    morph(wall, `<div>${zone("a", "y")}${zone("b", "x")}</div>`);
+    expect([...wall.children]).toEqual([y, x]);
   });
 });
 

@@ -8,7 +8,7 @@ const TS_SOURCES = [
   "next/client/entries/*.ts",
   "vitest.config.ts",
   "eslint.config.mjs",
-  "next/client/build.mjs",
+  "next/client/*.mjs",
 ];
 
 const LABELS = {
@@ -92,7 +92,7 @@ export default tseslint.config(
     rules: { "no-restricted-syntax": ["error", LABELS, ...LEAVES] },
   },
   {
-    files: ["eslint.config.mjs", "next/client/build.mjs"],
+    files: ["eslint.config.mjs", "next/client/*.mjs"],
     extends: [tseslint.configs.disableTypeChecked],
   },
   {

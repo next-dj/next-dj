@@ -15,6 +15,7 @@ from django.utils.module_loading import import_string
 from next.conf.scopes import scope_setting
 from next.conf.shapes import int_between
 from next.identity import bound_salt
+from next.partial.stream import PROTOCOL
 
 from .binding import ticket_binding
 from .errors import InvalidTicketError
@@ -72,7 +73,7 @@ class TicketGrant:
     def as_dict(self) -> dict[str, Any]:
         """Return the JSON-safe negotiation body."""
         return {
-            "protocol": 2,
+            "protocol": PROTOCOL,
             "transport": "ws",
             "ticket": self.token,
             "topics": list(self.topics),

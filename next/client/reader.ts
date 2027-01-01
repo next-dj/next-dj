@@ -15,49 +15,13 @@ import {
   NEVER,
   PROTOCOL,
 } from "./protocol";
+import { frames } from "./frames";
 import type { Outcome } from "./wire";
 
 export type ReaderHost = DrainHost &
   Pick<Kernel, "now" | "release" | "serve" | "onReady">;
 
-type Body = Pick<ReadableStreamDefaultReader<Uint8Array>, "read">;
-
-const BREAK = /\r\n?|\n/;
 const ENDED = Promise.resolve({ done: true as const, value: undefined });
-
-/** Yield the event name and the data of each server-sent event frame of a body. */
-export async function* frames(
-  body: Body,
-): AsyncGenerator<[event: string, data: string]> {
-  const decoder = new TextDecoder();
-  let cr = false;
-  let rest = "";
-  let name = "";
-  let data = "";
-  for (let done = false; !done; ) {
-    const read = await body.read();
-    done = read.done;
-    let text = decoder.decode(read.value, { stream: !done });
-    if (cr && text.startsWith("\n")) text = text.slice(1);
-    cr = text.endsWith("\r");
-    const lines = text.split(BREAK);
-    const tail = lines.splice(-1).join("");
-    for (const piece of lines) {
-      const line = rest + piece;
-      rest = "";
-      const colon = line.indexOf(":");
-      const field = colon < 0 ? line : line.slice(0, colon);
-      const value =
-        colon < 0 ? "" : line.slice(colon + (line[colon + 1] === " " ? 2 : 1));
-      if (field === "event") name = value;
-      if (field === "data") data += `${value}\n`;
-      if (line !== "") continue;
-      if (data) yield [name, data.slice(0, -1)];
-      name = data = "";
-    }
-    rest += tail;
-  }
-}
 
 export function createReader(
   kernel: ReaderHost,
@@ -128,10 +92,10 @@ export function createReader(
           continue;
         }
         // A server of another release streams frames this runtime may misread, so the
-        // stream ends unpatched and the runtime reloads once.
+        // stream ends unpatched and the page loads again.
         if (kind === EVENT_HELLO) {
           if (parsed.protocol === PROTOCOL) continue;
-          kernel.release(false);
+          kernel.release();
           break;
         }
         if (outcome !== undefined) take(parsed);

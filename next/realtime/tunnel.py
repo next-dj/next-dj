@@ -29,11 +29,13 @@ from django.utils.translation import get_language_from_path, override
 from next.bridge.workers import shared_pool
 from next.caches import FORK
 from next.csrf import csrf_header_name
+from next.forms.runs import run_backend_manager
 from next.forms.transport import (
     DISPATCHED_SCOPE_KEY,
     ROTATION,
     TRANSPORT_HEADER,
     TRANSPORT_SCOPE_KEY,
+    UNGUARDED,
     DispatchMark,
     dispatches_actions,
 )
@@ -58,12 +60,14 @@ FORK.attach(_LIVE.clear)
 class TunnelHints:
     """The request headers a tunnel keeps, which the hello frame tells the client.
 
-    `csrf` is the header `CSRF_HEADER_NAME` stands for, None for a plain META key.
+    `csrf` is the header `CSRF_HEADER_NAME` stands for, None for a plain META key, and
+    `repeats` tells that a form whose answer the socket lost may be sent once more.
     """
 
     headers: frozenset[str]
     prefixes: tuple[str, ...]
     csrf: str | None
+    repeats: bool = False
 
 
 class Tunnel(Protocol):
@@ -252,8 +256,16 @@ class DjangoTunnel:
         self._routing = 0
 
     def hints(self) -> TunnelHints:
-        """Return the request headers the frame may carry, the CSRF header included."""
-        return TunnelHints(self.request_headers, self.request_prefixes, _csrf_header())
+        """Return what the frame may carry and whether a send of it may be repeated.
+
+        A form runs once however often it is sent, once all processes share its numbers.
+        """
+        return TunnelHints(
+            self.request_headers,
+            self.request_prefixes,
+            _csrf_header(),
+            repeats=run_backend_manager.get().shared,
+        )
 
     async def __call__(self, request: Request, *, connection: str) -> Reply | Refusal:
         """Check the request, run it through the app and shape the reply.
@@ -476,7 +488,7 @@ class DjangoTunnel:
                 return Refusal.ENCODING
         joined = {name: ", ".join(values) for name, values in headers.items()}
         marker = joined.get(_MARKER)
-        if marker in {"http", ROTATION} or (marker != "any" and not reached):
+        if marker in {"http", ROTATION, UNGUARDED} or (marker != "any" and not reached):
             return _unmarked(marker, status)
         if not self._harmless(cookies, request, status):
             return Refusal.HTTP_ONLY
@@ -527,6 +539,8 @@ def _unmarked(marker: str | None, status: int) -> Refusal:
     """
     if marker == ROTATION:
         return Refusal.HTTP_ONLY
+    if marker == UNGUARDED:
+        return Refusal.UNGUARDED
     if status == HTTPStatus.FORBIDDEN:
         return Refusal.STALE
     if status >= HTTPStatus.INTERNAL_SERVER_ERROR:

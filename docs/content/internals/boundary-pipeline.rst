@@ -326,7 +326,7 @@ Hygiene
    Before it, each connection gets Django's request-start check, closing one that is broken or past ``CONN_MAX_AGE``.
    After it, the execute wrappers return to what they were, a connection the task left inside an atomic block is closed so no next task inherits its transaction, and every other connection is checked again.
    The warning for an abandoned block fires once per alias and pool.
-   The request thread gets the same release when the stream closes.
+   The request thread gets the request-start check of each connection outside an atomic block as the stream opens, unless a job is pinned to that thread, and again as it closes.
 State transfer
    ``connections/guard.py`` replays what the view read before the job.
    A ``ThreadState`` backend captures request-thread state, and a ``ConnectionState`` backend replays per-connection state on the connection the pool thread opens, lazily at its first statement.

@@ -45,7 +45,7 @@ def websocket_deployment_messages() -> list[CheckMessage]:
             W_REALTIME_SESSION_BINDING_SIGNED_ENGINE.emit(
                 "WebSocket tickets are bound to the session key, which the "
                 "signed-cookie SESSION_ENGINE has no value for on a first visit and "
-                "re-signs on every session save, so negotiation answers 503 or the "
+                "re-signs on every session save, so negotiation answers 406 or the "
                 "socket closes with 4401.",
                 hint=(
                     "Set REALTIME['TICKET_BINDING'] to "

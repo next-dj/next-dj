@@ -440,7 +440,7 @@ async def test_app_joins_a_repeated_origin_and_refuses_it() -> None:
     await communicator.wait()
 
 
-async def test_app_logs_a_failed_authentication_and_closes_1011(
+async def test_app_logs_a_failed_authentication_and_names_a_time_to_return(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     class Failing(WebSocketApp):
@@ -451,7 +451,10 @@ async def test_app_logs_a_failed_authentication_and_closes_1011(
         communicator = _communicator(Failing(), [_ORIGIN])
         connected, _ = await communicator.connect()
         assert connected
-        assert await communicator.receive_close() == Close.INTERNAL
+        frame = await communicator.receive_json_from()
+        assert (frame["type"], frame["code"]) == ("error", "busy")
+        assert 1 <= frame["retry"] <= 5000
+        assert await communicator.receive_close() == Close.TRY_AGAIN
         await communicator.wait()
     assert messages(caplog, "next.realtime.asgi") == [
         "Realtime WebSocket authentication failed"

@@ -19,10 +19,11 @@ from .attendance import Attendance, Identifier, aattend, aattending
 from .backends import BrokerBackend
 from .binding import opaque_subject, ticket_binding
 from .deadlines import pause, within
-from .errors import BrokerConnectionError, InvalidTicketError
+from .errors import InvalidTicketError
 from .frames import (
     Close,
     FrameError,
+    Ping,
     Pong,
     Refusal,
     Reply,
@@ -32,7 +33,7 @@ from .frames import (
     UpstreamError,
 )
 from .handlers import Upstream, dispatch as dispatch_upstream
-from .lifecycle import StreamLifecycle, arejected
+from .lifecycle import OUTAGES, StreamLifecycle, arejected, log_outage
 from .limits import SocketLimits, TokenBucket, TunnelLimits, heartbeat_seconds
 from .manager import current_broker
 from .messages import Message, Position
@@ -256,13 +257,10 @@ class TopicSocket:
                 if isinstance(error, _ClosedError)
             )
             reasons.extend(_LEFT.get(code, UnsubscribeReason.SERVER) for code in codes)
-        except* BrokerConnectionError:
-            logger.info("Realtime WebSocket stream lost its broker subscription")
+        except* OUTAGES as outage:
+            for error in outage.exceptions:
+                log_outage(error)
             codes.append(Close.TRY_AGAIN)
-            reasons.append(UnsubscribeReason.ERROR)
-        except* OSError:
-            logger.warning("Realtime WebSocket broker connection failed", exc_info=True)
-            codes.append(Close.INTERNAL)
             reasons.append(UnsubscribeReason.ERROR)
         except* Exception:
             logger.exception("Realtime WebSocket stream failed")
@@ -270,8 +268,19 @@ class TopicSocket:
             reasons.append(UnsubscribeReason.ERROR)
         code = codes[0] if codes else None
         if code is not None and None not in codes:
+            if code == Close.TRY_AGAIN:
+                await self._send_apart()
             await self._writer.close(code)
         return reasons[0] if reasons else UnsubscribeReason.SERVER
+
+    async def _send_apart(self) -> None:
+        """Name a random time to return, as an outage ends every socket at once.
+
+        The watch over a peer that stopped reading ended, so the frame has a deadline.
+        """
+        with suppress(_ClosedError, TimeoutError):
+            async with within(self._heartbeat):
+                await self._writer.send(frames.busy(self._limits.connections.delay()))
 
     async def catch_up(
         self,
@@ -282,11 +291,7 @@ class TopicSocket:
 
         Later messages wait in the subscription, passed so an override can read it.
         """
-        cursors = {
-            topic: cursor
-            for topic, cursor in self.cursor.items()
-            if isinstance(cursor, Position)
-        }
+        cursors = frames.replayable(self.cursor)
         for message in await acatch_up(self._broker, cursors, positions):
             await self._granted()
             await self._writer.send(await self._frame_for(message))
@@ -338,6 +343,9 @@ class TopicSocket:
         match frame:
             case Pong():
                 return
+            case Ping():
+                if admitted:
+                    await self._writer.send(frames.pong())
             case Up():
                 if admitted:
                     group.create_task(self._up(frame))
@@ -406,7 +414,9 @@ class TopicSocket:
         if frame.topic not in self._topics:
             return UpstreamError.TOPIC
         verdict = await self._access.acheck()
-        if verdict is not Access.GRANTED:
+        if verdict is Access.UNKNOWN:
+            return UpstreamError.INTERNAL
+        if verdict.refused:
             await self._rejected(frame, UpstreamError.DENIED)
             if frame.id is not None:
                 await self._writer.send(frames.ack(frame.id, UpstreamError.DENIED))
@@ -450,7 +460,8 @@ class TopicSocket:
     async def _request(self, frame: Request) -> None:
         """Run a tunneled request within the connection's concurrency and timeout.
 
-        The access recheck runs first, as for an event, so a revoked grant closes.
+        The access recheck runs first, a refusal closing the socket. Under a grant no
+        store confirmed the request does not run, and HTTP asks for access anew.
         """
         limits, tunnel = self._limits.tunnel, self._tunnel
         if limits is None or tunnel is None:
@@ -462,8 +473,9 @@ class TopicSocket:
         self._requests += 1
         try:
             await self._ready.wait()
-            await self._grant()
-            answer = await self._tunneled(tunnel, frame, limits)
+            answer: Reply | Refusal = Refusal.UNCHECKED
+            if await self._grant() is not Access.UNKNOWN:
+                answer = await self._tunneled(tunnel, frame, limits)
             await self._writer.send(frames.reply(frame.id, answer))
         finally:
             self._requests -= 1
@@ -525,12 +537,16 @@ class TopicSocket:
         raise _ClosedError(Close.TRY_AGAIN)
 
     def _hello_limits(self) -> dict[str, object]:
-        """Return the frame limits hello tells the client, the tunnel only when on."""
+        """Return the limits hello tells the client, those of the tunnel only when on.
+
+        `reconnect` parts the returns of clients the server had no time to warn.
+        """
         limits: dict[str, object] = {
+            "reconnect": self._limits.connections.pause,
             "upstream": {
                 "frame": self._limits.upstream.max_bytes,
                 "timeout": self._limits.upstream.timeout,
-            }
+            },
         }
         tunnel, settings = self._tunnel, self._limits.tunnel
         if tunnel is not None and settings is not None:
@@ -541,6 +557,7 @@ class TopicSocket:
                 "headers": sorted(hints.headers),
                 "prefixes": list(hints.prefixes),
                 "csrf": hints.csrf,
+                "repeats": hints.repeats,
             }
         return limits
 
@@ -609,18 +626,19 @@ class TopicSocket:
             expires_at=self.handshake.expires_at,
         )
 
-    async def _grant(self) -> None:
+    async def _grant(self) -> Access:
         """Recheck access now if it is due, closing once it was revoked."""
         verdict = await self._access.acheck()
-        if verdict is not Access.GRANTED:
+        if verdict.refused:
             await self._fail(_CLOSE_CODES[verdict])
+        return verdict
 
     async def _granted(self) -> None:
         """Close once access was revoked, rechecking here only when the timer is late.
 
         The upkeep timer rechecks as access falls due, so a frame reads the verdict.
         """
-        if self._access.due or self._access.verdict is not Access.GRANTED:
+        if self._access.due or self._access.verdict.refused:
             await self._grant()
 
     async def _frame_for(self, message: Message) -> str:

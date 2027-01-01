@@ -10,6 +10,7 @@ from django.test import AsyncRequestFactory, RequestFactory
 
 from next import signals as framework_signals
 from next.partial import Patches
+from next.partial.stream import StreamHello, StreamRetry
 from next.realtime import TopicStream, apublish, publish
 from next.realtime.access import AccessCheck, SocketAccessCheck, TopicAuthorizer
 from next.realtime.backends import MemoryBroker
@@ -408,7 +409,7 @@ class TestSyncStream:
         stream = TopicStream(RequestFactory().get("/"), "room:1", heartbeat_seconds=1)
         recorder = record(stream)
         items = list(stream._sync_messages(_DroppingBroker()))
-        assert [type(item).__name__ for item in items] == ["StreamHello"]
+        assert [type(item) for item in items] == [StreamHello, StreamRetry]
         assert _reasons(recorder) == ["error"]
 
     def test_a_failing_subscription_is_an_error_that_propagates(
@@ -507,7 +508,7 @@ class TestAsyncStream:
         stream = TopicStream(AsyncRequestFactory().get("/"), "room:1")
         recorder = record(stream)
         items = [item async for item in stream._async_messages(_DroppingBroker())]
-        assert [type(item).__name__ for item in items] == ["StreamHello"]
+        assert [type(item) for item in items] == [StreamHello, StreamRetry]
         assert _reasons(recorder) == ["error"]
 
     async def test_a_failing_subscription_is_an_error_that_propagates(

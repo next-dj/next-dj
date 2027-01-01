@@ -5,7 +5,9 @@ import { createPartial } from "./partial";
 import type { PartialRequest } from "./partial";
 import { ACCEPT, CONTENT_TYPE, STREAM_ACCEPT, fire } from "./protocol";
 import { isBusy, markBusy, now } from "./state";
-import { createReader, frames } from "./reader";
+import { frames } from "./frames";
+import type { Fields } from "./frames";
+import { createReader } from "./reader";
 import type { ReaderHost } from "./reader";
 import {
   HELLO,
@@ -140,7 +142,7 @@ function harness(
   } = {},
 ) {
   const dispatched: Dispatched[] = [];
-  const releases: boolean[] = [];
+  const release = vi.fn<ReaderHost["release"]>();
   const record = (event: string, detail: Record<string, unknown>): void =>
     void dispatched.push({ event, detail });
   const applier = applierOf({
@@ -159,7 +161,7 @@ function harness(
     now,
     fire: record,
     fallbacks: new WeakMap(),
-    release: (current) => void releases.push(current),
+    release: () => release(),
     serve: (_name, handler) => void (read = handler as StreamReader),
     onReady: (listener) => void ready.push(listener),
   } as ReaderHost;
@@ -203,7 +205,7 @@ function harness(
     respond,
     load,
     accept,
-    releases,
+    release,
     ready: () => ready.forEach((listener) => listener()),
   };
 }
@@ -271,7 +273,7 @@ describe("a streamed partial answer", () => {
     source.send("event: hello\ndata: not json\n\n" + opening("b-1") + end("complete"));
     await flush();
     await expect(sent).resolves.toMatchObject({ status: "error", applied: false });
-    expect(h.releases).toEqual([]);
+    expect(h.release).not.toHaveBeenCalled();
     expect(h.events("partial:error")).toMatchObject([{ kind: "parse" }]);
   });
 
@@ -286,7 +288,7 @@ describe("a streamed partial answer", () => {
     source.send(sse("hello", data) + opening("b-1") + end("complete"));
     await flush();
     await expect(sent).resolves.toMatchObject({ status: "error", applied: false });
-    expect(h.releases).toEqual([false]);
+    expect(h.release).toHaveBeenCalledTimes(1);
     expect(document.getElementById("b-1")).toBeNull();
     expect(h.events("partial:error")).toMatchObject([{ kind: "network" }]);
   });
@@ -953,22 +955,24 @@ describe("negotiation", () => {
     vi.spyOn(document, "readyState", "get").mockReturnValue("complete");
     let context: Record<string, unknown> = {};
     const accepts: (string | null)[] = [];
-    const { partial: surface, kernel } = createPartial({
-      ...chunkModules,
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-      context: () => context,
-    });
-    surface._configure({
-      document,
-      navigate: () => undefined,
-      fetch: async (_url, init) => {
-        accepts.push(new Headers(init.headers).get("Accept"));
-        return new Response('{"version":"","ops":[]}', {
-          headers: { "content-type": CONTENT_TYPE },
-        });
+    const { partial: surface, kernel } = createPartial(
+      {
+        ...chunkModules,
+        dispatch: () => undefined,
+        mergeContext: () => undefined,
+        context: () => context,
       },
-    });
+      {
+        document,
+        navigate: () => undefined,
+        fetch: async (_url, init) => {
+          accepts.push(new Headers(init.headers).get("Accept"));
+          return new Response('{"version":"","ops":[]}', {
+            headers: { "content-type": CONTENT_TYPE },
+          });
+        },
+      },
+    );
     await surface.fetch({ url: "/p/", zone: "z" });
     context = { $stream: true };
     await surface.fetch({ url: "/p/", zone: "z" });
@@ -1023,7 +1027,10 @@ describe("the streamed document", () => {
 });
 
 describe("the frames of an event stream", () => {
-  async function parsed(parts: (string | Uint8Array)[]): Promise<string[][]> {
+  async function parsed(
+    parts: (string | Uint8Array)[],
+    fields?: Fields,
+  ): Promise<string[][]> {
     const encoder = new TextEncoder();
     const queue = parts.map((part) =>
       typeof part === "string" ? encoder.encode(part) : part,
@@ -1035,7 +1042,7 @@ describe("the frames of an event stream", () => {
       );
     };
     const found: string[][] = [];
-    for await (const item of frames({ read })) found.push(item);
+    for await (const item of frames({ read }, fields)) found.push(item);
     return found;
   }
 
@@ -1058,5 +1065,17 @@ describe("the frames of an event stream", () => {
     ],
   ])("reads %s", async (_name, parts, expected) => {
     expect(await parsed(parts)).toEqual(expected);
+  });
+
+  it.each<[string, string, Fields]>([
+    ["the pause as it is named", "retry: 40\n", { id: "a", retry: 40 }],
+    ["no pause of another shape", "retry: 4s\n\n", { id: "a", retry: 9 }],
+    ["the id of a block that ended", "id: b\n\n", { id: "b", retry: 9 }],
+    ["no id of a block cut short", "id: b\n", { id: "a", retry: 9 }],
+    ["an id taken back", "id\ndata: x\n\n", { id: "", retry: 9 }],
+  ])("keeps %s", async (_name, text, expected) => {
+    const fields: Fields = { id: "a", retry: 9 };
+    await parsed([text], fields);
+    expect(fields).toEqual(expected);
   });
 });

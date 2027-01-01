@@ -166,6 +166,11 @@ It replaces neither the CSRF token nor an access check, and a submission without
 A form whose tag has ``key=`` also carries ``_next_form_key``, which names the copy of a repeated form that shows the typed values and the errors again.
 It grants nothing, and a submission without it is accepted.
 
+The opening tag of a ``ModelForm`` bound to a saved instance, or of an inline formset of a saved parent, carries ``data-next-record``, a digest of the model and the primary key keyed with ``SECRET_KEY``.
+It shows that two forms edit one record, does not give the primary key away, and grants nothing.
+The hidden field ``_next_form_record`` repeats it after the UID of the action, and the answer to that action writes a digest of that shape back into the tag and the field of the form.
+The server never picks a record by it.
+
 Cross origin requests
 ---------------------
 

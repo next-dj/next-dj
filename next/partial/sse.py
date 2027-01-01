@@ -12,15 +12,25 @@ from asgiref.sync import sync_to_async
 from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIRequest
 
+from next.bridge.hops import sensitive_context
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.shapes import positive_number, require
+from next.connections import return_connections
 from next.streams import OwnedStreamingResponse
+from next.wire import STREAM_HEARTBEAT
 
 from .envelope import Envelope
 from .headers import set_partial_vary
 from .manager import partial_backend_manager
 from .signals import sse_stream_closed, sse_stream_opened
-from .stream import StreamEnd, StreamHello, StreamMeta, StreamSkip
+from .stream import (
+    StreamControl,
+    StreamEnd,
+    StreamHello,
+    StreamMeta,
+    StreamRetry,
+    StreamSkip,
+)
 
 
 if TYPE_CHECKING:
@@ -53,7 +63,7 @@ if TYPE_CHECKING:
         @property
         def epoch(self) -> str: ...
 
-    type ControlFrame = StreamHello | StreamSkip | StreamEnd
+    type ControlFrame = StreamHello | StreamSkip | StreamEnd | StreamRetry
     type EventItem = Patches | Envelope | _TopicMessage | ControlFrame
 
 
@@ -67,7 +77,6 @@ SSE_OPTION = "SSE"
 _SSE_DEFAULTS = FROZEN_DEFAULTS["PARTIAL_BACKENDS"][0]["OPTIONS"][SSE_OPTION]
 _DEFAULT_RETRY_MS: int = _SSE_DEFAULTS[RETRY_OPTION]
 _DEFAULT_HEARTBEAT_SECONDS = float(_SSE_DEFAULTS[HEARTBEAT_OPTION])
-_CONTROL_FRAMES = (StreamHello, StreamSkip, StreamEnd)
 _UNSAFE_ID = frozenset("\r\n\0")
 
 logger = logging.getLogger(__name__)
@@ -125,7 +134,7 @@ class _Stall:
 class EventWriter[Item](OwnedStreamingResponse):
     """SSE writer over a sync or async source, framing each item it yields.
 
-    Django buffers a mismatched sync/async iterator, so the constructor refuses it.
+    It gives the database connections back as it opens, the source closing its own.
     """
 
     heartbeat_frame: ClassVar[bytes] = _HEARTBEAT_FRAME
@@ -213,14 +222,14 @@ class EventWriter[Item](OwnedStreamingResponse):
         """
         sent = 0
         try:
-            self._announce_opened()
+            self._open()
             yield self._opening_frame()
             for item in source:
                 if item is None:
                     yield self.heartbeat_frame
                     continue
                 frame = self._event_frame(item)
-                if not isinstance(item, _CONTROL_FRAMES):
+                if not isinstance(item, StreamControl):
                     sent += 1
                 yield frame
         finally:
@@ -259,7 +268,7 @@ class EventWriter[Item](OwnedStreamingResponse):
                 await sync_to_async(self.close)()
 
         try:
-            await self._aannounce_opened()
+            await self._aopen()
             if self._heartbeat_seconds > 0:
                 watch = stall.start(self._heartbeat_seconds, drop)
             frame = self._opening_frame()
@@ -283,7 +292,7 @@ class EventWriter[Item](OwnedStreamingResponse):
                     frame = self.heartbeat_frame
                     continue
                 frame = self._event_frame(patches)
-                if not isinstance(patches, _CONTROL_FRAMES):
+                if not isinstance(patches, StreamControl):
                     sent += 1
         finally:
             try:
@@ -321,6 +330,25 @@ class EventWriter[Item](OwnedStreamingResponse):
     def _event_frame(self, item: Item) -> bytes:
         """Return the SSE frame of one item the source yields."""
 
+    def _open(self) -> None:
+        """Announce the stream, then give the connections of the request back."""
+        self._announce_opened()
+        return_connections()
+
+    async def _aopen(self) -> None:
+        """Announce the stream, then give the connections of the request back."""
+        await self._aannounce_opened()
+        await self._return_connections()
+
+    async def _return_connections(self) -> None:
+        """Close the connections of the request on its own thread, where it has one.
+
+        Outside a request the thread serves every such stream and socket of the process,
+        so closing them there could take one from a query of another.
+        """
+        if sensitive_context() is not None:
+            await sync_to_async(return_connections)()
+
     def _announce_opened(self) -> None:
         """Report that streaming starts when iteration produces its first frame.
 
@@ -338,11 +366,7 @@ class EventWriter[Item](OwnedStreamingResponse):
 
     def _opening_frame(self) -> bytes:
         """Return the first frame of the stream, the `retry` hint of a reconnecting."""
-        return self._retry_frame()
-
-    def _retry_frame(self) -> bytes:
-        """Return the leading SSE `retry` hint frame."""
-        return f"retry: {self._retry_ms}\n\n".encode()
+        return _retry_frame(self._retry_ms)
 
     def _announce_closed(self, sent: int) -> None:
         """Fire the close signal with the stream's duration and event count."""
@@ -370,16 +394,30 @@ class EventWriter[Item](OwnedStreamingResponse):
 class PatchStreamWriter(EventWriter["EventItem"]):
     """Shared SSE writer for manual patches and broker topic messages."""
 
+    def _promise_heartbeat(self) -> None:
+        """Name the seconds this stream is silent for at most, so its reader may watch.
+
+        Only a stream that beats by itself promises it, as a sync source may just block.
+        """
+        self[STREAM_HEARTBEAT] = f"{self._heartbeat_seconds:g}"
+
+    def _control_frame(self, item: "ControlFrame") -> bytes:
+        """Serialize a frame that carries no patches."""
+        if isinstance(item, StreamRetry):
+            return _retry_frame(item.delay)
+        backend = partial_backend_manager.get()
+        if isinstance(item, StreamEnd):
+            return backend.sse_end(item.as_dict()).encode("utf-8")
+        if isinstance(item, StreamHello):
+            return self._identified(item, backend.sse_hello(item.as_dict()))
+        return self._identified(item, backend.sse_skip(item.as_dict()))
+
     @override
     def _event_frame(self, item: "EventItem") -> bytes:
         """Serialize a patch envelope or stream control object as an SSE frame."""
+        if isinstance(item, StreamControl):
+            return self._control_frame(item)
         backend = partial_backend_manager.get()
-        if isinstance(item, StreamHello):
-            return self._identified(item, backend.sse_hello(item.as_dict()))
-        if isinstance(item, StreamSkip):
-            return self._identified(item, backend.sse_skip(item.as_dict()))
-        if isinstance(item, StreamEnd):
-            return backend.sse_end(item.as_dict()).encode("utf-8")
         message_envelope = getattr(item, "envelope", None)
         server_time = int(self._server_clock() * 1000)
         if isinstance(item, Envelope):
@@ -458,8 +496,13 @@ def _sse_option[T](
     return require(f"{where}[{option!r}]", value, usable, expected)
 
 
+def _retry_frame(delay: int) -> bytes:
+    """Return the SSE frame naming the milliseconds a reader waits before it returns."""
+    return f"retry: {delay}\n\n".encode()
+
+
 def _retry_ms() -> int:
-    """Return the EventSource retry hint, refusing a `RETRY_MS` outside its shape."""
+    """Return the `retry` a stream opens with, refusing a `RETRY_MS` of no shape."""
     return _sse_option(
         RETRY_OPTION, retry_ms_valid, "an int of milliseconds from 0", _DEFAULT_RETRY_MS
     )
@@ -492,6 +535,8 @@ class PatchEventStream(PatchStreamWriter):
         super().__init__(
             request, source, heartbeat_seconds=heartbeat_seconds, clock=clock
         )
+        if isinstance(source, AsyncIterable) and self._heartbeat_seconds > 0:
+            self._promise_heartbeat()
 
 
 __all__ = [

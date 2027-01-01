@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createPartial } from "./partial";
-import type { PartialSurface } from "./partial";
+import type { PartialAdapters, PartialSurface } from "./partial";
 import type { Stack } from "./stack";
 import type { DialogAdapter } from "./layers";
 import { chunkModules, fillingSession, manualPollClock } from "./test-doubles";
@@ -85,26 +85,28 @@ describe("layer flow through the partial surface", () => {
     const made = mockDialog();
     dismissers = made.dismissers;
     respond = () => envelopeResponse(zoneMorphBody("none", "<div></div>"));
-    partial = createPartial({
-      ...chunkModules,
-      context: () => ({ $version: "v1" }),
-      dispatch: (event, detail) => dispatched.push({ event, detail }),
-      mergeContext: () => undefined,
-    }).partial;
-    configure = () =>
-      partial._configure({
-        document,
-        dialog: made.adapter,
-        navigate: (href) => void loads.push(href),
-        reload: () => void loads.push("reload"),
-        session,
-        fetch: async (url, init) => {
-          const call = { url, init };
-          calls.push(call);
-          return respond(call);
-        },
-      });
-    configure();
+    const adapters: PartialAdapters = {
+      document,
+      dialog: made.adapter,
+      navigate: (href) => void loads.push(href),
+      reload: () => void loads.push("reload"),
+      session,
+      fetch: async (url, init) => {
+        const call = { url, init };
+        calls.push(call);
+        return respond(call);
+      },
+    };
+    partial = createPartial(
+      {
+        ...chunkModules,
+        context: () => ({ $version: "v1" }),
+        dispatch: (event, detail) => dispatched.push({ event, detail }),
+        mergeContext: () => undefined,
+      },
+      adapters,
+    ).partial;
+    configure = () => partial._configure(adapters);
   });
 
   afterEach(() => {

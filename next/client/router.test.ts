@@ -260,21 +260,23 @@ function setup(options: Options = {}) {
     $router: options.router ?? SETTINGS,
     ...options.context,
   };
-  const runtime = createPartial({
-    ...chunkModules,
-    forms: options.forms ?? chunkModules.forms,
-    dispatch: () => undefined,
-    mergeContext: (data) => Object.assign(context, data),
-    context: () => context,
-  });
+  const host = fakeHost();
+  const runtime = createPartial(
+    {
+      ...chunkModules,
+      forms: options.forms ?? chunkModules.forms,
+      dispatch: () => undefined,
+      mergeContext: (data) => Object.assign(context, data),
+      context: () => context,
+    },
+    {
+      reload,
+      navigate: (href) => host.assigned.push(href),
+      ...(options.dialog ? { dialog: options.dialog } : {}),
+    },
+  );
   surface = runtime.partial;
   kernel = runtime.kernel;
-  const host = fakeHost();
-  surface._configure({
-    reload,
-    navigate: (href) => host.assigned.push(href),
-    ...(options.dialog ? { dialog: options.dialog } : {}),
-  });
   const events: string[] = [];
   const ends: Detail[] = [];
   for (const name of ["before", "start", "before-swap", "commit", "end", "error"])

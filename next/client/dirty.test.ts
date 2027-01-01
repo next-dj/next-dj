@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createDirtyTracker } from "./dirty";
+import { changed, createDirtyTracker } from "./dirty";
 
 // The runtime never stamps by hand, a delegated listener does it off a real event.
 function touch(el: Element, type = "input"): void {
@@ -111,6 +111,155 @@ describe("createDirtyTracker", () => {
     const isTouched = (el: Element): boolean => tracker.isTouched(el);
     expect(fields.map(isDirty)).toEqual([true, false, false, false]);
     expect(fields.map(isTouched)).toEqual([true, true, false, false]);
+  });
+
+  describe("what a load would lose", () => {
+    const SELECT = "<select><option>a</option><option>b</option></select>";
+    const post = (fields: string): string => `<form method="post">${fields}</form>`;
+    const fieldOf = (name = "input"): HTMLInputElement => document.querySelector(name)!;
+    const type = (el = fieldOf(), value = "typed"): void => {
+      el.value = value;
+      touch(el);
+    };
+    const pick = (): void => {
+      fieldOf("select").value = "b";
+      touch(fieldOf("select"), "change");
+    };
+    const check = (): void => {
+      fieldOf().checked = true;
+      touch(fieldOf(), "change");
+    };
+
+    function shown(html: string) {
+      const tracker = createDirtyTracker();
+      tracker.install(document);
+      document.body.innerHTML = html;
+      return tracker;
+    }
+
+    it.each<[string, string, () => void]>([
+      ["a typed text", post("<input>"), type],
+      ["a text of a field outside a form", "<input>", type],
+      ["a typed draft", post("<textarea></textarea>"), () => type(fieldOf("textarea"))],
+      ["a checked box", post('<input type="checkbox">'), check],
+      ["a picked radio", post('<input type="radio" value="1">'), check],
+      ["a picked option", post(SELECT), pick],
+    ])("is %s", (_name, html, edit) => {
+      const tracker = shown(html);
+      expect(tracker.unsaved()).toBe(false);
+      edit();
+      expect(tracker.unsaved()).toBe(true);
+    });
+
+    it.each<[string, string, () => void]>([
+      [
+        "a text typed and taken back",
+        post('<input value="a">'),
+        () => type(fieldOf(), "a"),
+      ],
+      [
+        "an option picked and put back",
+        post(SELECT),
+        () => {
+          pick();
+          fieldOf("select").value = "a";
+          touch(fieldOf("select"), "change");
+        },
+      ],
+      ["a filter", '<form data-next-target="rows"><input></form>', type],
+      ["a search", '<form method="get"><input></form>', type],
+      ["a text no visitor touched", post("<input>"), () => (fieldOf().value = "set")],
+      [
+        "a box no visitor touched",
+        '<input type="checkbox">',
+        () => (fieldOf().checked = true),
+      ],
+      ["a choice no visitor touched", SELECT, () => (fieldOf("select").value = "b")],
+      [
+        "a range no visitor touched",
+        '<input type="range">',
+        () => (fieldOf().value = "7"),
+      ],
+      ["a range touched as it stands", '<input type="range">', () => touch(fieldOf())],
+    ])("is not %s", (_name, html, edit) => {
+      const tracker = shown(html);
+      edit();
+      expect(tracker.unsaved()).toBe(false);
+    });
+
+    it("is no hidden field, not even of a form the server refused", () => {
+      const tracker = shown(post('<input type="hidden" value="1">'));
+      tracker.sent(fieldOf("form"), -1);
+      expect(tracker.unsaved()).toBe(false);
+    });
+
+    it("is no field the visitor stands in with nothing changed", () => {
+      const tracker = shown(post("<input>"));
+      fieldOf().focus();
+      expect(tracker.unsaved()).toBe(false);
+    });
+
+    it("is no field of an answered form, until it is touched again", () => {
+      const tracker = shown(post("<input>"));
+      type();
+      const snapshot = tracker.snapshot();
+      tracker.sent(fieldOf("form"), snapshot);
+      expect(tracker.unsaved()).toBe(false);
+      type();
+      expect(tracker.unsaved()).toBe(true);
+    });
+
+    it("is no field of a refused form the visitor never touched", () => {
+      const tracker = shown(post(`<input value="shown">${SELECT}`));
+      tracker.sent(fieldOf("form"), -1);
+      expect(tracker.unsaved()).toBe(false);
+    });
+
+    it("is what they typed in a refused form that shows it by now, until it is taken", () => {
+      const tracker = shown(post("<input>"));
+      type();
+      fieldOf().defaultValue = "typed";
+      expect(tracker.unsaved()).toBe(false);
+      tracker.sent(fieldOf("form"), -1);
+      expect(tracker.unsaved()).toBe(true);
+      tracker.sent(fieldOf("form"), tracker.snapshot());
+      expect(tracker.unsaved()).toBe(false);
+    });
+  });
+
+  describe("a select against its markup", () => {
+    const options = (...attrs: string[]): string =>
+      attrs.map((attr, at) => `<option value="${at}" ${attr}></option>`).join("");
+
+    function read(attrs: string, body: string, chosen?: string[]): boolean {
+      document.body.innerHTML = `<select ${attrs}>${body}</select>`;
+      const select = document.querySelector("select")!;
+      if (chosen)
+        for (const option of select.options)
+          option.selected = chosen.includes(option.value);
+      return changed(select);
+    }
+
+    it.each([
+      ["names no choice", "", options("", "")],
+      ["opens on its first open option", "", options("disabled", "")],
+      ["names a choice", "", options("", "selected")],
+      ["takes several and names none", "multiple", options("", "")],
+      ["takes several and names one", "multiple", options("", "selected")],
+      ["shows several lines", 'size="3"', options("", "")],
+    ])("is as it was where it %s", (_name, attrs, body) => {
+      expect(read(attrs, body)).toBe(false);
+    });
+
+    it.each<[string, string, string, string[]]>([
+      ["another option", "", options("", ""), ["1"]],
+      ["the first option of several lines", 'size="3"', options("", ""), ["0"]],
+      ["the first option of several", "multiple", options("", ""), ["0"]],
+      ["one more option", "multiple", options("selected", ""), ["0", "1"]],
+      ["no option any more", "multiple", options("selected", ""), []],
+    ])("changed with %s", (_name, attrs, body, chosen) => {
+      expect(read(attrs, body, chosen)).toBe(true);
+    });
   });
 
   it("_reset clears stamps and the counter", () => {

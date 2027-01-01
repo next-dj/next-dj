@@ -36,6 +36,7 @@ from next.realtime.signals import message_published
 from next.realtime.tickets import TicketGrant, issue_ticket
 from next.realtime.transports import announce_websocket, withdraw_websocket
 from next.serializers import loads
+from next.wire import STREAM_CURSOR, STREAM_HEARTBEAT
 
 from .capture import SignalRecorder
 from .patching import override_next_settings
@@ -208,6 +209,11 @@ class WebSocketCommunicator:
             return known[error]
         msg = f"Expected an ack that names a known error, got {ack!r}."
         raise AssertionError(msg)
+
+    async def ping(self) -> None:
+        """Ask whether the application still serves and wait for its `pong`."""
+        await self.send_json_to({"type": "ping"})
+        await self._reply_to("pong", None)
 
     async def request(
         self,
@@ -482,9 +488,14 @@ def override_websocket_mount(*, mounted: bool = False) -> Generator[None]:
             announce_websocket()
 
 
+def cursor_headers(last_seq: Mapping[str, object]) -> dict[str, str]:
+    """Return the headers of an SSE request that resumes from the `last_seq` cursor."""
+    return {STREAM_CURSOR: json.dumps(dict(last_seq))}
+
+
 @dataclass(frozen=True, slots=True)
 class SseEvent:
-    """One dispatched server-sent event, data lines joined as an EventSource does."""
+    """One dispatched server-sent event, its data lines joined by line breaks."""
 
     event: str
     data: str
@@ -509,6 +520,12 @@ class SseReader:
         self._closed = False
         self._started = False
         self.retry: int | None = None
+
+    @property
+    def heartbeat(self) -> float | None:
+        """The seconds the stream promises to be silent for at most, `None` for none."""
+        promised = self._response.headers.get(STREAM_HEARTBEAT)
+        return None if promised is None else float(promised)
 
     def __iter__(self) -> Self:
         """Iterate the events of a sync response."""
@@ -749,6 +766,7 @@ __all__ = [
     "WebSocketCommunicator",
     "aissue_socket_ticket",
     "capture_published",
+    "cursor_headers",
     "issue_socket_ticket",
     "memory_broker",
     "override_websocket_mount",

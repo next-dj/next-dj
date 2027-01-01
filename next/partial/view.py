@@ -16,6 +16,7 @@ from .headers import (
     ORIGIN,
     STREAM_VARY,
     VARY_HEADERS,
+    VERSION,
     MergeMode,
     partial_intent,
     vary_on,
@@ -67,7 +68,7 @@ def zone_response(
     url_kwargs = dict(call.kwargs)
     version = asset_version()
     if intent.safe and _version_conflict(intent, version):
-        return _conflict()
+        return _conflict(version)
     backend = partial_backend_manager.get()
     with streamable(request) as block:
         try:
@@ -116,7 +117,7 @@ def plain_zone_response(
     vary = _SHORT_VARY[origin]
     version = asset_version()
     if _version_conflict(intent, version):
-        return _conflict(vary)
+        return _conflict(version, vary)
     try:
         result = render_plain_zones(
             page_path, template, intent.zones, request, url_kwargs, dep_cache
@@ -188,9 +189,9 @@ def _bad_request(reason: str, vary: tuple[str, ...] = VARY_HEADERS) -> HttpRespo
     return response
 
 
-def _conflict(vary: tuple[str, ...] = VARY_HEADERS) -> HttpResponse:
-    """Return an empty-bodied 409, varied on the partial headers or on `vary`."""
-    response = HttpResponse(b"", status=_VERSION_CONFLICT)
+def _conflict(version: str, vary: tuple[str, ...] = VARY_HEADERS) -> HttpResponse:
+    """Return an empty-bodied 409 that names the asset version, varied on `vary`."""
+    response = HttpResponse(status=_VERSION_CONFLICT, headers={VERSION: version})
     vary_on(response, vary)
     return response
 

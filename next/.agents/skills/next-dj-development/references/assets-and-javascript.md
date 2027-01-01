@@ -146,7 +146,7 @@ def props_json(note: Note) -> str:
 `notes/pages/_components/note_stats/component.djx`:
 
 ```jinja
-<div data-note-stats data-next-keep data-props="{{ props_json }}"></div>
+<div data-note-stats data-next-keep data-next-key="{{ note.pk }}" data-props="{{ props_json }}"></div>
 ```
 
 `frontend/note_stats.jsx`:
@@ -178,7 +178,7 @@ npm install react react-dom esbuild
 npx esbuild frontend/note_stats.jsx --bundle --format=esm --jsx=automatic --minify --outfile=notes/static/notes/islands/note_stats.mjs
 ```
 
-`data-next-keep` stops an update from rewriting the DOM that the island owns, its attributes included, so new `data-props` do not reach a mounted island. Send it fresh data with an event or through `Next.context`. In a list, also give the host a stable `id`. Vue takes the same shape with `createApp(NoteStats, props)`, `app.mount(el)` and `app.unmount()`.
+`data-next-keep` stops an update from rewriting the DOM that the island owns, its attributes included, so new `data-props` do not reach a mounted island. Send it fresh data with an event or through `Next.context`. `data-next-key` names the record, so another note mounts an island of its own. Without it the island of the previous note stays on screen after a click on a link to the next one. Vue takes the same shape with `createApp(NoteStats, props)`, `app.mount(el)` and `app.unmount()`.
 
 ## Work with the client router
 

@@ -42,10 +42,15 @@ import type { LeavesDeps, SessionStore } from "./leave";
 import { submitZones } from "./submit";
 import { createTriggers } from "./triggers";
 import type { ConfirmAdapter, IntersectionAdapter, PageRequest } from "./triggers";
-import type { EventSourceAdapter, Sse, SseFactory, VisibilityAdapter } from "./sse";
-import type { SocketTransport, WebSocketAdapter, WsTransportFactory } from "./ws";
+import type { Sse, SseFactory, VisibilityAdapter } from "./sse";
+import type {
+  SocketTransport,
+  WebSocketAdapter,
+  WsTransportDeps,
+  WsTransportFactory,
+} from "./ws";
 import { createCsrf } from "./csrf";
-import type { Csrf, CsrfMint } from "./csrf";
+import type { CsrfMint } from "./csrf";
 import type { LazyModule } from "./chunks";
 import { createNavigation } from "./navigation";
 import type { NavigationState } from "./navigation";
@@ -84,7 +89,7 @@ import {
 } from "./protocol";
 import type { Diagnostics, Dispatch, Fire, PageUrl, WireTransport } from "./protocol";
 import { isBusy, markBusy, now, rested } from "./state";
-import type { StreamMeta } from "./stream";
+import type { StreamMeta, Transport } from "./stream";
 import type { ZonesFactory } from "./zones";
 
 // The ms of a refresh window. The server takes the same texts, each with a unit, from one
@@ -135,12 +140,12 @@ export interface PartialAdapters {
   session?: SessionStore;
   confirm?: ConfirmAdapter;
   cssTimeoutMs?: number;
-  source?: EventSourceAdapter;
+  transports?: readonly Transport[];
   websocket?: WebSocketAdapter;
   visibility?: VisibilityAdapter;
 }
 
-export type StreamSurface = Sse & {
+export type StreamSurface = Omit<Sse, "renew"> & {
   send(
     topic: string,
     name: string,
@@ -208,8 +213,22 @@ export interface Runtime {
 
 type HarnessSeam = "_configure" | "_reset";
 
-/** Build the partial surface and the kernel, wiring the modules onto the shared deps. */
-export function createPartial(deps: PartialDeps): Runtime {
+/**
+ * Build the partial surface and the kernel, wiring the modules onto the shared deps.
+ *
+ * A harness names its adapters here, so no part of it is ever built on the browser.
+ */
+export function createPartial(
+  deps: PartialDeps,
+  adapters: PartialAdapters = {},
+): Runtime {
+  // The adapters every module is built with, the ones of the harness configured last.
+  let configured = adapters;
+  // The document the listeners and the wire run on, the one a caller's url resolves on.
+  let shown = adapters.document ?? document;
+  // The one place a document is bound to the events of the modules composed here.
+  const announce: Fire = (event, detail, cancelable) =>
+    fire(shown, deps.dispatch, event, detail, cancelable);
   // Live closure state the applier and triggers read through a call. The channel
   // opens from inside the inline `_init`, where a rebuild would take the CSP
   // nonce off that script and drop ops and parse hooks registered before boot.
@@ -240,7 +259,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   const readies: (() => void)[] = [];
 
   const dirty = createDirtyTracker();
-  dirty.install(document);
+  dirty.install(shown);
 
   // Shared by onMount and triggers. The `mounted` flag records whether the
   // initial `ready` pass has run, so a late callback catches up over the DOM.
@@ -260,19 +279,15 @@ export function createPartial(deps: PartialDeps): Runtime {
   // One owner for every leave of the page, the wire's, the assets' and a chunk's.
   let leaves = createLeaves(leavesDeps());
   let assets = createAssets(assetsDeps());
-  let history: HistoryAdapter = defaultHistory();
-  const rotated = (token: string | undefined): void => wsTransport?.renew(token);
-  let csrf: Csrf = createCsrf({ mint: deps.csrf, rotated });
+  let history = adapters.history ?? defaultHistory();
+  const rotated = (token: string | undefined): void => bridge?.renew(token);
+  let csrf = createCsrf(csrfDeps());
   let navigation = createNavigation(navigationDeps());
   let layers = createStack(stackDeps());
   let triggers = createTriggers(triggerDeps());
-  // The SSE bridge once its chunk has loaded, built with the adapters configured last.
+  // The SSE bridge once its chunk has loaded.
   let bridge: Sse | undefined;
   let wsTransport: SocketTransport | undefined;
-  // The adapters configured last, which a rebuilt bridge or wire takes.
-  let configured: PartialAdapters | undefined;
-  // The document the listeners and the wire run on, the one a caller's url resolves on.
-  let shown = document;
   // The request ids sent before the bridge is built. A stream that opens once its
   // chunk lands can still carry their echoes, so the bridge takes them over.
   let unbridged: string[] = [];
@@ -280,7 +295,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   let epoch = 0;
   const live = (factory: SseFactory): Sse => {
     if (!bridge) {
-      bridge = factory(sseDeps(configured));
+      bridge = factory(sseDeps());
       for (const id of unbridged) bridge.remember(id);
       unbridged = [];
     }
@@ -353,16 +368,26 @@ export function createPartial(deps: PartialDeps): Runtime {
   let wireGeneration = 0;
   let applier = new Applier(applyDeps());
   let wire = new Wire(wireDeps());
-  let detachLayers = layers.install(document, defaultPopState());
-  let detachTriggers = triggers.install(document);
-  let detachCsrf = csrf.install(document);
+  let detach = install();
+
+  // Bind the modules to the document on screen, returning what lets go of it.
+  function install(): () => void {
+    const detachers = [
+      layers.install(shown, configured.popstate ?? defaultPopState()),
+      triggers.install(shown),
+      csrf.install(shown),
+    ];
+    return () => {
+      for (const undo of detachers) undo();
+    };
+  }
 
   // Shared by the refresh op, a script, an accepted layer and a stream gap.
   function refresh(names: string, within?: number): void {
     triggers.refresh(names, within);
   }
 
-  // The seams of the wire, for the layers, the triggers and the chunks alike.
+  // The seams of the wire, for the modules composed here and the chunks.
   function calm(...wait: Parameters<Wire["calm"]>): Promise<boolean> {
     return wire.calm(...wait);
   }
@@ -387,21 +412,27 @@ export function createPartial(deps: PartialDeps): Runtime {
 
   // Each deps object spreads the adapters first, since a module reads only the seams
   // it names, and the runtime's own keys follow so an adapter cannot shadow them.
-  function leavesDeps(adapters?: PartialAdapters): LeavesDeps {
+  function leavesDeps(): LeavesDeps {
     return {
       navigate: defaultNavigate(),
       reload: defaultReload(),
       session: defaultSession(),
-      ...adapters,
+      ...configured,
       timeout,
+      backoff,
+      unsaved: dirty.unsaved,
     };
   }
 
-  function navigationDeps(adapters?: PartialAdapters) {
+  function csrfDeps() {
+    return { ...configured, mint: deps.csrf, rotated };
+  }
+
+  function navigationDeps() {
     return {
-      ...adapters,
+      ...configured,
       reload: () => leaves.leave(),
-      fire: announce(adapters),
+      fire: announce,
       history,
       answer: () => handlers.pop?.(),
       pageUrl,
@@ -414,21 +445,14 @@ export function createPartial(deps: PartialDeps): Runtime {
     return layers.urlFor(el);
   }
 
-  // The one place a document is bound to the events of the modules composed here.
-  function announce(adapters?: PartialAdapters): Fire {
-    const doc = adapters?.document ?? document;
-    return (event, detail, cancelable) =>
-      fire(doc, deps.dispatch, event, detail, cancelable);
+  function assetsDeps() {
+    return { ...configured, leaves, fire: announce };
   }
 
-  function assetsDeps(adapters?: PartialAdapters) {
-    return { ...adapters, leaves, fire: announce(adapters) };
-  }
-
-  function applyDeps(adapters?: PartialAdapters): ApplyDeps {
+  function applyDeps(): ApplyDeps {
     return {
-      ...adapters,
-      fire: announce(adapters),
+      ...configured,
+      fire: announce,
       dispatch: deps.dispatch,
       mergeContext: deps.mergeContext,
       dev: readDev,
@@ -449,15 +473,15 @@ export function createPartial(deps: PartialDeps): Runtime {
     };
   }
 
-  function stackDeps(adapters?: PartialAdapters) {
+  function stackDeps() {
     return {
-      ...adapters,
-      fire: announce(adapters),
+      ...configured,
+      fire: announce,
       chunk: deps.layers,
       build: (factory: LayersFactory) =>
         factory({
-          ...adapters,
-          fire: announce(adapters),
+          ...configured,
+          fire: announce,
           // The applier's navigation, whose commit announces the push a layer holds.
           navigation,
           fetch: (request: WireRequest) => wire.fetch(request),
@@ -473,9 +497,9 @@ export function createPartial(deps: PartialDeps): Runtime {
     };
   }
 
-  function triggerDeps(adapters?: PartialAdapters) {
+  function triggerDeps() {
     return {
-      ...adapters,
+      ...configured,
       fetch: (request: WireRequest, errand?: Errand) => wire.fetch(request, errand),
       // A pagination link sends through the pager once its chunk serves one.
       page(link: Element, request: PageRequest, errand: Errand) {
@@ -493,47 +517,42 @@ export function createPartial(deps: PartialDeps): Runtime {
       // like any other write.
       history: navigation.asHistory(),
       diagnostics: readDiagnostics,
-      fire: announce(adapters),
+      fire: announce,
       zones: deps.zones,
       forms: deps.forms,
     };
   }
 
-  function sseDeps(adapters?: PartialAdapters) {
-    const { websocket: socket, ...streamAdapters } = adapters ?? {};
+  function sseDeps() {
     const contentType = realtime()?.content_type ?? CONTENT_TYPE;
-    const wsFactory = deps.ws?.get();
+    const wsFactory = socketFirst() ? deps.ws?.get() : undefined;
     return {
-      ...streamAdapters,
+      ...configured,
       websocket:
         wsFactory &&
-        ((options: Parameters<WsTransportFactory>[0]) =>
-          (wsTransport = wsFactory({
-            ...options,
-            fetch: adapters?.fetch,
-            socket,
-            token: csrf.current()?.token,
-          }))),
-      useWebSocket: socketFirst(),
+        ((ask: WsTransportDeps) =>
+          (wsTransport = wsFactory({ ...ask, socket: configured.websocket }))),
+      wire,
+      token: csrf.current()?.token,
       // A stream event carries no dirty snapshot, so the server value wins.
       apply: (raw: unknown, options: ApplyOptions) => void applier.apply(raw, options),
       parse: (body: string) => wire.parseStream(contentType, body),
       refresh,
-      fire: announce(adapters),
+      fire: announce,
       // A pop moves the address bar before its page lands, and a frame that names that
       // address would pass for the answer of the pop.
       pageUrl: (el: Element) => navigation.left() ?? pageUrl(el),
-      release: (current: boolean) => assets.release(current),
+      release: assets.release,
     };
   }
 
-  function wireDeps(adapters?: PartialAdapters): WireDeps {
+  function wireDeps(): WireDeps {
     const made: WireDeps = {
       // The fetch, the document and the clock.
-      ...adapters,
+      ...configured,
       leaves,
       mutation: (act) => handlers.mutation?.(act),
-      fire: announce(adapters),
+      fire: announce,
       onEnvelope: (raw: unknown, options: EnvelopeOptions) =>
         new Promise<Applied>((done) => {
           applier.apply(raw, { ...options, done });
@@ -541,10 +560,10 @@ export function createPartial(deps: PartialDeps): Runtime {
       version: () => assets.version(),
       timeout,
       csrf,
-      dirtySnapshot: () => dirty.snapshot(),
+      dirty,
+      renew: assets.renew,
       echo: stream,
-      tunnel: (target: string, init: RequestInit, header?: string) =>
-        wsTransport?.http(target, init, header),
+      tunnel: (...sent) => wsTransport?.http(...sent),
       layers: () => layers,
       look: (zone?: Element) => triggers.look(zone),
       reader: () => (deps.context().$stream === true ? handlers.read : undefined),
@@ -667,7 +686,7 @@ export function createPartial(deps: PartialDeps): Runtime {
     },
     served: (name) => handlers[name],
     hook,
-    fire: announce(),
+    fire: announce,
     mark: markBusy,
     busy: isBusy,
     rested,
@@ -700,7 +719,7 @@ export function createPartial(deps: PartialDeps): Runtime {
     leaving: () => leaves.leaving(),
     once: (...load) => leaves.once(...load),
     touched: () => dirty.snapshot(),
-    release: (current) => assets.release(current),
+    release: () => assets.release(),
     watch: (el, send) => triggers.watch(el, send),
     fallbacks: new WeakMap(),
     diagnostics: readDiagnostics,
@@ -711,49 +730,46 @@ export function createPartial(deps: PartialDeps): Runtime {
     kernel.module = deps.module ?? (() => undefined);
     kernel.scripts =
       deps.scripts ?? (() => Promise.reject(new Error("[next] no scripts")));
+    diagnose(adapters.dev ?? false, adapters.diagnostics);
     // A dev-only adapter object swaps nothing in, so it must not cost a rebuild.
     const devKeys = new Set(["dev", "diagnostics"]);
-    surface._configure = (adapters) => {
-      diagnose(adapters.dev ?? false, adapters.diagnostics);
-      if (Object.keys(adapters).every((key) => devKeys.has(key))) return;
+    surface._configure = (next) => {
+      diagnose(next.dev ?? false, next.diagnostics);
+      if (Object.keys(next).every((key) => devKeys.has(key))) return;
+      configured = next;
+      shown = next.document ?? document;
       // A reply from the outgoing seams must not apply to the replacement runtime.
       wireGeneration += 1;
       wire._reset();
       csrf.cancelPending();
-      if (adapters.document !== undefined) dirty.install(adapters.document);
-      if (adapters.history !== undefined) history = adapters.history;
+      if (next.document !== undefined) dirty.install(next.document);
+      if (next.history !== undefined) history = next.history;
       // The outgoing registry may still watch the old document's parse.
       assets._reset();
       leaves._reset();
-      leaves = createLeaves(leavesDeps(adapters));
-      assets = createAssets(assetsDeps(adapters));
-      detachLayers();
-      detachTriggers();
-      detachCsrf();
+      leaves = createLeaves(leavesDeps());
+      assets = createAssets(assetsDeps());
+      detach();
       // Stop the old pollers and observers, or they orphan onto the live wire.
       triggers._reset();
       stream._reset();
       // The token outlives the rebuild, only the fetch seam it mints through changes.
       const token = csrf.current();
-      csrf = createCsrf({ ...adapters, mint: deps.csrf, rotated });
+      csrf = createCsrf(csrfDeps());
       csrf.set(token);
-      navigation = createNavigation(navigationDeps(adapters));
-      layers = createStack(stackDeps(adapters));
-      triggers = createTriggers(triggerDeps(adapters));
+      navigation = createNavigation(navigationDeps());
+      layers = createStack(stackDeps());
+      triggers = createTriggers(triggerDeps());
       bridge = undefined;
       wsTransport = undefined;
-      configured = adapters;
-      applier = new Applier(applyDeps(adapters));
-      wire = new Wire(wireDeps(adapters));
-      shown = adapters.document ?? document;
-      detachLayers = layers.install(shown, adapters.popstate ?? defaultPopState());
-      detachTriggers = triggers.install(shown);
-      detachCsrf = csrf.install(shown);
+      applier = new Applier(applyDeps());
+      wire = new Wire(wireDeps());
+      detach = install();
     };
     surface._reset = () => {
       wireGeneration += 1;
       wire._reset();
-      wire = new Wire(wireDeps(configured));
+      wire = new Wire(wireDeps());
       leaves._reset();
       applier._reset();
       dirty._reset();
@@ -761,6 +777,8 @@ export function createPartial(deps: PartialDeps): Runtime {
       triggers._reset();
       assets._reset();
       stream._reset();
+      bridge = undefined;
+      wsTransport = undefined;
       mounts.length = 0;
       readies.length = 0;
       mounted = false;

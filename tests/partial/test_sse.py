@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, MutableMapping
 from contextlib import aclosing, contextmanager
 from types import ModuleType, SimpleNamespace
@@ -6,9 +7,11 @@ from types import ModuleType, SimpleNamespace
 import django
 import pytest
 from asgiref.sync import sync_to_async
+from django.contrib.sessions.models import Session
 from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIHandler
 from django.core.signals import request_finished
+from django.db import connections
 from django.http import HttpRequest
 from django.test import AsyncRequestFactory, RequestFactory, override_settings
 from django.urls import path
@@ -84,7 +87,7 @@ class TestSyncStream:
     def test_no_heartbeat_on_sync_source(self, request_obj: object) -> None:
         response = PatchEventStream(request_obj, iter(()))
         frames = _consume(response)
-        assert frames == [response._retry_frame()]
+        assert frames == [b"retry: 3000\n\n"]
         assert not any(frame.startswith(b":") for frame in frames)
 
     def test_sync_source_can_request_a_heartbeat(self, request_obj: object) -> None:
@@ -117,6 +120,82 @@ class TestSyncStream:
             _consume(response)
 
 
+def _sessions(alias: str) -> Iterator[Patches]:
+    for session in Session.objects.using(alias).order_by("pk").iterator(chunk_size=2):
+        yield Patches.versioned("v1").toast(session.session_key)
+
+
+def _temporary_rows(alias: str) -> Iterator[Patches]:
+    with connections[alias].cursor() as cursor:
+        cursor.execute("CREATE TEMP TABLE seen (id integer)")
+        for number in range(5):
+            cursor.execute("INSERT INTO seen VALUES (%s)", [number])
+            cursor.execute("SELECT COUNT(*) FROM seen")
+            yield Patches.versioned("v1").toast(str(cursor.fetchone()[0]))
+
+
+async def _afew() -> AsyncIterator[Patches]:
+    yield _patches()
+
+
+class TestDatabaseConnections:
+    """A stream gives the connections of its request back before its first frame."""
+
+    def test_an_open_sync_stream_holds_none(
+        self, request_obj: object, file_alias: str
+    ) -> None:
+        assert not Session.objects.using(file_alias).exists()
+        for frame in PatchEventStream(request_obj, [_patches()]):
+            assert connections[file_alias].connection is None, frame
+
+    @pytest.mark.django_db()
+    async def test_a_served_async_stream_frees_the_thread_of_its_view(
+        self, file_alias: str
+    ) -> None:
+        seen: list[tuple[int, bool]] = []
+
+        def note() -> None:
+            held = connections[file_alias].connection is not None
+            seen.append((threading.get_ident(), held))
+
+        async def source() -> AsyncIterator[Patches]:
+            await sync_to_async(note)()
+            yield _patches()
+
+        def view(request: HttpRequest) -> PatchEventStream:
+            assert not Session.objects.using(file_alias).exists()
+            note()
+            return PatchEventStream(request, source())
+
+        send = StalledSend(delivered=10)
+        with override_settings(ROOT_URLCONF=_urlconf(view)):
+            async with asyncio.timeout(5):
+                await ASGIHandler()(_SCOPE, _QuietReceive(), send)
+        (thread, opened), (streaming, held) = seen
+        assert thread == streaming
+        assert (opened, held) == (True, False)
+        assert send.bodies[1].startswith(b"event: next-patches")
+
+    @pytest.mark.parametrize("source", [_sessions, _temporary_rows])
+    def test_a_source_keeps_its_connection_between_its_items(
+        self, request_obj: object, file_alias: str, source: Callable[[str], object]
+    ) -> None:
+        Session.objects.using(file_alias).bulk_create(
+            Session(session_key=str(number), expire_date="2030-01-01T00:00:00Z")
+            for number in range(5)
+        )
+        frames = _consume(PatchEventStream(request_obj, source(file_alias)))
+        assert len(frames) == 6
+
+    @pytest.mark.django_db()
+    def test_a_transaction_of_a_test_outlives_the_stream(
+        self, request_obj: object
+    ) -> None:
+        Session.objects.create(session_key="kept", expire_date="2030-01-01T00:00:00Z")
+        _consume(PatchEventStream(request_obj, [_patches()]))
+        assert Session.objects.filter(session_key="kept").exists()
+
+
 class TestPolitenessHeaders:
     """The constructor sets the buffering-proof headers and the content type."""
 
@@ -126,6 +205,20 @@ class TestPolitenessHeaders:
         assert response["Cache-Control"] == "no-cache, no-transform"
         assert response["X-Accel-Buffering"] == "no"
         _consume(response)
+
+    def test_a_sync_source_promises_no_heartbeat(self, request_obj: object) -> None:
+        assert "X-Next-Heartbeat" not in PatchEventStream(request_obj, iter(()))
+
+    @pytest.mark.parametrize(
+        ("seconds", "promised"), [(15, "15"), (0.5, "0.5"), (0, None)]
+    )
+    def test_an_async_source_promises_its_heartbeat(
+        self, async_request_obj: object, seconds: float, promised: str | None
+    ) -> None:
+        response = PatchEventStream(
+            async_request_obj, _afew(), heartbeat_seconds=seconds
+        )
+        assert response.get("X-Next-Heartbeat") == promised
 
 
 _NO_SSE_BACKEND = [
@@ -854,6 +947,21 @@ class _FailingCloseEndlessSource(_EndlessSource):
             raise ConnectionError(msg)
 
 
+async def test_an_async_stream_counts_no_control_frame(
+    async_request_obj: object,
+) -> None:
+    async def source() -> AsyncIterator[object]:
+        yield _patches()
+        yield StreamEnd("auth")
+
+    with capture_signals(
+        sse_stream_closed, where=of_request(async_request_obj)
+    ) as recorder:
+        await _aconsume(PatchEventStream(async_request_obj, source()))
+    (closed,) = recorder
+    assert closed.kwargs["envelopes_sent"] == 1
+
+
 @pytest.mark.django_db()
 class TestStalledWriter:
     """A client that stops reading is dropped once a write blocks past a heartbeat."""
@@ -928,15 +1036,36 @@ class _StalledHandler(ASGIHandler):
     """The handler serving the stalled view, the sender of its `request_finished`."""
 
 
+def _urlconf(view: Callable[..., object]) -> ModuleType:
+    """Build a urlconf that serves `view` alone."""
+    urlconf = ModuleType("sse_urls")
+    vars(urlconf)["urlpatterns"] = [path("stream/", view)]
+    return urlconf
+
+
 def _stalled_urlconf(source: _EndlessSource) -> ModuleType:
     """Build a urlconf whose one view streams `source` under a short heartbeat."""
 
     async def view(request: HttpRequest) -> PatchEventStream:
         return _StalledStream(request, source, heartbeat_seconds=0.01)
 
-    urlconf = ModuleType("stalled_sse_urls")
-    vars(urlconf)["urlpatterns"] = [path("stream/", view)]
-    return urlconf
+    return _urlconf(view)
+
+
+_SCOPE = {
+    "type": "http",
+    "asgi": {"version": "3.0"},
+    "http_version": "1.1",
+    "method": "GET",
+    "scheme": "http",
+    "path": "/stream/",
+    "raw_path": b"/stream/",
+    "query_string": b"",
+    "root_path": "",
+    "headers": [(b"host", b"testserver")],
+    "client": ("127.0.0.1", 50000),
+    "server": ("testserver", 80),
+}
 
 
 class _QuietReceive:
@@ -962,21 +1091,6 @@ class TestStalledWriterUnderTheHandler:
     async def test_a_stalled_client_fires_request_finished_once(self) -> None:
         source = _EndlessSource()
         send = StalledSend(delivered=1)
-        scope = {
-            "type": "http",
-            "asgi": {"version": "3.0"},
-            "http_version": "1.1",
-            "method": "GET",
-            "scheme": "http",
-            "path": "/stream/",
-            "raw_path": b"/stream/",
-            "query_string": b"",
-            "root_path": "",
-            "headers": [(b"host", b"testserver")],
-            "client": ("127.0.0.1", 50000),
-            "server": ("testserver", 80),
-        }
-
         with (
             override_settings(ROOT_URLCONF=_stalled_urlconf(source)),
             capture_signals(
@@ -985,7 +1099,7 @@ class TestStalledWriterUnderTheHandler:
                 where=lambda event: event.sender in {_StalledHandler, _StalledStream},
             ) as recorder,
         ):
-            task = asyncio.create_task(_StalledHandler()(scope, _QuietReceive(), send))
+            task = asyncio.create_task(_StalledHandler()(_SCOPE, _QuietReceive(), send))
             async with asyncio.timeout(5):
                 await asyncio.wait({task})
         assert task.cancelled() is _CANCEL_ESCAPES_HANDLER

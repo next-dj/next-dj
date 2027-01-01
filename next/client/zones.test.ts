@@ -19,12 +19,13 @@ import {
   manualPollClock,
   manualVisibility,
   memorySession,
+  playedTransport,
   sse,
   unloaded,
   zoneHtml,
   zoneOp,
 } from "./test-doubles";
-import type { HeldRequest, LivePage } from "./test-doubles";
+import type { HeldRequest, LivePage, PlayedPipe } from "./test-doubles";
 import { createZones } from "./zones";
 import type { ZonesFactory } from "./zones";
 
@@ -95,10 +96,8 @@ describe("zone refresh", () => {
   let calls: string[];
   let events: { event: string; detail: Record<string, unknown> }[];
   let navigate: ReturnType<typeof vi.fn<(href: string) => void>>;
-  let opened: {
-    message: (data: string) => void;
-    control: (name: string, data: string) => void;
-  }[];
+  let played: ReturnType<typeof playedTransport>;
+  let opened: PlayedPipe[];
   let visibility: ReturnType<typeof manualVisibility>;
   let clock: ReturnType<typeof manualPollClock>;
   let css: (() => void) | undefined;
@@ -109,37 +108,34 @@ describe("zone refresh", () => {
   let gate: Promise<void> | undefined;
 
   function build(over: Partial<PartialDeps> = {}): void {
-    runtime = createPartial({
-      ...chunkModules,
-      dispatch: (event, detail) => void events.push({ event, detail }),
-      mergeContext: () => undefined,
-      ...over,
-    });
     const loadLink: LinkLoader = (_url, _nonce, done) => {
       css = () => done(true);
     };
-    runtime.partial._configure({
-      document,
-      clock,
-      visibility,
-      navigate,
-      loadLink,
-      session: memorySession(),
-      dialog: { open: () => () => undefined },
-      source: {
-        open(_url, message, _error, control) {
-          opened.push({ message, control: control! });
-          return { close: () => undefined };
+    runtime = createPartial(
+      {
+        ...chunkModules,
+        dispatch: (event, detail) => void events.push({ event, detail }),
+        mergeContext: () => undefined,
+        ...over,
+      },
+      {
+        document,
+        clock,
+        visibility,
+        navigate,
+        loadLink,
+        session: memorySession(),
+        dialog: { open: () => () => undefined },
+        transports: [played.adapter],
+        fetch: async (url, init) => {
+          const names = new Headers(init.headers).get("X-Next-Zone")!;
+          const { pathname, search } = new URL(url);
+          calls.push(`${pathname}${search} ${names}`);
+          await gate;
+          return serve(url, names.split(","), declared, bodies, attrs);
         },
       },
-      fetch: async (url, init) => {
-        const names = new Headers(init.headers).get("X-Next-Zone")!;
-        const { pathname, search } = new URL(url);
-        calls.push(`${pathname}${search} ${names}`);
-        await gate;
-        return serve(url, names.split(","), declared, bodies, attrs);
-      },
-    });
+    );
   }
 
   beforeEach(() => {
@@ -147,7 +143,8 @@ describe("zone refresh", () => {
     document.body.innerHTML = "";
     calls = [];
     events = [];
-    opened = [];
+    played = playedTransport();
+    ({ opened } = played);
     css = gate = undefined;
     bodies = {};
     attrs = {};
@@ -452,10 +449,9 @@ describe("zone refresh", () => {
     it("reads the address the page holds now when a hidden tab returns", async () => {
       document.body.innerHTML = STREAM + zone("a");
       runtime.partial.ready();
-      const now = vi.spyOn(Date, "now").mockReturnValue(0);
       visibility.setHidden(true);
       window.history.replaceState(null, "", "/feed/?q=x");
-      now.mockReturnValue(5000);
+      clock.setNow(5000);
       visibility.setHidden(false);
       await flush();
       expect(calls).toEqual(["/feed/?q=x a"]);

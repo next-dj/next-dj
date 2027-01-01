@@ -127,7 +127,7 @@ def render(request: HttpRequest, note: DObject[Note]) -> TopicStream:
     return TopicStream(request, f"note:{note.pk}", authorize=can_watch_note, presence=True)
 ```
 
-- `authorize` is a synchronous module-level function that returns exactly `True` to grant the topic. A truthy object or a coroutine denies it.
+- `authorize` is a synchronous module-level function that returns exactly `True` to grant the topic. A truthy object or a coroutine denies it, and so does raising `PermissionDenied`, `PermissionError`, `Http404` or `ObjectDoesNotExist`. A denial closes the stream for that page, so do not turn a failed query into `False`. After a first grant, a database or network error that leaves the function keeps that grant for one more heartbeat.
 - A topic name holds ASCII letters, digits, `_`, `.`, `:` and `-`, at most 200 characters, and does not start with `next:`. Build it from a primary key.
 - Choose the narrowest audience. A `refresh` costs up to one zone request per subscribed tab that shows the zone, another one when a modal of that tab shows it too or a form of that tab was on its way, one for each deferred component inside it, and a retry after a failure, so one topic per note is cheaper and safer than one topic for all notes.
 
@@ -231,16 +231,17 @@ NEXT_FRAMEWORK = {
 
 ## Gotchas
 
-- Delivery is best effort. A hidden tab closes its stream, and on return it refreshes the zones when it may have missed a message. Data that changes without a publication stays old on the page, so publish every change or give the zone `poll=`. Keep the truth in the database and let the zone render it. An event that must arrive needs an outbox table.
+- Write no reconnect code. A stream that loses the server comes back by itself, however long the outage lasts. To show the loss, listen for `next:stream-state` on `document`, whose `detail.state` is `connecting` until the server gives the stream and then `open`. `closed` means that the tab is hidden, that no element names the URL any more, or that the server refused the stream. A refusal also fires `partial:error` of kind `network`. `detail.url` is the resolved address, a path with its query on the own origin.
+- Delivery is best effort. A hidden tab closes its stream. A stream that returns refreshes the zones when it may have missed a message. Data that changes without a publication stays old on the page, so publish every change or give the zone `poll=`. Keep the truth in the database and let the zone render it. An event that must arrive needs an outbox table.
 - `manage.py shell` and a task worker reach no page under `MemoryBroker`, because they are other processes. No error says so.
 - The signed-cookie session engine breaks WebSocket negotiation in part, and `next.realtime.W002` is logged at startup. Use the `db`, `cache` or `cached_db` engine. A subclass that stores a hash of the session key hashes it in `create_model_instance`, not in `save`, or every signed-in stream is refused.
 - A lambda or a nested function as `authorize`, `transform` or `presence` keeps the stream on SSE, because the WebSocket ticket stores a dotted path.
-- A form can travel through the open socket with `Meta.transport = "any"`. Leave login, logout and every action that sets a cookie on the default.
+- A form can travel through the open socket with `Meta.transport = "any"`. When the socket dies before the answer, the client sends the form once more over HTTP and the action still runs once, but only while the form numbers live in the Redis, Memcached or database cache of Django. Over any other cache, one of `django-redis` included, the page gets `partial:error` of kind `undelivered` and the action may have run. Leave login, logout and every action that sets a cookie on the default.
 - next.dj does not use Django Channels, so do not add consumers or a channel layer for a live page.
 
 ## Verify
 
-Open the page in two tabs and submit the form in one. The network panel of the other shows a `next-patches` event or a `patches` frame, then a request for the zone.
+Open the page in two tabs and submit the form in one. The network panel of the other shows a `next-patches` event in the body of the stream request or a `patches` frame on the socket, then a request for the zone.
 
 `tests/test_realtime.py`:
 

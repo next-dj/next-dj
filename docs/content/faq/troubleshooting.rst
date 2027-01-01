@@ -414,8 +414,9 @@ Zone GET returns HTTP 409
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The client asserted an asset version that no longer matches the server's, which usually happens right after a deploy.
-The empty-bodied 409 tells the runtime to load the page of that zone in full, so it comes back once with fresh assets.
-The runtime does so once no form or navigation of the visitor is in flight, see :ref:`topics-router-browser-leads`.
+The empty-bodied 409 tells the runtime to load the page in full, so it comes back with fresh assets.
+While an old process still answers that load, a timer loads the page again after a growing pause, see :ref:`ref-partial-protocol-loop-guard`.
+The runtime loads the page once no form or navigation of the visitor is in flight, see :ref:`topics-router-browser-leads`.
 No action is needed beyond the reload the runtime already performs.
 
 A zone keeps its old content after a refresh

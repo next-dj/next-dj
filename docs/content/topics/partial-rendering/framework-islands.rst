@@ -101,8 +101,12 @@ Preserving the island through a morph
 
 A morph of the surrounding zone walks into the island and reconciles its DOM against the server markup, which fights the framework for ownership of that subtree.
 Mark the island root ``data-next-keep`` so the morph leaves it untouched.
-A keep node needs no id.
-With an id the child walk pairs it by hard match, without one it pairs by position, so a framework root the server renders with no stable id is preserved all the same.
+A keep node pairs only with a keep node of the same tag, the same ``id``, and the same ``data-next-key``.
+Any other element the server renders in its place is inserted new, and the keep node fires ``next:removed`` and leaves.
+So an island that shows one record takes an ``id`` or a key of that record, and the island of another record mounts from its own markup.
+
+A keep node needs no name.
+Without one it pairs with the first keep node without a name among its siblings, so two such islands side by side need names to stay apart.
 
 .. code-block:: html
    :caption: an island root kept out of the morph
@@ -127,6 +131,7 @@ A custom element, a tag with a hyphen, and any node carrying a shadow root are a
 The morph still syncs their attributes, then stops at the boundary and never enters the children or the shadow tree.
 The attribute sync is the point.
 A server re-render that ships a stale attribute on a custom element overwrites the live one the framework was managing.
+A custom element that shows one record takes the ``data-next-key`` of that record, since the content of an element without a key stays on screen when the next record takes its place.
 
 A zone inside a ``data-next-keep`` node or a custom element is out of reach of the zone around it, so a ``refresh`` has to name the inner zone to bring it up to date.
 
@@ -144,7 +149,8 @@ A morph that drops the old island node fires ``next:removed`` on it and the unmo
 The replacement node is revived only by the ``onMount`` registry pass over the morphed zone, so the island remounts from scratch and its client state is gone.
 An adapter bound to the raw ``next:mounted`` event never sees the replacement at all.
 A keyless re-sort can also soft-match the island root to a different row, binding the mounted framework root to the wrong data.
-A stable key pins the island to its data so the morph reuses the same node, and ``data-next-keep`` pins it by leaving it untouched.
+A stable key pins the island to its data so the morph reuses the same node, and ``data-next-keep`` leaves that node untouched.
+An island in a list takes both, as ``data-next-keep`` alone tells no two islands apart.
 
 See also
 --------

@@ -31,6 +31,7 @@ TRANSPORT_SCOPE_KEY: Final = "next.transport"
 ACTION_KIND: Final = "action"
 MISDIRECTED: Final = HTTPStatus.MISDIRECTED_REQUEST
 ROTATION: Final = "session"
+UNGUARDED: Final = "unguarded"
 DISPATCHED_SCOPE_KEY: Final = "next.dispatched"
 
 
@@ -83,8 +84,13 @@ def http_only() -> HttpResponse:
 
     Nothing ran, so the client may send the same request again over HTTP.
     """
+    return _misdirected("http")
+
+
+def _misdirected(mark: str) -> HttpResponse:
+    """Refuse a tunneled request, its `mark` naming why the tunnel cannot serve it."""
     response = HttpResponse(status=MISDIRECTED)
-    response[TRANSPORT_HEADER] = "http"
+    response[TRANSPORT_HEADER] = mark
     return response
 
 
@@ -146,9 +152,15 @@ def roll_back(request: "HttpRequest") -> None:
 
 def rotation_refused() -> HttpResponse:
     """Answer a tunneled action that rotated the session, so the browser reloads."""
-    response = HttpResponse(status=MISDIRECTED)
-    response[TRANSPORT_HEADER] = ROTATION
-    return response
+    return _misdirected(ROTATION)
+
+
+def claim_refused() -> HttpResponse:
+    """Refuse a tunneled form no store claimed, as the runtime repeats a lost one.
+
+    Nothing ran, so the client sends it over HTTP, where it repeats none by itself.
+    """
+    return _misdirected(UNGUARDED)
 
 
 __all__ = [
@@ -160,10 +172,12 @@ __all__ = [
     "TRANSPORT_ATTR",
     "TRANSPORT_HEADER",
     "TRANSPORT_SCOPE_KEY",
+    "UNGUARDED",
     "DispatchMark",
     "SessionPin",
     "Transport",
     "checked_transport",
+    "claim_refused",
     "dispatches_actions",
     "http_only",
     "mark_dispatched",

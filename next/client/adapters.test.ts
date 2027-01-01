@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   defaultClock,
   defaultConfirm,
-  defaultEventSource,
   defaultFetch,
   defaultHistory,
   defaultMove,
@@ -16,8 +15,6 @@ import {
   defaultWebSocket,
 } from "./adapters";
 import { resolved } from "./test-doubles";
-
-type Listener = (event: { data: string }) => void;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -37,11 +34,39 @@ describe("the network and time seams", () => {
     expect(fetch).toHaveBeenCalledWith("/x/", init);
   });
 
-  it("reads the time and arms a timer its handle clears", () => {
+  it("measures a span by the clock that ran further, whoever sets the other", () => {
     vi.useFakeTimers();
-    vi.setSystemTime(5000);
     const clock = defaultClock();
-    expect(clock.now()).toBe(5000);
+    const from = clock.now();
+    const span = (): number => clock.now() - from;
+    vi.advanceTimersByTime(5000);
+    expect(span()).toBe(5000);
+    // The wall clock is set back an hour, then runs on.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    vi.advanceTimersByTime(2000);
+    expect(span()).toBe(7000);
+    // A sleep skips the monotonic clock alone.
+    vi.setSystemTime(Date.now() + 8 * 3_600_000);
+    expect(span()).toBe(7000 + 8 * 3_600_000);
+    vi.advanceTimersByTime(1000);
+    expect(span()).toBe(8000 + 8 * 3_600_000);
+  });
+
+  it("does not run ahead as the two clocks round apart", () => {
+    vi.useFakeTimers();
+    const clock = defaultClock();
+    const from = clock.now();
+    for (let i = 0; i < 100; i += 1) {
+      vi.advanceTimersByTime(10);
+      vi.setSystemTime(Date.now() + (i % 2 ? 1 : -1));
+      clock.now();
+    }
+    expect(clock.now() - from).toBe(1000);
+  });
+
+  it("arms a timer its handle clears", () => {
+    vi.useFakeTimers();
+    const clock = defaultClock();
     const ran = vi.fn();
     const dropped = vi.fn();
     clock.setTimeout(ran, 10);
@@ -307,67 +332,6 @@ describe("the move seam", () => {
 });
 
 describe("the stream seams", () => {
-  it("opens an event source and routes its events by name", () => {
-    const sources: Source[] = [];
-    class Source {
-      static CLOSED = 2;
-      readyState = 0;
-      onopen: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      readonly listeners = new Map<string, Listener>();
-      readonly close = vi.fn();
-
-      constructor(
-        readonly url: string,
-        readonly init: EventSourceInit,
-      ) {
-        sources.push(this);
-      }
-
-      addEventListener(name: string, listener: Listener): void {
-        this.listeners.set(name, listener);
-      }
-    }
-    vi.stubGlobal("EventSource", Source);
-    const [onMessage, onError, onControl, onOpen] = [
-      vi.fn(),
-      vi.fn(),
-      vi.fn(),
-      vi.fn(),
-    ];
-    const control = defaultEventSource().open(
-      "/stream/",
-      onMessage,
-      onError,
-      onControl,
-      onOpen,
-    );
-    const source = sources[0]!;
-    expect([source.url, source.init]).toEqual(["/stream/", { withCredentials: true }]);
-    source.onopen!();
-    expect(onOpen).toHaveBeenCalledTimes(1);
-    source.listeners.get("next-patches")!({ data: "p" });
-    expect(onMessage).toHaveBeenCalledWith("p");
-    for (const name of ["next-hello", "next-skip", "next-end"])
-      source.listeners.get(name)!({ data: name });
-    expect(onControl.mock.calls).toEqual([
-      ["next-hello", "next-hello"],
-      ["next-skip", "next-skip"],
-      ["next-end", "next-end"],
-    ]);
-    source.onerror!();
-    source.readyState = Source.CLOSED;
-    source.onerror!();
-    expect(onError.mock.calls).toEqual([[false], [true]]);
-    control.close();
-    expect(source.close).toHaveBeenCalledTimes(1);
-    defaultEventSource().open("/bare/", onMessage, onError);
-    const bare = sources[1]!;
-    expect(() => bare.onopen!()).not.toThrow();
-    expect(() => bare.listeners.get("next-end")!({ data: "x" })).not.toThrow();
-    expect(onControl).toHaveBeenCalledTimes(3);
-  });
-
   it("opens a socket and hands its frames, its send and its close code over", () => {
     const sockets: Socket[] = [];
     class Socket {

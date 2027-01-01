@@ -15,6 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 from next.conf.scopes import scope_setting
 from next.conf.shapes import optional_text
 
+from .access import allows
 from .binding import ticket_binding
 from .errors import InvalidTicketError
 from .tickets import TicketClaims, resolve_claims, resolve_identify, verify_ticket
@@ -129,7 +130,7 @@ def _vouch(ticket: str, credential: str) -> tuple[TicketClaims, object, int | No
         msg = "The ticket's session is gone."
         raise InvalidTicketError(msg)
     user, expires_in = live
-    if any(authorizer(user, topic) is not True for topic in claims.topics):
+    if not allows(authorizer, user, claims.topics):
         msg = "The topic authorizer denies the ticket."
         raise InvalidTicketError(msg)
     return claims, user, expires_in

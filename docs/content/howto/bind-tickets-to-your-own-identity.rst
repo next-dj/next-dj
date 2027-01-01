@@ -132,8 +132,10 @@ Rules a binding keeps
 ``subject`` runs on the event loop of the socket, so it stays pure.
 It does no database, cache, or network access, and the credential carries everything it needs.
 ``credential``, ``live``, and ``live_session`` run off the loop, where reading the store or the database is fine.
-``issue`` may raise ``InvalidTicketError``, which answers the negotiation with ``503``, and the client then continues over SSE.
+``issue`` may raise ``InvalidTicketError``, which answers the negotiation with ``406``, and the client then continues over SSE.
 ``subject`` returns ``None`` for a credential it does not recognise.
+``live`` and ``live_session`` return ``None`` for a credential that is gone and raise when their store fails.
+A raise during a recheck counts as no answer rather than a refusal, and a raise of ``live`` at the handshake closes the socket with ``1013``.
 
 Limits
 ~~~~~~
@@ -153,7 +155,7 @@ Sign in through the client that sets the ``api_token`` cookie and open a page wi
 Filter the browser's network panel by ``WS``.
 
 - The ``GET`` of the stream page answers a JSON ticket, and the request to ``/_next/ws/`` receives ``hello``.
-- Without the cookie the same ``GET`` answers ``503`` and the page streams over an ``EventSource``.
+- Without the cookie the same ``GET`` answers ``406`` and the page streams over SSE.
 - Deleting the ``ApiToken`` row closes the open socket with ``4401`` within about two heartbeats.
 
 The test helper ``issue_socket_ticket`` negotiates on a ``RequestFactory`` request that carries the session cookie and the mapping passed as ``cookies``.

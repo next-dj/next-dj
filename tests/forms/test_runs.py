@@ -13,6 +13,9 @@ from django.contrib.auth import SESSION_KEY, login, logout, update_session_auth_
 from django.contrib.auth.models import Group, User
 from django.contrib.sessions.backends.db import SessionStore
 from django.core.cache import InvalidCacheBackendError, caches
+from django.core.cache.backends.base import BaseCache
+from django.core.cache.backends.db import DatabaseCache
+from django.core.cache.backends.locmem import LocMemCache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
 from django.db import connection, transaction
@@ -93,6 +96,19 @@ _OUTCOMES = (
 )
 _MESSAGES = "django.contrib.messages.middleware.MessageMiddleware"
 _SLOTS = "next.form.run."
+_CACHES = "django.core.cache.backends"
+
+
+class HouseDatabase(DatabaseCache):
+    """A project subclass of a cache every process shares."""
+
+
+class HouseMemory(LocMemCache):
+    """A project subclass of a cache one process keeps."""
+
+
+class Foreign(BaseCache):
+    """A cache of another package, which nothing is known of."""
 
 
 def _told(state: FormRefusal) -> list[str]:
@@ -1521,6 +1537,29 @@ class TestDraftLeftBehind:
         assert "The store of the form runs failed" in caplog.text
         assert len(COMPLETED) == 1
 
+    @pytest.mark.parametrize(
+        "site", ["SessionFormWizardBackend"], ids=["session"], indirect=True
+    )
+    def test_a_marked_repeat_completes_nothing_while_the_store_is_down(
+        self, tabs, monkeypatch
+    ) -> None:
+        last = _confirm(tabs[0])
+        tabs[0].client.defaults["HTTP_X_NEXT_REPEAT"] = "1"
+        with monkeypatch.context() as patched:
+            patched.setattr(caches["default"], "add", fail_call)
+            assert last.post(note="n").status_code == 503
+        assert COMPLETED == []
+        assert last.send(note="n").address == "/"
+        assert len(COMPLETED) == 1
+
+    def test_a_marked_repeat_that_names_no_pass_completes_nothing(self, tabs) -> None:
+        last = _confirm(tabs[0])
+        tabs[0].client.defaults["HTTP_X_NEXT_REPEAT"] = "1"
+        assert last.post(note="n", _next_form_pass="").status_code == 503
+        assert COMPLETED == []
+        assert last.post(note="n").status_code == 302
+        assert len(COMPLETED) == 1
+
     def test_a_run_that_could_not_be_marked_still_drops_its_draft(
         self, tabs, monkeypatch, caplog
     ) -> None:
@@ -2023,6 +2062,32 @@ class TestRunBackend:
         assert backend.wait("slot") is None
         assert backend.replays(request, same=True)
         assert not backend.replays(request, same=False)
+        assert not backend.shared
+
+    @pytest.mark.parametrize(
+        ("cache", "shared"),
+        [
+            pytest.param(f"{_CACHES}.db.DatabaseCache", True, id="database"),
+            pytest.param(f"{_CACHES}.redis.RedisCache", True, id="redis"),
+            pytest.param(f"{_CACHES}.memcached.PyMemcacheCache", True, id="memcached"),
+            pytest.param(f"{_CACHES}.filebased.FileBasedCache", False, id="files"),
+            pytest.param(f"{__name__}.HouseDatabase", True, id="subclass-of-shared"),
+            pytest.param(f"{_CACHES}.locmem.LocMemCache", False, id="local"),
+            pytest.param(f"{_CACHES}.dummy.DummyCache", False, id="dummy"),
+            pytest.param(f"{__name__}.HouseMemory", False, id="subclass-of-local"),
+            pytest.param(f"{__name__}.Foreign", False, id="foreign"),
+            pytest.param("nowhere.Cache", False, id="missing-class"),
+        ],
+    )
+    def test_the_bundled_backend_is_shared_as_its_cache_is(
+        self, cache: str, *, shared: bool
+    ) -> None:
+        held = {"BACKEND": cache, "LOCATION": "held"}
+        with override_settings(CACHES={**settings.CACHES, "held": held}):
+            backend = CacheFormRunBackend({"OPTIONS": {"CACHE_ALIAS": "held"}})
+            assert backend.shared is shared
+            unnamed = CacheFormRunBackend({"OPTIONS": {"CACHE_ALIAS": "gone"}})
+            assert not unnamed.shared
 
     def test_a_backend_is_given_the_value_of_its_own_claim(self, monkeypatch) -> None:
         backend, freed = _Plain(), []

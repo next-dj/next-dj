@@ -29,8 +29,6 @@ const rankOf = (kind: Kind): number => RANK[kind] ?? -1;
 
 /** The last answer an element shows. */
 interface Mark {
-  // The zone it is of, as a morph may hand the element of one zone to another.
-  name: string | null;
   // When it landed, and when the request it answers left, none where no request brought it.
   landed: Moment;
   asked: Moment | undefined;
@@ -153,16 +151,12 @@ interface Flight extends Ticket {
 }
 
 export function createOrder({ layers, look }: OrderDeps): Order {
+  // By the element, as a morph never hands the element of one zone to another.
   const marks = new WeakMap<Element, Mark>();
   const flights = new Set<Flight>();
 
-  const peek = (el: Element): Mark | undefined => {
-    const mark = marks.get(el);
-    return mark?.name === el.getAttribute(ATTR_ZONE) ? mark : undefined;
-  };
   const markOf = (el: Element): Mark => {
-    const mark = peek(el) ?? {
-      name: el.getAttribute(ATTR_ZONE),
+    const mark = marks.get(el) ?? {
       landed: NEVER,
       asked: undefined,
       ask: NEVER,
@@ -172,13 +166,13 @@ export function createOrder({ layers, look }: OrderDeps): Order {
     marks.set(el, mark);
     return mark;
   };
-  const written = (el: Element): Moment => peek(el)?.landed ?? NEVER;
-  const shows = (zone: Element): Moment | undefined => peek(zone)?.asked;
+  const written = (el: Element): Moment => marks.get(el)?.landed ?? NEVER;
+  const shows = (zone: Element): Moment | undefined => marks.get(zone)?.asked;
 
   // The one comparison of a GET with what a zone shows. One that waits to leave is younger
   // than every answer, yet it was made for the page of its time.
   const late = (kind: Kind, made: Moment, at: Moment, zone: Element): boolean => {
-    const mark = kind in RANK && peek(zone);
+    const mark = kind in RANK && marks.get(zone);
     if (!mark) return false;
     const closed = mark[kind === "quiet" ? "quiet" : "ask"];
     return made < mark.page || (at > NEVER && at < closed);
@@ -209,10 +203,7 @@ export function createOrder({ layers, look }: OrderDeps): Order {
       if (one === own || one.rank < 0) continue;
       for (const [name, { el, page, gone }] of [...one.held]) {
         if (gone || typeof name !== "string") continue;
-        const zone =
-          el?.isConnected && nameOf(el) === name
-            ? el
-            : layers().resolveZone(name, page, true);
+        const zone = el?.isConnected ? el : layers().resolveZone(name, page, true);
         if (!zone) continue;
         // The stream behind a page already on screen goes on until a newer answer shows.
         const over = one.shown
@@ -237,7 +228,7 @@ export function createOrder({ layers, look }: OrderDeps): Order {
     // Whether it settles what a zone shows, as an invalid form and a check do not.
     let orders = kind !== "check";
     const outrun = (el: Element): boolean => {
-      const reply = peek(el)?.reply;
+      const reply = marks.get(el)?.reply;
       return !!reply && reply[0] > at() && reply[1] > rendered;
     };
     const admits: Place["admits"] = (el) => {
@@ -263,12 +254,7 @@ export function createOrder({ layers, look }: OrderDeps): Order {
       admits,
       pair(old, fresh) {
         if (!(old instanceof Element)) return true;
-        const name = old.getAttribute(ATTR_ZONE);
-        const holds =
-          outrun(old) ||
-          (name !== null &&
-            (fresh as Element).getAttribute(ATTR_ZONE) === name &&
-            !admits(old));
+        const holds = outrun(old) || (old.matches(ZONE) && !admits(old));
         if (holds || sealed(old)) passed.push(old);
         // One an action wrote a part of alone shows no answer a refresh could count on.
         if (holds) markOf(old).asked ??= NEVER;

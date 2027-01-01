@@ -86,6 +86,9 @@ function makeWire(
     timeout?: number;
     layers?: Partial<Pages>;
     random?: () => number;
+    renew?: WireDeps["renew"];
+    dirty?: WireDeps["dirty"];
+    applying?: () => void;
   } = {},
 ) {
   const dispatched: { event: string; detail: Record<string, unknown> }[] = [];
@@ -107,6 +110,7 @@ function makeWire(
     }),
     dispatch: (event, detail) => dispatched.push({ event, detail }),
     onEnvelope: async (raw, seen) => {
+      opts.applying?.();
       envelopes.push(raw);
       owners.push(seen.owner);
       options.push(seen);
@@ -118,6 +122,8 @@ function makeWire(
     ...(opts.timeout === undefined ? {} : { timeout: () => opts.timeout! }),
     layers: () => basePageOnly(opts.layers),
     ...(opts.random === undefined ? {} : { random: opts.random }),
+    ...(opts.renew && { renew: opts.renew }),
+    ...(opts.dirty && { dirty: opts.dirty }),
     version: () => opts.version ?? "v1",
     csrf: opts.csrfSource ?? {
       current: () => opts.csrf,
@@ -329,6 +335,97 @@ describe("Wire classification", () => {
     expect(landed.navigated).toEqual([]);
   });
 
+  describe("a 409 that names the release of the server", () => {
+    const stale = async (): Promise<Response> => {
+      const response = envelopeResponse("", { status: 409, url: "/here/" });
+      response.headers.set("X-Next-Version", "v2");
+      return response;
+    };
+
+    it.each([
+      [true, "ok"],
+      [false, "error"],
+    ])("loads the page of it, and stays quiet where %s", async (leaving, status) => {
+      const renew = vi.fn(() => leaving);
+      const h = makeWire(stale, { renew });
+      const outcome = await h.wire.fetch({ url: "/here/", zone: "z" });
+      expect(outcome).toMatchObject({ status, leaving, location: "/here/" });
+      expect(renew).toHaveBeenCalledExactlyOnceWith("v2", ["z"]);
+      expect(h.navigated).toEqual([]);
+      expect(h.dispatched.map(({ event }) => event)).not.toContain("partial:error");
+    });
+
+    it("takes the visitor to what they asked for, and tells one it refuses", async () => {
+      const renew = vi.fn(() => false);
+      const press = { url: "/here/", zone: "z", turn: "zone" } as const;
+      const first = makeWire(stale, { renew });
+      await expect(first.wire.fetch(press)).resolves.toMatchObject({ leaving: true });
+      expect(first.navigated).toEqual(["/here/"]);
+      const next = makeWire(stale, { renew, session: first.session });
+      await expect(next.wire.fetch(press)).resolves.toMatchObject({ leaving: false });
+      expect(renew).not.toHaveBeenCalled();
+      expect(next.navigated).toEqual([]);
+      const events = next.dispatched.map(({ event }) => event);
+      expect(events.filter((event) => event === "partial:error")).toHaveLength(1);
+    });
+  });
+
+  describe("the form of a mutation", () => {
+    const invalid = JSON.stringify({
+      version: "v1",
+      ops: [],
+      form: { uid: "u1", valid: false, errors: {} },
+    });
+
+    it("is saved before the answer asks whether the page may go", async () => {
+      const order: string[] = [];
+      const h = makeWire(async () => envelopeResponse(ENVELOPE), {
+        dirty: { snapshot: () => 4, sent: () => void order.push("saved") },
+        applying: () => void order.push("applied"),
+      });
+      const from = document.createElement("form");
+      await h.wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1", from });
+      expect(order).toEqual(["saved", "applied"]);
+    });
+
+    it.each<[string, () => Response, boolean, number[]]>([
+      ["saved by an answer", () => envelopeResponse(ENVELOPE), true, [4]],
+      [
+        "saved by an answer from another page",
+        () => envelopeResponse("", { type: "text/html", redirected: true }),
+        true,
+        [4],
+      ],
+      [
+        "unsaved by a denial on screen",
+        () => envelopeResponse(ENVELOPE, { status: 403 }),
+        true,
+        [-1],
+      ],
+      ["unsaved by a refusal on screen", () => envelopeResponse(invalid), true, [-1]],
+      ["over by a refusal no one sees", () => envelopeResponse(invalid), false, [4]],
+      ["as it was by a failure", () => envelopeResponse("", { status: 500 }), true, []],
+    ])("is %s", async (_name, answer, applied, snapshots) => {
+      const from = document.createElement("form");
+      const sent = vi.fn();
+      const h = makeWire(async () => answer(), {
+        applied,
+        dirty: { snapshot: () => 4, sent },
+      });
+      await h.wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1", from });
+      expect(sent.mock.calls.slice(-1)).toEqual(snapshots.map((at) => [from, at]));
+    });
+
+    it("tells nothing for a GET", async () => {
+      const sent = vi.fn();
+      const h = makeWire(async () => envelopeResponse(ENVELOPE), {
+        dirty: { snapshot: () => 4, sent },
+      });
+      await h.wire.fetch({ url: "/p/", zone: "z", from: document.body });
+      expect(sent).not.toHaveBeenCalled();
+    });
+  });
+
   it("falls back to the request url on a 409 with an empty response url", async () => {
     const h = makeWire(async () =>
       envelopeResponse("", { status: 409, type: "text/plain", url: "" }),
@@ -504,7 +601,7 @@ describe("Wire non-envelope navigate-once", () => {
     const h = makeWire(async () => html("/login/"));
     await h.wire.fetch({ url: "/list/", zone: "z" });
     expect(h.navigated).toEqual(["/login/"]);
-    expect(h.session.get(LEFT)).toBe("1\n/login/");
+    expect(h.session.get(LEFT)).toBe("1\n0\n/login/");
   });
 
   it("degrades to partial:error on the page a navigation to that address produced", async () => {
@@ -595,10 +692,10 @@ describe("Wire non-envelope navigate-once", () => {
       const h = landed(async () => replies.shift()!(), first);
       h.wire.parseHook("text/vnd.next.stream+html", () => ({ version: "v1", ops: [] }));
       expect((await h.wire.fetch({ url: "/list/", zone: "z" })).status).toBe("error");
-      expect(h.session.get(LEFT)).toBe("0\n/list/");
+      expect(h.session.get(LEFT)).toBe("0\n0\n/list/");
       await h.wire.fetch({ url: "/list/", zone: "z" });
       expect(h.envelopes).toHaveLength(1);
-      expect(h.session.get(LEFT)).toBe("0");
+      expect(h.session.get(LEFT)).toBe("0\n0");
       await h.wire.fetch({ url: "/list/", zone: "z" });
       expect(h.navigated).toEqual(["/list/"]);
     },
@@ -636,7 +733,7 @@ describe("Wire non-envelope navigate-once", () => {
     const h = makeWire(async () => html("/login/"));
     await h.wire.fetch({ url: "/list/", zone: "z" });
     expect(h.navigated).toEqual(["/login/"]);
-    expect(h.session.get(LEFT)).toBe("1\n/login/");
+    expect(h.session.get(LEFT)).toBe("1\n0\n/login/");
   });
 });
 
@@ -1808,7 +1905,7 @@ describe("Wire errands", () => {
 describe("Wire echo request id", () => {
   function withRemember(
     responder: (url: string, init: RequestInit) => Promise<Response>,
-    tunnel?: () => Promise<string>,
+    tunnel?: WireDeps["tunnel"],
   ) {
     const remembered: string[] = [];
     const forgotten: string[] = [];
@@ -1849,10 +1946,36 @@ describe("Wire echo request id", () => {
     expect(h.forgotten).toEqual([header(h.calls, HEADER_REQUEST_ID)]);
   });
 
+  it.each([
+    [500, {}, 1],
+    [502, {}, 1],
+    [503, {}, 1],
+    [504, {}, 1],
+    [409, { "X-Next-Form": "running" }, 1],
+    [500, { "X-Next-Form": "invalid" }, 0],
+    [403, {}, 0],
+    [429, {}, 0],
+  ])(
+    "forgets the id of a mutation answered %i with %j as it may have run, %i times",
+    async (status, stamped, times) => {
+      const h = withRemember(
+        async () => new Response("", { status, headers: stamped as HeadersInit }),
+      );
+      await h.wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
+      expect(h.forgotten).toEqual(h.remembered.slice(0, times));
+    },
+  );
+
+  it("forgets the id of a mutation whose answer cannot be read", async () => {
+    const h = withRemember(async () => envelopeResponse('{"ops":'));
+    await h.wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
+    expect(h.forgotten).toEqual(h.remembered);
+  });
+
   it("forgets the id of a tunneled mutation that got no reply", async () => {
     const h = withRemember(
       async () => envelopeResponse(ENVELOPE),
-      async () => "closed",
+      async () => ({ reason: "closed" }),
     );
     await h.wire.fetch({
       url: "/_next/form/u1/",
@@ -1868,7 +1991,7 @@ describe("Wire echo request id", () => {
   it("leaves a caller's own request id alone when the tunnel gets no reply", async () => {
     const h = withRemember(
       async () => envelopeResponse(ENVELOPE),
-      async () => "closed",
+      async () => ({ reason: "closed" }),
     );
     await h.wire.fetch({
       url: "/_next/form/u1/",
@@ -2161,7 +2284,7 @@ describe("Wire and the leaves of the page", () => {
     const left = { status: "ok", applied: false, leaving: true };
     await expect(sent).resolves.toEqual(left);
     expect(h.loads).toEqual(["reload"]);
-    expect(h.session.get(LEFT)).toBe(`1\n${document.URL}`);
+    expect(h.session.get(LEFT)).toBe(`1\n0\n${document.URL}`);
     const again = page(h.session);
     const looped = again.send("/p/", { boundaries: [boundary()] });
     await again.reply("/p/", opaque());
@@ -2313,7 +2436,7 @@ describe("Wire and the leaves of the page", () => {
   it("reloads for a socket that keeps a background mutation to HTTP", async () => {
     const reload = vi.fn();
     const h = makeWire(async () => envelopeResponse(ENVELOPE), {
-      tunnel: async () => "http_only",
+      tunnel: async () => ({ reason: "http_only" }),
       reload,
     });
     const request = { ...POST, url: "/save/", transport: "any" } as const;
@@ -2718,7 +2841,7 @@ describe("Wire WebSocket tunnel", () => {
 
   it("reports a mutation whose socket closed before the reply and does not resend", async () => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE), {
-      tunnel: async () => "closed",
+      tunnel: async () => ({ reason: "closed" }),
     });
     await h.wire.fetch(post);
     expect(h.calls).toHaveLength(0);
@@ -2741,7 +2864,7 @@ describe("Wire WebSocket tunnel", () => {
 
   it("resends a validation whose reply never arrived over fetch", async () => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE), {
-      tunnel: async () => "http_only",
+      tunnel: async () => ({ reason: "http_only" }),
     });
     await h.wire.fetch({
       url: post.url,
@@ -2758,7 +2881,7 @@ describe("Wire WebSocket tunnel", () => {
     const seen: string[][] = [];
     const reload = vi.fn(() => seen.push(h.dispatched.map((d) => d.event)));
     const h = makeWire(async () => envelopeResponse(ENVELOPE), {
-      tunnel: async () => "http_only",
+      tunnel: async () => ({ reason: "http_only" }),
       reload,
     });
     await h.wire.fetch(post);
@@ -2782,7 +2905,7 @@ describe("Wire WebSocket tunnel", () => {
     const reload = vi.fn();
     for (const reason of ["closed", "timeout", "limit"]) {
       const h = makeWire(async () => envelopeResponse(ENVELOPE), {
-        tunnel: async () => reason,
+        tunnel: async () => ({ reason }),
         reload,
       });
       await h.wire.fetch(post);
@@ -2946,20 +3069,26 @@ describe("Wire request deadline", () => {
     expect(h.calls).toHaveLength(1);
   });
 
-  it("leaves a socket tunnel to its own timeout", async () => {
+  it("holds a request over a socket to the deadline of any other", async () => {
     let answer: (reason: string) => void = () => undefined;
     const h = makeWire(stalled, {
-      tunnel: () => new Promise<string>((resolve) => (answer = resolve)),
+      tunnel: () =>
+        new Promise((resolve) => (answer = (reason) => resolve({ reason }))),
       csrf: { header: "X-CSRFToken", token: "tok" },
     });
-    const sent = h.wire.fetch({ ...mutation, transport: "any", body: "a=1" });
-    await vi.advanceTimersByTimeAsync(60_000);
+    const send = () => h.wire.fetch({ ...mutation, transport: "any", body: "a=1" });
+    const late = send();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(late).resolves.toMatchObject({ error: { kind: "timeout" } });
+    const refused = send();
+    await vi.advanceTimersByTimeAsync(29_000);
     answer("timeout");
-    await expect(sent).resolves.toMatchObject({
+    await expect(refused).resolves.toMatchObject({
       status: "error",
       error: { kind: "undelivered", reason: "timeout" },
     });
     expect(h.calls).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("fails a token fetch that never answers on the deadline", async () => {
@@ -3067,7 +3196,7 @@ describe("Wire request deadline", () => {
       ensure: () => new Promise((resolve) => (grant = resolve)),
       tunnel: () => {
         tunnels += 1;
-        return Promise.resolve("closed");
+        return Promise.resolve({ reason: "closed" });
       },
     });
     const sent = h.wire.fetch({
@@ -4228,6 +4357,34 @@ describe("Wire overload breaker", () => {
     await h.send();
     expect(h.wire.backoff(1)).toBe(3000 + JITTER_MS);
     expect(h.wire.backoff(5)).toBe(8000);
+  });
+
+  it("caps the growing pause alone and never the window that is open", async () => {
+    const h = await answered(...Array.from({ length: 8 }, () => busy()));
+    const grown = (cap?: number): number[] =>
+      [1, 5, 6, 20].map((attempt) => h.wire.grown(attempt, cap));
+    const backoff = (attempt: number): number => h.wire.backoff(attempt, 30_000);
+    expect(grown()).toEqual([500, 8000, 16_000, 150_000]);
+    expect(grown(30_000)).toEqual([500, 8000, 15_000, 15_000]);
+    expect([1, 5, 6, 20].map(backoff)).toEqual(grown(30_000));
+    for (let strike = 0; strike < 8; strike += 1) await h.send();
+    // No server named a pause, so what the breaker chose holds no stream back.
+    expect(h.wire.named()).toBe(0);
+    expect(backoff(1)).toBe(64_000);
+  });
+
+  it("holds everyone back for the pause an overload names and no longer", () => {
+    const h = makeWire(() => Promise.reject(new Error("unused")), { random: () => 0 });
+    expect(h.wire.heed(busy(200, { "Retry-After": "5" }))).toBeUndefined();
+    expect(h.wire.heed(busy(503))).toBeUndefined();
+    expect(h.wire.backoff()).toBe(0);
+    expect(h.wire.heed(busy(429, { "Retry-After": "5" }))).toBe(5000);
+    expect(h.wire.heed(busy(503, { "Retry-After": "2" }))).toBe(2000);
+    expect(h.wire.backoff()).toBe(5000);
+    expect(h.wire.named()).toBe(5000);
+    vi.setSystemTime(0);
+    vi.advanceTimersByTime(5000);
+    expect(h.wire.backoff()).toBe(0);
   });
 
   it("reads the default jitter source per hold", async () => {

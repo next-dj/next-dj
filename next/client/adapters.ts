@@ -6,21 +6,38 @@ import type { PopStateAdapter } from "./layers";
 import type { SessionStore } from "./leave";
 import type { RouterHost } from "./router";
 import type { Move } from "./morph";
-import type { EventSourceAdapter, VisibilityAdapter } from "./sse";
+import type { VisibilityAdapter } from "./sse";
 import type { WebSocketAdapter } from "./ws";
 import type { ConfirmAdapter, IntersectionAdapter } from "./triggers";
 import type { Clock, FetchAdapter, Navigate } from "./wire";
-import { SSE_END, SSE_HELLO, SSE_PATCHES, SSE_SKIP } from "./protocol";
 
 /** The fetch seam, a real fetch would hit the network in tests. */
 export function defaultFetch(): FetchAdapter {
   return (input, init) => globalThis.fetch(input, init);
 }
 
-/** The clock seam over Date.now and the window timers, whose handle is a number. */
+// The gap between the two clocks of a browser past which one of them has jumped.
+const JUMP_MS = 1000;
+
+/**
+ * The clock seam every span of the runtime is measured by, over the window timers.
+ *
+ * It never goes back, as `Date` does once someone sets it, and runs on while the device
+ * sleeps, as `performance` does not on most systems.
+ */
 export function defaultClock(): Clock {
+  const gap = (): number => Date.now() - performance.now();
+  let seen = gap();
+  let slept = 0;
   return {
-    now: () => Date.now(),
+    now() {
+      const jump = gap() - seen;
+      if (Math.abs(jump) > JUMP_MS) {
+        seen += jump;
+        slept += Math.max(jump, 0);
+      }
+      return performance.now() + slept;
+    },
     setTimeout: (handler, ms) => window.setTimeout(handler, ms),
     clearTimeout: (handle) => window.clearTimeout(handle),
   };
@@ -165,29 +182,6 @@ export const defaultMove: Move = (parent, node, before) => {
   }
   parent.insertBefore(node, before);
 };
-
-/** The EventSource seam for the SSE bridge, jsdom does not implement EventSource. */
-export function defaultEventSource(): EventSourceAdapter {
-  return {
-    open(url, onMessage, onError, onControl, onOpen) {
-      const es = new EventSource(url, { withCredentials: true });
-      es.onopen = () => onOpen?.();
-      es.addEventListener(SSE_PATCHES, (event) =>
-        onMessage((event as MessageEvent<string>).data),
-      );
-      for (const name of [SSE_HELLO, SSE_SKIP, SSE_END]) {
-        es.addEventListener(name, (event) =>
-          onControl?.(name, (event as MessageEvent<string>).data),
-        );
-      }
-      // A CLOSED readyState is a 4xx or a permanent failure with no native
-      // reconnect, CONNECTING means the browser is already retrying.
-      es.onerror = () => onError(es.readyState === EventSource.CLOSED);
-      // close ends the connection and discards every listener with the object.
-      return { close: () => es.close() };
-    },
-  };
-}
 
 /** The native WebSocket seam, kept injectable for deterministic transport tests. */
 export function defaultWebSocket(): WebSocketAdapter {

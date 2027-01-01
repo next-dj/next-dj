@@ -12,6 +12,7 @@ from django.http import HttpResponse, HttpResponseBase
 from django.template.response import SimpleTemplateResponse
 
 from next.forms.drafts import posted_digest, posted_fields
+from next.forms.passes import posted_token
 from next.forms.runs import (
     FormRefusal,
     RunClaim,
@@ -23,6 +24,7 @@ from next.forms.runs import (
     run_slot,
     wait_run,
 )
+from next.forms.transport import tunneled
 from next.forms.uid import note_sent_form
 from next.identity import (
     hand_session,
@@ -33,6 +35,8 @@ from next.identity import (
     visitor_proofs,
 )
 from next.pages.responses import never_store
+from next.utils import request_header
+from next.wire import FORM_REPEAT
 
 from .answers import (
     KeptAnswer,
@@ -66,6 +70,33 @@ _CONTENT_SALT: Final = "next.forms.run.content"
 
 _APART: Final = "apart"
 """What names the slot of a body beside the slot of the run it ended."""
+
+
+class UnguardedRepeatError(Exception):
+    """A repeat the runtime sent by itself met nothing that tells of its first copy."""
+
+
+class UnguardedSendError(Exception):
+    """A form over a socket that promised to repeat a lost one met no claim to do so."""
+
+
+def _marked(request: "HttpRequest") -> bool:
+    """Whether the runtime sends this form once more by itself."""
+    return request_header(request, FORM_REPEAT) == "1"
+
+
+def _repeated(request: "HttpRequest") -> bool:
+    """Whether the runtime sends this form once more if the answer is lost."""
+    return tunneled(request) and run_backend_manager.get().shared
+
+
+def _unnamed(request: "HttpRequest", meta: "ActionMeta") -> bool:
+    """Whether a marked repeat names no earlier send, by a number or a wizard pass."""
+    return (
+        _marked(request)
+        and form_number(request) is None
+        and (meta.wizard_class is None or posted_token(request) is None)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +191,19 @@ class Submission:
             ),
             _content(request, place),
         )
+
+    def claim(self, slot: str) -> RunClaim | RunRecord | None:
+        """Claim `slot`, or return the record that holds it, `None` to run unguarded.
+
+        A repeat the runtime sent is refused then, as its first copy may have run. So is
+        a send over a socket, whose repeat would run it again once the store is back.
+        """
+        held = claim_run(slot)
+        if held is None and _marked(self.request):
+            raise UnguardedRepeatError
+        if held is None and _repeated(self.request):
+            raise UnguardedSendError
+        return held
 
     @property
     def signed(self) -> bool:
@@ -290,7 +334,11 @@ class FormRun:
         The wait comes first, so the session is read as the press waited for left it.
         """
         note_sent_form(request, meta.uid)
-        if meta.repeatable or meta.wizard_class is not None:
+        if meta.repeatable:
+            return cls()
+        if _unnamed(request, meta) and not backend.shaper.validating(request):
+            raise UnguardedRepeatError
+        if meta.wizard_class is not None:
             return cls()
         number = form_number(request)
         if number is None or backend.shaper.validating(request):
@@ -298,7 +346,7 @@ class FormRun:
         slot = run_slot(meta.uid, number)
         wait_run(slot)
         sent = Submission.of(backend.shaper, request)
-        claim = claim_run(slot)
+        claim = sent.claim(slot)
         if not isinstance(claim, RunRecord):
             return cls(sent, claim)
         held = cls(sent)
@@ -317,7 +365,7 @@ class FormRun:
     ) -> tuple[str, RunRecord] | None:
         """Claim every slot for `sent`, or return the one held with its record."""
         for slot in slots:
-            held = claim_run(slot)
+            held = sent.claim(slot)
             if isinstance(held, RunRecord):
                 self._free()
                 return slot, held
@@ -387,4 +435,10 @@ class FormRun:
             self._free()
 
 
-__all__ = ["FormRun", "RepeatAnswer", "Submission"]
+__all__ = [
+    "FormRun",
+    "RepeatAnswer",
+    "Submission",
+    "UnguardedRepeatError",
+    "UnguardedSendError",
+]

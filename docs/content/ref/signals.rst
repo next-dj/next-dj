@@ -506,11 +506,12 @@ Nothing is sent or timed while no receiver listens.
      - The session or the topic grant failed a recheck.
      - The socket closed with ``4401`` or ``4403``.
    * - ``error``
-     - The broker connection failed or a stage raised.
-     - The broker connection or the transport failed, or a stage raised.
+     - The broker connection failed, a stage raised, or an access recheck got no answer with no grant to stand on.
+     - The broker connection or the transport failed, a stage raised, or an access recheck got no answer with no grant to stand on.
    * - ``server``
      - The broker subscription ended on its own.
-     - The broker subscription ended, the server shut down, or the socket closed for a protocol violation, a rate limit, or an oversized frame.
+     - The broker subscription ended, ``WebSocketApp.shutdown()`` sent the socket away, or the socket closed for a protocol violation, a rate limit, or an oversized frame.
+       A server that closes its sockets itself, as uvicorn does at shutdown, reads as ``client``.
 
 The receiver below keeps the number of live streams per transport in each process.
 Connect it from ``AppConfig.ready`` by importing the module there.

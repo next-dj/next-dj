@@ -19,7 +19,7 @@ import {
   none,
 } from "./protocol";
 import { isBusy, markBusy } from "./state";
-import { frames } from "./reader";
+import { frames } from "./frames";
 import { createStack } from "./stack";
 import {
   applierOf,

@@ -22,6 +22,7 @@ from django.utils.translation import gettext_lazy
 
 from next.backends import SingleBackendManager
 from next.caches import FRAMEWORK
+from next.checks.common import cache_shared
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.shapes import (
     Section,
@@ -134,6 +135,14 @@ class FormRunBackend(ABC):
         """Keep the `OPTIONS` of the settings entry."""
         self.options = backend_options(RUN_OPTIONS, config)
 
+    @property
+    def shared(self) -> bool:
+        """Whether every process of the site meets the claim any other one took.
+
+        Only then does the runtime repeat a send by itself once its answer was lost.
+        """
+        return False
+
     @abstractmethod
     def claim(self, slot: str) -> str | RunRecord:
         """Take a free `slot` and return the value of the claim, or the record in it.
@@ -179,10 +188,12 @@ class FormRunBackend(ABC):
     def unavailable(self, error: Exception) -> None:
         """Hear that the store failed before the action ran, which then runs unguarded.
 
-        An override that raises refuses the submission instead.
+        An override that raises refuses the submission instead. A send the runtime
+        repeats by itself never runs unguarded and answers `503`.
         """
         logger.error(
-            "The store of the form runs failed, so a repeat may run its action again",
+            "The store of the form runs failed, so nothing tells a repeat from a first "
+            "send",
             exc_info=error,
         )
 
@@ -245,6 +256,15 @@ class CacheFormRunBackend(FormRunBackend):
         self.timeout: int = pick(options, "TIMEOUT", _SECONDS, _DEFAULTS)
         self.lease: int = pick(options, "LEASE", _SECONDS, _DEFAULTS)
         self.wait_seconds: float = pick(options, "WAIT", _WAIT, _DEFAULTS)
+
+    @property
+    @override
+    def shared(self) -> bool:
+        """Whether Django stores the cache outside the process.
+
+        A subclass over a cache of another package answers for that cache itself.
+        """
+        return cache_shared(self.cache_alias)
 
     def _cache(self) -> "BaseCache":
         return caches[self.cache_alias]

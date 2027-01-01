@@ -127,6 +127,9 @@ The stream page
 
 ``DUrl["id", int]`` reads the ``id`` segment of the URL as an integer, see :doc:`/content/topics/dependency-injection`.
 ``can_subscribe_topic`` is the ``authorize`` callback, an importable function ``(user, topic) -> bool`` that the stream rechecks while it stays open.
+It refuses by returning anything but ``True``, or by raising ``PermissionDenied``, ``PermissionError``, ``Http404``, or ``ObjectDoesNotExist``.
+A database that fails during a recheck is no refusal, see :ref:`topics-realtime-access`.
+The stream gives the database connections of its request back as it opens, so an open tab does not keep them.
 Omitting ``authorize`` leaves the stream open to any visitor who can load the page.
 
 The SSE endpoint is a plain ``GET`` that the session cookie authenticates.
@@ -142,7 +145,8 @@ Verification
 
 Open the same poll in two tabs and vote in one of them.
 The voting tab morphs its zone from the form response, and the other tab receives the ``refresh`` and fetches the zone again.
-The browser's network panel shows the stream request as an ``EventSource`` with ``next-hello`` first and one ``next-patches`` frame per vote.
+The browser's network panel shows the stream request as a ``fetch`` of type ``text/event-stream``, and its response body holds ``next-hello`` first and one ``next-patches`` frame per vote.
+Restart the server, and the page asks for the stream again by itself, see :ref:`ref-client-stream-returns`.
 A process that mounts the WebSocket, such as the ``runserver`` of next.dj with uvicorn installed, negotiates a socket for the same page instead, see :doc:`/content/howto/stream-over-websockets`.
 
 See also

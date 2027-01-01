@@ -113,6 +113,8 @@ def start(life: Lifetime) -> None:
     announced = life.opening()
     if announced is not None:
         page_stream_opened.send_robust(sender=life.sender, **announced)
+    if life.idles_connections:
+        life.check_connections()
 
 
 async def astart(life: Lifetime) -> None:
@@ -121,6 +123,8 @@ async def astart(life: Lifetime) -> None:
     announced = life.opening()
     if announced is not None:
         await page_stream_opened.asend_robust(sender=life.sender, **announced)
+    if life.idles_connections:
+        await on_request_thread(life.check_connections)
 
 
 def end(life: Lifetime, *, aborted: bool) -> None:

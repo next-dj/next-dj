@@ -5,6 +5,7 @@ from next.assets.manager import get_asset_manager
 from next.assets.runtime import html_finish
 from next.partial import ZoneRenderResult
 from next.partial.headers import CONTENT_TYPE, VARY_HEADERS, MergeMode, PartialIntent
+from next.partial.manager import asset_version
 from next.partial.stream import PROTOCOL
 from next.partial.view import _build_envelope
 from next.testing import NextClient, envelope_of, override_next_settings
@@ -156,6 +157,21 @@ class TestZoneGetVersionConflict:
         )
         assert response.status_code == 409
         assert response["Cache-Control"] == "private, no-store"
+
+    @pytest.mark.parametrize(
+        "asserted",
+        [{"HTTP_X_NEXT_VERSION": "stale"}, {"HTTP_X_NEXT_PROTOCOL": str(PROTOCOL + 1)}],
+        ids=["stale_version", "foreign_protocol"],
+    )
+    def test_the_conflict_names_the_version_of_the_server(
+        self, asserted: dict[str, str]
+    ) -> None:
+        response = NextClient().get(
+            "/zoned/", HTTP_X_NEXT_REQUEST="1", HTTP_X_NEXT_ZONE="alpha", **asserted
+        )
+        assert response.status_code == 409
+        assert response["X-Next-Version"] == asset_version()
+        assert "X-Next-Version" in response["Vary"]
 
     def test_the_server_protocol_renders(self) -> None:
         response = NextClient().get(

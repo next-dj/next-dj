@@ -597,32 +597,34 @@ describe("a list on the page and one of the same name in a layer", () => {
   beforeEach(() => {
     sheet = "";
     gate = undefined;
-    runtime = createPartial({
-      ...chunkModules,
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-    });
-    runtime.partial._configure({
-      document,
-      navigate: () => undefined,
-      dialog: { open: () => () => undefined },
-      fetch: async (url) => {
-        const next = new URL(url).searchParams.has("page");
-        const op = next
-          ? {
-              op: "append",
-              target: { zone: "list" },
-              html: '<li data-next-key="2">2</li>',
-            }
-          : {
-              op: "morph",
-              target: { zone: "sheet" },
-              html: `<div data-next-zone="sheet">${sheet}</div>`,
-            };
-        if (next) await gate;
-        return patchesAt(url, [op]);
+    runtime = createPartial(
+      {
+        ...chunkModules,
+        dispatch: () => undefined,
+        mergeContext: () => undefined,
       },
-    });
+      {
+        document,
+        navigate: () => undefined,
+        dialog: { open: () => () => undefined },
+        fetch: async (url) => {
+          const next = new URL(url).searchParams.has("page");
+          const op = next
+            ? {
+                op: "append",
+                target: { zone: "list" },
+                html: '<li data-next-key="2">2</li>',
+              }
+            : {
+                op: "morph",
+                target: { zone: "sheet" },
+                html: `<div data-next-zone="sheet">${sheet}</div>`,
+              };
+          if (next) await gate;
+          return patchesAt(url, [op]);
+        },
+      },
+    );
     createMore(runtime.kernel);
   });
 

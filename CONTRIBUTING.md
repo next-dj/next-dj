@@ -6,7 +6,7 @@ Guidelines for code, tests, and pull requests. Read this before opening a PR.
 
 - Python 3.12+. See `requires-python` in `pyproject.toml`. CI runs Python 3.12–3.15 against Django 5.2, 6.0, and 6.1 on the latest patch of each series (`django~=X.Y.0`), and 3.15 runs only against 6.1 as Django's support table allows.
 - [uv](https://docs.astral.sh/uv/) for Python dependencies.
-- Node.js 24 + npm for the TypeScript bundle. The client runtime sources live in [next/client/](next/client/) and esbuild emits the bundle to `next/static/next/next.min.js`. CI uses Node 24.
+- Node.js + npm for the TypeScript bundle. The client runtime sources live in [next/client/](next/client/) and esbuild emits the bundle to `next/static/next/next.min.js`. [.nvmrc](.nvmrc) names the version CI and your version manager use, and the unit tests may differ on another one.
 - Git.
 
 Use project commands via `make` / `uv run` / `npm run` rather than a bare system `python` or globally installed tools.
@@ -122,6 +122,7 @@ Tests mirror this layout:
 | Command | Purpose |
 | --- | --- |
 | `make build-js` | Bundle `next/client/next.ts` → `next/static/next/next.min.js` via esbuild. |
+| `make budget-js` | Check the gzip size of every built bundle against [next/client/budget.mjs](next/client/budget.mjs). |
 | `make build` | `uv build`, wheel and sdist. Invokes [build_hooks.py](build_hooks.py), which shells out to `npm ci && npm run build:next` so the packaged artifact contains a fresh `next.min.js`. Set `NEXT_DJ_SKIP_JS_BUILD=1` to skip npm when the bundles are already built, as CI does; the build still fails when any bundle is missing. |
 
 ### Docs and hooks
@@ -134,7 +135,7 @@ Tests mirror this layout:
 
 ### Before a PR
 
-Run **`make ci`**. It runs, in order: `lint`, `type-check`, `build-js`, `lint-js`, `format-js-check`, `type-check-js`, `test-js-coverage`, `test`, `test-examples`, `test-compat`.
+Run **`make ci`**. It runs, in order: `lint`, `type-check`, `build-js`, `budget-js`, `lint-js`, `format-js-check`, `type-check-js`, `test-js-coverage`, `test`, `test-examples`, `test-compat`.
 
 ### CI vs local `make ci`
 
@@ -329,4 +330,4 @@ Issues labeled [good first issue](https://github.com/next-dj/next-dj/issues?q=is
 - Areas share a backbone (`registry.py`, `manager.py`, `backends.py` where they apply), but each area picks its own module set. Copy the closest existing area, not a fixed template.
 - For failing coverage after `make test`, inspect terminal output and `htmlcov/index.html`.
 - For quick test loops, run `uv run pytest tests/ -n auto` without coverage flags.
-- If `uv build` fails on the JS step with a clear `npm` error, ensure Node 24 is on `PATH` or set `NEXT_DJ_SKIP_JS_BUILD=1` when a valid bundle already exists.
+- If `uv build` fails on the JS step with a clear `npm` error, ensure the Node version of [.nvmrc](.nvmrc) is on `PATH` or set `NEXT_DJ_SKIP_JS_BUILD=1` when a valid bundle already exists.

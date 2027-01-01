@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLeaves } from "./leave";
-import type { Act, Leaves, SessionStore } from "./leave";
+import type { Act, Leaves, LeavesDeps, SessionStore } from "./leave";
 import { ATTR_NAVIGATING, REQUEST_TIMEOUT_MS } from "./protocol";
 import { fillingSession, leavesOf, memorySession } from "./test-doubles";
 
@@ -32,11 +32,30 @@ const pass = (ms: number): void => void vi.advanceTimersByTime(ms);
 
 const waiting = (): boolean => document.documentElement.hasAttribute(ATTR_NAVIGATING);
 
+const MINUTE = 60 * 1000;
+// The pause of a test, a minute times the attempt the guard counts.
+const minutes = (attempt: number): number => (attempt - 6) * MINUTE;
+
+// What a page hands on, the length of the chain, the count of its later loads and the
+// causes of the others.
+const handed = (hops: number, count: number, ...causes: string[]): string =>
+  [hops, count, ...causes].join("\n");
+
 // The page of one owner over a browser that reports each document load it starts.
-function made({ timeout = REQUEST_TIMEOUT_MS, api = true, left = "" } = {}) {
+function made({
+  timeout = REQUEST_TIMEOUT_MS,
+  api = true,
+  left = "",
+  session = memorySession(),
+  unsaved = () => false,
+}: Partial<Pick<LeavesDeps, "session" | "unsaved">> & {
+  timeout?: number;
+  api?: boolean;
+  left?: string;
+} = {}) {
   const loads: string[] = [];
-  const session = memorySession();
-  session.set(LEFT, left);
+  if (left) session.set(LEFT, left);
+  const backoff = vi.fn(minutes);
   const navigation = new EventTarget();
   if (api) vi.stubGlobal("navigation", navigation);
   const seen = ({
@@ -59,11 +78,13 @@ function made({ timeout = REQUEST_TIMEOUT_MS, api = true, left = "" } = {}) {
     reload: () => load(RELOAD),
     session,
     timeout: () => timeout,
+    backoff,
+    unsaved,
   });
   owners.push(owner);
   const restored = (persisted: boolean): void =>
     void window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
-  return { ...owner, loads, seen, session, restored };
+  return { ...owner, loads, seen, session, restored, backoff };
 }
 
 describe("the order of the actions", () => {
@@ -333,6 +354,15 @@ describe("the load the page owes", () => {
     expect(page.loads).toEqual(["/file/", "/x/"]);
   });
 
+  it("counts the time the device slept, which its own timer does not", () => {
+    const page = made();
+    page.leave("/file/");
+    vi.setSystemTime(Date.now() + REQUEST_TIMEOUT_MS);
+    expect(page.leaving()).toBe(false);
+    expect(page.once("x", "/x/")).toBe(true);
+    expect(page.loads).toEqual(["/file/", "/x/"]);
+  });
+
   it("lets the last visit of a stream lead over the one under way", () => {
     const page = made();
     expect(page.once("", "/a/")).toBe(true);
@@ -523,7 +553,7 @@ describe("an action the server refused", () => {
   });
 
   it("stays put on the page an earlier refusal led to, the load it owes going on", () => {
-    const page = made({ left: `1\n${LOGIN}` });
+    const page = made({ left: handed(1, 0, LOGIN) });
     const looped = vi.fn();
     const other = page.act();
     page.once("x", "/x/");
@@ -535,7 +565,7 @@ describe("an action the server refused", () => {
   });
 
   it("lets an action its report opened go before the load the page owes", () => {
-    const page = made({ left: `1\n${LOGIN}` });
+    const page = made({ left: handed(1, 0, LOGIN) });
     let opened: Act | undefined;
     const other = page.act();
     page.once("x", "/x/");
@@ -760,11 +790,11 @@ describe("the loop guard", () => {
     second.heal("a");
     expect(session.get(LEFT)).toBe("");
     expect(second.leaves("a")).toBe(true);
-    session.set(LEFT, "0\na");
+    session.set(LEFT, handed(0, 0, "a"));
     const third = open();
     expect(third.leaves("a")).toBe(false);
     third.heal("a");
-    expect(session.get(LEFT)).toBe("0");
+    expect(session.get(LEFT)).toBe(handed(0, 0));
     expect(third.leaves("a")).toBe(true);
     expect(go).toHaveBeenCalledTimes(3);
   });
@@ -780,7 +810,7 @@ describe("the loop guard", () => {
   });
 
   it("refuses a cause that produced the page only as its load comes due", () => {
-    const page = made({ left: "1\nx" });
+    const page = made({ left: handed(1, 0, "x") });
     const act = page.act();
     const looped = vi.fn();
     expect(page.once("x", "/x/", looped)).toBe(false);
@@ -789,16 +819,229 @@ describe("the loop guard", () => {
     expect(looped).toHaveBeenCalledTimes(1);
     expect(page.loads).toEqual([]);
     expect(page.once("y", "/y/")).toBe(true);
-    expect(page.session.get(LEFT)).toBe("2\nx\ny");
+    expect(page.session.get(LEFT)).toBe(handed(2, 0, "x", "y"));
   });
 
   it("never stops a load that names no cause, whatever the chain", () => {
-    const page = made({ left: "2\nz" });
+    const page = made({ left: handed(2, 0, "z") });
     const looped = vi.fn();
     page.once("y", "/y/", looped);
     expect(looped).toHaveBeenCalledTimes(1);
     page.once("", "/kiosk/", looped);
     expect(page.loads).toEqual(["/kiosk/"]);
     expect(looped).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the load the page makes later", () => {
+  type Page = ReturnType<typeof made>;
+
+  it("goes once after the pause, however often it is asked for", () => {
+    const page = made();
+    const first = Array.from({ length: 4 }, () => page.later());
+    expect(first).toEqual([true, false, false, false]);
+    pass(MINUTE - 1);
+    expect(page.loads).toEqual([]);
+    pass(1);
+    expect(page.loads).toEqual([RELOAD]);
+    expect(page.backoff.mock.calls[0]).toEqual([7, 30 * MINUTE]);
+  });
+
+  it.each([
+    [1, 0],
+    [1, 3],
+    [2, 1],
+  ])("counts itself for the next page, %i hops and %i such loads in", (hops, count) => {
+    const page = made({ left: handed(hops, count) });
+    page.later();
+    expect(page.backoff).toHaveBeenCalledWith(7 + count, 30 * MINUTE);
+    pass(minutes(7 + count));
+    expect(page.loads).toEqual([RELOAD]);
+    expect(page.session.get(LEFT)).toBe(handed(hops, count + 1));
+  });
+
+  it("keeps its count over what the page asks for as it leaves", () => {
+    const page = made({ left: handed(1, 2, "release") });
+    page.once("release");
+    page.later();
+    pass(3 * MINUTE);
+    expect(page.keeps("version v3")).toBe(false);
+    expect(page.session.get(LEFT)).toBe(handed(1, 3, "release"));
+  });
+
+  it("hands on the count of all the loads it saw lead nowhere", () => {
+    const page = made();
+    page.later();
+    pass((1 + 4 + 6) * MINUTE);
+    expect(page.loads).toHaveLength(3);
+    const next = made({ session: page.session });
+    next.later();
+    expect(next.backoff).toHaveBeenCalledWith(10, 30 * MINUTE);
+  });
+
+  it("hands the count on where the visitor leaves first", () => {
+    const page = made({ left: handed(2, 3) });
+    page.later();
+    page.seen();
+    const next = made({ session: page.session });
+    next.later();
+    expect(next.backoff).toHaveBeenCalledWith(10, 30 * MINUTE);
+  });
+
+  it.each<[string, (page: Page) => void]>([
+    ["asks for nothing", () => undefined],
+    ["asks the guard about a cause", (page) => void page.keeps("/list/")],
+    ["stays on a cause", (page) => void page.once("/list/")],
+  ])("hands no count on from a page that only %s", (_name, use) => {
+    const page = made({ left: handed(2, 3) });
+    use(page);
+    const next = made({ session: page.session });
+    next.later();
+    expect(next.backoff).toHaveBeenCalledWith(7, 30 * MINUTE);
+  });
+
+  it.each<[string, (ms: number) => void]>([
+    ["awake", pass],
+    ["asleep", (ms) => void vi.setSystemTime(Date.now() + ms)],
+  ])("starts over on a page as old as the longest pause, %s", (_name, live) => {
+    pass(60 * MINUTE);
+    const young = made({ left: handed(2, 4) });
+    live(30 * MINUTE - 1);
+    young.later();
+    expect(young.backoff).toHaveBeenCalledWith(11, 30 * MINUTE);
+    const old = made({ left: handed(2, 4) });
+    live(30 * MINUTE);
+    old.later();
+    expect(old.backoff).toHaveBeenCalledWith(7, 30 * MINUTE);
+  });
+
+  it("counts no more past a load that went at once", () => {
+    const page = made({ left: handed(1, 4) });
+    page.once("version v3");
+    expect(page.session.get(LEFT)).toBe(handed(2, 0, "version v3"));
+  });
+
+  it.each<[string, (page: Page) => () => void]>([
+    [
+      "an action is open",
+      (page) => {
+        const act = page.act();
+        return () => act.end();
+      },
+    ],
+    [
+      "an action moves the page",
+      (page) => {
+        const act = page.act();
+        return () => {
+          act.land();
+          act.end();
+        };
+      },
+    ],
+    [
+      "a visit of a stream is dropped by the page an action brings",
+      (page) => {
+        const act = page.act();
+        page.once("", "/screen/");
+        return () => {
+          act.land();
+          act.end();
+        };
+      },
+    ],
+    ["the browser is on its way", (page) => (page.seen(), () => undefined)],
+    ["Back brings the page", (page) => (page.seen(), () => page.restored(true))],
+  ])("stays while %s, and comes after the next pause", (_name, start) => {
+    const page = made();
+    page.later();
+    pass(MINUTE - 1);
+    const end = start(page);
+    pass(1);
+    expect(page.loads).toEqual([]);
+    end();
+    pass(MINUTE - 1);
+    expect(page.loads).toEqual([]);
+    pass(1);
+    expect(page.loads).toEqual([RELOAD]);
+  });
+
+  it("stays while a field is unsaved, looking after each pause", () => {
+    const unsaved = vi.fn(() => true);
+    const page = made({ left: handed(1, 1), unsaved });
+    page.later();
+    pass(4 * 2 * MINUTE);
+    expect(unsaved).toHaveBeenCalledTimes(4);
+    expect(page.loads).toEqual([]);
+    unsaved.mockReturnValue(false);
+    pass(2 * MINUTE);
+    expect(page.loads).toEqual([RELOAD]);
+  });
+
+  it("gives a leave under way a whole pause", () => {
+    const page = made();
+    page.later();
+    pass(1);
+    page.leave("/file/");
+    pass(2 * MINUTE - 2);
+    expect(page.loads).toEqual(["/file/"]);
+    pass(1);
+    expect(page.loads).toEqual(["/file/", RELOAD]);
+  });
+
+  it("goes ever more seldom where it leads nowhere", () => {
+    const page = made();
+    page.backoff.mockImplementation((attempt) =>
+      Math.min(2 ** (attempt - 7) * MINUTE, 29 * MINUTE),
+    );
+    page.later();
+    const times = [1, 1 + 4, 5 + 8, 13 + 16, 29 + 32, 61 + 58, 119 + 58];
+    for (const [at, minute] of times.entries()) {
+      pass((minute - (times[at - 1] ?? 0)) * MINUTE - 1);
+      expect(page.loads).toHaveLength(at);
+      pass(1);
+      expect(page.loads).toHaveLength(at + 1);
+    }
+  });
+
+  it("holds back no other load, neither as it waits nor as it goes", () => {
+    const page = made();
+    page.later();
+    expect(page.once("x", "/x/")).toBe(true);
+    const next = made();
+    next.later();
+    pass(MINUTE);
+    const act = next.act();
+    act.refuse("/list/", "/list/");
+    act.end();
+    expect(next.loads).toEqual([RELOAD, "/list/"]);
+  });
+
+  it("leaves the guard to every cause as it was", () => {
+    const page = made({ left: handed(1, 0, "/x/") });
+    page.once("/x/", "/x/");
+    page.later();
+    pass(MINUTE);
+    const next = made({ session: page.session });
+    expect([next.keeps("/x/"), next.keeps("/y/")]).toEqual([true, false]);
+    next.once("/y/", "/y/");
+    const last = made({ session: page.session });
+    expect(last.keeps("/z/")).toBe(true);
+  });
+
+  it("never goes over a store that takes nothing", () => {
+    const session = fillingSession();
+    const page = made({ session });
+    session.fill();
+    page.later();
+    pass(60 * MINUTE);
+    expect(page.loads).toEqual([]);
+  });
+
+  it("is forgotten by a reset", () => {
+    const page = made();
+    page.later();
+    page._reset();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

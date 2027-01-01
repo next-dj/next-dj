@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from django.core.handlers.asgi import ASGIRequest
-from django.db import connections
 
 from next.boundaries.failures import ErrorKind
 from next.caches import brief_lock
+from next.connections import refresh_connections
 from next.defer.coordinator import Totals
 from next.defer.markers import Delivery
 from next.defer.signals import page_stream_closed, page_stream_opened
@@ -96,13 +96,6 @@ class StreamGrant:
     boundaries: tuple[tuple[str, str], ...] = ()
 
 
-def release_connections() -> None:
-    """Close the connections of this thread no atomic block holds, as Django does."""
-    for connection in connections.all(initialized_only=True):
-        if not connection.in_atomic_block:
-            connection.close_if_unusable_or_obsolete()
-
-
 class Lifetime:
     """The slot, the counts and the close of one stream, page or partial.
 
@@ -148,6 +141,22 @@ class Lifetime:
             if not self.logged:
                 self.logged = True
                 logger.exception(message)
+
+    @property
+    def idles_connections(self) -> bool:
+        """Whether the connections of the request wait unused while the jobs run.
+
+        A job pinned to the request thread runs on them, in the state the view left.
+        """
+        return self.batches.pinning_rule() is None
+
+    def check_connections(self) -> None:
+        """Check the connections of the request thread as Django does around a request.
+
+        The stream ends soon, so a connection `CONN_MAX_AGE` keeps stays open.
+        """
+        with self.guard():
+            refresh_connections()
 
     @property
     def broken(self) -> bool:
@@ -296,4 +305,4 @@ def _parked(body: AsyncGenerator[bytes, None]) -> bool:
     return inspect.getasyncgenstate(native) == inspect.AGEN_SUSPENDED
 
 
-__all__ = ["Announced", "Batches", "Lifetime", "StreamGrant", "release_connections"]
+__all__ = ["Announced", "Batches", "Lifetime", "StreamGrant"]

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from next.caches import WeakCache
+from next.diagnostics import FailureLog
 from next.introspect import signature_of
 from next.ports import current_clock
 
@@ -27,9 +28,13 @@ from .roster import Member, PresenceBroker, presence_broker
 
 
 logger = logging.getLogger(__name__)
+_failures = FailureLog(logger)
 
+_TOUCH_FAILED = "Could not keep the presence of %s, the next heartbeat tries again."
 _LEAVE_FAILED = "Could not leave the presence of %r, its TTL forgets the connection."
-_LEAVE_TIMED_OUT = "The broker did not confirm a leave in time, the TTL forgets it."
+_LEAVE_TIMED_OUT = (
+    "The broker did not confirm a leave in time, its TTL forgets the presence of %s."
+)
 
 type UserIdentify = Callable[[object, str], Member | None]
 type SubjectIdentify = Callable[[object, str, str], Member | None]
@@ -99,6 +104,11 @@ def _identities(
     return {topic: identifier(user, topic, known) for topic in topics}
 
 
+def _warn(message: str, topics: str, error: Exception) -> None:
+    """Log a broker that failed the presence of `topics`, once for every connection."""
+    _failures.emit(logging.WARNING, message, message, (topics,), error)
+
+
 class Attendance:
     """One connection's presence on its topics, joined, kept fresh and left together.
 
@@ -138,10 +148,16 @@ class Attendance:
         return self._now() >= self._due_at
 
     def touch(self) -> None:
-        """Push every deadline out in one round trip, joining where one was pruned."""
+        """Push every deadline out in one round trip, joining where one was pruned.
+
+        A broker that fails is asked again a heartbeat later, as a record outlives that.
+        """
         topics = tuple(self.members)
-        for topic in self.broker.touch_all(topics, self.connection, self.ttl):
-            self.broker.join(topic, self.connection, self.members[topic], self.ttl)
+        try:
+            for topic in self.broker.touch_all(topics, self.connection, self.ttl):
+                self.broker.join(topic, self.connection, self.members[topic], self.ttl)
+        except BrokerConnectionError as error:
+            _warn(_TOUCH_FAILED, ", ".join(topics), error)
         self._due_at = self._now() + self._interval
 
     def leave(self) -> None:
@@ -149,8 +165,8 @@ class Attendance:
         for topic in self.members:
             try:
                 self.broker.leave(topic, self.connection)
-            except BrokerConnectionError:
-                logger.warning(_LEAVE_FAILED, topic, exc_info=True)
+            except BrokerConnectionError as error:
+                _warn(_LEAVE_FAILED, topic, error)
 
     def refreshed[T](self, items: Iterator[T]) -> Iterator[T]:
         """Pass items through, touching once a heartbeat has passed since the last."""
@@ -166,11 +182,14 @@ class Attendance:
         self._due_at = self._now() + self._interval
 
     async def atouch(self) -> None:
-        """Push every deadline out in one asynchronous round trip."""
-        topics = tuple(self.members)
-        for topic in await self.broker.atouch_all(topics, self.connection, self.ttl):
-            member = self.members[topic]
-            await self.broker.ajoin(topic, self.connection, member, self.ttl)
+        """Push every deadline out in one asynchronous round trip, as `touch` does."""
+        topics, ttl = tuple(self.members), self.ttl
+        try:
+            for topic in await self.broker.atouch_all(topics, self.connection, ttl):
+                member = self.members[topic]
+                await self.broker.ajoin(topic, self.connection, member, ttl)
+        except BrokerConnectionError as error:
+            _warn(_TOUCH_FAILED, ", ".join(topics), error)
         self._due_at = self._now() + self._interval
 
     async def aleave(self) -> None:
@@ -180,10 +199,10 @@ class Attendance:
                 for topic in self.members:
                     try:
                         await self.broker.aleave(topic, self.connection)
-                    except BrokerConnectionError:
-                        logger.warning(_LEAVE_FAILED, topic, exc_info=True)
-        except TimeoutError:
-            logger.warning(_LEAVE_TIMED_OUT)
+                    except BrokerConnectionError as error:
+                        _warn(_LEAVE_FAILED, topic, error)
+        except TimeoutError as error:
+            _warn(_LEAVE_TIMED_OUT, ", ".join(self.members), error)
 
     async def arefreshed[T](self, items: AsyncIterator[T]) -> AsyncIterator[T]:
         """Pass items through, touching asynchronously once a heartbeat has passed."""

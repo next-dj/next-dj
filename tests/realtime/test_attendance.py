@@ -10,6 +10,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import AsyncRequestFactory, RequestFactory, override_settings
 
 from next.realtime import (
+    BrokerConnectionError,
     InvalidMemberError,
     MemoryBroker,
     Message,
@@ -30,6 +31,7 @@ from next.realtime.roster import (
     presence_limits,
 )
 from next.testing import SseReader
+from tests.support.logs import messages
 from tests.support.realtime import (
     FakeServerBroker,
     PlainBroker,
@@ -433,6 +435,87 @@ async def test_async_touch_rejoins_a_pruned_record(memory, clock) -> None:
     clock.advance(5)
     await attendance.atouch()
     assert memory.presence("room:1").count == 1
+
+
+class _Failing(MemoryBroker):
+    """A memory broker whose first touch fails, the later ones served."""
+
+    def __init__(self) -> None:
+        super().__init__(schedule=manual_schedule)
+        self.asked = 0
+
+    def touch_all(self, topics, connection, ttl):
+        self.asked += 1
+        if self.asked == 1:
+            msg = "reconnecting"
+            raise BrokerConnectionError(msg)
+        return super().touch_all(topics, connection, ttl)
+
+    async def atouch_all(self, topics, connection, ttl):
+        return self.touch_all(topics, connection, ttl)
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_a_failed_touch_warns_and_waits_for_the_next_heartbeat(
+    clock: ServerClock, caplog: pytest.LogCaptureFixture, mode: str
+) -> None:
+    broker = _Failing()
+    attendance = Attendance(broker, {"room:1": None}, heartbeat=1)
+    attendance.join()
+    asked: list[int] = []
+    for seconds in (1, 0, 1):
+        clock.advance(seconds)
+        if mode == "sync":
+            assert list(attendance.refreshed(iter(["item"]))) == ["item"]
+        else:
+            items = attendance.arefreshed(_one_item())
+            assert [item async for item in items] == ["item"]
+        asked.append(broker.asked)
+    assert asked == [1, 1, 2]
+    clock.advance(2.5)
+    assert broker.presence("room:1").count == 1
+    assert caplog.text.count("Could not keep the presence") == 1
+
+
+class _Away(MemoryBroker):
+    """A memory broker whose presence store answers nothing after a join."""
+
+    def touch_all(self, topics, connection, ttl):
+        raise BrokerConnectionError(connection)
+
+    async def atouch_all(self, topics, connection, ttl):
+        raise BrokerConnectionError(connection)
+
+    def leave(self, topic, connection):
+        raise BrokerConnectionError(connection)
+
+    async def aleave(self, topic, connection):
+        raise BrokerConnectionError(connection)
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_a_presence_store_away_is_told_once_for_every_connection(
+    clock: ServerClock, caplog: pytest.LogCaptureFixture, mode: str
+) -> None:
+    broker = _Away(schedule=manual_schedule)
+    crowd = [Attendance(broker, {"a": None, "b": None}, heartbeat=1) for _ in range(3)]
+    for attendance in crowd:
+        attendance.join()
+        if mode == "sync":
+            attendance.touch()
+            attendance.leave()
+        else:
+            await attendance.atouch()
+            await attendance.aleave()
+    told = messages(caplog, "next.realtime.attendance")
+    assert [line.split(" the presence")[0] for line in told] == [
+        "Could not keep",
+        "Could not leave",
+    ]
+
+
+async def _one_item():
+    yield "item"
 
 
 def test_memory_touch_and_leave_on_a_topic_without_records(memory, clock) -> None:

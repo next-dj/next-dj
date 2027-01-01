@@ -85,10 +85,10 @@ Without realtime take `gthread`. With realtime take ASGI. Async page code runs u
 
 ```bash
 uv run gunicorn config.wsgi:application --worker-class gthread --threads 8 --workers 4
-uv run uvicorn config.asgi:application --workers 4 --ws-max-size 65536
+uv run uvicorn config.asgi:application --workers 4 --ws-max-size 65536 --timeout-graceful-shutdown 30
 ```
 
-The counts are placeholders for a load test. Under `gthread` set `"DEFER": {"REQUEST_CONCURRENCY": 8}` in `NEXT_FRAMEWORK` to the number of threads, because WSGI does not report it and the stream limit is derived from it.
+The counts are placeholders for a load test. Keep `--timeout-graceful-shutdown`, because uvicorn waits for every open response before it stops, and the SSE stream of an open page does not end by itself. Under `gthread` set `"DEFER": {"REQUEST_CONCURRENCY": 8}` in `NEXT_FRAMEWORK` to the number of threads, because WSGI does not report it and the stream limit is derived from it.
 
 One process may hold `REQUEST_CONCURRENCY` plus `DEFER["EXECUTOR"]["OPTIONS"]["MAX_WORKERS"]` database connections. Multiply by the processes of all hosts and compare with `max_connections`.
 
@@ -124,7 +124,7 @@ include /etc/nginx/mime.types;
 types { text/javascript mjs; }
 ```
 
-`ManifestStaticFilesStorage` hashes the names, and the same hashes tell an open tab after a deploy that its page is old. The tab reloads once and continues. A project that cannot use a manifest sets `NEXT_FRAMEWORK["ASSET_VERSION"]` to a build id from the environment. Never generate it at startup, because every worker would invent its own.
+`ManifestStaticFilesStorage` hashes the names, and the same hashes tell an open tab after a deploy that its page is old. The next request or stream message shows that, and the tab loads the new release by itself. When an old process answers that load during a rolling deploy, the tab tries again after a growing pause, and only these repeated loads wait while a form holds unsaved text. A project that cannot use a manifest sets `NEXT_FRAMEWORK["ASSET_VERSION"]` to a build id from the environment. Never generate it at startup, because every worker would invent its own.
 
 ## What check --deploy reports
 

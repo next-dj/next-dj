@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from contextlib import aclosing
+from contextlib import aclosing, closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Self, override
 
@@ -13,15 +13,25 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIRequest
 
 from next.conf.shapes import positive_number
+from next.connections import return_connections
 from next.identity import hold_session, request_subject, session_key
+from next.introspect import is_async_callable
 from next.partial.sse import PatchStreamWriter, sse_heartbeat_seconds
-from next.partial.stream import StreamEnd, StreamHello, StreamSkip, stream_hello
+from next.partial.stream import (
+    StreamEnd,
+    StreamHello,
+    StreamRetry,
+    StreamSkip,
+    stream_hello,
+)
+from next.wire import STREAM_CURSOR
 
 from .access import Access, AccessCheck, TopicAuthorizer
 from .attendance import Identifier, aattend, aattending, attend, attending
 from .binding import SUBJECT_SALT, ticket_binding
-from .errors import BrokerConnectionError
-from .lifecycle import StreamLifecycle
+from .frames import read_cursor
+from .lifecycle import OUTAGES, StreamLifecycle, log_outage
+from .limits import ConnectionLimits
 from .manager import broker_manager, current_broker
 from .messages import validate_topics
 from .negotiation import negotiate, wants_websocket
@@ -40,6 +50,7 @@ if TYPE_CHECKING:
         AsyncGenerator,
         AsyncIterator,
         Callable,
+        Generator,
         Iterator,
         Mapping,
     )
@@ -48,6 +59,7 @@ if TYPE_CHECKING:
     from django.http.response import HttpResponseBase
 
     from next.partial.envelope import Envelope
+    from next.partial.sse import ControlFrame
     from next.partial.stream import StreamPosition
 
     from .attendance import Attendance, Identify
@@ -56,7 +68,7 @@ if TYPE_CHECKING:
     from .roster import Presence
     from .tickets import TopicTransform
 
-    TopicItem = Message | Envelope | StreamHello | StreamSkip | StreamEnd | None
+    type TopicItem = Message | Envelope | ControlFrame | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +140,7 @@ class TopicStream(PatchStreamWriter):
             self._stream_headers = frozenset(self.headers)
             return
         self._transform = callbacks.transform
+        self._transform_awaits = is_async_callable(callbacks.transform)
         self._authorize = callbacks.authorize
         self._presence = callbacks.presence
         self._identifier = (
@@ -169,6 +182,7 @@ class TopicStream(PatchStreamWriter):
         super().__init__(
             request, source, heartbeat_seconds=interval, server_clock=self._server_clock
         )
+        self._promise_heartbeat()
         self._cursors = self.replay_cursors(request)
 
     def render(self) -> HttpResponseBase:
@@ -195,28 +209,33 @@ class TopicStream(PatchStreamWriter):
 
     def _sync_messages(self, backend: BrokerBackend) -> Iterator[TopicItem]:
         """Yield broker messages and heartbeats while access is still granted."""
-        verdict = self._access.check()
-        if verdict is not Access.GRANTED:
-            yield from _closing_frames(verdict)
-            return
         lifecycle = StreamLifecycle(self, "sse")
         reason = UnsubscribeReason.SERVER
         try:
-            yield from self._sync_subscription(backend, lifecycle)
-        except BrokerConnectionError:
-            reason = UnsubscribeReason.ERROR
-        except GeneratorExit:
-            reason = UnsubscribeReason.CLIENT
-            raise
+            verdict = self._access.check()
+            if verdict.refused:
+                yield from _closing_frames(verdict)
+                return
+            with closing(self._sync_subscription(backend, lifecycle)) as items:
+                for item in items:
+                    try:
+                        yield item
+                    except GeneratorExit:
+                        reason = UnsubscribeReason.CLIENT
+                        raise
+        except OUTAGES as error:
+            log_outage(error)
+            reason = _broken(reason)
         except Exception:
-            reason = UnsubscribeReason.ERROR
+            reason = _broken(reason)
             raise
         finally:
             lifecycle.close(reason)
+        yield from _parting(reason)
 
     def _sync_subscription(
         self, backend: BrokerBackend, lifecycle: StreamLifecycle
-    ) -> Iterator[TopicItem]:
+    ) -> Generator[TopicItem]:
         """Yield replayed misses, hello and live messages until access is revoked."""
         with backend.subscribe(
             self.topics, timeout=self._subscription_timeout
@@ -227,19 +246,23 @@ class TopicStream(PatchStreamWriter):
             with attending(attendance, subscription) as stream:
                 for missed in catch_up(backend, self._cursors, positions):
                     verdict = self._access.check()
-                    if verdict is not Access.GRANTED:
+                    if verdict.refused:
                         yield from _revoked(verdict, lifecycle)
                         return
                     yield self._sync_item(missed)
+                return_connections()
                 yield self._hello(positions)
                 if attendance is not None:
                     yield from self._snapshots(attendance.broker.presence)
                 for message in stream:
                     verdict = self._access.check()
-                    if verdict is not Access.GRANTED:
+                    if verdict.refused:
                         yield from _revoked(verdict, lifecycle)
                         return
-                    yield self._sync_item(message)
+                    item = self._sync_item(message)
+                    if message is not None and self._transform is not None:
+                        return_connections()
+                    yield item
 
     def attend(self, backend: BrokerBackend) -> Attendance | None:
         """Return the attendance a presence stream keeps on its topics, None without.
@@ -285,29 +308,36 @@ class TopicStream(PatchStreamWriter):
         self, backend: BrokerBackend | None = None
     ) -> AsyncIterator[TopicItem]:
         """Yield async broker messages and heartbeats while access is still granted."""
-        verdict = await self._access.acheck()
-        if verdict is not Access.GRANTED:
-            for frame in _closing_frames(verdict):
-                yield frame
-            return
-        if backend is None:
-            backend = await current_broker()
         lifecycle = StreamLifecycle(self, "sse")
         reason = UnsubscribeReason.SERVER
         try:
+            verdict = await self._access.acheck()
+            if verdict.refused:
+                for frame in _closing_frames(verdict):
+                    yield frame
+                return
+            if backend is None:
+                backend = await current_broker()
             async with aclosing(self._async_subscription(backend, lifecycle)) as items:
                 async for item in items:
-                    yield item
-        except BrokerConnectionError:
-            reason = UnsubscribeReason.ERROR
-        except (GeneratorExit, asyncio.CancelledError):
+                    try:
+                        yield item
+                    except GeneratorExit:
+                        reason = UnsubscribeReason.CLIENT
+                        raise
+        except OUTAGES as error:
+            log_outage(error)
+            reason = _broken(reason, asyncio.current_task())
+        except asyncio.CancelledError:
             reason = UnsubscribeReason.CLIENT
             raise
         except Exception:
-            reason = UnsubscribeReason.ERROR
+            reason = _broken(reason, asyncio.current_task())
             raise
         finally:
             await lifecycle.aclose(reason)
+        for parting in _parting(reason):
+            yield parting
 
     async def _async_subscription(
         self, backend: BrokerBackend, lifecycle: StreamLifecycle
@@ -322,21 +352,25 @@ class TopicStream(PatchStreamWriter):
             async with aattending(attendance, subscription) as stream:
                 for missed in await acatch_up(backend, self._cursors, positions):
                     verdict = await self._access.acheck()
-                    if verdict is not Access.GRANTED:
+                    if verdict.refused:
                         for frame in _revoked(verdict, lifecycle):
                             yield frame
                         return
                     yield await self._async_item(missed)
+                await self._return_connections()
                 yield self._hello(positions)
                 for snapshot in await self._asnapshots(attendance):
                     yield snapshot
                 async for message in stream:
                     verdict = await self._access.acheck()
-                    if verdict is not Access.GRANTED:
+                    if verdict.refused:
                         for frame in _revoked(verdict, lifecycle):
                             yield frame
                         return
-                    yield await self._async_item(message)
+                    item = await self._async_item(message)
+                    if message is not None and self._transform_awaits:
+                        await self._return_connections()
+                    yield item
 
     async def _async_item(self, message: Message | None) -> Message | StreamSkip | None:
         """Transform one message, or acknowledge its skip.
@@ -378,18 +412,26 @@ class TopicStream(PatchStreamWriter):
         return self._snapshots(read.__getitem__)
 
     def replay_cursors(self, request: HttpRequest) -> Mapping[str, Position]:
-        """Return the cursor a single-topic stream resumes from, its `Last-Event-ID`.
+        """Return the positions a stream resumes from, as its cursor header names them.
 
-        A malformed id or a multi-topic stream resumes from nothing and resyncs.
+        Without a usable one a stream of a single topic takes its `Last-Event-ID`.
         """
+        cursors = read_cursor(request.headers.get(STREAM_CURSOR, ""))
+        if cursors:
+            return cursors
         if len(self.topics) != 1:
             return {}
         cursor = parse_event_id(request.headers.get("Last-Event-ID"))
         return {} if cursor is None else {self.topics[0]: cursor}
 
     @override
+    def _open(self) -> None:
+        """Announce the stream, as its first access check gives the connections back."""
+        self._announce_opened()
+
+    @override
     def event_id(self, frame: StreamPosition | StreamHello) -> str | None:
-        """Return the `<epoch>:<seq>` id `EventSource` resends as `Last-Event-ID`.
+        """Return the `<epoch>:<seq>` id a reader resends as `Last-Event-ID`.
 
         Hello carries the topic position, so a reconnect before any message resumes.
         """
@@ -416,6 +458,26 @@ def _closing_frames(verdict: Access) -> tuple[StreamEnd, ...]:
     A reconnect carries the current cookie and lets the page guard decide.
     """
     return (_TOPIC_DENIED,) if verdict is Access.TOPIC_DENIED else ()
+
+
+def _broken(
+    reason: UnsubscribeReason, reader: asyncio.Task[Any] | None = None
+) -> UnsubscribeReason:
+    """Return why a stream that failed ends, the client for one it left before that.
+
+    A broker may fail as the leaving reader closes or cancels its subscription.
+    """
+    left = reader is not None and reader.cancelling() > 0
+    if left or reason is UnsubscribeReason.CLIENT:
+        return UnsubscribeReason.CLIENT
+    return UnsubscribeReason.ERROR
+
+
+def _parting(reason: UnsubscribeReason) -> tuple[StreamRetry, ...]:
+    """Name the bound each client draws its return under, as an outage ends them all."""
+    if reason is not UnsubscribeReason.ERROR:
+        return ()
+    return (StreamRetry(ConnectionLimits.configured().pause),)
 
 
 def _revoked(verdict: Access, lifecycle: StreamLifecycle) -> tuple[StreamEnd, ...]:
