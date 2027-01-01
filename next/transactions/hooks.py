@@ -6,7 +6,7 @@ from contextlib import AbstractContextManager
 from contextvars import ContextVar, Token
 from functools import partial
 from types import TracebackType
-from typing import Self, cast
+from typing import Self
 
 from django.db import connections
 from django.db.transaction import TransactionManagementError
@@ -112,7 +112,7 @@ class HookedBlock:
         for connection in connections.all(initialized_only=True):
             if connection.in_atomic_block and connection.needs_rollback:
                 doomed = True
-            hooks = cast("list[tuple[set[str], Hook, bool]]", connection.run_on_commit)
+            hooks = connection.run_on_commit
             if not hooks:
                 continue
             alias = connection.alias
