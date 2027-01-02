@@ -15,17 +15,16 @@ import {
   SERVER_TIME,
   TOPIC,
   asString,
-  asUrl,
   holding,
   isRecord,
   matching,
   nameOf,
   pageOf,
-  resolveUrl,
   zonesIn,
 } from "./protocol";
 import type { ApplyOptions } from "./apply";
 import type { Fields } from "./frames";
+import type { Pages } from "./pages";
 import type { Fire, PartialError, Verdict } from "./protocol";
 import type { FetchAdapter, Wire } from "./wire";
 
@@ -136,8 +135,8 @@ export interface StreamDeps {
   // loss, and the whole window of an overload.
   wire: Pick<Wire, "now" | "named" | "grown" | "backoff">;
   visibility?: VisibilityAdapter;
-  // The address of the page a container is on.
-  pageUrl: (el: Element) => string;
+  // The pages on screen, which name the address of the page a container is on.
+  pages: Pick<Pages, "gone" | "link" | "pathFor">;
   // Told of each hello of another wire protocol, whose owner loads the page for it.
   release?: (() => void) | undefined;
 }
@@ -307,14 +306,15 @@ export function createStream(deps: StreamDeps): Stream {
   // connection is dropped with its last container, so a live one always has the first. A
   // layer and the page under it may share one stream, and a zone both hold changes on the
   // last page that subscribed.
-  function contextOf({ owners }: Connection): ApplyOptions & { page: Element } {
+  function contextOf({ owners }: Connection) {
     const { value: first } = owners.keys().next() as IteratorYieldResult<Element>;
     const pages = [...owners.keys()].map(pageOf).reverse();
     return {
       page: pageOf(first),
-      owner: deps.pageUrl(first),
+      gone: deps.pages.gone(first),
+      owner: deps.pages.pathFor(first),
       pages: {
-        get(zone) {
+        get(zone: string) {
           const zones = matching(doc, holding(ATTR_ZONE, zone));
           const held = zones.map(pageOf);
           return pages.find((page) => held.includes(page));
@@ -661,7 +661,7 @@ export function createStream(deps: StreamDeps): Stream {
               }
             }
           }
-          if (context.page.isConnected) context.owner = deps.pageUrl(context.page);
+          if (!context.gone()) context.owner = deps.pages.pathFor(context.page);
           deps.apply(raw, context);
         } finally {
           currentMeta = undefined;
@@ -679,16 +679,12 @@ export function createStream(deps: StreamDeps): Stream {
   }
 
   // The path of the page a container is on, as a filter changes its query in place.
-  function pathOf(el: Element): string {
-    return deps.pageUrl(el).replace(/[?#].*/s, "");
+  function pagePath(el: Element): string {
+    return deps.pages.pathFor(el).replace(/\?.*/s, "");
   }
 
-  // The address of a container on its page, which holds while a layer over that page
-  // moved the address bar. A base element of the document stands for every page of it.
   function urlOf(el: Element): string {
-    const { baseURI, URL: shown } = doc;
-    const page = baseURI === shown ? resolveUrl(deps.pageUrl(el), doc) : baseURI;
-    return asUrl(rawOf(el), page)?.href ?? rawOf(el);
+    return deps.pages.link(el, rawOf(el)) ?? rawOf(el);
   }
 
   // Let a container share the stream of its address, false where there is none. A
@@ -696,7 +692,7 @@ export function createStream(deps: StreamDeps): Stream {
   function join(el: Element, url: string): boolean {
     const known = connections.get(url);
     if (!known) return false;
-    const path = pathOf(el);
+    const path = pagePath(el);
     const told = [...known.owners.values()].some(([, page]) => page === path);
     known.owners.set(el, [rawOf(el), path]);
     if (refused(known) && !told) restart(known);
@@ -715,7 +711,7 @@ export function createStream(deps: StreamDeps): Stream {
     prune(found);
     for (const [el, url] of fresh) {
       if (join(el, url)) continue;
-      const path = pathOf(el);
+      const path = pagePath(el);
       const [at, topics] = left.get(el) ?? [];
       const connection: Connection = {
         url,

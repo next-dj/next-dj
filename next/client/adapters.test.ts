@@ -7,7 +7,6 @@ import {
   defaultMove,
   defaultNavigate,
   defaultObserver,
-  defaultPopState,
   defaultReload,
   defaultRouterHost,
   defaultSession,
@@ -133,30 +132,28 @@ describe("the history seam", () => {
   it("pushes and replaces an entry on the origin of the page", () => {
     const adapter = defaultHistory();
     const before = history.length;
-    adapter.push(resolved("/a/?q=1"), { key: "a" });
+    adapter.push({ key: "a" }, resolved("/a/?q=1"));
     expect(history.length).toBe(before + 1);
-    expect(location.pathname + location.search).toBe("/a/?q=1");
-    expect(history.state).toEqual({ key: "a" });
-    adapter.replace(resolved("//b.example/c/"));
+    expect(adapter.url()).toBe(`${location.origin}/a/?q=1`);
+    expect(adapter.state()).toEqual({ key: "a" });
+    adapter.replace(null, resolved("//b.example/c/"));
     expect(history.length).toBe(before + 1);
     expect(location.href).toBe(`${location.origin}//b.example/c/`);
-    expect(history.state).toBeNull();
-    adapter.push(resolved("/d/"));
-    expect(history.state).toBeNull();
-    adapter.replace(resolved("/e/"), { key: "e" });
-    expect(history.state).toEqual({ key: "e" });
+    expect(adapter.url()).toBe(location.href);
+    expect(adapter.state()).toBeNull();
   });
 
   it("leaves an address off the origin for the browser to refuse", () => {
     const adapter = defaultHistory();
-    expect(() => adapter.push(resolved("https://other.example/x/"))).toThrow();
-    expect(() => adapter.replace(resolved("https://other.example/x/"))).toThrow();
+    const other = resolved("https://other.example/x/");
+    expect(() => adapter.push(null, other)).toThrow();
+    expect(() => adapter.replace(null, other)).toThrow();
     expect(location.pathname).toBe("/");
   });
 
   it("calls a popstate listener until its teardown", () => {
     const handler = vi.fn();
-    const stop = defaultPopState().listen(handler);
+    const stop = defaultHistory().listen(handler);
     window.dispatchEvent(new PopStateEvent("popstate"));
     expect(handler).toHaveBeenCalledTimes(1);
     stop();
@@ -164,7 +161,7 @@ describe("the history seam", () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
-  it("binds the router to clicks and submits and to the entry state", () => {
+  it("binds the router to clicks and submits", () => {
     const host = defaultRouterHost();
     const on = vi.fn();
     history.scrollRestoration = "auto";
@@ -179,9 +176,6 @@ describe("the history seam", () => {
     stop();
     document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(on).toHaveBeenCalledTimes(2);
-    host.replace({ next: 1, kind: "nav", key: "k" }, "/k/");
-    expect(host.state()).toEqual({ next: 1, kind: "nav", key: "k" });
-    expect(location.pathname).toBe("/k/");
   });
 });
 

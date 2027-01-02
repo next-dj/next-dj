@@ -14,8 +14,6 @@ from django.utils.safestring import SafeString
 from django.utils.text import unescape_string_literal
 
 from next import djx
-from next.assets.collector import require_bundle
-from next.assets.runtime import MORE_CHUNK_KEY
 from next.conf.settings import fail_loudly
 from next.seeding import REQUEST_KEY
 
@@ -240,10 +238,7 @@ class MoreLinkNode(Node):
                 "Window a pager returns."
             )
             raise _fail(msg)
-        tail = options.syncing
-        if tail:
-            require_bundle(context, MORE_CHUNK_KEY)
-        return SafeString(self._link(context, token, param, tail))
+        return SafeString(self._link(context, token, param, options.syncing))
 
     def _window(self, context: "Context", window: Window[object]) -> SafeString:
         """Render the link a window names, with the back tokens a prune reads."""
@@ -260,7 +255,6 @@ class MoreLinkNode(Node):
             return self._end(context, param)
         tail = self.tail
         if tail:
-            require_bundle(context, MORE_CHUNK_KEY)
             if window.back is not None:
                 tail += f' {BACK_ATTR}="{escape(window.back)}"'
             if window.backs:

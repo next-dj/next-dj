@@ -2,9 +2,11 @@
 // the paths a page refused to answer as an envelope.
 
 import type { MorphPatch, Target } from "./apply";
+import type { HeadPatch } from "./head";
 import type { Layout } from "./layout";
 import { between } from "./morph";
 import type { Bounds } from "./morph";
+import type { Listed } from "./pages";
 import {
   ATTR_BOUNDARY,
   ATTR_BUSY,
@@ -15,6 +17,7 @@ import {
   ATTR_STATE,
   ATTR_TOKEN,
   LOADING,
+  bare,
   blank,
   matching,
   nameOf,
@@ -26,12 +29,26 @@ import { createSwap, persist, retire, sheets, slice } from "./swap";
 
 /** What the router keeps of the pages a visitor left and how it lands the next one. */
 export interface History {
-  /** Save the scroll of the entry left and snapshot its slot when target is given. */
-  leave(key: string, target?: Target): void;
-  /** Put back the snapshot of entry to on Back, answering whether it is still fresh. */
-  pop(from: string, to: string, keep: boolean, owner: string): boolean | undefined;
-  /** Restore the saved scroll of an entry, false while the page is still too short. */
-  place(key: string): boolean;
+  /** Save the scroll of the page left and snapshot its slot when target is given. */
+  leave(target?: Target): void;
+  /**
+   * Put back the snapshot of the page a Back goes to and tell whether it is fresh.
+   *
+   * It lands at once or once nothing holds it, and not at all where the visitor has gone
+   * elsewhere by then, which landed is told of.
+   */
+  pop(keep: boolean, landed: (fresh: boolean) => void): boolean | undefined;
+  /** Save the scroll ahead of a jump to a fragment, as a browser may scroll first. */
+  jump(): void;
+  /** Move the scroll from the entry left to the one the page on screen is at now. */
+  hop(from: string, fresh?: boolean): void;
+  /**
+   * Restore the saved scroll of the entry, false while the page is still too short.
+   *
+   * One left without a saved scroll opens at its fragment or the top, as a new page
+   * does, and a document the browser has just loaded stays where it is.
+   */
+  place(loaded?: boolean): boolean;
   /** Scroll to a fragment or the top, false while the fragment is not on the page. */
   top(hash: string): boolean;
   /** Scroll to a fragment once it is on the page, answering whether it is. */
@@ -63,7 +80,7 @@ interface Snapshot {
   content: HTMLTemplateElement;
   // The resting state of each busy copy in document order, put on a fresh restore only.
   rests: (Rest | undefined)[];
-  title: string;
+  head: HeadPatch;
   sheets: string[];
   context: Record<string, unknown>;
   at: number;
@@ -100,9 +117,9 @@ const isRow = (item: unknown): item is Row =>
 // while the store cannot be read.
 function stored<T>(key: string, is: (item: unknown) => item is T): T[] {
   try {
-    const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
-    return Array.isArray(saved) ? saved.filter(is) : [];
+    return (JSON.parse(sessionStorage.getItem(key) ?? "[]") as unknown[]).filter(is);
   } catch {
+    // What is no list at all has no filter either.
     return [];
   }
 }
@@ -171,7 +188,7 @@ export function createHistory(
   host: HistoryHost,
   listening: AddEventListenerOptions = {},
 ): History {
-  const { partial } = host;
+  const { pages, partial } = host;
   const doc = document;
   const snapshots = new Map<string, Snapshot>();
   const plain = new Set<string>();
@@ -182,7 +199,9 @@ export function createHistory(
   const regions = (): Element[] => [...doc.querySelectorAll(`[${ATTR_SCROLL_REGION}]`)];
   // Read once, as only this page writes the scroll rows of its tab while it lives.
   let rows = stored(SCROLL, isRow);
-  const save = (key: string): void => {
+  // The entry whose scroll a press on a fragment link has saved.
+  let jumped: string | undefined;
+  const save = (key = pages.base().key): void => {
     rows = [
       ...rows.filter((row) => row[0] !== key),
       [key, [scrollY, ...regions().map((el) => el.scrollTop)]],
@@ -199,34 +218,45 @@ export function createHistory(
     } catch {
       // A malformed escape names the element as written.
     }
-    return id ? (doc.getElementById(id) ?? doc.getElementById(decoded)) : null;
+    return doc.getElementById(id) ?? doc.getElementById(decoded);
   };
   const reveal = (hash: string): boolean => {
     const target = named(hash);
     target?.scrollIntoView();
     return target !== null;
   };
-  const place = (key: string): boolean => {
+  const top = (hash: string): boolean => {
+    if (reveal(hash)) return true;
+    scrollTo(0, 0);
+    return !hash;
+  };
+  const hashOf = (): string => new URL(pages.base().url).hash;
+  const place = (loaded?: boolean): boolean => {
+    const { key } = pages.base();
     const saved = rows.find((row) => row[0] === key)?.[1];
-    if (!saved) return true;
+    if (!saved) return loaded ?? top(hashOf());
     const [y = 0, ...offsets] = saved;
     regions().forEach((el, index) => (el.scrollTop = offsets[index] ?? el.scrollTop));
     scrollTo(0, y);
     return scrollY >= y;
   };
 
-  const store = (key: string, target: Target, bounds: Bounds): void => {
-    snapshots.delete(key);
+  // What a snapshot shows, a page at one address. Two entries of it, a fragment or a
+  // closed layer apart, share the snapshot, and one from before a filter has its own.
+  const shown = ({ page, url }: Listed): string => page + bare(url);
+  const store = (target: Target, bounds: Bounds): void => {
+    const page = shown(pages.base());
+    snapshots.delete(page);
     const context = Object.entries(host.context()).filter(
       ([name]) => !name.startsWith("$"),
     );
     const content = freeze(bounds);
-    snapshots.set(key, {
+    snapshots.set(page, {
       chain: host.chain(),
       target,
       content,
       rests: pairs(bounds, content, BUSY).map(([live]) => host.rested(live)),
-      title: doc.title,
+      head: pages.tags(),
       sheets: sheets(),
       context: Object.fromEntries(context),
       at: unfilled(host, bounds) ? 0 : Date.now(),
@@ -253,7 +283,7 @@ export function createHistory(
   const revived = (bounds: Bounds): Element[] =>
     between(bounds).flatMap((node) => matching(node, REVIVED));
 
-  addEventListener("pagehide", () => save(host.key()), listening);
+  addEventListener("pagehide", () => save(pages.key()), listening);
   addEventListener(
     "pageshow",
     (event) => {
@@ -281,21 +311,36 @@ export function createHistory(
     },
     plain: (path) => plain.has(path),
     share: (path) => void plain.add(path),
-    leave(key, target) {
-      save(key);
+    leave(target) {
+      save();
       const bounds = target && host.region(target);
-      if (target && bounds) store(key, target, bounds);
+      if (target && bounds) store(target, bounds);
     },
-    pop(from, to, keep, owner) {
-      save(from);
-      const saved = snapshots.get(to);
+    jump() {
+      // One in a layer adds an entry of that layer, which moves no scroll of the page.
+      if (pages.over()) return;
+      save();
+      jumped = pages.base().key;
+    },
+    hop(from, fresh) {
+      if (from === pages.base().key) return;
+      if (!fresh || from !== jumped) save(from);
+      // A later step may leave the entry again, and from another place.
+      jumped = undefined;
+      // One that was never left and names no place stays where it is, as a script that
+      // wrote it owns what it shows.
+      place(!hashOf() || undefined);
+    },
+    pop(keep, landed) {
+      save();
+      const coming = pages.base(true);
+      const saved = snapshots.get(shown(coming));
       const bounds = saved && host.region(saved.target);
       if (!saved || !bounds) return undefined;
-      const { chain, target, content, rests, title, sheets: kept } = saved;
-      const { context, at, moment, shows } = saved;
+      const { chain, target, content, rests, head } = saved;
+      const { sheets: kept, context, at, moment, shows } = saved;
       const fresh = Date.now() - at < (host.settings().prefetch_ttl ?? 30) * 1000;
-      if (keep) store(from, target, bounds);
-      const current = host.chain();
+      if (keep) store(target, bounds);
       const depth = (list: Layout[]): number =>
         list.findIndex((layout) => layout[0] === target.slot) + 1;
       const [before, placePersisted] = persist(bounds, host.move);
@@ -306,7 +351,6 @@ export function createHistory(
         const resting = rests[index];
         if (resting && (fresh || copy.closest(KEPT))) host.rest(copy, resting);
       });
-      doc.title = title;
       partial.apply(
         {
           version: "",
@@ -318,42 +362,48 @@ export function createHistory(
         },
         {
           before,
-          owner,
+          land() {
+            pages.land("pop");
+            pages.head(head, doc.body);
+            // A stale restore declares no inner layout, so the fresh render redraws the
+            // slot.
+            const current = host.chain();
+            const inner = fresh ? chain.slice(depth(chain)) : [];
+            host.chain(current.slice(0, depth(current)).concat(inner));
+            landed(fresh);
+          },
+          page: doc.body,
           styled: true,
           // A stale copy owes nothing, as the fresh render on its way brings it all.
           place: host.order().place({
             kind: "page",
             at: fresh ? moment : host.now(),
-            live: () => true,
+            live: () => pages.base().coming === coming,
             // By the copies themselves, as a kept node on the page may hold other zones.
             shows: fresh
               ? new Map(zonesIn(nodes).map((el, index) => [el, shows[index]]))
               : undefined,
           }),
           // Read before the persisted nodes return, as those never left the page.
-          done: ({ ok }) => {
+          done: ({ ok, stale }) => {
+            // The visitor has gone elsewhere while something held it.
+            if (stale) return;
             const again = fresh && ok ? revived(bounds) : [];
             placePersisted();
             const fetch = host.served("fetch");
             for (const el of again) if (el.isConnected) void fetch?.(el);
-            const zones = strays(bounds, moment);
-            if (fresh && ok && zones.length) partial.refresh(zones.join());
+            const zones = strays(bounds, moment).join();
+            if (fresh && ok && zones) partial.refresh(zones);
+            // Not as the apply is asked for, which a listener or a stylesheet may hold.
+            retire(kept);
+            place();
           },
         },
       );
-      // A stale restore declares no inner layout, so the fresh render redraws the slot.
-      const inner = fresh ? chain.slice(depth(chain)) : [];
-      host.chain([...current.slice(0, depth(current)), ...inner]);
-      retire(kept);
-      place(to);
       return fresh;
     },
     place,
     reveal,
-    top(hash) {
-      if (reveal(hash)) return true;
-      scrollTo(0, 0);
-      return !hash;
-    },
+    top,
   };
 }

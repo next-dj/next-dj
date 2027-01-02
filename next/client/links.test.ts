@@ -5,7 +5,7 @@ import { createPartial } from "./partial";
 import type { PartialSurface } from "./partial";
 import type { Kernel } from "./kernel";
 import type { Settings } from "./router";
-import { chunkModules } from "./test-doubles";
+import { chunkModules, markingDialog } from "./test-doubles";
 
 interface Options {
   page?: string;
@@ -28,11 +28,14 @@ let kernel: Kernel;
 
 beforeEach(() => {
   history.replaceState(null, "", "/");
-  ({ partial: surface, kernel } = createPartial({
-    ...chunkModules,
-    dispatch: () => undefined,
-    mergeContext: () => undefined,
-  }));
+  ({ partial: surface, kernel } = createPartial(
+    {
+      ...chunkModules,
+      dispatch: () => undefined,
+      mergeContext: () => undefined,
+    },
+    { dialog: markingDialog, fetch: () => new Promise(() => undefined) },
+  ));
 });
 
 afterEach(() => {
@@ -55,7 +58,7 @@ function setup(options: Options = {}): Links {
   document.body.innerHTML = options.page ?? "";
   const settings = options.router ?? SETTINGS;
   return createLinks({
-    partial: surface,
+    pages: kernel.pages,
     settings: () => settings,
     hook: (phase, order, run) => kernel.hook(phase, order, run),
   });
@@ -241,9 +244,10 @@ describe("the active-link pass", () => {
   });
 
   it("uses the path of the base page while a layer is open", () => {
+    history.replaceState(null, "", "/docs/");
     setup({ page: '<nav><a id="l" href="/docs/">x</a></nav>' });
-    history.replaceState(null, "", "/docs/item/");
-    vi.spyOn(surface.layers, "urlFor").mockReturnValue("/docs/");
+    void surface.layers.open(null, "/docs/item/", "item");
+    expect(location.pathname).toBe("/docs/item/");
     applied();
     expect(document.getElementById("l")!.getAttribute("aria-current")).toBe("page");
   });
@@ -296,7 +300,7 @@ describe("the active-link pass", () => {
     let settings: Settings = { ...SETTINGS, links: ["aside"] };
     document.body.innerHTML = '<nav><a id="l" href="/">x</a></nav>';
     createLinks({
-      partial: surface,
+      pages: kernel.pages,
       settings: () => settings,
       hook: (phase, order, run) => kernel.hook(phase, order, run),
     });

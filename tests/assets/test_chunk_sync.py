@@ -75,14 +75,9 @@ class TestChunkLists:
             "dev",
             "forms",
             "layers",
-        }
-        assert {
-            "boundaries",
-            "reload",
             "more",
-            "router",
-            "intent",
-        } == DECLARED_CHUNK_KEYS
+        }
+        assert {"boundaries", "reload", "router", "intent"} == DECLARED_CHUNK_KEYS
         assert set(CHUNK_STATIC_PATHS) == {*LISTED_CHUNK_KEYS, *DECLARED_CHUNK_KEYS}
 
     def test_build_writes_every_static_bundle(self) -> None:

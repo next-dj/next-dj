@@ -273,6 +273,126 @@ def test_a_self_approval_is_refused_in_place_and_a_corrected_approver_files_it(
     assert filed.approver_email == "grace@example.com"
 
 
+def advance(dialog: Locator, step: str) -> None:
+    dialog.get_by_role("button", name="Continue").click()
+    expect(section(dialog, step)).to_have_attribute("data-state", "active")
+
+
+def test_back_walks_the_steps_of_the_modal_wizard_and_then_closes_it(
+    page: Page, base_url: str
+) -> None:
+    page.goto(base_url)
+    wait_for_runtime(page)
+    mark_document(page)
+    dialog = open_wizard(page)
+    fill_identity(page, dialog)
+    advance(dialog, "scope")
+    expect(page).to_have_url(f"{base_url}/request/scope/")
+    fill_scope(page, dialog)
+    advance(dialog, "approval")
+    expect(page).to_have_url(f"{base_url}/request/approval/")
+
+    page.go_back()
+
+    expect(page).to_have_url(f"{base_url}/request/scope/")
+    expect(dialog.locator("#id_project_slug")).to_have_value("engine")
+    expect(expiry_option(dialog, "14 days")).to_be_checked()
+
+    page.go_back()
+
+    expect(page).to_have_url(f"{base_url}/request/identity/")
+    expect(dialog.locator("#id_full_name")).to_have_value("Ada Lovelace")
+
+    page.go_back()
+
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page).to_have_url(f"{base_url}/")
+    assert_same_document(page)
+    assert AccessRequest.objects.count() == 0
+
+
+def test_the_wizard_opened_as_a_page_ends_on_the_trail_of_the_request(
+    page: Page, base_url: str
+) -> None:
+    page.goto(f"{base_url}/request/identity/")
+    wait_for_runtime(page)
+    wizard = page.locator("body")
+    fill_identity(page, wizard)
+    advance(wizard, "scope")
+    fill_scope(page, wizard)
+    advance(wizard, "approval")
+    fill_field(page, wizard, APPROVER, "grace@example.com")
+
+    page.get_by_role("button", name="Submit request").click()
+
+    expect(page).to_have_url(re.compile(r"/request/\d+/audit/\?just=1$"))
+    filed = AccessRequest.objects.get()
+    assert page.url == f"{base_url}/request/{filed.pk}/audit/?just=1"
+
+
+def open_wizard_over_its_own_page(page: Page, base_url: str) -> Locator:
+    page.goto(f"{base_url}/request/identity/")
+    wait_for_runtime(page)
+    mark_document(page)
+    return open_wizard(page)
+
+
+def test_the_modal_over_its_own_page_files_and_closes_without_a_redirect(
+    page: Page, base_url: str
+) -> None:
+    dialog = open_wizard_over_its_own_page(page, base_url)
+    fill_identity(page, dialog)
+    advance(dialog, "scope")
+    fill_scope(page, dialog)
+    advance(dialog, "approval")
+    fill_field(page, dialog, APPROVER, "grace@example.com")
+
+    dialog.get_by_role("button", name="Submit request").click()
+
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page.locator("[data-next-toast='success']")).to_have_text(
+        "Access request submitted"
+    )
+    expect(page).to_have_url(f"{base_url}/request/identity/")
+    expect(page.locator("[data-step-section='identity']")).to_have_attribute(
+        "data-state", "active"
+    )
+    assert_same_document(page)
+    assert AccessRequest.objects.count() == 1
+
+
+def test_back_closes_the_modal_over_its_own_page(page: Page, base_url: str) -> None:
+    open_wizard_over_its_own_page(page, base_url)
+    expect(page).to_have_url(f"{base_url}/request/identity/")
+
+    page.go_back()
+
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page).to_have_url(f"{base_url}/request/identity/")
+    assert_same_document(page)
+
+
+def test_escape_on_the_third_step_gives_back_the_address_and_title_of_the_host(
+    page: Page, base_url: str
+) -> None:
+    page.goto(base_url)
+    wait_for_runtime(page)
+    title = page.title()
+    dialog = open_wizard(page)
+    fill_identity(page, dialog)
+    advance(dialog, "scope")
+    fill_scope(page, dialog)
+    advance(dialog, "approval")
+    expect(page).to_have_url(f"{base_url}/request/approval/")
+
+    page.keyboard.press("Escape")
+
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page).to_have_url(f"{base_url}/")
+    expect(page).to_have_title(title)
+    assert AccessRequest.objects.count() == 0
+
+
 def test_escape_dismisses_the_dialog_and_restores_the_url(
     page: Page, base_url: str
 ) -> None:

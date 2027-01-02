@@ -35,9 +35,9 @@ import {
   NEVER,
   PLACE_BODY,
   TOKEN_FIELD,
+  bare,
   matching,
   none,
-  resolveUrl,
   screenKey,
   streaming,
 } from "./protocol";
@@ -56,6 +56,7 @@ const OPENED = `${MANUAL}:not(${IDLE})`;
 
 export type DeferHost = Pick<
   Kernel,
+  | "pages"
   | "partial"
   | "serve"
   | "hook"
@@ -101,9 +102,10 @@ export function createDefer(
   let opened: ReadonlySet<string | undefined> = new Set();
   let places: Map<Element, string> | undefined;
 
-  // A 409 or an expired token needs a fresh page, which reloads no second time.
+  // A 409 or an expired token needs a fresh document, which reloads no second time. It
+  // is the one at the address of the bar, whichever page that shows.
   const reloadOnce = (looped?: () => void): void =>
-    void kernel.once(location.href, undefined, looped);
+    void kernel.once(doc.URL, undefined, looped);
 
   // Focus inside a boundary its content replaced goes back to the new boundary, unless the
   // visitor has moved it elsewhere meanwhile.
@@ -176,8 +178,7 @@ export function createDefer(
   function request(el: Element, auto = false): Promise<Outcome> {
     const token = el.getAttribute(ATTR_TOKEN);
     const zone = el.getAttribute(ATTR_ZONE);
-    const url = resolveUrl(partial.layers.urlFor(el), doc);
-    if (url === undefined) return Promise.resolve(none("dropped"));
+    const url = bare(kernel.pages.urlFor(el));
     if (token !== null) return boundary(el, url, token, auto);
     if (zone === null) return Promise.resolve(none("dropped"));
     const sent = { url, zone, from: el, turn: auto ? undefined : "zone" } as const;

@@ -21,12 +21,12 @@ import {
 } from "./protocol";
 import type { PageUrl } from "./protocol";
 
-export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend">;
+export type MoreHost = Pick<Kernel, "partial" | "serve" | "pages">;
 
 // The page token a batch of rows came with, null for the first page.
 type Token = string | null | undefined;
 
-export function createMore({ partial, serve, amend }: MoreHost): void {
+export function createMore({ partial, serve, pages }: MoreHost): void {
   // The latest load of each link target still in flight, so the link its answer mounts
   // stamps no row ahead of the batch.
   const loading = new Map<string, object>();
@@ -37,7 +37,7 @@ export function createMore({ partial, serve, amend }: MoreHost): void {
 
   // The list and its links sit on one page, so one of another page is never theirs.
   const zoneOf = (name: string, page: Element): Element | null =>
-    partial.layers.resolveZone(name, page, true);
+    pages.zone(name, page, true);
 
   // Mark the rows each token brought, spread evenly when one answer carries several.
   function stamp(zone: Element, tokens: Token[]): void {
@@ -97,16 +97,16 @@ export function createMore({ partial, serve, amend }: MoreHost): void {
 
   // The list a link pages and the zone holding the link, as its target names them.
   const listOf = (target: string): string => target.replace(/,.*/, "");
-  const pages = (target: string, suffix: string): boolean =>
+  const fills = (target: string, suffix: string): boolean =>
     target === `${listOf(target)},${listOf(target)}${suffix}`;
 
   serve("page", async (link, request, send) => {
     const target = request.zone;
     const list = listOf(target);
-    const less = pages(target, LESS_SUFFIX);
+    const less = fills(target, LESS_SUFFIX);
     const param = link.getAttribute(ATTR_PARAM) ?? "page";
     const token = new URL(request.url).searchParams.get(param);
-    if ((!less && !pages(target, MORE_SUFFIX)) || typeof token !== "string")
+    if ((!less && !fills(target, MORE_SUFFIX)) || typeof token !== "string")
       return send();
     // Read before the send, as the answer may morph this link into the next one.
     const back = link.getAttribute(ATTR_BACK);
@@ -127,16 +127,14 @@ export function createMore({ partial, serve, amend }: MoreHost): void {
       return outcome;
     }
     stamp(zone, [back]);
-    if (mode !== null) {
-      const url = new URL(location.href);
+    // A layer with no address of its own leaves that of the page under it as it is.
+    if (mode !== null && pages.addressed(zone)) {
+      const url = new URL(pages.urlFor(zone));
       url.searchParams.set(param, token);
       // The value names the pager, so the server reads back that pager alone.
       url.searchParams.set(RESTORE_PARAM, param);
-      const href = absolute(url);
-      // A layer over the list holds the address bar, which says nothing of the list then.
-      // One in a layer adds no entry, as Back closes the layer.
-      if (partial.layers.rewrite(zone, href))
-        amend(href, mode === "push" && page === document.body ? mode : "replace");
+      // The visitor reads on in the same list, which is no page view.
+      pages.move(zone, absolute(url), mode === "push" ? mode : "replace", true);
     }
     if (limit > 0) prune(zone, list, param, limit, request.url);
     return outcome;
@@ -145,7 +143,7 @@ export function createMore({ partial, serve, amend }: MoreHost): void {
   partial.onMount(`a[${ATTR_URL}],a[${ATTR_PRUNE}]`, (link) => {
     const target = link.getAttribute(ATTR_TARGET) ?? "";
     const zone = zoneOf(listOf(target), pageOf(link));
-    if (!zone || !pages(target, MORE_SUFFIX) || loading.has(screenKey(link, target)))
+    if (!zone || !fills(target, MORE_SUFFIX) || loading.has(screenKey(link, target)))
       return;
     stamp(zone, [null, ...(link.getAttribute(ATTR_BACKS)?.split(" ") ?? [])]);
   });

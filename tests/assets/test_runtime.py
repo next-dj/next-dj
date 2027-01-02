@@ -501,13 +501,7 @@ class TestDeclaredBundles:
     """The bundles a page declares by tag ship like any chunk, never in `$chunks`."""
 
     def test_they_ship_and_are_never_listed(self) -> None:
-        assert {
-            "boundaries",
-            "reload",
-            "more",
-            "router",
-            "intent",
-        } == DECLARED_CHUNK_KEYS
+        assert {"boundaries", "reload", "router", "intent"} == DECLARED_CHUNK_KEYS
         assert set(CHUNK_STATIC_PATHS) >= DECLARED_CHUNK_KEYS
         assert set(LISTED_CHUNK_KEYS).isdisjoint(DECLARED_CHUNK_KEYS)
         assert set(LISTED_CHUNK_KEYS) | DECLARED_CHUNK_KEYS == set(CHUNK_STATIC_PATHS)

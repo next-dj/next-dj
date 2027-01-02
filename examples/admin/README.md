@@ -171,7 +171,7 @@ It computes the exclusion set from what is public, the fields of the form that v
 
 The row's instance already carries the parent (an existing child through `_inline_pk`, a new one through `blank()`), so the pair check runs against the right book and a duplicate number comes back as a non-field error on that row. The same class binds the render and the dispatch, so the error shows up whether the submit was a partial morph or a full-page re-render.
 
-The editor also renders a **Discard** form that posts `admin:discard`. The handler answers with `Patches(request).layer_close(dismiss="discarded")`, a server-side _dismissal_ rather than a `layer_close(result=...)` accept, so the client fires `partial:layer-dismissed` and skips any accept side effects. Whether the editor sits in a layer is a client-side fact the server cannot see, since a modal submit and a full-page submit arrive identical. The panel's co-located `component.css` therefore shows the button only under a `dialog` ancestor and the full-page change view keeps it hidden. Without a runtime the post falls back to a dashboard redirect.
+The editor also renders a **Discard** form that posts `admin:discard`. The handler answers with `Patches(request).layer_close(dismiss="discarded")`, a server-side _dismissal_ rather than a `layer_close(result=...)` accept, so the client fires `partial:layer-dismissed` and skips any accept side effects. The panel's co-located `component.css` shows the button only under a `dialog` ancestor, so the full-page change view keeps it hidden. Without a runtime the post falls back to a dashboard redirect.
 
 ### 6. Save and continue / Save and add another
 

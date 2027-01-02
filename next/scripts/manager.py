@@ -28,8 +28,7 @@ from next.consent.manager import consent_configured, consent_payload, server_mod
 from next.consent.markers import joint_category
 from next.diagnostics import FailureLog
 from next.discovery import routed_page_trees
-from next.pages.responses import vary_on_cookie
-from next.requests import Purpose, purpose_of
+from next.requests import COOKIE, Purpose, mark_vary, purpose_of
 from next.urls.manager import route_manager
 from next.utils import template_edits_watched
 
@@ -246,7 +245,7 @@ class ScriptsManager:
             head, manifest = _split(selected, consent)
         if server and (consent.decided or any(script.gated for script in selected)):
             # `$consent` carries the choice of a decided visitor whatever is gated.
-            vary_on_cookie(request)
+            mark_vary(request, COOKIE)
         payload: dict[str, object] = {}
         entries = [
             manifest_entry(script, src)

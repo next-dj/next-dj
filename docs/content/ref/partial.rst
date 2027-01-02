@@ -34,7 +34,7 @@ One module graph sits behind the package facade, and the table below names the p
    * - ``guards``
      - The zones a standalone render refuses, read once for checks and the registry.
    * - ``headers``
-     - The request and response header names, ``PartialIntent`` parsing, ``MergeMode``, and the ``Vary`` stamping.
+     - The request and response header names, ``PartialIntent`` parsing, ``in_layer``, ``MergeMode``, and the ``Vary`` stamping.
    * - ``hrefs``
      - The rules an href passes before a patch or a layer takes it as this site's.
    * - ``intercept``
@@ -85,7 +85,7 @@ The autodoc blocks under `Public API`_ cover the Stable and Advanced tiers and p
 The ``signals`` and ``checks`` submodules are documented on the pages `Signals`_ and `System checks`_ point at.
 
 Stable.
-   ``Patches``, ``PatchResponse``, ``PatchEventStream``, ``render_zone``, ``ZoneRenderResult``, ``zone_requested``, ``is_partial_request``, ``partial_intent``, ``register_patch_op``, ``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, ``OriginUnavailableError``, ``PatchValueError``, and ``UndeclaredReadError``.
+   ``Patches``, ``PatchResponse``, ``PatchEventStream``, ``render_zone``, ``ZoneRenderResult``, ``zone_requested``, ``is_partial_request``, ``in_layer``, ``partial_intent``, ``register_patch_op``, ``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, ``OriginUnavailableError``, ``PatchValueError``, and ``UndeclaredReadError``.
    ``Envelope``, ``Patch``, ``Asset``, and ``FormMeta`` are the frozen value objects of the wire contract.
    ``NumberPager``, ``KeysetPager``, ``Paging``, and ``Window`` page a ``{% more %}`` list from a context callable.
    Import all of these from ``next.partial``.
@@ -127,7 +127,7 @@ Detecting a partial request
 
 ``is_partial_request`` returns ``True`` when the request carries the ``X-Next-Request`` switch, the test a ``render`` escape hatch reads before shaping a patch response.
 ``partial_intent`` parses and memoises the ``X-Next-*`` headers into a ``PartialIntent``.
-The host page a mutation inside a layer names in ``X-Next-Origin`` is read by ``next.forms.return_path``, see :ref:`partial-layer-submissions`.
+``in_layer`` answers whether the request came from inside a layer, see `Telling a layer from a page`_, and ``next.forms.return_path`` reads the host page a mutation inside a layer names in ``X-Next-Origin``, see :ref:`partial-layer-submissions`.
 ``zone_requested`` answers whether the intent names a given zone, the in-body guard a context provider reads to do work only for a request that re-renders that zone.
 A zone GET runs only the context callables its zones read, while a full render runs every one, see :ref:`topics-context-zone-render`.
 
@@ -148,6 +148,49 @@ A zone GET runs only the context callables its zones read, while a full render r
 .. autofunction:: next.partial.headers.set_partial_vary
 
 .. autodata:: next.partial.headers.VARY_HEADERS
+
+.. _ref-partial-in-layer:
+
+Telling a layer from a page
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``in_layer(request)`` returns ``True`` when the request was sent from inside a layer, so one handler serves the layer and the standalone page.
+It takes the :class:`~django.http.HttpRequest`, raises nothing, and holds for a form, an inline validation, the fetch of the layer body, a poll, a batch, a deferred component, and a script request whose ``from`` sits in the layer.
+It is ``False`` for a document, a navigation of the client router, a form outside every layer, a request without the runtime, and any request to a page outside the protocol, see :ref:`ref-pages-protocol`.
+It is ``False`` inside a layer too for the connection of a ``data-next-stream`` container, over SSE and WebSocket alike, and for a script request without ``from``.
+The render that follows an action answers as the POST does.
+
+.. code-block:: python
+   :caption: people/pages/people/page.py
+
+   from django.http import HttpRequest, HttpResponse
+   from django.shortcuts import get_object_or_404, redirect
+   from people.models import Person
+
+   from next import action
+   from next.partial import Patches, in_layer
+
+   @action("pick_person")
+   def pick_person(request: HttpRequest) -> HttpResponse:
+       """Hand the person to the layer that asks, or open the page of the person."""
+       person = get_object_or_404(Person, pk=request.POST["person"])
+       if in_layer(request):
+           return Patches(request).layer_close(result={"id": person.pk}).response()
+       return redirect(f"/people/{person.pk}/")
+
+The function reads whether ``X-Next-Origin`` is there, which a client may send at will, so it decides the shape of an answer and never access.
+The page the header names is read by ``next.forms.return_path`` on a POST.
+
+On a safe request the answer depends on that header, so the call adds ``X-Next-Origin`` to the ``Vary`` of the response.
+Every answer of a page carries it, a document, a stream, a zone, a navigation, a boundary reload, and a refusal.
+The header is missing in the cases below.
+
+- A view of the project that is no page, and a middleware that answers by itself or asks once the page has answered, add it with :func:`~django.utils.cache.patch_vary_headers`.
+- An exception Django answers, such as a raised ``Http404``, carries no ``Vary`` of the page.
+- A deferred component that asks after the headers of a stream were sent cannot add to them, so the page asks ahead of the stream.
+- A page outside the protocol gets ``False`` for every request and needs none.
+
+.. autofunction:: next.partial.in_layer
 
 Building patches
 ~~~~~~~~~~~~~~~~

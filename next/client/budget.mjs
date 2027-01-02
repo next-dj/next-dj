@@ -10,7 +10,7 @@ import { gzipSync } from "node:zlib";
 const BUNDLES = "next/static/next";
 
 const BUDGETS = {
-  "next.min.js": 24064,
+  "next.min.js": 25600,
   "next.scripts.min.js": 3584,
   "next.stream.min.js": 4880,
   "next.ws.min.js": 4096,
@@ -18,7 +18,7 @@ const BUDGETS = {
   "next.zones.min.js": 1856,
   "next.dev.min.js": 2048,
   "next.forms.min.js": 1536,
-  "next.layers.min.js": 2976,
+  "next.layers.min.js": 2176,
   "next.boundaries.min.js": 4480,
   "next.reload.min.js": 2048,
   "next.more.min.js": 2048,

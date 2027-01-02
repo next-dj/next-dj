@@ -10,7 +10,6 @@ import type {
   LayerOpenPatch,
   MorphPatch,
   Target,
-  UrlPatch,
   VisitPatch,
 } from "./apply";
 import { unmarked } from "./links";
@@ -36,7 +35,6 @@ import {
   ATTR_SCROLL,
   CONTENT_TYPE,
   HEADER_ACCEPT,
-  entry,
   EVENT_STREAM,
   HEADER_LAYOUTS,
   HEADER_NAVIGATE,
@@ -46,27 +44,26 @@ import {
   ROUTER_NO_SNAPSHOT,
   ROUTER_OFF,
   STREAM_ACCEPT,
+  absolute,
   asUrl,
   bare,
   blank,
   isRecord,
   mime,
   none,
+  pathOf,
   says,
 } from "./protocol";
-import type { Entry, PartialError } from "./protocol";
+import type { PartialError } from "./protocol";
 import { isPage, readTable } from "./routes";
 import type { Table } from "./routes";
-import { getUrl } from "./submit";
-import type { Answer } from "./navigation";
+import { getUrl, samePage } from "./submit";
 import type { Outcome } from "./wire";
 
 export interface RouterHost {
   listen(on: (event: Event) => void): () => void;
   /** Call back each time the scroll height changes, until the signal aborts. */
   grown(on: () => void, signal: AbortSignal): void;
-  state(): unknown;
-  replace(state: Entry, href: string): void;
   /** Move to a place on the page on screen, scrolling to it however often asked. */
   jump(href: string): void;
 }
@@ -79,7 +76,6 @@ export interface VisitOptions {
 export interface RouterOptions {
   focus?: (nodes: readonly Element[]) => boolean;
   announce?: (text: string) => void;
-  host?: RouterHost;
 }
 
 /**
@@ -155,24 +151,25 @@ type Shared =
   | "asked"
   | "now"
   | "backoff"
-  | "move";
+  | "move"
+  | "pages";
 
 /** The seams the router hands its history and the intent chunk. */
 export interface HistoryHost extends Pick<Kernel, Shared> {
-  partial: Pick<PartialSurface, "apply" | "layers" | "refresh">;
+  partial: Pick<PartialSurface, "apply" | "refresh">;
   settings: () => Settings;
   context: () => Readonly<Record<string, unknown>>;
   region: (target: Target) => Bounds | undefined;
   chain: (next?: Layout[]) => Layout[];
-  key: () => string;
+  /** Ask for a page ahead of its visit, over the page on screen. */
   ask: (
     href: string,
     signal: AbortSignal,
-    extra?: Record<string, string>,
+    extra: Record<string, string>,
     redirect?: RequestRedirect,
   ) => Promise<Response>;
   owned: (url: URL, el?: Element) => boolean;
-  plain: (path: string) => boolean;
+  plain: (url: URL) => boolean;
   /** The bare URL of the visit in flight, a page no prefetch asks for beside it. */
   going: () => string;
   /** The count of mutations and cleared sessions, NaN while a mutation is in flight. */
@@ -217,7 +214,6 @@ export type RouterKernel = Pick<
   | "leaving"
   | "once"
   | "touched"
-  | "uid"
   | "webUrl"
 >;
 
@@ -227,7 +223,7 @@ interface How extends VisitOptions {
 }
 
 // The ops a navigation reads or fits, every other op passes through it untouched.
-type Steered = ContextPatch | LayerOpenPatch | MorphPatch | UrlPatch | VisitPatch;
+type Steered = ContextPatch | LayerOpenPatch | MorphPatch | VisitPatch;
 
 interface Slotted {
   target: Target;
@@ -237,10 +233,9 @@ interface Slotted {
 
 interface Plan {
   slotted?: Slotted;
-  url?: Partial<UrlPatch>;
   away?: string;
-  broken: boolean;
-  layer: boolean;
+  broken?: boolean;
+  layer?: boolean;
 }
 
 // A visit from its activation to its end, however often its page is asked for.
@@ -265,6 +260,8 @@ interface Trip {
   redone?: boolean;
   // Whether an envelope of it is on screen, in place of the page it leaves.
   landed?: boolean;
+  // The address the visit gives the page on screen, which a filter may move.
+  at: string;
   // The answer that holds the whole page once it came, and whether that page is shown.
   whole?: Response | undefined;
   shown?: boolean;
@@ -283,8 +280,6 @@ interface Visit {
   came?: boolean;
   // The URL the answer came from, a redirect moving it off the target.
   url: URL;
-  // The entry the visit leaves, whose snapshot and scroll it saves.
-  from: string;
   status: string;
   disarm: () => void;
 }
@@ -309,12 +304,9 @@ export const PROGRESS =
   "var(--next-progress-duration,8s) cubic-bezier(.1,.7,.2,1) both}}" +
   "@keyframes next-progress{from{transform:scaleX(.1)}to{transform:scaleX(.95)}}";
 
-// The page identity of a URL, its path and query.
-const pathOf = (url: URL | Location): string => url.pathname + url.search;
-
 export function createRouter(
   kernel: RouterKernel,
-  routerHost: RouterHost = defaultRouterHost(),
+  host: RouterHost = defaultRouterHost(),
   listening: AddEventListenerOptions = {},
   makeHistory: (
     seams: HistoryHost,
@@ -322,16 +314,13 @@ export function createRouter(
   ) => History = createHistory,
 ): Router {
   const doc = document;
-  let host = routerHost;
+  const { pages } = kernel;
+  const { layers } = kernel.partial;
   let stop = nothing;
   let styled = false;
   let cfg: Settings = {};
   // The layouts on screen, outer first, which a navigation declares to the server.
   let chain: Layout[] = [];
-  // The key of the history entry on screen, the one its snapshot and scroll live under.
-  let key = "";
-  // The path the router last committed, so a pop to the same document is a hash move.
-  let shown = "";
   // Whether the page on screen may be snapshotted when the visitor leaves it.
   let snap = true;
   let focus: RouterOptions["focus"];
@@ -355,8 +344,8 @@ export function createRouter(
   const emitRouter = (name: string, detail: Record<string, unknown>): void =>
     void kernel.fire(`router:${name}`, detail);
 
-  function plan(ops: readonly Steered[], replace: boolean, hash: string): Plan {
-    const found: Plan = { broken: false, layer: false };
+  function plan(ops: readonly Steered[]): Plan {
+    const found: Plan = {};
     for (const op of ops) {
       if (!isRecord(op)) continue;
       switch (op.op) {
@@ -369,20 +358,14 @@ export function createRouter(
           break;
         case "morph": {
           const { target } = op;
-          if (!isRecord(target) || !("slot" in target || target.body === true)) break;
+          if (!isRecord(target) || !("slot" in target || target.body)) break;
           const bounds = region(target);
           if (bounds) found.slotted = { target, bounds, op };
           else found.broken = true;
           break;
         }
-        case "url":
-          if (replace) op.action = "replace";
-          if (typeof op.href === "string") op.href += hash;
-          found.url = op;
-          break;
         case "context":
-          if (op.replace === true && isRecord(op.data))
-            blank(op.data, kernel.context());
+          if (op.replace && isRecord(op.data)) blank(op.data, kernel.context());
       }
     }
     return found;
@@ -390,17 +373,23 @@ export function createRouter(
 
   // A page left unfinished on screen is loaded even after a later action moved it.
   function leaveFor(href: string, { act, landed }: Trip): void {
-    const url = kernel.webUrl(href, document);
+    const url = kernel.webUrl(pages.link(doc.body, href));
     if (!url) return;
     if (landed && !act.leads()) kernel.once("", url);
     else act.leave(url);
   }
 
-  // Whether a URL names a place on the page on screen, an empty fragment its top.
-  const jumps = ({ href }: URL): boolean =>
-    href.includes("#") && bare(href) === bare(location.href);
+  // Whether a URL names a place on the page of its element, or on the top one without it,
+  // an empty fragment its top.
+  const jumps = ({ href }: URL, el?: Element): boolean =>
+    href.includes("#") && bare(href) === bare(pages.urlFor(el));
+  // Whether the browser goes to such a place by itself, as it would load any address but
+  // the one of its document.
+  const native = (href: string): boolean => bare(href) === bare(doc.URL);
+  // The path of the page under every layer, the one a navigation leaves.
+  const here = (): string => pages.pathFor(doc.body);
 
-  const epoch = (): number => (writes > 0 ? NaN : changes);
+  const epoch = (): number => (writes ? NaN : changes);
 
   function flush(stay?: boolean): void {
     history.flush();
@@ -413,8 +402,7 @@ export function createRouter(
     flush();
   }
 
-  const region = (target: Target): Bounds | undefined =>
-    locate(document, chain, target);
+  const region = (target: Target): Bounds | undefined => locate(doc, chain, target);
 
   async function loadTable(routes: string): Promise<void> {
     const controller = new AbortController();
@@ -445,7 +433,7 @@ export function createRouter(
     const inside = !!el?.closest(`[${ATTR_ROUTER}]`);
     const owns =
       url.origin === location.origin &&
-      !jumps(url) &&
+      !jumps(url, el) &&
       !el?.closest(OFF) &&
       ("routes" in cfg || !el || cfg.scope !== "opt_in" || inside) &&
       !cfg.exclude?.some((excluded) => url.pathname.startsWith(excluded)) &&
@@ -454,13 +442,14 @@ export function createRouter(
     return table || !routing ? isPage(table, url) : undefined;
   }
 
-  const owned = (url: URL, el?: Element): boolean => claim(url, el) === true;
+  const owned = (url: URL, el?: Element): boolean => !!claim(url, el);
 
   // A navigation names the layouts on screen, so the server sends only the slot that
   // changed. The declaration stays under the 1 KB the server reads of the header.
   function requestPage(
     href: string,
     signal: AbortSignal,
+    origin: string,
     extra?: Record<string, string>,
     redirect?: RequestRedirect,
   ): Promise<Response> {
@@ -475,14 +464,14 @@ export function createRouter(
       headers: {
         [HEADER_NAVIGATE]: "1",
         [HEADER_LAYOUTS]: declared.join(),
-        [HEADER_ORIGIN]: pathOf(location),
+        [HEADER_ORIGIN]: origin,
         ...(cfg.boundaries || kernel.served("read")
           ? { [HEADER_ACCEPT]: STREAM_ACCEPT }
           : {}),
         ...extra,
       },
       // A prefetch asks with its extra headers, and the breaker holds it back.
-      speculative: extra !== undefined,
+      speculative: !!extra,
     });
   }
 
@@ -503,8 +492,8 @@ export function createRouter(
   // The innermost slot is what changes on screen, so it alone is marked busy, once the
   // visit outlives the progress delay so a quick one shows no bar.
   function markProgress(trigger: Element | undefined): void {
-    const area = region({ slot: chain.at(-1)?.[0] ?? "" })?.[0] ?? document.body;
-    const html = document.documentElement;
+    const area = region({ slot: chain.at(-1)?.[0] ?? "" })?.[0] ?? doc.body;
+    const html = doc.documentElement;
     trigger?.setAttribute(ATTR_PENDING, "");
     const timer = setTimeout(
       () => {
@@ -543,7 +532,6 @@ export function createRouter(
     record: Record<string, unknown>,
     layouts: Sent[],
     keepable: boolean,
-    under: unknown,
   ): void {
     chain = layouts.map(([id, digest, responseId], index) => [
       id,
@@ -552,11 +540,7 @@ export function createRouter(
     ]);
     snap = keepable;
     kernel.sweep();
-    // The entry on screen is the one of the layer over the page.
-    if (under) return;
-    shown = pathOf(location);
-    if (record.shared === true) history.share(shown);
-    key = entryKey();
+    if (record.shared) history.share(here());
   }
 
   // A scroll the page is too short for lands as the page grows, until the deadline, a
@@ -591,14 +575,14 @@ export function createRouter(
     const { pop, scroll } = visit.trip.how;
     const { hash } = visit.url;
     // A fragment still missing is waited for, with no jump back to the top as it grows.
-    if (scroll !== false && pop) settle(() => history.place(visit.from));
+    if (scroll !== false && pop) settle(() => history.place());
     else if (scroll !== false)
       settle(
         () => history.top(hash),
         () => history.reveal(hash),
       );
     if (pop || scroll === false || !(focus ?? history.focus)(nodes))
-      (announce ?? history.announce)(document.title);
+      (announce ?? history.announce)(doc.title);
     unmark();
     emitRouter("commit", { url: visit.url.href });
   }
@@ -613,31 +597,30 @@ export function createRouter(
     inspect?: (detail: BeforeApply) => void,
   ): Promise<Outcome> {
     const { trip } = visit;
-    const { act, target } = trip;
-    const { pop, scroll } = trip.how;
+    const { act, target, how } = trip;
+    const { pop } = how;
     return new Promise((resolve) => {
       const first = !trip.landed && !visit.came;
       // Behind a shell, or a snapshot Back has placed, it is the page on screen once more,
-      // which the visitor did not ask for again.
-      const behind = !first || (pop && scroll === false);
-      const under = (): unknown => behind && kernel.partial.layers.size();
+      // which the visitor did not ask for again. Something may hold that snapshot back, so
+      // it is asked once more as the envelope lands.
+      const behind = (): unknown => !first || (pop && how.scroll === false);
       visit.came = true;
-      // A later action moved the page this visit was to replace.
-      if (first && !act.leads()) visit.controller.abort();
+      // A later action moved the page this visit was to replace. The address of a pop
+      // has moved already, so nothing but its own page ends it.
+      if (first && !pop && !act.leads()) visit.controller.abort();
       // An answer of an attempt a mutation stopped leaves the next one to bring the page.
       if (whole && !visit.signal.aborted) trip.whole = response;
       const record: Record<string, unknown> = isRecord(raw) ? raw : {};
       const layouts = readChain(record.layouts);
       const keepable = !says(response, ROUTER_NO_SNAPSHOT);
-      const { slotted, away, broken, layer, url } = plan(
+      const { slotted, away, broken, layer } = plan(
         Array.isArray(record.ops) ? (record.ops as Steered[]) : [],
-        trip.replace || !first,
-        target.hash,
       );
       // A new body would drop the dialogs of the layers, which hang off it.
       const shaped =
         (layouts ?? (layer && cfg.intercept === "links")) &&
-        !(slotted?.target.body && under());
+        !(slotted?.target.body && layers.size());
       if (visit.signal.aborted || broken || !shaped) {
         if (says(response, ROUTER_CLEAR)) clear();
         // Only a DEBUG server names the script that made it send the page to load.
@@ -647,8 +630,7 @@ export function createRouter(
             record.dropped,
           );
         visitHard(visit, undefined, away);
-        resolve(DROPPED);
-        return;
+        return resolve(DROPPED);
       }
       try {
         const motion = pop ? "back" : trip.replace ? "replace" : "forward";
@@ -659,31 +641,35 @@ export function createRouter(
         kernel.partial.apply(record, {
           response,
           place: kernel.order().place({
-            kind: behind ? "quiet" : "page",
+            kind: behind() ? "quiet" : "page",
             at: kernel.asked(response),
             live: () => !visit.signal.aborted,
           }),
-          // The address the page has by now, which its title goes to.
-          owner:
-            pop || behind ? kernel.partial.layers.urlFor(document.body) : undefined,
+          page: doc.body,
           snapshot: first ? undefined : trip.touched,
           // The slot is saved and the transition held before the ops replace it.
           inspect: (detail) => {
             const { hold } = detail;
-            if (first && !pop)
-              history.leave(visit.from, snap ? slotted?.target : undefined);
+            if (first && !pop) history.leave(snap ? slotted?.target : undefined);
             turn?.hold(hold);
             const nodes = slotted ? between(slotted.bounds) : [];
             emitRouter("before-swap", { url: visit.url.href, layouts, hold, nodes });
             inspect?.(detail);
           },
-          // The bar belongs to the layer over the page, or to a filter of it sent since,
-          // which is told right ahead of the ops, as they may wait for a stylesheet.
-          before: () => {
-            turn?.before();
-            const moved = pathOf(location) !== shown;
-            const stays = moved && visit.url.pathname === location.pathname;
-            if (url && behind && (stays || under())) delete url.href;
+          before: () => turn?.before(),
+          land(moves) {
+            const move = moves.splice(0).at(-1);
+            // An envelope without layouts opens a layer over the page that stays.
+            if (!layouts) return;
+            const url = absolute(
+              new URL(target.hash, bare(move?.href ?? visit.url.href)),
+            );
+            const action = trip.replace ? "replace" : (move?.action ?? "push");
+            if (!behind()) pages.land(pop ? "pop" : action, url);
+            // A filter that has moved the page since keeps the newer address.
+            else if (here() === trip.at || !samePage(visit.url, here()))
+              pages.move(doc.body, url, "replace");
+            trip.at = here();
           },
           done: ({ envelope, ok, nodes = [] }) => {
             turn?.after(envelope, nodes, ok);
@@ -701,7 +687,7 @@ export function createRouter(
             if (layouts) {
               if (envelope.csrf) flush();
               const kept = keepable && response.ok && visit.asked === epoch();
-              commit(record, layouts, kept, under());
+              commit(record, layouts, kept);
               if (whole) trip.shown = true;
               if (first) arrive(visit, nodes);
             }
@@ -740,7 +726,9 @@ export function createRouter(
       else if (found?.flight) response = await found.flight.answer;
       if (!response) {
         signal.throwIfAborted();
-        response = await requestPage(target.href, signal);
+        // The entry of a pop is there already, so its page counts as the one left.
+        const origin = visit.trip.how.pop ? path : here();
+        response = await requestPage(target.href, signal, origin);
       }
       answered();
       visit.url = new URL(response.url || target.href);
@@ -793,7 +781,7 @@ export function createRouter(
   async function navigate(trip: Trip): Promise<void> {
     const { target } = trip;
     const { trigger, pop } = trip.how;
-    const again = trip.landed === true;
+    const again = !!trip.landed;
     const hit = pop || again ? undefined : intent()?.take(target.href);
     // A vetoed or an overtaken visit stops what the prefetch still has on its way.
     const drop = (): void => {
@@ -819,7 +807,6 @@ export function createRouter(
       signal,
       asked: epoch(),
       url: target,
-      from: key,
       status: "complete",
       // A server that never answers costs a hard visit, not a page stuck navigating.
       disarm: kernel.arm(controller),
@@ -830,10 +817,8 @@ export function createRouter(
     });
     // Its entry takes the place of what the layers wrote, also when asked for again. A
     // layer over a page already on screen was opened from it and stays.
-    while (!again && kernel.partial.layers.size() > 0) {
-      trip.replace = true;
-      kernel.partial.layers.close({ dismiss: true, reason: "navigate" });
-    }
+    if (!again) trip.replace ||= pages.over();
+    while (!again && layers.size()) layers.close({ dismiss: true, reason: "navigate" });
     // What the form of a visit that runs again waits with now is newer than its submit.
     emitRouter("start", { url: target.href, trigger: first ? trigger : undefined });
     if (!again) markProgress(trigger);
@@ -887,18 +872,17 @@ export function createRouter(
   // A pop needs no leave of the page and writes no entry, as the browser moved already.
   function setOut(target: URL, how: How = {}): Trip {
     const act = kernel.act();
-    const passed = how.pop === true;
-    const replace = passed || how.replace === true;
     return {
       target,
       how,
       act,
       open: [act],
-      passed,
-      replace,
+      passed: how.pop ?? false,
+      replace: how.pop ?? how.replace ?? false,
       waits: new Set(),
       ended: [],
       touched: 0,
+      at: pathOf(target),
     };
   }
 
@@ -954,7 +938,6 @@ export function createRouter(
   // pop, whose address moved already, and a prefetched shell, which never stays one.
   function proceed(trip: Trip): void {
     const { act, ended, how, landed } = trip;
-    const { layers } = kernel.partial;
     const left = ended.includes(LEFT);
     // What asked to leave may end in a download, so the shell loads by itself then.
     if (left && landed) kernel.once("");
@@ -962,9 +945,7 @@ export function createRouter(
     if (left || (!landed && (failed || !act.leads()))) return close(trip);
     // A pop moved the address at once, and a filter over its snapshot may have since.
     if (landed || how.pop) {
-      trip.target = new URL(location.href);
-      if (layers.size() > 0)
-        trip.target = new URL(layers.urlFor(doc.body), location.href);
+      trip.target = new URL(pages.base(true).url);
       trip.replace = true;
     }
     void start(trip.passed, trip);
@@ -1006,7 +987,7 @@ export function createRouter(
       if (!act || !acts.delete(act) || !trip?.waits.delete(act) || trip.whole) return;
       if (act.left) trip.ended.push(LEFT);
       else if (status !== "dropped") trip.ended.push(status);
-      if (trip.waits.size > 0) return;
+      if (trip.waits.size) return;
       if (trip.controller) {
         if (trip.ended.includes(LEFT) || !trip.ended.includes("ok")) return;
         hold(trip);
@@ -1016,37 +997,33 @@ export function createRouter(
     };
   }
 
-  const entryKey = (): string =>
-    (host.state() as Partial<Entry> | null | undefined)?.key ?? "";
+  // A step between two entries of the page on screen only scrolls. The visitor may be
+  // back on it ahead of the page of another entry, whose visit ends then.
+  function hopped(from: string, fresh?: boolean): void {
+    unscroll();
+    if (going?.how.pop && !going.landed) {
+      halt(going);
+      close(going);
+    }
+    history.hop(from, fresh);
+  }
 
-  const stampEntry = (): void => host.replace(entry("nav", key), location.href);
-
-  // The runtime asks the router first on popstate. A pop it owns restores the snapshot
-  // or revisits the entry, and a hash move on the same document only scrolls.
-  function popped(): Answer | undefined {
-    const entry = host.state() as Partial<Entry> | null | undefined;
-    const from = key;
+  // A pop onto another page restores its snapshot or revisits it.
+  function popped(): void {
     // A traversal leaves the visit whose scroll may still wait for the page to grow.
     unscroll();
-    if (entry?.next === 1) key = entry.key ?? "";
-    if (pathOf(location) === shown) {
-      if (location.hash) history.top(location.hash);
-      return undefined;
-    }
-    if (entry?.next !== 1) return undefined;
-    const path = (shown = pathOf(location));
-    const land = (): void => {
-      const fresh = history.pop(from, key, snap, path);
-      const how = { pop: true, scroll: fresh === undefined };
-      const trip = setOut(new URL(location.href), how);
-      // Until its page lands the screen shows a stale copy or the page of another entry.
-      snap = fresh === true;
-      if (!snap) return void navigate(trip);
-      attempt(trip);
-      trip.act.land();
-      close(trip);
-    };
-    return [path, land];
+    const how: How = { pop: true };
+    const fresh = history.pop(snap, (kept) => {
+      // A stale copy on screen is no page to keep.
+      snap = kept;
+      // It has placed its own scroll.
+      how.scroll = false;
+    });
+    const trip = setOut(new URL(pages.base(true).url), how);
+    if (!fresh) return void navigate(trip);
+    attempt(trip);
+    trip.act.land();
+    close(trip);
   }
 
   const seams: HistoryHost = {
@@ -1054,10 +1031,9 @@ export function createRouter(
     settings: () => cfg,
     region,
     chain: (list) => (chain = list ?? chain),
-    key: () => key,
-    ask: requestPage,
+    ask: (href, signal, ...extra) => requestPage(href, signal, here(), ...extra),
     owned,
-    plain: (path) => history.plain(path),
+    plain: (url) => history.plain(pathOf(url)),
     going: () => bare(going?.target.href ?? ""),
     epoch,
     flush: clear,
@@ -1068,8 +1044,7 @@ export function createRouter(
     const el = event.target instanceof Element ? event.target : null;
     let trigger = el;
     let url: URL | undefined;
-    if (event.type === "submit")
-      url = getUrl(event, kernel, kernel.partial.layers.urlFor, false);
+    if (event.type === "submit") url = getUrl(event, kernel, false);
     else {
       trigger = el?.closest("a[href]") ?? null;
       if (
@@ -1077,18 +1052,26 @@ export function createRouter(
         kernel.activation(event, trigger) &&
         !trigger.matches("[rel~=external]")
       )
-        url = asUrl(trigger.href);
+        url = asUrl(pages.link(trigger) ?? "");
     }
     if (!url || !trigger) return;
+    if (jumps(url, trigger)) {
+      history.jump();
+      if (
+        trigger instanceof HTMLAnchorElement &&
+        !trigger.closest(OFF) &&
+        !native(trigger.href)
+      ) {
+        event.preventDefault();
+        history.reveal(url.hash);
+      }
+      return;
+    }
     const claimed = claim(url, trigger);
     if (claimed === false) return;
     event.preventDefault();
     const how = { trigger, scroll: !trigger.closest(`[${ATTR_SCROLL}=preserve]`) };
     void start(claimed, setOut(url, how));
-  };
-
-  const refreshKey = (): void => {
-    if (kernel.partial.layers.size() === 0) key = entryKey() || key;
   };
 
   // The progress bar rides the router, so a page the router does not serve has none.
@@ -1106,27 +1089,19 @@ export function createRouter(
     cfg = isRecord(context.$router) ? context.$router : {};
     chain = layoutsOf(doc);
     snap = cfg.snapshot !== false;
-    shown = pathOf(location);
-    const entry = host.state() as Partial<Entry> | null | undefined;
-    const kept = entry?.next === 1 ? (entry.key ?? "") : "";
-    key = kept || kernel.uid();
-    if (!entry || entry.next === 1) stampEntry();
     style();
     // A bundle that landed before the router booted is built at once.
     intent();
-    // A reload of an entry the router wrote returns to its scroll.
-    if (kept) settle(() => history.place(kept));
+    // A reload of an entry the runtime named returns to its scroll.
+    if (pages.name()) settle(() => history.place(true));
     stop();
     stop = host.listen(onActivation);
     const { routes } = cfg;
-    if (routes)
-      routing = loadTable(routes).finally(() => {
-        routing = undefined;
-      });
-    emitRouter("end", { url: location.href, status: "complete", initial: true });
+    if (routes) routing = loadTable(routes).finally(() => (routing = undefined));
+    emitRouter("end", { url: pages.base().url, status: "complete", initial: true });
     // The intent chunk marks the active links of the containers no render marked, so a
     // page holding one fetches it at once rather than once idle.
-    if (unmarked(cfg).length > 0) void loadIntent();
+    if (unmarked(cfg).length) void loadIntent();
     const idle = (): void => {
       void loadIntent();
       void loadReader();
@@ -1138,6 +1113,7 @@ export function createRouter(
 
   kernel.serve("slot", region);
   kernel.serve("pop", popped);
+  kernel.serve("hop", hopped);
   kernel.hook("before", ORDER_CLEAR, ({ response }) => {
     if (!says(response, ROUTER_CLEAR)) return;
     clear();
@@ -1153,34 +1129,26 @@ export function createRouter(
     close(trip);
   });
   kernel.serve("mutation", onMutation);
-  doc.addEventListener("partial:layer-accepted", refreshKey, listening);
-  doc.addEventListener("partial:layer-dismissed", refreshKey, listening);
-  addEventListener(
-    "hashchange",
-    () => {
-      if (host.state()) return;
-      key = kernel.uid();
-      stampEntry();
-    },
-    listening,
-  );
   kernel.onReady(boot);
   // The harness tears a router down between cases, a page keeps its one router.
   TEST: listening.signal?.addEventListener("abort", () => stop());
 
   return {
     async visit(href, options = {}) {
-      const target = kernel.webUrl(href, doc);
-      if (target === undefined) return;
+      const target = kernel.webUrl(pages.link(undefined, href));
+      if (!target) return;
       const url = new URL(target);
       const claimed = claim(url);
       if (claimed !== false) return start(claimed, setOut(url, options));
-      if (jumps(url)) host.jump(target);
-      else kernel.leave(target);
+      if (jumps(url)) {
+        history.jump();
+        if (native(target)) host.jump(target);
+        else history.reveal(url.hash);
+      } else kernel.leave(target);
     },
     async prefetch(href) {
-      const target = kernel.webUrl(href, doc);
-      if (target === undefined) return;
+      const target = kernel.webUrl(pages.link(undefined, href));
+      if (!target) return;
       const made = await loadIntent();
       // Without the table no page is known to be one, so nothing would be fetched.
       await routing;
@@ -1190,11 +1158,6 @@ export function createRouter(
     configure(options) {
       focus = options.focus ?? focus;
       announce = options.announce ?? announce;
-      if (options.host) {
-        stop();
-        host = options.host;
-        stop = host.listen(onActivation);
-      }
     },
   };
 }

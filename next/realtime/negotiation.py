@@ -7,6 +7,7 @@ from django.utils.cache import patch_vary_headers
 from django.utils.module_loading import import_string
 
 from next.forms.transport import TRANSPORT_HEADER
+from next.requests import COOKIE
 
 from .binding import ticket_binding
 from .errors import InvalidTicketError, InvalidTopicError
@@ -47,7 +48,7 @@ def negotiate(
     for header, value in headers.items():
         response[header] = value
     if status == HTTPStatus.OK:
-        patch_vary_headers(response, ["Cookie", TRANSPORT_HEADER])
+        patch_vary_headers(response, (COOKIE, TRANSPORT_HEADER))
         ticket_binding().respond(request, response)
     return response
 

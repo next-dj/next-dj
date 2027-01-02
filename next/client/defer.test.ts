@@ -4,7 +4,6 @@ import type { BeforeApply, Landed } from "./apply";
 import { createDefer } from "./defer";
 import type { DeferHost } from "./defer";
 import type { Handlers } from "./kernel";
-import type { LayerStack } from "./layers";
 import type { SessionStore } from "./leave";
 import type { Diagnostics } from "./protocol";
 import { matching, put, verdictOf } from "./protocol";
@@ -21,6 +20,7 @@ import {
   livePage,
   memorySession,
   orderOf,
+  pagesOf,
   playedTransport,
   resolved,
   restoreTimers,
@@ -29,6 +29,7 @@ import {
   zoneOp,
 } from "./test-doubles";
 import type { HeldRequest, LivePage } from "./test-doubles";
+import { traverse } from "./testing/session";
 import type { Sent, Triggers, Watch } from "./triggers";
 import { waitOut } from "./wire";
 import type { Outcome, WireRequest } from "./wire";
@@ -131,17 +132,11 @@ function harness(
     ops: [] as ((targets: readonly Element[], page: boolean) => Landed | void)[],
     applied: [],
   };
-  const layers = {
-    urlFor: () => "/list/?q=1",
-    resolveZone: (name: string, root: ParentNode) =>
-      root.querySelector(`[data-next-zone="${name}"]`),
-  } as unknown as LayerStack;
   const partial = {
     fetch: (request: WireRequest) => {
       requests.push(request);
       return Promise.resolve(answer(request));
     },
-    layers,
     onMount: (selector: string, callback: (el: Element) => void) => {
       mounts.push([selector, callback]);
       return () => undefined;
@@ -151,6 +146,7 @@ function harness(
   const order = orderOf();
   const left = createDefer(
     {
+      pages: pagesOf(),
       partial,
       serve: (name, handler) => void Object.assign(served, { [name]: handler }),
       hook: (phase, _order, run) => void (hooks[phase] as unknown[]).push(run),
@@ -458,14 +454,6 @@ describe("client-trip triggers", () => {
 });
 
 describe("boundary tokens", () => {
-  it("drops a boundary whose page address parses as no URL", async () => {
-    document.body.innerHTML = wrapper("b-1");
-    const h = harness();
-    Object.assign(h.partial.layers, { urlFor: () => "https://[::1" });
-    await expect(h.fetch(byId("b-1"))).resolves.toEqual(DROPPED);
-    expect(h.requests).toEqual([]);
-  });
-
   it.each(["body:_nb", "body"])("posts the token of a %s carrier", async (place) => {
     document.body.innerHTML = wrapper("b-1", `data-next-carrier="${place}"`);
     const h = harness();
@@ -506,6 +494,30 @@ describe("boundary tokens", () => {
     await reloaded.fetch(byId("b-1"));
     expect(reloaded.reload).not.toHaveBeenCalled();
     expect(location.pathname + location.search).toBe("/list/?q=1");
+  });
+
+  it("loads the document of a layer once, as the next one is at its address", async () => {
+    vi.useRealTimers();
+    const session = memorySession();
+    // The boundary refused on a page that loaded at the address of the bar.
+    const refused = async (layered: boolean): Promise<string[]> => {
+      const page = livePage({ session });
+      createDefer(page.kernel, { signal: controller.signal });
+      page.show(layered ? "" : wrapper("b-1"));
+      if (layered) {
+        void page.partial.layers.open(null, "/item/", "sheet");
+        await flush();
+        await page.last().answer(zoneOp("sheet", wrapper("b-1")));
+      }
+      void page.partial.fetch(byId("b-1"));
+      await flush();
+      await page.last().reply(409, "", HTML);
+      page.partial._reset();
+      return page.loads;
+    };
+    expect(await refused(true)).toEqual(["reload"]);
+    history.replaceState(null, "", "/item/");
+    expect(await refused(false)).toEqual([]);
   });
 
   it("marks a refused boundary forbidden and leaves other failures to the core", async () => {
@@ -1710,8 +1722,6 @@ describe("a boundary over the live runtime", () => {
           {
             listen: () => () => undefined,
             grown: () => undefined,
-            state: () => history.state as unknown,
-            replace: (state, href) => history.replaceState(state, "", href),
             jump: () => undefined,
           },
           { signal: controller.signal },
@@ -1763,12 +1773,9 @@ describe("a boundary over the live runtime", () => {
 
       it("asks for the content Back brought once its zone is rendered anew", async () => {
         await show(slot(zone(manual("b-1"))));
-        const home = history.state as unknown;
         await (await press("b-1")).answer(fill("b-1", "opened"));
         await visit("/feed/2/", "two");
-        history.replaceState(home, "", "/feed/");
-        dispatchEvent(new PopStateEvent("popstate", { state: home }));
-        await flush();
+        await traverse(-1);
         expect(text()).toBe("opened");
         expect(page.gets()).toEqual(["GET /feed/ b-1", "GET /feed/2/"]);
         await (await refresh()).answer(morph(manual("b-3")));

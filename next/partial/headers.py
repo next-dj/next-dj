@@ -6,13 +6,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from django.http import HttpResponse
-from django.utils.cache import patch_vary_headers
 
-from next.caches import pure_cache
 from next.forms.uid import ORIGIN_HEADER as ORIGIN
-from next.requests import PrefetchDepth, cross_site, next_of
+from next.requests import PrefetchDepth, cross_site, mark_vary, next_of
 from next.transactions.policy import SAFE_METHODS
-from next.utils import meta_key
+from next.utils import meta_key, vary_on
 from next.wire import REQUEST_FLAG, SEC_FETCH_SITE
 
 
@@ -100,10 +98,12 @@ class PartialIntent:
     """Parsed partial-request headers naming what the client asks for.
 
     `safe` and `cross_site` fill on any request, the rest only under `X-Next-Request`.
+    `bare` names a request to a page outside the protocol, whose headers stay unread.
     """
 
     safe: bool = True
     cross_site: bool = False
+    bare: bool = False
     partial: bool = False
     zones: tuple[str, ...] = ()
     validate_fields: tuple[str, ...] = ()
@@ -117,11 +117,20 @@ class PartialIntent:
     prefetch: PrefetchDepth | None = None
 
 
+def _verdicts(*, bare: bool) -> tuple[tuple[PartialIntent, ...], ...]:
+    """Return the intent of every request without a switch, by method, then by site."""
+    return tuple(
+        tuple(
+            PartialIntent(safe=safe, cross_site=foreign, bare=bare)
+            for foreign in (False, True)
+        )
+        for safe in (False, True)
+    )
+
+
 # Every field is immutable, so non-partial requests share one instance per verdict.
-_NOT_PARTIAL: Final = tuple(
-    tuple(PartialIntent(safe=safe, cross_site=foreign) for foreign in (False, True))
-    for safe in (False, True)
-)
+_NOT_PARTIAL: Final = _verdicts(bare=False)
+_BARE: Final = _verdicts(bare=True)
 
 
 def split_names(raw: str | None) -> tuple[str, ...]:
@@ -197,9 +206,21 @@ def partial_intent(request: "HttpRequest") -> PartialIntent:
     return intent
 
 
+def in_layer(request: "HttpRequest") -> bool:
+    """Return True when the request was sent from inside a layer.
+
+    Asking makes the response to a safe request vary on `X-Next-Origin`, True or False.
+    """
+    intent = partial_intent(request)
+    if intent.safe and not intent.bare:
+        mark_vary(request, ORIGIN)
+    return intent.origin is not None and not intent.navigate
+
+
 def drop_intent(request: "HttpRequest") -> None:
     """Keep the intent of a plain request, whatever `X-Next-*` headers it carries."""
-    next_of(request).intent = _plain_intent(request)
+    safe = request.method in SAFE_METHODS
+    next_of(request).intent = _BARE[safe][cross_site(request)]
 
 
 def forget_intent(request: "HttpRequest") -> None:
@@ -210,25 +231,6 @@ def forget_intent(request: "HttpRequest") -> None:
 def is_partial_request(request: "HttpRequest") -> bool:
     """Return True when the request asks for a partial response."""
     return partial_intent(request).partial
-
-
-@pure_cache(256)
-def _varied(held: str | None, names: tuple[str, ...]) -> str:
-    """Return the `Vary` value `patch_vary_headers` leaves a response holding `held`."""
-    carrier = HttpResponse()
-    if held is not None:
-        carrier.headers["Vary"] = held
-    patch_vary_headers(carrier, names)
-    return carrier.headers["Vary"]
-
-
-def vary_on(response: "HttpResponseBase", names: tuple[str, ...]) -> None:
-    """Add `names` to `Vary` as `patch_vary_headers` does, each merge computed once."""
-    headers = response.headers
-    held = headers.get("Vary")
-    merged = _varied(held, names)
-    if merged != held:
-        headers["Vary"] = merged
 
 
 def carried[R: HttpResponse](sent: R, replaced: "HttpResponseBase") -> R:
@@ -312,10 +314,10 @@ __all__ = [
     "carried_redirect",
     "drop_intent",
     "forget_intent",
+    "in_layer",
     "is_partial_request",
     "partial_intent",
     "set_partial_vary",
     "set_stream_vary",
     "split_names",
-    "vary_on",
 ]

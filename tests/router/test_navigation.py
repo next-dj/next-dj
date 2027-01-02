@@ -48,7 +48,6 @@ from next.router.navigation import (
     layouts_payload,
     marked_links,
     navigation_envelope,
-    origin_vary,
     page_marking,
     parse_declaration,
     passed,
@@ -632,11 +631,6 @@ class TestZoneMarking:
             assert request.get_host.call_count == 1
         assert first == second
         assert 'aria-current="page"' in first
-
-    def test_a_marked_zone_varies_on_the_origin(self) -> None:
-        assert origin_vary(HttpResponse())["Vary"] == "X-Next-Origin"
-        with override_next_settings(ROUTER=LINKS_OFF):
-            assert not origin_vary(HttpResponse()).has_header("Vary")
 
 
 class TestActionMarking:

@@ -19,8 +19,8 @@ from next.consent import consent_categories, get_consent
 from next.consent.manager import consent_configured, server_mode
 from next.consent.markers import joint_category
 from next.diagnostics import FailureLog
-from next.pages.responses import vary_on_cookie
 from next.partial.keys import CONSENTED_ATTR
+from next.requests import COOKIE, mark_vary
 from next.scripts.manager import CONSENT_NOTE, GATED_NOTE, SCRIPT_NOTE, GatedNote
 from next.scripts.nodes import ConsentedTagNode
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
@@ -154,7 +154,7 @@ class ConsentedNode(ConsentedTagNode):
                 SafeString(self.denied.render(context)),
                 _CONSENTED_END,
             )
-        vary_on_cookie(request)
+        mark_vary(request, COOKIE)
         branch = self.granted if get_consent(request).allows(category) else self.denied
         return branch.render(context)
 

@@ -46,6 +46,7 @@ _CURATED = frozenset(
         "Window",
         "ZoneRenderResult",
         "checks",
+        "in_layer",
         "is_partial_request",
         "partial_intent",
         "register_patch_op",

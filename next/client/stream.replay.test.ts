@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { currentUrl } from "./protocol";
 import { createSse } from "./sse";
 import type { SseDeps } from "./sse";
 import {
@@ -121,7 +120,6 @@ function start(harness: Harness, visibility = manualVisibility()) {
     }),
     document,
     visibility,
-    pageUrl: () => currentUrl(document),
     ...streamSeams,
     ...harness.deps,
   });

@@ -204,7 +204,7 @@ A wizard that also runs on its own page
 
 Every choreography here assumes the wizard sits in a layer.
 A wizard whose steps also open as a standalone page has no layer to close there, and ``layer_close`` answering a form outside every layer closes nothing, so the toast would show over a finished form that never leaves.
-The last step submitted inside a layer returns to the host, while one submitted on its own page returns to that step page, see :ref:`partial-layer-submissions`.
+``next.partial.in_layer(request)`` tells a last step submitted inside a layer from one submitted on its own page, see :ref:`ref-partial-in-layer`.
 ``done`` closes the layer in the first case and redirects with a flash message in the second.
 
 .. code-block:: python
@@ -217,8 +217,8 @@ The last step submitted inside a layer returns to the host, while one submitted 
    from django.http import HttpRequest, HttpResponse
    from django.shortcuts import redirect
 
-   from next.forms import FormWizard, form_origin, return_path
-   from next.partial import Patches
+   from next.forms import FormWizard
+   from next.partial import Patches, in_layer
 
    class AccessRequestWizard(FormWizard):
        def done(
@@ -226,8 +226,7 @@ The last step submitted inside a layer returns to the host, while one submitted 
        ) -> HttpResponse:
            """Create the access request, closing its layer or leaving its page."""
            access_request = AccessRequest.objects.create(**cleaned_data)
-           origin = form_origin(request)
-           if origin is not None and return_path(request) != origin.origin:
+           if in_layer(request):
                return (
                    Patches(request)
                    .layer_close(result={"id": access_request.pk})

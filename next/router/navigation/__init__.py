@@ -26,7 +26,6 @@ from .marking import (
     action_marking,
     fragment_marking,
     marked_links,
-    origin_vary,
     page_marking,
     zone_marking,
 )
@@ -62,7 +61,6 @@ __all__ = [
     "layouts_payload",
     "marked_links",
     "navigation_envelope",
-    "origin_vary",
     "page_marking",
     "parse_declaration",
     "passed",

@@ -19,7 +19,7 @@ const LINK = ["link", "rel", "href"] as const;
 const tagOf = (key: TagKey) => (key === "canonical" ? LINK : META);
 
 /** Collapse whitespace as document.title does, so two titles compare reliably. */
-export function normTitle(value: string): string {
+function normTitle(value: string): string {
   return value.replace(/[\t\n\f\r ]+/g, " ").trim();
 }
 
@@ -30,7 +30,7 @@ function find(doc: Document, key: TagKey): Element | null {
 
 /** Read the four tags off the live document. */
 export function readHead(doc: Document): Head {
-  const title = doc.head.querySelector("title") && normTitle(doc.title);
+  const title = doc.head.querySelector("title") && doc.title;
   const head = { title } as Head;
   for (const key of TAG_KEYS) {
     head[key] = find(doc, key)?.getAttribute(tagOf(key)[2]) ?? null;
@@ -38,14 +38,12 @@ export function readHead(doc: Document): Head {
   return head;
 }
 
-/** Create or update each tag the patch sets, and remove each one set to null. */
-export function writeHead(doc: Document, patch: HeadPatch): void {
-  const title = patch.title;
-  if (title === null) doc.head.querySelector("title")?.remove();
-  else if (title !== undefined) doc.title = title;
+/** Create or update each of the four tags, and remove each one set to null. */
+export function writeHead(doc: Document, head: Head): void {
+  if (head.title === null) doc.head.querySelector("title")?.remove();
+  else doc.title = head.title;
   for (const key of TAG_KEYS) {
-    const value = patch[key];
-    if (value === undefined) continue;
+    const value = head[key];
     const [tag, name, attr] = tagOf(key);
     let el = find(doc, key);
     if (value === null) {

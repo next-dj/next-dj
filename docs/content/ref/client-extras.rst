@@ -88,8 +88,113 @@ Entries arrive in the order ``scripts.py`` declares them, and a ``BLOCKING`` or 
 Next.navigation
 ~~~~~~~~~~~~~~~
 
-``Next.navigation.current()`` answers ``{url, path, title}``, where the page stands now.
-It is the one public navigation handle, and ``Next.partial`` carries no ``navigation`` member.
+Every page on screen has an address of its own, the base page and each layer over it, and the address bar shows one of them.
+``Next.navigation`` answers those addresses and names the history they are written to.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 22 48
+
+   * - Member
+     - Returns
+     - Description
+   * - ``current(el?)``
+     - ``NavigationState``
+     - ``{url, path, title}``, the absolute address, its path with the query, and the title.
+       With an element it answers for the page the element is on, so a share button under an open layer copies the address of its own list.
+       An element of a layer that has no address answers with the page under that layer, and an element outside the document counts as part of the base page.
+       Without an element it answers for the page the visitor sees, the topmost one with a history entry.
+       A layer whose body is still on its way is not that page yet, and neither is the page a slow Back is loading.
+   * - ``configure({history?})``
+     - ``void``
+     - Replace the history the addresses are written to, see `The history port`_.
+       Without ``history`` the call changes nothing.
+       It throws a ``TypeError`` that names the method the port lacks, and the previous history stays in use.
+
+.. code-block:: javascript
+   :caption: static/site/share.js
+
+   Next.partial.onMount("[data-share]", (button) => {
+     button.addEventListener("click", () => {
+       navigator.clipboard.writeText(Next.navigation.current(button).url);
+     });
+   });
+
+.. _ref-client-history-port:
+
+The history port
+^^^^^^^^^^^^^^^^
+
+A page inside an ``<iframe>`` or the web view of a native application can hand its history to the shell around it.
+``Next.navigation.configure({history})`` takes an object with the methods below, and the runtime then reads and writes its entries through that object alone.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 20 50
+
+   * - Method
+     - Returns
+     - Contract
+   * - ``url()``
+     - ``string``
+     - The address of the current entry, on the origin of the page.
+       A relative one is read against the address of the document, and the runtime writes absolute ones.
+   * - ``state()``
+     - ``unknown``
+     - The state of the current entry as it was written, ``null`` for an entry without one.
+       The runtime names its entries in the state, so a port that drops it loses every Back.
+   * - ``push(state, url)``
+     - ``void``
+     - Add an entry after the current one and make it current.
+   * - ``replace(state, url)``
+     - ``void``
+     - Replace the current entry.
+   * - ``listen(on)``
+     - ``() => void``
+     - Call ``on`` after each move the runtime did not make, once ``url()`` and ``state()`` answer for the new entry, and return the function that stops it.
+
+An error thrown by ``push`` or ``replace`` fires ``partial:error`` of kind ``op`` with ``op: "url"``, and the page keeps the address it moved to.
+Call ``configure`` as the page loads, ahead of the first navigation, since the entries written before stay in the previous history.
+
+.. code-block:: javascript
+   :caption: static/site/shell.js
+
+   const SHELL = "https://shell.example.com";
+   const entries = [{ state: null, url: location.href }];
+   let at = 0;
+
+   const tell = () =>
+     parent.postMessage({ url: entries[at].url, canGoBack: at > 0 }, SHELL);
+
+   Next.navigation.configure({
+     history: {
+       url: () => entries[at].url,
+       state: () => entries[at].state,
+       push(state, url) {
+         entries.splice(++at, Infinity, { state, url });
+         tell();
+       },
+       replace(state, url) {
+         entries[at] = { state, url };
+         tell();
+       },
+       listen(on) {
+         const move = ({ origin, data }) => {
+           if (origin !== SHELL || !entries[at + data?.step]) return;
+           at += data.step;
+           tell();
+           on();
+         };
+         addEventListener("message", move);
+         return () => removeEventListener("message", move);
+       },
+     },
+   });
+
+The shell draws its own Back button from ``canGoBack`` and posts ``{step: -1}`` when the visitor presses it.
+The port covers the entries alone.
+The browser still loads documents by itself, and a link to a fragment still moves its own address and adds an entry to its own history.
+The client router fetches the page of an entry by the ``url()`` of the port, while without the router a Back onto another page reloads the document at the address the browser holds.
 
 Next.partial.mount
 ~~~~~~~~~~~~~~~~~~
@@ -112,7 +217,12 @@ None of them is replayed, so a listener receives only the events that follow its
      - ``{url, path, title, action}``, where ``action`` is ``push``, ``replace``, ``pop``, or ``none``.
        It fires once per commit that changes the address or the title, after the history write, the head sync, the asset loads, and the mount pass.
        A change of the title alone fires with ``action: "none"``, and the page load fires nothing.
-       ``pop`` marks a Back or Forward the runtime settles in place, and one that lands on content it cannot restore reloads the page and fires nothing, see :doc:`/content/topics/partial-rendering/limitations`.
+       ``pop`` marks a Back or Forward the runtime settles in place, and it fires once the page or the step of that entry is on screen.
+       A Back or Forward that loads a document fires nothing, see :doc:`/content/topics/partial-rendering/limitations`.
+   * - ``next:address``
+     - ``{page, url, path}``, where ``page`` is the ``<body>`` or the ``<dialog>`` of the layer whose address changed in place.
+       It fires for a filter, a batch of ``{% more %}`` with ``url=``, a ``url`` operation, and a pushed wizard step, also while the address bar shows another page.
+       It does not fire for a navigation, for a layer that opens or closes, for Back and Forward, for an address that stays the same, or for a write a page script makes through ``history``.
    * - ``next:consent``
      - ``{granted, denied, changed, initial}``, category lists.
        ``initial: true`` marks the state the page starts from, fired once after the chunk takes the payload.
@@ -169,6 +279,20 @@ Exported types
 
    export interface NavigatedDetail extends NavigationState {
      action: NavigationAction;
+   }
+
+   export interface AddressDetail {
+     page: Element;
+     url: string;
+     path: string;
+   }
+
+   export interface HistoryAdapter {
+     url(): string;
+     state(): unknown;
+     push(state: unknown, url: string): void;
+     replace(state: unknown, url: string): void;
+     listen(on: () => void): () => void;
    }
 
    export interface ConsentChange {

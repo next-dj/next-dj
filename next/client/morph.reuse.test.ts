@@ -102,7 +102,7 @@ describe("middle insertion into a keyed list reuses the tail by data-next-key", 
 });
 
 describe("middle insertion into a keyless list shifts the tail onto the wrong row", () => {
-  it("smears the typed value onto a shifted node and recreates the last position", () => {
+  it("leaves the typed value of a shifted node to no other field and recreates the last position", () => {
     const target = mount(
       '<ul id="l">' +
         '<li><input name="a" value="va"></li>' +
@@ -136,20 +136,18 @@ describe("middle insertion into a keyless list shifts the tail onto the wrong ro
     // A keyless soft match only checks the pointer, never a forward scan, so old
     // rows are reused in document order and a fresh node fills the final slot.
     expect(moved).toHaveLength(0);
-    // The tail slides to the B position, the dirty pin carrying the typed value along.
+    // The tail slides to the B position, where another name makes it another field.
     expect(tail.isConnected).toBe(true);
     expect(after.indexOf(tail)).toBe(2);
     expect(tail.querySelector<HTMLInputElement>("input")!.name).toBe("b");
-    expect(tail.querySelector<HTMLInputElement>("input")!.value).toBe(
-      "typed-into-tail",
-    );
+    expect(tail.querySelector<HTMLInputElement>("input")!.value).toBe("vb");
     // The new last row is a fresh node carrying the clean server default.
     expect(after[3]).not.toBe(tail);
     expect(after[3]!.querySelector<HTMLInputElement>("input")!.value).toBe("vc");
     expect(after.map((li) => li.querySelector("input")!.value)).toEqual([
       "va",
       "vx",
-      "typed-into-tail",
+      "vb",
       "vc",
     ]);
   });

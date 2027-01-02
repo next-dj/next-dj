@@ -131,6 +131,9 @@ PREFETCH_ATTR: Final = "data-next-prefetch"
 PRESS_ATTR: Final = "data-next-press"
 """The author mark of an anchor whose press starts the request."""
 
+HISTORY_ATTR: Final = "data-next-history"
+"""The author mark of a layer link whose layer writes no history entry."""
+
 ROUTER_ATTR: Final = "data-next-router"
 """The author mark opting an element out of the client router."""
 
@@ -233,6 +236,7 @@ __all__ = [
     "FOCUS_ATTR",
     "FORM",
     "FORM_SELECTOR",
+    "HISTORY_ATTR",
     "HTML",
     "INLINE",
     "KEY_ATTR",

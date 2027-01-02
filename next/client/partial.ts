@@ -8,7 +8,6 @@ import type {
   ApplyHooks,
   ApplyOptions,
   Envelope,
-  HistoryAdapter,
   MountCallback,
   OpHandler,
 } from "./apply";
@@ -28,12 +27,7 @@ import type {
 import { createDirtyTracker } from "./dirty";
 import { inPlace, isPlainActivation } from "./events";
 import type { FormsFactory } from "./forms";
-import type {
-  DialogAdapter,
-  LayerStack,
-  LayersFactory,
-  PopStateAdapter,
-} from "./layers";
+import type { DialogAdapter, LayerStack, LayersFactory } from "./layers";
 import { createStack } from "./stack";
 import { createAssets } from "./assets";
 import type { LinkLoader } from "./assets";
@@ -52,13 +46,12 @@ import type {
 import { createCsrf } from "./csrf";
 import type { CsrfMint } from "./csrf";
 import type { LazyModule } from "./chunks";
-import { createNavigation } from "./navigation";
-import type { NavigationState } from "./navigation";
+import { createPages } from "./pages";
+import type { HistoryAdapter, Pages, PagesDeps } from "./pages";
 import {
   defaultHistory,
   defaultMove,
   defaultNavigate,
-  defaultPopState,
   defaultReload,
   defaultSession,
 } from "./adapters";
@@ -66,24 +59,23 @@ import type { Handlers, Hooks, Kernel } from "./kernel";
 import { ORDER_LAYERS, ORDER_SETTLE } from "./kernel";
 import type { Order } from "./order";
 import {
+  ATTR_MERGE,
+  ATTR_PRUNE,
   ATTR_STREAM,
+  ATTR_URL,
   CONTENT_TYPE,
   ECHO_LIMIT,
   MAX_DURATION_MS,
   ORIGIN_FIELD,
   asString,
   bounded,
-  currentUrl,
   duration,
   fire,
-  linkUrl,
   matching,
   none,
   pageKey,
   requestTimeout,
-  resolveUrl,
   rest,
-  uid,
   verdictOf,
   webUrl,
 } from "./protocol";
@@ -91,6 +83,9 @@ import type { Diagnostics, Dispatch, Fire, PageUrl, WireTransport } from "./prot
 import { isBusy, markBusy, now, rested } from "./state";
 import type { StreamMeta, Transport } from "./stream";
 import type { ZonesFactory } from "./zones";
+
+// The pagination links whose list the pager chunk keeps.
+const PAGED = `[${ATTR_MERGE}]:is([${ATTR_URL}],[${ATTR_PRUNE}])`;
 
 // The ms of a refresh window. The server takes the same texts, each with a unit, from one
 // ms to a day, and differs in an exact half alone, which it rounds to the even ms.
@@ -133,7 +128,6 @@ export interface PartialAdapters {
   diagnostics?: Diagnostics;
   dialog?: DialogAdapter;
   history?: HistoryAdapter;
-  popstate?: PopStateAdapter;
   reload?: () => void;
   loadLink?: LinkLoader;
   observer?: IntersectionAdapter;
@@ -168,7 +162,7 @@ export interface SubmitAction {
   from?: Element;
 }
 
-/** A request as a caller spells it, its url resolved against the page on the call. */
+/** A request as a caller spells it, its url resolved on the page of from on the call. */
 export type PartialRequest = Omit<WireRequest, "url"> & { url: string };
 
 /** The public `Next.partial` surface. */
@@ -207,8 +201,8 @@ export interface Runtime {
   kernel: Kernel;
   /** Open the dev channel, attaching the diagnostics once their chunk has loaded. */
   dev(diagnostics?: Diagnostics): void;
-  /** The current URL, path and title, returned by Next.navigation.current(). */
-  current(): NavigationState;
+  /** The public half of the pages on screen, Next.navigation. */
+  navigation: Pick<Pages, "configure" | "current">;
 }
 
 type HarnessSeam = "_configure" | "_reset";
@@ -272,6 +266,7 @@ export function createPartial(
     // A layer marked done closes first, so a root it removed arms no poll or stream.
     layers.scan(root);
     if (!root.isConnected) return;
+    if (!handlers.page && matching(root, PAGED).length) void kernel.load("more");
     triggers.scan(root);
     stream.scan(root);
   };
@@ -279,10 +274,9 @@ export function createPartial(
   // One owner for every leave of the page, the wire's, the assets' and a chunk's.
   let leaves = createLeaves(leavesDeps());
   let assets = createAssets(assetsDeps());
-  let history = adapters.history ?? defaultHistory();
   const rotated = (token: string | undefined): void => bridge?.renew(token);
   let csrf = createCsrf(csrfDeps());
-  let navigation = createNavigation(navigationDeps());
+  let pages = createPages(pagesDeps());
   let layers = createStack(stackDeps());
   let triggers = createTriggers(triggerDeps());
   // The SSE bridge once its chunk has loaded.
@@ -372,7 +366,8 @@ export function createPartial(
   // Bind the modules to the document on screen, returning what lets go of it.
   function install(): () => void {
     const detachers = [
-      layers.install(shown, configured.popstate ?? defaultPopState()),
+      layers.install(shown),
+      pages.install(),
       triggers.install(shown),
       csrf.install(shown),
     ];
@@ -427,21 +422,18 @@ export function createPartial(
     return { ...configured, mint: deps.csrf, rotated };
   }
 
-  function navigationDeps() {
+  function pagesDeps(): PagesDeps {
+    const reload = (): void => leaves.leave();
     return {
+      history: defaultHistory(),
       ...configured,
-      reload: () => leaves.leave(),
+      reload,
       fire: announce,
-      history,
-      answer: () => handlers.pop?.(),
-      pageUrl,
+      dismiss: (el) => layers.dismiss(el),
+      step: (...step) => layers.step(...step),
+      pop: () => (handlers.pop ?? reload)(),
+      hop: (...hop) => handlers.hop?.(...hop),
     };
-  }
-
-  // The address of the page an element is on, so a base-page zone keeps GETting its own
-  // while a modal layer holds the address bar.
-  function pageUrl(el: Element): string {
-    return layers.urlFor(el);
   }
 
   function assetsDeps() {
@@ -457,10 +449,10 @@ export function createPartial(
       dev: readDev,
       diagnostics: readDiagnostics,
       dirty,
-      // Every seam _configure rebuilds is read through a call, so the order in which
-      // it rebuilds the stack and the applier cannot decide what this one sees.
+      pages,
+      // Every other seam _configure rebuilds is read through a call, so the order in
+      // which it rebuilds the stack and the applier cannot decide what this one sees.
       layers: () => layers,
-      navigation: () => navigation,
       assets: () => assets,
       // The server moves the screens of a stream as it likes, so its visits never loop.
       visit: (href) => void leaves.once("", href),
@@ -481,9 +473,8 @@ export function createPartial(
         factory({
           ...configured,
           fire: announce,
-          // The applier's navigation, whose commit announces the push a layer holds.
-          navigation,
-          fetch: (request: WireRequest) => wire.fetch(request),
+          pages,
+          fetch: (...sent: Parameters<Wire["fetch"]>) => wire.fetch(...sent),
           refresh,
           abort,
           sweep: (root: Element) => wire.order.sweep(root),
@@ -491,30 +482,46 @@ export function createPartial(
           mark: markBusy,
           verdict: verdictOf,
         }),
-      navigation,
+      pages,
       navigate: (href: string) => leaves.leave(href),
     };
+  }
+
+  // A pagination link the pager keeps sends at once. Its answer waits for the chunk, as
+  // that reads the link ahead of the answer, and applies as it is without one.
+  async function paginate(
+    link: Element,
+    request: PageRequest,
+    errand: Errand,
+  ): Promise<Outcome> {
+    let send = () => wire.fetch(request, errand);
+    if (!handlers.page && link.matches(PAGED)) {
+      const chunk = kernel.load("more");
+      const sent = wire.fetch(
+        {
+          ...request,
+          send: async (input, init, get) =>
+            (await Promise.all([get(input, init), chunk]))[0],
+        },
+        errand,
+      );
+      await chunk;
+      send = () => sent;
+    }
+    return handlers.page ? handlers.page(link, request, send) : send();
   }
 
   function triggerDeps() {
     return {
       ...configured,
       fetch: (request: WireRequest, errand?: Errand) => wire.fetch(request, errand),
-      // A pagination link sends through the pager once its chunk serves one.
-      page(link: Element, request: PageRequest, errand: Errand) {
-        const send = () => wire.fetch(request, errand);
-        return handlers.page ? handlers.page(link, request, send) : send();
-      },
+      page: paginate,
       locked: (request: WireRequest) => wire.locked(request),
       abort,
       backoff,
       calm,
       order,
-      pageUrl,
-      rewrite: (el: Element, href: string) => layers.rewrite(el, href),
-      // A filter submit updates the URL through the navigation, so it is announced
-      // like any other write.
-      history: navigation.asHistory(),
+      pages,
       diagnostics: readDiagnostics,
       fire: announce,
       zones: deps.zones,
@@ -538,9 +545,7 @@ export function createPartial(
       parse: (body: string) => wire.parseStream(contentType, body),
       refresh,
       fire: announce,
-      // A pop moves the address bar before its page lands, and a frame that names that
-      // address would pass for the answer of the pop.
-      pageUrl: (el: Element) => navigation.left() ?? pageUrl(el),
+      pages,
       release: assets.release,
     };
   }
@@ -563,7 +568,7 @@ export function createPartial(
       renew: assets.renew,
       echo: stream,
       tunnel: (...sent) => wsTransport?.http(...sent),
-      layers: () => layers,
+      pages,
       look: (zone?: Element) => triggers.look(zone),
       reader: () => (deps.context().$stream === true ? handlers.read : undefined),
     };
@@ -575,9 +580,9 @@ export function createPartial(
     return made;
   }
 
-  // Resolves a url as it is read, a form's as markup, refusing one that parses as none.
-  function send(request: PartialRequest, resolve = resolveUrl): Promise<Outcome> {
-    const url = resolve(request.url, shown);
+  // Resolves a url on the page of its sender, refusing one that parses as none.
+  function send(request: PartialRequest): Promise<Outcome> {
+    const url = pages.link(request.from, request.url, true);
     return url ? wire.fetch({ ...request, url }) : wire.refuse(request);
   }
 
@@ -606,17 +611,19 @@ export function createPartial(
     async submit(target) {
       if (target instanceof HTMLFormElement)
         return triggers.pending(target, null, () =>
-          send({ ...triggers.submission(target), wait: true }, linkUrl),
+          send({ ...triggers.submission(target), wait: true }),
         );
       try {
         const { data, ...action } = target;
         const { from } = target;
+        // An unparsable action stays as it is spelled, which the sender refuses.
+        const url = pages.link(from, action.action, true) ?? action.action;
         return await send({
           ...action,
-          url: action.action,
+          url,
           method: "POST",
-          uid: pageKey(action.action, shown),
-          body: fields(data, from ? pageUrl(from) : currentUrl(shown)),
+          uid: pageKey(url, shown),
+          body: fields(data, pages.pathFor(from)),
           wait: action.key === undefined || "latest",
         });
       } catch (error) {
@@ -652,8 +659,10 @@ export function createPartial(
         if (index !== -1) mounts.splice(index, 1);
       };
     },
-    get layers(): LayerStack {
-      return layers;
+    layers: {
+      open: (...open) => layers.open(...open),
+      close: (...close) => layers.close(...close),
+      size: () => layers.size(),
     },
     get stream() {
       return stream;
@@ -696,7 +705,6 @@ export function createPartial(
     submitZones,
     bounded,
     move: defaultMove,
-    uid,
     verdict: verdictOf,
     webUrl,
     version: () => assets.version(),
@@ -711,7 +719,9 @@ export function createPartial(
       triggers.sweep();
       wire.order.sweep();
     },
-    amend: (href, action) => navigation.amend(href, action),
+    get pages() {
+      return pages;
+    },
     abort,
     act: () => leaves.act(),
     leave: (href) => leaves.leave(href),
@@ -742,7 +752,6 @@ export function createPartial(
       wire._reset();
       csrf.cancelPending();
       if (next.document !== undefined) dirty.install(next.document);
-      if (next.history !== undefined) history = next.history;
       // The outgoing registry may still watch the old document's parse.
       assets._reset();
       leaves._reset();
@@ -756,7 +765,7 @@ export function createPartial(
       const token = csrf.current();
       csrf = createCsrf(csrfDeps());
       csrf.set(token);
-      navigation = createNavigation(navigationDeps());
+      pages = createPages(pagesDeps());
       layers = createStack(stackDeps());
       triggers = createTriggers(triggerDeps());
       bridge = undefined;
@@ -773,6 +782,7 @@ export function createPartial(
       applier._reset();
       dirty._reset();
       layers._reset();
+      detach();
       triggers._reset();
       assets._reset();
       stream._reset();
@@ -789,6 +799,9 @@ export function createPartial(
     partial: surface,
     kernel,
     dev: (attached) => diagnose(true, attached),
-    current: () => navigation.current(),
+    navigation: {
+      current: (el) => pages.current(el),
+      configure: (options) => pages.configure(options),
+    },
   };
 }

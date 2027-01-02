@@ -11,7 +11,7 @@ from .errors import (
     UndeclaredReadError,
     UnknownZoneError,
 )
-from .headers import is_partial_request, partial_intent
+from .headers import in_layer, is_partial_request, partial_intent
 from .paging import (
     KeysetPager,
     NumberPager,
@@ -57,6 +57,7 @@ __all__ = [
     "WindowPlan",
     "ZoneRenderResult",
     "checks",
+    "in_layer",
     "is_partial_request",
     "partial_intent",
     "register_patch_op",

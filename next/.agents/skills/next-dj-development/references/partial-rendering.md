@@ -65,7 +65,7 @@ def notes(q: DQuery[str] = "", scope=Depends("scope")) -> list[Note]:
 {% endzone %}
 ```
 
-Typing sends a GET of the page URL that names the zone. The page access rule runs, then only the context callables the zone reads, and the answer replaces the zone. The address bar follows the query. Without JavaScript the form is an ordinary GET form, so the filter belongs in the context callable and nowhere else. Enter in the field and a submit button of the form send the same zone GET at once, as long as the `action` is the page the form stands on. They need `data-next-target` alone, so a form without `data-next-trigger` does the same on submit. With another `action` they open that page, so a search field in the site header needs no script.
+Typing sends a GET of the page URL that names the zone. The page access rule runs, then only the context callables the zone reads, and the answer replaces the zone. The query goes into the address of the page without a new history entry, so a reload and a shared link show the same list. Without JavaScript the form is an ordinary GET form, so the filter belongs in the context callable and nowhere else. Enter in the field and a submit button of the form send the same zone GET at once, as long as the `action` is the page the form stands on. They need `data-next-target` alone, so a form without `data-next-trigger` does the same on submit. With another `action` they open that page, so a search field in the site header needs no script.
 
 ## Declare a zone
 
@@ -129,7 +129,7 @@ class CreateNoteForm(ModelForm):
 
 - One handler serves both browsers. Without JavaScript `response()` answers 303 back to the page of the form and turns the toast into a Django message. Branch on `is_partial_request(request)` only when the two answers have to differ, for example a redirect to the new row.
 - `morph(zone=...)` renders a zone of the page that holds the form, in this response. Here it empties the form.
-- `refresh(zone=...)` tells the browser to fetch the zone again under its current URL. Use it when the new state is easier to fetch than to render in the handler. Both keep a filter of the query string, one typed into a live filter included, because a morph renders as a GET of the address the page shows. A misspelled name sends no request and raises no error, and with `DEBUG` the browser console says that the refresh waits for such a zone.
+- `refresh(zone=...)` tells the browser to fetch the zone again under its current URL. Use it when the new state is easier to fetch than to render in the handler. Both keep a filter of the query string, one typed into a live filter included, because a morph renders as a GET of the current address of the page that holds the form. A misspelled name sends no request and raises no error, and with `DEBUG` the browser console says that the refresh waits for such a zone.
 - `zone=` on `{% form %}` makes an invalid submission re-render that zone instead of the whole page on the server. It is an optimisation.
 - `validate="blur"` on `{% form %}` checks a field when focus leaves it, with no server code.
 ## Patches operations
@@ -140,7 +140,7 @@ Import from `next.partial`. Every method except `response` returns the builder, 
 | --- | --- |
 | `morph(zone="x", overrides=None)` | Render a zone of the current page and merge it into the DOM. `overrides` adds values to its template context. |
 | `morph(zone="x", page="/notes/7/?tab=log")` | Do the same for a zone of another page, as a GET of that URL would render it, after that page admits the user. A zone of an intercept is unknown here. |
-| `morph_url(href, "x", "y", history="push")` | Render zones as a GET of `href` would and move the address bar there, `"push"` or `"replace"`. |
+| `morph_url(href, "x", "y", history="push")` | Render zones as a GET of `href` would and move the page the request came from there, a modal included. `"push"` adds a history entry and `"replace"` adds none. |
 | `refresh(zone="x", within=None)` | Let the browser fetch the zone with its own URL and cookies. `within="1s"` makes a burst of them share requests. `Next.partial.refresh("x")` asks for the same from a script. |
 | `append(target, html, dedupe="key")`, `prepend(...)` | Add children. A row whose `data-next-key` exists replaces the old one. |
 | `replace(target, html)`, `inner(target, html)`, `remove(target)` | Swap a node, swap its contents, remove it. |
@@ -149,7 +149,7 @@ Import from `next.partial`. Every method except `response` returns the builder, 
 | `context(**values)` | Update `Next.context` values of `serialize=True` providers. |
 | `layer_open(zone="x", href="/notes/7/")` | Open a modal with a zone of that page. |
 | `layer_close(result=None, dismiss=None)` | Close the modal the request came from. |
-| `push_url(href)`, `replace_url(href)`, `title(text)` | Change the address or the document title. |
+| `push_url(href)`, `replace_url(href)`, `title(text)` | Change the address or the title of the page the request came from, a modal included. |
 | `redirect(href, external=False)` | Load another page as a new document. A foreign host needs `external=True`. |
 | `response(fallback=None)` | Finish. Without the runtime it answers 303 to `fallback`, else to the page of the form. |
 
@@ -203,8 +203,8 @@ The modal and the edit page render the same form, so it lives in `forms.py` and 
 from django.http import HttpRequest
 from notes.models import Note
 
-from next.forms import ActionAnswer, ModelForm, form_origin, return_path
-from next.partial import Patches
+from next.forms import ActionAnswer, ModelForm
+from next.partial import Patches, in_layer
 
 class EditNoteForm(ModelForm):
     class Meta:
@@ -214,14 +214,15 @@ class EditNoteForm(ModelForm):
         login_required = True
 
     def on_valid(self, request: HttpRequest) -> ActionAnswer:
-        origin = form_origin(request)
-        if origin is None or return_path(request) == origin.origin:
+        if not in_layer(request):
             return super().on_valid(request)
         self.save()
         return Patches(request).layer_close(result={"id": self.instance.pk}).response()
 ```
 
-The modal reads the context and the access rule of the target page, so it needs no `page.py`. `return_path` differs from the form page only inside a modal, so this branch belongs to a form that a modal renders. Outside a modal the branch always takes the redirect and reloads the page, so an ordinary form returns `Patches` without it. `layer_close` makes the link refetch the zones in `data-next-accepted`, a comma-separated list, and a dismissed modal refetches nothing. The modal can also use a form of the `page.py` of its target page. Without this `on_valid` the default redirect reloads the page under the modal and closes it.
+The modal reads the context and the access rule of the target page, so it needs no `page.py`. `in_layer` is true for a request sent from inside a modal and false for the edit page, so this branch belongs to a form that both render. It reads a header the client sends, so it chooses the shape of an answer and never decides access. `layer_close` makes the link refetch the zones in `data-next-accepted`, a comma-separated list, and a dismissed modal refetches nothing. The modal can also use a form of the `page.py` of its target page. Without this `on_valid` the default redirect reloads the page under the modal and closes it.
+
+The modal and the page under it each keep an address, and the address bar shows the one on top. A filter and `replace_url` inside the modal change the address of the modal alone. `push_url`, `morph_url` and a wizard with `push_steps` add a step to it. Back then asks for the zone of the modal again at the address of the step before, and closes the modal on the first step. Every address pushed there has to answer with that zone, or a Back to it closes the modal.
 
 When the modal and the page share markup, skip the intercept and wrap that markup of the target page in the zone. A `loading.note-modal.djx` beside the intercept template shows while the modal loads. next.dj ships no CSS, so style `dialog[data-next-dialog]` yourself.
 
@@ -272,7 +273,7 @@ The last column of the ordering is unique and no column is nullable. The pager o
 
 - On a GET form: `data-next-target`, and to send it before the submit `data-next-trigger` with `input` or `change` and `data-next-debounce` in milliseconds. `{% form trigger=... %}` raises `TemplateSyntaxError`, because the tag posts an action, so write a filter as a plain `<form method="get">`.
 - On a list row: `data-next-key`.
-- On a link: `data-next-layer` and `data-next-accepted`. In a modal: `data-next-dismiss` on a close control.
+- On a link: `data-next-layer` and `data-next-accepted`. `data-next-history="off"` beside them keeps a modal that picks a value for a form out of the address bar and the history. Back then leaves the page instead of closing the modal. In a modal: `data-next-dismiss` on a close control.
 - `data-next-confirm="Delete this note?"` on a link or a submit button asks before the request leaves.
 - `data-next-toasts` on one element of the layout receives the toasts.
 
@@ -283,7 +284,7 @@ The last column of the ordering is unique and no column is nullable. The pager o
 - A zone inside `{% for %}`, `{% if %}` or `{% has_perm %}` answers 400 `unknown zone`, because it cannot render alone. Put the condition inside the zone. The same holds for a zone in the slot of a component that has a `component.py`, and a `{% zone %}` in a component template is `next.partial.E005`. A zone inside `{% with %}` renders alone with that variable empty, `next.partial.W001`.
 - `data-next-target` on a plain link does nothing. A link navigates, and a filter is a GET form.
 - A `{% form %}` in a loop needs `key=note.pk`, beside `zone=` too. Without it the answer to a refused submission or to `validate="blur"` updates the first form of the list, and with `zone=` alone every row shows the values and errors of the submitted one, `next.partial.W004`.
-- A script inside a modal passes the element it acts for, `Next.partial.submit({ action, data, from: button })`, and `Next.partial.fetch` takes `from` too. Without it the answer may fill a zone of the same name in another open page.
+- A script inside a modal passes the element it acts for, `Next.partial.submit({ action, data, from: button })`, and `Next.partial.fetch` takes `from` too. Without it `in_layer` is false, and the answer may fill a zone of the same name in another open page.
 - A form in a modal with `zone="note-list"` updates `note-list` of that modal only. Once the visitor has closed the modal, the answer changes no `note-list` at all. To update a zone of the same name on the page under the modal, call `layer_close()` before `morph`.
 - `validate="off"` turns validation on, since only the presence of the argument counts. Leave it out.
 - A `<script>` in patched HTML never runs. Co-located component scripts load, and code binds with `Next.partial.onMount`, see [assets-and-javascript.md](assets-and-javascript.md).
@@ -312,6 +313,18 @@ def test_modal_opens(next_client, admin_user) -> None:
     next_client.force_login(admin_user)
     response = next_client.get_zones(f"/notes/{note.pk}/", "note-modal")
     assert "Mine" in envelope_of(response).html_for_zone("note-modal")
+
+def test_modal_closes_after_a_save(next_client, admin_user) -> None:
+    note = Note.objects.create(title="Old", owner=admin_user)
+    next_client.force_login(admin_user)
+    response = next_client.post_action(
+        "edit_note_form",
+        {"title": "New"},
+        origin=f"/notes/{note.pk}/",
+        partial="note-modal",
+        headers={"X-Next-Origin": "/"},
+    )
+    assert envelope_of(response).op_verbs() == ["layer.close"]
 
 def test_modal_hides_a_foreign_note(next_client, admin_user, django_user_model) -> None:
     other = django_user_model.objects.create_user("other")

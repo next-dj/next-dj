@@ -10,7 +10,7 @@
     </div>
     <div class="shrink-0 text-right text-xs uppercase tracking-wide text-muted-foreground">
       <p>Poll #{{ poll.pk }}</p>
-      <a href="{% url 'next:page_polls_int_id_embed' id=poll.pk %}" data-next-layer="embed-code" class="hover:text-foreground">Embed</a>
+      <a href="{% url 'next:page_polls_int_id_embed' id=poll.pk %}" data-next-layer="embed-code" data-next-history="off" class="hover:text-foreground">Embed</a>
     </div>
   </header>
 

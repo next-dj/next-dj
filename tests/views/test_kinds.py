@@ -102,7 +102,8 @@ class TestBareRequest:
         request = rf.get("/", headers=probe.headers)
         partial_intent(request)
         assert bare_request(request) is RequestKind.BARE
-        assert partial_intent(request) == PartialIntent(cross_site=probe.foreign)
+        plain = PartialIntent(cross_site=probe.foreign, bare=True)
+        assert partial_intent(request) == plain
         assert (purpose_of(request), depth_of(request)) == (Purpose.DOCUMENT, None)
         assert token_of(request) is None
 

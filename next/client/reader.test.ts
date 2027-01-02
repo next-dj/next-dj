@@ -184,7 +184,7 @@ function harness(
     csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
     timeout: () => options.timeout ?? 0,
     ...(options.active === undefined ? {} : { active: options.active }),
-    layers: () => basePageOnly({ resolveZone: zoneIn }),
+    pages: basePageOnly({ zone: zoneIn }),
     reader: () => (options.stream === false ? undefined : read),
   });
   const events = (name: string): Record<string, unknown>[] =>

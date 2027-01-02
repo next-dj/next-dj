@@ -38,7 +38,10 @@ import {
   listHtml,
   livePage,
   manualFrames,
+  markingDialog,
+  memoryHistory,
   moreHtml,
+  playedTransport,
   resolved,
   restoreTimers,
   sse,
@@ -47,7 +50,8 @@ import {
   zoneHtml,
   zoneOp,
 } from "./test-doubles";
-import type { HeldRequest, LivePage } from "./test-doubles";
+import type { HeldRequest, LivePage, PlayedPipe } from "./test-doubles";
+import { jumpTo, traverse } from "./testing/session";
 import { createZones } from "./zones";
 import type { ZonesFactory } from "./zones";
 
@@ -55,7 +59,6 @@ interface Host extends RouterHost {
   // Report a change of the page height to whoever waits for the page to grow.
   grow(): void;
   watching: number;
-  states: Entry[];
   assigned: string[];
   jumped: string[];
   listens: number;
@@ -102,6 +105,9 @@ const PAGE =
   '<div data-next-zone="flash">old</div><!--note-->' +
   '<!--nx:s L1 S1--><main><h1>Home</h1><a id="b" href="/b/">B</a></main>' +
   "<!--/nx:s L1 S1-->";
+
+// A name the runtime drew for a page or an entry.
+const NAME = expect.any(String) as string;
 
 let listening: AbortController;
 let surface: PartialSurface;
@@ -192,7 +198,6 @@ function fakeHost(): Host {
         host.grow = () => undefined;
       });
     },
-    states: [],
     assigned: [],
     jumped: [],
     jump(href) {
@@ -211,11 +216,6 @@ function fakeHost(): Host {
         document.removeEventListener("submit", handler);
       };
     },
-    state: () => history.state as unknown,
-    replace(entry, href) {
-      host.states.push(entry);
-      history.replaceState(entry, "", href);
-    },
   };
   return host;
 }
@@ -229,7 +229,12 @@ function stubKeeper(hit?: Prefetched, restored?: boolean) {
   return {
     turn,
     leave: vi.fn<History["leave"]>(),
-    pop: vi.fn<History["pop"]>(() => restored),
+    pop: vi.fn<History["pop"]>((_keep, landed) => {
+      if (restored === undefined) return undefined;
+      kernel.pages.land("pop");
+      landed(restored);
+      return restored;
+    }),
     place: vi.fn<History["place"]>(() => true),
     flush: vi.fn<History["flush"]>(),
     swap: vi.fn<History["swap"]>(() => turn),
@@ -273,7 +278,7 @@ function setup(options: Options = {}) {
     {
       reload,
       navigate: (href) => host.assigned.push(href),
-      ...(options.dialog ? { dialog: options.dialog } : {}),
+      dialog: options.dialog ?? markingDialog,
     },
   );
   surface = runtime.partial;
@@ -307,7 +312,8 @@ function setup(options: Options = {}) {
       return { ...createHistory(given, signal), ...keeper };
     },
   );
-  return { router, host, context, events, ends, seams: seams! };
+  const { navigation } = runtime;
+  return { router, host, context, events, ends, navigation, seams: seams! };
 }
 
 // The walks over comments, the slot marker search, apart from the walks jsdom runs.
@@ -341,11 +347,22 @@ function click(target: Element, init: MouseEventInit = {}): boolean {
   return taken;
 }
 
-// One layer open until it is closed.
-function openLayer() {
-  let size = 1;
-  vi.spyOn(surface.layers, "size").mockImplementation(() => size);
-  return vi.spyOn(surface.layers, "close").mockImplementation(() => void (size -= 1));
+// Open a layer at /pick/ over the page, its body no request of the case. The list it
+// returns tells the reason of each layer that closes since.
+async function openLayer(opener: HTMLElement | null = null): Promise<unknown[]> {
+  const { fetch } = globalThis;
+  const html = '<div data-next-zone="pick">pick</div>';
+  const body = { version: "", ops: [{ op: "morph", target: { zone: "pick" }, html }] };
+  vi.stubGlobal("fetch", () => Promise.resolve(answer(body)));
+  await surface.layers.open(opener, "/pick/", "pick");
+  vi.stubGlobal("fetch", fetch);
+  const closed: unknown[] = [];
+  document.addEventListener(
+    "partial:layer-dismissed",
+    (event) => closed.push((event as CustomEvent<Detail>).detail.reason),
+    { signal: listening.signal },
+  );
+  return closed;
 }
 
 function heading(): string | null {
@@ -904,7 +921,7 @@ describe("error answers", () => {
     expect(ends.at(-1)!.status).toBe("error");
     serve(answer(envelope("<main><h1>C</h1></main>", "/c/")));
     await router.visit("/c/");
-    expect(keeper.leave.mock.calls.at(-1)).toEqual([expect.any(String), undefined]);
+    expect(keeper.leave.mock.calls.at(-1)).toEqual([undefined]);
   });
 
   it.each([404, 500])("lands a %i document in place", async (status) => {
@@ -1267,7 +1284,7 @@ describe("the visit pipeline", () => {
   });
 
   it("morphs the slot between its markers and keeps the chrome", async () => {
-    const { host, events, ends } = setup();
+    const { events, ends } = setup();
     serve(
       answer(
         envelope(undefined, "/b/", {
@@ -1288,6 +1305,7 @@ describe("the visit pipeline", () => {
     );
     const nav = document.querySelector("nav");
     const main = document.querySelector("main");
+    const booted = history.state as Entry;
     const done = settled();
     expect(click(document.getElementById("b")!)).toBe(true);
     expect(await done).toEqual({ url: `${location.origin}/b/`, status: "complete" });
@@ -1306,9 +1324,8 @@ describe("the visit pipeline", () => {
       status: "complete",
       initial: true,
     });
-    expect(host.states).toHaveLength(1);
-    expect(history.state).toEqual({ next: 1, kind: "nav", key: expect.any(String) });
-    expect((history.state as Entry).key).not.toBe(host.states[0]!.key);
+    expect(history.state).toEqual({ next: 1, page: NAME, key: NAME });
+    expect((history.state as Entry).page).not.toBe(booted.page);
     expect(scrolled.mock.calls).toEqual([[0, 0]]);
     const headers = calls[0]!.headers;
     expect(calls[0]!.url).toBe(`${location.origin}/b/`);
@@ -1747,12 +1764,13 @@ describe("the visit pipeline", () => {
     const { router, host, events } = setup({
       router: { ...SETTINGS, intercept: "links" },
     });
-    const open = vi.spyOn(surface.layers, "open").mockResolvedValue();
-    serve(answer({ version: "", ops: [{ op: "layer.open", href: "/b/", zone: "z" }] }));
+    const opened = { version: "", ops: [{ op: "layer.open", href: "/b/", zone: "z" }] };
+    serve(answer(opened), () => new Promise(() => undefined));
     await router.visit("/b/");
-    expect(open).toHaveBeenCalledWith(null, resolved("/b/"), "z");
+    expect(document.querySelector('dialog [data-next-zone="z"]')).not.toBeNull();
+    expect(calls.map(({ url }) => url)).toEqual([resolved("/b/"), resolved("/b/")]);
+    expect(kernel.pages.pathFor(document.body)).toBe("/");
     expect(host.assigned).toEqual([]);
-    expect(host.states).toHaveLength(1);
     expect(events).not.toContain("commit");
   });
 
@@ -1761,10 +1779,9 @@ describe("the visit pipeline", () => {
     ["opt_in", [{ op: "layer.open", href: "/b/", zone: "z" }]],
   ])("loads hard an answer without layouts under %s", async (intercept, ops) => {
     const { router, host } = setup({ router: { ...SETTINGS, intercept } });
-    const open = vi.spyOn(surface.layers, "open").mockResolvedValue();
     serve(answer({ version: "", ops }));
     await router.visit("/b/");
-    expect(open).not.toHaveBeenCalled();
+    expect(surface.layers.size()).toBe(0);
     expect(host.assigned).toEqual([`${location.origin}/b/`]);
   });
 
@@ -1788,8 +1805,25 @@ describe("the visit pipeline", () => {
     expect(context.other).toBe(3);
     expect(context.page).toBeUndefined();
     expect(context.$router).toBe(SETTINGS);
-    expect(location.pathname).toBe("/");
   });
+
+  it.each([
+    ["names none", { op: "url", action: "push" }, []],
+    // An op that fails leaves the page half applied, as any other one does.
+    ["parses as no URL", { op: "url", href: "https://[::1" }, ["/b/?q=1"]],
+  ])(
+    "gives a page whose own address %s that of its visit",
+    async (_name, url, loads) => {
+      const { router, host } = setup();
+      const morph = { op: "morph", target: { slot: "L1" }, html: "<main></main>" };
+      serve(answer(envelope(undefined, "/b/", { ops: [morph, url] })));
+      const { length } = history;
+      await router.visit("/b/?q=1");
+      expect(location.pathname + location.search).toBe("/b/?q=1");
+      expect(history.length - length).toBe(1);
+      expect(host.assigned).toEqual(loads.map(resolved));
+    },
+  );
 
   it("rotates the csrf token and flushes the history", async () => {
     const keeper = stubKeeper();
@@ -1819,28 +1853,22 @@ describe("the visit pipeline", () => {
   it("closes the open layers and replaces their entry instead of pushing", async () => {
     const { router } = setup();
     serve(answer(envelope()));
-    const close = openLayer();
+    const closed = await openLayer();
+    void surface.layers.open(null, undefined, "bare");
     const length = history.length;
     await router.visit("/b/");
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(close).toHaveBeenCalledWith({ dismiss: true, reason: "navigate" });
+    expect(closed).toEqual(["navigate", "navigate"]);
     expect(history.length).toBe(length);
     expect(location.pathname).toBe("/b/");
   });
 
-  it("leaves the entry key empty while the page owns the entry", async () => {
-    const keeper = stubKeeper();
-    const { router } = setup({ state: { app: 1 }, keeper });
-    serve(
-      answer({
-        ...envelope(),
-        ops: [{ op: "morph", target: { slot: "L1" }, html: "" }],
-      }),
-      answer(envelope()),
-    );
+  it("adds its entry over a layer that wrote none", async () => {
+    const { router } = setup();
+    serve(answer(envelope()));
+    void surface.layers.open(null, undefined, "bare");
+    const { length } = history;
     await router.visit("/b/");
-    await router.visit("/b/");
-    expect(keeper.leave.mock.calls.map(([key]) => key)[1]).toBe("");
+    expect([surface.layers.size(), history.length - length]).toEqual([0, 1]);
   });
 });
 
@@ -1879,17 +1907,13 @@ describe("the history seam", () => {
   it("snapshots the slot it leaves unless the page refuses snapshots", async () => {
     const keeper = stubKeeper();
     const { router } = setup({ keeper });
-    const key = (history.state as Entry).key;
     serve(
       answer(envelope(), { "X-Next-Router": "no_snapshot" }),
       answer(envelope("<main><h1>C</h1></main>", "/c/")),
     );
     await router.visit("/b/");
     await router.visit("/c/");
-    expect(keeper.leave.mock.calls).toEqual([
-      [key, { slot: "L1" }],
-      [expect.any(String), undefined],
-    ]);
+    expect(keeper.leave.mock.calls).toEqual([[{ slot: "L1" }], [undefined]]);
   });
 
   it("keeps no snapshot of a document that refuses snapshots", async () => {
@@ -1897,7 +1921,7 @@ describe("the history seam", () => {
     const { router } = setup({ router: { ...SETTINGS, snapshot: false }, keeper });
     serve(answer(envelope()));
     await router.visit("/b/");
-    expect(keeper.leave).toHaveBeenCalledWith(expect.any(String), undefined);
+    expect(keeper.leave).toHaveBeenCalledWith(undefined);
   });
 
   it("flushes and keeps no snapshot of the page an answer clears", async () => {
@@ -1906,7 +1930,7 @@ describe("the history seam", () => {
     serve(answer(envelope(), { "X-Next-Router": "clear" }));
     await router.visit("/b/");
     expect(keeper.flush).toHaveBeenCalledTimes(1);
-    expect(keeper.leave).toHaveBeenCalledWith(expect.any(String), undefined);
+    expect(keeper.leave).toHaveBeenCalledWith(undefined);
   });
 
   it("flushes as a mutation starts and ends, and on a clearing response", async () => {
@@ -2011,19 +2035,13 @@ describe("the reader on idle", () => {
 });
 
 describe("history and the pop answer", () => {
-  it("stamps the entry it booted on and keeps the key of one it wrote", () => {
-    const { host } = setup({ state: { next: 1, kind: "nav", key: "k9" } });
-    expect(host.states).toEqual([{ next: 1, kind: "nav", key: "k9" }]);
-  });
-
-  it("mints a key for an entry of its own that lost it", () => {
-    const { host } = setup({ state: { next: 1, kind: "nav" } });
-    expect(host.states[0]!.key).toEqual(expect.any(String));
-  });
-
-  it("leaves a history state of the page alone", () => {
-    const { host } = setup({ state: { app: 1 } });
-    expect(host.states).toEqual([]);
+  it.each([
+    ["names an entry without a state", null, { next: 1, page: NAME, key: NAME }],
+    ["keeps the names of a reload", { next: 1, page: "p", key: "k" }, undefined],
+    ["leaves a state of the page alone", { app: 1 }, undefined],
+  ])("%s as it boots", (_name, state, named) => {
+    setup({ state });
+    expect(history.state).toEqual(named ?? state);
   });
 
   it("reads no settings from a payload without them", async () => {
@@ -2053,13 +2071,97 @@ describe("history and the pop answer", () => {
     const keeper = stubKeeper();
     const { router } = setup({ keeper });
     serve(answer(envelope()), answer(envelope("<main><h1>Home</h1></main>", "/")));
-    const home = history.state as Entry;
     await router.visit("/b/");
-    const left = (history.state as Entry).key;
-    await back(home);
-    expect(keeper.pop).toHaveBeenCalledWith(left, home.key, true, "/");
-    expect(keeper.place).toHaveBeenCalledWith(home.key);
+    const done = settled();
+    await traverse(-1);
+    await done;
+    expect(keeper.pop.mock.calls).toEqual([[true, expect.any(Function)]]);
+    expect(keeper.place.mock.calls).toEqual([[]]);
     expect(keeper.leave).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the page of a pop as the visitor comes back to the one on screen", async () => {
+    const keeper = stubKeeper();
+    const hop = vi.fn<History["hop"]>();
+    const { router, ends } = setup({ keeper: { ...keeper, hop } });
+    const [reply] = held();
+    serve(answer(envelope()), reply);
+    await router.visit("/b/");
+    const { key } = kernel.pages.base();
+    await traverse(-1);
+    expect(calls[1]!.signal!.aborted).toBe(false);
+    await traverse(1);
+    expect(calls[1]!.signal!.aborted).toBe(true);
+    expect(hop).toHaveBeenCalledExactlyOnceWith(key, false);
+    expect(ends.at(-1)).toMatchObject({ status: "superseded" });
+    expect([heading(), location.pathname]).toEqual(["B", "/b/"]);
+  });
+
+  it("visits and pops over a history in memory, the one of the browser left alone", async () => {
+    const { router, ends, navigation } = setup({
+      keeper: { pop: vi.fn(() => undefined) },
+    });
+    const shell = memoryHistory();
+    navigation.configure({ history: shell });
+    const { length } = history;
+    serve(answer(envelope()), answer(envelope("<main><h1>Home</h1></main>", "/")));
+    await router.visit("/b/");
+    expect(shell.urls()).toEqual([resolved("/"), resolved("/b/")]);
+    const closed = await openLayer();
+    expect(shell.url()).toBe(resolved("/pick/"));
+    shell.go(-1);
+    expect([closed, heading()]).toEqual([["popstate"], "B"]);
+    const done = settled();
+    shell.go(-1);
+    await done;
+    expect([heading(), kernel.pages.pathFor()]).toEqual(["Home", "/"]);
+    expect(ends.at(-1)).toMatchObject({ status: "complete" });
+    expect([history.length, location.pathname]).toEqual([length, "/"]);
+  });
+
+  it("keeps the page of a pop on its way for a jump to a fragment meanwhile", async () => {
+    const { router } = setup({ keeper: { pop: vi.fn(() => undefined) } });
+    const [reply, release] = held();
+    serve(answer(envelope()), reply);
+    await router.visit("/b/");
+    await traverse(-1);
+    await jumpTo("#end");
+    expect(calls[1]!.signal!.aborted).toBe(false);
+    release(answer(envelope("<main><h1>Home</h1></main>", "/")));
+    await vi.waitFor(() => expect(heading()).toBe("Home"));
+    expect(location.pathname + location.hash).toBe("/#end");
+  });
+
+  it("lands the page of a pop under a layer opened meanwhile", async () => {
+    const { router } = setup({ keeper: { pop: vi.fn(() => undefined) } });
+    const [reply, release] = held();
+    serve(answer(envelope()), reply);
+    await router.visit("/b/");
+    await traverse(-1);
+    await openLayer();
+    release(answer(envelope("<main><h1>Home</h1></main>", "/")));
+    await vi.waitFor(() => expect(heading()).toBe("Home"));
+    expect([location.pathname, surface.layers.size()]).toEqual(["/pick/", 1]);
+    surface.layers.close({ dismiss: true });
+    expect([location.pathname, document.title]).toEqual(["/", "Page /"]);
+  });
+
+  it("asks for a page over the one on screen, not over the one a pop brings", async () => {
+    const { router } = setup({ keeper: { pop: vi.fn(() => undefined) } });
+    const [page, home] = ["/c/", "/"].map((href) => answer(envelope(undefined, href)));
+    serve(answer(envelope()), held()[0], page!, home!);
+    await router.visit("/b/");
+    await traverse(-1);
+    await router.visit("/c/");
+    expect(calls.map(({ headers }) => headers.get("X-Next-Origin"))).toEqual([
+      "/",
+      "/",
+      "/b/",
+    ]);
+    const done = settled();
+    await traverse(-1);
+    await done;
+    expect(location.pathname).toBe("/");
   });
 
   it("asks nothing for a pop the history chunk restored from a fresh snapshot", async () => {
@@ -2090,25 +2192,30 @@ describe("history and the pop answer", () => {
     expect(scrolled).not.toHaveBeenCalled();
   });
 
-  it("requests a zone-pushed entry after a router visit instead of reloading", async () => {
+  it("goes back to a zone-pushed entry by its snapshot, and requests one without", async () => {
     const { router } = setup();
-    serve(answer(envelope()), answer(envelope("<main><h1>Q</h1></main>", "/?q=1")));
-    surface.apply({ version: "", ops: [{ op: "url", action: "push", href: "/?q=1" }] });
-    const zone = history.state as Entry;
-    expect(zone).toEqual({ next: 1, kind: "nav", key: expect.any(String) });
+    const main = (name: string): string => `<main><h1>${name}</h1></main>`;
+    serve(answer(envelope()), answer(envelope(main("First"), "/")));
+    const url = { op: "url", action: "push", href: "/?q=1" };
+    const inner = { op: "inner", target: { css: "main" }, html: "<h1>Q</h1>" };
+    surface.apply({ version: "", ops: [url, inner] });
+    expect(history.state).toEqual({ next: 1, page: NAME, key: NAME });
     await router.visit("/b/");
-    await back(zone, "/?q=1");
+    await traverse(-1);
+    expect([heading(), location.search, calls.length]).toEqual(["Q", "?q=1", 1]);
+    const done = settled();
+    await traverse(-1);
+    await done;
+    expect([heading(), location.search, calls.length]).toEqual(["First", "", 2]);
     expect(reload).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(2);
-    expect(heading()).toBe("Q");
   });
 
-  it("pops to an entry of its own without a key with a request", async () => {
+  it("pops to an entry of the release before this one with a request", async () => {
     setup();
     serve(answer(envelope("<main><h1>X</h1></main>", "/x/")));
-    await back({ next: 1, kind: "nav" }, "/x/");
+    await back({ next: 1, kind: "nav", key: "k" }, "/x/");
     expect(heading()).toBe("X");
-    expect((history.state as Entry).key).toEqual(expect.any(String));
+    expect(kernel.pages.base()).toMatchObject({ page: "k", key: "k" });
   });
 
   it("leaves a pop to an entry it never wrote to the runtime", async () => {
@@ -2120,40 +2227,57 @@ describe("history and the pop answer", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("scrolls to the fragment of a same-path pop and nowhere without one", () => {
-    setup({ page: `${PAGE}<p id="frag">f</p>` });
+  it("scrolls between the fragments of a page and asks for nothing", async () => {
+    setup({ page: `${PAGE}<p id="frag">f</p><a id="l" href="#frag">to</a>` });
     const fetch = serve();
-    pop(null, "/#frag");
+    vi.stubGlobal("scrollY", 300);
+    expect(click(document.getElementById("l")!)).toBe(false);
+    vi.stubGlobal("scrollY", 900);
+    await jumpTo("#frag");
     expect(intoView).toHaveBeenCalledTimes(1);
-    pop(null, "/");
-    expect(intoView).toHaveBeenCalledTimes(1);
-    expect(scrolled).not.toHaveBeenCalled();
+    await traverse(-1);
+    expect(scrolled.mock.calls).toEqual([[0, 300]]);
     expect(fetch).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
   });
 
-  it("follows the key of a same-page entry it pops to", () => {
-    const { seams } = setup({ page: `${PAGE}<p id="frag">f</p>` });
-    pop({ next: 1, kind: "nav", key: "k5" }, "/#frag");
-    expect(seams.key()).toBe("k5");
-    expect(intoView).toHaveBeenCalledTimes(1);
+  it("saves the scroll ahead of a visit that only jumps on the page", async () => {
+    const jump = vi.fn<History["jump"]>();
+    const { router, host } = setup({ keeper: { jump } });
+    host.jump = () => expect(jump).toHaveBeenCalledTimes(1);
+    await router.visit("#frag");
+    expect(jump).toHaveBeenCalledTimes(1);
   });
 
-  it("stamps a fragment entry the browser made so a pop back to it stays soft", async () => {
-    const { router, host } = setup({ keeper: { pop: vi.fn(() => undefined) } });
+  it("brings the page back at the fragment entry the browser made on it", async () => {
+    const { router } = setup({ keeper: { pop: vi.fn(() => undefined) } });
     serve(answer(envelope()), answer(envelope("<main><h1>Home</h1></main>", "/")));
-    const booted = (history.state as Entry).key;
-    history.pushState(null, "", "/#part");
-    window.dispatchEvent(new HashChangeEvent("hashchange"));
-    const entry = history.state as Entry;
-    expect(entry).toEqual({ next: 1, kind: "nav", key: expect.any(String) });
-    expect(entry.key).not.toBe(booted);
-    window.dispatchEvent(new HashChangeEvent("hashchange"));
-    expect(host.states).toHaveLength(2);
+    const { page, key } = kernel.pages.base();
+    await jumpTo("#part");
+    expect(history.state).toEqual({ next: 1, page, key: NAME });
+    expect((history.state as Entry).key).not.toBe(key);
     await router.visit("/b/");
-    await back(entry, "/#part");
+    const done = settled();
+    await traverse(-1);
+    await done;
     expect(reload).not.toHaveBeenCalled();
-    expect(heading()).toBe("Home");
+    expect([heading(), location.hash]).toEqual(["Home", "#part"]);
+  });
+
+  it("shows its own page on each Back past a batch and a filter of it", async () => {
+    const { router } = setup();
+    const move = (href: string, action: "push" | "replace", quiet = false): void =>
+      kernel.pages.move(document.body, resolved(href), action, quiet);
+    move("/?page=2", "replace", true);
+    move("/?page=2&q=a", "replace");
+    vi.stubGlobal("scrollY", 700);
+    serve(answer(envelope()));
+    await router.visit("/b/");
+    scrolled.mockClear();
+    await traverse(-1);
+    expect([heading(), location.search]).toEqual(["Home", "?page=2&q=a"]);
+    expect(scrolled).toHaveBeenCalledWith(0, 700);
+    expect(calls).toHaveLength(1);
   });
 
   it("scrolls a pushed page to the top once the history chunk loaded", async () => {
@@ -3066,23 +3190,22 @@ describe("a visit and a mutation", () => {
 
   it("counts a layer it opened as a move of the page", async () => {
     const h = holding(3, { router: { ...SETTINGS, intercept: "links" } });
-    const open = vi.spyOn(surface.layers, "open").mockResolvedValue();
     void surface.fetch(MUTATION);
     void h.router.visit("/b/");
     await h.release(
       1,
       answer({ version: "", ops: [{ op: "layer.open", href: "/b/", zone: "z" }] }),
     );
-    expect(open).toHaveBeenCalledTimes(1);
+    expect(surface.layers.size()).toBe(1);
     await h.release(0, patches([visits("/done/")]));
     expect(h.host.assigned).toEqual([]);
   });
 
   it("replaces the entry of the layers it closed through every request for it", async () => {
     const h = holding(3);
-    const close = openLayer();
+    const closed = await openLayer();
     void h.router.visit("/b/");
-    expect(close).toHaveBeenCalledTimes(1);
+    expect(closed).toEqual(["navigate"]);
     void surface.fetch(MUTATION);
     await h.release(1, patches());
     const { length } = history;
@@ -3297,7 +3420,7 @@ describe("a visit and a mutation", () => {
     expect(heading()).toBe("B");
     void router.visit("/c/");
     await release(2, answer(envelope("<main><h1>C</h1></main>", "/c/")));
-    expect(keeper.leave).toHaveBeenLastCalledWith(expect.any(String), undefined);
+    expect(keeper.leave).toHaveBeenLastCalledWith(undefined);
   });
 
   it("goes on reading a page that streams while a mutation answers", async () => {
@@ -3401,20 +3524,33 @@ describe("a visit and a mutation", () => {
 
     it("fills under a layer opened from it, the bar left to the layer", async () => {
       const h = await shelled(1);
-      const close = vi.spyOn(surface.layers, "close");
-      vi.spyOn(surface.layers, "size").mockReturnValue(1);
-      const state = { next: 1, kind: "layer", key: "k" };
-      history.pushState(state, "", "/pick/");
+      const closed = await openLayer();
+      const state = history.state as unknown;
       kernel.act().land();
       await h.release(0, answer(crumbs));
       expect(heading()).toBe("B");
       expect([location.pathname, history.state]).toEqual(["/pick/", state]);
-      expect(close).not.toHaveBeenCalled();
+      expect(closed).toEqual([]);
+    });
+
+    it("fills with its address left to a filter the visitor moved it by since", async () => {
+      const h = await shelled(1);
+      kernel.pages.move(document.body, resolved("/b/?q=a"), "replace");
+      await h.release(0, answer(crumbs));
+      expect([heading(), location.search]).toEqual(["B", "?q=a"]);
+    });
+
+    it("takes the address its whole page answers with", async () => {
+      const h = await shelled(1);
+      const { length } = history;
+      await h.release(0, answer(envelope("<main><h1>Whole</h1></main>", "/b/?v=2")));
+      expect([heading(), location.search]).toEqual(["Whole", "?v=2"]);
+      expect(history.length).toBe(length);
     });
 
     it("loads as a document when only a new body would fill it under a layer", async () => {
       const h = await shelled(1);
-      vi.spyOn(surface.layers, "size").mockReturnValue(1);
+      await openLayer();
       await h.release(0, answer(bodied("<p>all</p>", "/b/")));
       expect(heading()).toBe("Shell");
       expect(h.host.assigned).toEqual([at("/b/")]);
@@ -3440,16 +3576,13 @@ describe("a visit and a mutation", () => {
 
     it("is asked for by the page under the layer a mutation opened", async () => {
       const h = await shelled(3);
-      const close = vi.spyOn(surface.layers, "close");
       void surface.fetch(MUTATION);
-      vi.spyOn(surface.layers, "size").mockReturnValue(1);
-      vi.spyOn(surface.layers, "urlFor").mockReturnValue("/b/");
-      history.pushState(null, "", "/pick/");
+      const closed = await openLayer();
       await h.release(1, patches());
       expect(urls().at(-1)).toBe(at("/b/"));
       await h.release(2, answer(crumbs));
       expect([heading(), location.pathname]).toEqual(["B", "/pick/"]);
-      expect(close).not.toHaveBeenCalled();
+      expect(closed).toEqual([]);
     });
 
     it("loads as a document once what asked to leave was a download", async () => {
@@ -3555,6 +3688,32 @@ describe("the router API", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("takes a relative address on the page the visitor sees", async () => {
+    const prefetch = vi.fn<Prefetcher["prefetch"]>(() => Promise.resolve());
+    const { router } = setup({ keeper: { ...stubKeeper(), prefetch } });
+    const opener = document.createElement("button");
+    opener.setAttribute("data-next-history", "off");
+    await openLayer(opener);
+    expect(location.pathname).toBe("/");
+    const fetch = serve(answer(envelope()));
+    await router.prefetch("next/");
+    expect(prefetch).toHaveBeenCalledExactlyOnceWith(resolved("/pick/next/"));
+    await router.visit("next/");
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([resolved("/pick/next/")]);
+  });
+
+  it("goes to a fragment of a page whose history is not the one of the browser", async () => {
+    const { router, host, navigation } = setup();
+    document.body.insertAdjacentHTML("beforeend", '<h2 id="spot">spot</h2>');
+    navigation.configure({ history: memoryHistory(resolved("/shell/")) });
+    const fetch = serve();
+    await router.visit("#spot");
+    expect(intoView.mock.contexts).toEqual([document.getElementById("spot")]);
+    // What names a place on the document is one of another page here.
+    await router.visit("/#spot");
+    expect([host.jumped, fetch.mock.calls.length]).toEqual([[], 1]);
+  });
+
   it("replaces the entry of a visit that asks to", async () => {
     const { router } = setup();
     serve(answer(envelope()));
@@ -3564,19 +3723,11 @@ describe("the router API", () => {
     expect(location.pathname).toBe("/b/");
   });
 
-  it("moves its listeners to a configured host", () => {
-    const { router, host } = setup();
-    const other = fakeHost();
-    router.configure({ host: other });
-    expect(host.stops).toBe(1);
-    expect(other.listens).toBe(1);
-  });
-
   it("hands the history and the intent chunk their seams", () => {
     const { router, seams } = setup();
     router.flush();
     expect(seams.settings()).toBe(SETTINGS);
-    expect(seams.key()).toBe((history.state as Entry).key);
+    expect(seams.pages).toBe(kernel.pages);
     expect(seams.region({ body: true })).toEqual([document.body, null, null]);
     expect(seams.region({ slot: "L1" })![0]).toBe(document.body);
     expect(seams.region({ zone: "flash" })).toBeUndefined();
@@ -3586,7 +3737,7 @@ describe("the router API", () => {
     expect(seams.chain()).toEqual([["L2", "D2", "S2"]]);
     expect(seams.context()).toEqual(expect.objectContaining({ $router: SETTINGS }));
     expect(seams.going()).toBe("");
-    expect(seams.plain("/b/")).toBe(false);
+    expect(seams.plain(new URL("/b/", location.href))).toBe(false);
     seams.flush();
     expect(seams.owned(new URL("/b/", location.href))).toBe(true);
     expect(seams.owned(new URL("/static/a.css", location.href))).toBe(false);
@@ -3656,7 +3807,7 @@ describe("prefetched shells", () => {
   it("applies a prefetched shell at once and revalidates it behind", async () => {
     const shell = envelope('<main><h1>B</h1><p id="w">loading</p></main>');
     const keeper = stubKeeper({ raw: shell, response: answer({}) });
-    const { router, events, seams } = setup({ keeper });
+    const { router, events } = setup({ keeper });
     serve(answer(envelope('<main><h1>B</h1><p id="w">ready</p></main>')));
     const cached: unknown[] = [];
     document.addEventListener(
@@ -3683,7 +3834,7 @@ describe("prefetched shells", () => {
       [document.querySelector("main")],
       true,
     );
-    expect((history.state as Entry).key).toBe(seams.key());
+    expect(history.state).toMatchObject({ key: kernel.pages.base().key });
   });
 
   it("commits a prefetch that skipped no deferred job without a request", async () => {
@@ -3762,11 +3913,11 @@ describe("prefetched shells", () => {
   it("hands a layer answer no swap and snapshots nothing", async () => {
     const keeper = stubKeeper();
     const { router } = setup({ router: { ...SETTINGS, intercept: "links" }, keeper });
-    vi.spyOn(surface.layers, "open").mockResolvedValue();
-    serve(answer({ version: "", ops: [{ op: "layer.open", href: "/b/", zone: "z" }] }));
+    const opened = { version: "", ops: [{ op: "layer.open", href: "/b/", zone: "z" }] };
+    serve(answer(opened), () => new Promise(() => undefined));
     await router.visit("/b/");
     expect(keeper.swap).not.toHaveBeenCalled();
-    expect(keeper.leave).toHaveBeenCalledWith(expect.any(String), undefined);
+    expect(keeper.leave).toHaveBeenCalledWith(undefined);
   });
 
   it("lands a navigation without waiting for the intent chunk", async () => {
@@ -4143,8 +4294,8 @@ describe("pressed flights", () => {
 
   it("tells the intent chunk which paths the history fetches plain", () => {
     const { seams } = setup({ keeper: { plain: (path: string) => path === "/b/" } });
-    expect(seams.plain("/b/")).toBe(true);
-    expect(seams.plain("/c/")).toBe(false);
+    const plain = (path: string) => seams.plain(new URL(path, location.href));
+    expect([plain("/b/#top"), plain("/c/")]).toEqual([true, false]);
   });
 });
 
@@ -4395,25 +4546,6 @@ describe("mount hooks after a navigation", () => {
     expect(zone.textContent).toBe("new");
     expect(seen.roots).toEqual([document.querySelector("main"), zone]);
     expect(seen.widgets).toEqual([document.getElementById("t")]);
-  });
-});
-
-describe("the entry key after a layer closes", () => {
-  it("follows the entry a layer close wrote while no layer stays open", () => {
-    const { seams } = setup();
-    const booted = (history.state as Entry).key;
-    const close = (): boolean =>
-      document.dispatchEvent(new CustomEvent("partial:layer-dismissed"));
-    history.replaceState({ next: 1, kind: "nav", key: "k2" }, "", "/");
-    const size = vi.spyOn(surface.layers, "size").mockReturnValueOnce(1);
-    close();
-    expect(seams.key()).toBe(booted);
-    size.mockRestore();
-    document.dispatchEvent(new CustomEvent("partial:layer-accepted"));
-    expect(seams.key()).toBe("k2");
-    history.replaceState({ app: 1 }, "", "/");
-    close();
-    expect(seams.key()).toBe("k2");
   });
 });
 
@@ -5235,6 +5367,230 @@ describe("the zones a page brings", () => {
       await traverse(home, "/a/1/");
       expect(page.gets().slice(2)).toEqual(["GET /a/1/ side"]);
       expect(page.loads).toEqual([]);
+    });
+  });
+});
+
+describe("a layer that shares the history with the router", () => {
+  let page: LivePage;
+  let router: Router;
+  let pipes: PlayedPipe[];
+  let seams: HistoryHost;
+
+  const bar = (): string => location.pathname + location.search;
+  const step = (href: string, body: string): unknown[] => [
+    { op: "url", action: "push", href },
+    zoneOp("z", body),
+  ];
+
+  beforeEach(() => {
+    chained([["L1", "D1", "S1"]]);
+    history.pushState(null, "", "/");
+    const { adapter, opened } = playedTransport();
+    pipes = opened;
+    const $router = { ...SETTINGS, intercept: "links", snapshots: 0 };
+    page = livePage({ transports: [adapter] }, { context: () => ({ $router }) });
+    surface = page.partial;
+    router = createRouter(page.kernel, fakeHost(), listening, (given, signal) => {
+      seams = given;
+      return createHistory(given, signal);
+    });
+    page.show(`<i data-next-stream="/live/"></i>${PAGE}`);
+  });
+
+  // Open the layer a plain link leads to and take it to its second step.
+  async function steps(): Promise<void> {
+    click(document.getElementById("b")!);
+    await flush();
+    await page.last().reply(200, {
+      version: "",
+      ops: [{ op: "layer.open", href: "/b/", zone: "z" }],
+    });
+    await page.last().answer(zoneOp("z", "one"));
+    page.partial.apply({ version: "", ops: step("/b/2/", "two") });
+  }
+
+  it.each<[string, () => (by: number) => Promise<void>]>([
+    ["of the browser", () => traverse],
+    [
+      "in memory",
+      () => {
+        const shell = memoryHistory();
+        page.navigation.configure({ history: shell });
+        return (by) => (shell.go(by), flush());
+      },
+    ],
+  ])("brings its steps and its host over a history %s", async (_name, history) => {
+    const go = history();
+    await steps();
+    await go(-1);
+    const { get, headers } = page.last();
+    expect([get, headers.get("X-Next-Origin")]).toEqual(["GET /b/ z", "/"]);
+    expect(headers.has("X-Next-Navigate")).toBe(false);
+    await page.last().answer(zoneOp("z", "one"));
+    expect([page.text("z"), page.kernel.pages.pathFor()]).toEqual(["one", "/b/"]);
+    await go(-1);
+    expect([surface.layers.size(), heading()]).toEqual([0, "Home"]);
+    expect(page.kernel.pages.pathFor()).toBe("/");
+    expect([page.gets().length, page.loads]).toEqual([3, []]);
+  });
+
+  it("goes with a visit that brings a whole body, its step on the way dropped", async () => {
+    await steps();
+    await traverse(-1);
+    const late = page.last();
+    void router.visit("/c/");
+    await flush();
+    expect([late.signal.aborted, surface.layers.size()]).toEqual([true, 0]);
+    await page.last().reply(200, bodied("<main><h1>C</h1></main>", "/c/"));
+    await late.answer(zoneOp("z", "one"));
+    expect([heading(), bar(), page.loads]).toEqual(["C", "/c/", []]);
+    expect(document.querySelector("dialog")).toBeNull();
+    void router.visit("/d/");
+    await flush();
+    expect(page.last().headers.get("X-Next-Origin")).toBe("/c/");
+  });
+
+  it("leaves a frame for the page on screen to it while a Back brings another", async () => {
+    void router.visit("/c/");
+    await flush();
+    await page.last().reply(200, envelope("<main><h1>C</h1></main>", "/c/"));
+    await traverse(-1);
+    const back = page.last();
+    void surface.layers.open(null, "/pick/", "z");
+    await flush();
+    await page.last().answer(zoneOp("z", "pick"));
+    const ops = [
+      { op: "inner", target: { css: "main h1" }, html: "C, fresh" },
+      { op: "url", action: "replace", href: "/c/?n=1" },
+      { op: "meta", title: "C (1)" },
+      { op: "refresh", zone: "flash" },
+    ];
+    pipes[0]!.message(JSON.stringify({ version: "", ops }));
+    await flush();
+    expect([heading(), bar(), document.title]).toEqual(["C, fresh", "/pick/", "C (1)"]);
+    expect(page.last().get).toBe("GET /c/?n=1 flash");
+    await back.reply(200, envelope("<main><h1>Home</h1></main>", "/"));
+    expect([heading(), bar(), surface.layers.size()]).toEqual(["Home", "/pick/", 1]);
+    surface.layers.close({ dismiss: true });
+    expect([bar(), document.title, page.loads]).toEqual(["/", "Page /", []]);
+  });
+
+  describe("and a link to a place", () => {
+    const jump = (href = "#spot"): string =>
+      `<a id="jump" href="${href}">jump</a><p id="spot">spot</p>`;
+    const link = (): HTMLAnchorElement =>
+      document.querySelector<HTMLAnchorElement>("#jump")!;
+    const place = (): string => bar() + location.hash;
+
+    // Follow the link as the browser does, unless the router took the click.
+    async function follow(): Promise<boolean> {
+      const taken = click(link());
+      if (!taken) await jumpTo(link().hash);
+      return taken;
+    }
+
+    async function open(html: string, href?: string, attrs = ""): Promise<void> {
+      document.body.insertAdjacentHTML("beforeend", `<a id="opener" ${attrs}></a>`);
+      void surface.layers.open(document.getElementById("opener"), href, "z");
+      await flush();
+      if (href) await page.last().answer(zoneOp("z", html));
+      else document.querySelector("dialog [data-next-zone]")!.innerHTML = html;
+    }
+
+    it.each<[string, () => Promise<void>, string, number]>([
+      ["a layer", () => open(jump(), "/w/"), "/w/", 1],
+      [
+        "a layer, spelled with its address",
+        () => open(jump("/w/#spot"), "/w/"),
+        "/w/",
+        1,
+      ],
+      [
+        "a step of a layer",
+        async () => {
+          await open("one", "/w/");
+          page.partial.apply({ version: "", ops: step("/w/2/", jump()) });
+        },
+        "/w/2/",
+        1,
+      ],
+      [
+        "a layer over a layer",
+        async () => {
+          await open("lower", "/w/");
+          await open(jump(), "/w/upper/");
+        },
+        "/w/upper/",
+        2,
+      ],
+      ["a layer without an address", () => open(jump()), "/", 1],
+      [
+        "a layer with its address out of the history",
+        () => open(jump(), "/w/", 'data-next-history="off"'),
+        "/",
+        1,
+      ],
+      [
+        "the page under a layer",
+        async () => {
+          document.body.insertAdjacentHTML("afterbegin", jump());
+          await open("over it", "/w/");
+        },
+        "/w/",
+        1,
+      ],
+    ])(
+      "in %s is left to the browser, and Back from it",
+      async (_name, arrange, at, size) => {
+        await arrange();
+        const { length } = page.sent;
+        // So no prefetch asks for it either.
+        expect(seams.owned(new URL(seams.pages.link(link())!), link())).toBe(false);
+        expect(await follow()).toBe(false);
+        expect([place(), surface.layers.size()]).toEqual([`${at}#spot`, size]);
+        await traverse(-1);
+        expect([place(), surface.layers.size()]).toEqual([at, size]);
+        expect([page.sent.length, page.loads]).toEqual([length, []]);
+      },
+    );
+
+    const unlisted = (attrs = ""): Promise<void> =>
+      open(
+        jump("/w/#spot").replace("<a", `<a ${attrs}`),
+        "/w/",
+        'data-next-history="off"',
+      );
+
+    it("spelled with an address the bar does not show scrolls there and stays", async () => {
+      await unlisted();
+      expect(await follow()).toBe(true);
+      expect(intoView.mock.contexts).toEqual([document.getElementById("spot")]);
+      expect([place(), surface.layers.size(), page.loads]).toEqual(["/", 1, []]);
+    });
+
+    it("that the page keeps from the router is the browser's however spelled", async () => {
+      await unlisted('data-next-router="off"');
+      expect(click(link())).toBe(false);
+      expect(intoView).not.toHaveBeenCalled();
+    });
+
+    it("a script visits is a jump on the document, a layer over it kept", async () => {
+      await open(jump(), "/w/");
+      const { length } = page.sent;
+      await router.visit("#spot");
+      await flush();
+      expect([place(), surface.layers.size()]).toEqual(["/w/#spot", 1]);
+      expect([page.sent.length, page.loads]).toEqual([length, []]);
+      // The scroll of the page under it is not touched, so none is saved.
+      expect(sessionStorage.getItem("nx:scroll")).toBeNull();
+    });
+
+    it("on the page under its layer visits that page", async () => {
+      await open(jump("/#spot"), "/w/");
+      expect(await follow()).toBe(true);
+      await page.last().reply(200, envelope("<main><p id=spot>s</p></main>", "/"));
+      expect([place(), surface.layers.size(), page.loads]).toEqual(["/#spot", 0, []]);
     });
   });
 });

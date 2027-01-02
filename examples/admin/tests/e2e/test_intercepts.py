@@ -324,7 +324,7 @@ def test_a_peek_beside_a_page_still_loading_opens_the_login_at_once(
     expect(page).to_have_url(f"{base_url}{login}")
     slow.release()
     outline = f"/admin/library/book/{draft.pk}/outline/"
-    assert history_entries(page) == [outline, manuscript, login]
+    assert history_entries(page) == [outline, outline, login]
     assert next_probe.bad_responses == [f"400 {base_url}{login}"]
     assert [entry for entry in next_probe.console if "400" not in entry] == []
     next_probe.bad_responses.clear()

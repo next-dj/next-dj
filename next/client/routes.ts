@@ -58,5 +58,5 @@ export function isPage(table: Table | undefined, url: URL): boolean {
   const row = (at: string) => table.rows.find((found) => found[1].test(at));
   const found =
     row(path) ?? (table.slash && !path.endsWith("/") ? row(`${path}/`) : undefined);
-  return found?.[0] === true;
+  return !!found?.[0];
 }

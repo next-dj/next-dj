@@ -3,8 +3,8 @@
 // the marks as it lands, on the elements the page holds by then.
 
 import type { Envelope } from "./apply";
-import type { LayerStack } from "./layers";
 import { sealed, zonesOver } from "./morph";
+import type { Pages } from "./pages";
 import { ATTR_BOUNDARY, ATTR_ZONE, NEVER, matching, nameOf, pageOf } from "./protocol";
 import type { Moment } from "./protocol";
 import { markBusy, rebase, step } from "./state";
@@ -125,7 +125,7 @@ export interface Order {
 }
 
 export interface OrderDeps {
-  layers: () => Pick<LayerStack, "resolveZone">;
+  pages: Pick<Pages, "zone">;
   // Look again at the zones a refresh still owes, one that shows an older answer among them.
   look: (zone?: Element) => void;
 }
@@ -150,7 +150,7 @@ interface Flight extends Ticket {
   lose(zone?: string): void;
 }
 
-export function createOrder({ layers, look }: OrderDeps): Order {
+export function createOrder({ pages, look }: OrderDeps): Order {
   // By the element, as a morph never hands the element of one zone to another.
   const marks = new WeakMap<Element, Mark>();
   const flights = new Set<Flight>();
@@ -187,14 +187,13 @@ export function createOrder({ layers, look }: OrderDeps): Order {
     return hold && (hold.page ?? document.body) === page ? hold : undefined;
   };
 
-  // The one that holds a zone against the rest, or the stream still filling it.
-  const holder = (name: string, page?: Element, shown = false): Flight | undefined =>
-    [...flights].find(
+  // Those that hold a zone against the rest, or the streams still filling it.
+  const holders = (name: string, page?: Element, shown = false): Flight[] =>
+    [...flights].filter(
       (one) =>
         one.rank >= 0 && one.shown === shown && holdOf(one, name, page)?.gone === false,
     );
-  const holderOf = (zone: Element): Flight | undefined =>
-    holder(nameOf(zone), pageOf(zone));
+  const holdersOf = (zone: Element): Flight[] => holders(nameOf(zone), pageOf(zone));
 
   // A landing may leave a flight with nothing to write. The element it was bound to is
   // asked, so a node a swap lifts out and sets back keeps the answer on its way.
@@ -203,7 +202,7 @@ export function createOrder({ layers, look }: OrderDeps): Order {
       if (one === own || one.rank < 0) continue;
       for (const [name, { el, page, gone }] of [...one.held]) {
         if (gone || typeof name !== "string") continue;
-        const zone = el?.isConnected ? el : layers().resolveZone(name, page, true);
+        const zone = el?.isConnected ? el : pages.zone(name, page, true);
         if (!zone) continue;
         // The stream behind a page already on screen goes on until a newer answer shows.
         const over = one.shown
@@ -314,19 +313,24 @@ export function createOrder({ layers, look }: OrderDeps): Order {
   }
 
   function open(wanted: Wanted): Ticket | undefined {
-    const { kind, pageFor, boundaries = [], turn, past } = wanted;
+    const { pageFor, boundaries = [], turn, past } = wanted;
     let { zones } = wanted;
-    const rank = rankOf(kind) + (kind === "rows" && turn ? 1 : 0);
+    // The body or a step of a layer is a page, which the requests of the one on screen
+    // go beside until it lands. Nothing in the background goes ahead of it.
+    const kind = turn === "page" ? "page" : wanted.kind;
+    const rank = rankOf(wanted.kind) + (kind === "rows" && turn ? 1 : 0);
     // An action joins no queue, so nothing on one ends its reply.
     const queue = kind === "act" ? undefined : wanted.queue;
     const ahead = [...flights].find((one) => queue && one.queue === queue);
     if (kind === "quiet" && ahead) return undefined;
     if (rank >= 0) {
       const free = zones.filter((zone) => {
-        const one = holder(zone, pageFor(zone));
-        const yields = one && one !== ahead && one.rank >= (rank < 2 ? rank : rank + 1);
+        const yields = holders(zone, pageFor(zone)).some(
+          (one) => one !== ahead && one.rank >= (rank < 2 ? rank : rank + 1),
+        );
         // A poll ahead of a stream would replace the components it still waits for.
-        const waits = kind === "quiet" && !past && holder(zone, pageFor(zone), true);
+        const waits =
+          kind === "quiet" && !past && holders(zone, pageFor(zone), true)[0];
         return !yields && !waits;
       });
       // Rows go with the link that names the next ones, or not at all.
@@ -367,7 +371,9 @@ export function createOrder({ layers, look }: OrderDeps): Order {
         [...held].flatMap(([key, { gone }]) =>
           gone || key instanceof Element ? [] : key,
         ),
-      place: (current, fill) => place({ kind, at: NEVER, live: current, fill }, own),
+      // What fills a page later is no page of its own.
+      place: (live, fill) =>
+        place({ kind: fill ? wanted.kind : kind, at: NEVER, live, fill }, own),
       show() {
         own.shown = true;
         look();
@@ -393,10 +399,14 @@ export function createOrder({ layers, look }: OrderDeps): Order {
     for (const el of boundaries) fills(el, el, el);
     for (const zone of zones) {
       const page = pageFor(zone);
-      if (rank >= 0) holder(zone, page)?.lose(zone);
       // Rows land beside a stream, and a refresh lets it go on until its own answer.
-      if (kind === "ask") holder(zone, page, true)?.lose(zone);
-      fills(zone, layers().resolveZone(zone, page, true), page, kind === "quiet");
+      if (rank >= 0 && kind !== "page")
+        for (const one of [
+          ...holders(zone, page),
+          ...(kind === "ask" ? holders(zone, page, true) : []),
+        ])
+          if (one.kind !== "page") one.lose(zone);
+      fills(zone, pages.zone(zone, page, true), page, kind === "quiet");
     }
     flights.add(own);
     return own;
@@ -423,9 +433,10 @@ export function createOrder({ layers, look }: OrderDeps): Order {
           one.lose();
       }
     },
-    taken: (zone, kind = "quiet") => (holderOf(zone)?.rank ?? -1) >= rankOf(kind),
+    taken: (zone, kind = "quiet") =>
+      holdersOf(zone).some((one) => one.rank >= rankOf(kind)),
     close(zones) {
-      const ended = zones.filter(holderOf);
+      const ended = zones.filter((zone) => holdersOf(zone).length);
       const moment = step();
       for (const zone of zones) markOf(zone).page = moment;
       review();

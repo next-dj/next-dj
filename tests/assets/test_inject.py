@@ -66,7 +66,8 @@ LAZY_CHUNKS = (
     '"csrf":"/static/next/next.csrf.min.js",'
     '"zones":"/static/next/next.zones.min.js",'
     '"forms":"/static/next/next.forms.min.js",'
-    '"layers":"/static/next/next.layers.min.js"'
+    '"layers":"/static/next/next.layers.min.js",'
+    '"more":"/static/next/next.more.min.js"'
 )
 CHUNKS = f'"$chunks":{{{LAZY_CHUNKS}}}'
 DEV_CHUNKS = f'"$chunks":{{{LAZY_CHUNKS},"dev":"/static/next/next.dev.min.js"}}'
@@ -82,6 +83,7 @@ HASHED = {
     "next/next.dev.min.js": "/static/next/next.dev.min.5e6f.js",
     "next/next.forms.min.js": "/static/next/next.forms.min.2a3b.js",
     "next/next.layers.min.js": "/static/next/next.layers.min.4c5d.js",
+    "next/next.more.min.js": "/static/next/next.more.min.6e7f.js",
 }
 HASHED_CHUNKS = (
     '"$chunks":{"scripts":"/static/next/next.scripts.min.3c4d.js",'
@@ -89,7 +91,8 @@ HASHED_CHUNKS = (
     '"csrf":"/static/next/next.csrf.min.9c0d.js",'
     '"zones":"/static/next/next.zones.min.1e2f.js",'
     '"forms":"/static/next/next.forms.min.2a3b.js",'
-    '"layers":"/static/next/next.layers.min.4c5d.js"}'
+    '"layers":"/static/next/next.layers.min.4c5d.js",'
+    '"more":"/static/next/next.more.min.6e7f.js"}'
 )
 REQUEST_ONLY_BACKENDS = {
     "ASSET_BACKENDS": [{"BACKEND": "tests.assets.test_inject.RequestOnlyAssetBackend"}]
@@ -330,7 +333,7 @@ class TestScriptsChunkUrl:
             second = fresh_manager.inject(html, AssetCollector())
         assert first == second
         assert f"Next._init({{{HASHED_CHUNKS}{WIRE}}})" in first
-        assert url.call_count == 7
+        assert url.call_count == 8
 
     def test_debug_names_the_hashed_dev_chunk_too(
         self, fresh_manager: AssetManager
@@ -973,6 +976,7 @@ class TestBackendRewritesEveryAssetUrl:
             mock.call("/static/next/next.zones.min.js", request=mock.ANY),
             mock.call("/static/next/next.forms.min.js", request=mock.ANY),
             mock.call("/static/next/next.layers.min.js", request=mock.ANY),
+            mock.call("/static/next/next.more.min.js", request=mock.ANY),
         ]
         assert f'<script src="/pfx{NEXT_JS_URL}"></script>' in out
         assert f'<link rel="preload" as="script" href="/pfx{NEXT_JS_URL}">' in out
@@ -1223,7 +1227,7 @@ class TestChunkUrlsWithoutARewrite:
 
 BOUNDARIES_URL = "/static/next/next.boundaries.min.js"
 RELOAD_URL = "/static/next/next.reload.min.js"
-MORE_URL = "/static/next/next.more.min.js"
+INTENT_URL = "/static/next/next.intent.min.js"
 
 
 class TestDeclaredBundles:
@@ -1289,10 +1293,10 @@ class TestDeclaredBundles:
         self, fresh_manager: AssetManager
     ) -> None:
         _, out = self._inject(
-            fresh_manager, ("more", "boundaries", "reload"), urgent=True
+            fresh_manager, ("intent", "boundaries", "reload"), urgent=True
         )
         assert (
-            f'<script defer src="{MORE_URL}"></script>\n'
+            f'<script defer src="{INTENT_URL}"></script>\n'
             f'<script defer src="{BOUNDARIES_URL}"></script>\n'
             f'<script defer src="{RELOAD_URL}"></script>\n'
             "<script data-next-init>Next._init("
@@ -1315,9 +1319,9 @@ class TestDeclaredBundles:
     def test_a_streamed_page_keeps_a_bundle_no_boundary_hurries_lazy(
         self, fresh_manager: AssetManager
     ) -> None:
-        _, out = self._inject(fresh_manager, ("boundaries", "more"), streams=True)
+        _, out = self._inject(fresh_manager, ("boundaries", "intent"), streams=True)
         assert f'<script async src="{BOUNDARIES_URL}"></script>\n' in out
-        assert f'<script async fetchpriority="low" src="{MORE_URL}"></script>' in out
+        assert f'<script async fetchpriority="low" src="{INTENT_URL}"></script>' in out
 
     def test_a_page_marked_for_streamed_partials_requires_the_reader(
         self, fresh_manager: AssetManager
@@ -1360,7 +1364,7 @@ class TestDeclaredBundles:
     def test_the_payload_never_lists_a_declared_bundle(
         self, fresh_manager: AssetManager
     ) -> None:
-        _, out = self._inject(fresh_manager, ("boundaries", "reload", "more"))
+        _, out = self._inject(fresh_manager, ("boundaries", "reload", "intent"))
         assert f"Next._init({{{CHUNKS}{WIRE}}})" in out
 
     def test_the_tags_carry_the_page_nonce(self, fresh_manager: AssetManager) -> None:
@@ -1423,7 +1427,6 @@ class TestDeclaredBundles:
 
 
 ROUTER_URL = "/static/next/next.router.min.js"
-INTENT_URL = "/static/next/next.intent.min.js"
 
 
 class _HeadScripts:
@@ -1808,11 +1811,11 @@ class TestPageScriptProviders:
     def test_the_eager_bundles_open_the_declared_ones(
         self, fresh_manager: AssetManager
     ) -> None:
-        needs = _Provider("needs", 1, ScriptShare(bundles=("more",), eager=("router",)))
-        out = self._inject(fresh_manager, needs)
+        share = ScriptShare(bundles=("intent",), eager=("router",))
+        out = self._inject(fresh_manager, _Provider("needs", 1, share))
         router = f'<script async src="{ROUTER_URL}"></script>\n'
-        more = '<script async fetchpriority="low" src="/static/next/next.more.min.js">'
-        assert f"{router}{more}" in out
+        intent = f'<script async fetchpriority="low" src="{INTENT_URL}">'
+        assert f"{router}{intent}" in out
 
     def test_a_listed_chunk_joins_the_chunks(self, fresh_manager: AssetManager) -> None:
         lister = _Provider("lister", 1, ScriptShare(listed=frozenset({"ws"})))

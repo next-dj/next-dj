@@ -23,11 +23,12 @@ The event
    * - Field
      - Meaning
    * - ``url``, ``path``, ``title``
-     - Where the page stands now, the same values ``Next.navigation.current()`` answers.
+     - The page the visitor sees, the same values ``Next.navigation.current()`` answers.
    * - ``action``
      - ``push`` or ``replace`` for a history write, ``pop`` for a Back or Forward gesture, and ``none`` for a change of the title alone.
 
-The event does not fire for the page load itself, and not for an address a ``url`` operation writes with ``quiet: true``, such as the position a ``{% more %}`` batch records, since the visitor reads on in the same list.
+The event does not fire for the page load itself, and not for the position a ``{% more %}`` batch records, since the visitor reads on in the same list.
+Code that follows the address rather than the views, such as a share link, listens to ``next:address``, see :doc:`/content/ref/client-extras`.
 A vendor adapter counts the page it loads on from ``Next.navigation.current()`` and one more view for every ``next:navigated`` whose ``action`` is not ``none``.
 
 .. code-block:: javascript
@@ -46,13 +47,15 @@ A vendor adapter counts the page it loads on from ``Next.navigation.current()`` 
 A head script may run before the runtime is on the page, so the snippet waits for ``window.Next`` with the ``runtime()`` helper of :doc:`/content/howto/write-a-vendor-adapter`.
 
 A layer that opens under its own address fires with ``push``, and closing it fires again for the host address, with ``replace`` or with ``pop`` when Back closed it.
+A step of a wizard in a layer under ``Meta.push_steps`` fires with ``push``, and Back to it fires with ``pop`` once its content is there.
+A layer whose opener carries ``data-next-history="off"`` counts as no view, and neither do the steps of a wizard inside it.
 An adapter that should not count the return to the host compares ``path`` with the path it reported before the layer opened.
 
 Commits
 -------
 
 A layer pushes its URL as it opens, so Back closes it while the body loads, but the push is announced only once the body envelope commits.
-A layer whose body never arrives, or one the visitor closes first, rolls its push back and fires no event.
+A layer whose body never arrives, or one the visitor closes first, gives its entry to the page beneath and fires no event.
 All the writes of one envelope fold into one event, in whatever order the envelope lists its ``url`` and ``meta`` operations, and the title in the event is the one the page shows.
 
 Vendor tags that watch history

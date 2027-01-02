@@ -22,8 +22,9 @@ from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import AppRegistryNotReady, DisallowedRedirect
 from django.core.handlers.exception import response_for_exception
-from django.http import HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseRedirect
 from django.template.base import NodeList
+from django.utils.cache import patch_vary_headers
 from django.utils.encoding import repercent_broken_unicode
 from django.utils.functional import Promise
 from django.utils.module_loading import import_string, module_has_submodule
@@ -57,7 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 
     from django.dispatch import Signal
-    from django.http import HttpRequest, HttpResponse
+    from django.http import HttpRequest
     from django.http.response import HttpResponseBase
     from django.template.base import Node
 
@@ -106,6 +107,25 @@ def meta_key(name: str) -> str:
 def request_header(request: HttpRequest, name: str) -> str | None:
     """Return a request header value from `META`, skipping the parsed headers map."""
     return request.META.get(meta_key(name))
+
+
+@pure_cache(256)
+def _varied(held: str | None, names: tuple[str, ...]) -> str:
+    """Return the `Vary` value `patch_vary_headers` leaves a response holding `held`."""
+    carrier = HttpResponse()
+    if held is not None:
+        carrier.headers["Vary"] = held
+    patch_vary_headers(carrier, names)
+    return carrier.headers["Vary"]
+
+
+def vary_on(response: HttpResponseBase, names: tuple[str, ...]) -> None:
+    """Add `names` to `Vary` as `patch_vary_headers` does, each merge computed once."""
+    headers = response.headers
+    held = headers.get("Vary")
+    merged = _varied(held, names)
+    if merged != held:
+        headers["Vary"] = merged
 
 
 @memo(SETTINGS, ROUTES, maxsize=DEFAULT_CACHE_SIZE)

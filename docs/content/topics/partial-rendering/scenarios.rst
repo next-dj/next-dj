@@ -203,7 +203,7 @@ Typing ``ban`` debounces for 300 ms, then sends one zone GET.
      ]
    }
 
-The runtime syncs the address bar with ``history.replaceState`` so the URL stays shareable.
+The runtime writes the query into the address of the page the form is on, without a new history entry, so the URL stays shareable and Back from the next page brings the filtered list back.
 The address is written only while the form sits on the page its action names, so a form kept across a navigation, as one inside ``data-next-persist`` is, leaves the address of the next page alone.
 A new keystroke aborts the in-flight GET, an aborted request does not reach ``partial:error``, and an answer of the older GET that still arrives is discarded.
 A filter that meets a ``429``, a ``5xx``, or a lost connection leaves the list and the page in place, while any other ``4xx`` loads the address of the filter, see :ref:`ref-partial-protocol-refusals`.
@@ -344,7 +344,7 @@ A filter form that names the link zones too gets the same answer, and its reques
 
    {% more zone="catalog-results" next=products prune=40 url="replace" %}Show more{% empty %}End of results.{% endmore %}
 
-After each batch the runtime writes ``?page=N&_restore=page`` into the address bar, and once the list holds more than 40 rows it drops whole batches from the top.
+After each batch the runtime writes ``?page=N&_restore=page`` into the address of the page, and once the list holds more than 40 rows it drops whole batches from the top.
 A shared address ``?page=8&_restore=page`` restores a scrolled list.
 The window then runs from page ``max(1, 8 - max_restore + 1)`` to page 8, where ``max_restore`` is the argument of the pager, ten by default, so a large page number costs ten pages at most.
 The pager reads the whole window in one slice that runs one row past it, which tells it whether a next batch follows without a count.
@@ -482,8 +482,9 @@ The dialog carries the ``data-next-dialog`` attribute so project CSS can target 
 A valid non-last step advances without a 302.
 The dispatcher builds the next wizard and the unbound form of the next step, and morphs the wizard zone to the next step.
 
-A wizard advance pushes no history entry by default, in a layer or on a full page.
+A wizard advance pushes no history entry by default, in a layer or on a full page, so Back closes the modal from any step.
 ``PUSH_WIZARD_STEPS`` flips the global default and a wizard's ``Meta.push_steps`` overrides it per wizard, see :doc:`/content/ref/partial-protocol`.
+Back then goes through the steps inside the modal, see :ref:`topics-partial-rendering-layers-steps`.
 The mutation lock, held per page on screen, action, and ``data-next-key`` or else ``data-next-record``, lets exactly one fetch through, so a double-click on Submit sends one request.
 When a session expires mid-wizard, the next submit answers with a ``visit`` to the login page, and the runtime performs a full navigation there.
 

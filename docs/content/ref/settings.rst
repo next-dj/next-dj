@@ -687,7 +687,7 @@ A ``policy`` no member names reads as ``auto``, and a template ``.format`` canno
 The ``{payload}`` of ``chunk_template`` is escaped for the text of a ``<script>`` element alone, so a template that places it anywhere else, an attribute included, is replaced by the default one too.
 ``manage.py check`` reports both, and a render meets them under :ref:`topics-failure-containment`.
 
-``script_tag_template`` also renders the tag of each bundle a page declares, such as ``boundaries``, ``reload``, ``more``, or ``router``, with its load attributes added after ``<script``, and the default tag serves a template that holds no ``<script>`` start tag, a custom element such as ``<script-x>`` included.
+``script_tag_template`` also renders the tag of each bundle a page declares, such as ``boundaries``, ``reload``, or ``router``, with its load attributes added after ``<script``, and the default tag serves a template that holds no ``<script>`` start tag, a custom element such as ``<script-x>`` included.
 A bundle loads with ``async fetchpriority="low"``, with ``async`` on a streamed page for the ``boundaries`` bundle and for every bundle of a page that holds a ``load`` boundary, and with ``defer`` on a page that holds a ``load`` boundary and does not stream.
 Under ``manual`` those bundle tags open the ``{% collect_scripts %}`` slot, so the tag that loads the runtime goes above it, and under ``disabled`` none renders, which :checkcode:`next.defer.W013` reports.
 

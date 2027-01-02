@@ -12,28 +12,36 @@ import type {
   Target,
 } from "./apply";
 import { createDirtyTracker } from "./dirty";
-import { createLayers } from "./layers";
 import type { Bounds } from "./morph";
 import { createDiagnostics } from "./diagnostics";
 import type { Place } from "./order";
-import { none } from "./protocol";
-import { createStack } from "./stack";
-import type { Stack } from "./stack";
+import type { Pages } from "./pages";
 import {
   applierOf,
-  fireOf,
-  landed,
-  layerSeams,
-  navigationOf,
+  pagesOf,
   placeOf,
   resolved,
+  screenOf,
+  selectorIn,
   stubBridge,
   zoneIn,
 } from "./test-doubles";
+import type { Screen } from "./test-doubles";
 
 interface Dispatched {
   event: string;
   detail: Record<string, unknown>;
+}
+
+// The pages of a screen with no layer, each move of them noted and none of them made.
+function notedPages(over: Partial<Pages> = {}) {
+  const moves: [page: Element | undefined, href: string, action: string][] = [];
+  const pages: Pages = {
+    ...pagesOf(),
+    move: (page, href, action) => void moves.push([page, href, action]),
+    ...over,
+  };
+  return { pages, moves };
 }
 
 // A dev applier carries the dev chunk's diagnostics, as it does once the chunk loads.
@@ -709,28 +717,9 @@ describe("Applier verbs", () => {
   });
 
   it("url without an href is a no-op", () => {
-    const calls: string[] = [];
-    const applier = applierOf({
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-      document,
-      navigation: () =>
-        navigationOf({
-          dispatch: () => undefined,
-          history: {
-            push: (h: string) => calls.push(h),
-            replace: (h: string) => calls.push(h),
-          },
-        }),
-    });
-    applier.apply(envelope([{ op: "url" }]));
-    expect(calls).toEqual([]);
-  });
-
-  it("url is a no-op for an applier built with no navigation", () => {
-    const { applier, dispatched } = makeApplier();
-    applier.apply(envelope([{ op: "url", href: "/elsewhere/" }]));
-    expect(dispatched.filter((d) => d.event === "partial:error")).toEqual([]);
+    const { pages, moves } = notedPages();
+    applierOf({ pages }).apply(envelope([{ op: "url" }]));
+    expect(moves).toEqual([]);
   });
 
   it("skips an event op without a name", () => {
@@ -2390,24 +2379,16 @@ describe("Applier layer, toast, and url verbs", () => {
       open: async (opener, href, zone) =>
         void calls.push({ verb: "open", args: [opener, href, zone] }),
       close: (detail) => calls.push({ verb: "close", args: [detail] }),
-      head: (patch, owner, page) =>
-        calls.push({ verb: "head", args: [patch, owner, page] }),
       toast: (text, variant) => {
         calls.push({ verb: "toast", args: [text, variant] });
         return document.createElement("div");
       },
     });
-    const history = {
-      push: (href: string) => calls.push({ verb: "push", args: [href] }),
-      replace: (href: string) => calls.push({ verb: "replace", args: [href] }),
-    };
-    const applier = applierOf({
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-      document,
-      layers: () => layers,
-      navigation: () => navigationOf({ dispatch: () => undefined, history }),
+    const { pages } = notedPages({
+      move: (_page, href, action) => void calls.push({ verb: action, args: [href] }),
+      head: (patch, page) => void calls.push({ verb: "head", args: [patch, page] }),
     });
+    const applier = applierOf({ layers: () => layers, pages });
     return { applier, calls };
   }
 
@@ -2441,27 +2422,18 @@ describe("Applier layer, toast, and url verbs", () => {
     { op: "url", href: "http://exa mple.com/" },
   ])("fails the $op op whose href parses as no URL", (op) => {
     const errors: Record<string, unknown>[] = [];
-    const written: string[] = [];
+    const { pages, moves } = notedPages();
     const open = vi.fn<LayerBridge["open"]>();
     const applier = applierOf({
       dispatch: (event, detail) => {
         if (event === "partial:error") errors.push(detail);
       },
-      mergeContext: () => undefined,
-      document,
       layers: () => stubBridge({ open }),
-      navigation: () =>
-        navigationOf({
-          dispatch: () => undefined,
-          history: {
-            push: (href) => written.push(href),
-            replace: (href) => written.push(href),
-          },
-        }),
+      pages,
     });
     applier.apply(envelope([op]));
     expect(open).not.toHaveBeenCalled();
-    expect(written).toEqual([]);
+    expect(moves).toEqual([]);
     expect(errors).toEqual([{ kind: "op", op: op.op, error: expect.any(TypeError) }]);
   });
 
@@ -2489,41 +2461,83 @@ describe("Applier layer, toast, and url verbs", () => {
     expect(calls).toEqual([]);
   });
 
-  it("layer.close carries result and dismiss, omitting an absent reason", () => {
+  it.each([
+    [{ result: { id: 7 } }, { result: { id: 7 }, dismiss: false }],
+    [{ dismiss: "true" }, { dismiss: false }],
+    [
+      { dismiss: true, reason: "escape" },
+      { dismiss: true, reason: "escape" },
+    ],
+  ])("layer.close hands %j over to the stack", (patch, detail) => {
     const { applier, calls } = makeLayerApplier();
-    applier.apply(envelope([{ op: "layer.close", result: { id: 7 }, dismiss: false }]));
-    expect(calls[0]).toEqual({
-      verb: "close",
-      args: [{ result: { id: 7 }, dismiss: false }],
-    });
-  });
-
-  it("layer.close threads an explicit reason to the stack", () => {
-    const { applier, calls } = makeLayerApplier();
-    applier.apply(envelope([{ op: "layer.close", dismiss: true, reason: "escape" }]));
-    expect(calls[0]).toEqual({
-      verb: "close",
-      args: [{ result: undefined, dismiss: true, reason: "escape" }],
-    });
-  });
-
-  it("meta hands the head, the address and the page of the envelope to the stack", () => {
-    const { applier, calls } = makeLayerApplier();
-    const page = document.body;
-    applier.apply(envelope([{ op: "meta", title: "Inbox (3)" }]), { owner: "/inbox/" });
-    applier.apply(envelope([{ op: "meta", title: "Live", robots: null }]), {
-      page,
-      owner: "/b/",
-    });
-    applier.apply(envelope([{ op: "meta", title: "Saved" }]));
+    applier.apply(envelope([{ op: "layer.close", ...patch }]));
     expect(calls).toEqual([
-      { verb: "head", args: [{ title: "Inbox (3)" }, "/inbox/", undefined] },
-      { verb: "head", args: [{ title: "Live", robots: null }, "/b/", page] },
-      { verb: "head", args: [{ title: "Saved" }, undefined, undefined] },
+      { verb: "close", args: [{ op: "layer.close", ...detail }] },
     ]);
   });
 
-  it("two meta ops in one envelope reach the stack once, the later tag winning", () => {
+  describe("of an answer asked for at /list/", () => {
+    const META = { op: "meta", title: "New" };
+    const URL_OP = { op: "url", href: "/list/?q=b" };
+    const el = document.createElement("dialog");
+
+    // The body at an address, and the page a lookup of /list/ finds.
+    function applying(options: ApplyOptions, at: string, showing?: Element) {
+      const heads: unknown[] = [];
+      const { pages, moves } = notedPages({
+        pathFor: () => at,
+        showing: (url) => (url === "/list/" ? showing : undefined),
+        head: (_patch, page) => void heads.push(page),
+      });
+      const applier = applierOf({ pages });
+      return {
+        run(...ops: unknown[]) {
+          applier.apply(envelope(ops), options);
+          return { heads, moved: moves.map(([page]) => page) };
+        },
+      };
+    }
+    const body = { page: document.body, owner: "/list/" };
+    const later = { leads: () => false };
+    const gone = { page: el, owner: "/list/", gone: () => el };
+
+    it.each<[string, ApplyOptions, string, Element | undefined, unknown[]]>([
+      ["its page while still there", body, "/list/", undefined, [document.body]],
+      ["the page that shows the address by now", body, "/other/", el, [el]],
+      ["none once no page shows it", body, "/other/", undefined, []],
+      ["the top page for a caller that names none", {}, "/other/", el, [undefined]],
+    ])("a title goes to %s", (_name, options, at, showing, heads) => {
+      expect(applying(options, at, showing).run(META).heads).toEqual(heads);
+    });
+
+    it.each<[string, ApplyOptions, string, unknown[]]>([
+      ["moves its page, wherever that is by now", body, "/other/", [document.body]],
+      [
+        "moves its page past a later action that led elsewhere",
+        { ...body, ...later },
+        "/list/",
+        [document.body],
+      ],
+      [
+        "moves no page a later action has moved already",
+        { ...body, ...later },
+        "/list/?q=c",
+        [],
+      ],
+      ["moves no page for a caller a later action leads past", later, "/list/", []],
+      ["moves no page that is gone", gone, "/list/", []],
+    ])("an address %s", (_name, options, at, moved) => {
+      expect(applying(options, at).run(URL_OP).moved).toEqual(moved);
+    });
+
+    it("an address and a title go to the page under a layer the answer closed", () => {
+      const close = { op: "layer.close", result: 1 };
+      const { heads, moved } = applying(gone, "/list/").run(close, URL_OP, META);
+      expect([heads, moved]).toEqual([[undefined], [undefined]]);
+    });
+  });
+
+  it("two meta ops in one envelope reach the page once, the later tag winning", () => {
     const { applier, calls } = makeLayerApplier();
     applier.apply(
       envelope([
@@ -2532,14 +2546,11 @@ describe("Applier layer, toast, and url verbs", () => {
       ]),
     );
     expect(calls).toEqual([
-      {
-        verb: "head",
-        args: [{ title: "Second", description: "kept" }, undefined, undefined],
-      },
+      { verb: "head", args: [{ title: "Second", description: "kept" }, undefined] },
     ]);
   });
 
-  it("an envelope moving the address bar writes it, then heads the top of the stack", () => {
+  it("an envelope that moves a page writes the address ahead of the title", () => {
     const { applier, calls } = makeLayerApplier();
     applier.apply(
       envelope([
@@ -2550,7 +2561,7 @@ describe("Applier layer, toast, and url verbs", () => {
     );
     expect(calls).toEqual([
       { verb: "push", args: [resolved("/list/?page=2")] },
-      { verb: "head", args: [{ title: "Page 2" }, undefined, undefined] },
+      { verb: "head", args: [{ title: "Page 2" }, undefined] },
     ]);
   });
 
@@ -2600,27 +2611,14 @@ describe("Applier layer, toast, and url verbs", () => {
     ]);
   });
 
-  it("a zone target resolves through the layer bridge first", () => {
-    document.body.innerHTML = '<div data-next-zone="z">page</div>';
-    const { applier } = makeLayerApplier();
-    applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "patched" }]));
-    expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe("patched");
-  });
-
-  it("a form target resolves through the layer stack, modal form first", () => {
+  it("a form target resolves through the pages on screen, modal form first", () => {
     document.body.innerHTML =
       '<form data-next-action="u1" id="page-form"></form>' +
       '<dialog><div><form data-next-action="u1" id="modal-form"></form></div></dialog>';
-    const layers = stubBridge({
-      resolveZone: () => null,
-      resolveSelector: (selector) => document.querySelector(`dialog ${selector}`),
+    const { pages } = notedPages({
+      find: (selector) => document.querySelector(`dialog ${selector}`),
     });
-    const applier = applierOf({
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-      document,
-      layers: () => layers,
-    });
+    const applier = applierOf({ pages });
     applier.apply(envelope([{ op: "inner", target: { form: "u1" }, html: "patched" }]));
     expect(document.getElementById("modal-form")!.innerHTML).toBe("patched");
     expect(document.getElementById("page-form")!.innerHTML).toBe("");
@@ -2637,50 +2635,32 @@ describe("Applier target lookup", () => {
     ["remove", ""],
   ])("finds the node of a %s once, to judge it and to write it", (op, html) => {
     document.body.innerHTML = '<div data-next-zone="a"></div>';
-    const resolveZone = vi.fn(zoneIn);
-    const layers = stubBridge({ resolveZone });
-    const applier = applierOf({ layers: () => layers });
+    const zone = vi.fn(zoneIn);
+    const { pages } = notedPages({ zone });
+    const applier = applierOf({ pages });
     const place = placeOf();
     applier.apply(envelope([{ op, target: { zone: "a" }, html }]), { place });
     expect(document.body.textContent).toBe(html && "x");
-    expect(resolveZone).toHaveBeenCalledTimes(1);
+    expect(zone).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("Applier layer.close shuts the layer its request came from", () => {
-  interface Opened {
-    lower: HTMLDialogElement;
-    host: string;
-  }
-
-  let layers: Stack;
+  let layers: Screen["layers"];
+  let pages: Pages;
   let closed: string[];
 
-  beforeEach(async () => {
+  beforeEach(() => {
     document.body.innerHTML = "";
     closed = [];
-    const fire = fireOf((event, detail) => {
-      if (event === "partial:layer-accepted")
-        closed.push(`accepted ${String(detail.result)}`);
-      if (event === "partial:layer-dismissed")
-        closed.push(`dismissed ${String(detail.reason)}`);
-    });
-    const navigation = navigationOf({ dispatch: () => undefined });
-    layers = createStack({
-      fire,
-      chunk: landed(createLayers),
-      build: (factory) =>
-        factory({
-          fire,
-          ...layerSeams,
-          fetch: async () => none("ok"),
-          document,
-          dialog: { open: () => () => undefined },
-          navigation,
-        }),
-      navigation,
-      navigate: () => undefined,
-    });
+    ({ layers, pages } = screenOf({
+      dispatch: (event, detail) => {
+        if (event === "partial:layer-accepted")
+          closed.push(`accepted ${String(detail.result)}`);
+        if (event === "partial:layer-dismissed")
+          closed.push(`dismissed ${String(detail.reason)}`);
+      },
+    }));
   });
 
   afterEach(() => {
@@ -2688,10 +2668,10 @@ describe("Applier layer.close shuts the layer its request came from", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it.each<[string, (opened: Opened) => ApplyOptions, string[], boolean[]]>([
+  it.each<[string, (lower: Element) => ApplyOptions, string[], boolean[]]>([
     [
       "the lower layer a sender inside it names",
-      ({ lower }) => ({ page: lower }),
+      (lower) => ({ page: lower }),
       ["dismissed parent", "accepted 1"],
       [false, false],
     ],
@@ -2708,38 +2688,17 @@ describe("Applier layer.close shuts the layer its request came from", () => {
       [true, false],
     ],
     [
-      "the layer showing the page of a stream",
+      "no layer for an address no page showed as the request left",
       () => ({ owner: "/a/" }),
-      ["dismissed parent", "accepted 1"],
-      [false, false],
-    ],
-    [
-      "no layer for a stream of the host page",
-      ({ host }) => ({ owner: host }),
-      [],
-      [true, true],
-    ],
-    [
-      "no layer for a stream of a page none shows",
-      () => ({ owner: "/gone/" }),
       [],
       [true, true],
     ],
   ])("closes %s", async (_name, options, events, open) => {
-    const host = location.pathname;
     await layers.open(null, "/a/", "a");
     await layers.open(null, "/b/", "b");
     const [lower, upper] = document.querySelectorAll("dialog");
-    const applier = applierOf({
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-      document,
-      layers: () => layers,
-    });
-    applier.apply(
-      envelope([{ op: "layer.close", result: 1 }]),
-      options({ lower: lower!, host }),
-    );
+    const applier = applierOf({ layers: () => layers, pages });
+    applier.apply(envelope([{ op: "layer.close", result: 1 }]), options(lower!));
     expect(closed).toEqual(events);
     expect([lower!.isConnected, upper!.isConnected]).toEqual(open);
   });
@@ -2748,23 +2707,17 @@ describe("Applier layer.close shuts the layer its request came from", () => {
 describe("Applier page-scoped zone resolve", () => {
   function makeRecordingApplier() {
     const asked: [page: Element | undefined, alone: boolean][] = [];
-    const layers = stubBridge({
-      resolveZone: (name, page, alone = false) => {
+    const { pages } = notedPages({
+      zone: (name, page, alone = false) => {
         asked.push([page, alone]);
         return zoneIn(name);
       },
-      resolveSelector: (selector, page, alone = false) => {
+      find: (selector, page, alone = false) => {
         asked.push([page, alone]);
-        return document.querySelector(selector);
+        return selectorIn(selector);
       },
     });
-    const applier = applierOf({
-      dispatch: () => undefined,
-      mergeContext: () => undefined,
-      document,
-      layers: () => layers,
-    });
-    return { applier, asked };
+    return { applier: applierOf({ pages }), asked };
   }
 
   beforeEach(() => {

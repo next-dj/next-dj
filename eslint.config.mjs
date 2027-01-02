@@ -34,6 +34,50 @@ const LEAVE_ADAPTERS = {
   selector: "ImportSpecifier[imported.name=/^default(Navigate|Reload)$/]",
   message: "Only partial.ts hands the leave adapters over, to leave.ts.",
 };
+const ADDRESSES = [
+  "MemberExpression[property.name=/^(pushState|replaceState|scrollRestoration)$/]",
+  `MemberExpression[property.name=/^(href|pathname|search|hash)$/] > ${LOCATION}.object`,
+  `CallExpression[callee.name='String'] > ${LOCATION}.arguments`,
+  `${calls("toString")} > ${LOCATION}.object`,
+].map((selector) => ({
+  selector,
+  message: "Ask pages.ts for an address and write the history through it.",
+}));
+const HISTORY_STATE = {
+  selector:
+    "MemberExpression[property.name='state'] > :matches(Identifier[name='history'], MemberExpression[property.name='history']).object",
+  message:
+    "Only pages.ts reads the state of an entry, through the history it is given.",
+};
+const HISTORY_ADAPTER = {
+  selector: "ImportSpecifier[imported.name='defaultHistory']",
+  message: "Only partial.ts hands the history adapter over, to pages.ts.",
+};
+
+// By its type, as a document goes by any name. Every node has the base of its document.
+const documentAddress = {
+  meta: {
+    type: "problem",
+    schema: [],
+    messages: {
+      ask: "Ask pages.ts for an address, the document may show another page.",
+    },
+  },
+  create({ report, sourceCode }) {
+    const { getTypeAtLocation } = sourceCode.parserServices;
+    const check = (key, holder) => {
+      if (!/^(URL|documentURI|baseURI)$/.test(key.name)) return;
+      const type = getTypeAtLocation(holder);
+      const isDocument = ({ symbol }) => symbol?.name === "Document";
+      if (key.name === "baseURI" || (type.types ?? [type]).some(isDocument))
+        report({ node: key, messageId: "ask" });
+    };
+    return {
+      MemberExpression: ({ property, object }) => check(property, object),
+      "ObjectPattern > Property": ({ key, parent }) => check(key, parent),
+    };
+  },
+};
 
 export default tseslint.config(
   {
@@ -83,13 +127,51 @@ export default tseslint.config(
   {
     files: ["next/client/*.ts", "next/client/entries/*.ts"],
     ignores: ["next/client/*.test.ts", "next/client/adapters.ts"],
+    plugins: { client: { rules: { "document-address": documentAddress } } },
     rules: {
-      "no-restricted-syntax": ["error", LABELS, ...LEAVES, LEAVE_ADAPTERS],
+      "client/document-address": "error",
+      "no-restricted-syntax": [
+        "error",
+        LABELS,
+        ...LEAVES,
+        LEAVE_ADAPTERS,
+        ...ADDRESSES,
+        HISTORY_STATE,
+        HISTORY_ADAPTER,
+      ],
     },
   },
   {
     files: ["next/client/partial.ts"],
-    rules: { "no-restricted-syntax": ["error", LABELS, ...LEAVES] },
+    rules: {
+      "no-restricted-syntax": ["error", LABELS, ...LEAVES, ...ADDRESSES, HISTORY_STATE],
+    },
+  },
+  {
+    files: ["next/client/pages.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        LABELS,
+        ...LEAVES,
+        LEAVE_ADAPTERS,
+        ...ADDRESSES,
+        HISTORY_ADAPTER,
+      ],
+    },
+  },
+  {
+    // The harness plays the browser.
+    files: ["next/client/test-doubles.ts"],
+    rules: { "no-restricted-syntax": ["error", LABELS, ...LEAVES, LEAVE_ADAPTERS] },
+  },
+  {
+    // The owner, the parsing of a URL a server spelled, and those that ask what the
+    // browser would load or jump to by itself.
+    files: ["pages", "protocol", "router", "wire", "defer", "test-doubles"].map(
+      (name) => `next/client/${name}.ts`,
+    ),
+    rules: { "client/document-address": "off" },
   },
   {
     files: ["eslint.config.mjs", "next/client/*.mjs"],

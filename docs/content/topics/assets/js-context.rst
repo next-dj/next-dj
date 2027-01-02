@@ -231,6 +231,9 @@ On a page whose CSRF token is deferred, ``$csrf`` names the token endpoint inste
    * - ``layers``
      - ``next.layers.min.js``
      - On every payload, the modal layers over the native ``<dialog>``.
+   * - ``more``
+     - ``next.more.min.js``
+     - On every payload, the pruning and the address writes of ``{% more %}``.
    * - ``dev``
      - ``next.dev.min.js``
      - While ``DEBUG`` is on, the diagnostics chunk.
@@ -443,7 +446,7 @@ A payload built from ``js_context()`` alone also keeps a project key of a reserv
 
 The example adds ``$chunks`` for the keys of ``LISTED_CHUNK_KEYS``, since without it the runtime has no URL for any chunk of the table above and ``Next.ready("scripts")`` rejects.
 It encodes that entry with ``dumps`` of ``next.serializers``, because ``init_script`` passes an entry without a fragment through ``JSON_SERIALIZER``.
-``CHUNK_STATIC_PATHS`` also holds the declared needs ``boundaries``, ``reload``, ``more``, ``router``, and ``intent``, whose bundles a page loads by its own ``<script>`` tag or the router names, and which never belong in ``$chunks``.
+``CHUNK_STATIC_PATHS`` also holds the declared needs ``boundaries``, ``reload``, ``router``, and ``intent``, whose bundles a page loads by its own ``<script>`` tag or the router names, and which never belong in ``$chunks``.
 ``init_script`` writes the entries its ``shared`` argument holds after ``$chunks``, and only when the payload carries ``$chunks``.
 The example passes none, so its payload lacks ``$version``, ``$protocol``, ``$realtime`` and ``$stream``, which the page script providers add to a page under ``AUTO``, see :ref:`topics-extending-page-scripts`.
 Without ``$realtime`` the runtime stays on Server-Sent Events under the stock content type, even when the project enables the ``ws`` transport or a custom protocol backend.

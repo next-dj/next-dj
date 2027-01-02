@@ -187,6 +187,7 @@ The router is on by default. A click on a link to another page keeps the shared 
 - Opt a link or a region out with `data-next-router="off"` on it or on an ancestor.
 - Opt a page out with `page.router(navigate=False)` in its `page.py`, for a page whose scripts need a fresh document.
 - React to a finished navigation with `document.addEventListener("router:commit", ({ detail }) => ...)`, where `detail.url` is the new address. `router:before` can be cancelled with `preventDefault()`.
+- Read the address of the page an element is on with `Next.navigation.current(el).url`, not from `location`, which shows the address of an open modal. A filter that changes an address fires `next:address` on `document` with `detail.url`, and no `router:commit`.
 - Navigate from code with `Next.router?.visit("/notes/")`. The router loads asynchronously, so `Next.router` is undefined at first.
 
 ## Set up a Content Security Policy

@@ -48,10 +48,11 @@ Modules
 -------
 
 ``next.partial.headers``.
-   The request header names, the ``PartialIntent`` value object, ``partial_intent``, ``is_partial_request``, and ``set_partial_vary``.
+   The request header names, the ``PartialIntent`` value object, ``partial_intent``, ``is_partial_request``, ``in_layer``, and ``set_partial_vary``.
    ``partial_intent`` parses once and memoises the result on the request, and a request without the ``X-Next-Request`` switch shares one frozen empty intent rather than building a new one.
    ``VARY_HEADERS`` names the headers that change the body under one URL, the switch, the zone list, the merge mode, the asserted version, the boundary, the navigation, the declared layouts, and the prefetch, while the validate and request-id headers stay out because they never change what a shared cache could store.
-   ``set_stream_vary`` adds ``Accept`` to a read that may answer a stream, a stream adds ``Accept`` and ``Accept-Encoding`` itself, and a zone response adds ``X-Next-Origin`` while the active-link pass marks its links against that origin, see :ref:`topics-partial-rendering-reference-vary`.
+   ``set_stream_vary`` adds ``Accept`` to a read that may answer a stream, a stream adds ``Accept`` and ``Accept-Encoding`` itself, and each of them joins its names through ``vary_on`` of ``next.utils``, see :ref:`topics-partial-rendering-reference-vary`.
+   ``in_layer`` answers from the ``origin`` of the intent and marks a safe request with ``X-Next-Origin``, and the zone finish of the router marks it while the active-link pass is on, both through ``mark_vary`` of ``next.requests``, see :ref:`internals-request-lifecycle-vary`.
 
 ``next.partial.zone``.
    The ``{% zone %}`` tag, its ``ZoneOptions``, the ``ZoneNode`` that renders inline, and the ``ZonePartial`` that renders the body alone.

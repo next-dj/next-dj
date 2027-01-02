@@ -37,9 +37,9 @@ from next.pages.loaders import AncestorStamps
 from next.pages.metadata.markers import NOINDEX_DIRECTIVES, Metadata, robots_directives
 from next.pages.metadata.resolve import published_metadata, robots_contents
 from next.permissions.access import declarations
-from next.requests import held_next, next_of
+from next.requests import COOKIE, held_next, next_of, vary_of
 from next.site.headers import ROBOTS_HEADER, reads_robots, stamp_site_robots
-from next.utils import middleware_installed
+from next.utils import middleware_installed, vary_on
 
 
 if TYPE_CHECKING:
@@ -647,16 +647,22 @@ def personal_render(request: HttpRequest | None) -> bool:
     return held is not None and held.personal_render
 
 
-def vary_on_cookie(request: HttpRequest | None) -> None:
-    """Mark the response of `request` as one whose HTML depends on a cookie."""
-    if request is not None:
-        next_of(request).cookie_vary = True
-
-
 def cookie_varies(request: HttpRequest | None) -> bool:
     """Whether the HTML of this response depends on a cookie."""
-    held = held_next(request)
-    return held is not None and held.cookie_vary
+    return COOKIE in vary_of(request)
+
+
+def stamp_vary[R: HttpResponseBase](response: R, request: HttpRequest) -> R:
+    """Name in `Vary` the headers `request` is marked with, a lazy response's later."""
+    if isinstance(response, SimpleTemplateResponse) and not response.is_rendered:
+        response.add_post_render_callback(
+            functools.partial(stamp_vary, request=request)
+        )
+        return response
+    marked = vary_of(request)
+    if marked:
+        vary_on(response, marked)
+    return response
 
 
 def _warn_private(file_path: Path) -> None:
@@ -756,7 +762,7 @@ def _take_back(request: HttpRequest, response: HttpResponseBase) -> None:
     kept = [part for part in directives if _directive(part) not in _REPLACED]
     response["Cache-Control"] = ", ".join(("private", *kept))
     drop_cdn_headers(response)
-    patch_vary_headers(response, ("Cookie",))
+    patch_vary_headers(response, (COOKIE,))
     match = request.resolver_match
     _failures.warn(
         _UNRESOLVED if match is None else match.view_name,
@@ -798,7 +804,7 @@ def _after_render(
     *,
     stamped: bool,
 ) -> None:
-    """Set the robots and `Vary` headers of a lazily rendered response.
+    """Set the status and the robots headers of a lazily rendered response.
 
     A `stamped` one keeps no age if its render failed or showed what a press changes.
     """
@@ -909,7 +915,7 @@ def frame_page_response(
 def _finish(
     response: HttpResponseBase, policy: ResponsePolicy, request: HttpRequest
 ) -> None:
-    """Set the status, the robots headers and the cookie `Vary` of a page response.
+    """Set the status and the robots headers of a page response.
 
     A degraded page is made private last, as the robots header may contain a failure.
     """
@@ -917,8 +923,7 @@ def _finish(
     if status is not None:
         response.status_code = status
     stamp_site_robots(response, request)
-    held = held_next(request)
-    resolved = published_metadata(held)
+    resolved = published_metadata(held_next(request))
     tag = (
         policy.robots
         if resolved is None
@@ -926,8 +931,6 @@ def _finish(
     )
     if tag is not None and reads_robots(response):
         response.headers.setdefault(ROBOTS_HEADER, tag)
-    if held is not None and held.cookie_vary:
-        patch_vary_headers(response, ("Cookie",))
     if degraded():
         never_store(response)
 
@@ -1008,7 +1011,7 @@ __all__ = [
     "robots_tag",
     "settle_shared_cache",
     "shared_render",
+    "stamp_vary",
     "unshare",
-    "vary_on_cookie",
     "zone_policy",
 ]

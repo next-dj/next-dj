@@ -117,6 +117,9 @@ Find the task, and the row names the mechanism and the page that walks through i
    * - Change the patch wire format, or add a patch verb
      - Partial protocol backend under ``PARTIAL_BACKENDS``, or ``register_patch_op``
      - :doc:`/content/topics/partial-rendering/extending`
+   * - Keep the browser history in the shell around a page, such as a native application or an iframe
+     - ``history`` adapter passed to ``Next.navigation.configure()`` in the browser
+     - :ref:`ref-client-history-port`
    * - Carry realtime topics through another store
      - ``BrokerBackend`` subclass under ``REALTIME["BROKER"]``
      - :doc:`/content/howto/write-a-broker-backend`

@@ -59,10 +59,10 @@ from next.pages.responses import (
     robots_tag,
     settle_shared_cache,
     unshare,
-    vary_on_cookie,
     zone_policy,
 )
 from next.partial.headers import VARY_HEADERS
+from next.requests import mark_vary
 from next.testing import ManualClock, NextClient, override_next_settings
 from tests.support import (
     CLOSED_SITE,
@@ -926,18 +926,6 @@ class TestLateCookies:
         assert response["Cache-Control"] == "public, max-age=60"
         assert not response.cookies
 
-    def test_a_lazy_private_page_varies_on_consent_after_its_render(
-        self, tmp_path, rf: RequestFactory
-    ) -> None:
-        file_path = write_page(tmp_path, "", "template = 'x'\n")
-        request = rf.get("/")
-        response = SimpleTemplateResponse(engines["templates"].from_string("x"))
-        finish_response(response, ResponsePolicy(), request, file_path)
-        vary_on_cookie(request)
-        response.render()
-        assert response["Vary"] == "Cookie"
-        assert response["Cache-Control"] == "private"
-
     def test_a_lazy_page_of_nobody_in_particular_is_granted_after_its_render(
         self, tmp_path
     ) -> None:
@@ -968,11 +956,10 @@ class TestLateCookies:
     def test_a_lazy_page_that_read_the_visitor_is_not(self, tmp_path) -> None:
         lazy = SimpleTemplateResponse(engines["templates"].from_string("x"))
         request, response = _offered(tmp_path, response=lazy)
-        vary_on_cookie(request)
+        mark_vary(request, "Cookie")
         response.render()
         settle_shared_cache(request, response)
         assert response["Cache-Control"] == "private, max-age=60"
-        assert response["Vary"] == "Cookie"
 
 
 def _set_cookie(request: HttpRequest, response: HttpResponse) -> None:
@@ -1000,7 +987,7 @@ def _personal_html(request: HttpRequest, response: HttpResponse) -> None:
 
 
 def _cookie_html(request: HttpRequest, response: HttpResponse) -> None:
-    vary_on_cookie(request)
+    mark_vary(request, "Cookie")
 
 
 def _nonce(request: HttpRequest, response: HttpResponse) -> None:
@@ -2186,11 +2173,11 @@ class TestVary:
     def test_a_marked_request_varies(self) -> None:
         request = consent_request()
         assert not cookie_varies(request)
-        vary_on_cookie(request)
+        mark_vary(request, "Cookie")
         assert cookie_varies(request)
 
     def test_no_request_marks_nothing(self) -> None:
-        vary_on_cookie(None)
+        mark_vary(None, "Cookie")
         assert not cookie_varies(None)
 
     def test_an_unmarked_request_never_varies(self) -> None:

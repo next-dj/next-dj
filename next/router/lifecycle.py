@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Final, cast
 from next.conf.router import router_enabled
 from next.intercept import intercepts
 from next.lifecycle import Gate, ResponseSource, Share
-from next.partial.headers import partial_intent, set_partial_vary
+from next.partial.headers import ORIGIN, partial_intent, set_partial_vary
 from next.partial.lifecycle import stream_of
-from next.requests import RequestKind, depth_of, purpose_of
+from next.requests import RequestKind, depth_of, mark_vary, purpose_of
 from next.utils import redirects
 
 from . import navigation
@@ -27,7 +27,6 @@ from .navigation import (
     debug_cut,
     fragment_marking,
     navigation_envelope,
-    origin_vary,
     page_marking,
     refused_foreign,
     refused_prefetch,
@@ -261,9 +260,9 @@ def _zone_marking(call: PageCall, *, marks: bool) -> AbstractContextManager[None
 def _zone_finished(
     call: PageCall, response: HttpResponseBase, *, links: bool
 ) -> HttpResponseBase:
-    """Vary a zone answer on the page the client shows and stamp the directives."""
+    """Mark a zone answer as following the page the client shows, its directives set."""
     if links:
-        origin_vary(response)
+        mark_vary(call.request, ORIGIN)
     return navigation.stamp(response, call.request)
 
 

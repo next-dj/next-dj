@@ -9,7 +9,7 @@ import type { ChunkDeps, Lazy, ScriptsChunk } from "./chunks";
 import type { ConsentChange } from "./consent";
 import { readCsrf } from "./csrf";
 import type { Kernel, Modules } from "./kernel";
-import type { NavigatedDetail, NavigationState } from "./navigation";
+import type { AddressDetail, NavigatedDetail } from "./pages";
 import { ATTR_STREAMED, LOADING, PROTOCOL, fire, scriptNonce } from "./protocol";
 import type { Dispatch, PartialError, RequestKind } from "./protocol";
 import type { Router } from "./router";
@@ -21,7 +21,13 @@ export type NextContext = Readonly<Record<string, unknown>>;
 
 export type { PartialError, PartialErrorKind, RequestKind } from "./protocol";
 
-export type { NavigatedDetail, NavigationAction, NavigationState } from "./navigation";
+export type {
+  AddressDetail,
+  HistoryAdapter,
+  NavigatedDetail,
+  NavigationAction,
+  NavigationState,
+} from "./pages";
 export type { Asset, AssetLoad, BeforeApply, Envelope, FormMeta, Patch } from "./apply";
 export type { ConsentChange } from "./consent";
 export type { ScriptsChunk } from "./chunks";
@@ -81,6 +87,8 @@ export interface NextEventMap {
   };
   "next:toast": { text: string; variant: string; element: Element };
   "next:navigated": NavigatedDetail;
+  // A page moved in place, as a filter moves it, which is often no page view.
+  "next:address": AddressDetail;
   "next:consent": ConsentChange;
   "next:script-loaded": { name: string };
   "next:script-error": { name: string; url: string };
@@ -219,9 +227,8 @@ class Next {
     scripts: () => Next.#scripts.ready(),
   };
 
-  static navigation = {
-    current: (): NavigationState => Next.#runtime.current(),
-  };
+  /** The addresses of the pages on screen and the history they are kept in. */
+  static navigation = Next.#runtime.navigation;
 
   /** The client router, undefined until its bundle has evaluated. */
   static get router(): Router | undefined {

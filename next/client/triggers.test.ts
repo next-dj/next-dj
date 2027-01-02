@@ -16,7 +16,9 @@ import {
   listOps,
   manualPollClock,
   manualVisibility,
+  memoryHistory,
   moreHtml,
+  pagesOf,
   resolved,
   submit,
   triggersOf,
@@ -506,7 +508,11 @@ describe("trigger delegation", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(replaceState).toHaveBeenCalledWith(null, "", `${location.origin}/c/?q=x`);
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ next: 1 }),
+      "",
+      `${location.origin}/c/?q=x`,
+    );
     expect(pushState).not.toHaveBeenCalled();
     replaceState.mockRestore();
     pushState.mockRestore();
@@ -518,37 +524,13 @@ describe("trigger delegation", () => {
       '<form action="/search/?tab=all" data-next-target="r">' +
       '<input name="q" value="x" data-next-trigger="input">' +
       "</form>";
-    const replaced: string[] = [];
-    const { triggers, requests } = makeTriggers({
-      history: { push: () => undefined, replace: (href) => replaced.push(href) },
-    });
+    const { triggers, requests } = makeTriggers();
     detach = triggers.install(document);
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
     expect(requests[0]!.url).toBe(resolved("/search/?q=x"));
-    expect(replaced).toEqual([resolved("/search/?q=x")]);
-  });
-
-  it("leaves the bar still when the page a filter sits on is not the one it shows", () => {
-    window.history.replaceState(null, "", "/c/");
-    document.body.innerHTML =
-      '<form action="/c/" data-next-target="r">' +
-      '<input name="q" value="x" data-next-trigger="input">' +
-      "</form>";
-    const replaced: string[] = [];
-    const rewritten: [Element, string][] = [];
-    const { triggers, requests } = makeTriggers({
-      history: { push: () => undefined, replace: (href) => replaced.push(href) },
-      rewrite: (el, href) => rewritten.push([el, href]) === 0,
-    });
-    detach = triggers.install(document);
-    document
-      .querySelector("input")!
-      .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(rewritten).toEqual([[document.querySelector("form"), resolved("/c/?q=x")]]);
-    expect(replaced).toEqual([]);
-    expect(requests[0]!.url).toBe(resolved("/c/?q=x"));
+    expect(location.href).toBe(resolved("/search/?q=x"));
   });
 
   it("drops the query of an action when the filter form is empty", () => {
@@ -564,24 +546,20 @@ describe("trigger delegation", () => {
     expect(requests[0]!.url).toBe(resolved("/search/"));
   });
 
-  it("syncs the bar through the injected history seam, not window.history", () => {
+  it("moves the page it is given, whose history need not be the one of the browser", () => {
     window.history.replaceState(null, "", "/c/");
     document.body.innerHTML =
       '<form action="/c/" data-next-target="r">' +
       '<input name="q" value="x" data-next-trigger="input">' +
       "</form>";
-    const replaceState = vi.spyOn(window.history, "replaceState");
-    const calls: string[] = [];
-    const { triggers } = makeTriggers({
-      history: { push: () => undefined, replace: (href) => calls.push(href) },
-    });
+    const history = memoryHistory();
+    const { triggers } = makeTriggers({ pages: pagesOf({ history }) });
     detach = triggers.install(document);
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(calls).toEqual([resolved("/c/?q=x")]);
-    expect(replaceState).not.toHaveBeenCalled();
-    replaceState.mockRestore();
+    expect(history.urls()).toEqual([resolved("/c/?q=x")]);
+    expect(location.search).toBe("");
   });
 
   it("falls back to the current path when a filter form has no action", () => {
@@ -1619,19 +1597,6 @@ describe("zone polling", () => {
     detach?.();
   });
 
-  it.each(["https://[::1", "http://exa mple.com/"])(
-    "sends no tick for a zone whose page %j parses as no URL",
-    (page) => {
-      const clock = manualPollClock();
-      document.body.innerHTML = '<div data-next-zone="t" data-next-poll="5000"></div>';
-      const { triggers, requests } = makeTriggers({ clock, pageUrl: () => page });
-      detach = triggers.install(document);
-      triggers.scan(document.body);
-      clock.tick();
-      expect(requests).toHaveLength(0);
-    },
-  );
-
   it("re-GETs a polling zone on each tick", () => {
     const clock = manualPollClock();
     document.body.innerHTML = '<div data-next-zone="t" data-next-poll="5000"></div>';
@@ -1741,10 +1706,10 @@ describe("zone polling", () => {
       '<div data-next-zone="a" data-next-poll="5000"></div>' +
       '<dialog data-next-dialog="layer:1">' +
       '<div data-next-zone="b" data-next-poll="5000"></div></dialog>';
-    const { triggers, requests } = makeTriggers({
-      clock,
-      pageUrl: (el) => (el.closest("dialog") ? "/layer/" : "/host/"),
-    });
+    window.history.replaceState(null, "", "/host/#top");
+    const pages = pagesOf();
+    pages.open(document.querySelector("dialog")!, resolved("/layer/"));
+    const { triggers, requests } = makeTriggers({ clock, pages });
     detach = triggers.install(document);
     triggers.scan(document.body);
     clock.tick();
@@ -2040,16 +2005,6 @@ describe("zone polling", () => {
     observer.reveal();
     expect(requests).toHaveLength(1);
     expect(requests[0]!.zone).toBe("late");
-  });
-
-  it("polls the URL answered by the pageUrl dep, not the address bar", () => {
-    const clock = manualPollClock();
-    document.body.innerHTML = '<div data-next-zone="t" data-next-poll="5000"></div>';
-    const { triggers, requests } = makeTriggers({ clock, pageUrl: () => "/host/" });
-    detach = triggers.install(document);
-    triggers.scan(document.body);
-    clock.tick();
-    expect(requests[0]!.url).toBe(resolved("/host/"));
   });
 
   it("ignores a hand-written duration literal under the strict grammar", () => {

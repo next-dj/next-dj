@@ -73,10 +73,14 @@ def _post_step_unacknowledged(next_client, step: str, data: dict[str, str]):
     )
 
 
-def _post_step_partial(next_client, step: str, data: dict[str, str]):
+def _post_step_partial(next_client, step: str, data: dict[str, str], **headers):
     payload = {**data, "policy_acknowledged": "on"}
     return next_client.post_action(
-        WIZARD_ACTION, payload, origin=f"/request/{step}/", partial="access-wizard"
+        WIZARD_ACTION,
+        payload,
+        origin=f"/request/{step}/",
+        partial="access-wizard",
+        **headers,
     )
 
 
@@ -1291,7 +1295,9 @@ class TestModalWizardFlagship:
         response = _post_step_partial(next_client, "identity", IDENTITY)
         assert response.status_code == 200
         envelope = envelope_of(response)
-        assert envelope.op_verbs() == ["morph"]
+        assert envelope.op_verbs() == ["morph", "url"]
+        assert envelope.ops[1]["href"] == "/request/scope/"
+        assert envelope.ops[1]["action"] == "push"
         assert envelope.zone_targets() == ["access-wizard"]
         html = envelope.html_for_zone("access-wizard")
         assert 'data-step-section="scope" data-state="active"' in html
@@ -1301,7 +1307,9 @@ class TestModalWizardFlagship:
     ) -> None:
         _post_step_partial(next_client, "identity", IDENTITY)
         _post_step_partial(next_client, "scope", SCOPE)
-        response = _post_step_partial(next_client, "approval", APPROVAL)
+        response = _post_step_partial(
+            next_client, "approval", APPROVAL, HTTP_X_NEXT_ORIGIN="/"
+        )
         assert response.status_code == 200
         ar = AccessRequest.objects.get()
         envelope = envelope_of(response)
@@ -1311,6 +1319,17 @@ class TestModalWizardFlagship:
         toast = envelope.toasts()[0]
         assert toast["variant"] == "success"
         assert toast["text"] == "Access request submitted"
+
+    def test_final_step_on_the_standalone_page_opens_the_trail(
+        self, next_client
+    ) -> None:
+        _post_step_partial(next_client, "identity", IDENTITY)
+        _post_step_partial(next_client, "scope", SCOPE)
+        response = _post_step_partial(next_client, "approval", APPROVAL)
+        ar = AccessRequest.objects.get()
+        envelope = envelope_of(response)
+        assert envelope.op_verbs() == ["visit", "toast"]
+        assert envelope.ops[0]["href"] == f"/request/{ar.pk}/audit/?just=1"
 
     def test_accept_re_get_morphs_the_request_list_with_the_new_row(
         self, next_client

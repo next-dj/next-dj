@@ -1,6 +1,7 @@
 import re
 import threading
 from collections.abc import Iterator
+from typing import ClassVar
 
 import pytest
 from asgiref.sync import async_to_sync
@@ -23,8 +24,10 @@ from next.requests import (
     depth_of,
     held_next,
     mark_purpose,
+    mark_vary,
     next_of,
     purpose_of,
+    vary_of,
 )
 from next.router import router_cleared
 from next.testing import AsyncNextClient, NextClient, capture_signals
@@ -55,7 +58,6 @@ _FLAGS = (
     "reused_render",
     "fresh_render",
     "personal_render",
-    "cookie_vary",
     "session_ended",
 )
 
@@ -90,6 +92,8 @@ class TestNamespace:
                 assert held is False, name
             elif name == "signings":
                 assert held == 0, name
+            elif name == "vary":
+                assert held == (), name
             else:
                 assert held is None, name
 
@@ -144,19 +148,35 @@ class TestAdopt:
 
     def test_a_set_flag_and_a_minted_nonce_come_back(self) -> None:
         space, visit = RequestNext(), RequestNext()
-        visit.personal_render = visit.fresh_render = visit.cookie_vary = True
+        visit.personal_render = visit.fresh_render = True
         visit.nonce = "visit-nonce"
         space.adopt(visit)
-        assert (space.personal_render, space.cookie_vary) == (True, True)
-        assert space.fresh_render
+        assert (space.personal_render, space.fresh_render) == (True, True)
         assert space.nonce == "visit-nonce"
+
+    @pytest.mark.parametrize(
+        ("held", "read", "kept"),
+        [
+            pytest.param((), (), (), id="none"),
+            pytest.param((), ("Cookie",), ("Cookie",), id="of-the-visit"),
+            pytest.param(("Cookie",), (), ("Cookie",), id="of-the-parent"),
+            pytest.param(("A",), ("A", "B"), ("A", "B"), id="both"),
+        ],
+    )
+    def test_the_headers_a_visit_read_join_those_of_the_parent(
+        self, held: tuple[str, ...], read: tuple[str, ...], kept: tuple[str, ...]
+    ) -> None:
+        space, visit = RequestNext(), RequestNext()
+        space.vary, visit.vary = held, read
+        space.adopt(visit)
+        assert space.vary == kept
 
     def test_an_unset_flag_or_nonce_keeps_the_parent(self) -> None:
         space, visit = RequestNext(), RequestNext()
-        space.personal_render = space.cookie_vary = True
+        space.personal_render = True
         space.nonce = "kept"
         space.adopt(visit)
-        assert (space.personal_render, space.cookie_vary) == (True, True)
+        assert space.personal_render is True
         assert space.nonce == "kept"
 
     def test_a_none_nonce_is_a_memo_and_comes_back(self) -> None:
@@ -175,6 +195,54 @@ class TestAdopt:
             False,
             None,
         )
+
+
+class _Halting(str):
+    """A header name whose hash waits for the mark of another thread."""
+
+    __slots__ = ()
+    reached: ClassVar[threading.Event]
+    other: ClassVar[threading.Event]
+
+    def __hash__(self) -> int:
+        self.reached.set()
+        self.other.wait(0.2)
+        return super().__hash__()
+
+
+class TestMarkVary:
+    """A mark names a request header the response of the request varies on."""
+
+    @pytest.mark.parametrize(
+        ("read", "named"),
+        [
+            pytest.param((), (), id="nothing"),
+            pytest.param(("Cookie",), ("Cookie",), id="one"),
+            pytest.param(("Cookie", "Cookie"), ("Cookie",), id="one-twice"),
+            pytest.param(("Cookie", "X-A"), ("Cookie", "X-A"), id="two"),
+        ],
+    )
+    def test_each_header_is_named_once(
+        self, rf: RequestFactory, read: tuple[str, ...], named: tuple[str, ...]
+    ) -> None:
+        request = rf.get("/")
+        for header in read:
+            mark_vary(request, header)
+        assert vary_of(request) == named
+
+    def test_no_request_has_no_mark(self) -> None:
+        assert vary_of(None) == ()
+
+    def test_two_threads_marking_at_once_both_stay(self, rf: RequestFactory) -> None:
+        request = rf.get("/")
+        _Halting.reached, _Halting.other = threading.Event(), threading.Event()
+        slow = threading.Thread(target=mark_vary, args=(request, _Halting("X-A")))
+        slow.start()
+        assert _Halting.reached.wait(5)
+        mark_vary(request, "Cookie")
+        _Halting.other.set()
+        slow.join(5)
+        assert set(vary_of(request)) == {"X-A", "Cookie"}
 
 
 class TestNextOf:

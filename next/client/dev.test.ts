@@ -42,6 +42,23 @@ it("warns about a malformed $csrf payload the runtime ignored, once", () => {
   expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("$csrf"));
 });
 
+it.each([
+  ['<a href="/x/" data-next-layer="x" data-next-history="off"></a>', []],
+  [
+    '<a href="/x/" data-next-layer="x" data-next-history="push"></a>',
+    ['data-next-history="push" is not a recognised value'],
+  ],
+  // A script may hand any element to layers.open as the opener.
+  ['<button data-next-history="off"></button>', []],
+])("warns about the history mark %s the runtime ignores", (html, messages) => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  document.body.innerHTML = html;
+  createDiagnostics().attrs(document);
+  expect(warn.mock.calls).toEqual(
+    messages.map((message) => [expect.stringContaining(message)]),
+  );
+});
+
 // Last in the file, since it replaces the runtime the cases above used.
 it("warns once when a stalled copy of the chunk evaluates after its retry", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

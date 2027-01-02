@@ -607,7 +607,8 @@ The form page is the page that rendered the form, which the posted ``_next_form_
 It decides the access of the origin, the re-render of an invalid form, the URL kwargs of ``get_initial``, the wizard step page, and the base of a relative ``Location``.
 The return page is the page the user stands on, the host a layer names in ``X-Next-Origin`` on a POST fired inside it, and the form page on any other POST.
 A POST to the URL of a page outside the protocol reads no ``X-Next-Origin``, see :ref:`ref-pages-protocol`.
-It decides only where the user goes back to, and it never takes part in access.
+The return page decides only where the user goes back to, and it never takes part in access.
+A handler that answers a layer and a page differently asks ``next.partial.in_layer`` rather than comparing the two, see :ref:`ref-partial-in-layer`.
 
 .. list-table::
    :header-rows: 1

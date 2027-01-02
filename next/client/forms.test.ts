@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FormsDeps } from "./forms";
-import { SUBMITS, SUBMIT_PAGE, formsOf, resolved, submit } from "./test-doubles";
+import {
+  SUBMITS,
+  SUBMIT_PAGE,
+  formsOf,
+  pagesOf,
+  resolved,
+  submit,
+} from "./test-doubles";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -53,14 +60,10 @@ it("sends no debounced filter of a form that left the page while it waited", () 
   document.body.innerHTML =
     '<form action="/products/" data-next-target="grid" data-next-debounce="300">' +
     '<input name="q" data-next-trigger="input"></form>';
-  const replace = vi.fn();
+  const pages = pagesOf();
+  const move = vi.spyOn(pages, "move");
   const fetch = vi.fn();
-  const forms = formsOf({
-    fetch,
-    abort: vi.fn(),
-    history: { push: vi.fn(), replace },
-  });
-  const detach = forms.install(document);
+  const detach = formsOf({ fetch, abort: vi.fn(), pages }).install(document);
   const input = document.querySelector("input")!;
   input.value = "abc";
   input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -68,7 +71,7 @@ it("sends no debounced filter of a form that left the page while it waited", () 
   history.replaceState(null, "", "/about/");
   vi.advanceTimersByTime(300);
   detach();
-  expect(replace).not.toHaveBeenCalled();
+  expect(move).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
   expect(location.pathname).toBe("/about/");
 });
@@ -145,22 +148,25 @@ it("leaves the address of another page alone for a form that outlived its own", 
   });
 });
 
-it("writes the address of the page that owns the form, a layer over another page", () => {
+it.each([
+  ["moves the page of the form", "/sheet/", "/sheet/?old=1", "/sheet/?q=", "/list/"],
+  ["moves none where it has no address", "/list/", undefined, "/list/", "/list/"],
+])("%s, a layer over another page", (_name, action, url, layer, host) => {
   history.replaceState(null, "", "/list/");
   document.body.innerHTML =
-    '<form action="/sheet/" data-next-target="rows">' +
-    '<input name="q" data-next-trigger="input"></form>';
-  const replace = vi.fn();
-  const forms = formsOf({
-    fetch: vi.fn(),
-    abort: vi.fn(),
-    history: { push: vi.fn(), replace },
-    pageUrl: () => "/sheet/?old=1",
-  });
-  const detach = forms.install(document);
+    `<dialog open data-next-dialog="layer:1"><form action="${action}" ` +
+    'data-next-target="rows"><input name="q" data-next-trigger="input"></form></dialog>';
+  const pages = pagesOf();
+  const dialog = document.querySelector("dialog")!;
+  pages.open(dialog, url === undefined ? url : resolved(url));
+  const fetch = vi.fn();
+  const detach = formsOf({ fetch, abort: vi.fn(), pages }).install(document);
   document.querySelector("input")!.dispatchEvent(new Event("input", { bubbles: true }));
   detach();
-  expect(replace).toHaveBeenCalledWith(resolved("/sheet/?q="));
+  expect(fetch).toHaveBeenCalledWith(
+    expect.objectContaining({ url: resolved(`${action}?q=`) }),
+  );
+  expect([pages.pathFor(dialog), pages.pathFor(document.body)]).toEqual([layer, host]);
 });
 
 it.each([
@@ -174,13 +180,7 @@ it.each([
       `<form action="${action}" data-next-target="list">` +
       '<input name="q" value="a" data-next-trigger="input"></form>';
     const fetch = vi.fn();
-    const replace = vi.fn();
-    const forms = formsOf({
-      fetch,
-      abort: vi.fn(),
-      history: { push: vi.fn(), replace },
-    });
-    const detach = forms.install(document);
+    const detach = formsOf({ fetch, abort: vi.fn() }).install(document);
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
@@ -191,7 +191,6 @@ it.each([
       from: document.querySelector("form"),
       turn: "zone",
     });
-    expect(replace).not.toHaveBeenCalled();
     expect(location.pathname + location.search).toBe("/list/");
   },
 );
@@ -218,19 +217,15 @@ describe("the submit of a filter form", () => {
   const FIELD = '<input name="q" value="a"></form>';
 
   // Puts a form on /list/ and logs what the runtime does for it, in order.
-  function page(markup: string, over: Partial<FormsDeps> = {}) {
+  function page(markup: string) {
     history.replaceState(null, "", SUBMIT_PAGE);
     document.body.innerHTML = markup;
     const log: string[] = [];
     const fetch = vi.fn<FormsDeps["fetch"]>(() => log.push("fetch"));
-    const replace = vi.fn();
-    const forms = formsOf({
-      fetch,
-      abort: () => log.push("abort"),
-      history: { push: vi.fn(), replace },
-      ...over,
-    });
-    return { fetch, log, replace, detach: forms.install(document) };
+    const pages = pagesOf();
+    const move = vi.spyOn(pages, "move");
+    const forms = formsOf({ fetch, abort: () => log.push("abort"), pages });
+    return { fetch, log, move, detach: forms.install(document) };
   }
 
   // Submits the form on the page by its button, or by Enter where it has none.
@@ -245,13 +240,14 @@ describe("the submit of a filter form", () => {
   it.each(SUBMITS)(
     "takes only its own of the submits, %s is of the %s",
     (_name, owner, markup, url) => {
-      const { fetch, replace, detach } = page(markup);
+      const { fetch, move, detach } = page(markup);
       const taken = press();
       detach();
       const sent = owner === "forms" ? [resolved(url!)] : [];
       expect(taken).toBe(owner === "forms");
       expect(fetch.mock.calls.map(([request]) => request.url)).toEqual(sent);
-      expect(replace.mock.calls.map(([href]) => href as string)).toEqual(sent);
+      expect(move.mock.calls.map(([, href]) => href)).toEqual(sent);
+      for (const [, , action] of move.mock.calls) expect(action).toBe("replace");
     },
   );
 
@@ -311,7 +307,8 @@ describe("the submit of a filter form", () => {
   });
 
   it("is not taken once the page of the form is off the screen", () => {
-    const { fetch, detach } = page(TRIGGERED + FIELD, { pageUrl: () => "/about/" });
+    const { fetch, detach } = page(TRIGGERED + FIELD);
+    history.replaceState(null, "", "/about/");
     expect(press()).toBe(false);
     detach();
     expect(fetch).not.toHaveBeenCalled();

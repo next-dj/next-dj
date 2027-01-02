@@ -60,7 +60,7 @@ RELOAD_CHUNK_STATIC_PATH: Final = "next/next.reload.min.js"
 """The zone and layer skeletons, declared by a page holding a zone or a layer link."""
 
 MORE_CHUNK_STATIC_PATH: Final = "next/next.more.min.js"
-"""The `{% more %}` URL sync and pruning, declared by a page holding such a link."""
+"""The `{% more %}` URL sync and pruning, fetched once a page holds such a link."""
 
 ROUTER_CHUNK_STATIC_PATH: Final = "next/next.router.min.js"
 """The client router with its history, declared by every routed document."""
@@ -78,18 +78,11 @@ BOUNDARIES_CHUNK_KEY: Final = "boundaries"
 """The need of a page that streams, holds a client trip or offers a boundary retry."""
 
 RELOAD_CHUNK_KEY: Final = "reload"
-MORE_CHUNK_KEY: Final = "more"
 ROUTER_CHUNK_KEY: Final = "router"
 INTENT_CHUNK_KEY: Final = "intent"
 
 DECLARED_CHUNK_KEYS: Final = frozenset(
-    {
-        BOUNDARIES_CHUNK_KEY,
-        RELOAD_CHUNK_KEY,
-        MORE_CHUNK_KEY,
-        ROUTER_CHUNK_KEY,
-        INTENT_CHUNK_KEY,
-    }
+    {BOUNDARIES_CHUNK_KEY, RELOAD_CHUNK_KEY, ROUTER_CHUNK_KEY, INTENT_CHUNK_KEY}
 )
 """The needs a page names by script tag or in `$router`, never in `$chunks`."""
 
@@ -102,10 +95,10 @@ CHUNK_STATIC_PATHS: Final[Mapping[str, str]] = MappingProxyType(
         "zones": ZONES_CHUNK_STATIC_PATH,
         "forms": FORMS_CHUNK_STATIC_PATH,
         "layers": LAYERS_CHUNK_STATIC_PATH,
+        "more": MORE_CHUNK_STATIC_PATH,
         DEV_CHUNK_KEY: DEV_CHUNK_STATIC_PATH,
         BOUNDARIES_CHUNK_KEY: BOUNDARIES_CHUNK_STATIC_PATH,
         RELOAD_CHUNK_KEY: RELOAD_CHUNK_STATIC_PATH,
-        MORE_CHUNK_KEY: MORE_CHUNK_STATIC_PATH,
         ROUTER_CHUNK_KEY: ROUTER_CHUNK_STATIC_PATH,
         INTENT_CHUNK_KEY: INTENT_CHUNK_STATIC_PATH,
     }

@@ -21,14 +21,70 @@ A refresh or a shared link resolves that URL as its own standalone page through 
 By default the client router takes a plain link to an intercepted page to the target page, so an intercept opens over the current view only from a ``data-next-layer`` link, see :ref:`topics-file-router-intercepts`.
 ``ROUTER["INTERCEPT"] = "links"`` opens the layer for every plain link the router owns as well, the way Next.js applies intercepting routes, see :ref:`topics-router-intercept`.
 
-A single ``popstate`` handler closes the layer whose pushed URL the browser moved past.
-A layer whose push the browser refused has no history entry, so Back leaves it open.
-The URL is pushed as the modal opens, so Back closes it even while its body is still loading.
-A layer whose body fails to load, or that closes before the body arrives, replaces the URL back to the page underneath.
-
 ``data-next-confirm`` and ``data-next-layer`` combine on one link, and the confirm always asks first.
 A cancelled confirm leaves the layer closed, and an accepted one opens it.
 The same gate fronts every click-driven trigger, such as a pagination merge, see :ref:`internals-client-runtime-click-order`.
+
+.. _topics-partial-rendering-layers-history:
+
+The address and the history of a layer
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Every page on screen has an address of its own, the base page and each layer opened with an ``href``.
+The address bar shows the topmost one that has a history entry, and ``Next.navigation.current(el)`` answers the address of any of them, see :doc:`/content/ref/client-extras`.
+The polls, the refreshes, and the forms of a page go to its own address, whichever page the address bar shows.
+A filter or a batch of ``{% more url= %}`` on the page beneath an open layer moves the address of that page at once, and the address bar shows it as soon as the layer above gives it back.
+
+A layer gets its history entry as it opens, so Back closes it even while its body is still loading.
+Back closes a layer over a page of the same address too, and two layers opened at one address close one Back at a time.
+Two openers of one address open two layers, also while the body of the first is still loading, and a second click on the same opener is the one that is dropped.
+The page beneath stays as it is, and nothing is requested.
+A layer that closes another way, such as by Escape or by ``layer_close``, gives its entry to the page beneath, so the next Back stays on that page.
+When a filter or a batch has moved that page under the layer meanwhile, the next Back fetches it at the address it had before.
+A page lands under an open layer when Back was still loading it as the layer opened, or when a navigation was loading it as a script or the server opened the layer.
+A click on a layer link drops a navigation on its way instead, see :ref:`topics-router-browser-leads`.
+Back from the layer keeps the page that landed on screen, a page of a navigation gets its own entry there, and the next Back goes to the page before it.
+Forward onto the address of a layer that Back has closed opens that address as a page.
+
+``data-next-history="off"`` on the link keeps its layer out of the history, a fit for a picker inside a form, whose choice belongs neither in Back nor in a shared link.
+
+.. code-block:: jinja
+   :caption: teams/pages/new/template.djx
+
+   <a href="/people/" data-next-layer="people" data-next-history="off">Choose a person</a>
+
+Such a layer still knows its address, so its zones, filters, and forms work as in any other, while the address bar stays on the page beneath and no page view is announced.
+Back leaves that page and closes the layer on the way.
+A layer whose entry the browser refuses to write behaves the same, and ``partial:error`` of kind ``op`` reports the refusal.
+``off`` is the one value, and a dev console warning reports any other.
+The attribute counts on the opener of a layer, a ``data-next-layer`` link or the element a script gives to ``Next.partial.layers.open``.
+
+.. _topics-partial-rendering-layers-steps:
+
+Steps inside a layer
+~~~~~~~~~~~~~~~~~~~~
+
+A request from a layer whose answer pushes an address moves the layer to another step.
+``push_url`` and ``morph_url`` push one, and so does a wizard that advances with ``Meta.push_steps`` on.
+A step is a history entry, and Back and Forward between the steps keep the layer open.
+The push adds the entry only while the address bar shows the layer.
+A layer without an entry, such as one under ``data-next-history="off"``, and a layer under another one that has an entry change their address and add no step.
+
+- The runtime fetches the zone of the layer at the address of the step.
+  The step on screen stays until the answer lands, and a further Back or Forward drops the request on its way.
+  The loading content of a ``reload="loading"`` zone never replaces a part that holds the focus, and a layer moves the focus to its heading or its first control.
+  A step with either therefore keeps the part around it on screen, while the parts that do not hold the focus show their loading content, see :doc:`zones`.
+- The content of the layer is replaced, not morphed, so a text typed in a step and not sent is lost.
+  A wizard fills the step from its stored draft, see :doc:`/content/topics/forms/wizard`.
+- Back from the first step closes the layer and requests nothing.
+- ``replace_url``, a filter, and a batch of ``{% more %}`` under either ``url=`` mode change the address of the step and add none.
+
+A step the server refuses or fails to answer closes the layer with the reason ``refused``, and the page beneath is shown.
+A step answered with a redirect closes the layer the same way and opens the target as a document.
+The ``409`` of another release loads the address of the step as a document.
+
+The entries of the earlier steps stay in the history once the layer has closed, by Escape as well as by the last step of a wizard.
+Back then opens those steps one by one as pages of their own.
 
 Opening another page's zone over its own URL
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -58,12 +114,12 @@ A reload renders the real target page with its own head, Back closes the layer, 
 The modal title comes from the intercept page.
 The zone response carries one ``meta`` patch with the metadata of the target folded under that of the intercept page, the title, the description, the canonical link, and the robots meta, and a key both leave out removes its tag.
 The request is the honest target GET, so a self canonical names the target URL.
-The layer restores the host head on close, see `Titles under a layer`_.
+The head of the host is back once the layer closes, see `Titles under a layer`_.
 A metadata callable that fails is logged, the patch is left out, and the zone still answers 200.
 A zone GET served by the target itself carries no ``meta`` patch.
 
 A request from inside the modal runs the same selection and the joined rule every time.
-A refresh, a poll, a stream, and a pagination link GET the layer URL, or the href of the pagination link, with ``X-Next-Zone`` only.
+A refresh, a poll, and a pagination link GET the layer URL, or the href of the pagination link, and the ``X-Next-Zone`` of the request makes the selection, while ``X-Next-Origin`` names the host and takes no part in it.
 A pagination href is therefore rendered on the target path, and a query string is fine.
 A nested zone of the intercept page is selected like its outer zone.
 An object permission on the intercept reads the URL kwargs of the target.
@@ -127,9 +183,10 @@ The layer shows the template in its container once ``data-next-delay`` on the li
 The answer replaces it, and the container stays busy until then.
 A ``refresh`` of the zone waits for that answer.
 A ``5xx``, a timeout, or a lost connection leaves the layer open with an empty container.
-A refused body, such as a ``403`` or a ``404``, loads the page of the link as a document, where the visitor meets the refusal.
+A refused body, such as a ``403`` or a ``404``, closes the layer with the reason ``refused`` and loads the page of the link as a document, where the visitor meets the refusal.
+Back from that document returns to the page beneath.
 
-The layer closes with the reason ``refused`` in the cases below, and the page beneath stays as it was.
+The layer closes with the same reason in the cases below, and the page beneath stays as it was.
 
 - The server answers ``429`` without an envelope.
 - The server refuses a layer opened without a link, such as one the server opens, with any other ``4xx`` than the ``409`` of another release.
@@ -203,7 +260,8 @@ A browser gesture and a control in the markup dismiss a layer through the same p
    * - A click on an element carrying ``data-next-dismiss`` inside the layer
      - The value of the attribute, or ``dialog`` when it is empty.
 
-A layer a refusal leaves without a body closes by itself with the reason ``refused``, see `Before the answer arrives`_.
+Back closes a layer with the reason ``popstate``, see `The address and the history of a layer`_.
+A layer a refusal leaves without a body closes by itself with the reason ``refused``, see `Before the answer arrives`_, and so does one whose earlier step does not come back, see `Steps inside a layer`_.
 
 ``data-next-dismiss`` closes the layer that holds the control without a ``<form>`` around it.
 CSS frameworks that position the close button as a direct child of the modal header break once a ``<form>`` wraps that button, and the attribute keeps the markup as the framework expects it.
@@ -299,9 +357,10 @@ Otherwise the zone renders without the attribute, and the ``next.partial.zone`` 
 Titles under a layer
 --------------------
 
-Every layer keeps the head underneath it, the title, the description, the canonical link, and the robots meta.
-It restores them when it closes, whichever way it closes, by accept, dismiss, Back, or reset.
+Every page on screen keeps a head of its own, the title, the description, the canonical link, and the robots meta.
+The document shows each tag from the topmost page that sets it, so a layer that closes, by accept, dismiss, or Back, brings back the tags of the page beneath.
 A ``meta`` patch syncs the head of the page whose envelope carried it.
+A tag a page script writes, ``document.title`` included, belongs to the topmost page on screen, an empty layer included, and goes as that layer closes.
 
 Which page a title belongs to decides how long it lasts.
 
@@ -315,18 +374,17 @@ Which page a title belongs to decides how long it lasts.
        The ``meta`` patch of an intercept page is included, see `Opening another page's zone over its own URL`_.
      - Lasts as long as the layer.
    * - The host page or a lower layer, through a poll of the base page or a stream the host subscribed.
-     - Becomes the title the covering layer restores, so the newest title of the page underneath survives the close.
+     - Belongs to the page underneath, so its newest title is shown once the covering layers close.
        It shows at once when the covering layers set no title of their own.
        Otherwise the layer title stays in the tab until they close.
 
-With nested layers each one restores the newest title of the layer below it.
-
 A mutation counts as the page its form sits in.
-That is the host page for a form outside every layer or inside a layer that pushed no URL, and the layer's own page for a form inside a layer that did.
-A programmatic ``Next.partial.apply()`` carries no page, so its title counts as the top layer's.
+That is the host page for a form outside every layer, and the layer itself for a form inside one, an empty layer the server opened and filled included.
+A programmatic ``Next.partial.apply()`` carries no page, so its title belongs to the topmost page on screen, an empty layer included.
 A stream counts as the page that holds its container.
 
-An envelope that also changes the URL titles the top layer, or the base page with no layer open.
+An envelope that also changes the URL gives its title to the page it moves.
+That is the page of the request, the page beneath for a layer without an address, and the top page, the topmost one that has an address, once its ``layer.close`` has closed the layer it came from.
 Any other title applies while a page on screen is at the address it belongs to, the URL of a GET or the address its page had as the mutation left.
 Otherwise it is dropped, such as the title of an older GET after a filter in the layer has moved its address.
 
@@ -393,8 +451,9 @@ Both load a page zone into a layer.
 Foreign-zone authorization
 --------------------------
 
-The layer runtime sends ``X-Next-Origin`` with the host page on the modal body fetch and a mutation fired inside the layer.
-On the mutation a handler reads the host back through ``return_path(request)`` and passes it to ``morph(zone=, page=)``, which takes the query string and the URL kwargs of the host from that URL, see :doc:`/content/topics/partial-rendering/done-choreographies`.
+The layer runtime sends ``X-Next-Origin`` with the address of the page under the layer on the requests fired inside it, the fetch of its body, a poll, a batch, and a mutation alike.
+The connection of a ``data-next-stream`` container and a script request without ``from`` carry no such header.
+On a mutation a handler reads the host back through ``return_path(request)`` and passes it to ``morph(zone=, page=)``, which takes the query string and the URL kwargs of the host from that URL, see :doc:`/content/topics/partial-rendering/done-choreographies`.
 ``morph(zone=)`` always renders against the posted form origin and ignores the header.
 The server authorizes the page behind every zone render whose own view did not run, the one the handler names and the one the posted form origin names alike, raising ``ForeignPageNotAuthorizedError`` when that page may not be rendered for the requester.
 This keeps a page-addressed render in a response from reaching a zone the requester has no claim on.
@@ -416,13 +475,13 @@ Once the layer is closed the answer leaves both out, even when the page beneath 
 A handler that updates the zone of that name on the page beneath calls ``layer_close`` before the ``morph``.
 
 A POST names two pages, the form page that rendered the form and the return page the user stands on, see :doc:`/content/ref/forms`.
-The runtime stamps ``X-Next-Origin`` on a POST only for a form submitted inside a layer or a script's mutation whose ``from`` sits in one, and ``return_path(request)`` answers that host, query string included.
-Every other POST returns to its form page, a submission outside every layer, a request without the runtime, and an inline validation request inside a layer alike.
+On a POST fired inside a layer, by a form or by a script's mutation whose ``from`` sits in one, ``return_path(request)`` answers the host ``X-Next-Origin`` names, query string included.
+Every other POST returns to its form page, a submission outside every layer and a request without the runtime alike.
 ``redirect_back`` and the default ``on_valid`` of a form send the user to the return page, so a valid submission inside a layer lands back on the host as a ``visit``, which reloads the host and closes every layer.
 
 A form that renders both inside a layer and on its own page and answers without a reload needs two answers.
 Inside the layer the handler closes it and shows a toast, while on the standalone page there is no layer to close and ``layer_close`` does nothing.
-A return page other than the form page tells the two apart.
+``next.partial.in_layer(request)`` tells the two apart, see :ref:`ref-partial-in-layer`.
 
 .. code-block:: python
    :caption: records/page.py
@@ -433,16 +492,14 @@ A return page other than the form page tells the two apart.
    from records.models import Record
 
    from next import action
-   from next.forms import form_origin, return_path
-   from next.partial import Patches
+   from next.partial import Patches, in_layer
 
    @action("archive_record")
    def archive_record(request: HttpRequest) -> HttpResponse:
        """Archive the record, closing the layer it was opened in."""
        pk = int(request.POST["record_id"])
        Record.objects.filter(pk=pk).update(archived=True)
-       origin = form_origin(request)
-       if origin is not None and return_path(request) != origin.origin:
+       if in_layer(request):
            return (
                Patches(request)
                .layer_close(result={"id": pk})

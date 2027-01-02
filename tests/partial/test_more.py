@@ -7,12 +7,9 @@ from django.core.paginator import Paginator
 from django.template import Context, Engine, Template, TemplateSyntaxError
 from django.test import RequestFactory, override_settings
 
-from next.assets import AssetCollector
-from next.assets.runtime import BUNDLE_NOTE
 from next.partial import KeysetPager, NumberPager, Patches, Window
 from next.partial.more import next_page, page_href, previous_page
 from next.partial.zone import ZoneNode, render_zone_body, render_zone_standalone
-from next.seeding import COLLECTOR_KEY
 from next.testing import NextClient, envelope_of
 from tests.support import partial_request, routed, write_page
 from tests.support.access import PAGE_HEAD
@@ -345,6 +342,12 @@ class TestWindowValues:
         out = _render(WINDOW_TAG, rows=rows)
         assert 'data-next-back="1&quot;" data-next-backs="&lt;a&gt;"' in out
 
+    def test_a_window_without_a_back_token_names_none(self) -> None:
+        out = _render(WINDOW_TAG, rows=Window(rows=[], param="page", next="2"))
+        assert 'href="?page=2"' in out
+        assert "data-next-prune" in out
+        assert "data-next-back" not in out
+
 
 class TestPruneNeedsAWindow:
     """`prune=` with a raw token raises loudly and is dropped otherwise."""
@@ -489,50 +492,29 @@ def _feed(options: str) -> str:
     )
 
 
-def _collector() -> AssetCollector:
-    return AssetCollector(bundle_url=lambda name: f"/static/next/next.{name}.min.js")
+@pytest.mark.django_db()
+@pytest.mark.parametrize("options", [" prune=10", ' url="replace"', ""])
+class TestMoreChunk:
+    """The runtime fetches the chunk of the links itself, so no link declares it."""
 
+    LAYOUT = "<body>{% template %}{% collect_scripts %}</body>"
 
-class TestMoreBundleNeed:
-    """Only a link keeping its window with `prune=` or `url=` needs the bundle."""
-
-    @pytest.mark.parametrize(
-        ("options", "value", "needs"),
-        [
-            pytest.param(" prune=10", Window([], "page", "2"), [MORE_URL], id="prune"),
-            pytest.param(' url="replace"', 2, [MORE_URL], id="url"),
-            pytest.param(" prune=10", 2, [], id="raw-prune-dropped"),
-            pytest.param("", Window([], "page", "2"), [], id="plain"),
-        ],
-    )
-    def test_a_page_render_records_the_need(
-        self, options: str, value: object, needs: list[str]
+    def test_a_page_lists_it_and_writes_no_tag(
+        self, tmp_path: Path, options: str
     ) -> None:
-        collector = _collector()
-        _render(_feed(options), n=value, **{COLLECTOR_KEY: collector})
-        assert list(collector.notes(BUNDLE_NOTE)) == needs
+        (tmp_path / "layout.djx").write_text(self.LAYOUT)
+        write_page(tmp_path, "feed", FEED_SOURCE, body=_feed(options))
+        with routed(tmp_path):
+            html = NextClient().get("/feed/").content.decode()
+        assert f'"more":"{MORE_URL}"' in html
+        assert f'src="{MORE_URL}"' not in html
 
-    def test_the_end_of_the_list_needs_none(self) -> None:
-        collector = _collector()
-        _render(_feed(" prune=10"), n=Window([], "page"), **{COLLECTOR_KEY: collector})
-        assert list(collector.notes(BUNDLE_NOTE)) == []
-
-    @pytest.mark.django_db()
-    @pytest.mark.parametrize(
-        ("options", "listed"),
-        [
-            pytest.param(" prune=10", True, id="windowed"),
-            pytest.param("", False, id="plain"),
-        ],
-    )
-    def test_a_zone_get_lists_the_need(
-        self, tmp_path: Path, options: str, *, listed: bool
-    ) -> None:
+    def test_a_zone_get_brings_no_asset(self, tmp_path: Path, options: str) -> None:
         write_page(tmp_path, "feed", FEED_SOURCE, body=_feed(options))
         with routed(tmp_path):
             response = NextClient().get_zones("/feed/", "rows-more")
         urls = [asset["url"] for asset in envelope_of(response).assets]
-        assert (MORE_URL in urls) is listed
+        assert MORE_URL not in urls
 
 
 TOTAL_SOURCE = (

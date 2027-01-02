@@ -406,6 +406,7 @@ class TestListedChunks:
             "zones",
             "forms",
             "layers",
+            "more",
         ]
 
     def test_an_optional_chunk_is_listed_once_enabled(

@@ -6,10 +6,9 @@ import type { Bounds, MorphOptions } from "./morph";
 import type { DirtyTracker } from "./dirty";
 import { readPatch } from "./head";
 import type { HeadPatch } from "./head";
-import type { LayerStack } from "./layers";
 import type { Act } from "./leave";
-import type { Intent, Navigation } from "./navigation";
 import type { Place } from "./order";
+import type { Pages } from "./pages";
 import {
   ATTR_ACTION,
   ATTR_ADOPTED,
@@ -27,10 +26,10 @@ import {
   isRecord,
   matching,
   pageOf,
-  resolveUrl,
   webUrl,
 } from "./protocol";
 import type { Diagnostics, Dispatch, Fire, PageUrl, PartialError } from "./protocol";
+import type { Stack } from "./stack";
 
 export interface Target {
   zone?: string;
@@ -239,15 +238,12 @@ export interface ApplyContext {
 }
 
 /** The part of the layer stack the applier needs. */
-export type LayerBridge = Pick<
-  LayerStack,
-  "resolveZone" | "resolveSelector" | "open" | "close" | "head" | "toast"
->;
+export type LayerBridge = Pick<Stack, "open" | "close" | "toast">;
 
-/** The history seam the navigation writes through, injectable for the jsdom harness. */
-export interface HistoryAdapter {
-  push(href: PageUrl, state?: unknown): void;
-  replace(href: PageUrl, state?: unknown): void;
+/** One move of an address, from a url op. */
+export interface Move {
+  href: PageUrl;
+  action: "push" | "replace";
 }
 
 /** The asset and version bridge the applier consults around the ops. */
@@ -303,7 +299,7 @@ interface ApplyState extends ApplyOptions {
   // The meta and url ops, held for the commit phase so their order in the envelope
   // cannot decide which history entry receives the title.
   head?: HeadPatch;
-  intents: Intent[];
+  moves: Move[];
 }
 
 /** The request context of one apply. */
@@ -316,13 +312,15 @@ export interface ApplyOptions {
   // told what it wrote ahead of the mount, whose requests are younger. Absent for a push,
   // which has no order.
   place?: Place | undefined;
-  // The address the envelope answers for. Its commit announces the push held for it, and
-  // the base page takes the title only while it is still there.
+  // The address the envelope was asked for. Its page takes the title only while still
+  // there, and so it does the address once a later action of the visitor leads.
   owner?: string | undefined;
   // The page the envelope belongs to, the dialog of a layer or the body. Its targets are
-  // looked up there first, and its layer.close acts on it. Absent, the close acts on the
-  // page at the address of owner, and without both on the top layer.
+  // looked up there first, and its close, title and address go to that page. Absent
+  // without an owner, they go to the top page.
   page?: Element | undefined;
+  // That page once it is gone, as Pages.gone tells. Absent for one on screen.
+  gone?: (() => Element | undefined) | undefined;
   // The page a zone the request named was found on, the only one it changes there.
   pages?: Pick<ReadonlyMap<string, Element>, "get"> | undefined;
   // Take the target of a visit op. Absent, the page leaves on its own account.
@@ -339,6 +337,10 @@ export interface ApplyOptions {
   // public event, so a caller holds or reads it without a document listener.
   inspect?: ((detail: BeforeApply) => void) | undefined;
   before?: (() => void) | undefined;
+  // Put the page the envelope brings in its place, ahead of the ops and in one commit
+  // with them, as they may send requests of that page. It may take the moves of the url
+  // ops as the address of that page, and any it leaves follow the ops.
+  land?: ((moves: Move[]) => void) | undefined;
   done?: (applied: Applied) => void;
 }
 
@@ -387,11 +389,14 @@ export interface ApplyDeps {
   diagnostics: () => Diagnostics | undefined;
   // What the visitor touched, which a morph reads and moves along with the fields.
   dirty: Pick<DirtyTracker, "isDirtySince" | "isTouched" | "carry">;
-  // The three seams below are read through a call, not captured. The owner rebuilds
-  // them under a live applier, and a captured instance would be the outgoing one.
+  // The pages on screen, whose addresses and heads the url and meta verbs write.
+  pages: Pick<
+    Pages,
+    "begin" | "find" | "head" | "link" | "move" | "pathFor" | "showing" | "zone"
+  >;
+  // The two seams below are read through a call, not captured. The owner rebuilds them
+  // under a live applier, and a captured instance would be the outgoing one.
   layers: () => LayerBridge;
-  // The address bar the url verb and a layer's held push commit to.
-  navigation: () => Pick<Navigation, "begin">;
   // The asset loader and version safeguard.
   assets: () => AssetBridge;
   // Take the target of a visit op of an envelope no request asked for.
@@ -565,15 +570,15 @@ export class Applier {
     "layer.open"(applier, patch, state) {
       const { href, zone } = patch;
       if (href !== undefined && zone === undefined) return;
-      const layers = applier.#deps.layers();
-      const under = zone && layers.resolveZone(zone);
+      const pages = applier.#deps.pages;
+      const under = zone && pages.zone(zone);
       if (!state.late) {
-        const url = href === undefined ? href : applier.#url(href);
-        void layers.open(null, url, zone);
+        const url = href === undefined ? href : applier.#url(href, state);
+        void applier.#deps.layers().open(null, url, zone);
       }
       if (href !== undefined || zone === undefined) return;
       // The dialog is on the page by now, unless a listener has closed it again.
-      const root = layers.resolveZone(zone);
+      const root = pages.zone(zone);
       // Deleted first, so the map keeps the order the layers lie in.
       state.bare.delete(zone);
       state.bare.set(zone, root && root !== under ? root.closest(LAYER) : null);
@@ -581,16 +586,12 @@ export class Applier {
     "layer.close"(applier, patch, state) {
       // Only an explicit close patch reaches the stack, so a validation error, which
       // addresses no layer, leaves the modal open. A reply that arrives after a nested
-      // layer opened still closes the layer it was sent from, never the one on top.
-      applier.#deps.layers().close(
-        {
-          result: patch.result,
-          dismiss: patch.dismiss === true,
-          ...(patch.reason !== undefined ? { reason: patch.reason } : {}),
-        },
-        state.page,
-        state.owner,
-      );
+      // layer opened still closes the layer it was sent from, never the one on top, and
+      // one of an address no page shows closes none.
+      if (!state.page && state.owner !== undefined) return;
+      applier.#deps
+        .layers()
+        .close({ ...patch, dismiss: patch.dismiss === true }, state.page);
     },
     // The item joins the mount pass like any inserted node, so onMount enhances it.
     toast(applier, patch, state) {
@@ -601,16 +602,16 @@ export class Applier {
     },
     // History from a server-validated href: push or replace, never authored.
     url(applier, patch, state) {
-      if (state.late || patch.href === undefined) return;
+      if (patch.href === undefined) return;
       const action = patch.action === "replace" ? "replace" : "push";
-      state.intents.push({ href: applier.#url(patch.href), action });
+      state.moves.push({ href: applier.#url(patch.href, state), action });
     },
     // A redirect is a hard navigation, not a history push. The same seam carries
     // an external redirect, the client does not branch on the external flag. Only an
     // http or https target navigates, location.assign would run a javascript: URL.
     visit(applier, patch, state) {
       if (patch.href === undefined) return;
-      const target = webUrl(patch.href, applier.#document);
+      const target = webUrl(applier.#deps.pages.link(state.page, patch.href));
       if (target) state.visit(target, patch.refused === true);
     },
     // Merging into the client context fires context-updated, so islands react.
@@ -677,7 +678,7 @@ export class Applier {
       touched: [],
       grown: [],
       cut: [],
-      intents: [],
+      moves: [],
     };
     // Find the node an op writes, kept for its verb, and answer the list it goes with. The
     // link of a list belongs to the page the list is on, and to no other one.
@@ -686,7 +687,7 @@ export class Applier {
       const list = target?.list ? this.#resolve({ zone: target.list }, state) : null;
       state.node =
         list && target?.zone
-          ? this.#deps.layers().resolveZone(target.zone, pageOf(list), true)
+          ? this.#deps.pages.zone(target.zone, pageOf(list), true)
           : this.#resolve(target, state);
       return list;
     };
@@ -776,32 +777,43 @@ export class Applier {
     done: ApplyOptions["done"],
   ): void {
     // Opened before the ops, so a layer.close writing history folds into this commit.
-    const commit = this.#deps.navigation().begin();
+    const pages = this.#deps.pages;
+    const end = pages.begin();
     let applied: { envelope: Envelope; ok: boolean; nodes?: Element[] } = {
       envelope,
       ok: false,
     };
-    try {
-      // ok becomes false on any caught failure, and partial:applied reports it.
-      let ok = true;
-      for (const op of envelope.ops) {
-        // A failing op is contained, the rest apply and it surfaces as partial:error.
-        try {
-          if (writes(op) && !this.#timedOp(op, state)) ok = false;
-        } catch (error) {
-          ok = false;
-          this.#opError(op, error, state.zones);
-        }
+    // ok becomes false on any caught failure, and partial:applied reports it.
+    let ok = true;
+    const run = (op: Patch): void => {
+      // A failing op is contained, the rest apply and it surfaces as partial:error.
+      try {
+        if (writes(op) && !this.#timedOp(op, state)) ok = false;
+      } catch (error) {
+        ok = false;
+        this.#opError(op, error, state);
       }
+    };
+    try {
+      // The moves first, as the page an envelope brings lands at its address.
+      for (const op of envelope.ops) if (op.op === "url") run(op);
+      state.land?.(state.moves);
+      for (const op of envelope.ops) if (op.op !== "url") run(op);
+      // An answer that closed its layer goes on with the page under it, and one of a
+      // page that is gone for another reason moves none. A later action keeps the
+      // address it led its own page to, and no other one.
+      const { head, owner, closes, late } = state;
+      const gone = state.gone?.();
+      const page = closes && gone ? undefined : state.page;
+      const stays = state.page && !gone && pages.pathFor(page) === owner;
+      const moves = (closes || !gone) && (stays || !late) ? state.moves : [];
+      // Without a move the title goes to the page that shows the address asked for.
+      const own = !!moves[0] || owner === undefined || stays;
+      const titled = own ? page : pages.showing(owner);
       // History before the head, so the entry being left keeps its own title.
-      commit.claim(state.owner);
-      for (const intent of state.intents) commit.write(intent);
-      // Applied to the stack as the ops left it. An envelope that changes the URL sets the
-      // head of the page it moves to, the top of the stack, not of the page it fetched.
-      if (state.head)
-        this.#deps
-          .layers()
-          .head(state.head, state.intents.length ? undefined : state.owner, state.page);
+      for (const { href, action } of moves) pages.move(page, href, action);
+      if (head && (own || (titled ?? gone) !== gone))
+        pages.head(head, titled, !!moves[0]);
       if (envelope.csrf) this.#rotateCsrf(envelope.csrf);
       // JS after the ops, so the target DOM is in place. Each URL runs once.
       this.#deps.assets().loadJs(envelope.assets);
@@ -812,13 +824,13 @@ export class Applier {
       try {
         mountNodes(nodes, this.#deps.mount);
       } finally {
-        for (const run of landed) run?.(all);
+        for (const settle of landed) settle?.(all);
       }
       applied = all;
       for (const hook of this.#deps.hooks.applied) hook(applied);
       this.#deps.fire("partial:applied", applied);
     } finally {
-      commit.end();
+      end();
       done?.(applied);
     }
   }
@@ -844,19 +856,19 @@ export class Applier {
       return true;
     }
     // An unknown verb is a single skipped op, never a poisoned envelope.
-    this.#opError(patch, new Error(`unknown op ${patch.op}`), state.zones);
+    this.#opError(patch, new Error(`unknown op ${patch.op}`), state);
     return false;
   }
 
   // The partial:error of one failed op, shared by the throw path and unknown verbs.
-  #opError(patch: Patch, error: unknown, zones: string[] | undefined): void {
+  #opError(patch: Patch, error: unknown, { zones }: ApplyState): void {
     const target = describeTarget(targetOf(patch));
     this.#deps.fire("partial:error", {
       kind: "op",
       op: patch.op,
-      ...(target !== undefined ? { target } : {}),
+      ...(target && { target }),
       error,
-      ...(zones !== undefined ? { zones } : {}),
+      ...(zones && { zones }),
     } satisfies PartialError);
   }
 
@@ -973,9 +985,10 @@ export class Applier {
     }
   }
 
-  // Resolved as the op runs, before the commit writes its history, else the op fails.
-  #url(href: string): PageUrl {
-    const url = resolveUrl(href, this.#document);
+  // Resolved on the page of the envelope as the op runs, before the commit writes its
+  // history, else the op fails.
+  #url(href: string, { page }: ApplyState): PageUrl {
+    const url = this.#deps.pages.link(page, href, true);
     if (!url) throw new TypeError(`invalid URL ${href}`);
     return url;
   }
@@ -990,7 +1003,6 @@ export class Applier {
   #resolve(target: Target | undefined, state: ApplyState): Element | null {
     const zone = target?.zone;
     if (zone === undefined) return this.#resolveIn(this.#document, target, state);
-    const layers = this.#deps.layers();
     const selector = holding(ATTR_ZONE, zone);
     const own = state.bare.get(zone);
     if (own === null) return null;
@@ -999,8 +1011,9 @@ export class Applier {
       const found = layer?.isConnected && layer.querySelector(selector);
       if (found) return found;
     }
-    const held = state.closes ? undefined : state.pages?.get(zone);
-    return layers.resolveZone(zone, held ?? state.page, !!held);
+    const { page, closes, gone } = state;
+    const held = closes ? undefined : state.pages?.get(zone);
+    return this.#deps.pages.zone(zone, held ?? page, !!held, gone?.());
   }
 
   // Resolve a target against any root. The layer-aware zone resolve lives in
@@ -1031,12 +1044,12 @@ export class Applier {
   // on another page is a form nobody submitted. The parsed extract document holds no
   // layers, so it keeps the plain lookup.
   #resolveForm(root: Document, uid: string, state: ApplyState): Element | null {
-    const { key, from, page, closes } = state;
+    const { key, from, page, closes, gone } = state;
     const live = root === this.#document;
     const form = holding(ATTR_ACTION, uid);
     const at = (name: string): Element | null =>
       live
-        ? this.#deps.layers().resolveSelector(form + name, page, !closes)
+        ? this.#deps.pages.find(form + name, page, !closes, gone?.())
         : root.querySelector(form + name);
     const bare = `:not([${ATTR_KEY}])`;
     const nameless = `${bare}:not([${ATTR_RECORD}])`;

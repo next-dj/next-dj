@@ -110,7 +110,7 @@ def test_partial_create_patches_the_list(next_client, admin_user) -> None:
 
 Keep the plain `post_action` test beside the partial one. It covers the page without JavaScript. The default `on_valid` answers 302 there, and a handler that returns `Patches` answers 303.
 
-The submission of a modal names the page under it in a header. Add `headers={"X-Next-Origin": "/"}` to a partial `post_action` whose `origin` is the page in the modal, and expect the op `layer.close`.
+A request from a modal names the page under it in a header, and `next.partial.in_layer` is true only for a partial request that carries it. Add `headers={"X-Next-Origin": "/"}` to a partial `post_action` whose `origin` is the page in the modal, and expect the op `layer.close`. Repeat the post without the header for the same form on its own page. `get_zones` takes `headers` too, for a page that asks `in_layer` while it renders.
 
 ## Access
 
