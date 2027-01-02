@@ -63,8 +63,14 @@ def check_permission_predicates(*args: object, **kwargs: object) -> list[CheckMe
 
 @register(NEXT)
 def check_permission_backend(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report permissions no configured backend answers (`next.permissions.E002`)."""
-    if not permission_manager.registry or _BACKEND in listed_backends():
+    """Report permissions no configured backend answers (`next.permissions.E002`).
+
+    Without `django.contrib.auth` there is no `user.has_perm()`, and importing a
+    backend such as `ModelBackend` raises.
+    """
+    if not (auth_installed() and permission_manager.registry):
+        return []
+    if _BACKEND in listed_backends():
         return []
     return [
         E_PERMISSIONS_BACKEND_MISSING.emit(
