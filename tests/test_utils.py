@@ -927,6 +927,13 @@ class TestMiddlewareDetection:
         tried = [call for call in imported.call_args_list if call.args == (entry,)]
         assert len(tried) == 1
 
+    def test_the_base_is_never_imported(self) -> None:
+        """Importing the middleware of an app that is not installed would raise."""
+        base = "uninstalled.app.Middleware"
+        with patch("next.utils.import_string", wraps=import_string) as imported:
+            assert not is_middleware(self.LOCALE, base)
+        assert (base,) not in [call.args for call in imported.call_args_list]
+
     def test_a_list_holding_a_match_lists_the_base(self) -> None:
         assert middleware_listed(["a.B", f"{__name__}._Locale"], self.LOCALE)
         assert not middleware_listed(["a.B"], self.LOCALE)

@@ -663,15 +663,18 @@ def _middleware_class(path: str) -> type | None:
 def is_middleware(entry: object, base: str) -> bool:
     """Whether a `MIDDLEWARE` entry names the class `base` or a subclass of it.
 
-    An entry or a base that does not import still matches by its dotted path.
+    The base is compared by its dotted path and is never imported: a subclass has
+    imported its base already. An entry that does not import still matches by its
+    dotted path.
     """
     if not isinstance(entry, str):
         return False
     if entry == base:
         return True
     found = _middleware_class(entry)
-    parent = _middleware_class(base)
-    return found is not None and parent is not None and issubclass(found, parent)
+    return found is not None and base in {
+        f"{cls.__module__}.{cls.__qualname__}" for cls in found.__mro__
+    }
 
 
 def middleware_listed(middleware: Iterable[object], base: str) -> bool:
