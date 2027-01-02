@@ -2,7 +2,7 @@
   {% #component "page_header" title=form_state.title description=form_state.verbose_name %}
     {% if form_state.is_change %}
       {% #slot "actions" %}
-        {# Hidden outside a dialog by the co-located CSS: only the client knows the editor is layered. #}
+        {# Hidden outside a dialog by the co-located CSS. #}
         {% form "admin:discard" class="discard-in-layer" %}
           {% component "button" type="submit" text="Discard" variant="ghost" %}
         {% endform %}

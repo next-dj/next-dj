@@ -1,12 +1,12 @@
-from unittest.mock import MagicMock, patch
+from collections.abc import Callable
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory
-from django.utils.cache import patch_vary_headers
 
-from next.partial import is_partial_request, partial_intent
+from next.pages.visits import visit_request
+from next.partial import in_layer, is_partial_request, partial_intent
 from next.partial.headers import (
     ACCEPT,
     CONTENT_TYPE,
@@ -15,9 +15,9 @@ from next.partial.headers import (
     MergeMode,
     PartialIntent,
     accepts_event_stream,
+    drop_intent,
     set_partial_vary,
     set_stream_vary,
-    vary_on,
 )
 from next.requests import PrefetchDepth, next_of
 from next.testing import NextClient
@@ -190,42 +190,6 @@ class TestVaryHeaders:
         assert "X-Next-Merge" in response["Vary"]
 
 
-class TestVaryOn:
-    """`vary_on` leaves the `Vary` value `patch_vary_headers` leaves, computed once."""
-
-    @pytest.mark.parametrize(
-        "held", [None, "", "Cookie", "cookie, ACCEPT", "*", "Accept-Encoding,Cookie"]
-    )
-    @pytest.mark.parametrize(
-        "names", [("Cookie",), ("Accept", "X-Next-Origin"), ("*",), VARY_HEADERS]
-    )
-    def test_it_merges_as_django_does(
-        self, held: str | None, names: tuple[str, ...]
-    ) -> None:
-        fast, slow = HttpResponse(), HttpResponse()
-        if held is not None:
-            fast["Vary"] = slow["Vary"] = held
-        vary_on(fast, names)
-        patch_vary_headers(slow, names)
-        assert fast["Vary"] == slow["Vary"]
-
-    def test_a_repeated_merge_is_not_computed_again(self) -> None:
-        names = ("X-Vary-On-Once",)
-        vary_on(HttpResponse(), names)
-        with patch("next.partial.headers.patch_vary_headers") as merged:
-            response = HttpResponse()
-            vary_on(response, names)
-        merged.assert_not_called()
-        assert response["Vary"] == "X-Vary-On-Once"
-
-    def test_a_held_value_is_not_written_again(self) -> None:
-        response = HttpResponse()
-        vary_on(response, ("Cookie",))
-        response.headers = MagicMock(wraps=response.headers)
-        vary_on(response, ("Cookie",))
-        response.headers.__setitem__.assert_not_called()
-
-
 class TestZoneResponseVary:
     """A zone GET response stamps the protective partial Vary header."""
 
@@ -304,6 +268,86 @@ class TestStreamVary:
         set_stream_vary(response)
         varied = [name.strip() for name in response["Vary"].split(",")]
         assert varied == [*VARY_HEADERS, "Accept"]
+
+
+_FLAG = {"X-Next-Request": "1"}
+_UNDER = {"X-Next-Origin": "/a/"}
+_LAYERED = {**_FLAG, **_UNDER}
+
+
+class TestInLayer:
+    """`in_layer` tells a request sent from inside a layer from every other one."""
+
+    @pytest.mark.parametrize(
+        ("method", "headers", "inside"),
+        [
+            pytest.param("GET", {}, False, id="document"),
+            pytest.param("POST", {}, False, id="form-without-the-runtime"),
+            pytest.param("POST", _UNDER, False, id="origin-without-the-runtime"),
+            pytest.param("GET", {**_FLAG, "X-Next-Zone": "z"}, False, id="zone"),
+            pytest.param("POST", _FLAG, False, id="form"),
+            pytest.param("GET", {**_LAYERED, "X-Next-Zone": "z"}, True, id="body"),
+            pytest.param(
+                "GET",
+                {**_LAYERED, "X-Next-Zone": "z", "X-Next-Merge": "append"},
+                True,
+                id="batch",
+            ),
+            pytest.param(
+                "GET",
+                {**_LAYERED, "X-Next-Zone": "z", "X-Next-Prefetch": "1"},
+                True,
+                id="prefetched-body",
+            ),
+            pytest.param("POST", _LAYERED, True, id="form-in-a-layer"),
+            pytest.param(
+                "GET", {**_LAYERED, "X-Next-Navigate": "1"}, False, id="navigation"
+            ),
+            pytest.param(
+                "GET",
+                {**_LAYERED, "X-Next-Navigate": "1", "X-Next-Prefetch": "1"},
+                False,
+                id="prefetched-navigation",
+            ),
+        ],
+    )
+    def test_the_headers_decide(
+        self, method: str, headers: dict[str, str], *, inside: bool
+    ) -> None:
+        request = RequestFactory().generic(method, "/a/", headers=headers)
+        assert in_layer(request) is inside
+
+    @pytest.mark.parametrize(
+        ("method", "read", "named"),
+        [
+            pytest.param("GET", in_layer, ("X-Next-Origin",), id="get"),
+            pytest.param("HEAD", in_layer, ("X-Next-Origin",), id="head"),
+            pytest.param("POST", in_layer, (), id="post"),
+            pytest.param("GET", is_partial_request, (), id="another-question"),
+        ],
+    )
+    @pytest.mark.parametrize("headers", [{}, _LAYERED], ids=["plain", "layered"])
+    def test_a_safe_request_is_marked_by_the_question(
+        self,
+        method: str,
+        read: Callable[[HttpRequest], bool],
+        named: tuple[str, ...],
+        headers: dict[str, str],
+    ) -> None:
+        request = RequestFactory().generic(method, "/a/", headers=headers)
+        read(request)
+        assert next_of(request).vary == named
+
+    def test_the_render_after_a_form_of_a_layer_reads_its_post(self) -> None:
+        sent = RequestFactory().post("/_next/form/uid/", headers=_LAYERED)
+        partial_intent(sent)
+        assert in_layer(visit_request(sent, "/a/")) is True
+
+    def test_a_page_outside_the_protocol_is_neither_inside_nor_marked(self) -> None:
+        request = RequestFactory().get("/a/", headers=_LAYERED)
+        drop_intent(request)
+        assert in_layer(request) is False
+        assert next_of(request).vary == ()
 
 
 class TestNavigationIntent:

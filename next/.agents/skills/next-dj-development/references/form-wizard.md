@@ -178,7 +178,7 @@ A wizard in a `page.py` answers to the rule of its page on every step POST. A wi
 | `url_param` | the URL kwarg that names the step, `"step"` by default |
 | `shared_fields` | field names that several steps repeat on purpose |
 | `success_message` | flashed once after `done`, over the merged data |
-| `push_steps` | `True` puts each step into the browser history when the wizard updates in place |
+| `push_steps` | `True` gives each step a history entry when the wizard updates in place, so Back returns to the step before, in a modal too. Without it Back leaves the page or closes the modal from any step |
 | `login_required`, `permission_required`, `public`, `abstract`, `atomic`, `scope`, `transport` | the same as on a form |
 
 To advance without a page load, wrap the form in a zone and name it, `{% form "note_wizard" zone="wizard" %}`, see [partial-rendering.md](partial-rendering.md). A move to another step then turns every pending Django message into a toast, unless the zone prints `messages` itself.
@@ -213,7 +213,7 @@ To stop a pass from completing, `done` raises. After `transaction.set_rollback(T
 - `get_initial` and `on_valid` of a step form are never called. Prefill through `get_form_kwargs` of the wizard and write in `done`.
 - A formset cannot be a step, `next.forms.E033`. Build it inside the form of the step.
 - A `FileField` goes on the last step. Uploads of an earlier step are dropped, which `next.forms.W021` reports.
-- Two steps with the same field name overwrite each other in `cleaned_data`, which `next.forms.W017` reports. Read each with `get_cleaned_data_for_step`, or name the field in `shared_fields`.
+- Two steps with the same field name overwrite each other in `cleaned_data`, which `next.forms.W017` reports. Read each with `get_cleaned_data_for_step`, or name the field in `shared_fields`. In a zone the text of the focused field also moves on to the field of the same name in the next step, so wrap the fields in `<div data-next-key="{{ wizard.current_step }}">`.
 - An unknown step in the URL shows the first step, not a 404.
 - URL kwargs beside the step give each URL a draft of its own, so `/orders/1/edit/<step>/` and `/orders/2/edit/<step>/` do not mix. Two tabs on one URL share a draft. When a visitor has to fill two at a time, put an id into the route, `orders/new/[uuid:pass_id]/[step]`, and redirect the "New" link to a fresh one. A visitor keeps eight of them, the backend option `MAX_DRAFTS`, and one more drops the oldest.
 - The cache backend keys a draft by the session key, which a login changes. A wizard that starts before the login loses its draft there, while the session backend carries it over.

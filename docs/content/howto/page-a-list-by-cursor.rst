@@ -103,6 +103,7 @@ The ``prune=`` and ``url=`` options of the tag bound the rows a long list holds 
    {% more zone="feed" next=rows prune=40 url="replace" %}Show more{% empty %}End of the feed.{% endmore %}
 
 ``url="replace"`` writes ``?cursor=<token>&_restore=cursor`` into the address bar after each batch, and a reload of that address renders the batch the token names with the whole batches before it, ``max_restore`` batches of the pager at most, ten by default.
+Under the client router a visitor who opens a post and presses Back finds the list and the scroll as they were.
 ``prune=40`` drops whole batches from the top once the list holds more than 40 rows, and the tag above the list loads them back.
 
 Follow the ordering rule

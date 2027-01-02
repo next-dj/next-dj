@@ -30,6 +30,8 @@ The names most pages use
      - Asks for the same from a script, with ``{ within: "1s" }`` as the window.
    * - ``is_partial_request(request)``
      - Tells a handler whether the runtime sent the request, so it can answer with a patch or with the page cycle.
+   * - ``in_layer(request)``
+     - Tells a handler or a context function whether the request came from inside a layer, see :ref:`ref-partial-in-layer`.
 
 Where the full tables live
 --------------------------

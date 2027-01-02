@@ -215,8 +215,9 @@ function discard(ctx: Ctx, node: Node): Node | null {
 }
 
 // Sync the live value/checked/selected. A typed value stays when the field is active or
-// dirty, while a choice always follows the server here and holdChoices puts it back.
-function syncLive(ctx: Ctx, oldEl: Element, newEl: Element): void {
+// dirty under the name it had, as another name makes it another field. A choice always
+// follows the server here and holdChoices puts it back.
+function syncLive(ctx: Ctx, oldEl: Element, newEl: Element, was: string | null): void {
   const tag = oldEl.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA") {
     const o = oldEl as HTMLInputElement;
@@ -228,7 +229,8 @@ function syncLive(ctx: Ctx, oldEl: Element, newEl: Element): void {
       return;
     }
     o.defaultValue = n.defaultValue;
-    if (!isActiveOrDirty(ctx, o)) o.value = n.value;
+    if (plain(was ?? "") !== plain(o.name) || !isActiveOrDirty(ctx, o))
+      o.value = n.value;
     return;
   }
   if (tag === "OPTION") {
@@ -321,8 +323,9 @@ function morphNode(ctx: Ctx, oldEl: Element, newEl: Element): void {
   if (!oldEl.hasAttribute(ATTR_KEEP)) {
     // A checked radio that takes a new name would uncheck the group it enters.
     if (oldEl instanceof HTMLInputElement) oldEl.checked = false;
+    const was = oldEl.getAttribute("name");
     syncAttributes(ctx, oldEl, newEl);
-    syncLive(ctx, oldEl, newEl);
+    syncLive(ctx, oldEl, newEl, was);
     // A hyphenated tag or a shadow root is atomic. Only its attributes sync, and the
     // engine never morphs its children or enters the shadow root.
     if (!sealed(oldEl)) morphChildren(ctx, oldEl, newEl);

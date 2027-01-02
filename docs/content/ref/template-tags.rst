@@ -282,7 +282,7 @@ Partial rendering
    On the end of the list the zone holds the ``{% empty %}`` branch instead.
    On the first window a ``previous=`` tag also holds, after its ``{% empty %}`` branch, a link to the first window with the ``hidden`` attribute, which the runtime shows once ``prune=`` drops the first rows.
    ``zone=`` names the list zone, and ``mode=``, ``merge=``, ``margin=``, and ``param=`` tune the link, see :ref:`topics-partial-rendering-reference-more` for the options, their defaults, and the pagers.
-   ``prune=<rows>`` drops whole batches from the top of a long list and ``url="replace"`` or ``url="push"`` writes ``?<param>=<token>&_restore=<param>`` into the address bar after each batch, both on a ``next=`` tag only.
+   ``prune=<rows>`` drops whole batches from the top of a long list and ``url="replace"`` or ``url="push"`` writes ``?<param>=<token>&_restore=<param>`` into the address of the page after each batch, both on a ``next=`` tag only.
    ``prune=`` needs a ``Window``, so with a raw token the tag raises ``TemplateSyntaxError`` at render under ``DEBUG`` or ``STRICT_LOADING`` and renders without pruning otherwise.
    :checkcode:`next.partial.E018` reports ``prune=`` or ``url=`` on a page whose context callables take no ``Annotated[Paging, <pager>]``.
    An unknown option, a missing ``zone=``, or both or neither of ``next=`` and ``previous=`` raise ``TemplateSyntaxError`` at parse time.

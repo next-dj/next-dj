@@ -12,15 +12,14 @@ import { createDirtyTracker } from "./dirty";
 import type { Fill } from "./drain";
 import { createForms } from "./forms";
 import type { Forms, FormsDeps } from "./forms";
-import { writeHead } from "./head";
 import { createLayers } from "./layers";
 import type { DialogAdapter, LayerDeps } from "./layers";
 import { createLeaves } from "./leave";
 import type { Leaves, LeavesDeps, SessionStore } from "./leave";
-import { createNavigation } from "./navigation";
-import type { Navigation, NavigationDeps } from "./navigation";
 import { createOrder } from "./order";
 import type { Order, OrderDeps, Place } from "./order";
+import { createPages } from "./pages";
+import type { HistoryAdapter, Pages, PagesDeps } from "./pages";
 import { createPartial } from "./partial";
 import type { PartialAdapters, PartialDeps, PartialRequest } from "./partial";
 import {
@@ -30,7 +29,6 @@ import {
   PROTOCOL,
   REQUEST_TIMEOUT_MS,
   absolute,
-  currentUrl,
   fire,
   holding,
   verdictOf,
@@ -38,6 +36,8 @@ import {
 import type { Dispatch, Fire, PageUrl } from "./protocol";
 import type { HistoryHost } from "./router";
 import { createSse } from "./sse";
+import { createStack } from "./stack";
+import type { Stack } from "./stack";
 import { markBusy } from "./state";
 import type { Position, Transport, TransportSink } from "./stream";
 import { createTriggers } from "./triggers";
@@ -114,14 +114,62 @@ export function leavesOf(over: Partial<LeavesDeps> = {}): Leaves {
   });
 }
 
+// The pages of a screen with no layer over the history of jsdom, loading no document.
+export function pagesOf({
+  dispatch,
+  ...over
+}: Partial<Omit<PagesDeps, "fire">> & { dispatch?: Dispatch | undefined } = {}): Pages {
+  const { reload = nothing } = over;
+  return createPages({
+    fire: fireOf(dispatch, over.document),
+    history: defaultHistory(),
+    dismiss: nothing,
+    step: nothing,
+    pop: reload,
+    hop: nothing,
+    ...over,
+    reload,
+  });
+}
+
+// A history kept in memory, as a shell of its own keeps it, whose steps land at once.
+export function memoryHistory(
+  url = location.href,
+): HistoryAdapter & { go(steps: number): void; urls(): string[] } {
+  const entries: [state: unknown, url: string][] = [[null, url]];
+  const heard = new Set<() => void>();
+  let at = 0;
+  const shown = () => entries[at] as [state: unknown, url: string];
+  return {
+    url: () => shown()[1],
+    state: () => structuredClone(shown()[0]),
+    push(state, to) {
+      entries.splice((at += 1), entries.length, [state, to]);
+    },
+    replace(state, to) {
+      entries[at] = [state, to];
+    },
+    listen(on) {
+      heard.add(on);
+      return () => void heard.delete(on);
+    },
+    go(steps) {
+      at += steps;
+      for (const on of heard) on();
+    },
+    urls: () => entries.map(([, to]) => to),
+  };
+}
+
 // The pages the wire asks about on a screen with no layer and no zone.
 export const basePageOnly = (
-  over: Partial<ReturnType<WireDeps["layers"]>> = {},
-): ReturnType<WireDeps["layers"]> => ({
-  resolveZone: () => null,
+  over: Partial<WireDeps["pages"]> = {},
+): WireDeps["pages"] => ({
+  zone: () => null,
   showing: nothing,
-  urlFor: () => currentUrl(document),
-  hostFor: nothing,
+  gone: (el) => () => (el?.isConnected ? undefined : el),
+  pathFor: () => location.pathname + location.search,
+  hostPathFor: nothing,
   ...over,
 });
 
@@ -149,7 +197,7 @@ export class PlainWire extends Wire {
       renew: yes,
       echo: { remember: nothing, forget: nothing },
       tunnel: nothing,
-      layers: () => basePageOnly(),
+      pages: basePageOnly(),
       look: nothing,
       reader: nothing,
       ...over,
@@ -260,8 +308,12 @@ export function playedTransport(name = "sse"): {
 
 const noPause = (): number => 0;
 
-// What a transport and the owner of a stream ask of the wire, all of it at rest.
+// What a transport and the owner of a stream ask of the wire, all of it at rest, and of
+// the pages, which are those of the document as it stands.
 export const streamSeams = {
+  get pages() {
+    return pagesOf();
+  },
   wire: {
     now: () => performance.now(),
     heed: nothing,
@@ -274,18 +326,14 @@ export const streamSeams = {
 } satisfies Partial<SseDeps>;
 
 // The lookup of a page with no layer, the first match of the document.
-export const selectorIn: LayerBridge["resolveSelector"] = (selector) =>
-  document.querySelector(selector);
-export const zoneIn: LayerBridge["resolveZone"] = (name) =>
+export const selectorIn: Pages["find"] = (selector) => document.querySelector(selector);
+export const zoneIn: Pages["zone"] = (name) =>
   selectorIn(holding("data-next-zone", name));
 
 export function stubBridge(overrides: Partial<LayerBridge> = {}): LayerBridge {
   return {
-    resolveZone: zoneIn,
-    resolveSelector: selectorIn,
     open: vi.fn<LayerBridge["open"]>(() => Promise.resolve()),
     close: vi.fn<LayerBridge["close"]>(),
-    head: vi.fn<LayerBridge["head"]>(),
     toast: vi.fn<LayerBridge["toast"]>(() => document.createElement("div")),
     ...overrides,
   };
@@ -293,7 +341,7 @@ export function stubBridge(overrides: Partial<LayerBridge> = {}): LayerBridge {
 
 // The marks of a page with no layer, whose zones no refresh asks about by default.
 export const orderOf = (look: OrderDeps["look"] = nothing): Order =>
-  createOrder({ layers: () => ({ resolveZone: zoneIn }), look });
+  createOrder({ pages: { zone: zoneIn }, look });
 
 // The place of an answer that may write everything.
 export const placeOf = (over: Partial<Place> = {}): Place => ({
@@ -312,11 +360,7 @@ export function applierOf({
   ...over
 }: Partial<Omit<ApplyDeps, "dev" | "fire">> & { dev?: boolean } = {}): Applier {
   const doc = over.document ?? document;
-  const bridge = stubBridge({
-    resolveZone: (name) => doc.querySelector(holding("data-next-zone", name)),
-    resolveSelector: (selector) => doc.querySelector(selector),
-    head: (patch) => writeHead(doc, patch),
-  });
+  const bridge = stubBridge();
   return new Applier({
     fire: fireOf(over.dispatch, doc),
     dispatch: nothing,
@@ -325,9 +369,7 @@ export function applierOf({
     diagnostics: nothing,
     dirty: createDirtyTracker(),
     layers: () => bridge,
-    navigation: () => ({
-      begin: () => ({ claim: nothing, write: nothing, end: nothing }),
-    }),
+    pages: pagesOf({ document: doc }),
     assets: () => ({
       loadCss: (_manifest, done) => done(),
       loadJs: nothing,
@@ -344,34 +386,12 @@ export function applierOf({
   });
 }
 
-// A navigation of a page with no layer whose reload is a no-op, as jsdom loads no
-// document.
-export const navigationOf = ({
-  dispatch,
-  ...over
-}: Partial<Omit<NavigationDeps, "fire">> & { dispatch?: Dispatch } = {}): Navigation =>
-  createNavigation({
-    fire: fireOf(dispatch, over.document),
-    reload: nothing,
-    history: defaultHistory(),
-    pageUrl: () => currentUrl(over.document ?? document),
-    ...over,
-  });
-
-// The forms of a page with no layer, whose address bar always follows a filter.
+// The forms of a page with no layer.
 export const formsOf = (
   over: Partial<FormsDeps> & Pick<FormsDeps, "fetch" | "abort">,
-): Forms =>
-  createForms({
-    document,
-    clock: defaultClock(),
-    history: defaultHistory(),
-    rewrite: () => true,
-    pageUrl: () => currentUrl(document),
-    ...over,
-  });
+): Forms => createForms({ clock: defaultClock(), pages: pagesOf(), ...over });
 
-// What the runtime gives the layers beside their fetch, dialog and navigation.
+// What the runtime gives the layers beside their fetch, dialog and pages.
 export const layerSeams = {
   refresh: nothing,
   take: nothing,
@@ -388,6 +408,64 @@ export const markingDialog: DialogAdapter = {
     return () => dialog.removeAttribute("open");
   },
 };
+
+/** The layers and the pages of one screen, wired as the runtime wires them. */
+export interface Screen {
+  pages: Pages;
+  layers: Stack;
+  /** Bind both to the document, returning the teardown. */
+  install(): () => void;
+}
+
+// A screen whose layer bodies land at once, unless the suite answers a fetch itself.
+export function screenOf({
+  dispatch,
+  document: doc = document,
+  history,
+  ...seams
+}: Partial<Omit<LayerDeps, "fire" | "pages">> &
+  Partial<Pick<PagesDeps, "history">> & { dispatch?: Dispatch } = {}): Screen {
+  const pages = pagesOf({
+    dispatch,
+    document: doc,
+    dismiss: (el) => layers.dismiss(el),
+    step: (...step) => layers.step(...step),
+    ...(history && { history }),
+  });
+  const fire = fireOf(dispatch, doc);
+  const layers = createStack({
+    fire,
+    document: doc,
+    chunk: landed(createLayers),
+    build: (factory) =>
+      factory({
+        ...layerSeams,
+        dialog: markingDialog,
+        fetch(_request, errand) {
+          const end = pages.begin();
+          errand.land?.();
+          end();
+          return Promise.resolve({ status: "ok" });
+        },
+        ...seams,
+        document: doc,
+        fire,
+        pages,
+      }),
+    pages,
+    navigate: nothing,
+  });
+  return {
+    pages,
+    layers,
+    install() {
+      const ends = [layers.install(doc), pages.install()];
+      return () => {
+        for (const end of ends) end();
+      };
+    },
+  };
+}
 
 // An envelope as the server answers it at url, which a constructed Response lacks.
 export function patchesAt(url: string, ops: unknown[]): Response {
@@ -542,7 +620,7 @@ export function livePage(
   const views = new Map<Element, (visible: boolean) => void>();
   const clock = virtualClock();
   const visibility = manualVisibility();
-  const { partial, kernel } = createPartial(
+  const { partial, kernel, navigation } = createPartial(
     {
       ...chunkModules,
       dispatch: (event, detail) => void events.push({ event, detail }),
@@ -574,6 +652,7 @@ export function livePage(
   return {
     partial,
     kernel,
+    navigation,
     sent,
     loads,
     views,
@@ -659,9 +738,7 @@ export function triggersOf({
     backoff,
     calm: (...wait) => waitOut(clock, backoff, ...wait),
     order: () => ({ taken: no, shows: () => NEVER, pay: nothing }),
-    history: defaultHistory(),
-    rewrite: () => true,
-    pageUrl: () => currentUrl(doc),
+    pages: pagesOf({ document: doc }),
     diagnostics: nothing,
     fire: fireOf(dispatch, doc),
     ...over,
@@ -727,7 +804,7 @@ export function historyHost(over: Partial<HistoryHost> = {}): HistoryHost {
     context: vi.fn<HistoryHost["context"]>().mockReturnValue({}),
     region: vi.fn<HistoryHost["region"]>(),
     chain: vi.fn<HistoryHost["chain"]>().mockReturnValue([]),
-    key: vi.fn<HistoryHost["key"]>().mockReturnValue(""),
+    pages: pagesOf(),
     ask: vi.fn<HistoryHost["ask"]>().mockRejectedValue(new Error("offline")),
     owned: vi.fn<HistoryHost["owned"]>().mockReturnValue(true),
     plain: vi.fn<HistoryHost["plain"]>().mockReturnValue(false),

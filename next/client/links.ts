@@ -114,7 +114,7 @@ export interface Links {
 }
 
 export function createLinks(
-  host: Pick<HistoryHost, "hook" | "partial" | "settings">,
+  host: Pick<HistoryHost, "hook" | "pages" | "settings">,
 ): Links {
   const doc = document;
   let seen: Settings | undefined;
@@ -142,8 +142,8 @@ export function createLinks(
   };
 
   const markLinks = (found: Iterable<Element>, settings: Settings): void => {
-    const base = new URL(host.partial.layers.urlFor(doc.body), location.href);
-    shown = base.href;
+    shown = host.pages.pathFor(doc.body);
+    const base = new URL(shown, location.origin);
     const here: Here = {
       raw: base.pathname,
       path: normalPath(base.pathname),
@@ -171,9 +171,8 @@ export function createLinks(
     const settings = read();
     if (!containers) return;
     // Marks follow the URL and the links, so an apply that moves neither leaves them.
-    const url = new URL(host.partial.layers.urlFor(doc.body), location.href).href;
     if (
-      url === shown &&
+      host.pages.pathFor(doc.body) === shown &&
       !nodes.some((node) => node.closest(containers) ?? node.querySelector(containers))
     )
       return;

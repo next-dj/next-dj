@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPartial as buildPartial } from "./partial";
 import { createDiagnostics } from "./diagnostics";
-import type { PartialAdapters, PartialDeps, PartialSurface, Runtime } from "./partial";
+import type { PartialDeps, PartialSurface, Runtime } from "./partial";
 import type { Handlers } from "./kernel";
-import type { Stack } from "./stack";
 import type { DialogAdapter } from "./layers";
 import { createSse } from "./sse";
 import type { SseFactory, StreamMeta } from "./sse";
@@ -30,6 +29,7 @@ import {
   listOps,
   livePage,
   markingDialog,
+  memoryHistory,
   memorySession,
   moreHtml,
   playedTransport,
@@ -40,6 +40,7 @@ import {
   zoneOp,
 } from "./test-doubles";
 import type { HeldRequest, LivePage } from "./test-doubles";
+import { jumpTo, traverse } from "./testing/session";
 import type { ZonesFactory } from "./zones";
 import { REQUEST_TIMEOUT_MS } from "./protocol";
 
@@ -57,8 +58,9 @@ function createPartial(deps: PartialDeps): PartialSurface {
 const kernelOf = (surface: PartialSurface) => runtimes.get(surface)!.kernel;
 
 // Close every layer of a surface, as a test ends with the address bar put back.
-const dropLayers = (surface: PartialSurface): void =>
-  (surface.layers as Stack)._reset();
+function dropLayers({ layers }: PartialSurface): void {
+  while (layers.size()) layers.close({ dismiss: true });
+}
 
 afterEach(() => {
   for (const surface of built.splice(0)) surface._reset();
@@ -136,16 +138,13 @@ describe("createPartial surface", () => {
   });
 
   it("reads the history and navigation seams of the latest configuration", () => {
-    const first: string[] = [];
-    const second: string[] = [];
+    const first = memoryHistory();
+    const second = memoryHistory();
     const visited: string[] = [];
+    partial._configure({ document, history: first });
     partial._configure({
       document,
-      history: { push: (href) => first.push(href), replace: () => undefined },
-    });
-    partial._configure({
-      document,
-      history: { push: (href) => second.push(href), replace: () => undefined },
+      history: second,
       navigate: (url) => visited.push(url),
     });
     partial.apply({
@@ -157,8 +156,8 @@ describe("createPartial surface", () => {
       assets: [],
       form: null,
     });
-    expect(first).toEqual([]);
-    expect(second).toEqual([`${location.origin}/second/`]);
+    expect(first.urls()).toEqual([location.href]);
+    expect(second.urls()).toEqual([location.href, `${location.origin}/second/`]);
     expect(visited).toEqual([`${location.origin}/away/`]);
   });
 
@@ -1419,41 +1418,37 @@ describe("createPartial surface", () => {
     expect(document.title).toBe("Inbox (4)");
   });
 
-  it("a stream frame leaves a pop still on its way to the answer of the pop", () => {
-    window.history.replaceState(null, "", "/list/");
-    document.title = "List";
+  it("a stream frame leaves a pop still on its way to the answer of the pop", async () => {
+    window.history.replaceState(null, "", "/detail/");
     document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
     const source = playedTransport();
-    let back: (() => void) | undefined;
     partial._configure({
       document,
       transports: [source.adapter],
       visibility: manualVisibility(),
-      popstate: {
-        listen(handler) {
-          back = handler;
-          return () => undefined;
-        },
-      },
     });
-    kernelOf(partial).serve("pop", () => ["/detail/", () => undefined]);
-    partial.stream.scan(document);
+    const kernel = kernelOf(partial);
+    const { pages } = kernel;
+    kernel.serve("pop", () => undefined);
     const moves = () =>
       dispatched
         .filter(({ event }) => event === "next:navigated")
         .map(({ detail }) => [detail.action, detail.title]);
-    window.history.replaceState(null, "", "/detail/");
-    back!();
+    const title = (text: string) => ({
+      version: "v1",
+      ops: [{ op: "meta", title: text }],
+    });
+    const land = () => pages.land("push", resolved("/list/"));
+    partial.apply(title("List"), { land, page: document.body });
+    partial.stream.scan(document);
+    await traverse(-1);
+    dispatched.length = 0;
     source.opened[0]!.message(ENVELOPE_OK);
-    source.opened[0]!.message(
-      JSON.stringify({ version: "v1", ops: [{ op: "meta", title: "List (2)" }] }),
-    );
+    source.opened[0]!.message(JSON.stringify(title("List (2)")));
     expect(moves()).toEqual([]);
-    expect(document.title).toBe("List");
-    partial.apply(
-      { version: "v1", ops: [{ op: "meta", title: "Detail" }] },
-      { owner: "/detail/" },
-    );
+    expect(document.title).toBe("List (2)");
+    const back = () => pages.land("pop", resolved("/detail/"));
+    partial.apply(title("Detail"), { land: back, page: document.body });
     expect(moves()).toEqual([["pop", "Detail"]]);
     window.history.replaceState(null, "", "/");
   });
@@ -1730,12 +1725,6 @@ describe("createPartial surface", () => {
     lazy._reset();
     stream.land(createSse);
     expect(seen).toEqual([]);
-  });
-
-  it("_configure swaps in the injected history seam", () => {
-    const history: PartialAdapters["history"] = { push: vi.fn(), replace: vi.fn() };
-    partial._configure({ document, history });
-    expect(() => partial._configure({ document, history })).not.toThrow();
   });
 
   it("a surface built on a session of its own leaves the browser's alone", () => {
@@ -3238,19 +3227,23 @@ describe("the router seams of the surface", () => {
     document.body.innerHTML = "";
   });
 
-  it("asks the router for the last answer of a pop while one is set", () => {
+  it("leaves a pop to the router once it serves one, and loads the document before", async () => {
     const { partial } = makeSurface();
     const reload = vi.fn();
     partial._configure({ reload });
-    window.history.replaceState(null, "", "/x/");
-    window.dispatchEvent(new PopStateEvent("popstate"));
-    const then = vi.fn();
-    const answer = vi.fn((): [string, () => void] => ["/x/", then]);
-    kernelOf(partial).serve("pop", answer);
-    window.dispatchEvent(new PopStateEvent("popstate"));
-    expect(answer).toHaveBeenCalledTimes(1);
-    expect(then).toHaveBeenCalledTimes(1);
-    expect(reload).not.toHaveBeenCalled();
+    const kernel = kernelOf(partial);
+    for (const href of ["/x/?page=2", "/x/?page=3"])
+      kernel.pages.move(document.body, resolved(href), "push");
+    await traverse(-1);
+    expect(reload).toHaveBeenCalledTimes(1);
+    const [pop, hop] = [vi.fn(), vi.fn()];
+    kernel.serve("pop", pop);
+    await traverse(-1);
+    expect([pop, hop, reload].map((seam) => seam.mock.calls.length)).toEqual([1, 0, 1]);
+    await traverse(2);
+    kernel.serve("hop", hop);
+    await jumpTo("#end");
+    expect(hop).toHaveBeenCalledExactlyOnceWith(expect.any(String), true);
   });
 
   it("resolves a slot through the router while one is set", () => {
@@ -3373,14 +3366,14 @@ describe("the router seams of the surface", () => {
     ]);
   });
 
-  it("amends the address for a chunk without announcing a page view", () => {
+  it("opens the public half of its pages, the history an application configures", () => {
     const { partial } = makeSurface();
-    const navigated = vi.fn();
-    document.addEventListener("next:navigated", navigated, { once: true });
-    kernelOf(partial).amend(resolved("/x/?page=2"), "replace");
-    document.removeEventListener("next:navigated", navigated);
-    expect(location.pathname + location.search).toBe("/x/?page=2");
-    expect(navigated).not.toHaveBeenCalled();
+    const { navigation } = runtimes.get(partial)!;
+    const history = memoryHistory(resolved("/shell/"));
+    navigation.configure({ history });
+    partial.apply({ version: "", ops: [{ op: "url", href: "/shell/?q=a" }] });
+    expect(navigation.current(document.body).path).toBe("/shell/?q=a");
+    expect(history.urls()).toEqual([resolved("/shell/"), resolved("/shell/?q=a")]);
   });
 });
 
@@ -3440,12 +3433,13 @@ describe("the kernel the chunks install against", () => {
     expect(navigated).toEqual([`${location.origin}/m/`]);
   });
 
-  it("answers a popstate before the layers chunk loads", () => {
-    const { surface } = lazyLayers();
-    const answer = vi.fn(() => undefined);
-    kernelOf(surface).serve("pop", answer);
-    window.dispatchEvent(new PopStateEvent("popstate"));
-    expect(answer).toHaveBeenCalledTimes(1);
+  it("answers a popstate before the layers chunk loads", async () => {
+    const { kernel } = lazyLayers();
+    const pop = vi.fn();
+    kernel.serve("pop", pop);
+    kernel.pages.move(document.body, resolved("/?q=a"), "push");
+    await traverse(-1);
+    expect(pop).toHaveBeenCalledTimes(1);
   });
 
   it("runs a ready listener at once on a mounted page and on every ready after", () => {

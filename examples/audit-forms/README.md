@@ -161,6 +161,7 @@ class AccessRequestWizard(FormWizard):
         ]
         url_param = "step"
         shared_fields = POLICY_FIELD
+        push_steps = True
 ```
 
 `Meta.shared_fields` names the field, or a list of fields, the steps of this wizard repeat on purpose, and `next.forms.W017` passes those fields for this wizard alone. The acknowledgement sits beside the steps it describes, and a second wizard of the project that repeats a field by mistake still gets the warning. `SILENCED_SYSTEM_CHECKS` would have switched the message off for every wizard at once, so the settings carry no such entry and `manage.py check` reports nothing silenced.
@@ -387,7 +388,7 @@ The landing page and the wizard wire together into one interaction that needs no
 
 Blur validation answers with the whole zone, so an answer can arrive after the requester has moved on. Picking "7 days" and then "30 days" sends the blur of the first option with the old value, and the morph of its answer keeps the second choice, because the runtime restores the chosen value of a group the visitor is editing. `test_a_second_quick_choice_outlives_the_blur_answer_of_the_first` in [`tests/e2e/test_wizard.py`](tests/e2e/test_wizard.py) holds that answer back until the second choice is made and then files the request.
 
-The page module did not change for routing or steps. The only Python edit is the wizard's `done`, which now closes the layer and toasts instead of returning a bare redirect:
+The page module did not change for routing. The wizard sets `Meta.push_steps = True`, and its `done` answers with patches instead of a bare redirect:
 
 ```python
 # access/pages/request/[step]/page.py
@@ -395,22 +396,28 @@ def done(self, request, cleaned_data):
     fields = {k: v for k, v in cleaned_data.items() if k != POLICY_FIELD}
     access_request = create_access_request(**fields)
     note_filing(request, access_request, pass_id=self.pass_id)
-    trail = page_reverse(
+    url = page_reverse(
         "request/[int:access_request]/audit", access_request=access_request.pk
     )
-    return (
-        Patches(request)
-        .layer_close(result={"id": access_request.pk})
-        .toast("Access request submitted", variant="success")
-        .response(fallback=with_query(trail, just=1))
-    )
+    trail = with_query(url, just=1)
+    patches = Patches(request)
+    if in_layer(request):
+        patches.layer_close(result={"id": access_request.pk})
+    else:
+        patches.redirect(trail)
+    patches.toast("Access request submitted", variant="success")
+    return patches.response(fallback=trail)
 ```
+
+`next.partial.in_layer(request)` is true when the submit came from inside a modal. The same wizard also runs as a page of its own, where there is no layer to close, so it is sent to the trail of the request instead. The function reads a header any client can send, so it picks the shape of an answer and decides no access.
+
+**Back through the steps.** `push_steps` gives each step of the modal a history entry. Back returns to the step before it, fetched again with its saved draft, and Back from the first step closes the modal. Text typed into a step and not submitted is lost on the way. The entries of the steps stay in the history after the modal closes, so a later Back onto one opens that step as a page.
 
 `note_filing` names the filed request and its pass on the request object for the backend audit row, so the correlation column stays populated without a session write.
 
-Both entry points into the wizard carry the same opener attributes: the landing page's `Start a new request` button and the topbar's `Start request` link. A plain link to `/request/identity/` would run the wizard as its own page, and there the final step's `layer.close` has no modal to close, so the operator would stay on step three with the request already created. The standalone page stays the no-JS path, where the fallback redirect lands the same flow on the result.
+Both entry points into the wizard carry the same opener attributes: the landing page's `Start a new request` button and the topbar's `Start request` link. A plain link to `/request/identity/` runs the wizard as its own page, and the final step takes the visitor to the trail of the request.
 
-**With the runtime.** The link opens a native `<dialog>` and creates an empty `access-wizard` container before the request, then GETs the step page for that zone alone. Each step submits inside the modal: an invalid step morphs only the `access-wizard` zone and the modal stays open, a valid non-final step morphs the zone to the next step with no redirect, and the final step's `done` returns `layer.close` plus a toast. The runtime closes the modal and, because the opening link named `data-next-accepted`, re-GETs the `request-list` zone of the landing page with its own cookies, so the list authorizes and renders in its own view before morphing under the now-closed modal.
+**With the runtime.** The link opens a native `<dialog>` and creates an empty `access-wizard` container before the request, then GETs the step page for that zone alone. Each step submits inside the modal: an invalid step morphs only the `access-wizard` zone and the modal stays open, a valid non-final step morphs the zone to the next step with no redirect and pushes the address of that step, and the final step's `done` returns `layer.close` plus a toast and pushes nothing. The runtime closes the modal and, because the opening link named `data-next-accepted`, re-GETs the `request-list` zone of the landing page with its own cookies, so the list authorizes and renders in its own view before morphing under the now-closed modal.
 
 **Without the runtime.** Every attribute degrades to a plain link or form. The link navigates to the full `/request/identity/` page, each step posts and `302`-redirects to the next step's page, and the final step's `done` falls back to a `303` redirect to `/request/<id>/audit/?just=1`, the same result page the workflow always ends on. The `data-next-*` attributes are inert without a runtime, so the no-JS path is byte-for-byte the original flow with one status code changed from `302` to `303`. The `tests/test_integration.py` suite asserts both paths: `TestModalWizardFlagship` walks the partial envelopes, `TestSuccessRedirect` pins the no-runtime path.
 

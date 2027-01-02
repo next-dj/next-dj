@@ -170,6 +170,46 @@ describe("textarea value and its text node sync together", () => {
   });
 });
 
+describe("typed text belongs to the name it was typed under", () => {
+  const text = (name: string, value = ""): string =>
+    `<input name="${name}" value="${value}">`;
+  const area = (name: string, value = ""): string =>
+    `<textarea name="${name}">${value}</textarea>`;
+  const typed = (on: string) => (el: HTMLInputElement | HTMLTextAreaElement) => {
+    el.value = "typed";
+    if (on === "focused") el.focus();
+  };
+
+  describe.each([
+    ["focused", {}],
+    ["dirty", { isDirty: () => true }],
+  ])("in a %s field", (on, options) => {
+    it.each([
+      ["an input", text],
+      ["a textarea", area],
+    ])("gives the next step %s with the value of the server", (_name, control) => {
+      const form = mount(`<form>${control("title")}</form>`);
+      const el = form.firstElementChild as HTMLInputElement;
+      typed(on)(el);
+      morph(form, `<form>${control("email", "server")}</form>`, options);
+      expect(form.firstElementChild).toBe(el);
+      expect([el.name, el.value]).toEqual(["email", "server"]);
+    });
+
+    it.each([
+      ["its name", "title", "title"],
+      ["its row in a formset renumbered", "form-1-title", "form-0-title"],
+      ["no name", "", ""],
+    ])("keeps it under %s", (_name, before, after) => {
+      const form = mount(`<form>${text(before)}</form>`);
+      const el = form.firstElementChild as HTMLInputElement;
+      typed(on)(el);
+      morph(form, `<form>${text(after, "server")}</form>`, options);
+      expect([el.name, el.value, el.defaultValue]).toEqual([after, "typed", "server"]);
+    });
+  });
+});
+
 describe("file input is untouchable", () => {
   it("is never recreated when matched and never has files synced", () => {
     const target = mount('<form id="f"><input id="i" type="file" name="i"></form>');

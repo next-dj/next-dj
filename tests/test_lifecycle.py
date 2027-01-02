@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -20,7 +20,7 @@ from next.lifecycle import (
     register_participant,
 )
 from next.pages import page
-from next.requests import RequestKind
+from next.requests import COOKIE, RequestKind, mark_vary
 from tests.support import (
     build_nested_page,
     build_page_request,
@@ -356,8 +356,20 @@ def _served_by(_call: PageCall, response: HttpResponse) -> HttpResponse:
     return response
 
 
+def _marks(call: PageCall, response: HttpResponse) -> HttpResponse:
+    mark_vary(call.request, COOKIE)
+    return response
+
+
+def _marks_and_replaces(call: PageCall, _response: HttpResponse) -> HttpResponse:
+    mark_vary(call.request, COOKIE)
+    return HttpResponse("replaced")
+
+
+@dataclass(frozen=True, slots=True)
 class _ServedBy:
-    name = "notes.served-by"
+    finish: Callable[[PageCall, HttpResponse], HttpResponse] = _served_by
+    name: str = "notes.served-by"
 
     def claim(self) -> None:
         return None
@@ -366,7 +378,7 @@ class _ServedBy:
         return None
 
     def share(self, facts: PageFacts) -> Share | None:
-        return Share(finish=_served_by) if facts.kind is RequestKind.PAGE else None
+        return Share(finish=self.finish) if facts.kind is RequestKind.PAGE else None
 
 
 @pytest.mark.usefixtures("restored")
@@ -380,6 +392,22 @@ class TestOwnerRecipe:
         register_participant(_ServedBy())
         response = view(build_page_request())
         assert response["X-Served-By"] == "notes"
+
+    @pytest.mark.parametrize(
+        ("finish", "body"),
+        [
+            pytest.param(_marks, b"<main>", id="marks"),
+            pytest.param(_marks_and_replaces, b"replaced", id="marks-and-replaces"),
+        ],
+    )
+    def test_the_header_its_finish_marks_is_named(
+        self, page_instance, tmp_path, finish, body: bytes
+    ) -> None:
+        view = unified_view(page_instance, build_nested_page(tmp_path))
+        register_participant(_ServedBy(finish))
+        response = view(build_page_request())
+        assert body in response.content
+        assert "Cookie" in response.get("Vary", "")
 
     def test_a_zone_request_it_takes_no_part_in_goes_without(
         self, page_instance, tmp_path

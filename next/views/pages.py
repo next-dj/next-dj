@@ -36,6 +36,7 @@ from next.pages.responses import (
     never_store,
     prepare_page_render,
     response_policy,
+    stamp_vary,
     zone_policy,
 )
 from next.pages.visits import Visit
@@ -158,7 +159,7 @@ def _admission(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | N
     for preempt in gates.preempt:
         early = preempt(call)
         if early is not None:
-            return early
+            return stamp_vary(early, call.request)
     return None
 
 
@@ -200,7 +201,7 @@ def _refusal(
     never_store(denial)
     for refuse in gates.refuse:
         denial = refuse(call, denial)
-    return denial
+    return stamp_vary(denial, call.request)
 
 
 def _raised(call: PageCall, gates: Gates, error: Exception) -> HttpResponseBase:
@@ -241,6 +242,7 @@ def _finish(
     """Set the page headers on `response`, then pass it through every finish point.
 
     A whole page `render()` built varies on the partial headers as a composed one does.
+    The marked `Vary` goes on last, as a finish point may mark or replace the answer.
     """
     request, kind, policy = call.request, call.kind, call.policy
     built = call.source is ResponseSource.BUILT
@@ -261,7 +263,7 @@ def _finish(
             set_partial_vary(response)
     for finish in points.finish:
         response = finish(call, response)
-    return response
+    return stamp_vary(response, request)
 
 
 def _failed(response: HttpResponseBase) -> None:

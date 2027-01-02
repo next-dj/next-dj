@@ -185,7 +185,7 @@ The participants of the framework and their points, in registry order.
      - ``navigate``, ``page``, ``zone``, ``bare``
      - Claims a navigation while the router is on and, once the page admits it, gates it on the site, the version, an intercept, a prefetch opt-out, and the pool load.
        Its ``block`` binds the router state, rendering the kept slot alone where fixed chrome lets it, ``respond`` answers with the envelope, and ``finish`` stamps ``X-Next-Router``.
-       A document gets the router or the link-pass ``block`` and the stamp, a zone the marking ``block``, the ``X-Next-Origin`` vary, and the stamp.
+       A document gets the router or the link-pass ``block`` and the stamp, a zone the marking ``block``, the ``X-Next-Origin`` mark while active links are on, and the stamp.
        A ``bare`` request gets the link-pass ``block`` alone.
 
 The ``defer`` participant is the entry to the boundary machinery, and :doc:`boundary-pipeline` follows a boundary from its tag to its streamed fragment and a token reload from its claim to its answer.
@@ -242,7 +242,7 @@ The partial set is the list of ``X-Next-*`` request headers that the end of this
      - The declared ``cache`` on a successful ``GET`` or ``HEAD``, with ``private`` ahead of it.
        ``private`` alone on a page that declares none and on an answer to another method.
        ``private, no-store`` when the render contained a failure.
-     - The partial set, plus ``Cookie`` when the HTML followed the consent cookie.
+     - The partial set, plus the marked headers, ``Cookie`` when the page read the consent cookie and ``X-Next-Origin`` when it asked ``in_layer``.
      - ``noindex, nofollow`` on a site closed to search, otherwise the robots directives of the page when they block.
        None on a status of 400 or above.
    * - Full page with a shared ``cache``
@@ -251,24 +251,24 @@ The partial set is the list of ``X-Next-*`` request headers that the end of this
      - As a full page.
    * - Zone response
      - ``private, no-store`` unless the response names its own.
-     - The partial set.
+     - The partial set, plus the marked headers.
      - ``noindex, nofollow`` on a site closed to search, never the robots of the page.
    * - Response a ``render()`` returns
      - Its own value.
        When it names none, a success and a 304 take the one of a full page, and any other status takes ``private`` or ``private, no-store`` with no age.
-     - ``Cookie`` as a full page, and the partial set only on an ``HttpResponse`` that is a success or a 304.
+     - The marked headers as a full page, and the partial set only on an ``HttpResponse`` that is a success or a 304.
      - ``noindex, nofollow`` on a site closed to search, otherwise its own value or the static robots directives of the page when they block.
        The framework adds none on a status of 400 or above.
    * - Response a ``render()`` returns to a zone request
      - ``private, no-store``, whatever it names.
-     - The partial set.
+     - The partial set, plus the marked headers.
      - None on a status of 400 or above, ``noindex, nofollow`` on a site closed to search.
 
 The view stamps the policy in a fixed order.
 The ``headers`` go on first, and a header the response already set wins.
 A response without a ``Cache-Control`` of its own then takes the private form of the ``cache`` of a successful ``GET`` or ``HEAD``, or ``private`` alone.
 A ``GET`` or ``HEAD`` that is neither a success nor a 304 takes no age, and ``private, no-store`` where the page declares ``cache = False`` or ``no_store``.
-A final step sets ``X-Robots-Tag`` and ``Vary: Cookie``.
+A final step sets ``X-Robots-Tag``.
 The failure mark ``private, no-store`` comes last, so a callable ``SITE["INDEXABLE"]`` that fails while the robots header is computed still keeps the response out of every cache.
 A lazily rendered ``TemplateResponse`` runs the final step in a post-render callback, where a status that left the success range drops the age.
 The guard reads the nonce and the token later, so what the template read still keeps a shared page private.
@@ -294,6 +294,18 @@ The header names ``X-Next-Request``, ``X-Next-Zone``, ``X-Next-Merge``, ``X-Next
 A project using no partial rendering therefore still ships those names on every file-routed HTML response of a page in the protocol, which narrows what a shared cache may reuse across clients that send different values.
 An ``HttpResponse`` with a 2xx or a 304 status that a ``render`` function returns itself receives the stamp too, because a browser could otherwise serve a stored copy in place of a zone fetch, while a redirect or a streaming response is left alone.
 See :doc:`/content/ref/partial-protocol` for the request headers behind that set and what a shared cache does with them.
+
+.. _internals-request-lifecycle-vary:
+
+Marked headers
+~~~~~~~~~~~~~~
+
+Code that answers by a request header marks the request with that header through ``mark_vary`` of ``next.requests``, which collects the names on ``request.next``.
+The consent reads mark ``Cookie``, and ``in_layer`` and the zone finish of the router mark ``X-Next-Origin``.
+A render on a visit hands its marks back to the live request, and ``vary_of(request)`` reads them.
+The view passes every answer through ``stamp_vary`` of ``next.pages.responses`` as its last step, a full page, a zone, a navigation, a boundary reload, a refusal, and an answer of a gate, after the finish points, which may mark or replace the answer.
+A lazily rendered response takes them in its post-render callback, since its template may still mark.
+An exception the view lets through to Django takes none.
 
 Form submission path
 --------------------

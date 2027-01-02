@@ -7,12 +7,12 @@ import {
   defaultObserver,
   defaultVisibility,
 } from "./adapters";
-import type { HistoryAdapter } from "./apply";
 import type { LazyModule } from "./chunks";
 import { inPlace, isPlainActivation } from "./events";
 import { FORMS } from "./forms";
-import type { Forms, FormsFactory } from "./forms";
+import type { Forms, FormsDeps, FormsFactory } from "./forms";
 import type { Order } from "./order";
+import type { Pages } from "./pages";
 import {
   ATTR_ACTION,
   ATTR_BOUNDARY,
@@ -28,19 +28,16 @@ import {
   ATTR_TRANSPORT,
   HEADER_MERGE,
   NUMBER_FIELD,
+  asUrl,
+  bare,
   faultOf,
   formName,
   holding,
   matching,
   none,
-  actionUrl,
-  absolute,
-  asUrl,
-  linkUrl,
   pageKey,
   pageOf,
   put,
-  resolveUrl,
   verdictOf,
 } from "./protocol";
 import type {
@@ -102,15 +99,10 @@ export interface TriggerDeps {
   zones: LazyModule<ZonesFactory>;
   // The inline validation and filter forms, exported by the forms chunk.
   forms?: LazyModule<FormsFactory> | undefined;
-  // The owning page of an element.
-  pageUrl: (el: Element) => string;
+  // The pages on screen, whose addresses links and polls read and a filter moves.
+  pages: FormsDeps["pages"] & Pick<Pages, "urlFor">;
   // The confirm gate. Absent, the default calls window.confirm.
   confirm?: ConfirmAdapter;
-  // The address-bar seam a filter submit syncs through, shared with the url verb.
-  history: HistoryAdapter;
-  // Records a new URL for the page a filter form is on, and answers false when the
-  // address bar shows another page and must stay.
-  rewrite: (el: Element, href: string) => boolean;
   // The dev channel that warns on a hand-written value outside its closed set, read
   // through a call so it arrives without rebuilding the listeners and timers.
   diagnostics: () => Diagnostics | undefined;
@@ -159,7 +151,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const observer = deps.observer ?? defaultObserver();
   const confirm = deps.confirm ?? defaultConfirm();
   const visibility = deps.visibility ?? defaultVisibility();
-  const { diagnostics, pageUrl } = deps;
+  const { diagnostics, pages } = deps;
   // The form of each send in flight, once per send, so the last one ends its marks.
   const sending: HTMLFormElement[] = [];
   // The address each sentinel is armed for, so a re-inserted one fires no second GET.
@@ -174,22 +166,15 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   let detachForms: (() => void) | undefined;
 
   function adopt(factory: FormsFactory): void {
-    forms ??= factory({ ...deps, document: doc, clock });
+    forms ??= factory({ ...deps, clock });
     if (listened && !detachForms) detachForms = forms.install(listened);
   }
 
   const landed = deps.forms?.get();
   if (landed) adopt(landed);
 
-  // The address a link of a list names, read against the page the link is on, as a layer
-  // over it holds the address bar, unless the document names a base of its own.
   function linkOf(el: Element): PageUrl | undefined {
-    const href = el.getAttribute("href");
-    if (!href) return undefined;
-    const base = doc.querySelector("base[href]")
-      ? doc.baseURI
-      : resolveUrl(pageUrl(el), doc);
-    return absolute(asUrl(href, base));
+    return el.getAttribute("href") ? pages.link(el) : undefined;
   }
 
   // A pagination link or sentinel GETs the next page with a merge intent.
@@ -230,12 +215,10 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     }
     // Intercept as a partial mutation under the lock of the form instance. Without the
     // runtime the form posts natively, so this is the enhancement, never the only path.
-    const submitted = submission(form, submitter);
+    const request = submission(form, submitter) as TriggerRequest;
     // An unparsable action is left to the browser, which sends nothing.
-    const url = linkUrl(submitted.url, doc);
-    if (!url) return;
+    if (!asUrl(request.url)) return;
     event.preventDefault();
-    const request = { ...submitted, url };
     if (!deps.locked(request))
       void pending(form, submitter ?? null, () => deps.fetch(request));
   }
@@ -284,7 +267,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     forms?.cancel(form);
     const raw = asked(form, submitter, "action");
     // An unparsable action stays as it is spelled, which its sender refuses.
-    const url = actionUrl(raw, doc) ?? raw;
+    const url = pages.link(form, raw) ?? raw;
     // Without an action uid the lock is the page posted to, keyed as every page is.
     const uid = form.getAttribute(ATTR_ACTION) ?? pageKey(url, doc);
     return {
@@ -387,8 +370,8 @@ export function createTriggers(deps: TriggerDeps): Triggers {
         document: doc,
         pageOf,
         fetch: (from, zone, errand) => {
-          const url = resolveUrl(pageUrl(from), doc);
-          if (url) void deps.fetch({ url, zone, from, background: true }, errand);
+          const url = bare(pages.urlFor(from));
+          void deps.fetch({ url, zone, from, background: true }, errand);
         },
         order: deps.order,
         backoff: deps.backoff,

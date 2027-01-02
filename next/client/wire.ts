@@ -61,8 +61,8 @@ import type {
   Envelope,
 } from "./apply";
 import type { DirtyTracker } from "./dirty";
-import type { LayerStack } from "./layers";
 import type { Act, Leaves } from "./leave";
+import type { Pages } from "./pages";
 import type { Sse } from "./sse";
 import { step } from "./state";
 
@@ -204,6 +204,10 @@ export interface Errand {
   done?: (verdict: Verdict, at: Moment, zones: string[]) => void;
   // Whether the page still asks for these rows, by the link that names them.
   still?: () => boolean;
+  // Given to the apply of the answer, which brings the body or a step of a layer.
+  land?: () => void;
+  // Asked ahead of a load of the page the answer came from, false where this one stays.
+  leaves?: (href: string | undefined) => boolean;
 }
 
 /** What the settling of a request reads, its url as a caller may have spelled it. */
@@ -302,7 +306,7 @@ export interface WireDeps extends Pick<OrderDeps, "look"> {
   echo: Pick<Sse, "remember" | "forget">;
   tunnel: Tunnel;
   // The pages on screen, which name the page, the host and the zones of an element.
-  layers: () => Pick<LayerStack, "resolveZone" | "showing" | "urlFor" | "hostFor">;
+  pages: Pick<Pages, "gone" | "hostPathFor" | "pathFor" | "showing" | "zone">;
   reader: () => StreamReader | undefined;
   // The jitter source of the overload backoff.
   random?: () => number;
@@ -361,7 +365,7 @@ export async function waitOut(
 }
 
 /** The page an answer belongs to, read as its request leaves, and the element that sent it. */
-type Sender = Pick<EnvelopeOptions, "page" | "owner" | "pages" | "from">;
+type Sender = Pick<EnvelopeOptions, "page" | "gone" | "owner" | "pages" | "from">;
 
 /** One send of a request, with everything read of the page before it left. */
 interface Leg {
@@ -642,15 +646,17 @@ export class Wire {
     // Read with the fields of a form, as a wait for the lock leaves time to type. A field
     // touched after this point is dirty relative to the answer.
     const touched = this.#deps.dirty.snapshot();
-    const layers = this.#deps.layers();
+    const screen = this.#deps.pages;
     const safe = SAFE_METHODS.has(method);
     const zoned = safe && !!request.zone;
     // Read now, so the reply of a submit closes the layer it came from.
-    const page = from ? pageOf(from) : zoned ? layers.showing(request.url) : undefined;
+    const page = from ? pageOf(from) : zoned ? screen.showing(request.url) : undefined;
+    // The answer that brings a page itself writes it, whatever that page replaces.
+    const gone = screen.gone(errand.land ? undefined : page);
     const owner = zoned
       ? pageKey(request.url, this.#document)
-      : from && layers.urlFor(from);
-    const host = from && layers.hostFor(from);
+      : from && screen.pathFor(from);
+    const host = from && screen.hostPathFor(from);
     // The page of each zone, found once. A layer opened or closed later, a filter that
     // moved the URL, or a replaced zone element changes none of it. An address names its
     // page and no other one, as an element of a closed layer does for a zone that layer
@@ -660,10 +666,9 @@ export class Wire {
     const locate = (): void => {
       for (const zone of zones) {
         const at =
-          page &&
-          !(from && (page.isConnected || !page.querySelector(holding(ATTR_ZONE, zone))))
+          page && (!from || gone()?.querySelector(holding(ATTR_ZONE, zone)))
             ? page
-            : layers.resolveZone(zone, page);
+            : screen.zone(zone, page);
         if (at) pages.set(zone, pageOf(at));
       }
     };
@@ -697,16 +702,8 @@ export class Wire {
     if (!page) locate();
     // Taken before a token wait, so a submit can still abort its own validation.
     const { past, done } = errand;
-    const { queue, boundaries, turn } = request;
-    const ticket = this.order.open({
-      kind,
-      queue,
-      zones,
-      pageFor: (zone) => pages.get(zone) ?? page,
-      boundaries,
-      turn,
-      past,
-    });
+    const pageFor = (zone: string): Element | undefined => pages.get(zone) ?? page;
+    const ticket = this.order.open({ ...request, kind, zones, pageFor, past });
     if (!ticket) return none("dropped");
     let fault: string | null | undefined;
     let number: string | undefined;
@@ -762,7 +759,7 @@ export class Wire {
         target,
         csrf,
         ticket,
-        sender: { page, owner, pages, from },
+        sender: { page, gone, owner, pages, from },
         host,
         number,
         touched,
@@ -857,7 +854,7 @@ export class Wire {
     };
     if (!isCurrent()) return none("dropped");
     const leave = (href: string | undefined, instead: boolean): Outcome =>
-      request.navigate === false
+      request.navigate === false || errand.leaves?.(href) === false
         ? { ...none("ok"), leaving: false }
         : this.#leave(zones, href, act, instead);
     // Told as the server answers a form, ahead of whatever asks whether the page may go.
@@ -891,9 +888,10 @@ export class Wire {
           headers.set(HEADER_REQUEST_ID, (own = uid()));
           this.#deps.echo.remember(own);
         }
-        // Fired inside a layer, it names the page the server returns the visitor to.
-        if (host && !headers.has(HEADER_ORIGIN)) headers.set(HEADER_ORIGIN, host);
       }
+      // Sent from inside a layer, it names the page under it, which the server marks
+      // the links for and returns the visitor to.
+      if (host && !headers.has(HEADER_ORIGIN)) headers.set(HEADER_ORIGIN, host);
       const init = {
         method,
         headers,
@@ -988,6 +986,7 @@ export class Wire {
             leads: act?.leads,
             zones,
             inspect,
+            land: errand.land,
             place: ticket.place(isCurrent),
           });
           leg.unknown = running;

@@ -15,11 +15,12 @@ import {
   streamSeams,
 } from "./test-doubles";
 import type { PlayedPipe } from "./test-doubles";
+import { traverse } from "./testing/session";
 import { createCsrf } from "./csrf";
 import type { ApplyOptions, Envelope } from "./apply";
 import { createPartial } from "./partial";
 import type { Runtime } from "./partial";
-import { CONTENT_TYPE, HEADER_REQUEST_ID, currentUrl } from "./protocol";
+import { CONTENT_TYPE, HEADER_REQUEST_ID } from "./protocol";
 import type { Dispatch } from "./protocol";
 
 const made: Sse[] = [];
@@ -28,10 +29,9 @@ const made: Sse[] = [];
 function createSse({
   dispatch,
   ...deps
-}: Omit<SseDeps, "fire" | "pageUrl" | keyof typeof streamSeams> &
-  Partial<Pick<SseDeps, "pageUrl" | "wire">> & { dispatch: Dispatch }): Sse {
+}: Omit<SseDeps, "fire" | keyof typeof streamSeams> &
+  Partial<Pick<SseDeps, "wire">> & { dispatch: Dispatch }): Sse {
   const sse = buildSse({
-    pageUrl: () => currentUrl(document),
     ...streamSeams,
     ...deps,
     fire: fireOf(dispatch, deps.document),
@@ -104,7 +104,6 @@ describe("createSse", () => {
     visibility: VisibilityAdapter,
     over: {
       now?: () => number;
-      pageUrl?: (el: Element) => string;
       release?: () => void;
     } = {},
   ) {
@@ -116,7 +115,6 @@ describe("createSse", () => {
       transports: [transport],
       visibility,
       wire: { ...streamSeams.wire, now: over.now ?? streamSeams.wire.now },
-      ...(over.pageUrl !== undefined ? { pageUrl: over.pageUrl } : {}),
       ...(over.release !== undefined ? { release: over.release } : {}),
     });
   }
@@ -217,7 +215,7 @@ describe("createSse", () => {
       '<dialog data-next-dialog="layer:1"><i data-next-zone="over"></i></dialog>';
     const { adapter, opened } = playedTransport();
     const applications: ApplyOptions[] = [];
-    let page = "/inbox/";
+    history.replaceState(null, "", "/inbox/");
     const sse = createSse({
       apply: (_raw, options) => applications.push(options),
       refresh: () => undefined,
@@ -225,12 +223,11 @@ describe("createSse", () => {
       document,
       transports: [adapter],
       visibility: manualVisibility(),
-      pageUrl: () => page,
     });
     sse.scan(document);
     opened[0]!.message(envelope([{ op: "meta", title: "Inbox (3)" }]));
     // A filter rewrote the query of the page after the stream opened.
-    page = "/inbox/?q=x";
+    history.replaceState(null, "", "/inbox/?q=x");
     opened[0]!.message(topicEnvelope([], "room", 1));
     expect(applications.map(({ owner }) => owner)).toEqual(["/inbox/", "/inbox/?q=x"]);
     for (const { page: on, pages } of applications) {
@@ -239,6 +236,7 @@ describe("createSse", () => {
       expect(pages!.get("over")).toBeUndefined();
     }
     sse._reset();
+    history.replaceState(null, "", "/");
   });
 
   it("scan opens a stream only once per url", () => {
@@ -324,7 +322,7 @@ describe("createSse", () => {
       '<div data-next-stream="/stream/"></div><div data-next-zone="main"></div>' +
       '<dialog data-next-dialog="layer:1"><div data-next-zone="layer"></div></dialog>';
     const { adapter, opened } = playedTransport();
-    const sse = makeSse(adapter, manualVisibility(), { pageUrl: () => "/" });
+    const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.control(
       "next-hello",
@@ -603,13 +601,10 @@ describe("createSse", () => {
 
   it("a gap refreshes the zones the document holds now, whichever page owns them", () => {
     document.body.innerHTML =
-      '<div data-next-stream="/stream/" data-page="/"></div>' +
-      '<div data-next-zone="main" data-page="/"></div>' +
-      '<div data-next-zone="layer" data-page="/layer/"></div>';
+      '<div data-next-stream="/stream/"></div><div data-next-zone="main"></div>' +
+      '<dialog data-next-dialog="layer:1"><div data-next-zone="layer"></div></dialog>';
     const { adapter, opened } = playedTransport();
-    const sse = makeSse(adapter, manualVisibility(), {
-      pageUrl: (el) => el.getAttribute("data-page") ?? "/",
-    });
+    const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
     opened[0]!.message(topicEnvelope([{ op: "refresh", zone: "gone" }], "room", 1));
     document.body.insertAdjacentHTML("beforeend", '<div data-next-zone="late"></div>');
@@ -1406,7 +1401,6 @@ describe("a stream while a layer is over the page", () => {
   let sheet: string;
   let asked: string[];
   let navigated: Record<string, unknown>[];
-  let back: () => void;
 
   beforeEach(() => {
     window.history.replaceState(null, "", "/feed/");
@@ -1432,7 +1426,6 @@ describe("a stream while a layer is over the page", () => {
         navigate: () => undefined,
         reload: () => undefined,
         dialog: { open: () => () => undefined },
-        popstate: { listen: (handler) => ((back = handler), () => undefined) },
         transports: [adapter],
         fetch: (url, init) => {
           const names = new Headers(init.headers).get("X-Next-Zone")!;
@@ -1602,18 +1595,22 @@ describe("a stream while a layer is over the page", () => {
     expect(runtime.partial.layers.size()).toBe(0);
   });
 
-  it("titles no page a Back is leaving, whose address the bar no longer shows", () => {
+  it("titles the page on screen while a Back brings another one, no page view told", async () => {
     document.body.innerHTML = STREAM;
     runtime.partial.ready();
+    runtime.kernel.serve("pop", () => undefined);
+    const { pages } = runtime.kernel;
+    pages.move(document.body, resolved("/feed/new/"), "push");
     push({ op: "meta", title: "Feed (1)" });
-    expect(document.title).toBe("Feed (1)");
-    expect(navigated).toHaveLength(1);
-    runtime.kernel.serve("pop", () => ["/older/", () => undefined]);
-    window.history.replaceState(null, "", "/older/");
-    back();
+    expect(navigated.map(({ title }) => title)).toEqual(["Feed", "Feed (1)"]);
+    await traverse(-1);
     push({ op: "meta", title: "Feed (2)" });
-    expect(document.title).toBe("Feed (1)");
-    expect(navigated).toHaveLength(1);
+    expect(document.title).toBe("Feed (2)");
+    expect(runtime.navigation.current()).toMatchObject({
+      path: "/feed/new/",
+      title: "Feed (2)",
+    });
+    expect(navigated).toHaveLength(2);
   });
 });
 
@@ -1634,7 +1631,6 @@ describe("stream frame boundary", () => {
       ...streamSeams,
       transports: [adapter],
       visibility: manualVisibility(),
-      pageUrl: () => currentUrl(document),
     });
     stream.scan(document);
     const { sink } = opened[0]!;

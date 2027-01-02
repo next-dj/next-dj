@@ -39,7 +39,7 @@ A form submit stops a navigation as well, see `Which answer leads the page`_.
 #. ``router:before`` fires.
    It is cancelable, and cancelling it leaves the page as it is.
    A Back or Forward step skips it, since the browser has already moved.
-#. Every open layer closes as a dismissal with the reason ``navigate``, and a navigation that starts with a layer open replaces the history entry instead of pushing one.
+#. Every open layer closes as a dismissal with the reason ``navigate``, and a navigation that starts with a layer in the address bar replaces the history entry instead of pushing one.
 #. ``router:start`` fires, and the link or form that started the navigation gains ``data-next-pending``.
 #. Once ``ROUTER["PROGRESS_DELAY"]`` seconds pass without an answer, ``<html>`` gains ``data-next-navigating`` and the element around the slot that will change gains ``aria-busy="true"``, so a quick navigation shows no progress at all.
 #. The answer arrives, and ``router:before-swap`` fires before anything in the page changes.
@@ -137,7 +137,8 @@ When a logout in the same tab caused the refusal, the page the logout leads to s
 That holds for a logout an action performs, since the runtime reads the end of the session from the answer of that action.
 
 An answer can also write the address or open a layer, through a ``url`` or a ``layer.open`` operation.
-Once a newer action has moved the page, those operations of an older action are ignored, and its other operations still apply.
+Once a newer action has moved the page, the ``layer.open`` of an older action is ignored, and so is its ``url``, unless the page it came from is still at the address it was sent from, such as one under a layer opened since.
+The other operations of the older action still apply.
 
 When the navigation runs again
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -157,7 +158,7 @@ The second run replaces the history entry when the first run did, such as one th
 
 A prefetched shell a form found on screen is completed after the form, an invalid or a failed one included.
 
-- The page now in the address bar is asked for whole, and a field the visitor has changed in the shell keeps its value.
+- The page of the shell is asked for whole at the address it has, which a filter may have moved, and a field the visitor has changed in the shell keeps its value.
 - A layer opened over the shell stays open and keeps the address bar, unless the answer replaces the whole body, which loads the page as a document.
 - The fresh render morphs over the shell, with no history entry, no scroll or focus move, and no second ``router:commit``.
 - A form that asks for another page leaves the shell as it is, and when that page turns out to be a file, the shell loads as a document after the deadline of a request.
@@ -239,8 +240,15 @@ The marks are plain attributes, so a progress UI of the project's own is CSS too
 History and scroll
 ------------------
 
-Every history entry the router writes carries a state of its own, and the router takes over Back and Forward between such entries.
-A step that changes only the fragment scrolls to it and fetches nothing.
+Every history entry the runtime writes names the page it shows and itself in its state, beside whatever a page script keeps there.
+Back and Forward between such entries stay in the document, and a step that changes only the fragment scrolls to it and fetches nothing.
+
+While Back or Forward waits for the page of its entry, the address bar shows that entry and the page left stays on screen.
+The polls, the forms, the filters, and the title of the page on screen go on at its own address, and ``Next.navigation.current()`` answers that address until the other page lands.
+A layer opened meanwhile stays open, and the page lands under it.
+A Forward back to the page on screen drops the request.
+
+A filter and a batch of ``{% more url="replace" %}`` change the address of an entry and add none, so Back to it brings back its snapshot and its scroll.
 
 The router sets ``history.scrollRestoration`` to ``manual`` and places the scroll itself.
 
@@ -249,6 +257,7 @@ The router sets ``history.scrollRestoration`` to ``manual`` and places the scrol
 - Back and Forward restore the scroll of the window and of every element marked ``data-next-scroll-region``, in document order.
   The positions are saved per history entry in ``sessionStorage``, for as many recent entries as ``ROUTER["SNAPSHOTS"]`` allows, when the page is left and when the tab is hidden, so they survive a reload of the tab.
   A page that is still too short to reach the saved position is scrolled again once its fresh render lands.
+  An entry left without a saved position opens at its fragment or at the top.
 
 .. code-block:: jinja
    :caption: layout.djx
@@ -264,8 +273,10 @@ The router sets ``history.scrollRestoration`` to ``manual`` and places the scrol
 Snapshots
 ---------
 
-Before a navigation replaces a slot or the body, the router keeps a detached copy of the nodes it replaces, the title, the layout chain, the page stylesheets in use, and the page keys of ``Next.context`` as the snapshot of the history entry being left.
-Back or Forward to an entry with a snapshot shows it at once and restores the title, the stylesheets, the context, and the scroll.
+Before a navigation replaces a slot or the body, the router keeps a detached copy of the nodes it replaces, the title, the description, the canonical link, the robots meta, the layout chain, the page stylesheets in use, and the page keys of ``Next.context`` as the snapshot of the page being left.
+The entries of one page at one path and query, such as two fragments of it, share its snapshot.
+An entry that still holds the address from before a filter, such as one a fragment left behind, has none, so Back to it fetches the page.
+Back or Forward to an entry with a snapshot shows it at once and restores those head tags, the stylesheets, the context, and the scroll.
 A snapshot younger than ``ROUTER["PREFETCH_TTL"]`` seconds is the page, and the page is not fetched again.
 An older one is fetched again, and the fresh render morphs over the snapshot.
 An entry without a snapshot waits for the fetch.
@@ -518,21 +529,22 @@ The Next.router API
 
 ``Next.router.visit(url, options)``
    Navigates to ``url`` as a click would and returns a promise that settles with the navigation.
+   A relative ``url`` resolves on the top page, the topmost one that has an address, a layer included.
    The promise also settles when a form stops the navigation, whether or not the router asks for it again.
    ``options.replace`` replaces the current history entry instead of pushing one, and ``options.scroll`` set to ``false`` keeps the scroll position.
    A URL that names a place on the page on screen, such as ``#comments``, scrolls there on every call and requests nothing.
    Any other URL the router does not take over loads hard, and one that does not parse or names a scheme other than ``http`` or ``https`` goes nowhere.
 
 ``Next.router.prefetch(url)``
-   Prefetches ``url`` and returns a promise that settles once the request ends, see :doc:`prefetch`.
+   Prefetches ``url``, resolved as for ``visit``, and returns a promise that settles once the request ends, see :doc:`prefetch`.
    A URL that does not parse or names a scheme other than ``http`` or ``https`` prefetches nothing, and neither does a call made while a mutation is in flight.
 
 ``Next.router.flush()``
    Drops every snapshot and every prefetched answer.
 
 ``Next.router.configure(options)``
-   ``options.focus(nodes)`` replaces the focus move and returns whether it moved focus, ``options.announce(text)`` replaces the announcement, and ``options.host`` replaces the browser adapter, the seam a test harness drives.
-   The adapter covers the clicks, the page height, the history entry, and ``jump(href)``, the move to a place on the page on screen, while the runtime loads every document itself.
+   ``options.focus(nodes)`` replaces the focus move and returns whether it moved focus, and ``options.announce(text)`` replaces the announcement.
+   ``Next.navigation.configure()`` replaces the history the router reads and writes, such as for a page inside the shell of a native application, see :ref:`ref-client-history-port`.
 
 .. code-block:: javascript
 

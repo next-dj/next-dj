@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING, Any
 from django.http import HttpResponse
 from django.http.response import HttpResponseBase
 
-from next.assets.runtime import html_finish
 from next.pages.manager import page
 from next.pages.responses import zone_policy
 
@@ -13,13 +12,12 @@ from . import keys
 from .envelope import Envelope
 from .errors import UnknownZoneError
 from .headers import (
-    ORIGIN,
     STREAM_VARY,
     VARY_HEADERS,
     VERSION,
     MergeMode,
     partial_intent,
-    vary_on,
+    set_partial_vary,
 )
 from .manager import asset_version, partial_backend_manager
 from .patches import Patches, PatchResponse, finished_zone
@@ -44,13 +42,8 @@ if TYPE_CHECKING:
 _BAD_REQUEST = 400
 _VERSION_CONFLICT = 409
 _PROTOCOL = str(PROTOCOL)
-_VARY = {
-    (False, False): VARY_HEADERS,
-    (True, False): (*VARY_HEADERS, *STREAM_VARY),
-    (False, True): (*VARY_HEADERS, ORIGIN),
-    (True, True): (*VARY_HEADERS, *STREAM_VARY, ORIGIN),
-}
-_SHORT_VARY = {False: VARY_HEADERS, True: (*VARY_HEADERS, ORIGIN)}
+_READ_VARY = (*VARY_HEADERS, *STREAM_VARY)
+"""The `Vary` of an answer to a safe zone request, a stream or JSON by its `Accept`."""
 
 
 def zone_response(
@@ -93,7 +86,7 @@ def zone_response(
         if pending is not None:
             pending.release()
     body = backend.serialize_envelope(envelope)
-    vary = _VARY[intent.safe, html_finish.get() is not None]
+    vary = _READ_VARY if intent.safe else VARY_HEADERS
     return PatchResponse(
         body, content_type=backend.content_type, version=version, vary=vary
     )
@@ -106,24 +99,21 @@ def plain_zone_response(
     url_kwargs: dict[str, object],
     template: "Template",
     *,
-    origin: bool,
     dep_cache: dict[str, Any],
 ) -> HttpResponseBase:
     """Answer the safe zone request of a page no intercept serves and nothing guards.
 
-    Its zones never stream, so `template` renders straight to an envelope, and
-    `origin` says whether every answer varies on `X-Next-Origin` for the link pass.
+    Its zones never stream, so `template` renders straight to an envelope.
     """
-    vary = _SHORT_VARY[origin]
     version = asset_version()
     if _version_conflict(intent, version):
-        return _conflict(version, vary)
+        return _conflict(version)
     try:
         result = render_plain_zones(
             page_path, template, intent.zones, request, url_kwargs, dep_cache
         )
     except UnknownZoneError:
-        return _bad_request("unknown zone", vary)
+        return _bad_request("unknown zone")
     envelope = _build_envelope(
         result, intent, version, request, served=None, url_kwargs=url_kwargs
     )
@@ -132,7 +122,7 @@ def plain_zone_response(
         backend.serialize_envelope(envelope),
         content_type=backend.content_type,
         version=version,
-        vary=_VARY[True, origin],
+        vary=_READ_VARY,
     )
 
 
@@ -182,17 +172,17 @@ def _build_envelope(
     return patches.envelope()
 
 
-def _bad_request(reason: str, vary: tuple[str, ...] = VARY_HEADERS) -> HttpResponse:
-    """Return a 400 with a plain reason, varied on the partial headers or on `vary`."""
+def _bad_request(reason: str) -> HttpResponse:
+    """Return a 400 with a plain reason, varied on the partial headers."""
     response = HttpResponse(reason, status=_BAD_REQUEST, content_type="text/plain")
-    vary_on(response, vary)
+    set_partial_vary(response)
     return response
 
 
-def _conflict(version: str, vary: tuple[str, ...] = VARY_HEADERS) -> HttpResponse:
-    """Return an empty-bodied 409 that names the asset version, varied on `vary`."""
+def _conflict(version: str) -> HttpResponse:
+    """Return an empty 409 naming the asset version, varied on the partial headers."""
     response = HttpResponse(status=_VERSION_CONFLICT, headers={VERSION: version})
-    vary_on(response, vary)
+    set_partial_vary(response)
     return response
 
 

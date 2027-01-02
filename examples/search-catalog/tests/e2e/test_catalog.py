@@ -6,7 +6,6 @@ from e2e_support.browser import (
     PageProbe,
     applied_count,
     assert_same_document,
-    expect_no_partial_request,
     hold_requests,
     mark_document,
     type_at_once,
@@ -17,8 +16,6 @@ from playwright.sync_api import Locator, Page, Request, expect
 
 
 pytestmark = pytest.mark.e2e
-
-SENTINEL_BELOW_THE_FOLD = {"width": 1280, "height": 360}
 
 RESULTS = "[data-next-zone='catalog-results'] li"
 COUNT = "[data-next-zone='catalog-count']"
@@ -39,6 +36,9 @@ READ_FIRST_ROW_TAG = (
     "() => document.querySelector"
     "(\"[data-next-zone='catalog-results'] li\").keptAcrossAppends"
 )
+ROWS_AT_LOAD = 18
+DIALOG = "dialog[data-next-dialog]"
+MODAL = "dialog[data-next-dialog]:modal"
 LISTING_URL = re.compile(r"/catalog/\?")
 COUNT_SETTLED = """() => {
     window.settled = 0;
@@ -54,10 +54,32 @@ def decided_visitor(page: Page, base_url: str) -> None:
     )
 
 
+def window_url(base_url: str, page_number: int) -> str:
+    return f"{base_url}/catalog/?page={page_number}&_restore=page"
+
+
 def open_listing(page: Page, base_url: str) -> None:
-    page.set_viewport_size(SENTINEL_BELOW_THE_FOLD)
     page.goto(f"{base_url}/catalog/")
     wait_for_runtime(page)
+    expect(page.locator(RESULTS)).to_have_count(ROWS_AT_LOAD)
+    expect(page).to_have_url(window_url(base_url, 3))
+
+
+def sent_since(probe: PageProbe, mark: int) -> list[str]:
+    return [
+        response.url.split("/catalog/")[1]
+        for response in probe.partial_requests(since=mark)
+    ]
+
+
+def scroll_of(page: Page) -> int:
+    return page.evaluate("() => Math.round(window.scrollY)")
+
+
+def load_next_batch(page: Page, base_url: str) -> None:
+    meet_sentinel(page)
+    expect(page.locator(RESULTS)).to_have_count(24)
+    expect(page).to_have_url(window_url(base_url, 4))
 
 
 def is_filter(request: Request) -> bool:
@@ -65,7 +87,7 @@ def is_filter(request: Request) -> bool:
 
 
 def is_next_batch(request: Request) -> bool:
-    return "page=2" in request.url and "q=" not in request.url
+    return "page=4" in request.url and "q=" not in request.url
 
 
 def press_show_more(page: Page) -> None:
@@ -97,8 +119,15 @@ def test_runtime_boots_and_serves_its_bundle(
     ]
     assert [response.status for response in bundle] == [200]
     assert page.evaluate("() => typeof window.Next") == "function"
-    expect(page.locator(RESULTS)).to_have_count(6)
-    expect_no_partial_request(page, next_probe)
+
+
+def test_a_sentinel_in_view_at_load_brings_its_batch_and_records_it(
+    page: Page, base_url: str, demo_data: None, next_probe: PageProbe
+) -> None:
+    open_listing(page, base_url)
+
+    expect(page.locator(SHOW_MORE)).to_have_attribute("href", re.compile(r"page=4"))
+    assert sent_since(next_probe, 0) == ["?page=2", "?page=3"]
 
 
 def test_typing_narrows_the_listing_without_pressing_enter(
@@ -122,6 +151,8 @@ def test_a_burst_of_keystrokes_collapses_into_one_request(
     page: Page, base_url: str, demo_data: None, next_probe: PageProbe
 ) -> None:
     open_listing(page, base_url)
+    mark = len(next_probe.responses)
+    held = hold_requests(page, LISTING_URL, lambda request: "page=" in request.url)
 
     seen = applied_count(page)
     type_at_once(page.locator(SEARCH), "Item 1")
@@ -129,10 +160,13 @@ def test_a_burst_of_keystrokes_collapses_into_one_request(
 
     expect(page.locator(SEARCH)).to_have_value("Item 1")
     expect(page.locator(COUNT)).to_have_text("10 products")
-    requests = next_probe.partial_requests()
+    requests = next_probe.partial_requests(since=mark)
     assert len(requests) == 1
     assert requests[0].request.method == "GET"
     assert "q=Item+1" in requests[0].url
+    held.release()
+    meet_sentinel(page)
+    expect(page.locator(RESULTS)).to_have_count(10)
 
 
 def test_the_apply_button_filters_without_loading_the_page(
@@ -155,10 +189,8 @@ def test_the_apply_button_filters_without_loading_the_page(
 def test_the_live_filter_syncs_the_address_without_a_history_entry(
     page: Page, base_url: str, demo_data: None
 ) -> None:
-    page.set_viewport_size(SENTINEL_BELOW_THE_FOLD)
     page.goto(f"{base_url}/")
-    page.goto(f"{base_url}/catalog/")
-    wait_for_runtime(page)
+    open_listing(page, base_url)
 
     seen = applied_count(page)
     page.locator(SEARCH).press_sequentially("iph", delay=30)
@@ -174,6 +206,8 @@ def test_changing_the_sort_select_refetches_the_listing(
 ) -> None:
     open_listing(page, base_url)
     expect(page.locator(FIRST_CARD)).to_contain_text("iPhone 15")
+    mark = len(next_probe.responses)
+    held = hold_requests(page, LISTING_URL, lambda request: "page=" in request.url)
 
     seen = applied_count(page)
     page.select_option("select[name='sort']", "price_asc")
@@ -181,41 +215,199 @@ def test_changing_the_sort_select_refetches_the_listing(
 
     expect(page.locator(FIRST_CARD)).to_contain_text("Item 00")
     expect(page).to_have_url(re.compile(r"sort=price_asc"))
-    assert len(next_probe.partial_requests()) == 1
+    assert len(next_probe.partial_requests(since=mark)) == 1
+    held.release()
 
 
-def test_a_preset_pushes_the_url_and_back_returns_to_the_listing(
-    page: Page, base_url: str, demo_data: None
+def test_a_preset_pushes_the_url_and_back_restores_the_rows_of_the_batches(
+    page: Page, base_url: str, demo_data: None, next_probe: PageProbe
 ) -> None:
     open_listing(page, base_url)
+    load_next_batch(page, base_url)
 
     seen = applied_count(page)
-    page.get_by_role("button", name="Cheapest first").click()
+    page.get_by_role("button", name="Cheapest first").dispatch_event("click")
     wait_for_apply(page, seen)
 
     expect(page.locator(FIRST_CARD)).to_contain_text("Item 00")
-    expect(page).to_have_url(f"{base_url}/catalog/?sort=price_asc")
+    expect(page).to_have_url(re.compile(r"/catalog/\?.*sort=price_asc"))
+    expect(page.locator(RESULTS)).to_have_count(ROWS_AT_LOAD)
+    mark = len(next_probe.responses)
 
     page.go_back()
-    expect(page).to_have_url(f"{base_url}/catalog/")
+
+    expect(page).to_have_url(window_url(base_url, 4))
+    expect(page.locator(RESULTS)).to_have_count(24)
+    expect(page.locator(FIRST_CARD)).to_contain_text("iPhone 15")
+    assert sent_since(next_probe, mark) == ["?page=4&_restore=page"]
+
+
+def test_a_quick_view_and_back_keeps_the_rows_and_the_scroll(
+    page: Page, base_url: str, demo_data: None, next_probe: PageProbe
+) -> None:
+    open_listing(page, base_url)
+    load_next_batch(page, base_url)
+    card = page.locator(RESULTS).nth(9).locator("a")
+    card.scroll_into_view_if_needed()
+    scroll = scroll_of(page)
+    seen = applied_count(page)
+    card.click()
+    wait_for_apply(page, seen)
+    expect(page.locator(MODAL)).to_have_count(1)
+    mark = len(next_probe.responses)
+
+    page.go_back()
+
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page).to_have_url(window_url(base_url, 4))
+    expect(page.locator(RESULTS)).to_have_count(24)
+    assert scroll_of(page) == scroll
+    assert sent_since(next_probe, mark) == []
+
+
+def filter_the_listing(page: Page, base_url: str) -> None:
+    type_at_once(page.locator(SEARCH), "Item 1")
+    expect_filtered_rows(page, 10)
+    expect(page).to_have_url(re.compile(r"/catalog/\?.*q=Item\+1.*&page=2"))
+
+
+@pytest.mark.parametrize(
+    ("change_the_listing", "rows"),
+    [
+        pytest.param(load_next_batch, 24, id="batch"),
+        pytest.param(filter_the_listing, 10, id="filter"),
+    ],
+)
+def test_back_from_another_page_restores_the_rows_and_the_scroll_without_a_request(
+    page: Page,
+    base_url: str,
+    demo_data: None,
+    next_probe: PageProbe,
+    change_the_listing: Callable[[Page, str], None],
+    rows: int,
+) -> None:
+    open_listing(page, base_url)
+    change_the_listing(page, base_url)
+    listing = page.url
+    page.locator(RESULTS).nth(9).scroll_into_view_if_needed()
+    scroll = scroll_of(page)
+    mark_document(page)
+    page.locator("a[href='/']").first.dispatch_event("click")
+    expect(page).to_have_url(f"{base_url}/")
+    expect(page.locator(RESULTS)).to_have_count(0)
+    mark = len(next_probe.responses)
+
+    page.go_back()
+
+    expect(page).to_have_url(listing)
+    expect(page.locator(RESULTS)).to_have_count(rows)
+    page.wait_for_function("(at) => Math.round(window.scrollY) === at", arg=scroll)
+    assert sent_since(next_probe, mark) == []
+    assert_same_document(page)
+
+
+def press_escape(page: Page) -> None:
+    page.keyboard.press("Escape")
+
+
+def press_back(page: Page) -> None:
+    page.go_back()
+
+
+@pytest.mark.parametrize(
+    "leave",
+    [pytest.param(press_escape, id="escape"), pytest.param(press_back, id="back")],
+)
+def test_a_filter_fired_under_the_quick_view_survives_its_close_and_a_reload(
+    page: Page, base_url: str, demo_data: None, leave: Callable[[Page], None]
+) -> None:
+    open_listing(page, base_url)
+    held = hold_requests(page, LISTING_URL, is_filter)
+    with page.expect_request(is_filter):
+        type_at_once(page.locator(SEARCH), "Item 1")
+
+    page.locator(FIRST_CARD).locator("a").click()
+    expect(page.locator(MODAL)).to_have_count(1)
+    held.release()
+    expect(page.locator(COUNT)).to_have_text("10 products")
+    assert page.url == f"{base_url}/catalog/electronics/iphone-15/"
+
+    leave(page)
+
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page).to_have_url(re.compile(r"/catalog/\?.*q=Item\+1"))
+    expect(filtered_rows(page).first).to_be_visible()
+    meet_sentinel(page)
+    expect_filtered_rows(page, 10)
+
+    page.reload()
+    wait_for_runtime(page)
+    expect(page.locator(SEARCH)).to_have_value("Item 1")
+    expect_filtered_rows(page, 10)
+    assert "q=Item+1" in page.url
+
+
+def test_a_slow_back_lands_under_a_quick_view_opened_while_it_was_on_its_way(
+    page: Page, base_url: str, demo_data: None, next_probe: PageProbe
+) -> None:
+    category = f"{base_url}/catalog/electronics/"
+    page.goto(category)
+    wait_for_runtime(page)
+    page.get_by_role("main").get_by_role("link", name="All products").click()
+    expect(page.locator(RESULTS)).to_have_count(ROWS_AT_LOAD)
+    expect(page).to_have_url(window_url(base_url, 3))
+    page.reload()
+    wait_for_runtime(page)
+    expect(page.locator(RESULTS)).to_have_count(ROWS_AT_LOAD)
+    mark = len(next_probe.responses)
+    held = hold_requests(
+        page, category, lambda request: "x-next-zone" not in request.headers
+    )
+
+    with page.expect_request(category):
+        page.go_back()
+    type_at_once(page.locator(SEARCH), "Item 1")
+    expect(page.locator(COUNT)).to_have_text("10 products")
+    seen = applied_count(page)
+    page.locator(FIRST_CARD).locator("a").click()
+    wait_for_apply(page, seen)
+    expect(page.locator(MODAL)).to_have_count(1)
+    peek = page.url
+    held.release()
+
+    heading = page.locator("h2", has_text="Electronics products")
+    expect(heading).to_have_count(1)
+    expect(page.locator(MODAL)).to_have_count(1)
+    assert page.url == peek
+
+    page.keyboard.press("Escape")
+
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page).to_have_url(category)
+    expect(page).to_have_title("Electronics · next.dj catalog")
+    expect(heading).to_be_visible()
+    old_listing = [
+        response.url
+        for response in next_probe.partial_requests("catalog-results-more", since=mark)
+    ]
+    assert old_listing
+    assert all(url.startswith(f"{base_url}/catalog/?") for url in old_listing)
 
 
 def test_revealing_the_sentinel_appends_the_next_page(
     page: Page, base_url: str, demo_data: None, next_probe: PageProbe
 ) -> None:
     open_listing(page, base_url)
-    expect(page.locator(RESULTS)).to_have_count(6)
     page.evaluate(TAG_FIRST_ROW)
 
-    page.locator(SENTINEL).scroll_into_view_if_needed()
-    expect(page.locator(RESULTS)).to_have_count(12)
+    load_next_batch(page, base_url)
 
     assert page.evaluate(READ_FIRST_ROW_TAG) is True
-    assert len(next_probe.partial_requests()) == 1
+    assert sent_since(next_probe, 0) == ["?page=2", "?page=3", "?page=4"]
     expect(page.locator(FIRST_CARD)).to_contain_text("iPhone 15")
     expect(page.locator(SENTINEL)).to_have_count(1)
     assert page.locator(SENTINEL).get_attribute("data-next-merge") == "append"
-    assert "page=3" in page.locator(SENTINEL).get_attribute("href")
+    assert "page=5" in page.locator(SENTINEL).get_attribute("href")
 
 
 def test_the_sentinel_walks_the_pages_once_and_then_retires(
@@ -227,7 +419,7 @@ def test_the_sentinel_walks_the_pages_once_and_then_retires(
 ) -> None:
     open_listing(page, base_url)
 
-    for total in (12, 18, 24, 25):
+    for total in (24, 25):
         page.locator(SENTINEL).scroll_into_view_if_needed()
         expect(page.locator(RESULTS)).to_have_count(total)
 
@@ -272,6 +464,7 @@ def test_more_rows_asked_for_under_a_filter_on_its_way_never_reach_the_list(
     ask_for_more: Callable[[Page], None],
 ) -> None:
     open_listing(page, base_url)
+    mark = len(next_probe.responses)
     held = hold_requests(page, LISTING_URL, is_filter)
     with page.expect_request(is_filter):
         type_at_once(page.locator(SEARCH), "Item 1")
@@ -286,7 +479,7 @@ def test_more_rows_asked_for_under_a_filter_on_its_way_never_reach_the_list(
     meet_sentinel(page)
     expect_filtered_rows(page, 10)
     expect(page.locator(END_MARKER)).to_have_count(1)
-    filtered, batch = next_probe.partial_requests()
+    filtered, batch = next_probe.partial_requests(since=mark)
     assert is_filter(filtered.request)
     assert "q=Item+1" in batch.url
     assert "page=2" in batch.url
@@ -296,19 +489,20 @@ def test_a_filter_sent_over_a_batch_on_its_way_wins_and_the_sentinel_goes_on(
     page: Page, base_url: str, demo_data: None, next_probe: PageProbe
 ) -> None:
     open_listing(page, base_url)
+    mark = len(next_probe.responses)
     held = hold_requests(page, LISTING_URL, is_next_batch)
     with page.expect_request(is_next_batch):
         meet_sentinel(page)
 
     type_at_once(page.locator(SEARCH), "Item 1")
     expect(page.locator(COUNT)).to_have_text("10 products")
-    expect_filtered_rows(page, 6)
+    expect_filtered_rows(page, 10)
     held.release()
 
     meet_sentinel(page)
     expect_filtered_rows(page, 10)
     expect(page.locator(END_MARKER)).to_have_count(1)
-    filtered, batch = next_probe.partial_requests()
+    filtered, batch = next_probe.partial_requests(since=mark)
     assert is_filter(filtered.request)
     assert "q=Item+1" in batch.url
     assert "page=2" in batch.url
@@ -318,14 +512,12 @@ def test_scrolling_records_the_window_and_a_reload_restores_it(
     page: Page, base_url: str, demo_data: None
 ) -> None:
     open_listing(page, base_url)
-
-    page.locator(SENTINEL).scroll_into_view_if_needed()
-    expect(page.locator(RESULTS)).to_have_count(12)
-    expect(page).to_have_url(f"{base_url}/catalog/?page=2&_restore=page")
+    load_next_batch(page, base_url)
+    page.evaluate("() => window.scrollTo(0, 0)")
 
     page.reload()
     wait_for_runtime(page)
-    expect(page.locator(RESULTS)).to_have_count(12)
+    expect(page.locator(RESULTS)).to_have_count(24)
     expect(page.locator(FIRST_CARD)).to_contain_text("iPhone 15")
     expect(page.locator(SHOW_EARLIER)).to_have_count(0)
 
@@ -333,23 +525,20 @@ def test_scrolling_records_the_window_and_a_reload_restores_it(
 def test_a_deep_link_grows_upward_on_demand(
     page: Page, base_url: str, demo_data: None, next_probe: PageProbe
 ) -> None:
-    page.set_viewport_size(SENTINEL_BELOW_THE_FOLD)
     page.goto(f"{base_url}/catalog/?page=3")
     wait_for_runtime(page)
-    expect(page.locator(RESULTS)).to_have_count(6)
+    expect(page.locator(RESULTS)).to_have_count(13)
+    expect(page).to_have_url(window_url(base_url, 5))
 
     page.locator(SHOW_EARLIER).click()
-    expect(page.locator(RESULTS)).to_have_count(12)
+    expect(page.locator(RESULTS)).to_have_count(19)
     expect(page.locator(SHOW_EARLIER)).to_have_attribute("href", "?page=1")
 
     page.locator(SHOW_EARLIER).click()
-    expect(page.locator(RESULTS)).to_have_count(18)
+    expect(page.locator(RESULTS)).to_have_count(25)
     expect(page.locator(FIRST_CARD)).to_contain_text("iPhone 15")
     expect(page.locator(SHOW_EARLIER)).to_have_count(0)
-    fetched = [
-        response.url.split("/catalog/")[1] for response in next_probe.partial_requests()
-    ]
-    assert fetched[:2] == ["?page=2", "?page=1"]
+    assert sent_since(next_probe, 0) == ["?page=4", "?page=5", "?page=2", "?page=1"]
 
 
 def test_the_slash_hotkey_focuses_the_search_field(

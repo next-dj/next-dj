@@ -59,6 +59,7 @@ class TestGeneratedModule:
         assert found["CLOSE_TOPIC_DENIED"] == frames.Close.TOPIC_DENIED
         assert found["ATTR_ASKS"] == keys.ASKS_ATTR
         assert found["ATTR_CONSENTED"] == keys.CONSENTED_ATTR
+        assert found["ATTR_HISTORY"] == keys.HISTORY_ATTR == "data-next-history"
         assert found["REFUSAL_HTTP_ONLY"] == "http_only"
         assert found["MIN_POLL_MS"] == MIN_POLL_MS
         assert found["MAX_POLL_MS"] == MAX_POLL_MS

@@ -9,14 +9,16 @@ import {
 } from "vitest";
 import { createDefer } from "./defer";
 import { createHistory } from "./history";
+import type { Pages } from "./pages";
 import { createPartial } from "./partial";
-import type { PartialSurface } from "./partial";
-import { CONTENT_TYPE } from "./protocol";
+import type { PartialAdapters, PartialSurface } from "./partial";
+import { CONTENT_TYPE, entry } from "./protocol";
 import { markBusy } from "./state";
 import { createRouter } from "./router";
 import type { Entry } from "./protocol";
 import type { RouterHost } from "./router";
-import { chunkModules, historyHost } from "./test-doubles";
+import { chunkModules, historyHost, pagesOf, resolved } from "./test-doubles";
+import { jumpTo, traverse } from "./testing/session";
 
 type Detail = Record<string, unknown>;
 
@@ -26,6 +28,7 @@ interface Options {
   layouts?: unknown;
   state?: unknown;
   context?: Detail;
+  adapters?: PartialAdapters;
 }
 
 const SETTINGS = {
@@ -127,7 +130,7 @@ function setup(options: Options = {}) {
       mergeContext: (data) => Object.assign(context, data),
       context: () => context,
     },
-    { reload: () => undefined },
+    { reload: () => undefined, ...options.adapters },
   );
   surface = own(runtime.partial);
   const host: RouterHost = {
@@ -136,8 +139,6 @@ function setup(options: Options = {}) {
       grow = on;
       signal.addEventListener("abort", () => (grow = () => undefined));
     },
-    state: () => history.state as unknown,
-    replace: (entry, href) => history.replaceState(entry, "", href),
     jump: () => undefined,
   };
   const rested = vi.fn(runtime.kernel.rested);
@@ -698,17 +699,14 @@ describe("snapshots", () => {
   });
 
   it("restores the page stylesheets a popped entry had on", async () => {
-    const { router } = setup();
-    surface._configure({
-      reload: () => undefined,
-      loadLink: (url, _nonce, done) => {
-        const link = document.createElement("link");
-        link.rel = "stylesheet";
-        link.href = url;
-        document.head.append(link);
-        done(true);
-      },
-    });
+    const loadLink: PartialAdapters["loadLink"] = (url, _nonce, done) => {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = url;
+      document.head.append(link);
+      done(true);
+    };
+    const { router } = setup({ adapters: { loadLink } });
     document.head.innerHTML =
       '<link rel="stylesheet" href="/home.css" data-next-asset="page">' +
       '<link rel="stylesheet" href="/site.css">';
@@ -832,6 +830,21 @@ describe("scroll positions", () => {
     expect(JSON.parse(sessionStorage.getItem("nx:scroll")!)).toEqual([[key, [75]]]);
   });
 
+  // A browser drops what a page writes to the history as it reloads, so a read writes none.
+  it.each([
+    ["nobody has read", false],
+    ["a listener reads as the page hides", true],
+  ])("saves the scroll where a reload finds it, past a write %s", (_name, reads) => {
+    const { kernel } = setup();
+    const { key } = history.state as Entry;
+    history.replaceState(history.state, "", "/?tab=2");
+    vi.stubGlobal("scrollY", 75);
+    if (reads) kernel.pages.pathFor();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(JSON.parse(sessionStorage.getItem("nx:scroll")!)).toEqual([[key, [75]]]);
+    expect((history.state as Entry).key).toBe(key);
+  });
+
   it("restores the scroll of the entry it booted on", () => {
     sessionStorage.setItem("nx:scroll", JSON.stringify([["k9", [120, 30]]]));
     setup({ state: { next: 1, kind: "nav", key: "k9" }, page: SLOTTED + REGIONS });
@@ -843,18 +856,17 @@ describe("scroll positions", () => {
     [2, ["b", "c"]],
     [0, []],
   ])("keeps no more positions than a snapshot bound of %i", (snapshots, kept) => {
-    surface = own(
-      createPartial({
-        ...chunkModules,
-        dispatch: () => undefined,
-        mergeContext: () => undefined,
-      }).partial,
-    );
+    let key = "";
+    const url = resolved("/");
+    const pages: Pages = {
+      ...pagesOf(),
+      base: () => ({ url, page: key, key, paths: new Set(), head: {} }),
+    };
     const keeper = createHistory(
-      historyHost({ partial: surface, settings: () => ({ snapshots }) }),
+      historyHost({ pages, settings: () => ({ snapshots }) }),
       { signal: listening.signal },
     );
-    for (const key of ["a", "b", "c"]) keeper.leave(key, { slot: "L1" });
+    for (key of ["a", "b", "c"]) keeper.leave({ slot: "L1" });
     const saved = JSON.parse(sessionStorage.getItem("nx:scroll")!) as [string][];
     expect(saved.map(([key]) => key)).toEqual(kept);
   });
@@ -960,21 +972,336 @@ describe("what the session store holds in another shape", () => {
     ["offsets that are no numbers", '[["k1", "500"], ["k1", ["500"]], ["k1", [null]]]'],
   ])("restores no scroll from rows holding %s", (_name, stored) => {
     sessionStorage.setItem("nx:scroll", stored);
+    window.history.replaceState(entry({ page: "k1", key: "k1" }), "");
     const history = createHistory(historyHost(), { signal: listening.signal });
-    expect(history.place("k1")).toBe(true);
+    expect(history.place(true)).toBe(true);
     expect(scrolled).not.toHaveBeenCalled();
   });
 
   it("restores the scroll of a well-formed row beside rows that are none", () => {
     sessionStorage.setItem("nx:scroll", '[["k0", "x"], ["k1", [500]], 3]');
-    const history = createHistory(historyHost(), { signal: listening.signal });
-    history.place("k1");
+    window.history.replaceState(entry({ page: "k1", key: "k1" }), "");
+    const pages = pagesOf();
+    const history = createHistory(historyHost({ pages }), { signal: listening.signal });
+    history.place();
     expect(scrolled).toHaveBeenCalledWith(0, 500);
-    history.leave("k2");
+    pages.land("push", resolved("/b/"));
+    history.leave();
     expect(JSON.parse(sessionStorage.getItem("nx:scroll")!)).toEqual([
       ["k1", [500]],
-      ["k2", [0]],
+      [pages.base().key, [0]],
     ]);
+  });
+});
+
+describe("the scroll of an entry with a fragment", () => {
+  const rows = (): unknown => JSON.parse(sessionStorage.getItem("nx:scroll") ?? "[]");
+  const at = (y: number): void => void vi.stubGlobal("scrollY", y);
+
+  function keep() {
+    const pages = pagesOf({ hop: (from, fresh) => made.hop(from, fresh) });
+    const made = createHistory(historyHost({ pages }), { signal: listening.signal });
+    onTestFinished(pages.install());
+    pages.name();
+    return { pages, made, first: pages.base().key };
+  }
+
+  beforeEach(() => {
+    document.body.innerHTML = '<h2 id="end">end</h2>';
+    window.history.pushState(null, "", "/");
+  });
+
+  it("is read ahead of the jump, so one the browser scrolled first is not taken", async () => {
+    const { pages, made, first } = keep();
+    at(400);
+    made.jump();
+    at(3000);
+    await jumpTo("#end");
+    expect(rows()).toEqual([[first, [400]]]);
+    at(2900);
+    const last = pages.base().key;
+    await traverse(-1);
+    expect(rows()).toEqual([
+      [first, [400]],
+      [last, [2900]],
+    ]);
+    expect(scrolled).toHaveBeenLastCalledWith(0, 400);
+  });
+
+  it("is read as the browser moves where no press told of it", async () => {
+    const { first } = keep();
+    const into = vi.fn();
+    document.getElementById("end")!.scrollIntoView = into;
+    at(250);
+    await jumpTo("#end");
+    expect(rows()).toEqual([[first, [250]]]);
+    expect(into).toHaveBeenCalledTimes(1);
+    await traverse(-1);
+    expect(scrolled).toHaveBeenLastCalledWith(0, 250);
+  });
+
+  it.each<[string, (pages: Pages) => void]>([
+    [
+      "a layer over it",
+      (pages) => {
+        document.body.innerHTML = '<dialog data-next-dialog="layer:1"></dialog>';
+        pages.open(document.querySelector("dialog")!, resolved("/w/"));
+      },
+    ],
+    // WebKit gives the state of the entry a Back goes to while the page is hiding.
+    [
+      "another entry in the history already",
+      () =>
+        window.history.replaceState(entry({ page: "other", key: "other" }), "", "/o/"),
+    ],
+    [
+      "one without a name there, past a write nobody has read",
+      () => window.history.replaceState(null, "", "/?tab=2"),
+    ],
+  ])("is saved under its own key with %s", (_name, cover) => {
+    const { pages, first } = keep();
+    at(250);
+    cover(pages);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(rows()).toEqual([[first, [250]]]);
+  });
+
+  it("stays as it is for a step that changes no entry", () => {
+    const { pages, made } = keep();
+    made.hop(pages.base().key);
+    expect([rows(), scrolled.mock.calls]).toEqual([[], []]);
+  });
+
+  it("is read for one jump alone, not for a later step from the same entry", async () => {
+    const { pages, made, first } = keep();
+    at(400);
+    made.jump();
+    await jumpTo("#end");
+    await traverse(-1);
+    window.history.pushState(null, "", "/?tab=2");
+    await traverse(-1);
+    at(700);
+    await traverse(1);
+    expect(pages.pathFor()).toBe("/?tab=2");
+    expect(rows()).toContainEqual([first, [700]]);
+    await traverse(-1);
+    expect(scrolled).toHaveBeenLastCalledWith(0, 700);
+  });
+
+  it("is saved anew for a Forward after the jump", async () => {
+    const { pages, made, first } = keep();
+    at(400);
+    made.jump();
+    await jumpTo("#end");
+    const last = pages.base().key;
+    await traverse(-1);
+    at(600);
+    await traverse(1);
+    expect(rows()).toEqual([
+      [last, [400]],
+      [first, [600]],
+    ]);
+  });
+
+  it.each([true, false])(
+    "stays over the entries a script wrote and none has left, read %s",
+    async (read) => {
+      const { pages } = keep();
+      window.history.pushState(null, "", "/?tab=2");
+      if (read) pages.current();
+      at(600);
+      for (const steps of [-1, 1]) await traverse(steps);
+      expect(scrolled.mock.calls.filter(([, y]) => y !== 600)).toEqual([]);
+    },
+  );
+});
+
+describe("a page left and come back to", () => {
+  const at = (y: number): void => void vi.stubGlobal("scrollY", y);
+  const shown = () => [heading(), location.search + location.hash, calls.length];
+  const PAGE = `${SLOTTED}<h2 id="end">end</h2>`;
+
+  beforeEach(() => {
+    window.history.pushState(null, "", "/");
+  });
+
+  it("has the scroll of its entry, also by Forward", async () => {
+    const { router } = setup();
+    serve(answer(envelope()));
+    at(300);
+    await router.visit("/b/");
+    at(700);
+    await traverse(-1);
+    expect(heading()).toBe("Home");
+    expect(scrolled).toHaveBeenLastCalledWith(0, 300);
+    at(0);
+    await traverse(1);
+    expect(heading()).toBe("B");
+    expect(scrolled).toHaveBeenLastCalledWith(0, 700);
+  });
+
+  it("is scrolled once its snapshot is on screen, however long something holds it", async () => {
+    const { router } = setup();
+    serve(answer(envelope()));
+    at(900);
+    await router.visit("/b/");
+    let release!: () => void;
+    const hold = (event: Event): void => {
+      release = (event as CustomEvent<{ hold(): () => void }>).detail.hold();
+    };
+    document.addEventListener("partial:before-apply", hold, { once: true });
+    scrolled.mockClear();
+    await traverse(-1);
+    expect([heading(), scrolled.mock.calls]).toEqual(["B", []]);
+    release();
+    expect([heading(), scrolled.mock.calls]).toEqual(["Home", [[0, 900]]]);
+  });
+
+  describe("while something holds its snapshot", () => {
+    // Home, B and C, the visitor back from C with the snapshot of B held.
+    async function held(body = "<main><h1>C</h1></main>") {
+      const made = setup();
+      serve(answer(envelope()), answer(envelope(body, "/c/")));
+      await made.router.visit("/b/");
+      await made.router.visit("/c/");
+      const holds: (() => void)[] = [];
+      const hold = (event: Event): void =>
+        void holds.push((event as CustomEvent<{ hold(): () => void }>).detail.hold());
+      document.addEventListener("partial:before-apply", hold, { once: true });
+      await traverse(-1);
+      expect([heading(), location.pathname]).toEqual(["C", "/b/"]);
+      const release = async (): Promise<void> => {
+        for (const go of holds) go();
+        await wait(0);
+      };
+      return { ...made, release };
+    }
+    const settledAt = (kernel: ReturnType<typeof setup>["kernel"]) => [
+      heading(),
+      document.title,
+      location.pathname,
+      kernel.pages.pathFor(),
+    ];
+
+    it("stays as it is for a visitor who is back on it, and may be left again", async () => {
+      const { router, kernel, release } = await held();
+      await traverse(1);
+      await release();
+      expect(settledAt(kernel)).toEqual(["C", "Page /c/", "/c/", "/c/"]);
+      // Its own snapshot is kept as it is left, the one that never landed has no say.
+      serve(answer(envelope("<main><h1>D</h1></main>", "/d/")));
+      await router.visit("/d/");
+      const { length } = calls;
+      await traverse(-1);
+      expect([heading(), calls.length]).toEqual(["C", length]);
+    });
+
+    it("gives way to the page a second Back goes to", async () => {
+      const { kernel, release } = await held();
+      await traverse(-1);
+      await release();
+      expect(settledAt(kernel)).toEqual(["Home", "Home", "/", "/"]);
+      expect(calls).toHaveLength(2);
+    });
+
+    it("gives way to the page of a link", async () => {
+      const { router, kernel, release } = await held();
+      serve(answer(envelope("<main><h1>D</h1></main>", "/d/")));
+      const visit = router.visit("/d/");
+      await wait(0);
+      await release();
+      await visit;
+      expect(settledAt(kernel)).toEqual(["D", "Page /d/", "/d/", "/d/"]);
+      await traverse(-1);
+      expect([heading(), location.pathname]).toEqual(["B", "/b/"]);
+    });
+
+    it("lands ahead of the fresh render of an old one, scrolled once", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const made = setup();
+      serve(answer(envelope()), answer(envelope("<main><h1>Fresh</h1></main>", "/")));
+      at(300);
+      await made.router.visit("/b/");
+      vi.setSystemTime(Date.now() + 60_000);
+      let release!: () => void;
+      const hold = (event: Event): void => {
+        release = (event as CustomEvent<{ hold(): () => void }>).detail.hold();
+      };
+      document.addEventListener("partial:before-apply", hold, { once: true });
+      scrolled.mockClear();
+      await traverse(-1);
+      await wait(0);
+      expect([heading(), calls.length]).toEqual(["B", 2]);
+      release();
+      await wait(0);
+      expect([heading(), made.kernel.pages.pathFor()]).toEqual(["Fresh", "/"]);
+      expect(scrolled.mock.calls).toEqual([[0, 300]]);
+      vi.useRealTimers();
+    });
+  });
+
+  it("shares its snapshot among its fragments", async () => {
+    const { router } = setup({ page: PAGE });
+    await jumpTo("#end");
+    serve(answer(envelope()));
+    await router.visit("/b/");
+    await traverse(-1);
+    expect(shown()).toEqual(["Home", "#end", 1]);
+    await traverse(-1);
+    expect(shown()).toEqual(["Home", "", 1]);
+  });
+
+  it("shares none with the address it had before a filter", async () => {
+    const { router, kernel } = setup({ page: PAGE });
+    await jumpTo("#end");
+    kernel.pages.move(document.body, resolved("/?q=a"), "replace");
+    document.querySelector("main h1")!.textContent = "Filtered";
+    serve(answer(envelope()), answer(envelope("<main><h1>All</h1></main>", "/")));
+    await router.visit("/b/");
+    await traverse(-1);
+    expect(shown()).toEqual(["Filtered", "?q=a", 1]);
+    const done = settled();
+    await traverse(-1);
+    await done;
+    expect(shown()).toEqual(["All", "", 2]);
+  });
+
+  it("has every tag of its head back", async () => {
+    document.head.insertAdjacentHTML(
+      "beforeend",
+      '<meta name="description" content="home"><link rel="canonical" href="/home/">' +
+        '<meta name="robots" content="index">',
+    );
+    const { router } = setup();
+    const meta = { op: "meta", title: "B", description: "b", canonical: "/b/" };
+    const ops = [...envelope().ops, { ...meta, robots: "noindex" }];
+    serve(answer(envelope(undefined, undefined, { ops })));
+    await router.visit("/b/");
+    const tags = (): (string | null)[] =>
+      [...document.head.querySelectorAll("meta[name],[rel=canonical]")].map(
+        (el) => el.getAttribute("content") ?? el.getAttribute("href"),
+      );
+    expect(tags()).toEqual(["b", "/b/", "noindex"]);
+    await traverse(-1);
+    expect([heading(), ...tags()]).toEqual(["Home", "home", "/home/", "index"]);
+    for (const el of document.head.querySelectorAll("meta,[rel=canonical]"))
+      el.remove();
+  });
+
+  it("goes on with a visit past a step between its fragments", async () => {
+    const { router } = setup({ page: PAGE });
+    await jumpTo("#end");
+    let release!: (response: Response) => void;
+    let signal!: AbortSignal;
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      signal = init.signal!;
+      return new Promise<Response>((resolve) => (release = resolve));
+    });
+    void router.visit("/b/");
+    await traverse(-1);
+    expect(signal.aborted).toBe(false);
+    release(answer(envelope()));
+    await vi.waitFor(() => expect(heading()).toBe("B"));
   });
 });
 

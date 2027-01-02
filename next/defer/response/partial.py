@@ -7,8 +7,6 @@ from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterat
 from contextlib import aclosing
 from typing import TYPE_CHECKING, ClassVar, Final, override
 
-from django.utils.cache import patch_vary_headers
-
 from next.compression.manager import OPT_OUT, prepare_stream
 from next.partial import keys
 from next.partial.sse import EventWriter
@@ -21,6 +19,7 @@ from next.partial.stream import (
     StreamPatch,
     sse_event,
 )
+from next.utils import vary_on
 
 from .lifetime import Lifetime, StreamGrant
 from .pump import aend, apump, astart, end, on_request_thread, pump, start, watched
@@ -136,7 +135,7 @@ class PartialStream(EventWriter[bytes]):
         source = self._aitems() if life.asynchronous else self._items()
         super().__init__(request, source)
         self["Content-Type"] = CONTENT_TYPE
-        patch_vary_headers(self, _VARY)
+        vary_on(self, _VARY)
         self._encoding = self._coding(request, compress=compress)
 
     def _coding(self, request: HttpRequest, *, compress: bool) -> StreamEncoding | None:

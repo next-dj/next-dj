@@ -153,7 +153,8 @@ class TestJsContextFlowsThroughInit:
             '"csrf":"/static/next/next.csrf.min.js",'
             '"zones":"/static/next/next.zones.min.js",'
             '"forms":"/static/next/next.forms.min.js",'
-            '"layers":"/static/next/next.layers.min.js"},'
+            '"layers":"/static/next/next.layers.min.js",'
+            '"more":"/static/next/next.more.min.js"},'
             '"$version":"0","$protocol":2})'
         ) in out
 

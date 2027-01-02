@@ -8,6 +8,7 @@ import {
   ATTR_CLOSE,
   ATTR_DEFER,
   ATTR_DETAIL,
+  ATTR_HISTORY,
   ATTR_KEY,
   ATTR_MERGE,
   ATTR_POLL,
@@ -165,6 +166,10 @@ function validateAttrs(root: ParentNode): void {
     else if (el.getAttribute(ATTR_ZONE) === null) warnPollZone(value);
   }
   for (const el of matching(root, `[${ATTR_CLOSE}]`)) warnClose(attrOf(el, ATTR_CLOSE));
+  for (const el of matching(root, `[${ATTR_HISTORY}]`)) {
+    const value = attrOf(el, ATTR_HISTORY);
+    if (value !== "off") warnAttr(ATTR_HISTORY, value, ["off"]);
+  }
 }
 
 // Warn on a $csrf payload in the seeded context that the runtime ignored.

@@ -150,7 +150,7 @@ The checks below name a declaration or a page that the choice leaves without eff
 
 A page outside the protocol behaves as below.
 
-- Every request to it is of the kind ``RequestKind.BARE``, whatever its method, its ``X-Next-*`` headers, and its ``_nb`` field, and the partial intent of the request reads as that of a plain request.
+- Every request to it is of the kind ``RequestKind.BARE``, whatever its method, its ``X-Next-*`` headers, and its ``_nb`` field, and the partial intent of the request reads as that of a plain request with its ``bare`` field set, so ``in_layer`` answers ``False``.
 - The access rule, the guard steps, and the transaction rule apply as on any page.
 - The document is the one the page renders with the client router off, with no ``$router`` entry, slot marker, or ``X-Next-Router`` header.
   Active links are marked, and every deferred call, a client-trip one included, renders in place with no token, ``<noscript>`` part, or stream.

@@ -221,6 +221,8 @@ Each method settles its arguments at the call, a lazy string in the language act
      - Push or replace the browser history entry, with ``action: "push"`` or ``action: "replace"``.
        The server validates the href and resolves it against the page the response answers, the page the form was rendered on for a POST and the request URL for a GET, so the operation carries an absolute path with the query and the fragment.
        The write waits for the envelope to commit, so one ``next:navigated`` announces it.
+       It moves the page the request came from, a layer or the page under it, and the address bar follows while it shows that page.
+       A push inside a layer adds a step to it, see :ref:`topics-partial-rendering-layers-steps`.
      - ``action: "push"``
    * - ``visit``
      - ``redirect()``
@@ -448,8 +450,10 @@ A target off that origin is refused before any request leaves, with a ``partial:
      - A form post the runtime sends once more without a press
      - The server does not run the action when nothing tells this copy from a first send, and answers ``503``, see :ref:`topics-forms-actions-repeats`.
    * - ``X-Next-Origin``
-     - The open GET of a layer, and a mutation sent from inside it, by a form or by a script whose ``from`` sits there.
-     - The path and query string of the page that hosts a layer.
+     - A request sent from inside a layer, the fetch of its body, a form, an inline validation, a poll, a batch, a deferred component, or a request of a script whose ``from`` sits there.
+       The connection of a stream and a script request without ``from`` do not send it.
+     - The path and query string of the page under the layer.
+       ``next.partial.in_layer`` reads whether it is there, see :ref:`ref-partial-in-layer`.
        On a mutation it names the return page, where ``redirect_back`` and the login redirect of the action send the user, and it never takes part in access, see :doc:`/content/ref/forms`.
        The server validates the value as sent as a same-site path, and a mutation whose header fails that test returns to the posted form origin.
        A client router navigation sends it too, naming the page it leaves, see :doc:`/content/ref/router`.
@@ -510,7 +514,7 @@ Vary by response kind
 
 A page, its zones, its navigation envelope, and its boundary reloads share one URL, so each response names in ``Vary`` the request headers that chose its body.
 The partial set is ``X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, exported as ``VARY_HEADERS`` from ``next.partial.headers``.
-``X-Next-Validate`` and ``X-Next-Request-Id`` never enter ``Vary``, and ``X-Next-Origin`` enters it only where the table says.
+``X-Next-Validate`` and ``X-Next-Request-Id`` never enter ``Vary``, and ``X-Next-Origin`` enters it only where the table says or where the page asked ``in_layer``.
 
 .. list-table::
    :header-rows: 1
@@ -533,7 +537,7 @@ The partial set is ``X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, 
        A submission without it gets the handler's response unvaried.
    * - Navigation envelope
      - The partial set, on the envelope, on a redirect passed to the router, and on the 409 of a stale version.
-       ``X-Next-Origin`` stays out, because the declared layouts in ``X-Next-Layouts`` decide the cut.
+       ``X-Next-Origin`` is no part of it, because the declared layouts in ``X-Next-Layouts`` decide the cut.
    * - Streamed navigation
      - The partial set, ``Accept``, and ``Accept-Encoding``.
    * - Prefetch
@@ -545,6 +549,9 @@ The partial set is ``X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, 
      - The partial set.
        The ticket answer of a stream URL varies on ``Cookie`` and ``X-Next-Transport``.
 
+An answer of a page, whatever its kind, also names what its code has read.
+A page that asked ``in_layer`` on a safe request adds ``X-Next-Origin``, within the limits of :ref:`ref-partial-in-layer`, and one that read the consent cookie adds ``Cookie``, see :doc:`/content/topics/scripts/consent`.
+An answer whose page asked neither stays as the table lists it.
 Django adds ``Cookie`` to any of these when the session or the CSRF cookie is read, and the compression layer adds ``Accept-Encoding`` to a body it compresses.
 
 Status codes
@@ -645,10 +652,12 @@ A background GET is a poll, a ``refresh``, a pagination sentinel, or a ``fetch``
        A ``refresh`` and a sentinel in view ask again after a growing pause, and a poll goes on with its next tick.
        Each of them waits for the ``Retry-After`` of a ``429`` or a ``503`` first, five minutes at most, and a random extra on top.
    * - Any 4xx but 409 for the body of a layer
-     - The runtime loads the page of the layer.
-       For a ``429``, and when the loop guard or a later action keeps the page, the layer closes with the reason ``refused`` instead.
-       The page beneath it and its address come back then.
+     - The layer closes with the reason ``refused``, and the runtime loads the page of the layer, so Back from it returns to the page beneath.
+       For a ``429``, and when the loop guard or a later action keeps the page, the page beneath the layer stays.
      - A layer opened without a link, such as one the server opens, closes with the reason ``refused``.
+   * - Any of these but 409 for an earlier step of a layer
+     - The layer closes with the reason ``refused``, and the page beneath it stays, see :ref:`topics-partial-rendering-layers-steps`.
+     - No background GET asks for a step.
 
 A page that has to say that a zone went stale shows a notice in a listener and leaves the reload to the visitor.
 
@@ -709,7 +718,7 @@ That holds for a zone request without ``X-Next-Merge``, for ``Patches.morph(zone
 A poll, a ``refresh``, ``data-next-accepted``, a filter, and an action therefore name the list alone.
 Only the zones the ``{% more %}`` tags make come along, and a zone written by hand as ``<zone>-more`` is an ordinary zone.
 A link zone that may not render on its own, such as one inside an ``{% if %}``, does not come along either, and one outside the page boundary that caught a failure of the list stays as it is.
-The runtime resolves the ``href`` against the address of the page the list is on, so a layer that moves the address bar changes nothing.
+The runtime resolves the ``href`` against the address of the page the list is on, so a layer open over that page changes nothing.
 The runtime counts a zone request as a batch of the list only when its URL is the ``href`` of the link and its zones are exactly the ``data-next-target`` of the link.
 Any other request that names the same zones, a live filter among them, is an ordinary zone request that stamps no row, prunes nothing and writes no ``_restore``, whatever order it lists the zones in.
 
@@ -774,10 +783,11 @@ Any other value is a template bug, so the tag raises ``TemplateSyntaxError`` at 
    * - ``url``
      - None
      - ``replace`` or ``push``, written as ``data-next-url``.
-       After each fetched batch the runtime writes ``?<param>=<token>&_restore=<param>`` into the address bar with ``replaceState`` or ``pushState``, so a reload or a shared link restores the window.
-       The write does not count as a page view.
-       A list in a layer writes it with ``replaceState`` in both modes, so Back closes the layer.
-       A batch that lands while a layer at an address of its own is open over the list leaves the address bar as it is.
+       After each fetched batch the runtime writes ``?<param>=<token>&_restore=<param>`` into the address of the page the list is on, in place under ``replace`` and as a new history entry under ``push``, so a reload or a shared link restores the window.
+       The write fires ``next:address`` and does not count as a page view.
+       A list in a layer writes it in place in both modes, so Back closes the layer.
+       A batch that lands under an open layer moves the address of its own page, which the address bar shows once the layer closes.
+       A list in a layer with no address of its own writes none.
        Only a ``next=`` tag takes it.
 
 Option values are quoted literals, and ``margin`` and ``prune`` also take a bare integer.
@@ -1193,7 +1203,7 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
      - The same token for every batch of a restored window after its first, space-separated, written by ``{% more %}`` from the ``backs`` of a ``Window``.
    * - ``data-next-url``
      - Pagination link
-     - ``replace`` or ``push``, how the runtime writes ``?<param>=<token>&_restore=<param>`` after each fetched batch, written by ``{% more %}`` from its ``url=`` option.
+     - ``replace`` or ``push``, how the runtime writes ``?<param>=<token>&_restore=<param>`` into the address of the page after each fetched batch, written by ``{% more %}`` from its ``url=`` option.
    * - ``data-next-batch``
      - List rows
      - Written by the runtime on every row of a list whose link sets ``prune=`` or ``url=``, the batch the row arrived in, read back to drop whole batches.
@@ -1206,6 +1216,10 @@ A ``GET`` filter form is plain HTML and carries ``data-next-target``, ``data-nex
    * - ``data-next-accepted``
      - The opening ``<a>``
      - A comma-separated list of zones the runtime refreshes once the layer is accepted, under the rules of the ``refresh`` verb.
+   * - ``data-next-history``
+     - The opener of a layer, a ``data-next-layer`` link or the element a script gives to ``Next.partial.layers.open``
+     - ``off`` keeps the layer out of the history, so the address bar stays on the page under it, see :ref:`topics-partial-rendering-layers-history`.
+       Any other value is ignored, with a console warning in dev.
    * - ``data-next-dismiss``
      - A control inside a layer
      - A click dismisses the layer that holds the control, with the value as the reason, or ``dialog`` when it is empty, see :ref:`topics-partial-rendering-layers-closing`.
@@ -1368,7 +1382,7 @@ The rest are ignored, multi-backend selection is not supported, and a list with 
    * - ``PUSH_WIZARD_STEPS``
      - ``False``
      - The global default for pushing wizard steps to history.
-       A wizard's ``Meta.push_steps`` overrides it per wizard.
+       A wizard's ``Meta.push_steps`` overrides it per wizard, see :doc:`/content/topics/forms/wizard` for what Back does then.
    * - ``SSE.HEARTBEAT_SECONDS``
      - ``25``
      - The heartbeat period of a ``PatchEventStream`` with an async source and of every ``TopicStream``, ``None`` or a finite number of seconds above ``0``.

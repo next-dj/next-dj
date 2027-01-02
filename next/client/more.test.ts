@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import type { Handlers } from "./kernel";
-import type { LayerStack } from "./layers";
 import { createMore } from "./more";
 import type { MoreHost } from "./more";
+import type { Pages } from "./pages";
 import { createPartial } from "./partial";
 import type { Runtime } from "./partial";
-import { CONTENT_TYPE, matching, none, pageOf } from "./protocol";
+import { CONTENT_TYPE, none } from "./protocol";
 import type { PageRequest } from "./triggers";
 import {
   PlainWire,
   basePageOnly,
   chunkModules,
+  pagesOf,
   patchesAt,
   resolved,
   zoneIn,
@@ -40,6 +41,14 @@ function rect(height: number, bottom = 0): DOMRect {
   return { height, bottom } as DOMRect;
 }
 
+// The pages of the document, each quiet move of them noted and none of them made.
+const notingPages = (noted: [string, string][]): Pages => ({
+  ...pagesOf(),
+  move(_el, href, action, quiet) {
+    if (quiet) noted.push([href, action]);
+  },
+});
+
 type Send = () => Outcome | Promise<Outcome>;
 
 function harness() {
@@ -48,15 +57,7 @@ function harness() {
   const sends: Send[] = [];
   const fetched: PageRequest[] = [];
   let served: Handlers["page"] | undefined;
-  const layers = {
-    resolveZone: (name: string, page?: Element) =>
-      matching(document, `[data-next-zone="${name}"]`).find(
-        (el) => page === undefined || pageOf(el) === page,
-      ) ?? null,
-    rewrite: () => true,
-  } as unknown as LayerStack;
   const partial = {
-    layers,
     onMount: (selector: string, callback: (el: Element) => void) => {
       mounts.push([selector, callback]);
       return () => undefined;
@@ -67,7 +68,7 @@ function harness() {
     serve: ((_name: string, handler: Handlers["page"]) => {
       served = handler;
     }) as MoreHost["serve"],
-    amend: (href, action) => void amended.push([href, action]),
+    pages: notingPages(amended),
   });
   return {
     amended,
@@ -540,18 +541,15 @@ describe("{% more %} extras", () => {
         });
       },
       csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
-      layers: () => basePageOnly({ resolveZone: zoneIn }),
+      pages: basePageOnly({ zone: zoneIn }),
     });
     let served: Handlers["page"] | undefined;
     createMore({
-      partial: {
-        layers: { resolveZone: zoneIn, rewrite: () => true },
-        onMount: () => () => undefined,
-      } as unknown as MoreHost["partial"],
+      partial: { onMount: () => () => undefined } as unknown as MoreHost["partial"],
       serve: ((_name: string, handler: Handlers["page"]) => {
         served = handler;
       }) as MoreHost["serve"],
-      amend: (href, action) => void amended.push([href, action]),
+      pages: notingPages(amended),
     });
     const request = {
       url: resolved("/list/?page=2"),
@@ -711,5 +709,112 @@ describe("a list on the page and one of the same name in a layer", () => {
     expect(document.querySelector("main ul")!.textContent).toBe("2");
     expect(location.pathname + location.search).toBe("/item/1/");
     expect(less("main")).toBe(`${location.origin}/list/?page=1`);
+    runtime.partial.layers.close({ dismiss: true });
+    expect(location.pathname + location.search).toBe("/list/?page=2&_restore=page");
+  });
+
+  it("leaves the address of the page alone for a list in a layer with none", async () => {
+    history.replaceState(null, "", "/list/");
+    show("", "");
+    void runtime.partial.layers.open(null, undefined, "sheet");
+    document.querySelector("dialog")!.innerHTML = pager(1).replace(
+      "<a ",
+      '<a data-next-url="push" ',
+    );
+    press("dialog");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector("dialog ul")!.textContent).toBe("12");
+    expect(location.pathname + location.search).toBe("/list/");
+  });
+});
+
+describe("a pagination link ahead of its chunk", () => {
+  let runtime: Runtime;
+  let loads: string[];
+  let land: () => void;
+  let asked: string[];
+
+  // The chunk of the pager arrives as the suite lands it, or fails with nothing served.
+  function show(attrs: string, press = true): void {
+    const arrived = new Promise<undefined>((resolve) => {
+      land = () => resolve(undefined);
+    });
+    runtime = createPartial(
+      {
+        ...chunkModules,
+        dispatch: () => undefined,
+        mergeContext: () => undefined,
+        load: (name) => {
+          loads.push(name);
+          return arrived;
+        },
+      },
+      {
+        document,
+        fetch: (url) => {
+          asked.push(url);
+          const html = "<li>2</li>";
+          return Promise.resolve(
+            patchesAt(url, [{ op: "append", target: { zone: "list" }, html }]),
+          );
+        },
+      },
+    );
+    document.body.innerHTML =
+      '<ul data-next-zone="list"><li>1</li></ul><div data-next-zone="list-more">' +
+      '<a href="/list/?page=2" data-next-target="list,list-more" ' +
+      `data-next-merge="append" ${attrs}>More</a></div>`;
+    runtime.partial.ready();
+    if (press) document.querySelector("a")!.click();
+  }
+  const text = (): string => document.querySelector("ul")!.textContent;
+  const batches = (): (string | null)[] =>
+    [...document.querySelectorAll("li")].map((row) =>
+      row.getAttribute("data-next-batch"),
+    );
+
+  beforeEach(() => {
+    history.replaceState(null, "", "/list/");
+    loads = [];
+    asked = [];
+  });
+
+  afterEach(() => {
+    runtime.partial._reset();
+    history.replaceState(null, "", "/");
+  });
+
+  it("fetches the chunk as it mounts, ahead of any press", () => {
+    show('data-next-prune="1"', false);
+    expect([loads, asked]).toEqual([["more"], []]);
+  });
+
+  it("is sent at once, and its answer waits for the chunk", async () => {
+    show('data-next-url="replace"');
+    await vi.advanceTimersByTimeAsync(0);
+    expect([loads, asked, text()]).toEqual([
+      ["more", "more"],
+      [resolved("/list/?page=2")],
+      "1",
+    ]);
+    createMore(runtime.kernel);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([asked.length, text()]).toEqual([1, "12"]);
+    expect(batches()).toEqual(["1", "2"]);
+    expect(location.search).toBe("?page=2&_restore=page");
+  });
+
+  it("shows its rows without the chunk once that fails to load", async () => {
+    show('data-next-prune="1"');
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([asked.length, text(), location.search]).toEqual([1, "12", ""]);
+  });
+
+  it("waits for none where it keeps no address and prunes nothing", async () => {
+    show("");
+    await vi.advanceTimersByTimeAsync(0);
+    expect([loads, text()]).toEqual([[], "12"]);
   });
 });

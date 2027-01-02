@@ -20,7 +20,6 @@ import {
   PREFETCH_FULL,
   PREFETCH_SHELL,
   ROUTER_CLEAR,
-  asUrl,
   bare,
   isRecord,
   matching,
@@ -112,12 +111,17 @@ export function createPrefetch(
     return `${id} ${chain.join()}`;
   };
 
+  // The page a prefetch brings is a base one, whatever layer is over it.
+  const onScreen = (url: string): boolean => url === bare(host.pages.base().url);
+
   // A layer link answers with its zone for the page it opens over, so both join its URL.
   const requestId = (href: string, zone?: string | null): string =>
-    zone ? `${bare(href)} ${zone} ${location.pathname + location.search}` : bare(href);
+    zone ? `${bare(href)} ${zone} ${host.pages.pathFor()}` : bare(href);
+
+  const urlIn = (id: string): URL => new URL(id.replace(/ .*/, ""));
 
   const linkId = (link: HTMLAnchorElement): string =>
-    requestId(link.href, link.getAttribute(ATTR_LAYER));
+    requestId(host.pages.link(link) ?? "", link.getAttribute(ATTR_LAYER));
 
   const request = (
     id: string,
@@ -298,7 +302,7 @@ export function createPrefetch(
       freshEntry(cache.get(key))?.raw.complete === true ||
       (queued?.controller && url.includes(" ")) ||
       refused.has(url) ||
-      url === bare(location.href) ||
+      onScreen(url) ||
       writing() ||
       overloaded()
     )
@@ -406,8 +410,8 @@ export function createPrefetch(
     if (
       pressed?.url === url ||
       host.going() === url ||
-      url === bare(location.href) ||
-      !host.owned(new URL(url.replace(/ .*/, ""))) ||
+      onScreen(url) ||
+      !host.owned(urlIn(url)) ||
       freshEntry(cache.get(cacheKey(url))) ||
       refused.has(url) ||
       overloaded()
@@ -501,11 +505,11 @@ export function createPrefetch(
 
   const ownedLink = (el: Element | null): HTMLAnchorElement | undefined => {
     if (!(el instanceof HTMLAnchorElement)) return undefined;
-    const url = asUrl(el.href);
+    const url = host.pages.link(el);
     return url &&
       inPlace(el.getAttribute("target")) &&
       !el.closest(SKIP) &&
-      host.owned(url, el.getAttribute(ATTR_LAYER) ? undefined : el)
+      host.owned(new URL(url), el.getAttribute(ATTR_LAYER) ? undefined : el)
       ? el
       : undefined;
   };
@@ -531,7 +535,7 @@ export function createPrefetch(
       (mode === "all" ||
         (mode !== "off" && (event as PointerEvent).pointerType === "mouse")) &&
       isPlainActivation(event, link) &&
-      !host.plain(link.pathname + link.search) &&
+      !host.plain(urlIn(linkId(link))) &&
       mayPrefetch()
     );
   };

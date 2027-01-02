@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, final, overload, override
 
 from django.core.exceptions import ImproperlyConfigured
 
+from next.caches import lock
 from next.conf.sentinels import UNSET
 from next.utils import meta_key
 from next.wire import SEC_FETCH_SITE
@@ -90,6 +91,11 @@ NEXT_ATTR: Final = "next"
 CSRF_HELD_META: Final = "CSRF_COOKIE"
 """The `META` key Django holds the CSRF secret under, which `token_contract` checks."""
 
+COOKIE: Final = "Cookie"
+"""The request header that marks a response as one visitor's, never shared."""
+
+_MARKING: Final = lock()
+
 _INFOS: Final[dict[tuple[Purpose, PrefetchDepth | None], RequestInfo]] = {
     key: RequestInfo(*key)
     for key in (
@@ -114,7 +120,6 @@ class RequestNext:
         "boundary_token",
         "component_lookups",
         "consent",
-        "cookie_vary",
         "csrf_deferred",
         "csrf_payload",
         "defer",
@@ -143,6 +148,7 @@ class RequestNext:
         "site_declared",
         "site_indexable",
         "site_origin",
+        "vary",
         "wizard_loads",
         "wizard_passes",
     )
@@ -177,7 +183,7 @@ class RequestNext:
         self.personal_render = False
         self.reused_render = False
         self.fresh_render = False
-        self.cookie_vary = False
+        self.vary: tuple[str, ...] = ()
         self.response_id: str | None = None
         self.metadata: ResolvedMetadata | None = None
         self.router_clear: str | None = None
@@ -214,14 +220,20 @@ class RequestNext:
         made.root = self.root or self
         return made
 
+    def mark_vary(self, header: str) -> None:
+        """Add `header` to `vary`, under a lock as the jobs of a render mark at once."""
+        if header not in self.vary:
+            with _MARKING:
+                self.vary = tuple(dict.fromkeys((*self.vary, header)))
+
     def adopt(self, visit: RequestNext) -> None:
-        """Take from `visit` what its render set to keep the live response private."""
+        """Take from `visit` what its render set for the live response to follow."""
         if visit.personal_render:
             self.personal_render = True
         if visit.fresh_render:
             self.fresh_render = True
-        if visit.cookie_vary:
-            self.cookie_vary = True
+        for header in visit.vary:
+            self.mark_vary(header)
         if visit.nonce is not UNSET:
             self.nonce = visit.nonce
 
@@ -282,6 +294,18 @@ def mark_purpose(
     next_of(request).info = _INFOS[purpose, depth]
 
 
+def mark_vary(request: HttpRequest | None, header: str) -> None:
+    """Mark the response of `request` as one that depends on the request `header`."""
+    if request is not None:
+        next_of(request).mark_vary(header)
+
+
+def vary_of(request: object) -> tuple[str, ...]:
+    """Return the request headers the response of `request` is marked to depend on."""
+    held = held_next(request)
+    return () if held is None else held.vary
+
+
 def root_of(request: object) -> RequestNext:
     """Return the namespace `request.next` forked from, itself outside a visit."""
     namespace = next_of(request)
@@ -311,6 +335,7 @@ def depth_of(request: object) -> PrefetchDepth | None:
 
 
 __all__ = [
+    "COOKIE",
     "CSRF_HELD_META",
     "NEXT_ATTR",
     "PrefetchDepth",
@@ -323,7 +348,9 @@ __all__ = [
     "fork_next",
     "held_next",
     "mark_purpose",
+    "mark_vary",
     "next_of",
     "purpose_of",
     "root_of",
+    "vary_of",
 ]

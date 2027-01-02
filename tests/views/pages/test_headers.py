@@ -233,5 +233,87 @@ class TestRefusalCache:
         assert _directives(response) == {"public", "max-age=60"}
 
 
+_LAZY = """
+from django.http import HttpRequest
+from django.template import engines
+from django.template.response import TemplateResponse
+
+{cache}
+
+def render(request: HttpRequest) -> TemplateResponse:
+    template = engines["templates"].from_string({source!r})
+    return TemplateResponse(request, template)
+"""
+_ASKS_CONSENT = (
+    "{% load scripts %}"
+    '{% #consented "marketing" %}on{% else %}<b>in</b>{% /consented %}'
+)
+_CONSENT = {"SERVER_RENDER": True, "CATEGORIES": ["necessary", "marketing"]}
+_READS_COOKIE = """
+from django.http import HttpRequest
+
+from next.pages import context
+from next.requests import COOKIE, mark_vary
+
+template = "page"
+cache = {"public": True, "max_age": 60}
+
+
+@context("gate", guard=True)
+def gate(request: HttpRequest) -> str:
+    mark_vary(request, COOKIE)
+    return "open"
+"""
+
+
+class TestMarkedVary:
+    """The view names `Cookie` last, after a render and a guard that read one."""
+
+    @pytest.mark.parametrize(
+        ("source", "varies"),
+        [
+            pytest.param(_ASKS_CONSENT, True, id="asks"),
+            pytest.param("<b>in</b>", False, id="asks-nothing"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("cache", "private", "public"),
+        [
+            pytest.param("", {"private"}, {"private"}, id="undeclared"),
+            pytest.param(
+                _SHARED,
+                {"private", "max-age=60"},
+                {"public", "max-age=60"},
+                id="shared",
+            ),
+        ],
+    )
+    def test_a_lazy_response_that_reads_consent_while_it_renders(
+        self,
+        tmp_path: Path,
+        source: str,
+        cache: str,
+        private: set[str],
+        public: set[str],
+        *,
+        varies: bool,
+    ) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "d", _LAZY.format(cache=cache, source=source))
+        with routed(root, CONSENT=_CONSENT):
+            response = NextClient().get("/d/")
+        assert b"<b>in</b>" in response.content
+        assert ("Cookie" in response["Vary"]) is varies
+        assert _directives(response) == (private if varies else public)
+
+    def test_a_shared_page_whose_guard_read_a_cookie(self, tmp_path: Path) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "d", _READS_COOKIE)
+        with routed(root):
+            response = NextClient().get("/d/")
+        assert "Cookie" in response["Vary"]
+        assert _directives(response) == {"private", "max-age=60"}
+
+
 def _directives(response) -> set[str]:
     return {part.strip() for part in response["Cache-Control"].split(",")}

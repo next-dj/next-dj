@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from django.template import Template
 
 from next.assets.runtime import html_finish
 from next.forms.origin import return_path
 from next.marks import fragment_marks
-from next.partial.headers import ORIGIN, vary_on
 from next.router.links import TemplateLinks, active_links, origin_of
 
 from .intent import origin_path
@@ -23,12 +22,9 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from django.http import HttpRequest
-    from django.http.response import HttpResponseBase
 
     from next.marks import FixedText
 
-
-_ORIGIN_VARY: Final = (ORIGIN,)
 
 type Compiler = Callable[[Template, TemplateLinks], bool]
 """What wraps the containers of a template, true once it shows every one."""
@@ -203,13 +199,6 @@ def action_marking(
     return _Marking(None if path is None else _ZoneMarks(links, request, path))
 
 
-def origin_vary[R: HttpResponseBase](response: R) -> R:
-    """Vary zone `response` on `X-Next-Origin` while the active-link pass marks it."""
-    if active_links() is not None:
-        vary_on(response, _ORIGIN_VARY)
-    return response
-
-
 __all__ = [
     "Compiler",
     "FragmentMarks",
@@ -217,7 +206,6 @@ __all__ = [
     "fragment_marking",
     "fragment_pass",
     "marked_links",
-    "origin_vary",
     "page_marking",
     "zone_marking",
 ]

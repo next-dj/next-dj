@@ -837,7 +837,7 @@ class TestCollectorJournal:
 
 
 def _bundle_url(name: str) -> str | None:
-    return None if name == "more" else f"/static/next/next.{name}.min.js"
+    return None if name == "intent" else f"/static/next/next.{name}.min.js"
 
 
 class TestCollectorRequire:
@@ -863,7 +863,7 @@ class TestCollectorRequire:
 
     def test_a_bundle_the_storage_lacks_records_only_the_urgency(self) -> None:
         collector = AssetCollector(bundle_url=_bundle_url)
-        collector.require("more", urgent=True)
+        collector.require("intent", urgent=True)
         assert collector.assets_in_slot("scripts") == ()
         assert collector.notes(BUNDLE_NOTE) == ()
         assert collector.notes(URGENT_NOTE) == [True]

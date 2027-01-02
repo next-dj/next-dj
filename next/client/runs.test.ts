@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPartial } from "./partial";
 import type { PartialSurface } from "./partial";
 import { REQUEST_TIMEOUT_MS } from "./protocol";
-import type { Stack } from "./stack";
 import {
   HTML,
   chunkModules,
@@ -90,7 +89,6 @@ describe("the number of a form", () => {
   });
 
   afterEach(() => {
-    (partial.layers as Stack)._reset();
     partial._reset();
     window.history.replaceState(null, "", "/");
     document.body.innerHTML = "";

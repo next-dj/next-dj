@@ -36,8 +36,12 @@ The core bundle loads on every page, and the lazy chunks below load only for a p
        A blur or an input before it lands is not sent, and a submit before it lands is the browser's own.
    * - ``layers``
      - The modal layers, fetched once a scan finds a ``data-next-layer`` link or an envelope holds a ``layer.open`` op, which waits for it.
-       Until it lands ``Next.partial.layers`` answers every lookup for the base page, and a layer link whose bundle cannot load is a full visit.
+       Until it lands ``Next.partial.layers.size()`` answers ``0``, and a layer link whose bundle cannot load is a full visit.
        Toasts stay in the runtime, since any page may receive one.
+   * - ``more``
+     - The pruning and the address writes of ``{% more %}``, fetched once a scan finds a link that sets ``prune=`` or ``url=``.
+       The request of a link pressed before it lands leaves at once, and the answer waits for the chunk.
+       When the chunk cannot load, the rows are shown without the pruning and without the new address.
    * - ``dev``
      - The diagnostics of a ``DEBUG`` render, never fetched by a production page.
        Under ``DEBUG`` a boundary whose token the server refused carries the reason in ``data-next-error-detail`` and in a console warning.
@@ -60,8 +64,6 @@ The server renders a script tag for each one a page needs, right after the runti
        A stream whose hello frame names another wire protocol is refused and the page loads again, see :ref:`ref-partial-protocol-loop-guard`.
    * - ``reload``
      - The loading UI of a ``reload="loading"`` zone and the skeletons of the boundaries inside it, and the loading UI of a layer before its answer, declared by a page with such a zone or with a layer link whose zone has one.
-   * - ``more``
-     - The pruning and the address writes of ``{% more %}``, declared by a sentinel that sets ``prune=`` or ``url=``.
    * - ``router``
      - The client router with its history, snapshots, scroll, focus, swap, ``GET`` form navigation, and progress bar, each module listed in `The module graph`_.
        Declared by every routed document while ``ROUTER["ENABLED"]`` holds and loaded as a plain ``async`` script, since the first click needs it.
@@ -145,9 +147,12 @@ The class itself is not exported from the bundle, so ``window.Next`` is the only
    * - ``Next.partial``
      - ``PartialSurface``
      - The apply, fetch, layer, and stream surface, built once when the bundle evaluates.
-   * - ``Next.navigation.current()``
+   * - ``Next.navigation.current(el?)``
      - ``NavigationState``
-     - Where the page stands, ``{url, path, title}``.
+     - ``{url, path, title}`` of the page the visitor sees, or of the page an element is on, see :doc:`client-extras`.
+   * - ``Next.navigation.configure({history?})``
+     - ``void``
+     - Replace the history the addresses are written to, see :ref:`ref-client-history-port`.
    * - ``Next.router``
      - ``Router``
      - The client router, ``undefined`` until the ``router`` bundle has evaluated and on a page the router does not serve, see `The router`_.
@@ -227,7 +232,7 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
    * - ``partial:layer-accepted``
      - ``{result}``, the accept result the closing side passed, the parsed ``data-next-close`` of a zone that closed its layer, or ``undefined`` for a close without one.
    * - ``partial:layer-dismissed``
-     - ``{reason}``, one of ``escape``, ``backdrop``, ``popstate``, ``navigate`` for a layer a router navigation closes, ``parent`` for a layer above one that closes, ``dismissed``, ``refused`` for a layer a refusal leaves without a body, the ``returnValue`` of a ``<form method="dialog">`` close or the value of a ``data-next-dismiss`` control, ``dialog`` when either is empty, or the text a server dismiss carried.
+     - ``{reason}``, one of ``escape``, ``backdrop``, ``popstate``, ``navigate`` for a layer a router navigation closes, ``parent`` for a layer above one that closes, ``dismissed``, ``refused`` for a layer whose body the server refuses or whose earlier step does not come back, the ``returnValue`` of a ``<form method="dialog">`` close or the value of a ``data-next-dismiss`` control, ``dialog`` when either is empty, or the text a server dismiss carried.
    * - ``partial:submit-start``
      - ``{form, submitter}``, as the runtime takes over the submit of a ``data-next-action`` form, or ``Next.partial.submit(form)`` sends one, and marks it pending.
        ``submitter`` is the button that submitted it, or ``null``.
@@ -244,6 +249,8 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
    * - ``next:navigated``
      - ``{url, path, title, action}``, once per commit that changes the address or the title, and never for the page load.
        A change of the title alone carries ``action: "none"``, see :doc:`client-extras`.
+   * - ``next:address``
+     - ``{page, url, path}``, as a page on screen changes its address in place, the one under a layer included, see :doc:`client-extras`.
    * - ``next:consent``
      - ``{granted, denied, changed, initial}``, on every consent choice and once for the state the page starts from.
    * - ``next:script-loaded``, ``next:script-error``
@@ -319,13 +326,13 @@ A cancelable event is the only kind whose ``preventDefault()`` changes what the 
    * - ``partial:layer-dismissed``
      - The document
      - No
-     - The layer stack, on a browser gesture, a ``data-next-dismiss`` control, a server dismiss, a refused body, or the close of a layer below.
+     - The layer stack, on a browser gesture, a ``data-next-dismiss`` control, a server dismiss, Back, a router navigation, a refused body or step, or the close of a layer below.
    * - ``partial:submit-start``, ``partial:submit-end``
      - The document
      - No
      - The triggers, around the request of an intercepted action form submit or of a form given to ``Next.partial.submit()``.
 
-``next:navigated``, ``next:consent``, ``next:script-loaded``, and ``next:script-error`` fire on the document as well, as the channel rule of `Runtime events`_ states, see :doc:`client-extras`.
+``next:navigated``, ``next:address``, ``next:consent``, ``next:script-loaded``, and ``next:script-error`` fire on the document as well, as the channel rule of `Runtime events`_ states, see :doc:`client-extras`.
 
 The ``event`` patch verb dispatches a server-named ``CustomEvent`` on the document and on the bus through the same path, so an application event name joins this channel without a client registration.
 :doc:`/content/topics/partial-rendering/extending` covers the server side and the reserved names the builder refuses.
@@ -335,7 +342,7 @@ The partial surface
 ~~~~~~~~~~~~~~~~~~~
 
 ``Next.partial`` is a ``PartialSurface``, one object built when the bundle evaluates and never replaced.
-``layers`` and ``stream`` are getters over live sub-modules, so a held reference to the surface keeps reaching the current stack and registry.
+``layers`` and ``stream`` hand every call to live sub-modules, so a held reference to the surface keeps reaching the current stack and registry.
 ``stream`` is the transport-neutral API over SSE and the WebSocket alike.
 
 .. list-table::
@@ -369,7 +376,8 @@ The partial surface
        The ``409`` of another release loads that address for a GET with a ``turn`` and the page itself for any other one, and it publishes an ``asset`` error where the page stays, see :ref:`ref-partial-protocol-refusals`.
        A redirect to the login page navigates without the event.
        A page load a safe request asks for waits for the open actions of the visitor, and one a mutation asks for takes its turn among them, see :ref:`topics-router-browser-leads`.
-       The ``url`` resolves against the page at the call, before any history write, and the request goes to that absolute URL on the page's own origin with ``mode: "same-origin"``.
+       A relative ``url`` resolves at the call on the page of ``from``, or without it on the top page, the topmost one that has an address, and a leading ``//`` is read as a path.
+       The request goes to that absolute URL on the page's own origin with ``mode: "same-origin"``.
        A URL off that origin, or one that parses as no URL, is refused unsent with a ``partial:error`` of kind ``network``.
        ``transport`` is ``"http"`` or ``"any"``, and the triggers set it from the form's ``data-next-transport``.
        A POST marked ``"any"`` rides the open WebSocket when one advertises the tunnel, see `The stream API`_, and anything else, or a request the socket cannot carry, goes over ``fetch``.
@@ -377,12 +385,12 @@ The partial surface
      - ``Promise<Outcome>``
      - Send a form, or an action without one, through the same pipeline as a declarative submit and resolve with its `Outcome`_.
        A form posts to its ``action`` with its fields, zone, key, and ``data-next-transport``.
-       Its ``_next_form_origin`` follows the query string of the page the form sits on, see :doc:`/content/topics/forms/validation-rerender`.
-       In a layer that opened under its own URL it follows a live filter alone, and neither a ``url`` operation nor ``{% more %}`` changes it.
+       Its ``_next_form_origin`` follows the query string of the page the form sits on, a layer included, see :doc:`/content/topics/forms/validation-rerender`.
        Its lock is the page it sits on and its ``data-next-action`` uid, or its URL without one, together with its ``data-next-key``, or its ``data-next-record`` where it has no key.
        The forms of two keys or two records post side by side, and two buttons of one form share its lock whatever their ``formaction``.
        A ``SubmitAction`` is ``{ action, data?, zone?, transport?, key?, navigate?, background?, from? }``, where ``action`` is the URL ``{% action_url %}`` renders and ``data`` is a ``FormData`` or a record of strings, numbers, booleans, and blobs.
-       The body gains ``_next_form_origin`` with the page of ``from``, or the current path and query without it, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.
+       A relative ``action`` resolves on the page of ``from``, or on the top page without it, as the ``url`` of ``fetch`` does.
+       The body gains ``_next_form_origin`` with the address of that same page, unless ``data`` already carries one, and ``transport`` defaults to ``"http"``.
        A form goes out under its ``_next_form_number``, and the runtime draws a number for an empty field.
        A send that got no answer keeps its number for the next press, and so does one whose answer has the page on its way to another address, see :ref:`topics-forms-actions-repeats`.
        A ``SubmitAction`` carries no number unless its ``data`` names ``_next_form_number``, and an empty value there gets a new one, so an action that must run once names it.
@@ -424,7 +432,7 @@ The partial surface
        Stable tier.
    * - ``layers``
      - ``LayerStack``
-     - The live stack of open layers, for driving a modal from script, see :doc:`/content/topics/partial-rendering/layers`.
+     - The live stack of open layers, for driving a modal from script, see `The layer stack`_.
    * - ``stream``
      - ``StreamSurface``
      - The stream registry and clock API.
@@ -445,6 +453,38 @@ The partial surface
    * - ``_reset()``
      - ``void``
      - Tear down every registry, timer, observer, and open layer, a harness seam the shipped bundle leaves out.
+
+The layer stack
+~~~~~~~~~~~~~~~
+
+``Next.partial.layers`` opens, closes, and counts the modal layers, see :doc:`/content/topics/partial-rendering/layers`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 16 44
+
+   * - Member
+     - Returns
+     - Description
+   * - ``open(opener, href?, zone?)``
+     - ``Promise<void>``
+     - Open a layer and fetch ``zone`` of the page at ``href`` into it.
+       The promise resolves once the request for the body has settled.
+       ``opener`` is the element the layer opens for, or ``null``.
+       A ``data-next-history`` and a ``data-next-accepted`` on it count as on a layer link, and a call for an opener whose layer is still loading does nothing.
+       ``href`` is resolved at the call on the page of ``opener``, or on the top page without one, and an address off the origin of the page fires ``partial:error`` of kind ``op`` and opens nothing.
+       Without ``href`` or without ``zone`` the layer opens empty, sends no request, and has no address of its own.
+       When the ``layers`` chunk cannot load, the page visits ``href`` instead.
+   * - ``close(detail, from?)``
+     - ``void``
+     - Close the layer ``from`` is in, or the top one without it, after dismissing the layers above it with the reason ``parent``.
+       ``{result}`` accepts the layer, and ``{dismiss: true, reason}`` dismisses it, with the reason ``dismissed`` when none is given.
+       An element outside every layer closes none.
+   * - ``size()``
+     - ``number``
+     - The number of open layers.
+
+The address of a layer, or of the page under it, comes from ``Next.navigation.current(el)``, see :doc:`client-extras`.
 
 WireRequest fields
 ~~~~~~~~~~~~~~~~~~
@@ -481,7 +521,7 @@ WireRequest fields
        An element also ends its queue as it leaves the document, so a late answer is dropped.
    * - ``headers``
      - Extra request headers.
-       A mutation keeps the ``X-Next-Request-Id`` and ``X-Next-Origin`` given here in place of the ones the runtime sets.
+       A request keeps the ``X-Next-Origin`` given here, and a mutation the ``X-Next-Request-Id``, in place of the ones the runtime sets.
    * - ``body``
      - The request body, a ``BodyInit``.
    * - ``abortable``
@@ -493,6 +533,7 @@ WireRequest fields
      - The element the request is sent from, in the document at the call.
        One detached on its own counts as part of the base page, and one that left with its closed layer still names that layer.
        Its layer, or the base page outside every layer, is the page of the sender, where the answer looks for its targets first, see :ref:`ref-partial-protocol-target-page`.
+       A request sent from inside a layer names the page under that layer in ``X-Next-Origin``.
        A ``layer.close`` op of the reply closes that layer, and none for an element of the base page.
        Absent, a zone GET whose ``url`` is the address of a page on screen looks for its zones on that page alone, and any other request looks for its targets in the layers from the top down, then on the base page.
        A ``layer.close`` op then closes the layer at the address of the zone GET, none when no layer is there, and the top layer for any other request.
@@ -649,19 +690,21 @@ The router
    * - ``visit(url, {replace?, scroll?})``
      - ``Promise<void>``
      - Navigate to ``url`` as a click would, resolving once the navigation settled or a form stopped it.
+       A relative ``url`` is read on the top page, the topmost one that has an address.
        A URL that names a place on the page on screen scrolls there on every call, without a request.
        ``replace`` replaces the history entry, ``scroll: false`` keeps the scroll position, and a URL the router does not take over loads hard.
        Under the ``pages`` scope a call made before the route table has loaded waits for the table, as a click does.
    * - ``prefetch(url)``
      - ``Promise<void>``
-     - Prefetch ``url`` into the cache a navigation applies, waiting for the ``intent`` bundle and the route table first when needed, whatever ``ROUTER["PREFETCH"]`` says, see :doc:`/content/topics/router/prefetch`.
+     - Prefetch ``url``, read as ``visit`` reads it, into the cache a navigation applies, waiting for the ``intent`` bundle and the route table first when needed, whatever ``ROUTER["PREFETCH"]`` says, see :doc:`/content/topics/router/prefetch`.
        A call made while a mutation is in flight resolves without a request.
    * - ``flush()``
      - ``void``
      - Drop every history snapshot and every prefetched answer.
-   * - ``configure({focus?, announce?, host?})``
+   * - ``configure({focus?, announce?})``
      - ``void``
-     - Replace the focus move after a navigation, ``focus(nodes)`` returning whether it moved focus, the announcement of the new title, ``announce(text)``, or the browser adapter, ``host``, a test seam of ``listen``, ``grown``, ``state``, ``replace``, and ``jump``.
+     - Replace the focus move after a navigation, ``focus(nodes)`` returning whether it moved focus, or the announcement of the new title, ``announce(text)``.
+       The history belongs to every page, routed or not, so ``Next.navigation.configure()`` replaces it, see :ref:`ref-client-history-port`.
 
 Every router event fires on the document as a ``CustomEvent`` and on the ``Next.on`` bus with the same payload, and only the document event of ``router:before`` can cancel.
 
@@ -1050,8 +1093,8 @@ The remaining names carry both authors, written by a template tag parameter, on 
      - The ``more`` bundle, which splits the rows of the restored window evenly across its batches and keeps one space-separated token with each batch after the first.
    * - ``data-next-url``
      - ``{% more url= %}``
-     - The ``more`` bundle, which writes ``?<param>=<token>&_restore=<param>`` into the address bar after each fetched batch, with ``replace`` or ``push``.
-       The write fires no ``next:navigated``, so it does not count as a page view.
+     - The ``more`` bundle, which writes ``?<param>=<token>&_restore=<param>`` into the address of the page the list is on after each fetched batch, with ``replace`` or ``push``.
+       The write fires ``next:address`` and no ``next:navigated``, so it does not count as a page view.
    * - ``data-next-batch``
      - The runtime
      - The ``more`` bundle stamps each row of a list whose link sets ``prune=`` or ``url=`` with the batch it arrived in and reads it back to drop whole batches.
@@ -1081,6 +1124,9 @@ The remaining names carry both authors, written by a template tag parameter, on 
    * - ``data-next-accepted``
      - Hand-written on the opening ``<a>``
      - The layer stack, which refreshes the named zones once the layer closes by accept, with or without a result.
+   * - ``data-next-history``
+     - Hand-written on the opener of a layer, a ``data-next-layer`` link or the element given to ``layers.open``
+     - The layer stack, which gives that layer no history entry when the value is ``off``, see :ref:`topics-partial-rendering-layers-history`.
    * - ``data-next-dismiss``
      - Hand-written on a control inside a layer
      - The layer stack, which dismisses the layer holding the control on a click, with the value as the reason, see :ref:`topics-partial-rendering-layers-closing`.
@@ -1237,13 +1283,20 @@ The build emits no type declarations and the installed package holds no TypeScri
      };
      "next:toast": { text: string; variant: string; element: Element };
      "next:navigated": NavigatedDetail;
+     "next:address": AddressDetail;
      "next:consent": ConsentChange;
      "next:script-loaded": { name: string };
      "next:script-error": { name: string; url: string };
    }
 
    export type { PartialError, PartialErrorKind, RequestKind } from "./protocol";
-   export type { NavigatedDetail, NavigationAction, NavigationState } from "./navigation";
+   export type {
+     AddressDetail,
+     HistoryAdapter,
+     NavigatedDetail,
+     NavigationAction,
+     NavigationState,
+   } from "./pages";
    export type { Asset, AssetLoad, BeforeApply, Envelope, FormMeta, Patch } from "./apply";
    export type { ConsentChange } from "./consent";
    export type { ScriptsChunk } from "./chunks";
@@ -1288,7 +1341,7 @@ None of these modules is reachable from application code, so the names serve rea
      - The morph engine that reuses live nodes so focus, caret, typed values, choices, and scroll survive a patch.
        See :doc:`/content/topics/partial-rendering/zones` for the state a choice keeps.
    * - ``layers.ts``
-     - Modal layers over the native ``<dialog>`` and the lookup of a target by its page, shipped in the layers chunk.
+     - Modal layers over the native ``<dialog>``, the fetch of a body and of a step Back goes to, and every way a layer closes, shipped in the layers chunk.
    * - ``triggers.ts``
      - The delegated ``data-next-*`` handlers, the ``data-next-defer`` triggers with their retries while in view, and the fetch of the zones and forms chunks.
    * - ``sse.ts``
@@ -1315,10 +1368,10 @@ None of these modules is reachable from application code, so the names serve rea
      - The wire vocabulary of the server, its headers, media types, payload and chunk keys, events, query parameters and shared attributes, generated by ``next/assets/protocol.py`` from the Python constants at every build and checked in, so no client module spells a server constant by hand.
    * - ``protocol.ts``
      - The generated vocabulary re-exported beside the constants only the runtime reads, the ``PartialError`` union, and ``pageKey``, the same-origin path and query a layer and a zone are keyed by.
-   * - ``navigation.ts``
-     - The history writes of a commit and the one ``next:navigated`` it fires, a layer's push written as it opens and announced once its body commits.
+   * - ``pages.ts``
+     - The pages on screen, the address, the history entry, and the head of each, every read and write of the history, the lookup of a zone or a selector by its page, and the ``next:navigated`` and ``next:address`` events, see :ref:`internals-client-runtime-pages`.
    * - ``head.ts``
-     - The URL-bound head tags a ``meta`` operation syncs and a layer snapshots and restores.
+     - The URL-bound head tags a ``meta`` operation syncs and each page on screen keeps.
    * - ``csrf.ts``
      - The token store, the CSRF cookie a mutation reads where scripts may, the single-flight fetch of a deferred token otherwise, and the prefetch on the first focus in a form.
        The fetch itself ships in the csrf chunk.
@@ -1327,7 +1380,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``kernel.ts``
      - The contract a chunk installs against, which names what each chunk exports, the handlers it serves, and the order of the apply hooks.
    * - ``stack.ts``
-     - The layer stack the runtime shares, its lookups for the base page until the layers chunk loads, the layer link clicks, and the toasts.
+     - The layer stack the runtime shares, the fetch of the layers chunk, the layer link clicks, and the toasts.
    * - ``forms.ts``
      - Inline validation and the zone requests of filter forms, by a trigger or a submit, shipped in the forms chunk.
    * - ``consent.ts``, ``scripts.ts``
@@ -1342,7 +1395,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``reload.ts``
      - The loading UI of a reloading zone and its boundary skeletons, shipped in the reload bundle.
    * - ``more.ts``
-     - The pruning and the address writes of an infinite list, shipped in the more bundle.
+     - The pruning and the address writes of an infinite list, shipped in the more chunk.
    * - ``reader.ts``
      - The reader of a streamed response, shipped in the boundaries bundle.
    * - ``layout.ts``
@@ -1352,7 +1405,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``routes.ts``
      - The route table of the ``pages`` scope, which decides whether a page of the server answers a URL, shipped in the router bundle.
    * - ``history.ts``
-     - The history snapshots, the scroll restore, the scroll after a push, the memo of URLs that answered no envelope, and the memo of shared pages fetched as plain documents, shipped in the router bundle.
+     - The snapshots a page is restored from, the scroll restore, the scroll after a push, the memo of URLs that answered no envelope, and the memo of shared pages fetched as plain documents, shipped in the router bundle.
    * - ``swap.ts``
      - The focus move, the announcement, persisted elements, view transitions, page stylesheet retirement, the inline scripts a navigation runs, and the reading of a foreign ``text/html`` answer, shipped in the router bundle.
        A foreign document is read through its ``data-next-init`` script and its ``data-next-layouts`` block, and one whose swapped region holds an inline script the swap would not run loads as a page.
@@ -1362,17 +1415,18 @@ None of these modules is reachable from application code, so the names serve rea
      - The client pass of active links, shipped in the intent bundle.
    * - ``submit.ts``
      - What a submit asks for, its method, target, action, and fields with those of the button, and whether the router or a zone takes it, shared by the runtime, the router bundle, and the forms chunk.
-   * - ``entries/scripts.ts``, ``entries/stream.ts``, ``entries/ws.ts``, ``entries/csrf.ts``, ``entries/zones.ts``, ``entries/dev.ts``, ``entries/forms.ts``, ``entries/layers.ts``
+   * - ``entries/scripts.ts``, ``entries/stream.ts``, ``entries/ws.ts``, ``entries/csrf.ts``, ``entries/zones.ts``, ``entries/dev.ts``, ``entries/forms.ts``, ``entries/layers.ts``, ``entries/more.ts``
      - The entry of each lazy chunk, one module per chunk named after it.
-   * - ``entries/boundaries.ts``, ``entries/reload.ts``, ``entries/more.ts``, ``entries/router.ts``, ``entries/intent.ts``
+   * - ``entries/boundaries.ts``, ``entries/reload.ts``, ``entries/router.ts``, ``entries/intent.ts``
      - The entry of each declared bundle.
 
 Configuration
 -------------
 
-Nothing configures the runtime from the browser side.
+The settings of the server configure the runtime.
+Page code replaces the history with ``Next.navigation.configure()``, and the focus move and the announcement of a navigation with ``Next.router.configure()``.
 ``NEXT_JS_OPTIONS`` inside ``NEXT_FRAMEWORK`` decides how the bundle and the inline ``_init`` payload reach the page, over the ``auto``, ``manual``, and ``disabled`` injection policies and the tag templates.
-The ``boundaries``, ``reload``, ``more``, and ``router`` bundles a page needs are declared by script tags right after the runtime, rendered through ``script_tag_template``, at the top of ``{% collect_scripts %}`` under ``manual`` and nowhere under ``disabled``.
+The ``boundaries``, ``reload``, and ``router`` bundles a page needs are declared by script tags right after the runtime, rendered through ``script_tag_template``, at the top of ``{% collect_scripts %}`` under ``manual`` and nowhere under ``disabled``.
 ``JSON_SERIALIZER`` decides how a context value is encoded on its way into ``Next.context``, and how the ``detail`` of an event and the result of a layer are.
 An integer past ``Number.MAX_SAFE_INTEGER`` is rounded when the runtime parses it, so the server sends such an id as a string.
 See :doc:`settings` for both keys and :doc:`/content/topics/assets/js-context` for the full option table.

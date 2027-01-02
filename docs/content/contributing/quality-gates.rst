@@ -210,15 +210,15 @@ The ``test-js`` job type-checks the TypeScript sources with ``tsc --noEmit``, ch
    * - ``next.layers.min.js``
      - ``next/client/entries/layers.ts``
      - Only once a scan finds a layer link or an envelope opens a layer, for the modal layers.
+   * - ``next.more.min.js``
+     - ``next/client/entries/more.ts``
+     - Only once a scan finds a ``{% more %}`` link that sets ``prune=`` or ``url=``, for the pruning and the address of the list.
    * - ``next.boundaries.min.js``
      - ``next/client/entries/boundaries.ts``
      - Declared by a streamed page, by a page whose partial responses may stream, and by a page with a client-trip boundary or an error UI that offers a retry.
    * - ``next.reload.min.js``
      - ``next/client/entries/reload.ts``
      - Declared by a page with a ``reload="loading"`` zone or with a layer link whose zone has a ``loading.<zone>.djx``.
-   * - ``next.more.min.js``
-     - ``next/client/entries/more.ts``
-     - Declared by a ``{% more %}`` sentinel that sets ``prune=`` or ``url=``.
    * - ``next.router.min.js``
      - ``next/client/entries/router.ts``
      - Declared by every routed document while the client router is on, for the router with its snapshots, scroll restore, and the navigation of a ``GET`` form.

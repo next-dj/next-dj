@@ -36,6 +36,7 @@ LAZY_CHUNKS = {
     "zones": "/static/next/next.zones.min.js",
     "forms": "/static/next/next.forms.min.js",
     "layers": "/static/next/next.layers.min.js",
+    "more": "/static/next/next.more.min.js",
 }
 PUBLISHING = """
 from next.pages import context

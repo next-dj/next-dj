@@ -29,7 +29,7 @@ from next.conf.sentinels import UNSET, Unset
 from next.conf.shapes import alternatives, member, require
 from next.diagnostics import FailureLog
 from next.permissions.access import open_view
-from next.requests import CSRF_HELD_META, cross_site, held_next, next_of
+from next.requests import COOKIE, CSRF_HELD_META, cross_site, held_next, next_of
 from next.site.headers import ROBOTS_HEADER
 from next.urlconfs import UrlPlace, url_place
 from next.utils import request_header
@@ -329,7 +329,7 @@ def csrf_view(request: HttpRequest) -> HttpResponse:
     refusal = _refusal(request)
     response = JsonResponse(csrf_token_payload(request)) if refusal is None else refusal
     add_never_cache_headers(response)
-    patch_vary_headers(response, ("Cookie",))
+    patch_vary_headers(response, (COOKIE,))
     response["X-Content-Type-Options"] = "nosniff"
     response["Cross-Origin-Resource-Policy"] = _SAME_ORIGIN
     response[ROBOTS_HEADER] = "noindex"

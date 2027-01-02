@@ -107,8 +107,6 @@ const ROUTER = {
 const HOST = {
   grown: () => undefined,
   listen: () => () => undefined,
-  state: () => history.state as unknown,
-  replace: (state: unknown, href: string) => history.replaceState(state, "", href),
   jump: () => undefined,
 };
 // The zones a visit may leave as they were, their element going with the visitor.
@@ -207,8 +205,7 @@ class Sequence {
 
   // The page under every layer, whose address the bar may not show.
   get #here(): URL {
-    const { layers } = this.#page.partial;
-    return new URL(layers.urlFor(document.body), location.origin);
+    return new URL(this.#page.kernel.pages.urlFor(document.body));
   }
 
   get #query(): string {

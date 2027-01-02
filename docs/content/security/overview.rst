@@ -397,6 +397,7 @@ The router adds the guarantees below, each enforced on the server, see :doc:`/co
 - Every mutation drops the snapshots and the prefetched answers as it starts and as it ends, and no prefetch leaves in between.
 - An inline script in navigated HTML runs only when its ``nonce`` is the CSP nonce of the response.
 - ``X-Next-Origin`` is read only as a same-site path, and any other value is ignored.
+  ``next.partial.in_layer`` reads whether the header is there, whatever it holds, so it decides the shape of an answer and never access.
 - A path that opens with ``//`` is answered with a hard load of the single-slash path, and the router follows no answer to another origin.
 
 The router also sends requests the visitor did not click, and the entries below state what each one runs.

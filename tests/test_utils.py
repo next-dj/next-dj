@@ -4,7 +4,7 @@ import sys
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from django.apps import apps
@@ -21,6 +21,7 @@ from django.http.multipartparser import MultiPartParserError
 from django.middleware.locale import LocaleMiddleware
 from django.template import Template
 from django.test import override_settings
+from django.utils.cache import patch_vary_headers
 from django.utils.functional import SimpleLazyObject, lazy
 from django.utils.module_loading import import_string
 from django.utils.safestring import SafeString, mark_safe
@@ -29,6 +30,7 @@ from next.caches import FRAMEWORK, SETTINGS
 from next.conf import next_framework_settings
 from next.errors import InvalidDirsError
 from next.grammar import InterceptPage
+from next.partial.headers import VARY_HEADERS
 from next.testing import capture_signals, of_request
 from next.urls.dispatcher import scan_pages_tree
 from next.utils import (
@@ -54,6 +56,7 @@ from next.utils import (
     resolve_base_dir,
     template_edits_watched,
     text_of,
+    vary_on,
     walk_page_tree,
 )
 from tests.support import rewrite_in_tick, write_page
@@ -64,6 +67,42 @@ _OVERSIZE_TARGET = "/search/?q=" + "\u044f" * 3000
 
 
 _Mixed = Enum("_Mixed", {"ONE": "one"}, type=str)
+
+
+class TestVaryOn:
+    """`vary_on` leaves the `Vary` value `patch_vary_headers` leaves, computed once."""
+
+    @pytest.mark.parametrize(
+        "held", [None, "", "Cookie", "cookie, ACCEPT", "*", "Accept-Encoding,Cookie"]
+    )
+    @pytest.mark.parametrize(
+        "names", [("Cookie",), ("Accept", "X-Next-Origin"), ("*",), VARY_HEADERS]
+    )
+    def test_it_merges_as_django_does(
+        self, held: str | None, names: tuple[str, ...]
+    ) -> None:
+        fast, slow = HttpResponse(), HttpResponse()
+        if held is not None:
+            fast["Vary"] = slow["Vary"] = held
+        vary_on(fast, names)
+        patch_vary_headers(slow, names)
+        assert fast["Vary"] == slow["Vary"]
+
+    def test_a_repeated_merge_is_not_computed_again(self) -> None:
+        names = ("X-Vary-On-Once",)
+        vary_on(HttpResponse(), names)
+        with patch("next.utils.patch_vary_headers") as merged:
+            response = HttpResponse()
+            vary_on(response, names)
+        merged.assert_not_called()
+        assert response["Vary"] == "X-Vary-On-Once"
+
+    def test_a_held_value_is_not_written_again(self) -> None:
+        response = HttpResponse()
+        vary_on(response, ("Cookie",))
+        response.headers = MagicMock(wraps=response.headers)
+        vary_on(response, ("Cookie",))
+        response.headers.__setitem__.assert_not_called()
 
 
 class TestTextOf:

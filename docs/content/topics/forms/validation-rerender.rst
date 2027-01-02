@@ -238,8 +238,9 @@ The origin field on both paths
 
 The single hidden ``_next_form_origin`` field serves both directions of the round trip.
 The query string rides along in that one value, so the success redirect returns the visitor to the same filters, search terms, and page they submitted from.
-A live filter or a pager may change the query string after the form rendered, so the client runtime writes the new address into the field of every form of that page that rendered at the old one.
-A layer that opens, filters, or closes changes no form of the page beneath it.
+A live filter, a pager, or a ``url`` operation may change the query string after the form rendered, so the client runtime writes the new address into the field of every form of that page that rendered at the old one.
+A form in a layer follows the address of its layer the same way, and a layer that opens, filters, or closes changes no form of the page beneath it.
+An address with another path changes no field, since the form rendered on the page of the old one.
 A form that arrived with a later batch of a list rendered at the address of that batch and keeps it.
 
 Re-render path.

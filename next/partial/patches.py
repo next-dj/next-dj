@@ -52,7 +52,7 @@ from next.pages.visits import Visit, render_visit
 from next.ports import marked_zones
 from next.seeding import JS_CONTEXT_KEY, JS_SERIALIZERS_KEY
 from next.serializers import BUILTIN
-from next.utils import redirect_or_fallback, text_of
+from next.utils import redirect_or_fallback, text_of, vary_on
 
 from . import keys
 from .envelope import Asset, Envelope, FormMeta, Patch
@@ -78,7 +78,6 @@ from .headers import (
     VERSION,
     is_partial_request,
     partial_intent,
-    vary_on,
 )
 from .hrefs import same_site, web
 from .intercept import pick_intercept

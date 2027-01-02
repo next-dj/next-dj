@@ -222,20 +222,32 @@ export function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-/** The state of a history entry the runtime wrote, a navigation or a layer push. */
+/** The names of a history entry, of the page it shows and its own key. */
 export interface Entry {
-  next: 1;
-  kind: string;
+  page: string;
   key: string;
 }
 
-/** Build the state of an entry, the one shape the navigation and the router write. */
-export const entry = (kind: string, key: string): Entry => ({ next: 1, kind, key });
+/** Build the state of an entry the runtime writes, the one shape of it. */
+export const entry = ({ page, key }: Entry): Entry & { next: 1 } => ({
+  next: 1,
+  page,
+  key,
+});
 
-/** The URL the page is on, pathname plus search, so a query survives a re-GET. */
-export function currentUrl(doc: Document): string {
-  return doc.location.pathname + doc.location.search;
+/**
+ * Read the names off the state of an entry, undefined for one the runtime never wrote.
+ *
+ * An entry of a release that named no page outlives the deploy as a page by itself.
+ */
+export function entryOf(state: unknown): Entry | undefined {
+  if (!isRecord(state) || state.next !== 1) return undefined;
+  const key = asString(state.key);
+  return key === undefined ? undefined : { page: asString(state.page) ?? key, key };
 }
+
+/** The page identity of a parsed URL, its path and query. */
+export const pathOf = ({ pathname, search }: URL): string => pathname + search;
 
 /** Parse `url` against `base`, undefined for a string that parses as no URL. */
 export function asUrl(url: string, base?: string): URL | undefined {
@@ -262,35 +274,23 @@ export function absolute(url: URL | undefined): PageUrl | undefined {
   return url?.href as PageUrl | undefined;
 }
 
-// A leading `/` is a path on the page origin, so `//host/x` never leaves it.
-const locate = (url: string, doc: Document): URL | undefined =>
-  url.startsWith("/") ? asUrl(doc.location.origin + url) : asUrl(url, doc.baseURI);
-
-/** Resolve a `url` of a caller or the server, undefined when it parses as no URL. */
-export const resolveUrl = (url: string, doc: Document): PageUrl | undefined =>
-  absolute(locate(url, doc));
-
-/** Resolve a URL read from markup as the browser does, against the document base. */
-export const linkUrl = (raw: string, doc: Document): PageUrl | undefined =>
-  absolute(asUrl(raw, doc.baseURI));
-
-/** Resolve a form action as the browser does, an empty one naming the page itself. */
-export const actionUrl = (raw: string, doc: Document): PageUrl | undefined =>
-  linkUrl(raw || doc.URL, doc);
+/** Parse `url` with a leading `/` a path on the page origin, which `//host/x` never leaves. */
+export const onOrigin = (
+  url: string,
+  doc: Document,
+  base = doc.baseURI,
+): URL | undefined =>
+  asUrl(url.startsWith("/") ? doc.location.origin + url : url, base);
 
 /** Resolve `url` on the page origin, a leading `//` read as a path, else undefined. */
 export function sameOrigin(url: string, doc: Document): PageUrl | undefined {
-  const target = locate(url, doc);
+  const target = onOrigin(url, doc);
   return target?.origin === doc.location.origin ? absolute(target) : undefined;
 }
 
-/** Resolve `url` against the page, undefined unless it is an http or https URL. */
-export function webUrl(url: string, doc: Document): string | undefined {
-  const target = asUrl(url, doc.baseURI);
-  return target?.protocol === "http:" || target?.protocol === "https:"
-    ? target.href
-    : undefined;
-}
+/** A resolved URL a document may load from, undefined for any scheme but http and https. */
+export const webUrl = (url: PageUrl | undefined): PageUrl | undefined =>
+  /^https?:/.test(url ?? "") ? url : undefined;
 
 /** The dedup key of an asset URL, resolved without its fragment, else the raw string. */
 export function assetKey(raw: string, doc: Document): string {
@@ -303,8 +303,8 @@ export function assetKey(raw: string, doc: Document): string {
 
 /** The page identity of a URL, its path and search on this origin, no fragment. */
 export function pageKey(url: string, doc: Document): string {
-  const target = locate(url, doc);
-  return target?.origin === doc.location.origin ? target.pathname + target.search : url;
+  const target = onOrigin(url, doc);
+  return target?.origin === doc.location.origin ? pathOf(target) : url;
 }
 
 /** Send an event on the Next.on bus alone, unseen by the listeners of the document. */

@@ -1,8 +1,8 @@
 // Inline validation and filter forms, the forms chunk. A page whose mount finds none of
 // their marks never fetches it, and until it loads the browser submits the forms itself.
 
-import type { HistoryAdapter } from "./apply";
 import { inPlace } from "./events";
+import type { Pages } from "./pages";
 import {
   ATTR_ACTION,
   ATTR_DEBOUNCE,
@@ -13,7 +13,6 @@ import {
   HEADER_VALIDATE,
   LAYER,
   absolute,
-  actionUrl,
 } from "./protocol";
 import {
   actionOf,
@@ -39,11 +38,8 @@ export const FORMS = `form[${ATTR_VALIDATE}],[${ATTR_TARGET}]:not(a,[${ATTR_ACTI
 export interface FormsDeps {
   fetch: (request: TriggerRequest) => unknown;
   abort: (queue: string | Element) => void;
-  document: Document;
   clock: Clock;
-  history: HistoryAdapter;
-  rewrite: (el: Element, href: string) => boolean;
-  pageUrl: (el: Element) => string;
+  pages: Pick<Pages, "addressed" | "link" | "move" | "pathFor">;
 }
 
 /** The forms handle, installed with the triggers. */
@@ -57,7 +53,7 @@ export interface Forms {
 export type FormsFactory = (deps: FormsDeps) => Forms;
 
 export function createForms(deps: FormsDeps): Forms {
-  const { document: doc, clock, history, rewrite, pageUrl } = deps;
+  const { clock, pages } = deps;
   // The deferred send of a form. The debounce timer and the request it sends share one
   // controller, so a newer event or a submit cancels whichever of the two is pending.
   const pending = new WeakMap<HTMLFormElement, AbortController>();
@@ -88,12 +84,14 @@ export function createForms(deps: FormsDeps): Forms {
     signal.addEventListener("abort", () => clock.clearTimeout(handle), { once: true });
   }
 
-  // A filter goes out as a zone GET, replaceState syncs the bar, not a visit.
+  // A filter goes out as a zone GET and moves the address of its page, not a visit.
   function filter(form: HTMLFormElement, zone: string, to: URL): void {
     const url = absolute(to);
-    // A form that outlived its page, as a persisted one does, filters a page that is
-    // no longer on screen, so the address of the one that is stays as it is.
-    if (samePage(to, pageUrl(form)) && rewrite(form, url)) history.replace(url);
+    // A form that outlived its page, as a persisted one does, filters a page no longer
+    // on screen, so the address of the one that is stays as it is. So does that of the
+    // page under a layer with no address of its own.
+    if (pages.addressed(form) && samePage(to, pages.pathFor(form)))
+      pages.move(form, url, "replace");
     // The wire stamps X-Next-Zone from request.zone, triggers pass intent, not headers.
     void deps.fetch({ url, zone, from: form, turn: "zone" });
   }
@@ -101,7 +99,7 @@ export function createForms(deps: FormsDeps): Forms {
   // Inline validation on blur. The FormData drops file fields so a multipart form
   // does not re-upload on every blur, and the abortable queue collapses a burst.
   function validateField(form: HTMLFormElement, field: string): void {
-    const url = actionUrl(form.getAttribute("action") ?? "", doc);
+    const url = pages.link(form, form.getAttribute("action") ?? "");
     if (url === undefined) return;
     const data = new FormData();
     for (const [name, value] of new FormData(form)) {
@@ -137,7 +135,7 @@ export function createForms(deps: FormsDeps): Forms {
     );
     if (!zone || !form) return;
     defer(form, trigger, () => {
-      const url = actionOf(form);
+      const url = actionOf(pages, form);
       if (url) filter(form, zone, withFields(url, form));
     });
   }
@@ -145,7 +143,7 @@ export function createForms(deps: FormsDeps): Forms {
   // A submit supersedes the send a trigger of its form still waits with, the wire the one
   // already sent for the same zone.
   function onSubmit(event: Event): void {
-    const url = getUrl(event, { inPlace, submitZones }, pageUrl, true);
+    const url = getUrl(event, { inPlace, submitZones, pages }, true);
     if (!url) return;
     const form = event.target as HTMLFormElement;
     event.preventDefault();

@@ -1,11 +1,10 @@
 // Default platform adapters over the browser globals jsdom cannot drive. Each seam is
 // injectable so callers run against mocks, and its own suite drives it over stubs.
 
-import type { HistoryAdapter } from "./apply";
-import type { PopStateAdapter } from "./layers";
 import type { SessionStore } from "./leave";
 import type { RouterHost } from "./router";
 import type { Move } from "./morph";
+import type { HistoryAdapter } from "./pages";
 import type { VisibilityAdapter } from "./sse";
 import type { WebSocketAdapter } from "./ws";
 import type { ConfirmAdapter, IntersectionAdapter } from "./triggers";
@@ -87,21 +86,16 @@ export function defaultReload(): () => void {
   return () => globalThis.location.reload();
 }
 
-/** The history seam the navigation writes through, over the History global. */
+/** The history of the browser, the one port the pages on screen read and write. */
 export function defaultHistory(): HistoryAdapter {
   return {
-    push: (href, state = null) => globalThis.history.pushState(state, "", href),
-    replace: (href, state = null) => globalThis.history.replaceState(state, "", href),
-  };
-}
-
-/** The popstate seam, the Back gesture is a browser global jsdom does not drive. */
-export function defaultPopState(): PopStateAdapter {
-  return {
-    listen(handler) {
-      const fn = (): void => handler();
-      window.addEventListener("popstate", fn);
-      return () => window.removeEventListener("popstate", fn);
+    url: () => globalThis.location.href,
+    state: () => globalThis.history.state as unknown,
+    push: (state, url) => globalThis.history.pushState(state, "", url),
+    replace: (state, url) => globalThis.history.replaceState(state, "", url),
+    listen(on) {
+      window.addEventListener("popstate", on);
+      return () => window.removeEventListener("popstate", on);
     },
   };
 }
@@ -229,8 +223,6 @@ export function defaultRouterHost(): RouterHost {
       signal.addEventListener("abort", () => observer.disconnect());
       document.addEventListener("load", grew, { capture: true, signal });
     },
-    state: () => globalThis.history.state as unknown,
-    replace: (state, href) => globalThis.history.replaceState(state, "", href),
     jump: (href) => globalThis.location.assign(href),
   };
 }

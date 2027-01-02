@@ -80,7 +80,7 @@ describe("the intent chunk", () => {
       settings: () => ({ links: ["nav"], prefetch: "off" }),
       hook,
       serve: vi.fn(),
-      partial: { layers: { urlFor: () => "/" } },
+      pages: { pathFor: () => "/" },
     });
     expect(prefetch).toEqual(expect.objectContaining({ take: expect.any(Function) }));
     expect(document.getElementById("l")!.getAttribute("aria-current")).toBe("page");
@@ -183,13 +183,14 @@ describe("the chunks at work", () => {
     expect(document.getElementById("b-2")!.innerHTML).toBe("done");
   });
 
-  it("boots the router on the runtime's ready and stamps the entry it booted on", () => {
+  it("boots the router on the runtime's ready and names the entry it booted on", () => {
     const ended = vi.fn();
     document.addEventListener("router:end", ended);
     win.Next._init({ $router: { scope: "all" } });
     document.removeEventListener("router:end", ended);
     expect(ended).toHaveBeenCalledTimes(1);
-    expect(history.state).toEqual({ next: 1, kind: "nav", key: expect.any(String) });
+    const name = expect.any(String) as string;
+    expect(history.state).toEqual({ next: 1, page: name, key: name });
     const keys = Object.keys(win.Next.router!).sort();
     expect(keys).toEqual(["configure", "flush", "prefetch", "visit"]);
   });

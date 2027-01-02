@@ -147,7 +147,7 @@ The ``Meta`` guard of the form adds ``gallery.change_photo``, so a visitor who m
 An invalid caption re-renders the ``photo-modal`` zone with the errors.
 A valid one runs the default ``on_valid``, which saves the photo and returns ``redirect_back(request)``.
 The runtime sends the page under the modal in ``X-Next-Origin``, so ``redirect_back`` returns the user to ``/feed/``, and the ``visit`` reloads the feed and closes the modal.
-A handler that answers the modal and the full photo page differently compares ``return_path(request)``, the page under the modal, with ``form_origin(request).origin``, the photo URL, see :ref:`partial-layer-submissions`.
+A handler that answers the modal and the full photo page differently asks ``next.partial.in_layer(request)``, which holds for a request from the modal alone, see :ref:`partial-layer-submissions`.
 
 An action declared in the intercept page is posted from the modal the same way and answers to the joined rule.
 

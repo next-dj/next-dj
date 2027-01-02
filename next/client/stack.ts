@@ -1,26 +1,17 @@
-// The layer stack as the runtime sees it. Modal layers ship in the layers chunk, so a
-// page without a layer link never fetches them, and until the chunk loads every lookup
-// answers for the base page alone. Toasts stay here, since any page may receive one.
+// The layer stack as the runtime sees it. Modal layers ship in the layers chunk, which a
+// page without a layer link never fetches. Toasts stay here, as any page may get one.
 
-import { defaultPopState } from "./adapters";
 import type { BeforeApply } from "./apply";
 import type { LazyModule } from "./chunks";
 import { isPlainActivation } from "./events";
-import { writeHead } from "./head";
-import type { HeadPatch } from "./head";
-import type { Layers, LayersFactory, LayerStack, PopStateAdapter } from "./layers";
-import type { Navigation } from "./navigation";
+import type { Layers, LayersFactory, LayerStack } from "./layers";
+import type { Pages } from "./pages";
 import {
   ATTR_BUSY,
   ATTR_LAYER,
   ATTR_TOAST,
   ATTR_TOASTS,
-  ATTR_ZONE,
-  currentUrl,
-  holding,
-  linkUrl,
   matching,
-  pageKey,
   sameOrigin,
 } from "./protocol";
 import type { Fire, PartialError } from "./protocol";
@@ -31,22 +22,23 @@ export interface StackDeps {
   document?: Document;
   chunk: LazyModule<LayersFactory>;
   build: (factory: LayersFactory) => Layers;
-  // A popstate with no layer open is still announced, the router may own it.
-  navigation: Pick<Navigation, "popped">;
+  // The pages on screen, which hold the tray of a toast and resolve a layer link.
+  pages: Pick<Pages, "find" | "link">;
   // The full visit a layer link falls back to when the chunk cannot load.
   navigate: (href: string) => void;
 }
 
 /** The stack the runtime shares, its layers chunk behind it once loaded. */
-export interface Stack extends LayerStack {
+export interface Stack
+  extends LayerStack, Pick<Layers, "applied" | "dismiss" | "step"> {
+  /** Append a toast as textContent to the page's tray or its own, return the item. */
+  toast(text: string, variant: string): Element;
   /** Hold an envelope that opens a layer until the chunk has loaded. */
   before(detail: BeforeApply): void;
-  /** Tell the layers the ops of an envelope have run. */
-  applied(): void;
   /** Load the chunk once a mount finds a layer link, then close the layers it marks. */
   scan(root: ParentNode): void;
-  /** Bind the layer link clicks and the popstate, returning the teardown. */
-  install(doc: Document, popstate?: PopStateAdapter): () => void;
+  /** Bind the layer link clicks, returning the teardown. */
+  install(doc: Document): () => void;
   /** Harness seam, absent from the shipped bundles. */
   _reset(): void;
 }
@@ -54,7 +46,7 @@ export interface Stack extends LayerStack {
 /** Build the runtime's stack, the chunk's layers taking over every call once built. */
 export function createStack(deps: StackDeps): Stack {
   const doc = deps.document ?? document;
-  const { navigation } = deps;
+  const { pages } = deps;
   const factory = deps.chunk.get();
   let layers = factory && deps.build(factory);
   let built: Element | undefined;
@@ -65,19 +57,9 @@ export function createStack(deps: StackDeps): Stack {
     return (layers ??= loaded && deps.build(loaded));
   };
 
-  const resolveSelector: Stack["resolveSelector"] = (...lookup) =>
-    layers ? layers.resolveSelector(...lookup) : doc.querySelector(lookup[0]);
-
-  const showing: Stack["showing"] = (url) =>
-    layers
-      ? layers.showing(url)
-      : pageKey(url, doc) === currentUrl(doc)
-        ? doc.body
-        : undefined;
-
   // A tray of the page wins top layer down, so the runtime builds one only as a fallback.
   function tray(): Element {
-    const found = resolveSelector(`[${ATTR_TOASTS}]`);
+    const found = pages.find(`[${ATTR_TOASTS}]`);
     if (found) return found;
     built = doc.createElement("div");
     built.setAttribute(ATTR_TOASTS, "");
@@ -91,11 +73,11 @@ export function createStack(deps: StackDeps): Stack {
     const opener = target instanceof Element ? target.closest(`[${ATTR_LAYER}]`) : null;
     if (!(opener instanceof HTMLElement)) return;
     const zone = opener.getAttribute(ATTR_LAYER);
-    const raw = opener.getAttribute("href");
     // No zone or no href is a plain navigation, the no-JS path is untouched.
-    if (!zone || !raw || !isPlainActivation(event, opener)) return;
-    // Resolved as the browser would follow it, so a link off this origin stays native.
-    const href = linkUrl(raw, doc);
+    if (!zone || !opener.getAttribute("href") || !isPlainActivation(event, opener))
+      return;
+    // A link off this origin stays native.
+    const href = pages.link(opener);
     if (!href || !sameOrigin(href, doc)) return;
     event.preventDefault();
     // A second click while the first is in flight is dropped, no double dialog.
@@ -109,8 +91,10 @@ export function createStack(deps: StackDeps): Stack {
     href?: string,
     zone?: string,
   ): Promise<void> {
-    // Resolved before the chunk loads, an href naming no page of this origin refused.
-    const url = href === undefined ? undefined : sameOrigin(href, doc);
+    // Resolved on the page of the opener before the chunk loads, an href naming no page
+    // of this origin refused.
+    const at = href === undefined ? href : pages.link(opener ?? undefined, href, true);
+    const url = at && sameOrigin(at, doc);
     if (href !== undefined && !url) {
       deps.fire("partial:error", {
         kind: "op",
@@ -125,19 +109,10 @@ export function createStack(deps: StackDeps): Stack {
   }
 
   const stack: Omit<Stack, "_reset"> = {
-    resolveZone: (name, ...page) => resolveSelector(holding(ATTR_ZONE, name), ...page),
-    resolveSelector,
-    showing,
-    urlFor: (el) => layers?.urlFor(el) ?? currentUrl(doc),
-    hostFor: (el) => layers?.hostFor(el),
-    rewrite: (el, href) => layers?.rewrite(el, href) ?? true,
     open,
-    close: (detail, from, owner) => layers?.close(detail, from, owner),
-    // With no layer open the tags of the page on screen are written as they come.
-    head(patch: HeadPatch, owner?: string, page?: Element) {
-      if (layers) layers.head(patch, owner, page);
-      else if (owner === undefined || showing(owner)) writeHead(doc, patch);
-    },
+    close: (detail, from) => layers?.close(detail, from),
+    dismiss: (el) => layers?.dismiss(el),
+    step: (el, url) => layers?.step(el, url),
     // textContent, never innerHTML, so a server toast string cannot smuggle markup.
     toast(text, variant) {
       const item = doc.createElement("div");
@@ -158,17 +133,12 @@ export function createStack(deps: StackDeps): Stack {
       if (layers) layers.scan(root);
       else if (matching(root, `[${ATTR_LAYER}]`).length) void load();
     },
-    install(target, popstate = defaultPopState()) {
-      detach?.();
+    install(target) {
+      // A page installs it once, a harness as often as it builds one.
+      TEST: detach?.();
       const controller = new AbortController();
-      const { signal } = controller;
-      target.addEventListener("click", onClick, { signal });
-      const stop = popstate.listen(() =>
-        layers ? layers.popstate() : navigation.popped(() => undefined),
-      );
-      signal.addEventListener("abort", stop, { once: true });
-      detach = () => controller.abort();
-      return detach;
+      target.addEventListener("click", onClick, { signal: controller.signal });
+      return (detach = () => controller.abort());
     },
   };
 
@@ -176,7 +146,7 @@ export function createStack(deps: StackDeps): Stack {
     layers?._reset();
     built?.remove();
     built = undefined;
-    // Drop the click and popstate listeners install bound, so a reset leaves none.
+    // Drop the click listener install bound, so a reset leaves none.
     detach?.();
   };
 

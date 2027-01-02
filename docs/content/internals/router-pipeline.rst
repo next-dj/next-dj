@@ -227,12 +227,14 @@ A 204 refuses the one page for good.
 Snapshots and history
 ~~~~~~~~~~~~~~~~~~~~~
 
-``history.ts`` keeps, for each history entry, the snapshot of the slot the page showed and the scroll position, and the paths the server refused to answer as an envelope.
+``history.ts`` keeps the snapshot of the slot each page showed at one address, the scroll position of each history entry, and the paths the server refused to answer as an envelope.
+The names it keeps them under come from ``pages.ts``, which reads and writes the history for the whole runtime, see :ref:`internals-client-runtime-pages`.
 A snapshot also holds the moment it was taken at and, for each zone, the moment its answer was asked for, see :ref:`internals-client-runtime-order`.
-Back restores the snapshot of an entry it holds, a bounded number of them, and fetches the page otherwise.
+The router serves the ``pop`` handler, which ``pages.ts`` calls for an entry of another page, and the ``hop`` handler for a step between two entries of the page on screen.
+``pop`` restores the snapshot of the page, one of a bounded number, and fetches the page otherwise, while ``hop`` moves the scroll alone.
 A fresh restore gives each zone its moment back, so what a refresh still owes follows from it.
 Every restore ends the GETs of the zones around the slot, and a fresh one marks stale each of them that lost a GET or was written after the snapshot was taken.
-``navigation.ts`` writes the history and fires ``next:navigated`` once per commit, and a layer pushes its own URL as it opens.
+A page that lands takes its address from ``land`` of ``pages.ts`` ahead of the operations of its envelope, so a request they send goes to the new address.
 The router clear, which login and logout send, drops the snapshots that may show what the session held before it changed.
 
 When a navigation becomes a full load
@@ -270,7 +272,9 @@ Where to look
    * - A prefetch does nothing or backs off
      - ``next/router/lifecycle.py`` for the gate and ``next/client/prefetch.ts``
    * - Back shows the wrong page
-     - ``next/client/history.ts`` and ``next/client/router.ts``
+     - ``next/client/pages.ts``, then ``next/client/history.ts`` and ``next/client/router.ts``
+   * - An address, a title, or a request goes to the wrong page under a layer
+     - ``next/client/pages.ts``
    * - A form and a link end on the wrong page
      - ``next/client/leave.ts``, then ``onMutation`` in ``next/client/router.ts``
 

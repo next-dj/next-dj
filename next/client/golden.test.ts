@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseEnvelope } from "./apply";
 import type { ApplyOptions, Envelope } from "./apply";
-import { createLayers } from "./layers";
 import { createDrain, drain } from "./drain";
 import type { DrainHost, Fill } from "./drain";
 import { locate, markers } from "./layout";
@@ -16,21 +15,10 @@ import {
   EVENT_HELLO,
   EVENT_PATCH,
   PROTOCOL,
-  none,
 } from "./protocol";
 import { isBusy, markBusy } from "./state";
 import { frames } from "./frames";
-import { createStack } from "./stack";
-import {
-  applierOf,
-  fireOf,
-  landed,
-  layerSeams,
-  navigationOf,
-  orderOf,
-  placeOf,
-} from "./test-doubles";
-import type { DialogAdapter } from "./layers";
+import { applierOf, orderOf, placeOf, screenOf } from "./test-doubles";
 
 const GOLDEN_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -296,34 +284,15 @@ describe("golden fixtures apply to the DOM", () => {
 });
 
 describe("layer golden fixtures apply through the layer stack", () => {
-  function noopDialog(): DialogAdapter {
-    return { open: () => () => undefined };
-  }
-
   function makeLayerApplier() {
     const dispatched: { event: string; detail: Record<string, unknown> }[] = [];
-    const fire = fireOf((event, detail) => dispatched.push({ event, detail }));
-    const navigation = navigationOf({ dispatch: () => undefined });
-    const layers = createStack({
-      fire,
-      chunk: landed(createLayers),
-      build: (factory) =>
-        factory({
-          fire,
-          ...layerSeams,
-          fetch: async () => none("ok"),
-          document,
-          dialog: noopDialog(),
-          navigation,
-        }),
-      navigation,
-      navigate: () => undefined,
-    });
+    const dispatch = (event: string, detail: Record<string, unknown>): void =>
+      void dispatched.push({ event, detail });
+    const { layers, pages } = screenOf({ dispatch });
     const applier = applierOf({
-      dispatch: (event, detail) => dispatched.push({ event, detail }),
-      mergeContext: () => undefined,
-      document,
+      dispatch,
       layers: () => layers,
+      pages,
       mount: { run: (root) => layers.scan(root) },
     });
     return { applier, layers, dispatched };

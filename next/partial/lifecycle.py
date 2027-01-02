@@ -92,9 +92,7 @@ class _Unlayered:
         layer_links.reset(self._token)
 
 
-def _zone(
-    template: Template | None, call: PageCall, *, links: bool
-) -> HttpResponseBase:
+def _zone(template: Template | None, call: PageCall) -> HttpResponseBase:
     """Serve the zones a request names, straight from `template` when nothing guards.
 
     A body `render()` resolved, an intercept or a page boundary takes the full path.
@@ -108,7 +106,6 @@ def _zone(
             request,
             dict(call.kwargs),
             template,
-            origin=links,
             dep_cache=call.dep_cache,
         )
     body = call.body
@@ -155,7 +152,7 @@ class PartialParticipant:
         kind = facts.kind
         if kind is RequestKind.ZONE:
             plain = facts.template if facts.plain else None
-            return Share(serve=partial(_zone, plain, links=facts.links))
+            return Share(serve=partial(_zone, plain))
         if kind is RequestKind.NAVIGATE:
             return Share(block=_Streaming)
         unlayered = facts.plain and not facts.layers

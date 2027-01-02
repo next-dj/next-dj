@@ -5,7 +5,7 @@ from typing import override
 
 from next.deps import READS_NOTHING, ContextReads, RegisteredParameterProvider
 from next.deps.context import ResolutionContext
-from next.pages.responses import vary_on_cookie
+from next.requests import COOKIE, mark_vary
 
 from .manager import get_consent, server_mode
 from .markers import UNDECIDED, Consent
@@ -40,7 +40,7 @@ class ConsentProvider(RegisteredParameterProvider):
         request = context.request
         if not server_mode(request):
             return UNDECIDED
-        vary_on_cookie(request)
+        mark_vary(request, COOKIE)
         return get_consent(request)
 
 

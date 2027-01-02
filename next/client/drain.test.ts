@@ -411,7 +411,7 @@ describe("the generation guard", () => {
       },
       csrf: { current: () => undefined, ensure: () => Promise.resolve(undefined) },
       timeout: () => 0,
-      layers: () => basePageOnly({ resolveZone: zoneIn }),
+      pages: basePageOnly({ zone: zoneIn }),
     });
     ({ order } = made);
     return made;

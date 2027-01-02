@@ -804,13 +804,14 @@ class TestEmbedWidget:
 class TestEmbedCode:
     """`[int:id]/(.)embed/` serves the `embed-code` zone."""
 
-    def test_the_embed_link_opens_the_snippet_over_the_honest_url(
+    def test_the_embed_link_opens_the_snippet_out_of_the_history(
         self, next_client: NextClient, poll: Poll
     ) -> None:
         anchor = find_anchor(
             _detail_html(next_client, poll), href=f"/polls/{poll.pk}/embed/"
         )
         assert 'data-next-layer="embed-code"' in anchor
+        assert 'data-next-history="off"' in anchor
 
     def test_a_plain_get_renders_the_real_widget(
         self, next_client: NextClient, poll: Poll

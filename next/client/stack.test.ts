@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BeforeApply } from "./apply";
 import { createLayers } from "./layers";
-import type { DialogAdapter, Layers, LayersFactory, PopStateAdapter } from "./layers";
+import type { DialogAdapter, Layers, LayersFactory } from "./layers";
 import { none } from "./protocol";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
-import { fireOf, layerSeams, navigationOf, unloaded } from "./test-doubles";
+import { fireOf, layerSeams, pagesOf, resolved, unloaded } from "./test-doubles";
 
 type Chunk = ReturnType<typeof unloaded<LayersFactory>>;
 
@@ -26,9 +26,8 @@ afterEach(() => {
 
 function build() {
   const chunk: Chunk = unloaded<LayersFactory>("layers");
-  const navigation = navigationOf();
+  const pages = pagesOf();
   const fired: string[] = [];
-  const popped = vi.fn();
   const navigate = vi.fn<(href: string) => void>();
   const fetch = vi.fn(() => Promise.resolve(none("ok")));
   const stack = createStack({
@@ -39,29 +38,24 @@ function build() {
         fire: fireOf(),
         ...layerSeams,
         fetch,
-        navigation,
+        pages,
         dialog,
       }),
-    navigation: { popped },
+    pages,
     navigate,
   });
   made.push(stack);
-  return { stack, chunk, fired, popped, navigate, fetch };
+  return { stack, chunk, fired, navigate, fetch };
 }
 
 // The layers a chunk builds, each call recorded and none acting.
 function fakeLayers() {
   return {
-    resolveSelector: vi.fn(() => null),
-    showing: vi.fn(() => document.body),
-    urlFor: vi.fn(() => "/m/"),
-    hostFor: vi.fn(() => "/"),
-    rewrite: vi.fn(() => false),
     open: vi.fn<Layers["open"]>(() => Promise.resolve()),
     close: vi.fn(),
-    head: vi.fn(),
+    dismiss: vi.fn(),
+    step: vi.fn(),
     size: vi.fn(() => 2),
-    popstate: vi.fn(),
     applied: vi.fn(),
     scan: vi.fn(),
     _reset: vi.fn(),
@@ -94,33 +88,14 @@ function opening(): BeforeApply & { released: () => boolean } {
 }
 
 describe("the stack before its chunk loads", () => {
-  it("answers every lookup for the base page alone", () => {
-    document.body.innerHTML =
-      '<div data-next-zone="z" id="z"></div><div data-next-toasts id="t"></div>';
+  it("holds no layer and has none to close, and fetches nothing to say so", () => {
     const { stack } = build();
-    const el = document.getElementById("z")!;
-    expect(stack.resolveZone("z")).toBe(el);
-    expect(stack.resolveZone("z", document.body, true)).toBe(el);
-    expect(stack.resolveSelector("[data-next-toasts]")?.id).toBe("t");
-    expect(stack.urlFor(el)).toBe("/");
-    expect(stack.hostFor(el)).toBeUndefined();
-    expect(stack.showing(location.href)).toBe(document.body);
-    expect(stack.showing("/elsewhere/")).toBeUndefined();
-    expect(stack.rewrite(el, "/?q=1")).toBe(true);
     expect(stack.size()).toBe(0);
     stack.close({ dismiss: true });
+    stack.dismiss(document.body);
+    stack.step(document.body);
+    stack.applied();
     expect(tag()).toBeNull();
-  });
-
-  it("writes the head of the page on screen and leaves another page's alone", () => {
-    document.title = "Before";
-    const { stack } = build();
-    stack.head({ title: "Other" }, "/elsewhere/");
-    expect(document.title).toBe("Before");
-    stack.head({ title: "Here" }, `${location.origin}/#top`);
-    expect(document.title).toBe("Here");
-    stack.head({ title: "Now" });
-    expect(document.title).toBe("Now");
   });
 
   it("builds a toast tray once the page has none", () => {
@@ -141,20 +116,6 @@ describe("the stack before its chunk loads", () => {
     document.body.innerHTML = '<a href="/m/" data-next-layer="m">m</a>';
     stack.scan(document);
     expect(tag()).not.toBeNull();
-  });
-
-  it("announces a popstate to the navigation while no layer can be open", () => {
-    const { stack, popped } = build();
-    let listen: () => void = () => undefined;
-    const popstate: PopStateAdapter = {
-      listen: (handler) => {
-        listen = handler;
-        return () => undefined;
-      },
-    };
-    stack.install(document, popstate);
-    listen();
-    expect(popped).toHaveBeenCalledTimes(1);
   });
 
   it("holds an envelope that opens a layer until the chunk lands", async () => {
@@ -242,38 +203,15 @@ describe("the stack before its chunk loads", () => {
     chunk.land(() => layers);
     await opened;
     const el = document.body;
-    expect(stack.resolveZone('a"b', el, true)).toBeNull();
-    expect(stack.resolveSelector("p")).toBeNull();
-    expect(layers.resolveSelector.mock.calls).toEqual([
-      ['[data-next-zone="a\\"b"]', el, true],
-      ["p"],
-    ]);
-    expect(stack.showing("/x/")).toBe(el);
-    expect(layers.showing).toHaveBeenCalledWith("/x/");
-    expect(stack.urlFor(el)).toBe("/m/");
-    expect(stack.hostFor(el)).toBe("/");
-    expect(stack.rewrite(el, "/x/")).toBe(false);
     expect(stack.size()).toBe(2);
     stack.close({ result: 1 }, el);
-    stack.close({ result: 2 }, undefined, "/x/");
-    stack.head({ title: "T" });
-    stack.head({ title: "U" }, "/x/", el);
+    stack.dismiss(el);
+    stack.step(el, resolved("/x/"));
     stack.scan(document);
-    let listen: () => void = () => undefined;
-    stack.install(document, {
-      listen: (handler) => ((listen = handler), () => undefined),
-    });
-    listen();
-    expect(layers.close.mock.calls).toEqual([
-      [{ result: 1 }, el, undefined],
-      [{ result: 2 }, undefined, "/x/"],
-    ]);
+    expect(layers.close.mock.calls).toEqual([[{ result: 1 }, el]]);
+    expect(layers.dismiss.mock.calls).toEqual([[el]]);
+    expect(layers.step.mock.calls).toEqual([[el, resolved("/x/")]]);
     expect(layers.scan).toHaveBeenCalledWith(document);
-    expect(layers.head.mock.calls).toEqual([
-      [{ title: "T" }, undefined, undefined],
-      [{ title: "U" }, "/x/", el],
-    ]);
-    expect(layers.popstate).toHaveBeenCalledTimes(1);
     expect(layers.open).toHaveBeenCalledWith(null, undefined, undefined);
     stack.applied();
     expect(layers.applied).toHaveBeenCalledTimes(1);

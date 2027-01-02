@@ -198,7 +198,8 @@ A navigation is a ``GET`` of the page URL with these request headers.
        ``full`` is sent at the press of a link and asks for the page as a navigation gets it, jobs run and the answer streamed when the server can stream.
        ``request.next.depth`` is ``PrefetchDepth.SHELL`` or ``PrefetchDepth.FULL`` accordingly.
    * - ``X-Next-Origin``
-     - The path and query the browser navigates from, which decides between pushing and replacing the history entry and, under ``ROUTER["INTERCEPT"] = "links"``, whether a link to an intercepted page opens its layer and which intercept serves it, by the page that path resolves to.
+     - The path and query of the page the navigation leaves, the one under the layers open over it, or the target itself on Back and Forward.
+       It decides between pushing and replacing the history entry and, under ``ROUTER["INTERCEPT"] = "links"``, whether a link to an intercepted page opens its layer and which intercept serves it, by the page that path resolves to.
        A value that is no same-site path is ignored.
    * - ``X-Next-Version``
      - The asset version the browser holds, answered ``409`` when it differs from the server's.

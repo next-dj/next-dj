@@ -18,7 +18,6 @@ import type {
   PageUrl,
   bounded,
   rest,
-  uid,
   verdictOf,
   webUrl,
 } from "./protocol";
@@ -26,7 +25,7 @@ import type { IntentFactory, Router } from "./router";
 import type { SseFactory } from "./sse";
 import type { isBusy, markBusy, now, rested } from "./state";
 import type { submitZones } from "./submit";
-import type { Answer, Intent } from "./navigation";
+import type { Pages, PagesDeps } from "./pages";
 import type { PageRequest, Watch } from "./triggers";
 import type { Exchange, Outcome, SendAdapter, StreamReader, Wire } from "./wire";
 import type { WsTransportFactory } from "./ws";
@@ -57,8 +56,10 @@ export interface Handlers {
   fetch: (el: Element) => Promise<Outcome>;
   /** Bound the slot of a navigation target, served by the router. */
   slot: (target: Target) => Bounds | undefined;
-  /** Answer a popstate the router owns with the page it shows, served by the router. */
-  pop: () => Answer | undefined;
+  /** Bring the page of the entry a Back or Forward went to, served by the router. */
+  pop: PagesDeps["pop"];
+  /** Move the scroll between entries of the page on screen, served by the router. */
+  hop: PagesDeps["hop"];
   /** Hand a layer the answer prefetched for its link, served by the intent chunk. */
   take: (href: PageUrl, zone: string) => SendAdapter | undefined;
   /** Settle the list of a pagination link around the send of its request, served by more. */
@@ -144,7 +145,6 @@ export interface Kernel {
   /** Runtime helpers a chunk reads here, so it ships no copy of its own. */
   bounded: typeof bounded;
   move: Move;
-  uid: typeof uid;
   verdict: typeof verdictOf;
   webUrl: typeof webUrl;
   /** The asset version the page was rendered with, the one every request asserts. */
@@ -165,8 +165,23 @@ export interface Kernel {
   parse(contentType: string, body: string): unknown;
   /** Stop the requests and observers whose elements left the document. */
   sweep(): void;
-  /** Write the address of the page on screen, which no page view announces. */
-  amend(href: PageUrl, action: Intent["action"]): void;
+  /** The pages on screen, as much of them as the chunks read and write. */
+  readonly pages: Pick<
+    Pages,
+    | "addressed"
+    | "base"
+    | "head"
+    | "key"
+    | "land"
+    | "link"
+    | "move"
+    | "name"
+    | "over"
+    | "pathFor"
+    | "tags"
+    | "urlFor"
+    | "zone"
+  >;
   /** Abort the request in flight on a queue, its late answer dropped. */
   abort(key: string): void;
   /** The leaves of the page, by an action of the visitor or on its own account. */

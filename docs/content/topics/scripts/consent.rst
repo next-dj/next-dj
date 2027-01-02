@@ -111,7 +111,7 @@ A parameter annotated ``Consent`` receives the visitor's choice, in a ``@context
        return consent
 
 ``consent.allows("marketing")`` answers the question, ``consent.decided`` whether the visitor chose at all, and ``{% if consent.marketing %}`` reads the same in a template.
-Where the server reads the cookie, reading it marks the response ``Vary: Cookie``.
+Where the server reads the cookie, reading it marks the response ``Vary: Cookie``, a document, a zone, a navigation, a boundary reload, and a refusal alike.
 Where it does not, on a shared page under ``"auto"`` and on every page under ``False``, the parameter receives ``UNDECIDED``, a visitor who has not chosen, and adds no ``Vary``, so the cached HTML shows no one in particular.
 Under ``True`` a shared page reads the real choice and is sent with ``Cache-Control: private``.
 

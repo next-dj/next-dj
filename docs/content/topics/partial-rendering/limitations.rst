@@ -99,19 +99,28 @@ A dynamic body answers 400 on a zone request
 A page whose body resolves dynamically, through a ``render()`` that builds its own response, has no template for a standalone zone render.
 A zone request for such a page answers 400 when no intercept serves it, so a zone belongs on a page that renders from a template.
 
-Back and Forward reload instead of restoring zones
---------------------------------------------------
+Back and Forward fetch what is not on screen
+--------------------------------------------
 
-A client router navigation keeps a snapshot of each entry it leaves and restores it on Back and Forward, see :doc:`/content/topics/router/browser`.
-The rest of this section covers the entries a ``url`` patch writes.
+A client router navigation keeps a snapshot of the page it leaves and restores it on Back and Forward, see :doc:`/content/topics/router/browser`.
+The rest of this section covers the entries a pushing ``url`` patch or ``{% more url="push" %}`` adds.
 
-A ``url`` patch writes a history entry, but the runtime keeps no copy of the zones each entry showed.
-Back or Forward onto an entry whose content is not on screen therefore reloads that page from the server, and ``next:navigated`` does not fire for it.
-The page load that follows is a full render, so the reader sees the right content at the cost of a round trip and of any client state the old page held.
-A Back that only closes modal layers stays in place and fires ``next:navigated`` with ``action: "pop"``, and a Back or Forward that changes the fragment alone does nothing.
-Forward onto the URL of a layer that Back closed reloads that URL as a full page rather than opening the layer again.
-When the runtime has written history, it compares the address with its last URL and reloads onto an entry whose content it cannot restore.
-If a page script alone wrote ``history.pushState`` and the runtime has no open layer or history write to answer the pop, that entry stays in place.
+The runtime keeps no copy of the zones such an entry showed, so Back or Forward onto it asks the server again.
+With the client router the page of the entry is fetched and lands in place, and ``next:navigated`` fires with ``action: "pop"`` as it lands.
+Without the router the browser loads the page whole, and the event does not fire.
+Either way the reader sees the right content at the cost of a round trip and of any client state the old page held.
+
+A Back that only closes modal layers stays in place and fires ``next:navigated`` with ``action: "pop"``, one between the steps of a layer fetches the zone of that layer alone, and a Back or Forward that changes the fragment alone fetches nothing.
+Forward onto the URL of a layer that Back closed opens that URL as a page rather than the layer again, and so does Back onto an earlier step of a layer that has closed, see :ref:`topics-partial-rendering-layers-steps`.
+
+A page script owns what the page shows at an address it writes with ``history.pushState``, and it changes the content along with the address.
+Its entry carries no name of the runtime, unless the script copies ``history.state`` into it, and then Back and Forward treat it as an entry of the runtime.
+An entry without a name goes by its address.
+At the path and query of the page on screen such an entry is a place on that page.
+Any other one changes nothing on screen and requests nothing until the document shows another page or address than it was loaded with, by a push, a replace, or a page that Back or Forward brings.
+From then on it loads its document.
+A reload starts anew, so Back to an entry the script wrote before it leaves the content of the reloaded address on screen until such a change.
+No ``next:address`` reports a write of a script, while ``Next.navigation.current()`` answers the new address.
 
 Intercepts are selected on GET and HEAD only
 --------------------------------------------

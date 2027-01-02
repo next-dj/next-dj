@@ -113,6 +113,7 @@ The check reads ``Meta.steps`` alone, so a ``get_steps`` override keeps a step w
 It defaults to ``"step"``, so a route segment of ``[step]`` works with no further configuration.
 
 ``Meta.push_steps`` decides whether an advance under partial rendering pushes the next step's URL onto browser history, overriding the project-wide ``PUSH_WIZARD_STEPS`` option for this one wizard, see :doc:`/content/ref/partial-protocol`.
+With the push on, Back and Forward go through the steps, as `Routing and back-navigation`_ describes.
 A partial advance builds the wizard of the next step on a GET visit of that step URL, so ``self.request`` is the visit and its ``request.POST`` is empty there, see :ref:`topics-forms-validation-rerender-visit`.
 
 Per-step drafts persist through the configured ``FORM_WIZARD_BACKEND``, which the project sets once for every wizard.
@@ -405,6 +406,12 @@ Back-navigation works through the same URL.
 Visiting an earlier step prefills its form from the saved draft, so the user sees the values they entered before, see `Prefilling a step`_.
 The final step has no draft, so it renders without an answer each time the visitor reaches it.
 The current step is always resolved from the URL kwarg, which keeps the browser back button and bookmarked step URLs working.
+
+A wizard in a layer under ``Meta.push_steps`` goes through its steps inside the layer.
+Back fetches the step before it and shows the stored draft, a text typed and not submitted is lost, and Back from the first step closes the layer.
+Once the wizard has finished or its layer was closed, the entries of the earlier steps stay in the history and open as pages, so each step renders on its own URL as well, see :ref:`topics-partial-rendering-layers-steps`.
+Without ``push_steps`` the wizard keeps one entry, and Back closes the layer from any step.
+In a layer without a history entry, such as one under ``data-next-history="off"``, ``push_steps`` changes the address of the layer and adds no step.
 
 A step value the route captures but ``get_steps`` does not list resolves to the first step rather than to a 404, so a stale bookmark or a step dropped by a conditional list lands the visitor at the start.
 The captured value is compared as a string, so an ``[int:step]`` segment matches a numeric step name.

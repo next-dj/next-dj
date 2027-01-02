@@ -124,6 +124,7 @@ A page outside the protocol carries none of these names, see :ref:`ref-pages-pro
 A ``render()`` of a page in the protocol that returns its own response gains the same ``Vary`` when that response is an :class:`~django.http.HttpResponse` with a 2xx or a 304 status.
 A navigation to such a page is answered with a ``visit`` envelope and loads hard, unless the response is a redirect.
 A zone response also varies on ``X-Next-Origin`` while active links are on, because its links are marked for the page beneath it.
+Any answer of a page varies on ``X-Next-Origin`` when the page asked ``next.partial.in_layer`` and on ``Cookie`` when it read the consent cookie, see :ref:`topics-partial-rendering-reference-vary`.
 
 A page cached publicly stays cacheable for document requests, see :doc:`/content/topics/caching`.
 Its navigation envelope says so in its ``shared`` field.

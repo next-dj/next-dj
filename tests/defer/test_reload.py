@@ -493,10 +493,10 @@ class TestEnvelope:
         assert "exp" not in op
 
     def test_a_bundle_the_content_needs_rides_the_envelope(self, reloaded) -> None:
-        held = reloaded(rendered=("<a data-next-url>more</a>", None), needs="more")
+        held = reloaded(rendered=("<i data-next-zone>z</i>", None), needs="reload")
         assets = json.loads(held.response.content)["assets"]
         assert [asset["kind"] for asset in assets] == ["js"]
-        assert assets[0]["url"].endswith("next.more.min.js")
+        assert assets[0]["url"].endswith("next.reload.min.js")
 
     def test_no_input_mints_no_retry(self, reloaded) -> None:
         failure = BoundaryFailure(ErrorKind.ERROR, "d", None, retry=True)

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, cast, override
 
-from django.utils.cache import patch_cache_control, patch_vary_headers
+from django.utils.cache import patch_cache_control
 
 from next.compression.manager import prepare_stream
 from next.pages.responses import unshare
 from next.streams import OwnedStreamingResponse
+from next.utils import vary_on
 
 from .lifetime import Lifetime, StreamGrant
 from .pump import aend, apump, astart, end, on_request_thread, pump, start, watched
@@ -194,7 +195,7 @@ class StreamingPageResponse(OwnedStreamingResponse):
             if self.has_header(name):
                 del self[name]
         self["X-Accel-Buffering"] = "no"
-        patch_vary_headers(self, _VARY)
+        vary_on(self, _VARY)
         self._writer.encoding = prepare_stream(self._request, self)
 
     @override

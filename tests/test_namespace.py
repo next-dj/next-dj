@@ -54,7 +54,7 @@ OWNERS: dict[str, str] = {
     "personal_render": "next/pages/responses.py",
     "reused_render": "next/pages/responses.py",
     "fresh_render": "next/pages/responses.py",
-    "cookie_vary": "next/pages/responses.py",
+    "vary": "next/requests.py",
     "response_id": "next/pages/layouts.py",
     "metadata": "next/pages/metadata/resolve.py",
     "router_clear": "next/router/navigation/clearing.py",
@@ -254,6 +254,22 @@ class TestAccessScan:
             "next/x.py:1 writes the `consent` slot, which next/consent/manager.py owns"
         )
         assert lines[1] == _OWNER_ADVICE
+
+    @pytest.mark.parametrize(
+        ("source", "verb"),
+        [
+            pytest.param("next_of(request).vary = ('X-A',)\n", "writes", id="write"),
+            pytest.param("next_of(request).vary += ('X-A',)\n", "writes", id="append"),
+            pytest.param("names = held_next(request).vary\n", "reads", id="read"),
+        ],
+    )
+    def test_the_vary_marks_have_one_door(self, source: str, verb: str) -> None:
+        file = "next/pages/responses.py"
+        owned = [*accesses("next/requests.py", source), *accesses(file, source)]
+        assert owner_report(owned, {"vary": OWNERS["vary"]}) == [
+            f"{file}:1 {verb} the `vary` slot, which next/requests.py owns",
+            _OWNER_ADVICE,
+        ]
 
     def test_an_unused_slot_is_named(self) -> None:
         expected = (

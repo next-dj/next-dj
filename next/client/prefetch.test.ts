@@ -8,7 +8,7 @@ import { createPrefetch } from "./prefetch";
 import { CONTENT_TYPE } from "./protocol";
 import type { Layout } from "./layout";
 import type { HistoryHost, Prefetched, Prefetcher, Settings } from "./router";
-import { chunkModules, historyHost, resolved } from "./test-doubles";
+import { chunkModules, historyHost, pagesOf, resolved } from "./test-doubles";
 import type { IntersectionAdapter } from "./triggers";
 import type { FetchAdapter } from "./wire";
 
@@ -103,13 +103,13 @@ function host(): HistoryHost {
       return kernel.exchange(href, {
         signal,
         kind: "prefetch",
-        headers: extra!,
+        headers: extra,
         speculative: true,
         redirect,
       });
     },
     owned: (url) => url.origin === location.origin && !url.pathname.startsWith("/x/"),
-    plain: (path) => plains.includes(path),
+    plain: (url) => plains.includes(url.pathname + url.search),
     going: () => going,
     epoch: () => epoch,
     flush: cleared,
@@ -214,6 +214,24 @@ describe("intent", () => {
     expect(hrefs()).toEqual(["/a/", "/b/"]);
   });
 
+  it("reads the links under a layer on the page they are on", async () => {
+    history.replaceState(null, "", "/list/");
+    document.body.innerHTML =
+      '<a id="next" href="?page=2">2</a><dialog data-next-dialog="layer:1">' +
+      '<a id="host" href="/list/">back</a></dialog>';
+    const pages = pagesOf();
+    pages.open(document.querySelector("dialog")!, resolved("/w/"));
+    expect(location.pathname).toBe("/w/");
+    createPrefetch({ ...host(), pages }, { signal: listening.signal });
+    fire(document.getElementById("host")!, "pointerover");
+    await wait(40);
+    expect(asked).toEqual([]);
+    fire(document.getElementById("next")!, "pointerover", { clientX: 9 });
+    await wait(40);
+    expect(asked.map(({ href }) => href)).toEqual([at("/list/?page=2")]);
+    history.replaceState(null, "", "/");
+  });
+
   it("prefetches at once on a press or a touch, one request per URL", async () => {
     document.body.innerHTML = '<a id="l" href="/b/">B</a>';
     make();
@@ -233,6 +251,20 @@ describe("intent", () => {
     const link = document.getElementById("l")!;
     fire(link, "pointerover");
     fire(link, "pointerdown");
+    await wait(40);
+    expect(asked).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("prefetches nothing for a link a morph broke under the pointer", async () => {
+    document.body.innerHTML = '<a id="l" href="/b/">B</a>';
+    make();
+    const errors = vi.fn();
+    window.addEventListener("error", errors, { signal: listening.signal });
+    const link = document.getElementById("l")!;
+    fire(link, "pointerover");
+    link.setAttribute("href", "https://[::1");
+    fire(link, "pointerout");
     await wait(40);
     expect(asked).toEqual([]);
     expect(errors).not.toHaveBeenCalled();

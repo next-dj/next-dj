@@ -15,7 +15,7 @@ from next.forms import (
     PermissionOutcome,
 )
 from next.pages import MetadataDict
-from next.partial import Patches, PatchResponse, partial_intent
+from next.partial import Patches, PatchResponse, in_layer, partial_intent
 from next.urls import page_reverse, with_query
 
 
@@ -73,6 +73,7 @@ class AccessRequestWizard(FormWizard):
         ]
         url_param = "step"
         shared_fields = POLICY_FIELD
+        push_steps = True
 
     @classmethod
     def check_permissions(cls, request: HttpRequest) -> PermissionOutcome:
@@ -87,19 +88,21 @@ class AccessRequestWizard(FormWizard):
     def done(
         self, request: HttpRequest, cleaned_data: dict[str, Any]
     ) -> PatchResponse | HttpResponse:
-        """File the request, name it for the audit row, and close the wizard layer.
+        """File the request, name it for the audit row, and leave the wizard.
 
         A `ValidationError` of the service re-renders the last step, drafts kept.
         """
         fields = {k: v for k, v in cleaned_data.items() if k != POLICY_FIELD}
         access_request = create_access_request(**fields)
         note_filing(request, access_request, pass_id=self.pass_id)
-        trail = page_reverse(
+        url = page_reverse(
             "request/[int:access_request]/audit", access_request=access_request.pk
         )
-        return (
-            Patches(request)
-            .layer_close(result={"id": access_request.pk})
-            .toast("Access request submitted", variant="success")
-            .response(fallback=with_query(trail, just=1))
-        )
+        trail = with_query(url, just=1)
+        patches = Patches(request)
+        if in_layer(request):
+            patches.layer_close(result={"id": access_request.pk})
+        else:
+            patches.redirect(trail)
+        patches.toast("Access request submitted", variant="success")
+        return patches.response(fallback=trail)

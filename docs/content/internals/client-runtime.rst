@@ -112,7 +112,7 @@ Leaving the page
 
 The browser follows the last call that loads a document, whoever made it.
 ``next/client/leave.ts`` is therefore the one owner of such calls, and :ref:`topics-router-browser-leads` states the order it keeps.
-``partial.ts`` builds it over the ``navigate`` and ``reload`` adapters and hands it to the wire, the assets, the layer stack, the history, and the kernel.
+``partial.ts`` builds it over the ``navigate`` and ``reload`` adapters and hands it to the wire, the assets, the layer stack, the pages on screen, and the kernel.
 ESLint refuses ``location.assign``, ``location.replace``, ``location.reload``, and an assignment to ``location`` in every module but ``adapters.ts``.
 
 ``act()``
@@ -182,6 +182,75 @@ A safe request opens an action only when it carries a ``turn``, which the trigge
 The ``mutation`` handler never hears of it, so it stops no visit.
 A refused GET loads the page only through the action it opened, so one without a ``turn`` ends in ``partial:error`` alone, and so does every ``429``.
 The ``409`` of another release loads the page for any GET, through ``once`` when it opened no action.
+
+.. _internals-client-runtime-pages:
+
+The pages on screen
+-------------------
+
+``next/client/pages.ts`` holds the base page and the dialog of each layer over it as one stack, and it is the one module that reads and writes the history.
+The address bar shows the page of one entry only, so each page on screen keeps its own address, its own place in the history, and its own head tags.
+The rest of the runtime asks it by an element, and ESLint holds the modules to that.
+It refuses ``pushState``, ``replaceState``, ``scrollRestoration``, and the ``href``, ``pathname``, ``search``, and ``hash`` of ``location`` in every module but ``adapters.ts``, and it lets only ``partial.ts`` import the history adapter.
+Only ``pages.ts`` reads ``history.state``, through the adapter.
+The ``URL``, ``documentURI``, and ``baseURI`` of a document are refused as well, except in ``pages.ts``, in ``protocol.ts``, which parses the addresses a server spells, and in ``router.ts``, ``wire.ts``, and ``defer.ts``, which ask what the browser would load or jump to by itself.
+
+A history entry holds ``{next: 1, page, key}`` in its state beside what a page script put there.
+``page`` is the name the entries of one page share, and a snapshot is kept under that name and the address.
+The scroll is kept under ``key``.
+A write in place keeps both and what a script holds in the state, and a push takes new ones.
+A script may copy the state to an entry of another address, so neither of the two tells what an entry shows.
+
+``urlFor(el)``, ``pathFor(el)``, and ``current(el)``
+   The page an element is on, as its address, as its path and query, and as the public ``{url, path, title}``.
+   Without an element the first two answer for the top page, the topmost one that has an address, and ``current`` for the topmost one in the history.
+
+``hostPathFor(el)``
+   The path and query of the page under the layer of an element, which the wire sends in ``X-Next-Origin``.
+
+``link(el, raw, spelled)``
+   Resolves an address on the page of an element, or on the top page without one, unless the document names a base of its own.
+   ``raw`` is the ``href`` of the element when it is left out, and ``spelled`` marks an address a caller or the server wrote, whose leading ``//`` stays a path on this origin.
+
+``find(selector, page)`` and ``zone(name, page)``
+   The lookup of a target on one page first, then from the top layer down.
+
+``base(next)``
+   The base page on screen, or with ``next`` the one a Back is loading in its place.
+
+``open(el, url, unlisted)``, ``opened(el)``, ``close(el)``
+   The page of a layer as it opens, as its body or a step of it lands, and as it closes and gives the address bar back.
+
+``move(el, href, action, quiet)``
+   The one way an address changes in place, for a ``url`` operation, a filter, and a batch.
+   The address bar follows only while it shows that page.
+   A push inside a layer keeps the name of the step it leaves, and a quiet move is no page view and adds no step.
+
+``land(how, href)``
+   A new base page in place of the one on screen, by a push, a replace, or a pop.
+   One that lands under a layer writes its entry as the layer closes, and Back from the layer adds one for it.
+
+``begin()``
+   Opens a commit and returns its end.
+   The moves inside one commit fire one ``next:navigated``, and a page whose body is still on its way counts for none.
+
+A ``popstate`` asks each page on screen whether the entry is its own.
+
+- An entry with a name is the page's when ``page`` matches and its address is one the page shows, or the one its own entry still holds.
+  The page shows the address it landed at and those its script wrote, and a move of the runtime leaves only the address it goes to.
+  A move under a layer leaves the entry at the address before, which the page remembers, and the entry takes the newer address as Back reaches it.
+- An entry without a name is one a page script wrote or the browser added for a fragment.
+  At the path and query of the page on screen it is a place on that page.
+  Any other one changes nothing on screen and requests nothing until the document shows another page or address than it was loaded with, by a push, a replace, or a page that Back or Forward brings.
+  Naming an entry is no such change.
+
+The entry of a page on screen dismisses the layers above that page which have an entry, and the ``hop`` handler moves the scroll of the base one.
+A layer without an entry directly over that page stays.
+An entry of a step of a layer has ``layers.ts`` fetch the zone of the layer at its address.
+Any other entry dismisses every layer, and one with a name goes to the ``pop`` handler of the router, while one without a name, or a page without a router, loads the document.
+Until the content of the entry lands the page on screen keeps its own record, and the page of the entry waits beside it as ``coming``.
+
+The random sequences of ``pages.model.test.ts`` hold these rules together, that the address bar shows the topmost page with an entry, that Back shows what belongs to the address of its entry, and that a close brings the host back.
 
 .. _internals-client-runtime-order:
 

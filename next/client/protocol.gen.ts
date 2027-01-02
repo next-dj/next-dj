@@ -132,6 +132,7 @@ export const ATTR_FOCUS = "data-next-focus";
 export const ATTR_PERSIST = "data-next-persist";
 export const ATTR_PREFETCH = "data-next-prefetch";
 export const ATTR_PRESS = "data-next-press";
+export const ATTR_HISTORY = "data-next-history";
 export const ATTR_ROUTER = "data-next-router";
 export const ATTR_SCROLL = "data-next-scroll";
 export const ATTR_SCROLL_REGION = "data-next-scroll-region";

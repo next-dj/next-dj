@@ -2,7 +2,8 @@
 // from getUrl alone which GET is whose, so neither ever takes what the other does.
 
 import type { Kernel } from "./kernel";
-import { ATTR_ACTION, ATTR_TARGET, asUrl } from "./protocol";
+import type { Pages } from "./pages";
+import { ATTR_ACTION, ATTR_TARGET } from "./protocol";
 
 /** The zone an interactive element targets, named on itself or an ancestor. */
 export function targetZone(el: Element): string | undefined {
@@ -30,9 +31,15 @@ export const asked = (
   name: "action" | "method" | "target",
 ): string => submitter?.getAttribute(`form${name}`) ?? form.getAttribute(name) ?? "";
 
-/** The action of a submit, an empty one naming the page itself. */
-export const actionOf = (form: Element, submitter?: Element | null): URL | undefined =>
-  asUrl(asked(form, submitter, "action") || location.href, document.baseURI);
+/** The action of a submit, an empty one naming the page of its form. */
+export function actionOf(
+  pages: Pick<Pages, "link">,
+  form: Element,
+  submitter?: Element | null,
+): URL | undefined {
+  const href = pages.link(form, asked(form, submitter, "action"));
+  return href && new URL(href);
+}
 
 /** Whether a URL leads to the page at a path of this origin, whatever their queries. */
 export const samePage = (url: URL, path: string): boolean =>
@@ -57,8 +64,9 @@ export function withFields(
  */
 export function getUrl(
   event: Event,
-  kernel: Pick<Kernel, "inPlace" | "submitZones">,
-  pageUrl: (el: Element) => string,
+  kernel: Pick<Kernel, "inPlace" | "submitZones"> & {
+    pages: Pick<Pages, "link" | "pathFor">;
+  },
   zoned: boolean,
 ): URL | undefined {
   const form = event.target;
@@ -70,13 +78,13 @@ export function getUrl(
   )
     return undefined;
   const { submitter } = event as SubmitEvent;
-  const url = actionOf(form, submitter);
+  const url = actionOf(kernel.pages, form, submitter);
   // Any method but the two others is a GET, as in the browser.
   if (
     !url ||
     /^(post|dialog)$/i.test(asked(form, submitter, "method")) ||
     !kernel.inPlace(asked(form, submitter, "target")) ||
-    zoned !== !!(samePage(url, pageUrl(form)) && kernel.submitZones(form))
+    zoned !== !!(samePage(url, kernel.pages.pathFor(form)) && kernel.submitZones(form))
   )
     return undefined;
   return withFields(url, form, submitter);

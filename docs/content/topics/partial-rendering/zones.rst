@@ -407,6 +407,10 @@ A merge that brings a row whose key already exists replaces the existing row rat
 Preserved state
 ~~~~~~~~~~~~~~~
 
+A text in the focused field, or one typed after the request left, survives a morph while the field keeps its ``name``, where a number in the name may change as a formset renumbers its rows.
+A field that comes under another name takes the value of the server.
+Two wizard steps that share a field name therefore pass the focused text on as well, unless an element around the field carries a ``data-next-key`` of its step.
+
 The morph never rewrites the live selection of an ``<input type="file">``, so a file the user already chose survives a morph of the surrounding zone.
 A multipart selection is never reset by a re-render of the form around it.
 

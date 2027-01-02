@@ -133,8 +133,8 @@ class TestVisitRequestPresentsTheOriginUrl:
         visit = next_of(visit_request(dispatch_post, "/notes/"))
         assert visit is not live
         assert visit.response_id == "r1"
-        visit.cookie_vary = True
-        assert live.cookie_vary is False
+        visit.personal_render = True
+        assert live.personal_render is False
 
     def test_a_request_without_a_namespace_gets_the_root_of_the_visit(
         self, dispatch_post
@@ -486,7 +486,8 @@ from django.middleware.csrf import get_token
 
 from next.csrf import memoise_nonce
 from next.pages import context
-from next.pages.responses import mark_personal_render, vary_on_cookie
+from next.pages.responses import mark_personal_render
+from next.requests import mark_vary
 
 template = "marked"
 
@@ -494,7 +495,7 @@ template = "marked"
 @context("mark", guard=True)
 def mark(request: HttpRequest) -> str:
     get_token(request)
-    vary_on_cookie(request)
+    mark_vary(request, "Cookie")
     mark_personal_render(request)
     memoise_nonce(request, "visit-nonce")
     raise PermissionDenied
@@ -533,7 +534,7 @@ class TestVisitHandsBackWhatItsGuardMarked:
     ) -> None:
         _refused(write_page(tmp_path, "", _MARKING_GUARD), dispatch_post)
         live = next_of(dispatch_post)
-        assert (live.personal_render, live.cookie_vary) == (True, True)
+        assert (live.personal_render, live.vary) == (True, ("Cookie",))
         assert personal_render(dispatch_post)
         assert cookie_varies(dispatch_post)
 
@@ -562,7 +563,6 @@ class TestVisitHandsBackWhatItsGuardMarked:
         response = finish_response(HttpResponse("x"), policy, dispatch_post, file_path)
         settle_shared_cache(dispatch_post, response)
         assert "private" in response["Cache-Control"]
-        assert "Cookie" in response["Vary"]
 
     def test_a_guard_that_marks_nothing_leaves_the_live_request_alone(
         self, tmp_path: Path, dispatch_post: HttpRequest
@@ -572,7 +572,7 @@ class TestVisitHandsBackWhatItsGuardMarked:
         outcome = page.admits(file_path, dispatch_post, {}, {}, visit=visit)
         assert outcome is ADMITTED
         live = next_of(dispatch_post)
-        assert (live.personal_render, live.cookie_vary) == (False, False)
+        assert (live.personal_render, live.vary) == (False, ())
         assert memoised_nonce(dispatch_post) is UNSET
         assert "CSRF_COOKIE_NEEDS_UPDATE" not in dispatch_post.META
 
