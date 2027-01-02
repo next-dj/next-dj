@@ -181,6 +181,18 @@ class TestBackendListed:
         with override_settings(AUTHENTICATION_BACKENDS=backends):
             assert check_ids(check_permission_backend()) == ["next.permissions.E002"]
 
+    def test_silent_without_django_auth(self) -> None:
+        add_perm("notes.edit_note", lambda: True)
+        installed = [
+            app
+            for app in django_settings.INSTALLED_APPS
+            if app != "django.contrib.auth"
+        ]
+        with override_settings(
+            INSTALLED_APPS=installed, AUTHENTICATION_BACKENDS=[MODEL_BACKEND]
+        ):
+            assert check_permission_backend() == []
+
     def test_nothing_registered_is_silent(self) -> None:
         with override_settings(AUTHENTICATION_BACKENDS=[MODEL_BACKEND]):
             assert check_permission_backend() == []
