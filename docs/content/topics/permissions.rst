@@ -139,6 +139,7 @@ With two entries listed, Django no longer picks the backend for a user that :fun
 ``ahas_perm``, ``aget_all_permissions``, and ``ahas_module_perms`` are the async twins Django's async user methods reach, and they run the predicates in a thread, since a predicate may query.
 
 A project that registers a permission while no listed backend is ``ObjectPermissionBackend`` or a subclass of it fails ``manage.py check`` with :checkcode:`next.permissions.E002`, because ``user.has_perm()`` would never consult a predicate.
+Without ``django.contrib.auth`` there is no ``user.has_perm()``, so the check stays silent.
 The hint of the message names the ``backend`` argument ``login()`` needs once the second entry is in.
 
 ``next.permissions.has_perm(user, perm, obj)`` answers from the registered predicates alone.
